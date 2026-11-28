@@ -791,4 +791,15 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 
 - SQLite 候选流占 read_page 绝大部分；PG 候选流与 page 接近，差异在采样噪声范围内。
 - candidate stream 包含候选 SQL、批读取与候选对象构造，仍不是单条 SQL exclusive。
-- evaluate_ms 为 3 次累计，不可与单次 p50 直接相减。
+- evaluate_ms 为 3 次累计，不可与单次 p50 直接相减。\n\n
+### J08 连接/事务 session 计时（2026-11-29）
+
+300 素材/100 GT/base_label：
+
+| Provider | read_page p50 | session 累计 | session 调用 |
+|---|---:|---:|---:|
+| SQLite | 49.32 ms | 292.06 ms | 6 |
+| PostgreSQL | 160.34 ms | 966.06 ms | 6 |
+
+- session 计时覆盖 with read_session 的进入/退出，包含连接、事务与内部查询，不是 exclusive 连接成本。
+- session 调用同时包含 read_page 与候选流采样，不能直接与单次 p50 相减。

@@ -252,10 +252,27 @@ def test_u3_p4_scale_measurement(tmp_path):
                     "receipts_ms": 0.0, "receipts_calls": 0.0,
                     "candidate_batches": 0.0, "candidate_rows": 0.0,
                     "materialized_batches": 0.0, "count_only_batches": 0.0,
+                    "session_ms": 0.0, "session_calls": 0.0,
                 }
                 original_evaluate = provider._evaluate_batch
                 original_history = provider._history_facts
                 original_owner_gt = provider.annotations.get_many
+                from contextlib import contextmanager
+                original_session = provider.read_session
+
+                @contextmanager
+                def timed_session(query, _label=label, _fn=original_session):
+                    began = time.perf_counter()
+                    try:
+                        with _fn(query) as session:
+                            yield session
+                    finally:
+                        profile[_label]["session_ms"] += (
+                            time.perf_counter() - began
+                        ) * 1000
+                        profile[_label]["session_calls"] += 1
+
+                provider.read_session = timed_session
 
                 def timed_owner_gt(*args, _label=label, _fn=original_owner_gt, **kwargs):
                     began = time.perf_counter()
@@ -432,7 +449,8 @@ def test_u3_p4_scale_measurement(tmp_path):
                                     "pg_gt_ms", "pg_gt_calls",
                                     "receipts_ms", "receipts_calls",
                                     "candidate_batches", "candidate_rows",
-                                    "materialized_batches", "count_only_batches")
+                                    "materialized_batches", "count_only_batches",
+                                    "session_ms", "session_calls")
                     }
                     for label, values in profile.items()
                 }
