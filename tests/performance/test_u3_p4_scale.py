@@ -425,6 +425,11 @@ def test_u3_p4_scale_measurement(tmp_path):
                     }
                     for label, values in profile.items()
                 }
+                for label, metrics in (
+                    ("sqlite", sqlite_metrics), ("postgres", postgres_metrics),
+                ):
+                    scenario_profile[label]["read_page_p50_ms"] = metrics["p50_ms"]
+                    scenario_profile[label]["read_page_p95_ms"] = metrics["p95_ms"]
                 for values in scenario_profile.values():
                     values["evaluate_other_ms"] = round(
                         values["evaluate_ms"] - values["owner_gt_ms"]

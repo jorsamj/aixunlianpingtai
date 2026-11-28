@@ -768,4 +768,15 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 - materialized_batches 3；
 - count_only_batches 0。
 
-说明当前夹具的总候选/分页路径未触发 count-only 分支；不能据此证明 receipt-id 集合移除的收益。需要中规模夹具或真实 exact 分页条件复验。
+说明当前夹具的总候选/分页路径未触发 count-only 分支；不能据此证明 receipt-id 集合移除的收益。需要中规模夹具或真实 exact 分页条件复验。\n\n
+### J08 read_page p50/p95（2026-11-29）
+
+300 素材/100 GT/base_label：
+
+| Provider | read_page p50 | read_page p95 |
+|---|---:|---:|
+| SQLite | 49.71 ms | 50.50 ms |
+| PostgreSQL | 见 P4 结果 | 见 P4 结果 |
+
+- p50/p95 是单次 read_page 的总耗时；profile 内 evaluate_ms 是多次调用累计，不能直接相减得到 exclusive。
+- 连接/事务/候选 SQL/对象构造仍未 exclusive 拆分。
