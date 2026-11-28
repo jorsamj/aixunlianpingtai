@@ -504,8 +504,9 @@ class BusinessReadProvider:
         }
         facts = self._history_facts(query, list(material_rows.values()), session.usage)
         by_id = facts.get("by_image_id") or {}
-        receipt_ids = {str(receipt.get("receipt_id") or "") for receipt in
-                       contract["task_negative_confirmations"]}
+        receipt_ids = ({str(receipt.get("receipt_id") or "") for receipt in
+                        contract["task_negative_confirmations"]}
+                       if materialize else set())
         unproven_legacy = set(pg_annotations.unproven_legacy_ids) if pg_annotations is not None else set()
         items: list[BusinessMaterial] = []
         matched = 0
