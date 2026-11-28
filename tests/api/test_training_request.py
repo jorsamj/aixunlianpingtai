@@ -2279,6 +2279,50 @@ def test_frozen_selection_replay_survives_revision_change(client,seeded_project)
     assert changed.status_code==409,changed.text
 
 
+def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_project):
+    import app as platform
+    from types import SimpleNamespace
+    from platform_core.remote_training_tasks import RemoteTrainingPrepareHandler
+    from platform_core.training_selection_reference import (
+        freeze_selection, read_selection, selection_context,
+    )
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    parsed = platform.TrainReq(**payload)
+    context = selection_context(platform.DATA_DIR, project_id, parsed.model_dump())
+    reference = freeze_selection(
+        platform.DATA_DIR, context, payload["train_image_ids"],
+    )
+    request = {
+        **payload,
+        "train_image_ids": [],
+        "train_selection_ref": reference["selection_ref"],
+    }
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    assert started.status_code == 202, started.text
+    task_id = started.json().get("task", {}).get("id") or started.json().get("id")
+    assert task_id
+    repository = platform.shared_task_repository()
+    artifacts = platform.shared_task_artifacts()
+    target = repository.get(task_id)
+    frozen_payload = artifacts.read_json(task_id, target.payload_ref)
+    assert frozen_payload["train_image_ids"] == read_selection(
+        platform.DATA_DIR, reference["selection_ref"], context,
+    )
+    updated = RemoteTrainingPrepareHandler(platform.DATA_DIR)._freeze_request_contract(
+        SimpleNamespace(
+            artifacts=artifacts, repository=repository,
+            run_owned=lambda operation: operation(),
+        ),
+        target, frozen_payload,
+    )
+    frozen = artifacts.read_json(task_id, updated["input_freeze_ref"])
+    assert set(frozen["split"]["train_image_ids"]).issubset(
+        set(frozen_payload["train_image_ids"]),
+    )
+    assert frozen["split"]["test_image_ids"] == list(payload["test_image_ids"])
+
+
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
 def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
     client, seeded_project, monkeypatch, batch_size,
