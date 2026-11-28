@@ -711,4 +711,15 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | 同步总 | 125 ms | — |
 
 - 事件读取和游标读取占比很小；apply 其余（事务/应用/提交）和 publish 残余是主要未拆分部分。
-- 仍缺候选 SQL/计划、对象构造、最终复核及 20 万级复验。
+- 仍缺候选 SQL/计划、对象构造、最终复核及 20 万级复验。\n\n
+### H10 单场景 usage 归因（2026-11-29）
+
+按场景重置 usage_profile 后，base_label/deferred 小夹具：
+
+| 场景 | usage 总耗时 | 调用 |
+|---|---:|---:|
+| base_label | 19.19 ms | 6 |
+| deferred | 18.88 ms | 6 |
+
+- 每场景 6 次调用（SQLite/PG 各 3 次采样）；usage 已能按场景归因。
+- usage 仍包含在 history 的 inclusive 计时内，不能与 history 直接相加。

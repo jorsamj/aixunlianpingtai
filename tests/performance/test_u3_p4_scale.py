@@ -385,6 +385,7 @@ def test_u3_p4_scale_measurement(tmp_path):
             before = {
                 label: dict(values) for label, values in profile.items()
             } if profile else {}
+            usage_before = dict(usage_profile)
             sqlite_metrics, sqlite_page = _measure(
                 lambda q=query: sqlite_business.read_page(q), samples=int(
                     os.environ.get("P4_SAMPLES", "7")
@@ -396,7 +397,7 @@ def test_u3_p4_scale_measurement(tmp_path):
                 )
             )
             if profile:
-                RESULT["layers"].setdefault("profile_scenarios", {})[name] = {
+                scenario_profile = {
                     label: {
                         key: round(values[key] - before[label][key], 3)
                         for key in ("evaluate_ms", "evaluate_calls",
@@ -409,6 +410,11 @@ def test_u3_p4_scale_measurement(tmp_path):
                     }
                     for label, values in profile.items()
                 }
+                scenario_profile["usage"] = {
+                    "ms": round(usage_profile["ms"] - usage_before["ms"], 3),
+                    "calls": usage_profile["calls"] - usage_before["calls"],
+                }
+                RESULT["layers"].setdefault("profile_scenarios", {})[name] = scenario_profile
             same = (
                 _ids(sqlite_page), _roles(sqlite_page), sqlite_page.total
             ) == (
