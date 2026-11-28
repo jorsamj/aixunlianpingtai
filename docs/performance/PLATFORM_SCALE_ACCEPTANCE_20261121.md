@@ -747,4 +747,15 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | PostgreSQL | 63.1 ms | 13.4 | 13.8 | 9.3 | 12.3 | 14.3 ms |
 
 - SQLite 残差明显高于 PG，包含角色分类/对象构造/批次控制及未单独埋点的 SQL。
-- 该值是 inclusive 差值，不是 exclusive 证据；不能直接据此做结构重构。
+- 该值是 inclusive 差值，不是 exclusive 证据；不能直接据此做结构重构。\n\n
+### H10 SQL 语句计数（2026-11-29）
+
+通过测试侧 sqlite3 trace callback 统计每场景实际 SQL 条数，结束后恢复连接工厂：
+
+| 场景 | SQL 语句数 |
+|---|---:|
+| base_label | 531 |
+| deep_page | 531 |
+
+- 计数包含 SQLite Provider 与场景采样内的全部 SQLite 调用；不是 PostgreSQL 语句数。
+- 只证明语句数量，不包含查询计划、单条 SQL 耗时或对象构造成本。

@@ -226,7 +226,20 @@ def test_u3_p4_scale_measurement(tmp_path):
         )
         profile: dict[str, dict[str, float]] = {}
         usage_profile = {"ms": 0.0, "calls": 0}
+        sql_profile = {"count": 0}
         if os.environ.get("P4_PROFILE") == "1":
+            original_connect = sqlite3.connect
+
+            def traced_connect(*args, **kwargs):
+                connection = original_connect(*args, **kwargs)
+                connection.set_trace_callback(
+                    lambda _statement: sql_profile.__setitem__(
+                        "count", sql_profile["count"] + 1,
+                    )
+                )
+                return connection
+
+            sqlite3.connect = traced_connect
             for label, provider in (
                 ("sqlite", sqlite_business), ("postgres", postgres_business),
             ):
@@ -386,6 +399,7 @@ def test_u3_p4_scale_measurement(tmp_path):
                 label: dict(values) for label, values in profile.items()
             } if profile else {}
             usage_before = dict(usage_profile)
+            sql_before = sql_profile["count"]
             sqlite_metrics, sqlite_page = _measure(
                 lambda q=query: sqlite_business.read_page(q), samples=int(
                     os.environ.get("P4_SAMPLES", "7")
@@ -420,6 +434,7 @@ def test_u3_p4_scale_measurement(tmp_path):
                     "ms": round(usage_profile["ms"] - usage_before["ms"], 3),
                     "calls": usage_profile["calls"] - usage_before["calls"],
                 }
+                scenario_profile["sql"] = {"statements": sql_profile["count"] - sql_before}
                 RESULT["layers"].setdefault("profile_scenarios", {})[name] = scenario_profile
             same = (
                 _ids(sqlite_page), _roles(sqlite_page), sqlite_page.total
@@ -446,6 +461,7 @@ def test_u3_p4_scale_measurement(tmp_path):
                 ) * 1000
             RESULT["layers"]["profile"] = profile
             RESULT["layers"]["usage_profile"] = usage_profile
+            sqlite3.connect = original_connect
         rss_samples.append(_rss_mb())
 
         # Cursor continuation is compared separately from offset paging.
