@@ -870,6 +870,47 @@ def test_browse_mode_keeps_the_real_confirmation_role(tmp_path):
     assert "m001" in matched and matched["m001"].confirmation_receipt
 
 
+def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, client, monkeypatch):
+    import app as app_module
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, _usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    algorithm = app_module.create_algorithm_asset(
+        project / "algorithms.json", {"name": "triple-diff"}, app_module.now_iso(),
+    )
+    algorithm_id = str(algorithm["id"])
+    sqlite_business, postgres_business = _providers(pg, project)
+    payload = {
+        "algorithm_asset_id": algorithm_id, "role": "train",
+        "labels": ["fire"], "train_labels": ["fire"],
+        "model": "yolo11n.pt", "framework": "ultralytics",
+        "history_policy": "include_history", "sample_role": "positive",
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    context = selection_context(project.parent.parent, "p1", payload, "train")
+    api_ids = set(read_selection(project.parent.parent, receipt["selection_ref"], context))
+    assert receipt["count"] == len(api_ids)
+    filters = _filter(
+        algorithm_asset_id=algorithm_id, sample_role="positive",
+        history_policy="include_history",
+    )
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    assert api_ids == sqlite_ids == postgres_ids
+    assert selection_digest(sorted(api_ids)) == selection_digest(sorted(postgres_ids))
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
