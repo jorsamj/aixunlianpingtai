@@ -684,4 +684,14 @@ P4_PROFILE=1 新增 owner GT、PG GT、确认回执、usage 包装计时，按�
 | 同步总 | 134.0 ms | — |
 
 - apply 与 publish 大致各占一半；publish 的残余仍大于 reconcile。
-- 仍缺逐事件读取、逐流应用、游标提交独立计时及 20 万级复验。
+- 仍缺逐事件读取、逐流应用、游标提交独立计时及 20 万级复验。\n\n
+### H10 usage 采集修正（2026-11-29）
+
+原 P4_PROFILE 包装 provider.usage 捕获不到请求级 session_usage，usage_ms 恒为 0。改为包装
+TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
+
+- usage 调用 74 次；
+- 累计耗时 247.3 ms（跨全部场景）；
+- base_label 单场景 history 约 10.4 ms，usage 包含在其中。
+
+仍是全局累计，不是单场景 exclusive；后续需按场景重置或上下文标记。
