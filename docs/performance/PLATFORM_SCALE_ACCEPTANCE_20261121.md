@@ -779,4 +779,16 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | PostgreSQL | 见 P4 结果 | 见 P4 结果 |
 
 - p50/p95 是单次 read_page 的总耗时；profile 内 evaluate_ms 是多次调用累计，不能直接相减得到 exclusive。
-- 连接/事务/候选 SQL/对象构造仍未 exclusive 拆分。
+- 连接/事务/候选 SQL/对象构造仍未 exclusive 拆分。\n\n
+### J08 候选流 vs read_page（2026-11-29）
+
+300 素材/100 GT/base_label，单次 p50：
+
+| Provider | candidate stream | read_page | evaluate 累计 |
+|---|---:|---:|---:|
+| SQLite | 47.89 ms | 50.63 ms | 98.9 ms(3 次) |
+| PostgreSQL | 163.44 ms | 157.0 ms | 104.0 ms(3 次) |
+
+- SQLite 候选流占 read_page 绝大部分；PG 候选流与 page 接近，差异在采样噪声范围内。
+- candidate stream 包含候选 SQL、批读取与候选对象构造，仍不是单条 SQL exclusive。
+- evaluate_ms 为 3 次累计，不可与单次 p50 直接相减。

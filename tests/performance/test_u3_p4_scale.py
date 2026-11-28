@@ -411,6 +411,17 @@ def test_u3_p4_scale_measurement(tmp_path):
                     os.environ.get("P4_SAMPLES", "7")
                 )
             )
+            candidate_metrics = {}
+            if profile:
+                from dataclasses import replace
+                stream_query = replace(query, page=None)
+                for label, provider in (
+                    ("sqlite", sqlite_business), ("postgres", postgres_business),
+                ):
+                    candidate_metrics[label], _ = _measure(
+                        lambda p=provider, q=stream_query: list(p.iter_candidates(q)),
+                        samples=int(os.environ.get("P4_SAMPLES", "7")),
+                    )
             if profile:
                 scenario_profile = {
                     label: {
@@ -430,6 +441,9 @@ def test_u3_p4_scale_measurement(tmp_path):
                 ):
                     scenario_profile[label]["read_page_p50_ms"] = metrics["p50_ms"]
                     scenario_profile[label]["read_page_p95_ms"] = metrics["p95_ms"]
+                    scenario_profile[label]["candidate_stream_p50_ms"] = (
+                        candidate_metrics[label]["p50_ms"]
+                    )
                 for values in scenario_profile.values():
                     values["evaluate_other_ms"] = round(
                         values["evaluate_ms"] - values["owner_gt_ms"]
