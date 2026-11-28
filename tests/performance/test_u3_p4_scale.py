@@ -410,6 +410,12 @@ def test_u3_p4_scale_measurement(tmp_path):
                     }
                     for label, values in profile.items()
                 }
+                for values in scenario_profile.values():
+                    values["evaluate_other_ms"] = round(
+                        values["evaluate_ms"] - values["owner_gt_ms"]
+                        - values["pg_gt_ms"] - values["receipts_ms"]
+                        - values["history_ms"], 3,
+                    )
                 scenario_profile["usage"] = {
                     "ms": round(usage_profile["ms"] - usage_before["ms"], 3),
                     "calls": usage_profile["calls"] - usage_before["calls"],

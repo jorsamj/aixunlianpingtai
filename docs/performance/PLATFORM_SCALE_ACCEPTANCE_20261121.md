@@ -736,4 +736,15 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | materials.sqlite3 Change Log 增长 | — | 400 行 |
 
 - Change Log 已包含素材、GT、池加入、池移除四类写入；仍只统计 materials.sqlite3，不代表 annotations.sqlite3 等其他 Owner。
-- 无历史可比基线，只报告绝对成本。
+- 无历史可比基线，只报告绝对成本。\n\n
+### H10 evaluate 残差归因（2026-11-29）
+
+以 evaluate inclusive 减去 owner GT、PG GT、回执、history，得到角色/对象构造/批次控制等残差：
+
+| Provider | evaluate | owner GT | PG GT | 回执 | history | 残差 |
+|---|---:|---:|---:|---:|---:|---:|
+| SQLite | 57.4 ms | 10.0 | 0 | 9.9 | 11.9 | 25.7 ms |
+| PostgreSQL | 63.1 ms | 13.4 | 13.8 | 9.3 | 12.3 | 14.3 ms |
+
+- SQLite 残差明显高于 PG，包含角色分类/对象构造/批次控制及未单独埋点的 SQL。
+- 该值是 inclusive 差值，不是 exclusive 证据；不能直接据此做结构重构。
