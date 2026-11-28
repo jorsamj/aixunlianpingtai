@@ -428,6 +428,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <router-link :to="versionReport(selected,row.id)">训练报告</router-link>
        <a v-if="row.has_lineage" :href="original(selected,'lineage',row.id)">训练溯源</a>
        <router-link v-if="row.has_evaluation" :to="versionReport(selected,row.id,true)">独立评测</router-link>
+        <router-link v-if="row.job_id" :to="{name:'training-tasks',params:{projectId},query:{query:row.job_id}}">训练任务</router-link>
        <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录（原生）</router-link>
        <router-link v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" :to="externalPublishTarget(row.id)">新畅联交付（原生只读）</router-link>
        <a class="legacy-action" :href="original(selected,'conversion',row.id)">转换 · 原流程</a>
