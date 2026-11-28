@@ -775,6 +775,14 @@ def test_u3_p4_scale_measurement(tmp_path):
             for image_id in write_ids
         ])
         annotation_write_ms = (time.perf_counter() - write_started) * 1000
+        from platform_core.negative_pool import NegativePool
+        negative_pool = NegativePool(write_repo)
+        write_started = time.perf_counter()
+        negative_pool.members(write_ids, action="add")
+        pool_add_ms = (time.perf_counter() - write_started) * 1000
+        write_started = time.perf_counter()
+        negative_pool.members(write_ids, action="remove")
+        pool_remove_ms = (time.perf_counter() - write_started) * 1000
         with sqlite3.connect(project / "materials.sqlite3") as database:
             write_log_after = int(database.execute(
                 "SELECT COUNT(*) FROM owner_change_log"
@@ -783,6 +791,8 @@ def test_u3_p4_scale_measurement(tmp_path):
             "materials": 100, "annotations": 100,
             "material_ms": round(material_write_ms, 3),
             "annotation_ms": round(annotation_write_ms, 3),
+            "pool_add_ms": round(pool_add_ms, 3),
+            "pool_remove_ms": round(pool_remove_ms, 3),
             "change_log_growth": write_log_after - write_log_before,
         }
 

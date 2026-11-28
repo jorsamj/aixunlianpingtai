@@ -722,4 +722,18 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | deferred | 18.88 ms | 6 |
 
 - 每场景 6 次调用（SQLite/PG 各 3 次采样）；usage 已能按场景归因。
-- usage 仍包含在 history 的 inclusive 计时内，不能与 history 直接相加。
+- usage 仍包含在 history 的 inclusive 计时内，不能与 history 直接相加。\n\n
+### H11 负样本池批量成本（2026-11-29）
+
+同一隔离夹具实际批量入口：
+
+| 操作 | 数量 | 耗时 |
+|---|---:|---:|
+| MaterialRepository.upsert_many | 100 | 93.4 ms |
+| AnnotationRepository.upsert_many | 100 | 127.2 ms |
+| NegativePool.members(add) | 100 | 19.45 ms |
+| NegativePool.members(remove) | 100 | 18.00 ms |
+| materials.sqlite3 Change Log 增长 | — | 400 行 |
+
+- Change Log 已包含素材、GT、池加入、池移除四类写入；仍只统计 materials.sqlite3，不代表 annotations.sqlite3 等其他 Owner。
+- 无历史可比基线，只报告绝对成本。
