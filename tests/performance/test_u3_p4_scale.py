@@ -609,6 +609,32 @@ def test_u3_p4_scale_measurement(tmp_path):
             original_reconcile = sync_module.reconcile
             original_apply = sync_module.apply_incremental_batch
             original_publish = sync_module.publish_ready
+            original_read_events = sync_module.read_events
+            original_cursor = sync_module._cursor
+
+            def timed_read_events(*args, **kwargs):
+                began = time.perf_counter()
+                try:
+                    return original_read_events(*args, **kwargs)
+                finally:
+                    ready_profile["event_read_ms"] = ready_profile.get(
+                        "event_read_ms", 0.0
+                    ) + (time.perf_counter() - began) * 1000
+                    ready_profile["event_read_calls"] = ready_profile.get(
+                        "event_read_calls", 0.0
+                    ) + 1
+
+            def timed_cursor(*args, **kwargs):
+                began = time.perf_counter()
+                try:
+                    return original_cursor(*args, **kwargs)
+                finally:
+                    ready_profile["cursor_read_ms"] = ready_profile.get(
+                        "cursor_read_ms", 0.0
+                    ) + (time.perf_counter() - began) * 1000
+                    ready_profile["cursor_read_calls"] = ready_profile.get(
+                        "cursor_read_calls", 0.0
+                    ) + 1
 
             def timed_apply(*args, **kwargs):
                 began = time.perf_counter()
@@ -663,6 +689,8 @@ def test_u3_p4_scale_measurement(tmp_path):
             sync_module.reconcile = timed_reconcile
             sync_module.apply_incremental_batch = timed_apply
             sync_module.publish_ready = timed_publish
+            sync_module.read_events = timed_read_events
+            sync_module._cursor = timed_cursor
         incremental_started = time.perf_counter()
         synchronized = synchronize_project(
             connection, project_dir=project, project_id=project_id,

@@ -694,4 +694,21 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 - 累计耗时 247.3 ms（跨全部场景）；
 - base_label 单场景 history 约 10.4 ms，usage 包含在其中。
 
-仍是全局累计，不是单场景 exclusive；后续需按场景重置或上下文标记。
+仍是全局累计，不是单场景 exclusive；后续需按场景重置或上下文标记。\n\n
+### H10 事件/游标分段（2026-11-29）
+
+31 事件、300 素材小夹具：
+
+| 阶段 | 耗时 | 调用 |
+|---|---:|---:|
+| Owner 事件读取 | 1.35 ms | 3 |
+| 游标读取 | 4.96 ms | 6 |
+| apply_incremental_batch | 55.4 ms | 3 |
+| publish_ready | 69.6 ms | 1 |
+| Owner 导出 | 24.7 ms | 1 |
+| PG target 读取 | 20.5 ms | 1 |
+| reconcile | 0.21 ms | 1 |
+| 同步总 | 125 ms | — |
+
+- 事件读取和游标读取占比很小；apply 其余（事务/应用/提交）和 publish 残余是主要未拆分部分。
+- 仍缺候选 SQL/计划、对象构造、最终复核及 20 万级复验。
