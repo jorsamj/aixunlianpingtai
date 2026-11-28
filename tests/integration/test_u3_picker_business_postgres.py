@@ -911,6 +911,67 @@ def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, clien
     assert selection_digest(sorted(api_ids)) == selection_digest(sorted(postgres_ids))
 
 
+def test_selection_reference_api_matches_confirmed_negative_role(
+    pg, tmp_path, client, monkeypatch,
+):
+    import app as app_module
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, _usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    algorithm = app_module.create_algorithm_asset(
+        project / "algorithms.json", {"name": "negative-triple-diff"}, app_module.now_iso(),
+    )
+    algorithm_id = str(algorithm["id"])
+    annotations = AnnotationRepository(project)
+    material = {
+        str(row["id"]): row
+        for row in MaterialRepository(project).get_many(["m006"])
+    }["m006"]
+    record = annotations.get("m006")
+    contract = {
+        "algorithm_id": algorithm_id, "effective_label_codes": ["fire"],
+        "task_negative_confirmations": [],
+    }
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity(
+            {**record, "content_sha256": material["content_sha256"], "id": "m006"},
+            contract,
+        )],
+        {"actor_id": "tester"},
+    )
+    sqlite_business, postgres_business = _providers(pg, project)
+    payload = {
+        "algorithm_asset_id": algorithm_id, "role": "train",
+        "labels": [], "train_labels": ["fire"], "train_image_ids": ["m000"],
+        "model": "yolo11n.pt", "framework": "ultralytics",
+        "history_policy": "include_history", "sample_role": "confirmed_negative",
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    context = selection_context(project.parent.parent, "p1", payload, "train")
+    api_ids = set(read_selection(project.parent.parent, receipt["selection_ref"], context))
+    filters = _filter(
+        algorithm_asset_id=algorithm_id, sample_role="confirmed_negative",
+        history_policy="include_history",
+    )
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    assert api_ids and "m006" in api_ids
+    assert api_ids == sqlite_ids == postgres_ids
+    assert selection_digest(sorted(api_ids)) == selection_digest(sorted(postgres_ids))
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
