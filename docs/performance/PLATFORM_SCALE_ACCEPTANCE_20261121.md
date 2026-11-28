@@ -802,4 +802,25 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | PostgreSQL | 160.34 ms | 966.06 ms | 6 |
 
 - session 计时覆盖 with read_session 的进入/退出，包含连接、事务与内部查询，不是 exclusive 连接成本。
-- session 调用同时包含 read_page 与候选流采样，不能直接与单次 p50 相减。
+- session 调用同时包含 read_page 与候选流采样，不能直接与单次 p50 相减。\n\n
+### J08 单条 SQL 耗时 Top（2026-11-29）
+
+通过测试侧 sqlite3 Cursor 代理统计，一次完整 P4_PROFILE=1 小规模运行：
+
+- SQL 总数 13,653；
+- 累计 SQL 耗时 3,730.3 ms。
+
+| SQL | 调用 | 累计耗时 |
+|---|---:|---:|
+| SELECT value FROM material_meta WHERE key=? | 2,212 | 1,027.0 ms |
+| SELECT value FROM annotation_meta WHERE key=? | 2,899 | 970.9 ms |
+| SELECT 1 FROM sqlite_master WHERE name='training_usage_meta' | 316 | 489.2 ms |
+| SELECT * FROM annotations WHERE image_id IN (...18) | 201 | 329.1 ms |
+| ATTACH DATABASE ? AS annotation_gt | 79 | 246.7 ms |
+| SELECT id,payload_json FROM materials WHERE id IN (...18) | 134 | 204.4 ms |
+
+结论：
+
+- 最大热点不是候选主查询，而是高频重复的 meta 键读取；
+- sqlite_master 存在性检查 316 次、ATTACH 79 次，连接/会话复用不足是强候选；
+- 这些是 SQL 执行时间，不含 Python 对象构造；代理统计本身有开销，不能当作绝对生产耗时。

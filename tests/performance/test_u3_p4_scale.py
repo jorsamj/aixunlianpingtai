@@ -226,18 +226,63 @@ def test_u3_p4_scale_measurement(tmp_path):
         )
         profile: dict[str, dict[str, float]] = {}
         usage_profile = {"ms": 0.0, "calls": 0}
-        sql_profile = {"count": 0}
+        sql_profile = {"count": 0, "ms": 0.0, "top": {}}
         if os.environ.get("P4_PROFILE") == "1":
             original_connect = sqlite3.connect
 
+            class _TimedCursor:
+                def __init__(self, cursor):
+                    self._cursor = cursor
+
+                def execute(self, statement, parameters=()):
+                    began = time.perf_counter()
+                    try:
+                        return self._cursor.execute(statement, parameters)
+                    finally:
+                        elapsed = (time.perf_counter() - began) * 1000
+                        sql_profile["count"] += 1
+                        sql_profile["ms"] += elapsed
+                        key = " ".join(str(statement).split())[:160]
+                        entry = sql_profile["top"].setdefault(
+                            key, {"ms": 0.0, "calls": 0},
+                        )
+                        entry["ms"] += elapsed
+                        entry["calls"] += 1
+
+                def executemany(self, statement, parameters):
+                    began = time.perf_counter()
+                    try:
+                        return self._cursor.executemany(statement, parameters)
+                    finally:
+                        elapsed = (time.perf_counter() - began) * 1000
+                        sql_profile["count"] += 1
+                        sql_profile["ms"] += elapsed
+                        key = " ".join(str(statement).split())[:160]
+                        entry = sql_profile["top"].setdefault(
+                            key, {"ms": 0.0, "calls": 0},
+                        )
+                        entry["ms"] += elapsed
+                        entry["calls"] += 1
+
+                def __iter__(self):
+                    return iter(self._cursor)
+
+                def __getattr__(self, name):
+                    return getattr(self._cursor, name)
+
+            class _TimedConnection(sqlite3.Connection):
+                def cursor(self, *args, **kwargs):
+                    return _TimedCursor(super().cursor(*args, **kwargs))
+
+                def execute(self, statement, parameters=()):
+                    return self.cursor().execute(statement, parameters)
+
+                def executemany(self, statement, parameters):
+                    return self.cursor().executemany(statement, parameters)
+
             def traced_connect(*args, **kwargs):
-                connection = original_connect(*args, **kwargs)
-                connection.set_trace_callback(
-                    lambda _statement: sql_profile.__setitem__(
-                        "count", sql_profile["count"] + 1,
-                    )
-                )
-                return connection
+                kwargs.setdefault("factory", _TimedConnection)
+                return original_connect(*args, **kwargs)
 
             sqlite3.connect = traced_connect
             for label, provider in (
@@ -499,6 +544,14 @@ def test_u3_p4_scale_measurement(tmp_path):
                 ) * 1000
             RESULT["layers"]["profile"] = profile
             RESULT["layers"]["usage_profile"] = usage_profile
+            RESULT["layers"]["sql_profile"] = {
+                "count": sql_profile["count"], "ms": round(sql_profile["ms"], 3),
+                "top": sorted(
+                    ({"statement": key, **value}
+                     for key, value in sql_profile["top"].items()),
+                    key=lambda row: row["ms"], reverse=True,
+                )[:10],
+            }
             sqlite3.connect = original_connect
         rss_samples.append(_rss_mb())
 
