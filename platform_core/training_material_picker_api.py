@@ -2363,6 +2363,8 @@ def training_material_picker_router(
                 if len(repository.get_many(positive)) != len(positive):
                     raise ValueError('正样本已变化，请重新选择')
             test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
+            if positive_extra and set(positive_extra).intersection(negatives):
+                raise ValueError('补充正样本不能与负样本重叠')
             if set(test_ids).intersection(chain(positive, negatives)):
                 raise ValueError('独立 Test 与训练素材不能重叠')
             scope = json.dumps({'kind':'train_union','positive_ref':reference,

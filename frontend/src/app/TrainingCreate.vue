@@ -130,7 +130,9 @@ async function loadSource(epoch=loadEpoch){
  const candidates=view.candidate_set!.material_ids;
  if(draft.trainSelectionRef){
   if(candidates.length>2000)throw new Error('来源补充素材超过2000张，请先在来源范围筛选后再补数');
-  const next={ids:candidates,reference:draft.trainSelectionRef,count:positive.value.count};
+  const sourcePositiveRef=positive.value.reference||'';
+  if(!sourcePositiveRef)throw new Error('当前草稿缺少独立正样本引用，请重新选择正样本组后再补数');
+  const next={ids:candidates,reference:sourcePositiveRef,count:positive.value.count};
   const value=await mergeSelections(next,negative.value);
   if(epoch!==loadEpoch)return;
   const positiveRef=value.positiveReference||(!negative.value.count?value.reference:'');
