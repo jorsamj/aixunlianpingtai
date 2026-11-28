@@ -387,6 +387,7 @@ def test_u3_p4_scale_measurement(tmp_path):
             "sparse_person": business_query(labels=("person",)),
             "no_match": business_query(labels=("does-not-exist",)),
             "deferred": business_query(count_mode="deferred"),
+            "count_only": business_query(page=1, page_size=10),
             "deep_page": business_query(page=100),
             "history_excluded": business_query(history="new_for_algorithm"),
             "test_role": business_query(usage_role="test", usage_state="test_reserved"),

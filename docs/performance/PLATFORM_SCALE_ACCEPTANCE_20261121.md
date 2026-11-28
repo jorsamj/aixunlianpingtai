@@ -758,4 +758,14 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 | deep_page | 531 |
 
 - 计数包含 SQLite Provider 与场景采样内的全部 SQLite 调用；不是 PostgreSQL 语句数。
-- 只证明语句数量，不包含查询计划、单条 SQL 耗时或对象构造成本。
+- 只证明语句数量，不包含查询计划、单条 SQL 耗时或对象构造成本。\n\n
+### J08 count-only 触发探查（2026-11-29）
+
+新增 count_only 场景（page_size=10，300 素材夹具）后实测：
+
+- evaluate 3 次；
+- candidate rows 54；
+- materialized_batches 3；
+- count_only_batches 0。
+
+说明当前夹具的总候选/分页路径未触发 count-only 分支；不能据此证明 receipt-id 集合移除的收益。需要中规模夹具或真实 exact 分页条件复验。
