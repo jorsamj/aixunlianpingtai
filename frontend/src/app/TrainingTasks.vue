@@ -420,11 +420,25 @@ function elapsedHint(row:TrainingTask){
   if(Date.now()-Date.parse(row.started_at)<0)return '服务端开始时间晚于当前时间，暂不推算';
   return '开始至本次读取的自然经过时间，含排队后等待与暂停，非已确认有效训练时长';
 }
+function progressText(row:TrainingTask){
+  const progress=Number(row.progress_percent);
+  return Number.isFinite(progress)?`${Math.round(progress)}%`:'未提供';
+}
+function durationText(seconds:number){
+  const total=Math.max(0,Math.round(seconds));
+  const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60);
+  return hours?`${hours} 小时 ${minutes} 分`:`${minutes} 分`;
+}
 function eta(row:TrainingTask){
   if(TERMINAL_STATUSES.includes(row.status))return '不适用（已结束）';
   if(['QUEUED','WAITING_RESOURCE'].includes(row.status))return '不适用（尚未开始训练）';
   if(row.status==='PAUSED')return '暂停中';
-  return '待估算（后端未提供可信 ETA）';
+  const progress=Number(row.progress_percent);
+  if(!row.started_at||!Number.isFinite(progress)||progress<=0||progress>=100)
+    return '待估算（后端未提供可信 ETA）';
+  const elapsed=(Date.now()-Date.parse(row.started_at))/1000;
+  if(!Number.isFinite(elapsed)||elapsed<0)return '待估算（开始时间无效）';
+  return `约 ${durationText(elapsed*(100-progress)/progress)}（按当前进度线性估算）`;
 }
 function canStop(row:TrainingTask) {
   return row.kind==='TRAINING' && ['QUEUED','WAITING_RESOURCE','RUNNING','PAUSED'].includes(row.status) &&
