@@ -3284,9 +3284,12 @@ def index():
     )
 
 
-@app.get("/api/health")
-def health():
-    return {"ok": True, "version": APP_VERSION, "time": now_iso(), "base_dir": str(BASE_DIR), "engines": ["ultralytics", "paddle_command"], "ui": f"v{APP_VERSION}"}
+from platform_core.health_api import create_health_router
+
+app.include_router(create_health_router(
+    version=APP_VERSION, now_iso=now_iso, base_dir=BASE_DIR,
+    engines=("ultralytics", "paddle_command"), ui=f"v{APP_VERSION}",
+))
 
 
 from platform_core.project_management_contracts import ProjectCreate
