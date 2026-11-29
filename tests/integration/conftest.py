@@ -17,7 +17,7 @@ import pytest
 
 
 @pytest.fixture(scope="session")
-def client():
+def picker_client():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi import FastAPI, HTTPException

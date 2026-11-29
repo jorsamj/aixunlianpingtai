@@ -879,7 +879,7 @@ def test_browse_mode_keeps_the_real_confirmation_role(tmp_path):
     assert "m001" in matched and matched["m001"].confirmation_receipt
 
 
-def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, client, monkeypatch):
+def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, picker_client, monkeypatch):
     from platform_core.training_selection_reference import read_selection, selection_context
 
     project, _usage = _business_project(tmp_path)
@@ -897,7 +897,7 @@ def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, clien
         "model": "yolo11n.pt", "framework": "ultralytics",
         "history_policy": "include_history", "sample_role": "positive",
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
@@ -917,7 +917,7 @@ def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, clien
 
 
 def test_selection_reference_api_matches_confirmed_negative_role(
-    pg, tmp_path, client, monkeypatch,
+    pg, tmp_path, picker_client, monkeypatch,
 ):
     from platform_core.training_selection_reference import read_selection, selection_context
 
@@ -968,7 +968,7 @@ def test_selection_reference_api_matches_confirmed_negative_role(
         "model": "yolo11n.pt", "framework": "ultralytics",
         "history_policy": "include_history", "sample_role": "confirmed_negative",
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
@@ -988,7 +988,7 @@ def test_selection_reference_api_matches_confirmed_negative_role(
 
 
 def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admission(
-    pg, tmp_path, client, monkeypatch,
+    pg, tmp_path, picker_client, monkeypatch,
 ):
 
     project, _usage = _business_project(tmp_path)
@@ -1014,7 +1014,7 @@ def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admissi
         "model": "yolo11n.pt", "framework": "ultralytics",
         "history_policy": "include_history", "sample_role": "pending_review",
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
@@ -1025,7 +1025,7 @@ def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admissi
 
 
 def test_selection_reference_api_matches_target_algorithm_pool(
-    pg, tmp_path, client, monkeypatch,
+    pg, tmp_path, picker_client, monkeypatch,
 ):
     from platform_core.training_selection_reference import read_selection, selection_context
 
@@ -1049,7 +1049,7 @@ def test_selection_reference_api_matches_target_algorithm_pool(
         "negative_pool_only": True, "history_policy": "include_history",
         "model": "yolo11n.pt", "framework": "ultralytics",
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
@@ -1063,7 +1063,7 @@ def test_selection_reference_api_matches_target_algorithm_pool(
 
 
 def test_reserved_test_is_browsable_but_not_train_freezable(
-    pg, tmp_path, client, monkeypatch,
+    pg, tmp_path, picker_client, monkeypatch,
 ):
     from platform_core.training_selection_reference import read_selection, selection_context
 
@@ -1091,7 +1091,7 @@ def test_reserved_test_is_browsable_but_not_train_freezable(
         "labels": [], "train_labels": ["fire"], "usage_state": "test_reserved",
         "history_policy": "include_history", "browse_only": True,
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
@@ -1102,7 +1102,7 @@ def test_reserved_test_is_browsable_but_not_train_freezable(
 
 
 def test_selection_reference_api_matches_history_qualification(
-    pg, tmp_path, client, monkeypatch,
+    pg, tmp_path, picker_client, monkeypatch,
 ):
     from platform_core.training_selection_reference import read_selection, selection_context
 
@@ -1129,7 +1129,7 @@ def test_selection_reference_api_matches_history_qualification(
         "labels": [], "train_labels": ["fire"],
         "history_policy": "new_for_algorithm",
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
@@ -1149,7 +1149,7 @@ def test_selection_reference_api_matches_history_qualification(
 
 
 def test_selection_reference_api_matches_retired_material(
-    pg, tmp_path, client, monkeypatch,
+    pg, tmp_path, picker_client, monkeypatch,
 ):
     from platform_core.annotation_repository import AnnotationRepository
     from platform_core.training_selection_reference import read_selection, selection_context
@@ -1170,7 +1170,7 @@ def test_selection_reference_api_matches_retired_material(
         "labels": [], "train_labels": ["fire"],
         "history_policy": "include_history",
     }
-    response = client.post(
+    response = picker_client.post(
         "/api/v62/projects/p1/training-materials/selection-reference",
         json=payload,
     )
