@@ -159,10 +159,11 @@ async function toggleMapping(row:{key:string;enabled:boolean}){
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{saving.value=false}
 }
-const mappingEdit=ref<{key:string;platform:string;chip:string;chips:string}|null>(null),mappingSaving=ref(false);
+const mappingEdit=ref<{key:string;platform:string;chip:string;chips:string;revision:number;catalogRevision?:number}|null>(null),mappingSaving=ref(false);
 function editMapping(row:{key:string}){
  const current=publish.value?.config?.target_mappings?.[row.key]||{};
- mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||''),chips:JSON.stringify(current.chip_mappings||{},null,2)};
+ const config=publish.value?.config||{};
+ mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||''),chips:JSON.stringify(current.chip_mappings||{},null,2),revision:Number(config.mapping_revision||0),catalogRevision:typeof (config as {catalog_revision?:unknown}).catalog_revision==='number'?(config as {catalog_revision:number}).catalog_revision:undefined};
 }
 async function saveMappingEdit(){
  if(!mappingEdit.value||mappingSaving.value||!publish.value?.config)return;
@@ -171,7 +172,8 @@ async function saveMappingEdit(){
  try{
   let chipMappings:Record<string,string>;
   try{const parsed=JSON.parse(edit.chips||'{}');if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.values(parsed).some(value=>typeof value!=='string'))throw new Error('芯片绑定必须是本地ID到远端ID的字符串对象');chipMappings=parsed as Record<string,string>;}catch(e){throw new Error(`芯片绑定 JSON 无效：${e instanceof Error?e.message:'格式错误'}`)}
-  const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim(),chip_mappings:chipMappings}}};
+  const body:Record<string,unknown>={expected_revision:edit.revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim(),chip_mappings:chipMappings}}};
+  if(edit.catalogRevision!==undefined)body.expected_catalog_revision=edit.catalogRevision;
   const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
   notice.value=`映射 ${edit.key} 的目标与芯片编码已保存。`;mappingEdit.value=null;loadPublish();
