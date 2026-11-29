@@ -67,8 +67,8 @@ async function loadSecondVersions(value?:unknown){
 function clearPending(){
   if(pendingCreations.value.some(row=>row.status==='PENDING')){error.value='仍有未核验(UNKNOWN/PENDING)身份，不能清除为已处理';return}
   const wasCorrupt=pendingCorrupt.value;
+  try{sessionStorage.removeItem(pendingKey)}catch{error.value='无法清除持久化的待核验记录；内存状态保持锁定，请修复存储后重试';return}
   pendingCreations.value=[];pendingCorrupt.value=false;
-  try{sessionStorage.removeItem(pendingKey)}catch{}
   error.value=wasCorrupt?'已清除损坏的本地记录；这不证明原创建已核验。':'已清除已确认未创建的记录；未自动重放任何创建。';
 }
 function chooseInspectImages(event:Event){const input=event.target as HTMLInputElement;inspectImages.value=Array.from(input.files||[]);}
