@@ -2346,7 +2346,7 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
     assert frozen_test == set(payload["test_image_ids"])
 
 
-@pytest.mark.parametrize('batch_size', [20_000, 30_000])
+@pytest.mark.parametrize('batch_size', [20_000, 30_000, 300])
 def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
     client, seeded_project, monkeypatch, batch_size,
 ):
