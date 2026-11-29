@@ -1013,6 +1013,46 @@ def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admissi
     assert response.json()["count"] == 1
 
 
+def test_selection_reference_api_matches_target_algorithm_pool(
+    pg, tmp_path, client, monkeypatch,
+):
+    import app as app_module
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, _usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    sqlite_business, postgres_business = _providers(pg, project)
+    filters = BusinessFilter(
+        base=PickerFilter(labels=("fire",), negative_pool_only=True),
+        label_codes=("fire",), algorithm_asset_id=ALGORITHM,
+        history_policy="include_history",
+    )
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    payload = {
+        "algorithm_asset_id": ALGORITHM, "role": "train",
+        "labels": ["fire"], "train_labels": ["fire"],
+        "negative_pool_only": True, "history_policy": "include_history",
+        "model": "yolo11n.pt", "framework": "ultralytics",
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    context = selection_context(project.parent.parent, "p1", payload, "train")
+    api_ids = set(read_selection(
+        project.parent.parent, response.json()["selection_ref"], context,
+    ))
+    assert "m004" in api_ids
+    assert api_ids == sqlite_ids == postgres_ids
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,

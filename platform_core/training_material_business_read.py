@@ -389,8 +389,13 @@ class BusinessReadProvider:
         return self.picker.snapshot_context(self.project_id)
 
     def _base_query(self, query: BusinessQuery, *, cursor: str | None) -> PickerQuery:
+        base = query.filters.base
+        if query.filters.algorithm_asset_id and not base.algorithm_asset_id:
+            # The business target must reach the picker pool predicate; otherwise
+            # pool-only reads silently fall back to the project-wide pool.
+            base = replace(base, algorithm_asset_id=query.filters.algorithm_asset_id)
         return PickerQuery(
-            project_id=query.project_id, filters=query.filters.base,
+            project_id=query.project_id, filters=base,
             sort_order=query.sort_order, count_mode="deferred", page=None,
             page_size=MAX_PAGE_SIZE, cursor=cursor, include_payload=True,
             include_annotations=False, verify_owner=query.verify_owner,

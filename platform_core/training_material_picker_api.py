@@ -2407,6 +2407,7 @@ def training_material_picker_router(
             if not str(body.get('algorithm_asset_id') or ''):raise ValueError('请选择目标算法')
             before=selection_context(data_dir(),project_id,body,role)
             filters,_=_usage_filters(repository,{**body,'browse_only':False})
+            filters=_pool_filters(repository,filters)
             labels=_normalize_labels(body.get('labels'))
             query=str(body.get('query') or '').strip()
             selected_role=str(body.get('sample_role') or '')
