@@ -1,6 +1,7 @@
 import pytest
 
-from platform_core.model_conversion_quality import compare_detections
+from platform_core.model_conversion_quality import compare_detections, compare_letterboxed_detections
+from platform_core.letterbox_geometry import boxes_to_letterbox, letterbox_transform
 
 
 def _row(label, x1, y1, x2, y2, confidence=0.9):
@@ -60,3 +61,16 @@ def test_invalid_boxes_and_threshold_fail_closed():
         compare_detections([_row("fire", 10, 0, 0, 10)], [])
     with pytest.raises(ValueError):
         compare_detections([], [], iou_threshold=0)
+
+
+def test_letterboxed_candidate_is_compared_in_original_coordinates():
+    reference = [_row("fire", 10, 5, 90, 45)]
+    transform = letterbox_transform(100, 50, 64, 64)
+    candidate = boxes_to_letterbox(reference, transform)
+    report = compare_letterboxed_detections(
+        reference, candidate,
+        source_width=100, source_height=50, input_width=64, input_height=64,
+    )
+    assert report["matched"] == 1
+    assert report["coordinate_space"] == "ORIGINAL_IMAGE"
+    assert report["letterbox"]["padding"] == [0, 16]

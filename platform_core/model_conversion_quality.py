@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from .letterbox_geometry import boxes_from_letterbox, letterbox_transform
+
 
 def _box(row: Mapping[str, Any]) -> tuple[float, float, float, float]:
     values = tuple(row.get(key) for key in ("x1", "y1", "x2", "y2"))
@@ -122,3 +124,36 @@ def compare_detections(
         "per_class": dict(sorted(per_class.items())),
         "hardware_status": "HARDWARE_PENDING",
     }
+
+
+def compare_letterboxed_detections(
+    reference: Sequence[Mapping[str, Any]],
+    candidate: Sequence[Mapping[str, Any]],
+    *,
+    source_width: int,
+    source_height: int,
+    input_width: int,
+    input_height: int,
+    iou_threshold: float = 0.5,
+    label_key: str = "label",
+    confidence_key: str = "confidence",
+) -> dict[str, Any]:
+    """Map candidate boxes back from the model input space, then compare."""
+    transform = letterbox_transform(source_width, source_height, input_width, input_height)
+    restored = boxes_from_letterbox(candidate, transform)
+    report = compare_detections(
+        reference,
+        restored,
+        iou_threshold=iou_threshold,
+        label_key=label_key,
+        confidence_key=confidence_key,
+    )
+    report["coordinate_space"] = "ORIGINAL_IMAGE"
+    report["letterbox"] = {
+        "source": [transform.source_width, transform.source_height],
+        "input": [transform.target_width, transform.target_height],
+        "scale": transform.scale,
+        "resized": [transform.resized_width, transform.resized_height],
+        "padding": [transform.pad_x, transform.pad_y],
+    }
+    return report
