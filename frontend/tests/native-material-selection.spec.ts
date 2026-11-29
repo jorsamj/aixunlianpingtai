@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('material selection supports invert page and exclude page selected',async({page})=>{
-  const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[]});
+  const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[],dataset_id:'ds-fire',source_batch_id:'batch-7'});
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -17,6 +17,7 @@ test('material selection supports invert page and exclude page selected',async({
   });
   await page.goto('/app/#/projects/p/materials');
   await expect(page.getByText('m1.png')).toBeVisible();
+  await expect(page.getByText('数据集 ds-fire · 批次 batch-7').first()).toBeVisible();
   await page.getByLabel('素材名称').fill('m1');
   await page.getByRole('button',{name:'重置筛选'}).click();
   await expect(page.getByLabel('素材名称')).toHaveValue('');
