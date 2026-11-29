@@ -182,3 +182,27 @@ def test_storage_rescan_agent_creation_freezes_baseline_and_uses_portable_contra
     store = RescanCandidateStore(manifest)
     assert store.meta("baseline_complete") is True
     assert store.meta("source_fingerprint")
+
+
+def test_storage_source_delete_accepts_a_manifest_bound_retirement_proof(client, tmp_path):
+    from platform_core.storage.source_repository import storage_source_config_digest
+
+    source_id = "local_" + uuid.uuid4().hex[:8]
+    root = tmp_path / "manifest-source"
+    created = client.post("/api/v61/storage-sources", json={
+        "id": source_id, "name": "manifest source", "type": "local",
+        "config": {"root": str(root)}, "enabled": True,
+    })
+    assert created.status_code == 201, created.text
+    source = app_module.storage_source_repository().get(source_id)
+    manifest = {
+        "source_id": source_id,
+        "config_digest": storage_source_config_digest(source),
+        "objects": [{"object_key": "objects/empty", "status": "RETIRED"}],
+    }
+    deleted = client.request(
+        "DELETE", f"/api/v61/storage-sources/{source_id}",
+        json={"retirement_manifest": manifest},
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["physical_retirement"]["status"] == "RETIRED"

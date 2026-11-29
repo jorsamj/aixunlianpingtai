@@ -17,3 +17,7 @@ class StorageSourceUpdateReq(BaseModel):
     credentials: Optional[Dict[str, str]] = None
     clear_credentials: bool = False
     enabled: Optional[bool] = None
+
+
+class StorageSourceDeleteReq(BaseModel):
+    retirement_manifest: Optional[Dict[str, Any]] = None

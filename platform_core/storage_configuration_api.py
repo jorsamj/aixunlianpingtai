@@ -1,8 +1,8 @@
 """HTTP adapters registered at their original positions to retain matching order."""
-from typing import Callable
+from typing import Callable, Optional
 from fastapi import APIRouter
 from .storage_configuration_service import StorageConfigurationService
-from .storage_configuration_contracts import StorageSourceCreateReq, StorageSourceUpdateReq
+from .storage_configuration_contracts import StorageSourceCreateReq, StorageSourceDeleteReq, StorageSourceUpdateReq
 
 
 
@@ -30,7 +30,10 @@ def create_storage_configuration_router_1(service: Callable[[], StorageConfigura
         return service().test_storage_source(source_id)
 
     @router.delete('/api/v61/storage-sources/{source_id}')
-    def delete_storage_source(source_id: str):
-        return service().delete_storage_source(source_id)
+    def delete_storage_source(source_id: str, payload: Optional[StorageSourceDeleteReq] = None):
+        return service().delete_storage_source(
+            source_id,
+            retirement_manifest=payload.retirement_manifest if payload else None,
+        )
 
     return router

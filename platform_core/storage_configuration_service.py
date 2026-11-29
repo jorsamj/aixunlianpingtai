@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Any, Callable
 from fastapi import HTTPException
 from .storage_configuration_contracts import StorageSourceCreateReq, StorageSourceUpdateReq
-from .storage_source_delete_evidence import DeleteEvidenceError, collect_reference_evidence
+from .storage_source_delete_evidence import (
+    DeleteEvidenceError,
+    collect_reference_evidence,
+    retirement_manifest_probe,
+    validate_physical_retirement,
+)
 
 import uuid
 import sqlite3
@@ -188,7 +193,7 @@ class StorageConfigurationService:
             "source": self.dependencies._public_storage_source(repository.get(source_id)),
         }
 
-    def delete_storage_source(self, source_id: str):
+    def delete_storage_source(self, source_id: str, *, retirement_manifest: dict | None = None):
         repository = self.dependencies.storage_source_repository()
         # Match update_source's existing canonical lifecycle fence. In-flight
         # final Material commits and destructive source retirement must serialize.
@@ -219,6 +224,17 @@ class StorageConfigurationService:
                         f"外部发布资产 {references['publication_references']}"
                     ),
                 )
+            physical = {"status": "NOT_CHECKED"}
+            if retirement_manifest is not None:
+                try:
+                    physical = validate_physical_retirement(
+                        source, retirement_manifest_probe(source, retirement_manifest),
+                    )
+                except DeleteEvidenceError as error:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"存储退役证明无效：{error}",
+                    ) from error
             try:
                 repository.delete(source_id)
             except StorageSourceOperationBlocked as error:
@@ -229,4 +245,4 @@ class StorageConfigurationService:
             # material. Keep deletion within the fence to prevent reuse races.
             if source.secret_ref:
                 self.dependencies.storage_credentials().delete(source.secret_ref)
-        return {"ok": True, "deleted_id": source_id}
+        return {"ok": True, "deleted_id": source_id, "physical_retirement": physical}
