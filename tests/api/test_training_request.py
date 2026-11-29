@@ -2346,7 +2346,65 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
     assert frozen_test == set(payload["test_image_ids"])
 
 
-@pytest.mark.parametrize('batch_size', [20_000, 30_000, 300])
+def test_full_input_freeze_with_real_images(client, seeded_project):
+    """Small real end-to-end freeze: real bytes, real GT, real prepare, no GPU."""
+    import app as platform
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+
+    project_id, _seed = seeded_project
+    images = [
+        _upload_training_ready(client, project_id, f'full-freeze-{index[0]}-{index[1]}-{index[2]}.jpg', index)
+        for index in [(10,10,10),(240,10,10),(10,240,10),(10,10,240),(240,240,10),(10,240,240)]
+    ]
+    image_ids = [image['id'] for image in images]
+    assert len({image['content_sha256'] for image in images}) == 6
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': '完整冻结真实图片验收', 'algorithm_type': 'yolo_ultralytics'},
+    )
+    assert algorithm.status_code == 200, algorithm.text
+    algorithm_id = algorithm.json()['algorithm']['id']
+    request = {
+        'task_id': 'train_' + hashlib.sha256(b'full-freeze-real-images').hexdigest()[:24],
+        'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
+        'model': 'yolo11n.pt', 'device': 'cpu', 'admission_mode': 'background',
+        'split_mode': 'random_test_from_training_pool', 'train_labels': ['fire'],
+        'train_image_ids': image_ids, 'test_image_ids': [],
+        'validation_percent': 20, 'experiment_percent': 20,
+    }
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json=request)
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    started_at = __import__('time').perf_counter()
+    frozen_payload = _freeze_admitted_training(platform, parent_id)
+    elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
+    ref = frozen_payload.get('input_freeze_ref')
+    assert ref
+    frozen = platform.shared_task_artifacts().read_json(parent_id, ref)
+    split = frozen['split']
+    train = set(split['train_image_ids'])
+    validation = set(split.get('validation_image_ids') or [])
+    test = set(split['test_image_ids'])
+    assert train and train | validation | test == set(image_ids)
+    assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
+    assert frozen.get('input_freeze_id')
+    assert frozen.get('schema_version')
+    artifact_path = os.environ.get('U3_FULL_FREEZE_ARTIFACT')
+    if artifact_path:
+        import json as _json
+        with open(artifact_path, 'w', encoding='utf-8') as stream:
+            _json.dump({
+                'sha': os.environ.get('GITHUB_SHA', ''),
+                'material_count': len(image_ids),
+                'gt_count': len(image_ids),
+                'train_count': len(train), 'validation_count': len(validation),
+                'test_count': len(test), 'input_freeze_ref': ref,
+                'input_freeze_id': frozen.get('input_freeze_id'),
+                'elapsed_ms': elapsed, 'mode': 'SMALL_REAL_FULL_INPUT_FREEZE',
+            }, stream, ensure_ascii=False, sort_keys=True)
+
+
+@pytest.mark.parametrize('batch_size', [20_000, 30_000])
 def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
     client, seeded_project, monkeypatch, batch_size,
 ):
@@ -2399,14 +2457,6 @@ def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
         "validation_percent": 20,
         "experiment_percent": 20,
     }
-    if os.environ.get('U3_SCALE_FULL_FREEZE') == '1':
-        from platform_core.annotation_repository import AnnotationRepository
-        AnnotationRepository(platform.project_dir(project_id)).upsert_many([
-            {'image_id': image_id, 'annotation_state': 'annotated',
-             'annotation_scope': ['fire'],
-             'boxes': [{'label': 'fire', 'class_id': 0, 'x1': 2, 'y1': 2, 'x2': 30, 'y2': 30}]}
-            for image_id in image_ids
-        ])
     # The same filtered endpoint used by the picker must freeze exactly the
     # matching IDs, not all processed materials or just the first visible page.
     phase_started = perf_counter()

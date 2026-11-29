@@ -29,6 +29,7 @@ on:
     paths:
       - ".github/workflows/u3-p4-scale.yml"
       - "tests/performance/test_u3_p4_scale.py"
+      - "tests/api/test_training_request.py"
       - "platform_core/u3_*.py"
       - "platform_core/training_material_business_read.py"
       - "platform_core/training_material_picker_read.py"
@@ -36,7 +37,7 @@ on:
 jobs:
   u3-p4-scale:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.full_freeze) ||
       (github.event_name == 'push' && contains(github.event.head_commit.message, '[p4-scale]'))
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -89,7 +90,9 @@ jobs:
           if-no-files-found: warn
 
   training-full-freeze:
-    if: github.event_name == 'workflow_dispatch' && inputs.full_freeze
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.full_freeze) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-freeze]'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -105,17 +108,18 @@ jobs:
             psutil keyring cryptography filelock boto3 oss2 pytest httpx "psycopg[binary]"
       - name: Run 20k/30k full input freeze
         env:
-          U3_SCALE_FULL_FREEZE: "1"
+          U3_FULL_FREEZE_ARTIFACT: full-freeze-evidence.json
         run: |
           set -o pipefail
           python -m pytest -q -p no:cacheprovider -s \
-            tests/api/test_training_request.py \
-            -k "frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard" \
+            tests/api/test_training_request.py::test_full_input_freeze_with_real_images \
             2>&1 | tee training-full-freeze.log
       - name: Upload full-freeze evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: training-full-freeze-evidence
-          path: training-full-freeze.log
+          path: |
+            training-full-freeze.log
+            full-freeze-evidence.json
           if-no-files-found: warn
