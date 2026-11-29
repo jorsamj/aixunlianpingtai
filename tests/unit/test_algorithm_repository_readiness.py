@@ -242,7 +242,11 @@ def test_no_module_defines_the_same_class_method_twice():
 
 def test_stale_admission_cannot_release_the_barrier(tmp_path):
     """Only a verified settlement may release, and only at its own generation."""
-    from platform_core.algorithm_repository import write_authority_barrier
+    from platform_core.algorithm_repository import (
+        admission_record_path,
+        admission_switch_lock,
+        write_authority_barrier,
+    )
 
     path = _legacy_project(tmp_path, rows=[])
     repository = open_algorithm_repository(path)
@@ -299,7 +303,11 @@ def test_stale_admission_cannot_release_the_barrier(tmp_path):
 
 def test_barrier_uses_the_same_switch_lock_as_a_custom_admission(tmp_path):
     """A project must never end up with two lock identities."""
-    from platform_core.algorithm_repository import write_authority_barrier
+    from platform_core.algorithm_repository import (
+        admission_record_path,
+        admission_switch_lock,
+        write_authority_barrier,
+    )
 
     path = _legacy_project(tmp_path, rows=[])
     custom = tmp_path / "custom-admission" / "cutover_admission.json"
@@ -309,6 +317,6 @@ def test_barrier_uses_the_same_switch_lock_as_a_custom_admission(tmp_path):
         path, project_id="p", phase="POSTGRES_ACTIVE", writer_generation=1,
         record_path=custom,
     ) is True
-    assert custom.with_name(custom.name + ".switch.lock").is_file()
+    assert admission_switch_lock(custom).lock_file == str(custom) + ".switch.lock"
     default = admission_record_path(path)
-    assert not default.with_name(default.name + ".switch.lock").is_file()
+    assert admission_switch_lock(custom).lock_file != admission_switch_lock(default).lock_file
