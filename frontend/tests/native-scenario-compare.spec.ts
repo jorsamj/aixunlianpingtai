@@ -37,6 +37,7 @@ test('A/B comparison joins both sides of one batch item',async({page})=>{
   await expect(dialog).toContainText('91.0%');
   await expect(dialog).toContainText('82.0%');
   await expect(dialog).toContainText('检测数量：A=1 / B=2 · 差值 1');
+  await expect(dialog).toContainText('类别差异：B 独有 fire');
   await expect(dialog.getByAltText('检测结果图')).toHaveCount(2);
   await expect(dialog.locator('span[style*="position: absolute"]')).toHaveCount(3);
   await dialog.getByRole('button',{name:'下一张'}).click();
