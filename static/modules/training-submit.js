@@ -73,7 +73,7 @@ export function trainingModePreset(mode, hasPrevious = false) {
   switch (String(mode || 'full')) {
     case 'quick': return {epochs: iteration ? 20 : 30, imgsz: 640};
     case 'complex': return {epochs: iteration ? 150 : 250, imgsz: 800};
-    case 'full': return {epochs: iteration ? 80 : 150, imgsz: 640};
+    case 'full': return {epochs: 250, imgsz: 800};
     default: return null;
   }
 }
