@@ -20,4 +20,16 @@ test('full training mode keeps the required default epochs and image size',async
   expect(payload.epochs).toBe(250);
   expect(payload.imgsz).toBe(800);
   expect(payload.workers).toBe(12);
+  const referencePayload=await page.evaluate(async()=>{
+    const submit=await import('/static/modules/training-submit.js');
+    const draftModule=await import('/static/modules/training-draft.js');
+    return submit.buildTrainingStartPayload({
+      draft:{trainingMode:'full',algorithmId:'algo-1',baseVersionId:'',materialIds:[],trainSelectionRef:'selected-ref',trainSelectionCount:25000,splitMode:'independent_test_set',testMaterialIds:['test-1'],newLabelCodes:['fire'],validationPercent:20,config:{model:'yolo11n.pt'},resource:{}},
+      target:{id:'target-1',framework:'ultralytics',type:'local',base_model:'yolo11n.pt'},
+      algorithm:{key:'algo-1',base_model:'yolo11n.pt'},
+      trainingDraftToRequest:draftModule.trainingDraftToRequest,
+    });
+  });
+  expect(referencePayload.train_selection_ref).toBe('selected-ref');
+  expect(referencePayload.train_image_ids).toEqual([]);
 });
