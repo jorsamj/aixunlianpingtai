@@ -2504,13 +2504,20 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     assert not (set(excluded_ids) & (train | validation | test))
     assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
     assert frozen.get('input_freeze_id') and frozen.get('schema_version')
+    review = frozen.get('duplicate_review') or {}
+    assert set(review.get('excluded_image_ids') or []) == set(excluded_ids)
+    assert set(review.get('original_train_image_ids') or []) == set(pool_ids) | set(excluded_ids)
+    assert set(review.get('original_test_image_ids') or []) == set(test_ids)
+    assert review.get('material_revision') == request['duplicate_review']['material_revision']
+    assert review.get('annotation_revision') == request['duplicate_review']['annotation_revision']
     elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
     digest = lambda values: hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
     evidence = {
         'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
         'batch_size': batch_size, 'total_material_count': len(rows), 'requested_train_pool_count': len(pool_ids),
-        'gt_count': len(rows), 'negative_count': len(negative_ids), 'excluded_count': len(excluded_ids),
-        'excluded_digest': digest(excluded_ids),
+        'gt_count': len(rows), 'negative_count': len(negative_ids),
+        'original_candidate_count': len(review['original_train_image_ids']), 'duplicate_review_present': True,
+        'excluded_count': len(review['excluded_image_ids']), 'excluded_digest': digest(review['excluded_image_ids']),
         'selected_train_count': len(train) + len(validation),
         'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
         'handler_run_status': status.value,

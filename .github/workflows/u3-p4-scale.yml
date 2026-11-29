@@ -133,6 +133,8 @@ jobs:
               assert data['total_material_count'] >= data['requested_train_pool_count'] >= 1, path
               assert data['train_count'] > 0 and data['validation_count'] > 0 and data['test_count'] > 0, path
               assert data['negative_count'] >= 1 and data['excluded_count'] >= 1, path
+              assert data.get('duplicate_review_present') is True, path
+              assert data['original_candidate_count'] == size + 1, path
               assert data['total_material_count'] == size + 3, path
               assert data['requested_train_pool_count'] == size, path
               assert data['selected_train_count'] == data['train_count'] + data['validation_count'], path
