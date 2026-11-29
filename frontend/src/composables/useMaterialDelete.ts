@@ -97,9 +97,12 @@ export function useMaterialDelete(options: {
       id_digest: typeof value.id_digest === 'string' ? value.id_digest : undefined,
     };
   }
+  function readRecordState(): {ok: boolean; record: RecoveryRecord | null} {
+    try { return {ok: true, record: parseRecord(localStorage.getItem(storageKey()))}; }
+    catch { return {ok: false, record: null}; }
+  }
   function readRecord(): RecoveryRecord | null {
-    try { return parseRecord(localStorage.getItem(storageKey())); }
-    catch { return null; }
+    return readRecordState().record;
   }
   function syncPending() {
     let raw: string | null = null;
@@ -125,7 +128,9 @@ export function useMaterialDelete(options: {
   function writeRecord(
     planId: string, mode: DeleteMode, count: number, imageId?: string, idDigest?: string,
   ): boolean {
-    const current = readRecord();
+    const currentState = readRecordState();
+    if (!currentState.ok) return false;
+    const current = currentState.record;
     if (current && current.plan_id !== planId) return false;
     try {
       localStorage.setItem(storageKey(), JSON.stringify({
