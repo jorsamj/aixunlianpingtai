@@ -52,3 +52,17 @@ def test_preflight_refuses_an_unbounded_project_scan(tmp_path):
     assert result["status"] == "BLOCKED"
     assert "PROJECT_SCAN_UNBOUNDED:2" in result["blockers"]
     assert result["writes_performed"] is False
+
+
+def test_preflight_rejects_unsupported_owner_schema(tmp_path):
+    import sqlite3
+
+    data_dir = tmp_path / "data"
+    project = data_dir / "projects" / "p1"
+    MaterialRepository(project)
+    AnnotationRepository(project)
+    with sqlite3.connect(project / "materials.sqlite3") as database:
+        database.execute("PRAGMA user_version=1")
+    result = preflight(data_dir, "")
+    assert result["projects"]["p1"]["status"] == "INCOMPLETE"
+    assert result["projects"]["p1"]["reason"] == "MATERIAL_SCHEMA_UNSUPPORTED"

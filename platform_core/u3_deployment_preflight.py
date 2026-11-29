@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from .u3_shadow import SCHEMA_NAME, SCHEMA_VERSION
+from .material_repository import MATERIAL_READ_SCHEMA_VERSIONS
+from .annotation_repository import _SCHEMA_VERSION as ANNOTATION_SCHEMA_VERSION
 
 
 def _pg_state(dsn: str) -> dict[str, Any]:
@@ -74,6 +76,8 @@ def _sqlite_owner_state(project: Path) -> dict[str, Any]:
         )) as database:
             database.execute("PRAGMA query_only=ON")
             material_schema = int(database.execute("PRAGMA user_version").fetchone()[0])
+            if material_schema not in MATERIAL_READ_SCHEMA_VERSIONS:
+                return {"status": "INCOMPLETE", "reason": "MATERIAL_SCHEMA_UNSUPPORTED", "schema": material_schema}
             material_tables = {
                 str(row[0]) for row in database.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
@@ -100,6 +104,8 @@ def _sqlite_owner_state(project: Path) -> dict[str, Any]:
             annotation_schema = int(
                 database.execute("PRAGMA user_version").fetchone()[0]
             )
+            if annotation_schema != ANNOTATION_SCHEMA_VERSION:
+                return {"status": "INCOMPLETE", "reason": "ANNOTATION_SCHEMA_UNSUPPORTED", "schema": annotation_schema}
             annotation_tables = {
                 str(row[0]) for row in database.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
