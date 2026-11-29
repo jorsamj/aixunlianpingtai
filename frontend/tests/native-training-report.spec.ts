@@ -7,7 +7,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const image=version+'/images/frame.png?expected_evaluation_id=e&expected_image_id=i&expected_sha256='+digest;
   const paths:string[]=[];
   const reportBase={ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
-    val_metrics:{map50:0,map50_95:.4},test_metrics:{},test_status:'not_generated',
+    val_metrics:{map50:0,map50_95:.4},test_metrics:{},best_metrics:{map50:.5},test_status:'not_generated',
     configuration:{workers:4},actual_parameters:{workers:0},historical_parameters:{batch:16},
     result:{status:'FAILED',best_epoch:1,completed_epochs:2,completion_reason:'recorded_failure'}};
   await page.route('**/app/**',route=>{
@@ -49,6 +49,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('link',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
   await expect(page.getByText('recorded_failure',{exact:true})).toBeVisible();
+  await expect(page.getByText('（Epoch 1）')).toBeVisible();
   await expect(page.getByRole('heading',{name:'独立 Test 指标'}).locator('..')).toContainText('未提供');
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
     await expect(page.getByRole('heading',{name:label,exact:true}).locator('xpath=following-sibling::dl[1]').locator('dd')).toHaveText(value);
