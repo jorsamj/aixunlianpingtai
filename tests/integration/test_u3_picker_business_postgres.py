@@ -1053,6 +1053,47 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     assert api_ids == sqlite_ids == postgres_ids
 
 
+def test_reserved_test_is_browsable_but_not_train_freezable(
+    pg, tmp_path, client, monkeypatch,
+):
+    import app as app_module
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    tasks_path = project.parent.parent / "task_runtime" / "tasks.sqlite3"
+    _insert_task(tasks_path, "t-live", "RUNNING")
+    material = {str(row["id"]): row for row in MaterialRepository(project).get_many(["m000"])}["m000"]
+    usage.record_selected(
+        "p1", ALGORITHM, "t-live",
+        {"snapshot_id": "snap-live",
+         "images": [{"image_id": "m000", "role": "test",
+                     "content_sha256": material["content_sha256"]}]},
+    )
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    sqlite_business, postgres_business = _providers(pg, project)
+    filters = _filter(usage_state="test_reserved", browse_only=True)
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    payload = {
+        "algorithm_asset_id": ALGORITHM, "role": "train",
+        "labels": [], "train_labels": ["fire"], "usage_state": "test_reserved",
+        "history_policy": "include_history", "browse_only": True,
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert "m000" in sqlite_ids
+    assert sqlite_ids == postgres_ids
+    # A reserved Test identity is browse-only for Train; formal Train freeze must reject it.
+    assert response.status_code == 422, response.text
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
