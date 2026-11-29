@@ -2387,9 +2387,9 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     upload_root = project / 'uploads'
     upload_root.mkdir(parents=True, exist_ok=True)
     rows, images = [], []
-    for index in range(batch_size):
+    for index in range(batch_size + 1):
         data = _scale_image_bytes(index)
-        prefix = 'scale-test-' if index >= batch_size - 2 else 'scale-pool-'
+        prefix = 'scale-excluded-' if index == batch_size else ('scale-test-' if index >= batch_size - 2 else 'scale-pool-')
         image_id = f'{prefix}{index:06d}'
         name = image_id + '.jpg'
         (upload_root / name).write_bytes(data)
@@ -2401,9 +2401,9 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
             'storage_source_id': 'default_local',
         })
         images.append(image_id)
-    assert len({row['content_sha256'] for row in rows}) == batch_size
+    assert len({row['content_sha256'] for row in rows}) == batch_size + 1
     MaterialRepository(project).upsert_many(rows)
-    negative_ids = set(images[-4:-2])
+    negative_ids = set(images[-5:-3])
     AnnotationRepository(project).upsert_many([
         {'image_id': image_id,
          'annotation_state': 'confirmed_empty' if image_id in negative_ids else 'annotated',
@@ -2411,8 +2411,9 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
          'boxes': [] if image_id in negative_ids else [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
         for image_id in images
     ])
-    test_ids = images[-2:]
-    pool_ids = images[:-2]
+    excluded_ids = images[-1:]
+    test_ids = images[-3:-1]
+    pool_ids = images[:-3]
     algorithm = client.post(
         f'/api/v12/projects/{project_id}/algorithms',
         json={'name': f'完整冻结规模{batch_size}', 'algorithm_type': 'yolo_ultralytics'},
@@ -2486,6 +2487,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     assert train | validation == set(pool_ids)
     assert negative_ids <= (train | validation)
     assert test == set(test_ids)
+    assert not (set(excluded_ids) & (train | validation | test))
     assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
     assert frozen.get('input_freeze_id') and frozen.get('schema_version')
     elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
@@ -2493,7 +2495,9 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     evidence = {
         'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
         'batch_size': batch_size, 'total_material_count': len(rows), 'requested_train_pool_count': len(pool_ids),
-        'gt_count': len(rows), 'negative_count': len(negative_ids), 'selected_train_count': len(train) + len(validation),
+        'gt_count': len(rows), 'negative_count': len(negative_ids), 'excluded_count': len(excluded_ids),
+        'excluded_digest': digest(excluded_ids),
+        'selected_train_count': len(train) + len(validation),
         'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
         'handler_run_status': status.value,
         'train_digest': digest(train), 'validation_digest': digest(validation), 'test_digest': digest(test),
