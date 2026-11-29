@@ -5,7 +5,7 @@ import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {legacyUrl} from './navigation';
 import {login} from './http';
 import {ambiguityKey,reviewFilters} from '../api/ai-review';
-import type {ReviewCandidate,TransferRange} from '../api/ai-review';
+import type {ReviewCandidate,ReviewSelection,TransferRange} from '../api/ai-review';
 import {canAdopt,hasUnresolvedAmbiguity} from '../stores/ai-review-decision';
 import {useAiReviewStore} from '../stores/ai-review';
 import MaterialPreview from '../components/MaterialPreview.vue';
@@ -61,6 +61,13 @@ function beforeUnload(event:BeforeUnloadEvent){
 function beforeLogout(event:Event){if(!canLeave())event.preventDefault()}
 function closeEditor(){
   editor.value?.suspend(true);editing.value=undefined;review.checkDraftOutstanding();
+}
+async function approveAllFiltered(){
+  if(review.formalLocked||review.bulkBusy||review.pageBusy||!review.page?.total)return;
+  if(!review.frozenSelection) await review.freezeSelection();
+  const snapshot=review.frozenSelection as ReviewSelection|undefined;
+  if(snapshot?.purpose!=='gt')return;
+  review.openBulkFormal();
 }
 function decide(accepted:boolean){
   if(!editing.value)void review.decide(accepted,checkedScope.value);
