@@ -856,4 +856,18 @@ evision | 553 | 828.5 ms |
 | 	raining_usage_meta revision | 450 | 458.9 ms |
 
 - revision/generation 读取是 session 内高频调用，但用于批次间历史变化检测，不能直接缓存为跨请求权威 revision。
-- 本轮只归因，未改生产读取；需要设计固定事务内的安全复用才能优化。
+- 本轮只归因，未改生产读取；需要设计固定事务内的安全复用才能优化。\n\n
+### M06 负样本回执表存在性检查优化（2026-11-29）
+
+	ask_negative_confirmation_revision 与 	ask_negative_receipts 原先每次先查 sqlite_master，再查表。改为直接查询并仅捕获 
+o such table。
+
+同环境/同夹具 P4_PROFILE：
+
+| 指标 | 前 | 后 |
+|---|---:|---:|
+| SQL 总数 | 13,337 | 13,157 |
+| SQL 累计 | 3,646.3 ms | 3,628.1 ms |
+
+- 减少 180 次 SQL；累计减少约 18 ms（测试代理数据）。
+- 未缓存回执、未跳过最终复核。

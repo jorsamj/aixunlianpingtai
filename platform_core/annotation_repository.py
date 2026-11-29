@@ -1751,9 +1751,14 @@ class AnnotationRepository:
 
     def task_negative_confirmation_revision(self):
         with closing(self._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_negative_confirmations'").fetchone():
-                return 0
-            return int(db.execute('SELECT COUNT(*) FROM task_negative_confirmations').fetchone()[0])
+            try:
+                return int(db.execute(
+                    'SELECT COUNT(*) FROM task_negative_confirmations'
+                ).fetchone()[0])
+            except sqlite3.OperationalError as error:
+                if 'no such table' in str(error).lower():
+                    return 0
+                raise
 
     def _generation(self, key: str) -> int:
         with closing(self._connect()) as db:
@@ -1795,18 +1800,21 @@ class AnnotationRepository:
     def task_negative_receipts(self, context_key, image_ids=None):
         """Read additive task evidence without migrating or changing formal GT."""
         with closing(self._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_negative_confirmations'").fetchone():
-                return []
             ids = list(dict.fromkeys(str(i) for i in image_ids or []))
             result = []
-            for offset in range(0, max(1, len(ids)), 500):
-                chunk = ids[offset:offset+500]
-                query = 'SELECT evidence_json FROM task_negative_confirmations WHERE context_key=?'
-                params = [context_key]
-                if chunk:
-                    query += " AND json_extract(evidence_json,'$.image_id') IN (" + ','.join('?' for _ in chunk) + ')'
-                    params.extend(chunk)
-                result.extend(json.loads(row[0]) for row in db.execute(query, params))
+            try:
+                for offset in range(0, max(1, len(ids)), 500):
+                    chunk = ids[offset:offset+500]
+                    query = 'SELECT evidence_json FROM task_negative_confirmations WHERE context_key=?'
+                    params = [context_key]
+                    if chunk:
+                        query += " AND json_extract(evidence_json,'$.image_id') IN (" + ','.join('?' for _ in chunk) + ')'
+                        params.extend(chunk)
+                    result.extend(json.loads(row[0]) for row in db.execute(query, params))
+            except sqlite3.OperationalError as error:
+                if 'no such table' in str(error).lower():
+                    return []
+                raise
             return result
 
     def confirm_task_negatives(self, context_key, evidences, actor):
