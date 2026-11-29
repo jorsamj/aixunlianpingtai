@@ -69,9 +69,10 @@ async function loadSecondVersions(value?:unknown){
     secondVersionId.value=String((current||secondVersions.value[0]||{}).id||'');secondLabel.value=String((current||secondVersions.value[0]||{}).version_name||'对比模型');
   }catch(e){if(epoch===secondVersionEpoch&&!controller.signal.aborted)error.value=`读取对比模型失败：${e instanceof Error?e.message:'未知错误'}`}
 }
-function clearPending(){
+async function clearPending(){
   if(pendingCreations.value.some(row=>row.status==='PENDING')){error.value='仍有未核验(UNKNOWN/PENDING)身份，不能清除为已处理';return}
   const wasCorrupt=pendingCorrupt.value;
+  if(wasCorrupt&&!window.confirm('本地待核验记录已损坏。清除它不代表原创建已核验或未创建；是否仅清除本地损坏记录？'))return;
   try{sessionStorage.removeItem(pendingKey)}catch{error.value='无法清除持久化的待核验记录；内存状态保持锁定，请修复存储后重试';return}
   pendingCreations.value=[];pendingCorrupt.value=false;
   error.value=wasCorrupt?'已清除损坏的本地记录；这不证明原创建已核验。':'已清除已确认未创建的记录；未自动重放任何创建。';
