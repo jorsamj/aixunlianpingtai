@@ -12,6 +12,7 @@ test('material selection supports invert page and exclude page selected',async({
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,items:[row('m1'),row('m2')]}});
+    if(path==='/api/projects/p/annotations/m1')return route.fulfill({json:{ok:true,project_id:'p',image:row('m1'),annotation:{boxes:[],annotation_state:'annotated'},boxes_total:0,boxes_truncated:false}});
     if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
     return route.fulfill({json:{ok:true,items:[]}});
@@ -23,6 +24,10 @@ test('material selection supports invert page and exclude page selected',async({
   await page.getByLabel('素材名称').fill('m1');
   await page.getByRole('button',{name:'重置筛选'}).click();
   await expect(page.getByLabel('素材名称')).toHaveValue('');
+  await page.getByRole('button',{name:'详情'}).first().click();
+  const drawer=page.getByRole('dialog',{name:'素材详情'});
+  await expect(drawer).toContainText('数据集ds-fire');
+  await drawer.getByRole('button',{name:'返回素材库'}).click();
   await page.getByRole('button',{name:'选择本页'}).click();
   await expect(page.getByText('已选素材摘要 · 2 张')).toBeVisible();
   await page.getByRole('button',{name:'反选本页'}).click();
