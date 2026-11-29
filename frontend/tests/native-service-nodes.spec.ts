@@ -13,7 +13,7 @@ const node={node_id:'node-arm',display_name:'边缘测试节点',connection_mode
  resources:{cpu:{usage_percent:17},memory:{usage_percent:50,total_bytes:8589934592,available_bytes:4294967296,used_bytes:4294967296}},
  durable_tasks:[{task_id:'persist-task-1',kind:'MODEL_CONVERSION',stage:'验证产物',progress:12}],workers:[]};
 
-test('native service nodes page reuses the pilot read-only overview and exposes no node write action',async({page})=>{
+test('native service nodes page exposes the authorized node management actions',async({page})=>{
  const writes:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname)});
  await assets(page);
  await page.route('**/api/**',route=>{
@@ -32,12 +32,13 @@ test('native service nodes page reuses the pilot read-only overview and exposes 
  await expect(card).toContainText('最近一次心跳上报缺少磁盘信息');
  await card.getByText('任务占用与 Worker · 1 项持久任务',{exact:true}).click();
  await expect(card).toContainText('persist-task-1');
- for(const name of ['连接测试','轮换令牌','删除节点','停止任务']){
-  await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
+ for(const name of ['连接测试','轮换令牌','编辑节点','删除节点','新增节点']){
+  await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
  }
+ await expect(page.getByRole('button',{name:'停止任务',exact:true})).toHaveCount(0);
  await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('不存在的节点');
  await expect(page.getByText('没有匹配的服务节点',{exact:true})).toBeVisible();
- expect(writes).toEqual([]);
+ expect(writes).toEqual([]); // no write is issued before an explicit action
  await page.getByRole('button',{name:'返回完整管理',exact:true}).click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/legacy\//);
  await expect(page.getByRole('heading',{level:2,name:'算力与节点',exact:true})).toBeVisible();

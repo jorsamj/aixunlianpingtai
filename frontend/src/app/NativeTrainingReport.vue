@@ -209,7 +209,7 @@ watch([routeKey,pane],()=>{void nextTick(()=>root.value?.scrollIntoView({block:'
       </section>
       <section v-else-if="pane==='samples'" class="report-panel" aria-label="样本诊断">
         <h3>已记录的问题与异常</h3>
-        <ReadOnlyFacts :fields="[['任务状态',report.result?.status],['完成原因',report.result?.completion_reason],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['质量状态',report.quality_status]]"/>
+        <ReadOnlyFacts :fields="[['任务状态',report.result?.status],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['质量状态',report.quality_status]]"/>
         <ul v-if="report.warnings?.length" class="report-warnings"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul>
         <p v-if="Object.keys(report.credibility||{}).length" class="report-note">可信度诊断字段见“训练概况”中的可信度与质量诊断分区；本页只汇总可执行的问题线索。</p>
         <h3>进入样本与后续处理</h3>
