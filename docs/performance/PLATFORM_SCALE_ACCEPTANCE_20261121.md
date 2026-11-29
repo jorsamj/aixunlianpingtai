@@ -823,4 +823,22 @@ TrainingMaterialUsage.query_filter 类方法后，小规模 12 场景累计：
 
 - 最大热点不是候选主查询，而是高频重复的 meta 键读取；
 - sqlite_master 存在性检查 316 次、ATTACH 79 次，连接/会话复用不足是强候选；
-- 这些是 SQL 执行时间，不含 Python 对象构造；代理统计本身有开销，不能当作绝对生产耗时。
+- 这些是 SQL 执行时间，不含 Python 对象构造；代理统计本身有开销，不能当作绝对生产耗时。\n\n
+### K10 usage revision 读取优化（2026-11-29）
+
+问题：_read_revision 先查 sqlite_master 再查 	raining_usage_meta，同一夹具出现 316 次表存在性检查。
+
+改动：直接执行 SELECT revision FROM training_usage_meta WHERE id=1，仅捕获 
+o such table 返回 unknown，其他错误继续抛出。
+
+同环境同夹具 P4_PROFILE 前后：
+
+| 指标 | 前 | 后 |
+|---|---:|---:|
+| SQL 总数 | 13,653 | 13,337 |
+| SQL 累计 | 3,730.3 ms | 3,646.3 ms |
+| sqlite_master training_usage_meta | 316 次 / 489.2 ms | 消除 |
+| SELECT revision ... | — | 450 次 / 425.8 ms |
+
+- SQL 条数减少 316；累计计时减少约 84 ms，属于同环境测试代理数据，生产收益需复验。
+- 未缓存权威 revision，未跳过最终复核，未改变 exact/事务可见性。

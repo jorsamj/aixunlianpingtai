@@ -315,9 +315,12 @@ class TrainingMaterialUsage:
 
     @staticmethod
     def _read_revision(db):
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='training_usage_meta'").fetchone():
-            return 'unknown'
-        row = db.execute('SELECT revision FROM training_usage_meta WHERE id=1').fetchone()
+        try:
+            row = db.execute('SELECT revision FROM training_usage_meta WHERE id=1').fetchone()
+        except sqlite3.OperationalError as error:
+            if 'no such table' in str(error).lower():
+                return 'unknown'
+            raise
         return str(row[0]) if row else 'unknown'
 
     def rebuild_batch(self, project_id, task_ids, load_owner_evidence, *, limit=100):
