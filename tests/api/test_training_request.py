@@ -2364,6 +2364,71 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
     assert frozen_test == set(payload["test_image_ids"])
 
 
+def test_direct_selection_reference_runs_real_prepare_handler(
+    client, seeded_project, monkeypatch,
+):
+    """A server selection-reference alone reaches the real handler.run freeze."""
+    import app as platform
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import TaskKind, WorkerContext
+    from platform_core.training_selection_reference import (
+        freeze_selection, read_selection, selection_context,
+    )
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    parsed = platform.TrainReq(**payload)
+    context = selection_context(platform.DATA_DIR, project_id, parsed.model_dump())
+    reference = freeze_selection(
+        platform.DATA_DIR, context, payload["train_image_ids"],
+    )
+    request = {
+        **payload,
+        "train_image_ids": [],
+        "train_selection_ref": reference["selection_ref"],
+    }
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    assert started.status_code == 202, started.text
+    parent_id = started.json()["task"]["id"]
+    prepare_id = started.json()["preparation_task_id"]
+    repository = platform.shared_task_repository()
+    lease = None
+    for _ in range(10):
+        lease = repository.claim_next(
+            "selection-ref-worker", [TaskKind.TRAINING_PREPARE], {"training.prepare"},
+            admission=lambda database, candidate, *args: (
+                candidate["task_id"] == prepare_id, "selection reference target",
+            ),
+        )
+        if lease is not None:
+            break
+    assert lease is not None and lease.task.task_id == prepare_id
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(
+        handler, "_resolve_local_resources",
+        lambda _context, _target, payload, *_args: payload,
+    )
+    status, _ = handler.run(
+        WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts()),
+    )
+    assert status.value == "SUCCEEDED", status
+    parent = repository.get(parent_id)
+    frozen_payload = platform.shared_task_artifacts().read_json(
+        parent_id, parent.payload_ref,
+    )
+    assert frozen_payload["train_selection_ref"] == reference["selection_ref"]
+    assert set(frozen_payload["train_image_ids"]) == set(read_selection(
+        platform.DATA_DIR, reference["selection_ref"], context,
+    ))
+    frozen = platform.shared_task_artifacts().read_json(
+        parent_id, frozen_payload["input_freeze_ref"],
+    )
+    split = frozen["split"]
+    assert set(split["train_image_ids"]) | set(split.get("validation_image_ids") or []) == set(
+        frozen_payload["train_image_ids"]
+    )
+    assert set(split["test_image_ids"]) == set(payload["test_image_ids"])
+
+
 def test_scale_image_index_is_unique_across_old_color_period():
     indexes = [0, 255, 256, 257, 19_999, 20_000, 29_999]
     payloads = [_scale_image_bytes(index) for index in indexes]
