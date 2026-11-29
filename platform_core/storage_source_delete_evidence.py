@@ -21,6 +21,8 @@ no end-to-end evidence path - that limitation is reported, not hidden.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -46,6 +48,60 @@ class DeleteEvidenceError(RuntimeError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def retirement_manifest_probe(
+    source: StorageSource, manifest: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a retirement proof from an operator-supplied deletion manifest.
+
+    The manifest must name the same source/config and mark every listed object
+    RETIRED. The proof digest is the SHA256 of the canonical manifest, so the
+    evidence can be audited without contacting the storage backend.
+    """
+    if str(manifest.get("source_id") or "") != str(source.id):
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement manifest belongs to another source",
+        )
+    if str(manifest.get("config_digest") or "") != storage_source_config_digest(source):
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement manifest was produced for another configuration",
+        )
+    objects = manifest.get("objects")
+    if not isinstance(objects, list):
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement manifest has no object inventory",
+        )
+    normalized = []
+    for row in objects:
+        if not isinstance(row, Mapping) or not str(row.get("object_key") or "").strip():
+            raise DeleteEvidenceError(
+                "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+                "the retirement manifest contains an invalid object entry",
+            )
+        if str(row.get("status") or "").upper() != "RETIRED":
+            raise DeleteEvidenceError(
+                "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+                "not every manifest object is retired",
+                detail=f"object={row.get('object_key')}",
+            )
+        normalized.append({"object_key": str(row["object_key"]), "status": "RETIRED"})
+    canonical = json.dumps(
+        {"source_id": str(source.id), "config_digest": storage_source_config_digest(source),
+         "objects": sorted(normalized, key=lambda row: row["object_key"])},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return {
+        "status": "RETIRED",
+        "source_id": str(source.id),
+        "config_digest": storage_source_config_digest(source),
+        "object_count": 0,
+        "retired_objects": len(normalized),
+        "proof": hashlib.sha256(canonical.encode()).hexdigest(),
+    }
 
 
 def model_artifact_reference_counter(

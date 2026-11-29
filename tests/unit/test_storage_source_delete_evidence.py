@@ -8,6 +8,7 @@ from platform_core.storage_source_delete_evidence import (
     collect_delete_evidence,
     collect_reference_evidence,
     model_artifact_reference_counter,
+    retirement_manifest_probe,
 )
 from platform_core.storage.source_repository import StorageSource, storage_source_config_digest
 
@@ -102,3 +103,25 @@ def test_publication_assets_are_counted_for_storage_source(tmp_path):
     counter = external_publication_reference_counter(tmp_path)
     assert counter(SimpleNamespace(id="src-a")) == 2
     assert counter(SimpleNamespace(id="missing")) == 0
+
+
+def test_retirement_manifest_probe_requires_every_object_retired():
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    manifest = {
+        "source_id": "src-a",
+        "config_digest": storage_source_config_digest(source),
+        "objects": [
+            {"object_key": "a/1", "status": "RETIRED"},
+            {"object_key": "a/2", "status": "RETIRED"},
+        ],
+    }
+    proof = retirement_manifest_probe(source, manifest)
+    assert proof["status"] == "RETIRED"
+    assert proof["object_count"] == 0
+    assert proof["retired_objects"] == 2
+    assert len(proof["proof"]) == 64
+    assert retirement_manifest_probe(source, manifest)["proof"] == proof["proof"]
+    with pytest.raises(DeleteEvidenceError):
+        retirement_manifest_probe(source, {**manifest, "objects": [{"object_key": "a/1", "status": "PRESENT"}]})
+    with pytest.raises(DeleteEvidenceError):
+        retirement_manifest_probe(source, {**manifest, "source_id": "other"})
