@@ -193,6 +193,16 @@ function toggle(source: StorageSource) {
     enabled ? '启用存储源' : '停用存储源',
     result => (result as StorageSource)?.id === source.id && (result as StorageSource)?.enabled === enabled);
 }
+async function removeSource(source: StorageSource) {
+  try {
+    await ElMessageBox.prompt(`输入存储源名称“${source.name}”确认删除。删除资格与原服务引用保护由服务端执行。`, '删除存储来源', {
+      confirmButtonText: '删除', cancelButtonText: '取消', inputPattern: new RegExp(`^${source.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), inputErrorMessage: '名称不一致',
+    });
+  } catch { return; }
+  if (scope.signal.aborted) return;
+  await mutate(storageSourceUrl(source.id), {method: 'DELETE'}, '删除存储来源',
+    result => (result as {ok?: boolean; deleted_id?: string})?.ok === true && (result as {deleted_id?: string}).deleted_id === source.id);
+}
 async function readReferences(source: StorageSource) {
   reviewSource.value = source;
   refsCount.value = undefined;
@@ -290,6 +300,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
             <el-button link :disabled="busy || loading" @click="testConnection(row)">测试连接</el-button>
             <el-button v-if="row.enabled && !row.is_default" link :disabled="busy || loading" @click="setDefault(row)">设为默认</el-button>
             <el-button v-if="row.id !== 'default_local'" link :disabled="busy || loading" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
+            <el-button v-if="row.id !== 'default_local'" link type="danger" :disabled="busy || loading" @click="removeSource(row)">删除来源</el-button>
             <el-button link @click="readReferences(row)">引用</el-button>
             <el-button v-if="row.enabled" link @click="scanSource = row">重新扫描 / 恢复</el-button>
           </template>
