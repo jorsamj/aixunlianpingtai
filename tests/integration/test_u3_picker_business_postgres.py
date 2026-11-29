@@ -947,6 +947,20 @@ def test_selection_reference_api_matches_confirmed_negative_role(
         )],
         {"actor_id": "tester"},
     )
+    other_material = {
+        str(row["id"]): row
+        for row in MaterialRepository(project).get_many(["m001"])
+    }["m001"]
+    other_record = annotations.get("m001")
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity(
+            {**other_record, "content_sha256": other_material["content_sha256"],
+             "id": "m001"},
+            contract,
+        )],
+        {"actor_id": "tester"},
+    )
     sqlite_business, postgres_business = _providers(pg, project)
     payload = {
         "algorithm_asset_id": algorithm_id, "role": "train",
@@ -968,7 +982,7 @@ def test_selection_reference_api_matches_confirmed_negative_role(
     )
     sqlite_ids = set(_stream(sqlite_business, filters=filters))
     postgres_ids = set(_stream(postgres_business, filters=filters))
-    assert api_ids and "m006" in api_ids
+    assert api_ids and "m006" in api_ids and "m001" in api_ids
     assert api_ids == sqlite_ids == postgres_ids
     assert selection_digest(sorted(api_ids)) == selection_digest(sorted(postgres_ids))
 

@@ -1265,7 +1265,24 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
             count_mode=count_mode)
         rows = page_data["items"]
         truth = annotations.get_many([row["id"] for row in rows]) if include_payload else {}
-        from .training_label_tasks import training_material_role, task_negative_confirmable
+        from .training_label_tasks import (
+            task_negative_confirmable, task_negative_context,
+            training_material_role,
+        )
+        page_contract = contract
+        if rows:
+            context_key = task_negative_context(contract)
+            receipts = annotations.task_negative_receipts(
+                context_key, [row["id"] for row in rows],
+            )
+            if receipts:
+                page_contract = {
+                    **contract,
+                    "task_negative_confirmations": [
+                        *(contract.get("task_negative_confirmations") or []),
+                        *receipts,
+                    ],
+                }
         visible = []
         for row in rows:
             if not include_payload:
@@ -1276,8 +1293,8 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
                 "boxes":annotation.get("boxes") or [], "annotation_scope":annotation.get("annotation_scope") or [],
                 "annotation_version":int(annotation.get("version") or 0),
                 "annotation_hash":str(annotation.get("content_digest") or "")}
-            role = training_material_role(candidate, contract)["role"]
-            if role == "pending_review" and task_negative_confirmable(candidate, contract):
+            role = training_material_role(candidate, page_contract)["role"]
+            if role == "pending_review" and task_negative_confirmable(candidate, page_contract):
                 role = "pending_negative"
             visible.append({**row, "sample_role":role})
         revisions = (page_data["material_revision"], page_data["annotation_revision"])
