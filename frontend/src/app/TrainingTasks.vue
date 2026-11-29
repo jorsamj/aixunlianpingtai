@@ -436,6 +436,9 @@ function eta(row:TrainingTask){
   const display=row.training_display_progress;
   const phase=String(display?.phase||row.phase||'').toLowerCase();
   if(!phase.includes('train')||phase.includes('prepare'))return '待估算（非训练阶段不估算）';
+  const serverEta=Number(display?.eta_seconds);
+  if(display?.eta_stale!==true&&Number.isFinite(serverEta)&&serverEta>0)
+    return `约 ${durationText(serverEta)}（服务端训练 ETA）`;
   const progress=Number(display?.phase_progress);
   if(!row.started_at||!Number.isFinite(progress)||progress<=0||progress>=100)
     return '待估算（缺少训练阶段进度）';
