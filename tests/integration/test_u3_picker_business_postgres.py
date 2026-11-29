@@ -1094,6 +1094,55 @@ def test_reserved_test_is_browsable_but_not_train_freezable(
     assert response.status_code == 422, response.text
 
 
+def test_selection_reference_api_matches_history_qualification(
+    pg, tmp_path, client, monkeypatch,
+):
+    import app as app_module
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    tasks_path = project.parent.parent / "task_runtime" / "tasks.sqlite3"
+    _insert_task(tasks_path, "t-old", "SUCCEEDED")
+    material = {str(row["id"]): row for row in MaterialRepository(project).get_many(["m000"])}["m000"]
+    usage.record_selected(
+        "p1", ALGORITHM, "t-old",
+        {"snapshot_id": "snap-old",
+         "images": [{"image_id": "m000", "role": "train",
+                     "content_sha256": material["content_sha256"]}]},
+    )
+    with sqlite3.connect(tasks_path) as database:
+        database.execute("UPDATE training_material_usage SET evidence=1 WHERE task_id='t-old'")
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    sqlite_business, postgres_business = _providers(pg, project)
+    payload = {
+        "algorithm_asset_id": ALGORITHM, "role": "train",
+        "labels": [], "train_labels": ["fire"],
+        "history_policy": "new_for_algorithm",
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    context = selection_context(project.parent.parent, "p1", payload, "train")
+    api_ids = set(read_selection(
+        project.parent.parent, response.json()["selection_ref"], context,
+    ))
+    filters = BusinessFilter(
+        base=PickerFilter(), label_codes=("fire",),
+        algorithm_asset_id=ALGORITHM, history_policy="new_for_algorithm",
+    )
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    assert "m000" not in api_ids
+    assert api_ids == sqlite_ids == postgres_ids
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
