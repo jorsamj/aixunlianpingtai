@@ -3,6 +3,7 @@ import pytest
 from platform_core.model_conversion_quality import (
     compare_detections,
     compare_letterboxed_detections,
+    non_max_suppression,
     normalize_boxes,
     validate_preprocess_contract,
 )
@@ -95,3 +96,24 @@ def test_preprocess_contract_rejects_invalid_color_and_std():
         validate_preprocess_contract({"color_order": "RGB", "std": [1, 0, 1]})
     with pytest.raises(ValueError):
         validate_preprocess_contract({"color_order": "RGBA"})
+
+
+def test_nms_keeps_highest_confidence_per_overlap_and_class():
+    boxes = [
+        _row("fire", 0, 0, 10, 10, confidence=0.8),
+        _row("fire", 0, 0, 10, 10, confidence=0.9),
+        _row("smoke", 0, 0, 10, 10, confidence=0.7),
+    ]
+    kept = non_max_suppression(boxes, iou_threshold=0.5)
+    assert [(row["label"], row["confidence"]) for row in kept] == [("fire", 0.9), ("smoke", 0.7)]
+    agnostic = non_max_suppression(boxes, iou_threshold=0.5, class_agnostic=True)
+    assert [(row["label"], row["confidence"]) for row in agnostic] == [("fire", 0.9)]
+
+
+def test_nms_confidence_threshold_and_invalid_arguments():
+    boxes = [_row("fire", 0, 0, 10, 10, confidence=0.2), _row("fire", 20, 20, 30, 30, confidence=0.8)]
+    assert [row["confidence"] for row in non_max_suppression(boxes, confidence_threshold=0.5)] == [0.8]
+    with pytest.raises(ValueError):
+        non_max_suppression(boxes, iou_threshold=0)
+    with pytest.raises(ValueError):
+        non_max_suppression(boxes, confidence_threshold=1.2)

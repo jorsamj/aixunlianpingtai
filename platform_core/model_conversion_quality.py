@@ -221,3 +221,49 @@ def validate_preprocess_contract(contract: Mapping[str, Any]) -> dict[str, Any]:
         "std": [float(value) for value in std],
         "normalized_output": bool(contract.get("normalized_output", False)),
     }
+
+
+def non_max_suppression(
+    boxes: Sequence[Mapping[str, Any]],
+    *,
+    iou_threshold: float = 0.5,
+    confidence_threshold: float | None = None,
+    class_agnostic: bool = False,
+    label_key: str = "label",
+    confidence_key: str = "confidence",
+) -> list[dict[str, Any]]:
+    """Deterministic NMS over absolute xyxy boxes."""
+    if isinstance(iou_threshold, bool) or not isinstance(iou_threshold, (int, float)) or not 0 < float(iou_threshold) <= 1:
+        raise ValueError("iou_threshold must be in (0, 1]")
+    if confidence_threshold is not None and (
+        isinstance(confidence_threshold, bool)
+        or not isinstance(confidence_threshold, (int, float))
+        or not 0 <= float(confidence_threshold) <= 1
+    ):
+        raise ValueError("confidence_threshold must be in [0, 1]")
+    rows = []
+    for index, row in enumerate(boxes):
+        confidence = row.get(confidence_key)
+        if confidence is not None and (
+            isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+        ):
+            raise ValueError("confidence must be numeric")
+        if confidence_threshold is not None and (
+            confidence is None or float(confidence) < float(confidence_threshold)
+        ):
+            continue
+        rows.append((float(confidence) if confidence is not None else 1.0, index, row))
+    rows.sort(key=lambda item: (-item[0], item[1]))
+    kept: list[tuple[float, int, Mapping[str, Any]]] = []
+    for item in rows:
+        row = item[2]
+        overlap = False
+        for other in kept:
+            if not class_agnostic and str(other[2].get(label_key) or "") != str(row.get(label_key) or ""):
+                continue
+            if _iou(_box(row), _box(other[2])) >= float(iou_threshold):
+                overlap = True
+                break
+        if not overlap:
+            kept.append(item)
+    return [dict(row) for _, _, row in kept]
