@@ -176,6 +176,8 @@ async function saveMappingEdit(){
   if(edit.catalogRevision!==undefined)body.expected_catalog_revision=edit.catalogRevision;
   const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
+  const savedMapping=(saved.config.target_mappings as Record<string,{compute_platform_id?:string;chip_code?:string;chip_mappings?:Record<string,string>}>|undefined)?.[edit.key];
+  if(!savedMapping||String(savedMapping.compute_platform_id||'')!==edit.platform.trim()||String(savedMapping.chip_code||'')!==edit.chip.trim()||JSON.stringify(savedMapping.chip_mappings||{})!==JSON.stringify(chipMappings))throw new Error('映射保存响应与提交目标/芯片绑定不一致，请刷新核对');
   notice.value=`映射 ${edit.key} 的目标与芯片编码已保存。`;mappingEdit.value=null;loadPublish();
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{mappingSaving.value=false}

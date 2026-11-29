@@ -44,6 +44,7 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
     if(!actionNode.value||actionNode.value!==node)return;
   }
   actionBusy.value=kind;actionResult.value='';rotatedToken.value='';rotatedNode.value='';
+  const baselineVersion=kind==='rotate-token'?nodes.value.find(row=>row.node_id===node)?.token_version:undefined;
   try{
     const result=await props.context.post<Record<string,unknown>>(`/api/v63/service-nodes/${encodeURIComponent(node)}/${kind}`,{});
     if(kind==='rotate-token'){
@@ -60,7 +61,9 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
       const heartbeat=payload.heartbeat_online===true?'心跳在线':`心跳状态 ${payload.heartbeat_status||'未提供'}`;
       actionResult.value=`节点 ${node} 连接测试：${network} · ${heartbeat}${typeof payload.heartbeat_age_seconds==='number'?` · 心跳 ${payload.heartbeat_age_seconds}s`:''}${payload.network_error?` · ${payload.network_error}`:''}`;
     }
-  }catch(e){actionResult.value=`${kind==='rotate-token'?'令牌轮换':'连接测试'}失败：${e instanceof Error?e.message:'未知错误'}`;}
+  }catch(e){actionResult.value=kind==='rotate-token'
+    ?`令牌轮换结果未知：${e instanceof Error?e.message:'未知错误'}。原令牌版本 ${baselineVersion??'未提供'}；请先刷新并核验 token_version 与节点状态，不要直接重复轮换。`
+    :`连接测试失败：${e instanceof Error?e.message:'未知错误'}`;}
   finally{actionBusy.value=''}
 }
 async function deleteNode(){
