@@ -270,6 +270,8 @@ const mappingRows=computed(()=>{
   return {key,label:vendor?.name||mappingLabels[key]||key,enabled:mapping.enabled!==false,platform:platformPath(mapping.compute_platform_id),chip:mapping.chip_code||'',chips,diagnostic};
  });
 });
+const platformOptions=computed(()=>(publish.value?.compute_platforms||[]).map(row=>({value:String(row.computePlatformId??row.id??''),label:String(row.computePlatformName??row.name??row.code??row.id??'')})).filter(row=>row.value));
+const chipOptions=computed(()=>[...new Set(Object.values(publish.value?.chip_dictionary||{}).flat().filter(value=>typeof value==='string'))].sort());
 const mappingFacts=computed<[string,unknown][]>(()=>{
  const value=publish.value?.config;
  if(!value)return[];
@@ -385,7 +387,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </template>
   </section>
  </section>
-<el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境 ID<el-input v-model="mappingEdit.platform" aria-label="算力环境 ID" placeholder="compute_platform_id"/></label><label>固定芯片编码<el-input v-model="mappingEdit.chip" aria-label="固定芯片编码" placeholder="chip_code"/></label><label>芯片绑定 JSON<el-input v-model="mappingEdit.chips" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-chip"}'/></label><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
+<el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><label>芯片绑定 JSON<el-input v-model="mappingEdit.chips" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-chip"}'/></label><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
