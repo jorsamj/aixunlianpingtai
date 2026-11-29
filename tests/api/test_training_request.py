@@ -2404,13 +2404,16 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     assert len({row['content_sha256'] for row in rows}) == batch_size + 2
     MaterialRepository(project).upsert_many(rows)
     negative_ids = set(images[-5:-3])
-    AnnotationRepository(project).upsert_many([
+    annotation_rows = [
         {'image_id': image_id,
          'annotation_state': 'confirmed_empty' if image_id in negative_ids else 'annotated',
          'annotation_scope': [] if image_id in negative_ids else ['fire'],
          'boxes': [] if image_id in negative_ids else [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
         for image_id in images
-    ])
+    ]
+    annotation_repository = AnnotationRepository(project)
+    for offset in range(0, len(annotation_rows), 500):
+        annotation_repository.upsert_many(annotation_rows[offset:offset + 500])
     duplicate_id = images[-1:]
     excluded_ids = duplicate_id
     test_ids = images[-3:-1]
