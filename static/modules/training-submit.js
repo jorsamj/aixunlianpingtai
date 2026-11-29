@@ -73,7 +73,7 @@ export function trainingModePreset(mode, hasPrevious = false) {
   switch (String(mode || 'full')) {
     case 'quick': return {epochs: iteration ? 20 : 30, imgsz: 640};
     case 'complex': return {epochs: iteration ? 150 : 250, imgsz: 800};
-    case 'full': return {epochs: 250, imgsz: 800};
+    case 'full': return {epochs: 250, imgsz: 800, workers: 12};
     default: return null;
   }
 }
@@ -118,7 +118,7 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
     early_stopping_enabled: config.early_stopping_enabled === true,
     time: normalizeTrainingTimeLimit(config.time),
     precision: normalizeTrainingPrecision(config.precision),
-    workers: integerParameter(draft.resource?.workers ?? config.workers, 0, 'Workers'),
+    workers: integerParameter(draft.resource?.workers ?? preset?.workers ?? config.workers, 0, 'Workers'),
     optimizer: config.optimizer || 'auto',
     lr0: config.lr0 ?? .01,
     lrf: config.lrf ?? .01,

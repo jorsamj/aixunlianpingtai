@@ -6,5 +6,5 @@ test('full training mode keeps the required default epochs and image size',async
     const module=await import('/static/modules/training-submit.js');
     return module.trainingModePreset('full',false);
   });
-  expect(preset).toEqual({epochs:250,imgsz:800});
+  expect(preset).toEqual({epochs:250,imgsz:800,workers:12});
 });
