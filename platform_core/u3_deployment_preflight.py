@@ -81,8 +81,8 @@ def _sqlite_owner_state(project: Path) -> dict[str, Any]:
             }
             required_material = {
                 "materials", "material_meta", "material_labels",
-                "material_annotation_scopes", "owner_change_log",
-                "owner_change_meta",
+                "material_annotation_scopes", "material_retirements",
+                "owner_change_log", "owner_change_meta",
             }
             if not required_material <= material_tables:
                 return {"status": "INCOMPLETE", "reason": "MATERIAL_TABLES_MISSING"}
