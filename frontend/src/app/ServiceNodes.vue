@@ -16,6 +16,7 @@ const context:PreviewContext={
   projectId:props.projectId,
   get:<T,>(url:string,options?:{signal?:AbortSignal})=>request<T>(url,options),
   post:<T,>(url:string,body:unknown)=>request<T>(url,{method:'POST',body:JSON.stringify(body),signal:controller.signal}),
+  delete:<T,>(url:string)=>request<T>(url,{method:'DELETE',signal:controller.signal}),
   returnToManagement:()=>void router.push({name:'legacy',params:{projectId:props.projectId,page:'服务节点'}}),
 };
 </script>
