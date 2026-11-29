@@ -159,6 +159,23 @@ async function toggleMapping(row:{key:string;enabled:boolean}){
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{saving.value=false}
 }
+const mappingEdit=ref<{key:string;platform:string;chip:string}|null>(null),mappingSaving=ref(false);
+function editMapping(row:{key:string}){
+ const current=publish.value?.config?.target_mappings?.[row.key]||{};
+ mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||'')};
+}
+async function saveMappingEdit(){
+ if(!mappingEdit.value||mappingSaving.value||!publish.value?.config)return;
+ mappingSaving.value=true;writeError.value='';notice.value='';
+ const edit=mappingEdit.value,current=publish.value.config.target_mappings?.[edit.key]||{};
+ try{
+  const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim()}}};
+  const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
+  if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
+  notice.value=`映射 ${edit.key} 的目标与芯片编码已保存。`;mappingEdit.value=null;loadPublish();
+ }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
+ finally{mappingSaving.value=false}
+}
 function load(){loadPlatform();loadPublish()}
 load();
 function startEdit(){editing.value=true;writeError.value='';notice.value='';resetForm()}
@@ -348,7 +365,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="畅联云算力环境" min-width="260"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
      <el-table-column label="芯片绑定（本地 → 远端）" min-width="300"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
      <el-table-column label="映射诊断" min-width="180"><template #default="{row}"><el-tag v-if="row.diagnostic" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ row.diagnostic.status||'未提供' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
-     <el-table-column label="操作" min-width="120"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button></template></el-table-column>
+     <el-table-column label="操作" min-width="180"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
      <h3>历史映射迁移建议（仅提示，不自动采用）</h3>
@@ -364,6 +381,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </template>
   </section>
  </section>
+<el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境 ID<el-input v-model="mappingEdit.platform" aria-label="算力环境 ID" placeholder="compute_platform_id"/></label><label>固定芯片编码<el-input v-model="mappingEdit.chip" aria-label="固定芯片编码" placeholder="chip_code"/></label><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
