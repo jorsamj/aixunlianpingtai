@@ -170,12 +170,11 @@ def test_postgres_provider_declares_and_fails_closed_on_unported_operations():
     assert set(repository.capabilities()) == (
         (set(CORE_OPERATIONS) | set(PRESENTATION_OPERATIONS) - set(UNSUPPORTED_OPERATIONS))
         | set(HISTORY_EVIDENCE_OPERATIONS)
+        | set(CLEANUP_OPERATIONS)
     )
-    assert set(repository.unsupported_operations()) == set(UNSUPPORTED_OPERATIONS) | set(
-        CLEANUP_OPERATIONS
-    )
+    assert set(repository.unsupported_operations()) == set(UNSUPPORTED_OPERATIONS)
     assert set(UNSUPPORTED_OPERATIONS) <= set(PRESENTATION_OPERATIONS)
-    assert repository.cleanup_supported is False
+    assert repository.cleanup_supported is True
     # Every declared-unsupported presentation projection fails closed.
     for name in UNSUPPORTED_OPERATIONS:
         with pytest.raises(AlgorithmProviderUnsupported):
@@ -184,7 +183,7 @@ def test_postgres_provider_declares_and_fails_closed_on_unported_operations():
     # closed until the snapshot/import/report/restore contract covers it: the
     # capability declaration is what keeps the domain off, and without an
     # admission record every cleanup call still fails closed.
-    assert set(CLEANUP_OPERATIONS) <= set(repository.unsupported_operations())
+    assert not (set(CLEANUP_OPERATIONS) & set(repository.unsupported_operations()))
     # No admission: cleanup refuses before any connection is attempted (the DSN
     # in this contract is deliberately unreachable, so a connection would raise
     # OperationalError instead).

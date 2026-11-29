@@ -204,18 +204,19 @@ class PostgresAlgorithmRepository:
     # -- provider metadata -------------------------------------------------
     def capabilities(self) -> frozenset[str]:
         # The declared capability set must match what this class really serves:
-        # core operations, the ported presentation projections and the bounded
-        # history-reference evidence used by the impact/reference projections.
+        # core operations, the ported presentation projections, the bounded
+        # history-reference evidence and the cleanup ledger served by schema V2.
         return (
             frozenset(CORE_OPERATIONS)
             | frozenset(_PORTED_PRESENTATION)
             | frozenset(HISTORY_EVIDENCE_OPERATIONS)
+            | frozenset(CLEANUP_OPERATIONS)
         )
 
     def unsupported_operations(self) -> tuple[str, ...]:
-        # The cleanup domain is a declared gap, not a silent absence: the cutover
-        # tool refuses admission while a project still owns cleanup receipts.
-        return tuple(_UNSUPPORTED) + tuple(CLEANUP_OPERATIONS)
+        # Unsupported presentation projections remain explicit; the cutover still
+        # independently refuses admission while cleanup receipts are unmigrated.
+        return tuple(_UNSUPPORTED)
 
     # -- history-reference evidence ----------------------------------------
     # Equivalent contract to the SQLite reader: the authoritative revision, a
@@ -287,11 +288,11 @@ class PostgresAlgorithmRepository:
 
     # -- external algorithm cleanup -----------------------------------------
     # The ledger is part of schema V2 and shares one transaction with the
-    # algorithm retirement flags and the revision bump. The business gate stays
-    # closed until the snapshot/import/report/restore contract covers this domain
-    # (see ``cleanup_supported`` and the cutover's CLEANUP_DOMAIN_MIGRATED gate),
-    # so these methods are reachable by isolated contracts only.
-    cleanup_supported = False
+    # algorithm retirement flags and the revision bump. Repository CRUD,
+    # idempotent updates and the snapshot roundtrip are covered by contract
+    # tests; the cutover still independently requires CLEANUP_DOMAIN_MIGRATED
+    # and no production switch is enabled by this declaration.
+    cleanup_supported = True
 
     def _require_configured_admission(self) -> None:
         """Cleanup is a write-authority domain: no admission, no connection."""
