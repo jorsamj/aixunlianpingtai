@@ -40,6 +40,23 @@ def test_server_generated_training_task_id_uses_canonical_contract():
     assert all(re.fullmatch(r"train_[0-9a-f]{16,32}", value) for value in generated)
 
 
+def _scale_image_bytes(index: int) -> bytes:
+    """Encode the index in 16 large black/white blocks so JPEG stays distinct."""
+    if not 0 <= int(index) < 65536:
+        raise ValueError("scale image index out of range")
+    image = Image.new("RGB", (128, 128), (255, 255, 255))
+    pixels = image.load()
+    value = int(index)
+    for bit in range(16):
+        if (value >> bit) & 1:
+            for y in range(16):
+                for x in range(bit * 8, bit * 8 + 8):
+                    pixels[x, y] = (0, 0, 0)
+    stream = io.BytesIO()
+    image.save(stream, format="JPEG", quality=95)
+    return stream.getvalue()
+
+
 def _image_bytes(color: str | tuple[int, int, int]) -> bytes:
     stream = io.BytesIO()
     Image.new("RGB", (128, 128), color).save(stream, format="JPEG")
@@ -2347,6 +2364,13 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
     assert frozen_test == set(payload["test_image_ids"])
 
 
+def test_scale_image_index_is_unique_across_old_color_period():
+    indexes = [0, 255, 256, 257, 19_999, 20_000, 29_999]
+    payloads = [_scale_image_bytes(index) for index in indexes]
+    assert all(payload.startswith(b'\xff\xd8') and len(payload) > 100 for payload in payloads)
+    assert len({hashlib.sha256(payload).hexdigest() for payload in payloads}) == len(indexes)
+
+
 @pytest.mark.parametrize('batch_size', [12, 20_000, 30_000])
 def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size):
     """Same real handler.run path at 12 local and 20k/30k in opt-in CI."""
@@ -2364,8 +2388,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     upload_root.mkdir(parents=True, exist_ok=True)
     rows, images = [], []
     for index in range(batch_size):
-        color = ((index * 7) % 256, (index * 13) % 256, (index * 29) % 256)
-        data = _image_bytes(color)
+        data = _scale_image_bytes(index)
         prefix = 'scale-test-' if index >= batch_size - 2 else 'scale-pool-'
         image_id = f'{prefix}{index:06d}'
         name = image_id + '.jpg'
@@ -2454,10 +2477,13 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     digest = lambda values: hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
     evidence = {
         'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
-        'batch_size': batch_size, 'material_count': len(rows), 'gt_count': len(rows),
+        'batch_size': batch_size, 'total_material_count': len(rows), 'requested_train_pool_count': len(pool_ids),
+        'gt_count': len(rows), 'selected_train_count': len(train) + len(validation),
         'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
+        'handler_run_status': status.value,
         'train_digest': digest(train), 'validation_digest': digest(validation), 'test_digest': digest(test),
         'input_freeze_ref': ref, 'input_freeze_id': frozen.get('input_freeze_id'),
+        'frozen_digest': hashlib.sha256(json.dumps(frozen, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
         'elapsed_ms': elapsed, 'parent_status': parent.status.value,
     }
     print('FULL_INPUT_FREEZE ' + json.dumps(evidence, ensure_ascii=False, sort_keys=True))

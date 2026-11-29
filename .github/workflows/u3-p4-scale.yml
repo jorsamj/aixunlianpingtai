@@ -115,6 +115,30 @@ jobs:
           python -m pytest -q -p no:cacheprovider -s \
             tests/api/test_training_request.py::test_full_input_freeze_scale_real_handler_run \
             2>&1 | tee training-full-freeze.log
+      - name: Verify full-freeze evidence
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          expected = {12, 20000, 30000}
+          seen = set()
+          for path in sorted(Path('.').glob('full-freeze-evidence-*.json')):
+              data = json.loads(path.read_text(encoding='utf-8'))
+              size = int(data['batch_size'])
+              assert size in expected and size not in seen, path
+              seen.add(size)
+              assert data['sha'] == os.environ['GITHUB_SHA'], path
+              assert data['handler_run_status'] == 'SUCCEEDED', path
+              assert data['parent_status'] in {'QUEUED','READY'}, path
+              assert data['total_material_count'] >= data['requested_train_pool_count'] >= 1, path
+              assert data['train_count'] > 0 and data['validation_count'] > 0 and data['test_count'] > 0, path
+              assert data['selected_train_count'] == data['train_count'] + data['validation_count'], path
+              for key in ('train_digest','validation_digest','test_digest','input_freeze_ref','input_freeze_id','frozen_digest'):
+                  assert data.get(key), (path, key)
+          assert seen == expected, f'missing evidence: {expected - seen}'
+          print('FULL_FREEZE_EVIDENCE_OK', sorted(seen))
+          PY
+
       - name: Upload full-freeze evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -122,5 +146,5 @@ jobs:
           name: training-full-freeze-evidence
           path: |
             training-full-freeze.log
-            full-freeze-evidence.json
+            full-freeze-evidence-*.json
           if-no-files-found: error
