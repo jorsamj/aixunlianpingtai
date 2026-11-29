@@ -225,6 +225,11 @@ class StorageConfigurationService:
                     ),
                 )
             physical = {"status": "NOT_CHECKED"}
+            if retirement_manifest is None and str(source.type).lower() != "local":
+                raise HTTPException(
+                    status_code=409,
+                    detail="远程存储源删除必须提供绑定源身份与零对象清单的退役证明",
+                )
             if retirement_manifest is not None:
                 try:
                     physical = validate_physical_retirement(

@@ -206,3 +206,21 @@ def test_storage_source_delete_accepts_a_manifest_bound_retirement_proof(client,
     )
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["physical_retirement"]["status"] == "RETIRED"
+
+
+def test_remote_storage_source_delete_requires_a_retirement_proof(client):
+    source_id = "oss_" + uuid.uuid4().hex[:8]
+    created = client.post("/api/v61/storage-sources", json={
+        "id": source_id, "name": source_id, "type": "oss",
+        "config": {
+            "endpoint": "http://127.0.0.1:1",
+            "bucket": "unreachable-bucket",
+            "public_base_url": "https://unreachable-bucket.oss-cn-hangzhou.aliyuncs.com",
+            "timeout_seconds": 1,
+        },
+        "credentials": {"access_key_id": "invalid-id", "access_key_secret": "invalid-secret"},
+    })
+    assert created.status_code == 201, created.text
+    blocked = client.delete(f"/api/v61/storage-sources/{source_id}")
+    assert blocked.status_code == 409
+    assert "退役证明" in blocked.text
