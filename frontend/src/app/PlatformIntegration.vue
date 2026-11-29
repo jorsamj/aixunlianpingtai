@@ -141,11 +141,23 @@ function loadPlatform(){
   return body.config;
  }),value=>{config.value=value;if(!editing.value)resetForm()});
 }
-function loadPublish(){
- void reads.run('publish',signal=>request<PublishConfigBody>('/api/v64/external-publish/config',{signal}).then(body=>{
+function loadPublish(){ void reads.run('publish',signal=>request<PublishConfigBody>('/api/v64/external-publish/config',{signal}).then(body=>{
   if(body?.ok!==true||!body.config)throw new Error('交付映射配置响应格式无效');
   return body;
  }),value=>{publish.value=value});
+}
+async function toggleMapping(row:{key:string;enabled:boolean}){
+ if(saving.value||!publish.value?.config)return;
+ saving.value=true;writeError.value='';notice.value='';
+ const mapping=publish.value.config.target_mappings?.[row.key]||{};
+ try{
+  const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[row.key]:{...mapping,enabled:!row.enabled}}};
+  const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
+  if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
+  notice.value=`映射 ${row.key} 已${row.enabled?'停用':'启用'}。`;
+  loadPublish();
+ }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
+ finally{saving.value=false}
 }
 function load(){loadPlatform();loadPublish()}
 load();
@@ -327,7 +339,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </details>
   </section>
   <section class="version-panel" v-loading="reads.busy.publish" aria-label="交付映射配置（只读）">
-   <header><div><h2>交付映射配置</h2><h3>交付目标、芯片绑定与发布存储源 · 只读</h3></div><el-tag type="info">映射编辑使用原平台对接</el-tag></header>
+   <header><div><h2>交付映射配置</h2><h3>交付目标、芯片绑定与发布存储源 · 启用状态可编辑</h3></div><el-tag type="info">revision 校验</el-tag></header>
    <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
    <template v-if="publish?.config">
     <ReadOnlyFacts :fields="mappingFacts"/>
@@ -336,6 +348,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="畅联云算力环境" min-width="260"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
      <el-table-column label="芯片绑定（本地 → 远端）" min-width="300"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
      <el-table-column label="映射诊断" min-width="180"><template #default="{row}"><el-tag v-if="row.diagnostic" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ row.diagnostic.status||'未提供' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
+     <el-table-column label="操作" min-width="120"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
      <h3>历史映射迁移建议（仅提示，不自动采用）</h3>
