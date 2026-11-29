@@ -146,7 +146,7 @@ function openSamples(kind:'tp'|'fp'|'fn'){
     :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
 }
 watch(()=>route.path,load,{immediate:true});
-watch([routeKey,pane],()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}))},{flush:'post'});
+watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}))},{flush:'post'});
 </script>
 
 <template>
