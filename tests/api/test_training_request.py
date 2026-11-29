@@ -2388,8 +2388,8 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     upload_root.mkdir(parents=True, exist_ok=True)
     rows, images = [], []
     for index in range(batch_size + 3):
-        data = _scale_image_bytes(index)
-        prefix = 'scale-excluded-' if index == batch_size + 2 else ('scale-test-' if index >= batch_size else 'scale-pool-')
+        data = _scale_image_bytes(0) if index == batch_size + 2 else _scale_image_bytes(index)
+        prefix = 'scale-pool-dup-' if index == batch_size + 2 else ('scale-test-' if index >= batch_size else 'scale-pool-')
         image_id = f'{prefix}{index:06d}'
         name = image_id + '.jpg'
         (upload_root / name).write_bytes(data)
@@ -2401,7 +2401,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
             'storage_source_id': 'default_local',
         })
         images.append(image_id)
-    assert len({row['content_sha256'] for row in rows}) == batch_size + 3
+    assert len({row['content_sha256'] for row in rows}) == batch_size + 2
     MaterialRepository(project).upsert_many(rows)
     negative_ids = set(images[-5:-3])
     AnnotationRepository(project).upsert_many([
@@ -2442,14 +2442,26 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
         'validation_percent': 20, 'experiment_percent': None,
     }
     started_at = __import__('time').perf_counter()
+    selection_request = {**request, 'role': 'train', 'query': 'scale-pool-'}
     freeze_response = client.post(
         f'/api/v62/projects/{project_id}/training-materials/selection-reference',
-        json={**request, 'role': 'train', 'query': 'scale-pool-'},
+        json=selection_request,
     )
     assert freeze_response.status_code == 200, freeze_response.text
     selection = freeze_response.json()
-    request['train_selection_ref'] = selection['selection_ref']
-    request['train_image_ids'] = []
+    from platform_core.training_selection_reference import read_selection, selection_context
+    selection_ctx = selection_context(platform.DATA_DIR, project_id, selection_request, 'train')
+    assert set(read_selection(platform.DATA_DIR, selection['selection_ref'], selection_ctx)) == set(pool_ids) | set(excluded_ids)
+    assert set(excluded_ids) <= set(read_selection(platform.DATA_DIR, selection['selection_ref'], selection_ctx))
+    request['train_image_ids'] = list(pool_ids)
+    request['duplicate_review'] = {
+        'review_kind': 'EXPLICIT_SELECTION_ADJUSTMENT',
+        'original_train_image_ids': [*pool_ids, *excluded_ids],
+        'original_test_image_ids': list(test_ids),
+        'excluded_image_ids': list(excluded_ids),
+        'material_revision': MaterialRepository(project).current_revision(),
+        'annotation_revision': AnnotationRepository(project).current_revision(),
+    }
     started = client.post(f'/api/v12/projects/{project_id}/train/start', json=request)
     assert started.status_code == 202, started.text
     parent_id = started.json()['task']['id']
