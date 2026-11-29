@@ -9,6 +9,12 @@ const props=defineProps<{context:PreviewContext}>();
 const nodes=ref<ServiceNode[]>([]),query=ref(''),status=ref(''),capability=ref(''),error=ref(''),busy=ref(false),loaded=ref(false),updated=ref('');
 const actionNode=ref(''),actionBusy=ref(''),actionResult=ref(''),rotatedToken=ref(''),rotatedNode=ref('');
 const nodeEdit=ref<{node_id:string;display_name:string;connection_mode:string;placement:string}|null>(null),nodeSaving=ref(false),nodeCreate=ref<{node_id:string;display_name:string;connection_mode:string;placement:string}|null>(null);
+const rotationKey=`scenario-rotation:${props.context.projectId||'unknown'}`;
+const rotationPending=ref<{node:string;baseline?:number;state:string}|null>(null);
+function saveRotationPending(){try{rotationPending.value?sessionStorage.setItem(rotationKey,JSON.stringify(rotationPending.value)):sessionStorage.removeItem(rotationKey);return true}catch{return false}}
+function loadRotationPending(){try{const raw=sessionStorage.getItem(rotationKey);if(raw)rotationPending.value=JSON.parse(raw)}catch{rotationPending.value=null}}
+function clearRotationPending(){rotationPending.value=null;saveRotationPending();actionResult.value='已清除待核验轮换记录；未自动轮换。'}
+async function verifyRotation(){if(!rotationPending.value||actionBusy.value)return;actionBusy.value='verify-rotation';try{await load();const row=nodes.value.find(value=>value.node_id===rotationPending.value?.node);if(!row)rotationPending.value={...rotationPending.value,state:'UNKNOWN'};else if(Number.isFinite(Number(row.token_version))&&Number.isFinite(Number(rotationPending.value.baseline))&&Number(row.token_version)!==Number(rotationPending.value.baseline))rotationPending.value={...rotationPending.value,state:'ROTATED_TOKEN_LOST'};else rotationPending.value={...rotationPending.value,state:'NOT_ROTATED'};saveRotationPending();actionResult.value=rotationPending.value.state==='ROTATED_TOKEN_LOST'?'权威 token_version 已变化：轮换已执行，但一次性令牌不可恢复。禁止自动重轮换，请确认影响后再处理。':rotationPending.value.state==='NOT_ROTATED'?'权威 token_version 未变化：原轮换未执行。确认后可重新发起。':'节点或版本不可核验，保持未知。';}catch(e){actionResult.value=`核验轮换状态失败：${e instanceof Error?e.message:'未知错误'}`}finally{actionBusy.value=''}}
 let controller:AbortController|undefined,alive=true;
 const capabilities=computed(()=>[...new Set(nodes.value.flatMap(node=>[...(node.allowed_capabilities||[]),...(node.reported_capabilities||[]),...(node.effective_capabilities||[])]))].sort());
 const filtered=computed(()=>nodes.value.filter(node=>(!query.value||`${node.node_id} ${node.display_name||''}`.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))&&(!status.value||node.status===status.value)&&(!capability.value||[...(node.allowed_capabilities||[]),...(node.reported_capabilities||[]),...(node.effective_capabilities||[])].includes(capability.value))));
@@ -40,6 +46,7 @@ async function load(){
 async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
   const node=actionNode.value;if(!node||actionBusy.value||!props.context.post)return;
   if(kind==='rotate-token'){
+    if(rotationPending.value){actionResult.value=`存在待核验轮换：${rotationPending.value.node}（${rotationPending.value.state}），请先核验并明确处理`;return}
     try{await ElMessageBox.confirm(`轮换节点“${node}”的 Agent 令牌？旧令牌会立即失效，使用旧令牌的 Agent 将无法继续上报，直到配置新令牌。`,'轮换节点令牌',{type:'warning',confirmButtonText:'轮换',cancelButtonText:'取消'});}catch{return}
     if(!actionNode.value||actionNode.value!==node)return;
   }
@@ -52,7 +59,7 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
       const payload=result as {node?:{node_id?:string;token_version?:number};agent_token?:string;token_version?:number};
       if(payload.node?.node_id!==node)throw new Error('轮换响应节点身份不一致');
       if(!payload.agent_token)throw new Error('轮换响应未返回一次性令牌');
-      rotatedNode.value=node;rotatedToken.value=payload.agent_token;
+      rotationPending.value=null;saveRotationPending();rotatedNode.value=node;rotatedToken.value=payload.agent_token;
       actionResult.value=`节点 ${node} 令牌已轮换，令牌版本 ${payload.token_version??payload.node?.token_version??'未提供'}。新令牌只显示一次，请立即配置到 Agent；关闭或切换节点后清除。`;
     }else{
       const payload=result as {network_tested?:boolean;network_reachable?:boolean;network_error?:string;heartbeat_online?:boolean;heartbeat_status?:string;heartbeat_age_seconds?:number;node_id?:string};
@@ -61,9 +68,7 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
       const heartbeat=payload.heartbeat_online===true?'心跳在线':`心跳状态 ${payload.heartbeat_status||'未提供'}`;
       actionResult.value=`节点 ${node} 连接测试：${network} · ${heartbeat}${typeof payload.heartbeat_age_seconds==='number'?` · 心跳 ${payload.heartbeat_age_seconds}s`:''}${payload.network_error?` · ${payload.network_error}`:''}`;
     }
-  }catch(e){actionResult.value=kind==='rotate-token'
-    ?`令牌轮换结果未知：${e instanceof Error?e.message:'未知错误'}。原令牌版本 ${baselineVersion??'未提供'}；请先刷新并核验 token_version 与节点状态，不要直接重复轮换。`
-    :`连接测试失败：${e instanceof Error?e.message:'未知错误'}`;}
+  }catch(e){if(kind==='rotate-token'){rotationPending.value={node,baseline:baselineVersion,state:'UNKNOWN'};saveRotationPending();actionResult.value=`令牌轮换结果未知：${e instanceof Error?e.message:'未知错误'}。原令牌版本 ${baselineVersion??'未提供'}；已记录待核验，禁止直接重复轮换。`;}else actionResult.value=`连接测试失败：${e instanceof Error?e.message:'未知错误'}`;}
   finally{actionBusy.value=''}
 }
 async function deleteNode(){
@@ -102,13 +107,13 @@ async function copyRotatedToken(){
 }
 watch(actionNode,()=>{rotatedToken.value='';rotatedNode.value='';});
 function dispose(){rotatedToken.value='';rotatedNode.value='';alive=false;controller?.abort();props.context.signal.removeEventListener('abort',dispose)}
-onMounted(()=>{props.context.signal.addEventListener('abort',dispose,{once:true});void load()});onUnmounted(dispose);
+onMounted(()=>{loadRotationPending();props.context.signal.addEventListener('abort',dispose,{once:true});void load()});onUnmounted(dispose);
 </script>
 <template><section class="catalog-preview node-overview" aria-label="服务节点只读总览">
  <PageHeader title="服务节点与算力" eyebrow="计算资源 / 服务节点" description="查看节点心跳、资源与已上报能力。" badge="只读总览" @back="context.returnToManagement"/>
  <div v-if="context.openResource||context.openConfiguration" class="preview-actions resource-entries"><el-button v-if="context.openResource" @click="context.openResource('training')">训练资源与环境</el-button><el-button v-if="context.openResource" @click="context.openResource('conversion')">转换资源与环境</el-button><el-button v-if="context.openResource" @click="context.openResource('models')">AI 模型服务</el-button><el-button v-if="context.openResource" @click="context.openResource('nodes')">完整节点管理</el-button><el-button v-if="context.openConfiguration" @click="context.openConfiguration()">配置中心</el-button></div>
  <div class="node-toolbar"><router-link class="node-env-link" :to="{name:'training-environments-native',params:{projectId:context.projectId}}">训练环境与母模型</router-link><el-input v-model="query" aria-label="搜索节点" placeholder="搜索节点名称或 ID" clearable/><el-select v-model="status" aria-label="节点状态" placeholder="全部状态"><el-option label="全部状态" value=""/><el-option label="在线" value="ONLINE"/><el-option label="离线" value="OFFLINE"/><el-option label="已停用" value="DISABLED"/><el-option label="未收到心跳" value="NEVER_CONNECTED"/></el-select><el-select v-model="capability" aria-label="节点能力" placeholder="全部能力"><el-option label="全部能力" value=""/><el-option v-for="item in capabilities" :key="item" :label="item" :value="item"/></el-select><el-button :disabled="busy" @click="load">{{ busy?'读取中…':'刷新节点' }}</el-button></div>
- <div class="node-actions" role="group" aria-label="节点操作"><el-select v-model="actionNode" :disabled="!!actionBusy" aria-label="选择操作节点" placeholder="选择节点" size="small"><el-option v-for="node in nodes" :key="node.node_id" :label="node.display_name||node.node_id" :value="node.node_id"/></el-select><el-button size="small" :disabled="!actionNode||!!actionBusy||!context.post" :loading="actionBusy==='connectivity-test'" @click="runNodeAction('connectivity-test')">连接测试</el-button><el-button size="small" type="warning" plain :disabled="!actionNode||!!actionBusy||!context.post" :loading="actionBusy==='rotate-token'" @click="runNodeAction('rotate-token')">轮换令牌</el-button><el-button size="small" :disabled="!!actionBusy||!context.post" @click="nodeCreate={node_id:'',display_name:'',connection_mode:'agent',placement:'unclassified'}">新增节点</el-button><el-button size="small" :disabled="!actionNode||!!actionBusy||!context.patch" @click="openNodeEdit">编辑节点</el-button><el-button size="small" type="danger" plain :disabled="!actionNode||!!actionBusy||!context.delete" :loading="actionBusy==='delete'" @click="deleteNode">删除节点</el-button></div><p v-if="actionResult" role="status" class="node-action-result">{{actionResult}}</p><div v-if="rotatedToken&&rotatedNode" class="node-token-once"><el-input :model-value="rotatedToken" readonly aria-label="一次性 Agent 令牌"/><el-button size="small" @click="copyRotatedToken">复制令牌</el-button></div>
+ <div class="node-actions" role="group" aria-label="节点操作"><el-select v-model="actionNode" :disabled="!!actionBusy" aria-label="选择操作节点" placeholder="选择节点" size="small"><el-option v-for="node in nodes" :key="node.node_id" :label="node.display_name||node.node_id" :value="node.node_id"/></el-select><el-button size="small" :disabled="!actionNode||!!actionBusy||!context.post" :loading="actionBusy==='connectivity-test'" @click="runNodeAction('connectivity-test')">连接测试</el-button><el-button size="small" type="warning" plain :disabled="!actionNode||!!actionBusy||!context.post" :loading="actionBusy==='rotate-token'" @click="runNodeAction('rotate-token')">轮换令牌</el-button><el-button size="small" :disabled="!!actionBusy||!context.post" @click="nodeCreate={node_id:'',display_name:'',connection_mode:'agent',placement:'unclassified'}">新增节点</el-button><el-button size="small" :disabled="!actionNode||!!actionBusy||!context.patch" @click="openNodeEdit">编辑节点</el-button><el-button size="small" type="danger" plain :disabled="!actionNode||!!actionBusy||!context.delete" :loading="actionBusy==='delete'" @click="deleteNode">删除节点</el-button></div><p v-if="actionResult" role="status" class="node-action-result">{{actionResult}}</p><div v-if="rotationPending" class="node-token-once"><el-alert :title="`待核验轮换：${rotationPending.node}（${rotationPending.state}）`" type="warning" :closable="false"/><el-button size="small" :loading="actionBusy==='verify-rotation'" @click="verifyRotation">核验轮换状态</el-button><el-button size="small" @click="clearRotationPending">确认已处理并清除</el-button></div><div v-if="rotatedToken&&rotatedNode" class="node-token-once"><el-input :model-value="rotatedToken" readonly aria-label="一次性 Agent 令牌"/><el-button size="small" @click="copyRotatedToken">复制令牌</el-button></div>
 <div class="node-query-summary"><span>当前筛选 {{ filtered.length }} / {{ loaded?nodes.length:'—' }} 个节点</span><span>{{ updated?'快照读取于 '+updated:'尚未读取快照' }} · 手动刷新</span></div>
  <dl v-if="loaded&&nodes.length" class="node-fleet-summary" aria-label="算力概览">
   <div><dt>节点</dt><dd>{{ summary.total }}</dd></div>
