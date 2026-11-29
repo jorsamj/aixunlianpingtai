@@ -101,7 +101,7 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
   // task or an old dialog session. Keep the explicitly selected mother model and precision;
   // existing optimizer, augmentation and quality defaults remain canonical here.
   const config = preset
-    ? {model: rawConfig.model, imgsz: rawConfig.imgsz, precision: rawConfig.precision, amp: rawConfig.amp, stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
+    ? {model: rawConfig.model, imgsz: preset.imgsz, precision: rawConfig.precision, amp: rawConfig.amp, stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
     : rawConfig;
   return {
     framework: target.framework === 'paddle' ? 'paddle' : 'ultralytics',
