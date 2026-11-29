@@ -163,7 +163,7 @@ const mappingEdit=ref<{key:string;platform:string;chip:string;chips:string;revis
 function editMapping(row:{key:string}){
  const current=publish.value?.config?.target_mappings?.[row.key]||{};
  const config=publish.value?.config||{};
- mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||''),chips:JSON.stringify(current.chip_mappings||{},null,2),revision:Number(config.mapping_revision||0),catalogRevision:typeof (config as {catalog_revision?:unknown}).catalog_revision==='number'?(config as {catalog_revision:number}).catalog_revision:undefined};
+ mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||''),chips:JSON.stringify(current.chip_mappings||{},null,2),revision:Number(config.mapping_revision||0),catalogRevision:publish.value?.local_catalog?.revision};
 }
 async function saveMappingEdit(){
  if(!mappingEdit.value||mappingSaving.value||!publish.value?.config)return;
