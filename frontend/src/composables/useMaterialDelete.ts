@@ -141,15 +141,17 @@ export function useMaterialDelete(options: {
     if (!currentState.ok) return false;
     const current = currentState.record;
     if (current && current.plan_id !== planId) return false;
+    const countValue = Number(count);
+    if (!Number.isInteger(countValue) || countValue < 1) return false;
     try {
       localStorage.setItem(storageKey(), JSON.stringify({
         project_id: options.projectId(), plan_id: planId, operation: 'DELETE_INDEX',
         mode, image_id: mode === 'single' ? imageId : undefined,
-        image_count: Math.max(1, Number(count) || 1),
+        image_count: countValue,
         id_digest: idDigest || undefined,
       }));
       syncPending();
-      return true;
+      return !state.corruptRecord && state.pendingPlanId === planId;
     } catch { return false; }
   }
   function clearRecord() {
