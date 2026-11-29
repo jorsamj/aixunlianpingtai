@@ -1143,6 +1143,50 @@ def test_selection_reference_api_matches_history_qualification(
     assert api_ids == sqlite_ids == postgres_ids
 
 
+def test_selection_reference_api_matches_retired_material(
+    pg, tmp_path, client, monkeypatch,
+):
+    import app as app_module
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, _usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    annotations = AnnotationRepository(project)
+    MaterialRepository(project).retire_many(
+        ["m010"], task_id="t-retire", annotations={"m010": annotations.get("m010") or {}},
+    )
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    sqlite_business, postgres_business = _providers(pg, project)
+    payload = {
+        "algorithm_asset_id": ALGORITHM, "role": "train",
+        "labels": [], "train_labels": ["fire"],
+        "history_policy": "include_history",
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    context = selection_context(project.parent.parent, "p1", payload, "train")
+    api_ids = set(read_selection(
+        project.parent.parent, response.json()["selection_ref"], context,
+    ))
+    filters = BusinessFilter(
+        base=PickerFilter(), label_codes=("fire",),
+        algorithm_asset_id=ALGORITHM, history_policy="include_history",
+    )
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    assert "m010" not in api_ids
+    assert "m010" not in sqlite_ids and "m010" not in postgres_ids
+    assert api_ids == sqlite_ids == postgres_ids
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
