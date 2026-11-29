@@ -124,7 +124,41 @@ def collect_reference_evidence(
     artifacts = model_artifact_reference_counter(
         projects_root, project_list,
     )(source) if projects_root is not None and project_list else 0
-    return {"material_references": materials, "artifact_references": artifacts}
+    publications = (
+        external_publication_reference_counter(Path(projects_root).parent)(source)
+        if projects_root is not None else 0
+    )
+    return {
+        "material_references": materials,
+        "artifact_references": artifacts,
+        "publication_references": publications,
+    }
+
+
+def external_publication_reference_counter(
+    data_dir: str | Path,
+) -> Callable[[StorageSource], int]:
+    """Read-only count of external-publication assets bound to a storage source."""
+    database_path = Path(data_dir) / "external_algorithm_publish" / "publications.sqlite3"
+
+    def count(source: StorageSource) -> int:
+        if not database_path.is_file():
+            return 0
+        with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
+            try:
+                row = database.execute(
+                    "SELECT COUNT(*) FROM external_model_artifacts WHERE storage_source_id=?",
+                    (str(source.id),),
+                ).fetchone()
+            except sqlite3.Error as error:
+                raise DeleteEvidenceError(
+                    "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                    "the external-publication store could not be read",
+                    detail=str(error),
+                ) from error
+        return int(row[0] if row else 0)
+
+    return count
 
 
 def validate_physical_retirement(

@@ -205,13 +205,18 @@ class StorageConfigurationService:
                     status_code=409,
                     detail=f"存储源删除证据不完整：{error}",
                 ) from error
-            if references["material_references"] or references["artifact_references"]:
+            if (
+                references["material_references"]
+                or references["artifact_references"]
+                or references["publication_references"]
+            ):
                 raise HTTPException(
                     status_code=409,
                     detail=(
                         "存储源仍被引用："
                         f"素材 {references['material_references']}，"
-                        f"模型产物 {references['artifact_references']}"
+                        f"模型产物 {references['artifact_references']}，"
+                        f"外部发布资产 {references['publication_references']}"
                     ),
                 )
             try:

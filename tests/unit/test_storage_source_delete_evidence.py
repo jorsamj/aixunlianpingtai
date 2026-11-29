@@ -70,7 +70,7 @@ def test_reference_evidence_combines_material_and_artifact_counts(tmp_path):
         project_ids=["p1"],
         material_count=lambda _project, _source: 5,
     )
-    assert evidence == {"material_references": 5, "artifact_references": 1}
+    assert evidence == {"material_references": 5, "artifact_references": 1, "publication_references": 0}
 
 
 def test_retirement_proof_must_match_source_identity(tmp_path):
@@ -88,3 +88,17 @@ def test_retirement_proof_must_match_source_identity(tmp_path):
             "config_digest": storage_source_config_digest(source),
             "object_count": 3, "proof": "digest",
         })
+
+
+def test_publication_assets_are_counted_for_storage_source(tmp_path):
+    from platform_core.storage_source_delete_evidence import external_publication_reference_counter
+    database_path = tmp_path / "external_algorithm_publish" / "publications.sqlite3"
+    database_path.parent.mkdir(parents=True)
+    database = sqlite3.connect(database_path)
+    database.execute("CREATE TABLE external_model_artifacts (artifact_id TEXT PRIMARY KEY, storage_source_id TEXT)")
+    database.executemany("INSERT INTO external_model_artifacts VALUES (?,?)", [("a", "src-a"), ("b", "src-a"), ("c", "src-b")])
+    database.commit()
+    database.close()
+    counter = external_publication_reference_counter(tmp_path)
+    assert counter(SimpleNamespace(id="src-a")) == 2
+    assert counter(SimpleNamespace(id="missing")) == 0
