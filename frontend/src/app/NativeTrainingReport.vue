@@ -84,6 +84,7 @@ const originalReport=computed(()=>canonical.value
   :legacyUrl(projectId,'训练任务','','','task-report')+'&'+new URLSearchParams({task_id:selection.value?.jobId||String(route.params.jobId||'')}));
 const states:Record<string,string>={AVAILABLE:'报告已记录',PARTIAL:'仅有部分训练结果',NOT_GENERATED:'报告尚未生成',NOT_FOUND:'报告或任务记录不存在',ERROR:'报告读取异常',DEFERRED:'报告超出读取边界'};
 const metricFields=[['Precision','precision'],['Recall','recall'],['mAP50','map50'],['mAP50-95','map50_95']] as const;
+const metricDelta=computed(()=>{const val=report.value?.val_metrics,test=report.value?.test_metrics;return metricFields.flatMap(([label,key])=>{const left=val?.[key],right=test?.[key];return typeof left==='number'&&typeof right==='number'?[[`Test - Val · ${label}`,Number((right-left).toFixed(6))]]:[]})});
 
 function tab(name:string){
   void router.replace({query:{...route.query,tab:name==='overview'?undefined:name}});
