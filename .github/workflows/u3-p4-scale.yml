@@ -87,7 +87,7 @@ jobs:
         with:
           name: u3-p4-scale-results
           path: u3-p4-results.json
-          if-no-files-found: warn
+          if-no-files-found: error
 
   training-full-freeze:
     if: >-
@@ -123,4 +123,4 @@ jobs:
           path: |
             training-full-freeze.log
             full-freeze-evidence.json
-          if-no-files-found: warn
+          if-no-files-found: error
