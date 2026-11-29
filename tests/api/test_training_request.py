@@ -2317,10 +2317,16 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
         target, frozen_payload,
     )
     frozen = artifacts.read_json(task_id, updated["input_freeze_ref"])
-    assert set(frozen["split"]["train_image_ids"]).issubset(
-        set(frozen_payload["train_image_ids"]),
-    )
-    assert frozen["split"]["test_image_ids"] == list(payload["test_image_ids"])
+    split = frozen["split"]
+    frozen_train = set(split["train_image_ids"])
+    frozen_validation = set(split.get("validation_image_ids") or [])
+    frozen_test = set(split["test_image_ids"])
+    selected_train = set(frozen_payload["train_image_ids"])
+    assert frozen_train.isdisjoint(frozen_validation)
+    assert frozen_train.isdisjoint(frozen_test)
+    assert frozen_validation.isdisjoint(frozen_test)
+    assert frozen_train | frozen_validation == selected_train
+    assert frozen_test == set(payload["test_image_ids"])
 
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
