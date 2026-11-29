@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,ref,watch} from 'vue';
+import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {trainingReaderApi,type ReportSelection,type TrainingReport} from '../api/training-reader';
 import {browseError} from '../api/model-browse';
@@ -16,7 +16,7 @@ onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const context={projectId,get:request,memory:{}};
 const reads=useReadScope(controller),api=trainingReaderApi(context),versions=modelBrowseApi(context);
-const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(null);
+const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(null),root=ref<HTMLElement|null>(null);
 const offset=ref(0),job=ref('');
 const query=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const PANES=['overview','history','evaluation','samples','trace'] as const;
@@ -145,10 +145,11 @@ function openSamples(kind:'tp'|'fp'|'fn'){
     :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
 }
 watch(()=>route.path,load,{immediate:true});
+watch([routeKey,pane],()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}))},{flush:'post'});
 </script>
 
 <template>
-  <section class="native-report" aria-label="训练报告">
+  <section ref="root" class="native-report" aria-label="训练报告">
     <header class="report-heading">
       <div>
         <router-link :to="back">返回来源</router-link>
