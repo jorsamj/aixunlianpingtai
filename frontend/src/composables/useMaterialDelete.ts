@@ -73,41 +73,54 @@ export function useMaterialDelete(options: {
   const storageKey = () => 'ai-material-delete:v1:' + JSON.stringify([
     options.actorKey(), options.projectId(),
   ]);
+  function parseRecord(raw: string | null): RecoveryRecord | null {
+    const value = JSON.parse(raw || 'null');
+    if (!value || value.operation !== 'DELETE_INDEX'
+        || typeof value.plan_id !== 'string' || value.project_id !== options.projectId())
+      return null;
+    const rawMode = value.mode;
+    if (rawMode !== 'single' && rawMode !== 'selected' && rawMode !== 'filtered')
+      return null;
+    const mode: DeleteMode = rawMode;
+    if (mode === 'single' && typeof value.image_id !== 'string') return null;
+    if (mode === 'filtered') {
+      const digest = String(value.id_digest || '');
+      const match = /^sha256:([0-9a-f]{64}):(\d+)$/.exec(digest);
+      const count = Number(value.image_count);
+      if (!match || !Number.isInteger(count) || count < 1
+          || Number(match[2]) !== count) return null;
+    }
+    return {
+      project_id: value.project_id, plan_id: value.plan_id, operation: 'DELETE_INDEX',
+      mode, image_id: typeof value.image_id === 'string' ? value.image_id : undefined,
+      image_count: Math.max(1, Number(value.image_count) || 1),
+      id_digest: typeof value.id_digest === 'string' ? value.id_digest : undefined,
+    };
+  }
   function readRecord(): RecoveryRecord | null {
-    try {
-      const value = JSON.parse(localStorage.getItem(storageKey()) || 'null');
-      if (!value || value.operation !== 'DELETE_INDEX'
-          || typeof value.plan_id !== 'string' || value.project_id !== options.projectId())
-        return null;
-      const rawMode = value.mode;
-      if (rawMode !== 'single' && rawMode !== 'selected' && rawMode !== 'filtered')
-        return null;
-      const mode: DeleteMode = rawMode;
-      if (mode === 'single' && typeof value.image_id !== 'string') return null;
-      if (mode === 'filtered') {
-        const digest = String(value.id_digest || '');
-        const match = /^sha256:([0-9a-f]{64}):(\d+)$/.exec(digest);
-        const count = Number(value.image_count);
-        if (!match || !Number.isInteger(count) || count < 1
-            || Number(match[2]) !== count) return null;
-      }
-      return {
-        project_id: value.project_id, plan_id: value.plan_id, operation: 'DELETE_INDEX',
-        mode, image_id: typeof value.image_id === 'string' ? value.image_id : undefined,
-        image_count: Math.max(1, Number(value.image_count) || 1),
-        id_digest: typeof value.id_digest === 'string' ? value.id_digest : undefined,
-      };
-    } catch { return null; }
+    try { return parseRecord(localStorage.getItem(storageKey())); }
+    catch { return null; }
   }
   function syncPending() {
     let raw: string | null = null;
     try { raw = localStorage.getItem(storageKey()); }
-    catch { state.corruptRecord = false; state.pendingPlanId = ''; return; }
-    const record = readRecord();
+    catch {
+      state.corruptRecord = true; state.pendingPlanId = ''; state.pendingImageId = '';
+      state.pendingCount = 0; state.unknown = true;
+      state.notice = '本地删除恢复记录不可读，不能视为无任务；请核验原删除任务。';
+      return;
+    }
+    let record: RecoveryRecord | null = null;
+    try { record = parseRecord(raw); }
+    catch { record = null; }
     state.pendingPlanId = record?.plan_id || '';
     state.pendingImageId = record?.image_id || '';
     state.pendingCount = record?.image_count || 0;
     state.corruptRecord = !!raw && !record;
+    if (state.corruptRecord) {
+      state.unknown = true;
+      state.notice = '本地删除恢复记录损坏，不能视为无任务；请核验原删除任务。';
+    }
   }
   function writeRecord(
     planId: string, mode: DeleteMode, count: number, imageId?: string, idDigest?: string,

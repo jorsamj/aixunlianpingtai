@@ -16,7 +16,9 @@ function loadPending(){
     const raw=sessionStorage.getItem(pendingKey);if(!raw)return;
     const value=JSON.parse(raw);
     if(!value||value.projectId!==props.projectId||!Array.isArray(value.rows))throw new Error('pending scope mismatch');
-    pendingCreations.value=value.rows.filter((row:{id?:unknown;status?:unknown})=>row&&typeof row.id==='string'&&typeof row.status==='string');
+    const rows=value.rows as {id?:unknown;status?:unknown;batchId?:unknown;index?:unknown;side?:unknown;algorithmId?:unknown;versionId?:unknown}[];
+    if(rows.some(row=>!row||typeof row.id!=='string'||!['PENDING','CREATED','NOT_CREATED'].includes(String(row.status))||typeof row.batchId!=='string'||!Number.isInteger(row.index)||!['A','B'].includes(String(row.side))||typeof row.algorithmId!=='string'||typeof row.versionId!=='string'))throw new Error('pending record fields invalid');
+    pendingCreations.value=rows as typeof pendingCreations.value;
   }catch{pendingCreations.value=[];pendingCorrupt.value=true}
 }
 const createOpen=ref(false),algorithms=ref<Record<string,unknown>[]>([]),algorithmId=ref(''),versions=ref<Record<string,unknown>[]>([]),versionId=ref(''),modelLabel=ref(''),conf=ref(0.25),inspectImages=ref<File[]>([]),createBusy=ref(false);
@@ -68,7 +70,7 @@ async function createTest(){
   const files=inspectImages.value;
   if(createBusy.value||pendingCorrupt.value||!files.length||!algorithmId.value||!versionId.value)return;
   if(mode.value==='compare'&&(!secondAlgorithmId.value||!secondVersionId.value)){error.value='对比模式需要选择第二个算法和模型版本';return;}
-  if(pendingCreations.value.some(row=>row.status==='PENDING')){error.value='存在待核验的场景创建身份，请先核验再提交';return;}
+  if(pendingCreations.value.length){error.value='存在原批次待核验/未处理身份，请先核验并明确处理后再创建新批次';return;}
   createBusy.value=true;error.value='';notice.value='';
   const batchId=crypto.randomUUID();
   const models=mode.value==='compare'?[{algorithmId:algorithmId.value,versionId:versionId.value,label:modelLabel.value||'A',side:'A'},{algorithmId:secondAlgorithmId.value,versionId:secondVersionId.value,label:secondLabel.value||'B',side:'B'}]:[{algorithmId:algorithmId.value,versionId:versionId.value,label:modelLabel.value||'场景实测',side:'A'}];

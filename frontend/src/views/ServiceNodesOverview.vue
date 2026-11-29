@@ -14,7 +14,23 @@ const rotationPending=ref<{node:string;baseline?:number;state:string}|null>(null
 function saveRotationPending(){try{rotationPending.value?sessionStorage.setItem(rotationKey,JSON.stringify(rotationPending.value)):sessionStorage.removeItem(rotationKey);return true}catch{return false}}
 function loadRotationPending(){try{const raw=sessionStorage.getItem(rotationKey);if(raw)rotationPending.value=JSON.parse(raw)}catch{rotationPending.value=null}}
 function clearRotationPending(){rotationPending.value=null;saveRotationPending();actionResult.value='已清除待核验轮换记录；未自动轮换。'}
-async function verifyRotation(){if(!rotationPending.value||actionBusy.value)return;actionBusy.value='verify-rotation';try{await load();const row=nodes.value.find(value=>value.node_id===rotationPending.value?.node);if(!row)rotationPending.value={...rotationPending.value,state:'UNKNOWN'};else if(Number.isFinite(Number(row.token_version))&&Number.isFinite(Number(rotationPending.value.baseline))&&Number(row.token_version)!==Number(rotationPending.value.baseline))rotationPending.value={...rotationPending.value,state:'ROTATED_TOKEN_LOST'};else rotationPending.value={...rotationPending.value,state:'NOT_ROTATED'};saveRotationPending();actionResult.value=rotationPending.value.state==='ROTATED_TOKEN_LOST'?'权威 token_version 已变化：轮换已执行，但一次性令牌不可恢复。禁止自动重轮换，请确认影响后再处理。':rotationPending.value.state==='NOT_ROTATED'?'权威 token_version 未变化：原轮换未执行。确认后可重新发起。':'节点或版本不可核验，保持未知。';}catch(e){actionResult.value=`核验轮换状态失败：${e instanceof Error?e.message:'未知错误'}`}finally{actionBusy.value=''}}
+async function verifyRotation(){
+  if(!rotationPending.value||actionBusy.value)return;
+  actionBusy.value='verify-rotation';
+  try{
+    const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes');
+    if(!Array.isArray(response.items))throw new Error('节点响应格式无效');
+    nodes.value=response.items;loaded.value=true;
+    const row=nodes.value.find(value=>value.node_id===rotationPending.value?.node);
+    const current=Number(row?.token_version),baseline=Number(rotationPending.value.baseline);
+    if(!row||!Number.isFinite(current)||!Number.isFinite(baseline)||current<baseline)rotationPending.value={...rotationPending.value,state:'UNKNOWN'};
+    else if(current>baseline)rotationPending.value={...rotationPending.value,state:'ROTATED_TOKEN_LOST'};
+    else rotationPending.value={...rotationPending.value,state:'NOT_ROTATED'};
+    saveRotationPending();
+    actionResult.value=rotationPending.value.state==='ROTATED_TOKEN_LOST'?'权威 token_version 已变化：轮换已执行，但一次性令牌不可恢复。禁止自动重轮换，请确认影响后再处理。':rotationPending.value.state==='NOT_ROTATED'?'权威 token_version 未变化：原轮换未执行。确认后可重新发起。':'节点或版本不可核验，保持未知。';
+  }catch(e){rotationPending.value={...rotationPending.value,state:'UNKNOWN'};saveRotationPending();actionResult.value=`核验轮换状态失败，保持未知：${e instanceof Error?e.message:'未知错误'}`}
+  finally{actionBusy.value=''}
+}
 let controller:AbortController|undefined,alive=true;
 const capabilities=computed(()=>[...new Set(nodes.value.flatMap(node=>[...(node.allowed_capabilities||[]),...(node.reported_capabilities||[]),...(node.effective_capabilities||[])]))].sort());
 const filtered=computed(()=>nodes.value.filter(node=>(!query.value||`${node.node_id} ${node.display_name||''}`.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))&&(!status.value||node.status===status.value)&&(!capability.value||[...(node.allowed_capabilities||[]),...(node.reported_capabilities||[]),...(node.effective_capabilities||[])].includes(capability.value))));
@@ -52,6 +68,10 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
   }
   actionBusy.value=kind;actionResult.value='';rotatedToken.value='';rotatedNode.value='';
   const baselineVersion=kind==='rotate-token'?nodes.value.find(row=>row.node_id===node)?.token_version:undefined;
+  if(kind==='rotate-token'){
+    rotationPending.value={node,baseline:baselineVersion,state:'UNKNOWN'};
+    if(!saveRotationPending()){rotationPending.value=null;actionResult.value='无法保存待核验轮换身份，已停止轮换请求';actionBusy.value='';return}
+  }
   try{
     const result=await props.context.post<Record<string,unknown>>(`/api/v63/service-nodes/${encodeURIComponent(node)}/${kind}`,{});
     if(kind==='rotate-token'){
