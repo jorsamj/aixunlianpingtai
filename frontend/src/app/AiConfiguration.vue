@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { ElMessageBox } from 'element-plus';
 import { useRoute } from 'vue-router';
 import AiModelDiagnostics from './AiModelDiagnostics.vue';
 import AiPromptSettings from './AiPromptSettings.vue';
 import { legacyUrl } from './navigation';
-import { readModels, readPrompts, saveModel, setModelAvailability, type ModelConfig, type ModelSettings, type PromptConfig } from '../api/ai-configuration';
+import { deleteModel, readModels, readPrompts, saveModel, setModelAvailability, type ModelConfig, type ModelSettings, type PromptConfig } from '../api/ai-configuration';
 
 const route = useRoute();
 const legacy = computed(() => legacyUrl(String(route.params.projectId || ''), '模型配置'));
@@ -227,6 +228,27 @@ async function toggleModel(item: ModelConfig) {
     saving.value = false;
   }
 }
+async function removeModel(item: ModelConfig) {
+  if (saving.value || modelWriteUnconfirmed.value) return;
+  try {
+    await ElMessageBox.confirm(`删除模型配置“${item.name}”？该操作使用原模型配置删除合同，删除后不可撤销。`, '删除模型配置', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
+    });
+  } catch { return; }
+  if (controller.signal.aborted) return;
+  saving.value = true;
+  modelError.value = modelNotice.value = '';
+  try {
+    const result = await deleteModel(item.id, controller.signal);
+    if (result?.ok !== true) throw new Error('删除结果未确认');
+    modelNotice.value = '模型配置已删除。';
+    await reloadModels();
+  } catch {
+    if (!controller.signal.aborted) modelError.value = '删除结果未确认。请刷新列表核对模型配置是否仍存在。';
+  } finally {
+    saving.value = false;
+  }
+}
 onMounted(() => { void reloadModels(); void reloadPrompts(); });
 onBeforeUnmount(() => controller.abort());
 </script>
@@ -286,11 +308,12 @@ onBeforeUnmount(() => controller.abort());
               <el-button size="small" :disabled="saving || loadingModels" @click="showDiagnostics(row)">测试与诊断</el-button>
               <el-button size="small" :disabled="saving || loadingModels || modelWriteUnconfirmed" @click="editModel(row)">配置</el-button>
               <el-button size="small" :disabled="saving || loadingModels || modelWriteUnconfirmed" @click="toggleModel(row)">{{ row.enabled === false ? '启用' : '停用' }}</el-button>
+              <el-button size="small" type="danger" plain :disabled="saving || loadingModels || modelWriteUnconfirmed" @click="removeModel(row)">删除</el-button>
             </div>
           </template>
         </el-table-column>
       </el-table>
-      <p v-if="models.length">模型删除沿用原模型配置入口。</p>
+      <p v-if="models.length">删除使用原模型配置删除合同；凭据和引用保护由服务端执行。</p>
     </section>
     <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" @refresh="reloadPrompts" @retry="reloadPrompts" />
 

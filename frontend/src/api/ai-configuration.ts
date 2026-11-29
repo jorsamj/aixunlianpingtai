@@ -95,6 +95,8 @@ export const saveModel = (id: string, body: ModelSettings & { api_key?: string }
   mutate<ModelConfig>(id ? resource(models, id) : models, id ? 'PUT' : 'POST', body, signal);
 export const setModelAvailability = (id: string, enabled: boolean, signal: AbortSignal) =>
   mutate<ModelConfig>(resource(models, id) + '/availability', 'PATCH', { enabled }, signal);
+export const deleteModel = (id: string, signal: AbortSignal) =>
+  mutate<{ ok: boolean }>(resource(models, id), 'DELETE', undefined, signal);
 export const savePrompt = (id: string, body: PromptSettings, signal: AbortSignal) =>
   mutate<PromptConfig>(id ? resource(prompts, id) : prompts, id ? 'PUT' : 'POST', body, signal);
 export const deletePrompt = (id: string, signal: AbortSignal) =>
