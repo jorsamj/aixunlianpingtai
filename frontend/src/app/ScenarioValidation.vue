@@ -38,15 +38,17 @@ async function loadAlgorithms(){
   catch(e){if(!controller.signal.aborted)error.value=`读取算法失败：${e instanceof Error?e.message:'未知错误'}`}
 }
 function searchAlgorithms(){algorithmPage.value=1;algorithmId.value='';versions.value=[];versionId.value='';void loadAlgorithms()}
+let versionEpoch=0,secondVersionEpoch=0;
 async function loadVersions(value?:unknown){
   if(value!==undefined)algorithmId.value=String(value||'');
+  const epoch=++versionEpoch;const requested=algorithmId.value;
   versions.value=[];versionId.value='';
   if(!algorithmId.value)return;
-  try{const value=await request<{items?:Record<string,unknown>[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(algorithmId.value)}?asset_view=true&page=1&page_size=100`,{signal:controller.signal});versions.value=(value.items||[]).filter(row=>String(row.training_status||'').toLowerCase()==='done'||row.artifact_verified===true);
+  try{const response=await request<{items?:Record<string,unknown>[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(requested)}?asset_view=true&page=1&page_size=100`,{signal:controller.signal});if(epoch!==versionEpoch||algorithmId.value!==requested)return;versions.value=(response.items||[]).filter(row=>String(row.training_status||'').toLowerCase()==='done'||row.artifact_verified===true);
     const current=versions.value.find(row=>String(row.id)===String((algorithms.value.find(a=>String(a.id)===algorithmId.value)||{}).current_version_id));
     versionId.value=String((current||versions.value[0]||{}).id||'');
     modelLabel.value=String((current||versions.value[0]||{}).version_name||'场景实测');
-  }catch(e){if(!controller.signal.aborted)error.value=`读取模型版本失败：${e instanceof Error?e.message:'未知错误'}`}
+  }catch(e){if(epoch===versionEpoch&&!controller.signal.aborted)error.value=`读取模型版本失败：${e instanceof Error?e.message:'未知错误'}`}
 }
 async function act(row:Record<string,unknown>,kind:'retry'|'cancel'|'feedback-evidence'){
   const task=id(row);if(!task||busy.value)return;busy.value=true;notice.value='';error.value='';
@@ -57,12 +59,13 @@ async function act(row:Record<string,unknown>,kind:'retry'|'cancel'|'feedback-ev
 }
 async function loadSecondVersions(value?:unknown){
   if(value!==undefined)secondAlgorithmId.value=String(value||'');
+  const epoch=++secondVersionEpoch;const requested=secondAlgorithmId.value;
   secondVersions.value=[];secondVersionId.value='';
   if(!secondAlgorithmId.value)return;
-  try{const value=await request<{items?:Record<string,unknown>[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(secondAlgorithmId.value)}?asset_view=true&page=1&page_size=100`,{signal:controller.signal});secondVersions.value=(value.items||[]).filter(row=>String(row.training_status||'').toLowerCase()==='done'||row.artifact_verified===true);
+  try{const response=await request<{items?:Record<string,unknown>[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(requested)}?asset_view=true&page=1&page_size=100`,{signal:controller.signal});if(epoch!==secondVersionEpoch||secondAlgorithmId.value!==requested)return;secondVersions.value=(response.items||[]).filter(row=>String(row.training_status||'').toLowerCase()==='done'||row.artifact_verified===true);
     const current=secondVersions.value.find(row=>String(row.id)===String((algorithms.value.find(a=>String(a.id)===secondAlgorithmId.value)||{}).current_version_id));
     secondVersionId.value=String((current||secondVersions.value[0]||{}).id||'');secondLabel.value=String((current||secondVersions.value[0]||{}).version_name||'对比模型');
-  }catch(e){if(!controller.signal.aborted)error.value=`读取对比模型失败：${e instanceof Error?e.message:'未知错误'}`}
+  }catch(e){if(epoch===secondVersionEpoch&&!controller.signal.aborted)error.value=`读取对比模型失败：${e instanceof Error?e.message:'未知错误'}`}
 }
 function clearPending(){
   if(pendingCreations.value.some(row=>row.status==='PENDING')){error.value='仍有未核验(UNKNOWN/PENDING)身份，不能清除为已处理';return}
