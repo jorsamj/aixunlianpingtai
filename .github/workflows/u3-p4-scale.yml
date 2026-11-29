@@ -1,6 +1,6 @@
 name: U3 P4 Scale Measurement
 
-# Explicit, opt-in only. The workflow exists on the feature branch so it can be
+# Explicit, opt-in only. Scale acceptance candidate. The workflow exists on the feature branch so it can be
 # triggered from that branch without merging main. A push job runs only when the
 # commit message contains [p4-scale]; otherwise the job is skipped. The
 # workflow_dispatch entry remains available once the file is on the default
