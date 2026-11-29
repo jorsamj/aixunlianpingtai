@@ -433,12 +433,15 @@ function eta(row:TrainingTask){
   if(TERMINAL_STATUSES.includes(row.status))return '不适用（已结束）';
   if(['QUEUED','WAITING_RESOURCE'].includes(row.status))return '不适用（尚未开始训练）';
   if(row.status==='PAUSED')return '暂停中';
-  const progress=Number(row.progress_percent);
+  const display=row.training_display_progress;
+  const phase=String(display?.phase||row.phase||'').toLowerCase();
+  if(!phase.includes('train')||phase.includes('prepare'))return '待估算（非训练阶段不估算）';
+  const progress=Number(display?.phase_progress);
   if(!row.started_at||!Number.isFinite(progress)||progress<=0||progress>=100)
-    return '待估算（后端未提供可信 ETA）';
+    return '待估算（缺少训练阶段进度）';
   const elapsed=(Date.now()-Date.parse(row.started_at))/1000;
   if(!Number.isFinite(elapsed)||elapsed<0)return '待估算（开始时间无效）';
-  return `约 ${durationText(elapsed*(100-progress)/progress)}（按当前进度线性估算）`;
+  return `约 ${durationText(elapsed*(100-progress)/progress)}（按训练阶段进度估算）`;
 }
 function canStop(row:TrainingTask) {
   return row.kind==='TRAINING' && ['QUEUED','WAITING_RESOURCE','RUNNING','PAUSED'].includes(row.status) &&
