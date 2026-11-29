@@ -12,11 +12,13 @@ test('material selection supports invert page and exclude page selected',async({
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,items:[row('m1'),row('m2')]}});
+    if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
     return route.fulfill({json:{ok:true,items:[]}});
   });
   await page.goto('/app/#/projects/p/materials');
   await expect(page.getByText('m1.png')).toBeVisible();
+  await expect(page.getByText('已标注 2 · 待处理 0 · 检测框 2')).toBeVisible();
   await expect(page.getByText('数据集 ds-fire · 批次 batch-7').first()).toBeVisible();
   await page.getByLabel('素材名称').fill('m1');
   await page.getByRole('button',{name:'重置筛选'}).click();

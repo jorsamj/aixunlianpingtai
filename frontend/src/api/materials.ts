@@ -24,11 +24,16 @@ export function materialsApi(context:MaterialContext){
    return list(filters,last,signal);
   }
  }
+ async function statusCounts(signal:AbortSignal){
+  const result=await context.get<{total:number;annotated:number;boxes:number;unprocessed:number;processed:number;revision:number}>(`${base}/status-counts`,{signal});
+  if(!result||!['total','annotated','boxes','unprocessed','processed'].every(key=>Number.isSafeInteger((result as Record<string,unknown>)[key])))throw new Error('素材统计响应无效');
+  return result;
+ }
  async function detail(id:string,signal:AbortSignal){
   const result=await context.get<MaterialDetail>(`/api/projects/${encodeURIComponent(context.projectId)}/annotations/${encodeURIComponent(id)}?reader_view=true`,{signal});
   identity(result);
   if(result.image?.id!==id||!Array.isArray(result.annotation?.boxes))throw new Error('素材详情身份不一致');
   return result;
  }
- return {list,listAtOrBefore,detail};
+ return {list,listAtOrBefore,detail,statusCounts};
 }
