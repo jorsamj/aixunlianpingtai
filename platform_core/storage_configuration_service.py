@@ -1,9 +1,11 @@
 """Domain orchestration over the existing persistence, worker and receipt owners."""
 from __future__ import annotations
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 from fastapi import HTTPException
 from .storage_configuration_contracts import StorageSourceCreateReq, StorageSourceUpdateReq
+from .storage_source_delete_evidence import DeleteEvidenceError, collect_reference_evidence
 
 import uuid
 import sqlite3
@@ -195,6 +197,23 @@ class StorageConfigurationService:
             if source is None:
                 raise HTTPException(status_code=404, detail="存储源不存在")
             self.dependencies._assert_storage_source_mutation_allowed(source_id)
+            projects_root = Path(self.dependencies.DATA_DIR()) / "projects"
+            try:
+                references = collect_reference_evidence(source, projects_root=projects_root)
+            except DeleteEvidenceError as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"存储源删除证据不完整：{error}",
+                ) from error
+            if references["material_references"] or references["artifact_references"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "存储源仍被引用："
+                        f"素材 {references['material_references']}，"
+                        f"模型产物 {references['artifact_references']}"
+                    ),
+                )
             try:
                 repository.delete(source_id)
             except StorageSourceOperationBlocked as error:

@@ -6,6 +6,7 @@ import pytest
 from platform_core.storage_source_delete_evidence import (
     DeleteEvidenceError,
     collect_delete_evidence,
+    collect_reference_evidence,
     model_artifact_reference_counter,
 )
 from platform_core.storage.source_repository import StorageSource
@@ -58,3 +59,15 @@ def test_collect_delete_evidence_uses_default_artifact_collector(tmp_path):
     assert evidence["material_references"] == 0
     assert evidence["artifact_references"] == 2
     assert evidence["physical_retirement"]["status"] == "RETIRED"
+
+
+def test_reference_evidence_combines_material_and_artifact_counts(tmp_path):
+    _artifact_db(tmp_path, "p1", ["src-a"])
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    evidence = collect_reference_evidence(
+        source,
+        projects_root=tmp_path,
+        project_ids=["p1"],
+        material_count=lambda _project, _source: 5,
+    )
+    assert evidence == {"material_references": 5, "artifact_references": 1}

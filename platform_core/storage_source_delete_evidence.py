@@ -86,6 +86,47 @@ def model_artifact_reference_counter(
     return count
 
 
+def collect_reference_evidence(
+    source: StorageSource,
+    *,
+    projects_root: str | Path | None = None,
+    project_ids: Iterable[str] | None = None,
+    material_count: Callable[[str, str], int] | None = None,
+    max_projects: int = 500,
+) -> dict[str, int]:
+    """Read-only cross-domain reference counts, without physical retirement proof."""
+    source_id = str(source.id)
+    project_list = [str(value) for value in (project_ids or [])]
+    if not project_list and projects_root is not None:
+        root = Path(projects_root)
+        if root.is_dir():
+            children = [child.name for child in sorted(root.iterdir()) if child.is_dir()]
+            if len(children) > int(max_projects):
+                raise DeleteEvidenceError(
+                    "STORAGE_SOURCE_DELETE_EVIDENCE_INCOMPLETE",
+                    "the project scan is unbounded",
+                    detail=f"projects={len(children)} limit={int(max_projects)}",
+                )
+            project_list = children
+    if material_count is None and (projects_root is None or not project_list):
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_EVIDENCE_INCOMPLETE",
+            "the material project scope could not be established",
+        )
+    materials = 0
+    for project_id in project_list:
+        if material_count is not None:
+            materials += int(material_count(project_id, source_id))
+        else:
+            materials += int(
+                MaterialRepository(Path(projects_root) / project_id).reference_count(source_id)
+            )
+    artifacts = model_artifact_reference_counter(
+        projects_root, project_list,
+    )(source) if projects_root is not None and project_list else 0
+    return {"material_references": materials, "artifact_references": artifacts}
+
+
 def collect_delete_evidence(
     source: StorageSource,
     *,
