@@ -1203,6 +1203,73 @@ def test_business_and_picker_algorithm_targets_must_agree(tmp_path):
         provider.read_page(_query(filters=filters))
 
 
+def test_confirmed_negative_must_also_belong_to_target_algorithm_pool(
+    pg, tmp_path, picker_client, monkeypatch,
+):
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    project, _usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    algorithm = _create_algorithm(project, {"name": "pool-negative-diff"})
+    algorithm_id = str(algorithm["id"])
+    with sqlite3.connect(MaterialRepository(project).path) as database:
+        database.execute(
+            "INSERT OR IGNORE INTO negative_pool_members VALUES (?,?)",
+            ("m006", "2026-09-16T00:00:00+00:00"),
+        )
+        database.execute(
+            "INSERT OR IGNORE INTO negative_pool_algorithm_members VALUES (?,?,?)",
+            (algorithm_id, "m006", "2026-09-16T00:00:00+00:00"),
+        )
+    annotations = AnnotationRepository(project)
+    material = {
+        str(row["id"]): row
+        for row in MaterialRepository(project).get_many(["m006"])
+    }["m006"]
+    contract = {
+        "algorithm_id": algorithm_id, "effective_label_codes": ["fire"],
+        "task_negative_confirmations": [],
+    }
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity(
+            {**annotations.get("m006"), "content_sha256": material["content_sha256"],
+             "id": "m006"},
+            contract,
+        )],
+        {"actor_id": "tester"},
+    )
+    payload = {
+        "algorithm_asset_id": algorithm_id, "role": "train",
+        "labels": [], "train_labels": ["fire"], "sample_role": "confirmed_negative",
+        "negative_pool_only": True, "history_policy": "include_history",
+        "model": "yolo11n.pt", "framework": "ultralytics",
+    }
+    response = picker_client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    context = selection_context(project.parent.parent, "p1", payload, "train")
+    api_ids = set(read_selection(
+        project.parent.parent, response.json()["selection_ref"], context,
+    ))
+    sqlite_business, postgres_business = _providers(pg, project)
+    filters = _filter(
+        base=PickerFilter(negative_pool_only=True),
+        algorithm_asset_id=algorithm_id, sample_role="confirmed_negative",
+        history_policy="include_history",
+    )
+    sqlite_ids = set(_stream(sqlite_business, filters=filters))
+    postgres_ids = set(_stream(postgres_business, filters=filters))
+    assert "m006" in api_ids and "m004" not in api_ids
+    assert api_ids == sqlite_ids == postgres_ids
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
