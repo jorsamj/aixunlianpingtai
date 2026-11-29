@@ -244,6 +244,10 @@ def test_detection_batch_metadata_history_and_review_are_durable(
         "side": "A",
         "original_filename": "fire-001.jpg",
     }
+    detail = client.get(
+        f"/api/v61/projects/{project_id}/deployment-tests/{task['id']}"
+    ).json()
+    assert detail["detection_batch"] == request["detection_batch"]
     assert request["model_identity"]["label"] == "算法版本：烟火 / v1"
     assert request["input_image_url"].endswith(f"/predictions/{task['id']}/input.jpg")
 

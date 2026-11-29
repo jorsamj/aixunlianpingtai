@@ -101,6 +101,7 @@ class DeploymentValidationService:
             "stage": truth.get("phase", task.stage),
             "result": result or {},
             "input_image_url": request.get("input_image_url", ""),
+            "detection_batch": request.get("detection_batch") or {},
             "preparation": preparation,
         }
 
