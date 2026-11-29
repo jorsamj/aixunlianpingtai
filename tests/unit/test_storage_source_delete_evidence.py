@@ -125,3 +125,14 @@ def test_retirement_manifest_probe_requires_every_object_retired():
         retirement_manifest_probe(source, {**manifest, "objects": [{"object_key": "a/1", "status": "PRESENT"}]})
     with pytest.raises(DeleteEvidenceError):
         retirement_manifest_probe(source, {**manifest, "source_id": "other"})
+
+
+def test_publication_counter_fails_closed_without_schema(tmp_path):
+    from platform_core.storage_source_delete_evidence import external_publication_reference_counter
+    database_path = tmp_path / "external_algorithm_publish" / "publications.sqlite3"
+    database_path.parent.mkdir(parents=True)
+    sqlite3.connect(database_path).close()
+    counter = external_publication_reference_counter(tmp_path)
+    with pytest.raises(DeleteEvidenceError) as error:
+        counter(SimpleNamespace(id="src-a"))
+    assert error.value.code == "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE"
