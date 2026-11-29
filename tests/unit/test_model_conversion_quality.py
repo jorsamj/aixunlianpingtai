@@ -1,6 +1,7 @@
 import pytest
 
 from platform_core.model_conversion_quality import (
+    build_detection_quality_report,
     compare_detections,
     compare_letterboxed_detections,
     non_max_suppression,
@@ -117,3 +118,23 @@ def test_nms_confidence_threshold_and_invalid_arguments():
         non_max_suppression(boxes, iou_threshold=0)
     with pytest.raises(ValueError):
         non_max_suppression(boxes, confidence_threshold=1.2)
+
+
+def test_composed_quality_report_marks_software_checked_only():
+    reference = [_row("fire", 10, 5, 90, 45)]
+    candidate = boxes_to_letterbox(reference, letterbox_transform(100, 50, 64, 64))
+    report = build_detection_quality_report(
+        reference,
+        candidate,
+        source_width=100,
+        source_height=50,
+        input_width=64,
+        input_height=64,
+        preprocess_contract={"color_order": "BGR", "input_layout": "NHWC", "output_layout": "xyxy"},
+        model_summary={"name": "model.onnx"},
+    )
+    assert report["matched"] == 1
+    assert report["acceptance"] == "SOFTWARE_CHECKED"
+    assert report["hardware_status"] == "HARDWARE_PENDING"
+    assert report["preprocess"]["color_order"] == "BGR"
+    assert report["model_summary"]["name"] == "model.onnx"

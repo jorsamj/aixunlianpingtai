@@ -267,3 +267,47 @@ def non_max_suppression(
         if not overlap:
             kept.append(item)
     return [dict(row) for _, _, row in kept]
+
+
+def build_detection_quality_report(
+    reference: Sequence[Mapping[str, Any]],
+    candidate: Sequence[Mapping[str, Any]],
+    *,
+    source_width: int,
+    source_height: int,
+    input_width: int,
+    input_height: int,
+    preprocess_contract: Mapping[str, Any],
+    candidate_layout: str = "xyxy",
+    iou_threshold: float = 0.5,
+    confidence_threshold: float | None = None,
+    model_summary: Mapping[str, Any] | None = None,
+    environment: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compose a deterministic, machine-readable software quality report.
+
+    Candidate boxes are expected in the model input space; they are normalized
+    from the declared layout, mapped back through letterbox, then compared.
+    """
+    contract = validate_preprocess_contract(preprocess_contract)
+    normalized = normalize_boxes(candidate, contract["output_layout"] if candidate_layout == "contract" else candidate_layout)
+    if confidence_threshold is not None:
+        normalized = non_max_suppression(
+            normalized, confidence_threshold=confidence_threshold,
+        )
+    report = compare_letterboxed_detections(
+        reference,
+        normalized,
+        source_width=source_width,
+        source_height=source_height,
+        input_width=input_width,
+        input_height=input_height,
+        iou_threshold=iou_threshold,
+    )
+    report["report_kind"] = "CONVERSION_QUALITY_SOFTWARE_REPORT"
+    report["preprocess"] = contract
+    report["model_summary"] = dict(model_summary or {})
+    report["environment"] = dict(environment or {})
+    report["acceptance"] = "SOFTWARE_CHECKED"
+    report["hardware_status"] = "HARDWARE_PENDING"
+    return report
