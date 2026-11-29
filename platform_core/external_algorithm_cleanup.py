@@ -18,6 +18,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from .errors import PlatformError
+from .algorithm_repository import AlgorithmRepositoryError
 from .task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository, TaskStatus
 from .task_runtime.models import utc_now
 from .algorithm_repository import open_algorithm_repository
@@ -79,6 +80,15 @@ class CleanupRepository:
                 "EXTERNAL_ALGORITHM_CLEANUP_PROVIDER_UNSUPPORTED",
                 "当前存储 Provider 尚未迁移外部算法清理域，拒绝在非权威副本上写入",
             )
+        require_admission = getattr(self.store, "cleanup_require_admission", None)
+        if callable(require_admission):
+            try:
+                require_admission()
+            except AlgorithmRepositoryError as error:
+                raise _error(
+                    "EXTERNAL_ALGORITHM_CLEANUP_PROVIDER_UNSUPPORTED",
+                    str(error),
+                ) from error
         self.store.ensure_ready()
         self.store.cleanup_ensure_schema()
 

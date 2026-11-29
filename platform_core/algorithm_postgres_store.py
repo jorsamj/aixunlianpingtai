@@ -294,6 +294,9 @@ class PostgresAlgorithmRepository:
     # and no production switch is enabled by this declaration.
     cleanup_supported = True
 
+    def cleanup_require_admission(self) -> None:
+        self._require_configured_admission()
+
     def _require_configured_admission(self) -> None:
         """Cleanup is a write-authority domain: no admission, no connection."""
         if not self._admission:
