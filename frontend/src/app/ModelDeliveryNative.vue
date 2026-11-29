@@ -44,7 +44,7 @@ async function publish(){
     state.error=cause instanceof Error?cause.message:'交付请求结果未知；请先核验原发布状态，不会自动重试';
     state.uncertain=true;
   }finally{
-    state.busy='';state.awaitingReadback=false;notify();
+    state.busy='';notify();
     await load();
   }
 }
