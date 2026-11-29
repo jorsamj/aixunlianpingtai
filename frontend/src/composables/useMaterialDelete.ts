@@ -76,13 +76,16 @@ export function useMaterialDelete(options: {
   function parseRecord(raw: string | null): RecoveryRecord | null {
     const value = JSON.parse(raw || 'null');
     if (!value || value.operation !== 'DELETE_INDEX'
-        || typeof value.plan_id !== 'string' || value.project_id !== options.projectId())
+        || typeof value.plan_id !== 'string' || !value.plan_id
+        || value.project_id !== options.projectId())
       return null;
     const rawMode = value.mode;
     if (rawMode !== 'single' && rawMode !== 'selected' && rawMode !== 'filtered')
       return null;
     const mode: DeleteMode = rawMode;
-    if (mode === 'single' && typeof value.image_id !== 'string') return null;
+    if (mode === 'single' && (typeof value.image_id !== 'string' || !value.image_id)) return null;
+    const imageCount = Number(value.image_count);
+    if (!Number.isInteger(imageCount) || imageCount < 1) return null;
     if (mode === 'filtered') {
       const digest = String(value.id_digest || '');
       const match = /^sha256:([0-9a-f]{64}):(\d+)$/.exec(digest);
@@ -98,8 +101,14 @@ export function useMaterialDelete(options: {
     };
   }
   function readRecordState(): {ok: boolean; record: RecoveryRecord | null} {
-    try { return {ok: true, record: parseRecord(localStorage.getItem(storageKey()))}; }
+    let raw: string | null;
+    try { raw = localStorage.getItem(storageKey()); }
     catch { return {ok: false, record: null}; }
+    if (!raw) return {ok: true, record: null};
+    try {
+      const record = parseRecord(raw);
+      return record ? {ok: true, record} : {ok: false, record: null};
+    } catch { return {ok: false, record: null}; }
   }
   function readRecord(): RecoveryRecord | null {
     return readRecordState().record;
