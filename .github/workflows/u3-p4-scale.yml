@@ -102,7 +102,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --disable-pip-version-check \
             fastapi uvicorn python-multipart pillow pyyaml requests \
-            psutil keyring filelock boto3 oss2 pytest httpx "psycopg[binary]"
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx "psycopg[binary]"
       - name: Run 20k/30k full input freeze
         env:
           U3_SCALE_FULL_FREEZE: "1"
