@@ -2279,6 +2279,22 @@ def test_frozen_selection_replay_survives_revision_change(client,seeded_project)
     assert changed.status_code==409,changed.text
 
 
+def test_pending_review_material_cannot_start_training(client, seeded_project):
+    import app as platform
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    pending_id = payload["train_image_ids"][0]
+    platform.material_store(project_id).patch({
+        pending_id: {"content_sha256": "f" * 64},
+    })
+    response = client.post(
+        f"/api/v12/projects/{project_id}/train/start", json=payload,
+    )
+    assert response.status_code != 202, response.text
+    text = response.text
+    assert "审核" in text or "pending" in text.lower() or "变化" in text, text
+
+
 def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_project):
     import app as platform
     from types import SimpleNamespace
