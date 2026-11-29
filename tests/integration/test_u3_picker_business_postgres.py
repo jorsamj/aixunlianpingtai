@@ -972,6 +972,47 @@ def test_selection_reference_api_matches_confirmed_negative_role(
     assert selection_digest(sorted(api_ids)) == selection_digest(sorted(postgres_ids))
 
 
+def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admission(
+    pg, tmp_path, client, monkeypatch,
+):
+    import app as app_module
+
+    project, _usage = _business_project(tmp_path)
+    (project / "meta.json").write_text(
+        '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
+    monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    algorithm = app_module.create_algorithm_asset(
+        project / "algorithms.json", {"name": "pending-boundary"}, app_module.now_iso(),
+    )
+    algorithm_id = str(algorithm["id"])
+    sqlite_business, _ = _providers(pg, project)
+    pending = set(_stream(
+        sqlite_business,
+        filters=_filter(
+            algorithm_asset_id=algorithm_id, sample_role="pending_review",
+            history_policy="include_history",
+        ),
+    ))
+    assert "m008" in pending
+    payload = {
+        "algorithm_asset_id": algorithm_id, "role": "train",
+        "labels": [], "train_labels": ["fire"], "train_image_ids": ["m000"],
+        "model": "yolo11n.pt", "framework": "ultralytics",
+        "history_policy": "include_history", "sample_role": "pending_review",
+    }
+    response = client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=payload,
+    )
+    # Reference freeze is not training admission. The pending sample is still
+    # browse/freezeable here; final training eligibility remains a separate check.
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == 1
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,
