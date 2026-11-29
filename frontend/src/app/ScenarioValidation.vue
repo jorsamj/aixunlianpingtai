@@ -13,11 +13,11 @@ const pendingKey=`scenario-pending:${props.projectId}`;
 function savePending(){try{sessionStorage.setItem(pendingKey,JSON.stringify({projectId:props.projectId,rows:pendingCreations.value}));return true}catch{return false}}
 function loadPending(){
   try{
-    const raw=sessionStorage.getItem(pendingKey);if(!raw)return;
+    const raw=sessionStorage.getItem(pendingKey);if(raw===null)return;
     const value=JSON.parse(raw);
     if(!value||value.projectId!==props.projectId||!Array.isArray(value.rows))throw new Error('pending scope mismatch');
     const rows=value.rows as {id?:unknown;status?:unknown;batchId?:unknown;index?:unknown;side?:unknown;algorithmId?:unknown;versionId?:unknown}[];
-    if(rows.some(row=>!row||typeof row.id!=='string'||!['PENDING','CREATED','NOT_CREATED'].includes(String(row.status))||typeof row.batchId!=='string'||!Number.isInteger(row.index)||!['A','B'].includes(String(row.side))||typeof row.algorithmId!=='string'||typeof row.versionId!=='string'))throw new Error('pending record fields invalid');
+    if(rows.some(row=>!row||typeof row.id!=='string'||!row.id.trim()||!['PENDING','CREATED','NOT_CREATED'].includes(String(row.status))||typeof row.batchId!=='string'||!row.batchId.trim()||!Number.isInteger(row.index)||!['A','B'].includes(String(row.side))||typeof row.algorithmId!=='string'||!row.algorithmId.trim()||typeof row.versionId!=='string'||!row.versionId.trim()))throw new Error('pending record fields invalid');
     pendingCreations.value=rows as typeof pendingCreations.value;
   }catch{pendingCreations.value=[];pendingCorrupt.value=true}
 }
