@@ -300,7 +300,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
             <el-button link :disabled="busy || loading" @click="testConnection(row)">测试连接</el-button>
             <el-button v-if="row.enabled && !row.is_default" link :disabled="busy || loading" @click="setDefault(row)">设为默认</el-button>
             <el-button v-if="row.id !== 'default_local'" link :disabled="busy || loading" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
-            <el-button v-if="row.id !== 'default_local'" link type="danger" :disabled="busy || loading" @click="removeSource(row)">删除来源</el-button>
+            <el-button v-if="row.id !== 'default_local' && !row.is_default" link type="danger" :disabled="busy || loading" @click="removeSource(row)">删除来源</el-button>
             <el-button link @click="readReferences(row)">引用</el-button>
             <el-button v-if="row.enabled" link @click="scanSource = row">重新扫描 / 恢复</el-button>
           </template>
