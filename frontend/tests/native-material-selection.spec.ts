@@ -17,6 +17,9 @@ test('material selection supports invert page and exclude page selected',async({
   });
   await page.goto('/app/#/projects/p/materials');
   await expect(page.getByText('m1.png')).toBeVisible();
+  await page.getByLabel('素材名称').fill('m1');
+  await page.getByRole('button',{name:'重置筛选'}).click();
+  await expect(page.getByLabel('素材名称')).toHaveValue('');
   await page.getByRole('button',{name:'选择本页'}).click();
   await expect(page.getByText('已选素材摘要 · 2 张')).toBeVisible();
   await page.getByRole('button',{name:'反选本页'}).click();
