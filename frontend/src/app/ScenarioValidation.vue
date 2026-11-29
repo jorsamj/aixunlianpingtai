@@ -166,7 +166,10 @@ async function openCompareByKey(batchId:string,index:number){
   const epoch=++compareEpoch;
   compareBatchId.value=batchId;
   compareKey.value=`${batchId}:${index}`;
-  const group=items.value.filter(value=>{const meta=batchMeta(value);return String(meta.batch_id||'')===batchId&&Number(meta.item_index??0)===index;});
+  let group=items.value.filter(value=>{const meta=batchMeta(value);return String(meta.batch_id||'')===batchId&&Number(meta.item_index??0)===index;});
+  if(new Set(group.map(value=>String(batchMeta(value).side||''))).size<2){
+    try{const page=await request<{ok:boolean;project_id:string;items:Record<string,unknown>[]}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-tests?limit=100`,{signal:controller.signal});if(epoch!==compareEpoch)return;if(!page.ok||page.project_id!==props.projectId)throw new Error('场景批次查询身份不一致');const extra=page.items.filter(value=>{const meta=batchMeta(value);return String(meta.batch_id||'')===batchId&&Number(meta.item_index??0)===index});const known=new Set(group.map(id));group=[...group,...extra.filter(value=>!known.has(id(value)))];}catch(e){if(epoch===compareEpoch)compareError.value=e instanceof Error?e.message:'跨页查询对侧任务失败'}
+  }
   compareBatch.value=`${batchId} · 第 ${index+1} 张`;compareError.value='';compareOpen.value=true;compareBusy.value=true;
   compareRows.value=group.map(value=>({side:String(batchMeta(value).side||'未提供'),task:id(value),status:status(value),detail:null,error:''}));
   try{
