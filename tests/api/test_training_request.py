@@ -2387,9 +2387,9 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     upload_root = project / 'uploads'
     upload_root.mkdir(parents=True, exist_ok=True)
     rows, images = [], []
-    for index in range(batch_size + 1):
+    for index in range(batch_size + 3):
         data = _scale_image_bytes(index)
-        prefix = 'scale-excluded-' if index == batch_size else ('scale-test-' if index >= batch_size - 2 else 'scale-pool-')
+        prefix = 'scale-excluded-' if index == batch_size + 2 else ('scale-test-' if index >= batch_size else 'scale-pool-')
         image_id = f'{prefix}{index:06d}'
         name = image_id + '.jpg'
         (upload_root / name).write_bytes(data)
@@ -2401,7 +2401,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
             'storage_source_id': 'default_local',
         })
         images.append(image_id)
-    assert len({row['content_sha256'] for row in rows}) == batch_size + 1
+    assert len({row['content_sha256'] for row in rows}) == batch_size + 3
     MaterialRepository(project).upsert_many(rows)
     negative_ids = set(images[-5:-3])
     AnnotationRepository(project).upsert_many([
@@ -2411,9 +2411,10 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
          'boxes': [] if image_id in negative_ids else [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
         for image_id in images
     ])
-    excluded_ids = images[-1:]
+    duplicate_id = images[-1:]
+    excluded_ids = duplicate_id
     test_ids = images[-3:-1]
-    pool_ids = images[:-3]
+    pool_ids = images[:batch_size]
     algorithm = client.post(
         f'/api/v12/projects/{project_id}/algorithms',
         json={'name': f'完整冻结规模{batch_size}', 'algorithm_type': 'yolo_ultralytics'},
@@ -2485,6 +2486,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     test = set(manifest.ids['test'])
     assert train and validation and test
     assert train | validation == set(pool_ids)
+    assert not (set(excluded_ids) & (train | validation | test))
     assert negative_ids <= (train | validation)
     assert test == set(test_ids)
     assert not (set(excluded_ids) & (train | validation | test))
