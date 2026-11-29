@@ -26,6 +26,27 @@ function loadRotationPending(){
   } catch { rotationPending.value=null; rotationCorrupt.value=true; }
 }
 
+async function clearRotationPending(){
+  if(actionBusy.value){actionResult.value='核验或轮换进行中，不能并发清除';return}
+  if(rotationPending.value?.state==='UNKNOWN'){actionResult.value='轮换状态仍未知，不能直接清除；请先核验权威版本';return}
+  const wasCorrupt=rotationCorrupt.value;
+  const target=rotationPending.value?.node||'';
+  if(wasCorrupt||rotationPending.value?.state==='ROTATED_TOKEN_LOST'){
+    try{await ElMessageBox.confirm(
+      wasCorrupt
+        ? '本地轮换记录损坏。清除记录不代表原请求未执行，也不解除对真实节点状态的核验要求。'
+        : '权威版本已变化但一次性令牌不可恢复。清除待核验记录不代表原请求可被撤销；后续重新轮换会使当前 Agent 令牌再次失效。',
+      wasCorrupt?'确认清除损坏记录':'确认轮换影响',
+      {type:'warning',confirmButtonText:'确认影响并清除',cancelButtonText:'取消'},
+    );}catch{return}
+  }
+  if(actionBusy.value||(rotationPending.value?.node||'')!==target||rotationCorrupt.value!==wasCorrupt){
+    actionResult.value='轮换状态已变化，清除已取消';return
+  }
+  try{sessionStorage.removeItem(rotationKey)}catch{actionResult.value='无法清除轮换记录，保持失败关闭';return}
+  rotationPending.value=null;rotationCorrupt.value=false;
+  actionResult.value='已清除本地轮换记录；这不证明原轮换未执行。';
+}
 async function verifyRotation(){
   if(!rotationPending.value||actionBusy.value)return;
   const target=rotationPending.value.node;
