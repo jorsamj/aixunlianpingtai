@@ -439,12 +439,7 @@ function eta(row:TrainingTask){
   const serverEta=Number(display?.eta_seconds);
   if(display?.eta_stale!==true&&Number.isFinite(serverEta)&&serverEta>0)
     return `约 ${durationText(serverEta)}（服务端训练 ETA）`;
-  const progress=Number(display?.phase_progress);
-  if(!row.started_at||!Number.isFinite(progress)||progress<=0||progress>=100)
-    return '待估算（缺少训练阶段进度）';
-  const elapsed=(Date.now()-Date.parse(row.started_at))/1000;
-  if(!Number.isFinite(elapsed)||elapsed<0)return '待估算（开始时间无效）';
-  return `约 ${durationText(elapsed*(100-progress)/progress)}（按训练阶段进度估算）`;
+  return '待估算（服务端未提供有效训练 ETA）';
 }
 function canStop(row:TrainingTask) {
   return row.kind==='TRAINING' && ['QUEUED','WAITING_RESOURCE','RUNNING','PAUSED'].includes(row.status) &&

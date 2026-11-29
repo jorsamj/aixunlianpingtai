@@ -1176,6 +1176,19 @@ def test_selection_reference_api_matches_retired_material(
     assert api_ids == sqlite_ids == postgres_ids
 
 
+def test_business_and_picker_algorithm_targets_must_agree(tmp_path):
+    project, _usage = _business_project(tmp_path)
+    provider = BusinessReadProvider(
+        SQLitePickerReadProvider(project, project_id="p1"), project, project_id="p1",
+    )
+    filters = BusinessFilter(
+        base=PickerFilter(algorithm_asset_id="other-algorithm"),
+        algorithm_asset_id=ALGORITHM,
+    )
+    with pytest.raises(ValueError):
+        provider.read_page(_query(filters=filters))
+
+
 def test_formal_selection_reference_matches_sqlite_and_postgres(pg, tmp_path):
     from platform_core.training_selection_reference import (
         freeze_selection, read_selection,

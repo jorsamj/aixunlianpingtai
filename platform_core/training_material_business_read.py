@@ -390,6 +390,12 @@ class BusinessReadProvider:
 
     def _base_query(self, query: BusinessQuery, *, cursor: str | None) -> PickerQuery:
         base = query.filters.base
+        if base.algorithm_asset_id and query.filters.algorithm_asset_id and (
+            str(base.algorithm_asset_id) != str(query.filters.algorithm_asset_id)
+        ):
+            raise ValueError(
+                "business and picker algorithm targets disagree"
+            )
         if query.filters.algorithm_asset_id and not base.algorithm_asset_id:
             # The business target must reach the picker pool predicate; otherwise
             # pool-only reads silently fall back to the project-wide pool.
