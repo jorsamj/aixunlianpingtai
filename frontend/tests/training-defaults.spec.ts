@@ -7,4 +7,17 @@ test('full training mode keeps the required default epochs and image size',async
     return module.trainingModePreset('full',false);
   });
   expect(preset).toEqual({epochs:250,imgsz:800,workers:12});
+  const payload=await page.evaluate(async()=>{
+    const submit=await import('/static/modules/training-submit.js');
+    const draftModule=await import('/static/modules/training-draft.js');
+    return submit.buildTrainingStartPayload({
+      draft:{trainingMode:'full',algorithmId:'algo-1',baseVersionId:'',materialIds:['m1'],splitMode:'random_test_from_training_pool',newLabelCodes:['fire'],validationPercent:20,experimentPercent:20,config:{model:'yolo11n.pt',imgsz:640},resource:{}},
+      target:{id:'target-1',framework:'ultralytics',type:'local',base_model:'yolo11n.pt'},
+      algorithm:{key:'algo-1',base_model:'yolo11n.pt'},
+      trainingDraftToRequest:draftModule.trainingDraftToRequest,
+    });
+  });
+  expect(payload.epochs).toBe(250);
+  expect(payload.imgsz).toBe(800);
+  expect(payload.workers).toBe(12);
 });
