@@ -262,6 +262,7 @@ const diagnosticFacts=computed(()=>{
     <section class="review-results" aria-label="候选结果" :aria-busy="review.pageBusy">
      <div class="review-toolbar">
       <h3>候选图片 <small v-if="review.page && !review.page.task_error">{{ review.page.total }} 张</small></h3>
+      <small class="shortcut-hint">J/K 切换 · A 通过 · R 拒绝</small>
       <div class="review-switch" role="group" aria-label="显示方式">
        <button :aria-pressed="layout==='grid'" @click="layout='grid'">网格</button>
        <button :aria-pressed="layout==='list'" @click="layout='list'">列表</button>
