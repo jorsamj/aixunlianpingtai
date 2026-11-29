@@ -25,14 +25,14 @@ const deletion=useMaterialDelete({
     selectionPage.value=Math.min(selectionPage.value,Math.max(1,Math.ceil(selected.value.length/50)));
     if(detailId.value&&deleted.has(detailId.value))resetDetail();
    }
-   if(result.terminal&&!result.unknown){filteredAll.value=false;excluded.value=[]}
+   if(result.terminal&&!result.unknown){filteredAll.value=false;excluded.value=[];remember()}
    await load(true);
   },
 });
 const deletePending=computed(()=>deletion.pending.value);
 const deleteTerminal=computed(()=>deletion.terminal.value);
 const filters=reactive<MaterialFilters>({query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',...saved?.filters});
-const number=ref(saved?.page||1),layout=ref<'grid'|'list'>(saved?.layout||'grid'),selected=ref<string[]>(saved?.selectedItems||[]),page=ref<MaterialPage|null>(null),loadedContext=ref(''),statsStale=ref(false),counts=ref<{total:number;annotated:number;boxes:number;unprocessed:number;processed:number}|null>(null),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref(''),filteredAll=ref(false),excluded=ref<string[]>([]);
+const number=ref(saved?.page||1),layout=ref<'grid'|'list'>(saved?.layout||'grid'),selected=ref<string[]>(saved?.selectedItems||[]),page=ref<MaterialPage|null>(null),loadedContext=ref(''),statsStale=ref(false),counts=ref<{total:number;annotated:number;boxes:number;unprocessed:number;processed:number}|null>(null),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref(''),filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
 const applied={...filters},detailId=ref(saved?.detailId||''),selectionPage=ref(1);
 const renameTarget=ref<MaterialRow|null>(null);
 function renamed(id:string,filename:string){
@@ -45,7 +45,7 @@ function renamed(id:string,filename:string){
 const selectedSet=computed(()=>filteredAll.value?new Set((page.value?.items||[]).filter(row=>!excluded.value.includes(row.id)).map(row=>row.id)):new Set(selected.value));
 const visibleSelection=computed(()=>selected.value.slice((selectionPage.value-1)*50,selectionPage.value*50));
 const status:Record<string,string>={unannotated:'未标注',annotated:'已标注',confirmed_empty:'已确认无目标',partial:'标注范围不完整',needs_review:'待审核'};
-function remember(){props.context.memory.materials={filters:{...applied},page:number.value,layout:layout.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined}}
+function remember(){props.context.memory.materials={filters:{...applied},page:number.value,layout:layout.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined,filteredAll:filteredAll.value,excludedItems:[...excluded.value]}}
 function resetDetail(){detailId.value='';reads.cancel('detail');reads.cancel('history');drawer.value=false;detail.value=null;history.value=null}
 function close(){resetDetail();remember()}
 function contextKey(){return JSON.stringify([applied,number.value])}
@@ -69,14 +69,14 @@ function clearSelection(){selected.value=[];filteredAll.value=false;excluded.val
 function selectFiltered(){filteredAll.value=true;selected.value=[];excluded.value=[];selectionNote.value='已选择全部筛选结果；可取消单张排除';remember()}
 function invertPage(){
  if(!page.value)return;
- if(filteredAll.value){const set=new Set(excluded.value);for(const row of page.value.items){if(set.has(row.id))set.delete(row.id);else set.add(row.id)}excluded.value=[...set];selectionNote.value='已反选当前页筛选结果';}
- else{const set=new Set(selected.value);for(const row of page.value.items){if(set.has(row.id))set.delete(row.id);else set.add(row.id)}selected.value=[...set];selectionNote.value='已反选当前页素材';}
+ if(filteredAll.value){const set=new Set(excluded.value);for(const row of page.value.items){if(set.has(row.id))set.delete(row.id);else set.add(row.id)}excluded.value=[...set];selectionNote.value='已反选当前页筛选结果';remember();}
+ else{const set=new Set(selected.value);for(const row of page.value.items){if(set.has(row.id))set.delete(row.id);else set.add(row.id)}const next=[...set];if(!props.standalone&&next.length>200){selectionNote.value='反选后超过 200 张选择上限，请缩小范围';return}selected.value=next;selectionNote.value='已反选当前页素材';remember();}
 }
 function excludePageSelected(){
  if(!page.value)return;
  if(filteredAll.value){const set=new Set(excluded.value);for(const row of page.value.items)set.add(row.id);excluded.value=[...set];}
  else{const ids=new Set(page.value.items.map(row=>row.id));selected.value=selected.value.filter(id=>!ids.has(id));}
- selectionNote.value='已排除当前页已选素材';
+ selectionNote.value='已排除当前页已选素材';remember();
 }
 function choose(id:string,value:boolean){selectionNote.value='';if(filteredAll.value){excluded.value=value?excluded.value.filter(x=>x!==id):[...new Set([...excluded.value,id])];remember();return}if(value&&!selected.value.includes(id)){if(!props.standalone&&selected.value.length>=200){selectionNote.value='最多保留 200 张选择，请先清除部分选择';return}selected.value=[...selected.value,id]}if(!value)selected.value=selected.value.filter(x=>x!==id);selectionPage.value=Math.min(selectionPage.value,Math.max(1,Math.ceil(selected.value.length/50)));remember()}
 function choosePage(){
