@@ -7,10 +7,18 @@ const props=defineProps<{projectId:string}>();
 const router=useRouter(),controller=new AbortController();
 const items=ref<Record<string,unknown>[]>([]),next=ref(''),busy=ref(false),error=ref(''),notice=ref('');
 const detail=ref<Record<string,unknown>|null>(null),detailId=ref(''),detailBusy=ref(false),detailError=ref('');
-const pendingCreations=ref<{id:string;status:string}[]>([]);
+const pendingCreations=ref<{id:string;status:string;batchId?:string;index?:number;side?:string;algorithmId?:string;versionId?:string;modelLabel?:string}[]>([]);
+const pendingCorrupt=ref(false);
 const pendingKey=`scenario-pending:${props.projectId}`;
-function savePending(){try{sessionStorage.setItem(pendingKey,JSON.stringify(pendingCreations.value))}catch{}}
-function loadPending(){try{const value=JSON.parse(sessionStorage.getItem(pendingKey)||'[]');if(Array.isArray(value))pendingCreations.value=value.filter(row=>row&&typeof row.id==='string')}catch{pendingCreations.value=[]}}
+function savePending(){try{sessionStorage.setItem(pendingKey,JSON.stringify({projectId:props.projectId,rows:pendingCreations.value}));return true}catch{return false}}
+function loadPending(){
+  try{
+    const raw=sessionStorage.getItem(pendingKey);if(!raw)return;
+    const value=JSON.parse(raw);
+    if(!value||value.projectId!==props.projectId||!Array.isArray(value.rows))throw new Error('pending scope mismatch');
+    pendingCreations.value=value.rows.filter((row:{id?:unknown;status?:unknown})=>row&&typeof row.id==='string'&&typeof row.status==='string');
+  }catch{pendingCreations.value=[];pendingCorrupt.value=true}
+}
 const createOpen=ref(false),algorithms=ref<Record<string,unknown>[]>([]),algorithmId=ref(''),versions=ref<Record<string,unknown>[]>([]),versionId=ref(''),modelLabel=ref(''),conf=ref(0.25),inspectImages=ref<File[]>([]),createBusy=ref(false);
 const algorithmQuery=ref(''),algorithmPage=ref(1),algorithmTotal=ref(0);
 const mode=ref<'single'|'batch'|'compare'>('single'),secondAlgorithmId=ref(''),secondVersions=ref<Record<string,unknown>[]>([]),secondVersionId=ref(''),secondLabel=ref(''),envs=ref<Record<string,unknown>[]>([]),envId=ref('');
@@ -54,22 +62,26 @@ async function loadSecondVersions(value?:unknown){
     secondVersionId.value=String((current||secondVersions.value[0]||{}).id||'');secondLabel.value=String((current||secondVersions.value[0]||{}).version_name||'对比模型');
   }catch(e){if(!controller.signal.aborted)error.value=`读取对比模型失败：${e instanceof Error?e.message:'未知错误'}`}
 }
+function clearPending(){pendingCreations.value=[];pendingCorrupt.value=false;try{sessionStorage.removeItem(pendingKey)}catch{}error.value='已清除损坏的待核验记录；未自动重放任何创建。'}
 function chooseInspectImages(event:Event){const input=event.target as HTMLInputElement;inspectImages.value=Array.from(input.files||[]);}
 async function createTest(){
   const files=inspectImages.value;
-  if(createBusy.value||!files.length||!algorithmId.value||!versionId.value)return;
+  if(createBusy.value||pendingCorrupt.value||!files.length||!algorithmId.value||!versionId.value)return;
   if(mode.value==='compare'&&(!secondAlgorithmId.value||!secondVersionId.value)){error.value='对比模式需要选择第二个算法和模型版本';return;}
+  if(pendingCreations.value.some(row=>row.status==='PENDING')){error.value='存在待核验的场景创建身份，请先核验再提交';return;}
   createBusy.value=true;error.value='';notice.value='';
   const batchId=crypto.randomUUID();
   const models=mode.value==='compare'?[{algorithmId:algorithmId.value,versionId:versionId.value,label:modelLabel.value||'A',side:'A'},{algorithmId:secondAlgorithmId.value,versionId:secondVersionId.value,label:secondLabel.value||'B',side:'B'}]:[{algorithmId:algorithmId.value,versionId:versionId.value,label:modelLabel.value||'场景实测',side:'A'}];
   let created=0,firstCreation='';
-  if(pendingCreations.value.some(row=>row.status==='PENDING')){error.value='存在待核验的场景创建身份，请先核验再提交';return;}
-  const creationIds=Array.from({length:files.length*models.length},()=>crypto.randomUUID());let creationIndex=0;
-  pendingCreations.value=creationIds.map(id=>({id,status:'PENDING'}));savePending();
+  const plans=[] as {id:string;batchId:string;index:number;side:string;algorithmId:string;versionId:string;modelLabel:string}[];
+  for(let index=0;index<files.length;index++)for(const model of models)plans.push({id:crypto.randomUUID(),batchId,index,side:model.side,algorithmId:model.algorithmId,versionId:model.versionId,modelLabel:model.label});
+  pendingCreations.value=plans.map(plan=>({...plan,status:'PENDING'}));
+  if(!savePending()){createBusy.value=false;error.value='无法安全保存待核验创建身份，已停止提交';return;}
   try{
+    let planIndex=0;
     for(let index=0;index<files.length;index++){
       for(const model of models){
-        const creationId=creationIds[creationIndex++];if(!firstCreation)firstCreation=creationId;
+        const plan=plans[planIndex++],creationId=plan.id;if(!firstCreation)firstCreation=creationId;
         const body=new FormData();body.append('creation_id',creationId);body.append('file',files[index]);
         body.append('model_scope','scenario');body.append('model_source','algorithm_version');
         body.append('algorithm_id',model.algorithmId);body.append('version_id',model.versionId);
@@ -80,23 +92,39 @@ async function createTest(){
         if(!value.task_id&&!value.id)throw new Error('检测创建未返回任务身份');created++;
       }
     }
-    notice.value=`已受理 ${created} 个场景检测任务${batchId?`（批次 ${batchId}）`:''}。`;createOpen.value=false;inspectImages.value=[];pendingCreations.value=[];savePending();await load();
-  }catch(e){if(!controller.signal.aborted){const cause=e instanceof Error?e.message:'创建场景检测失败';pendingCreations.value=creationIds.map((id,index)=>({id,status:index<created?'CREATED':'PENDING'}));savePending();if(created){notice.value=`已受理 ${created} 个任务，后续失败：${cause}；已保留全部原创建身份。`;await load();}else{try{const creation=await request<Record<string,unknown>>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-test-creations/${encodeURIComponent(firstCreation)}`,{signal:controller.signal});notice.value=`创建结果未知，已保留 ${creationIds.length} 个原创建身份；已读取首个创建：${JSON.stringify(creation)}`;}catch{error.value=cause}}}}
+    notice.value=`已受理 ${created} 个场景检测任务（批次 ${batchId}）。`;createOpen.value=false;inspectImages.value=[];pendingCreations.value=[];savePending();await load();
+  }catch(e){if(!controller.signal.aborted){const cause=e instanceof Error?e.message:'创建场景检测失败';pendingCreations.value=plans.map((plan,index)=>({...plan,status:index<created?'CREATED':'PENDING'}));savePending();if(created){notice.value=`已受理 ${created} 个任务，后续失败：${cause}；已保留全部原创建身份。`;await load();}else{try{const creation=await request<Record<string,unknown>>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-test-creations/${encodeURIComponent(firstCreation)}`,{signal:controller.signal});notice.value=`创建结果未知，已保留 ${plans.length} 个原创建身份；已读取首个创建：${JSON.stringify(creation)}`;}catch{error.value=cause}}}}
   finally{createBusy.value=false}
 }
 async function recoverCreation(){
   if(!pendingCreations.value.length||createBusy.value)return;
   createBusy.value=true;error.value='';let created=0,notCreated=0,unknown=0;
   try{
-    const remaining=[];
+    const remaining=[] as typeof pendingCreations.value;
     for(const row of pendingCreations.value){
       if(row.status==='CREATED'){created++;continue}
-      try{await request<Record<string,unknown>>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-test-creations/${encodeURIComponent(row.id)}`,{signal:controller.signal});created++;}
-      catch(e){if(controller.signal.aborted)return;if((e as {status?:number}).status===404){notCreated++;}else{unknown++;remaining.push({...row,status:'PENDING'});}}
+      try{
+        const state=await request<Record<string,unknown>>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-test-creations/${encodeURIComponent(row.id)}`,{signal:controller.signal});
+        const kind=String(state.creation_state||'');
+        if(kind==='CREATED'){
+          const taskId=String(state.task_id||(state.task as Record<string,unknown>|undefined)?.task_id||'');
+          if(!taskId)throw new Error('CREATED 响应缺少任务身份');
+          created++;
+        }else if(kind==='NOT_CREATED'&&state.staged_input_available===true){
+          const recovered=await request<Record<string,unknown>>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-test-creations/${encodeURIComponent(row.id)}/recover`,{method:'POST',signal:controller.signal});
+          if(!recovered.task_id&&!recovered.id)throw new Error('恢复响应缺少任务身份');
+          created++;
+        }else if(kind==='NOT_CREATED'){
+          notCreated++;remaining.push({...row,status:'NOT_CREATED'});
+        }else{
+          unknown++;remaining.push({...row,status:'PENDING'});
+        }
+      }catch(e){if(controller.signal.aborted)return;unknown++;remaining.push({...row,status:'PENDING'});error.value=`${row.id} 核验失败：${e instanceof Error?e.message:'未知错误'}`}
     }
-    pendingCreations.value=remaining;savePending();
-    notice.value=`原创建核验：已创建 ${created}，未创建 ${notCreated}，仍未知 ${unknown}。`;
-    if(!remaining.length)await load();
+    pendingCreations.value=remaining;
+    if(!savePending()){error.value='待核验身份保存失败，已保留内存状态；请勿刷新';return}
+    notice.value=`原创建核验：已创建/已恢复 ${created}，确认未创建 ${notCreated}，仍未知 ${unknown}。`;
+    if(!remaining.some(row=>row.status==='PENDING'))await load();
   }finally{createBusy.value=false}
 }
 let detailEpoch=0;
@@ -118,8 +146,8 @@ function back(){router.push({name:'quality-centre',params:{projectId:props.proje
 onMounted(()=>{loadPending();void load();void loadAlgorithms();void loadEnvs();});onBeforeUnmount(()=>controller.abort());
 </script>
 <template><main class="scenario-validation"><PageHeader title="场景实测" eyebrow="质量中心 / 场景实测" description="选择正式算法版本与待检测图片，读取既有部署检测任务、结果与反馈入口；本页不启动 GPU。" badge="原生任务视图" @back="back"/>
-<div class="scenario-actions"><el-button type="primary" plain :disabled="busy" @click="createOpen=!createOpen">新建场景检测</el-button><el-button v-if="pendingCreations.length" :loading="createBusy" @click="recoverCreation">核验待确认创建（{{pendingCreations.length}}）</el-button><el-button :loading="busy" @click="load()">刷新</el-button><router-link :to="{name:'quality-centre',params:{projectId}}">返回质量中心</router-link></div>
-<div v-if="createOpen" class="scenario-create" role="group" aria-label="新建场景检测"><p>使用既有部署检测合同；提交后由原任务队列执行，本页不直接启动 GPU。</p><label>模式<el-select v-model="mode" aria-label="检测模式"><el-option label="单图" value="single"/><el-option label="批量单模型" value="batch"/><el-option label="A/B 对比" value="compare"/></el-select></label><form class="scenario-search" @submit.prevent="searchAlgorithms"><el-input v-model="algorithmQuery" aria-label="搜索算法" placeholder="搜索算法"/><el-button native-type="submit">搜索</el-button></form><div class="scenario-search"><el-button :disabled="algorithmPage<=1" @click="algorithmPage--;algorithmId='';versions=[];versionId='';loadAlgorithms()">上一页算法</el-button><span>{{algorithmPage}} / {{Math.max(1,Math.ceil(algorithmTotal/20))}}</span><el-button :disabled="algorithmPage*20>=algorithmTotal" @click="algorithmPage++;algorithmId='';versions=[];versionId='';loadAlgorithms()">下一页算法</el-button></div><label>算法<el-select v-model="algorithmId" aria-label="算法" placeholder="选择算法" @change="loadVersions"><el-option v-for="row in algorithms" :key="String(row.id)" :label="String(row.name||row.id)" :value="String(row.id)"/></el-select></label><label>模型版本<el-select v-model="versionId" aria-label="模型版本" placeholder="选择已成功训练版本" :disabled="!versions.length"><el-option v-for="row in versions" :key="String(row.id)" :label="String(row.version_name||row.id)" :value="String(row.id)"/></el-select></label><label>模型标签<el-input v-model="modelLabel" aria-label="模型标签"/></label><template v-if="mode==='compare'"><label>对比算法<el-select v-model="secondAlgorithmId" aria-label="对比算法" placeholder="选择对比算法" @change="loadSecondVersions"><el-option v-for="row in algorithms" :key="String(row.id)" :label="String(row.name||row.id)" :value="String(row.id)"/></el-select></label><label>对比模型版本<el-select v-model="secondVersionId" aria-label="对比模型版本" placeholder="选择对比版本" :disabled="!secondVersions.length"><el-option v-for="row in secondVersions" :key="String(row.id)" :label="String(row.version_name||row.id)" :value="String(row.id)"/></el-select></label></template><label>待检测图片<input type="file" accept="image/*" :multiple="mode!=='single'" aria-label="待检测图片" @change="chooseInspectImages"/></label><label>推理环境<el-select v-model="envId" aria-label="推理环境" placeholder="选择推理环境"><el-option v-for="row in envs" :key="String(row.id)" :label="`${String(row.name||row.id)}${row.status?' · '+String(row.status):''}`" :value="String(row.id)"/></el-select></label><label>置信度<el-input-number v-model="conf" :min="0.01" :max="1" :step="0.01" aria-label="置信度"/></label><p v-if="algorithmId&&!versions.length">当前算法没有已成功训练且已核验的版本，不能进入场景实测。</p><el-button type="primary" :loading="createBusy" :disabled="!inspectImages.length||!algorithmId||!versionId" @click="createTest">提交检测任务</el-button></div>
+<div class="scenario-actions"><el-button type="primary" plain :disabled="busy" @click="createOpen=!createOpen">新建场景检测</el-button><el-button v-if="pendingCreations.length" :loading="createBusy" @click="recoverCreation">核验待确认创建（{{pendingCreations.length}}）</el-button><el-button v-if="pendingCorrupt" @click="clearPending">清除损坏的待核验记录</el-button><el-button :loading="busy" @click="load()">刷新</el-button><router-link :to="{name:'quality-centre',params:{projectId}}">返回质量中心</router-link></div>
+<div v-if="createOpen" class="scenario-create" role="group" aria-label="新建场景检测"><p>使用既有部署检测合同；提交后由原任务队列执行，本页不直接启动 GPU。</p><fieldset :disabled="createBusy" style="border:0;padding:0;margin:0"><label>模式<el-select v-model="mode" aria-label="检测模式"><el-option label="单图" value="single"/><el-option label="批量单模型" value="batch"/><el-option label="A/B 对比" value="compare"/></el-select></label><form class="scenario-search" @submit.prevent="searchAlgorithms"><el-input v-model="algorithmQuery" aria-label="搜索算法" placeholder="搜索算法"/><el-button native-type="submit">搜索</el-button></form><div class="scenario-search"><el-button :disabled="algorithmPage<=1" @click="algorithmPage--;algorithmId='';versions=[];versionId='';loadAlgorithms()">上一页算法</el-button><span>{{algorithmPage}} / {{Math.max(1,Math.ceil(algorithmTotal/20))}}</span><el-button :disabled="algorithmPage*20>=algorithmTotal" @click="algorithmPage++;algorithmId='';versions=[];versionId='';loadAlgorithms()">下一页算法</el-button></div><label>算法<el-select v-model="algorithmId" aria-label="算法" placeholder="选择算法" @change="loadVersions"><el-option v-for="row in algorithms" :key="String(row.id)" :label="String(row.name||row.id)" :value="String(row.id)"/></el-select></label><label>模型版本<el-select v-model="versionId" aria-label="模型版本" placeholder="选择已成功训练版本" :disabled="!versions.length"><el-option v-for="row in versions" :key="String(row.id)" :label="String(row.version_name||row.id)" :value="String(row.id)"/></el-select></label><label>模型标签<el-input v-model="modelLabel" aria-label="模型标签"/></label><template v-if="mode==='compare'"><label>对比算法<el-select v-model="secondAlgorithmId" aria-label="对比算法" placeholder="选择对比算法" @change="loadSecondVersions"><el-option v-for="row in algorithms" :key="String(row.id)" :label="String(row.name||row.id)" :value="String(row.id)"/></el-select></label><label>对比模型版本<el-select v-model="secondVersionId" aria-label="对比模型版本" placeholder="选择对比版本" :disabled="!secondVersions.length"><el-option v-for="row in secondVersions" :key="String(row.id)" :label="String(row.version_name||row.id)" :value="String(row.id)"/></el-select></label></template><label>待检测图片<input type="file" accept="image/*" :multiple="mode!=='single'" aria-label="待检测图片" @change="chooseInspectImages"/></label><label>推理环境<el-select v-model="envId" aria-label="推理环境" placeholder="选择推理环境"><el-option v-for="row in envs" :key="String(row.id)" :label="`${String(row.name||row.id)}${row.status?' · '+String(row.status):''}`" :value="String(row.id)"/></el-select></label><label>置信度<el-input-number v-model="conf" :min="0.01" :max="1" :step="0.01" aria-label="置信度"/></label><p v-if="algorithmId&&!versions.length">当前算法没有已成功训练且已核验的版本，不能进入场景实测。</p></fieldset><el-button type="primary" :loading="createBusy" :disabled="!inspectImages.length||!algorithmId||!versionId" @click="createTest">提交检测任务</el-button></div>
 <el-alert v-if="error" :title="error" type="error" :closable="false"/><p v-if="notice" role="status">{{notice}}</p>
 <el-table v-loading="busy" :data="items" row-key="task_id" empty-text="暂无可读取的场景检测任务"><el-table-column prop="task_id" label="任务 ID" min-width="220"/><el-table-column label="状态" min-width="110"><template #default="{row}">{{status(row)}}</template></el-table-column><el-table-column label="模型" min-width="150"><template #default="{row}">{{row.model_name||row.model_label||'未提供'}}</template></el-table-column><el-table-column label="结果" min-width="170"><template #default="{row}">{{row.status==='SUCCEEDED'?(row.result_summary||'检测完成'):'未提供'}}</template></el-table-column><el-table-column label="操作" min-width="320"><template #default="{row}"><el-button link @click="openDetail(row)">详情</el-button><el-button link :disabled="busy" @click="act(row,'retry')">重试</el-button><el-button link :disabled="busy||!['QUEUED','RUNNING'].includes(status(row))" @click="act(row,'cancel')">取消</el-button><el-button link :disabled="busy||!['SUCCEEDED','PARTIAL_SUCCESS'].includes(status(row))" @click="act(row,'feedback-evidence')">生成反馈证据</el-button></template></el-table-column></el-table>
 <el-drawer :model-value="!!detailId" title="场景检测详情" size="min(640px,100vw)" @close="closeDetail"><el-skeleton v-if="detailBusy" :rows="6" animated/><el-alert v-else-if="detailError" :title="detailError" type="error" :closable="false"/><template v-else-if="detail"><ReadOnlyFacts :fields="[['任务 ID',detail.task_id],['状态',detail.status],['阶段',detail.phase],['进度',detail.progress_percent],['模型',detail.model_name||detail.model_label],['失败原因',detail.error]]"/><p v-if="detail.input_image_url"><a :href="String(detail.input_image_url)" target="_blank" rel="noopener">查看待检测原图</a></p><h3>检测结果</h3><ReadOnlyFacts :fields="resultFacts(detail)"/><div v-if="resultImages(detail).length" class="scenario-result-images"><h4>结果图片</h4><p v-for="url in resultImages(detail)" :key="url"><a :href="url" target="_blank" rel="noopener"><img :src="url" alt="场景检测结果图" loading="lazy"/></a></p></div><details v-if="detail.result"><summary>查看原始结果</summary><pre>{{detail.result}}</pre></details><p v-else>服务端尚未返回检测结果。</p></template></el-drawer><footer><el-button :disabled="!next||busy" @click="load(next)">下一页</el-button></footer>
