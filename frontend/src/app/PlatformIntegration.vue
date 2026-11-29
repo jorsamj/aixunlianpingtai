@@ -159,17 +159,19 @@ async function toggleMapping(row:{key:string;enabled:boolean}){
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{saving.value=false}
 }
-const mappingEdit=ref<{key:string;platform:string;chip:string}|null>(null),mappingSaving=ref(false);
+const mappingEdit=ref<{key:string;platform:string;chip:string;chips:string}|null>(null),mappingSaving=ref(false);
 function editMapping(row:{key:string}){
  const current=publish.value?.config?.target_mappings?.[row.key]||{};
- mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||'')};
+ mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||''),chips:JSON.stringify(current.chip_mappings||{},null,2)};
 }
 async function saveMappingEdit(){
  if(!mappingEdit.value||mappingSaving.value||!publish.value?.config)return;
  mappingSaving.value=true;writeError.value='';notice.value='';
  const edit=mappingEdit.value,current=publish.value.config.target_mappings?.[edit.key]||{};
  try{
-  const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim()}}};
+  let chipMappings:Record<string,string>;
+  try{const parsed=JSON.parse(edit.chips||'{}');if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.values(parsed).some(value=>typeof value!=='string'))throw new Error('芯片绑定必须是本地ID到远端ID的字符串对象');chipMappings=parsed as Record<string,string>;}catch(e){throw new Error(`芯片绑定 JSON 无效：${e instanceof Error?e.message:'格式错误'}`)}
+  const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim(),chip_mappings:chipMappings}}};
   const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
   notice.value=`映射 ${edit.key} 的目标与芯片编码已保存。`;mappingEdit.value=null;loadPublish();
@@ -381,7 +383,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </template>
   </section>
  </section>
-<el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境 ID<el-input v-model="mappingEdit.platform" aria-label="算力环境 ID" placeholder="compute_platform_id"/></label><label>固定芯片编码<el-input v-model="mappingEdit.chip" aria-label="固定芯片编码" placeholder="chip_code"/></label><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
+<el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境 ID<el-input v-model="mappingEdit.platform" aria-label="算力环境 ID" placeholder="compute_platform_id"/></label><label>固定芯片编码<el-input v-model="mappingEdit.chip" aria-label="固定芯片编码" placeholder="chip_code"/></label><label>芯片绑定 JSON<el-input v-model="mappingEdit.chips" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-chip"}'/></label><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
