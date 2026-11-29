@@ -17,6 +17,7 @@ test('A/B comparison joins both sides of one batch item',async({page})=>{
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path==='/api/v61/projects/p/deployment-tests')return route.fulfill({json:{ok:true,project_id:'p',items:tasks,next_cursor:''}});
+    if(path.endsWith('/result'))return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZcAAAAASUVORK5CYII=','base64')});
     if(path==='/api/v61/projects/p/deployment-tests/task-a')return route.fulfill({json:{...tasks[0],result:{image_url:'/api/v61/projects/p/deployment-tests/task-a/result',detections:[{label:'smoke',confidence:.91,x1:5,y1:6,x2:50,y2:60}]}}});
     if(path==='/api/v61/projects/p/deployment-tests/task-b')return route.fulfill({json:{...tasks[1],result:{image_url:'/api/v61/projects/p/deployment-tests/task-b/result',detections:[{label:'fire',confidence:.82,x1:8,y1:9,x2:55,y2:66},{label:'smoke',confidence:.74,x1:20,y1:21,x2:70,y2:72}]}}});
     if(path==='/api/v61/projects/p/deployment-tests/task-c')return route.fulfill({json:{...tasks[2],result:{image_url:'/api/v61/projects/p/deployment-tests/task-c/result',detections:[{label:'person',confidence:.66,x1:1,y1:2,x2:30,y2:40}]}}});
@@ -37,6 +38,7 @@ test('A/B comparison joins both sides of one batch item',async({page})=>{
   await expect(dialog).toContainText('82.0%');
   await expect(dialog).toContainText('检测数量：A=1 / B=2 · 差值 1');
   await expect(dialog.getByAltText('检测结果图')).toHaveCount(2);
+  await expect(dialog.locator('span[style*="position: absolute"]')).toHaveCount(3);
   await dialog.getByRole('button',{name:'下一张'}).click();
   await expect(dialog).toContainText('batch-2');
   await expect(dialog).toContainText('person');
