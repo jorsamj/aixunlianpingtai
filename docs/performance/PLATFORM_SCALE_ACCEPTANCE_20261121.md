@@ -841,4 +841,19 @@ o such table 返回 unknown，其他错误继续抛出。
 | SELECT revision ... | — | 450 次 / 425.8 ms |
 
 - SQL 条数减少 316；累计计时减少约 84 ms，属于同环境测试代理数据，生产收益需复验。
-- 未缓存权威 revision，未跳过最终复核，未改变 exact/事务可见性。
+- 未缓存权威 revision，未跳过最终复核，未改变 exact/事务可见性。\n\n
+### L08 meta 键归因（2026-11-29）
+
+在 SQL 计时键中附加参数后，小规模 P4_PROFILE：
+
+| SQL/参数 | 调用 | 累计 |
+|---|---:|---:|
+| material_meta key=
+evision | 553 | 1,012.7 ms |
+| nnotation_meta key=
+evision | 553 | 828.5 ms |
+| nnotation_meta key=	ask_negative_confirmation_generation | 620 | 140.3 ms |
+| 	raining_usage_meta revision | 450 | 458.9 ms |
+
+- revision/generation 读取是 session 内高频调用，但用于批次间历史变化检测，不能直接缓存为跨请求权威 revision。
+- 本轮只归因，未改生产读取；需要设计固定事务内的安全复用才能优化。

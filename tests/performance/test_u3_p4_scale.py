@@ -243,6 +243,8 @@ def test_u3_p4_scale_measurement(tmp_path):
                         sql_profile["count"] += 1
                         sql_profile["ms"] += elapsed
                         key = " ".join(str(statement).split())[:160]
+                        if "material_meta" in key or "annotation_meta" in key:
+                            key += " | " + repr(parameters)
                         entry = sql_profile["top"].setdefault(
                             key, {"ms": 0.0, "calls": 0},
                         )
@@ -258,6 +260,8 @@ def test_u3_p4_scale_measurement(tmp_path):
                         sql_profile["count"] += 1
                         sql_profile["ms"] += elapsed
                         key = " ".join(str(statement).split())[:160]
+                        if "material_meta" in key or "annotation_meta" in key:
+                            key += " | " + repr(parameters)
                         entry = sql_profile["top"].setdefault(
                             key, {"ms": 0.0, "calls": 0},
                         )
