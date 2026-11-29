@@ -285,6 +285,12 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     const row=page.value?.items.find(candidate=>candidate.image_id===id);
     if(row)await inspect(row);
   }
+  async function inspectRelative(delta:number){
+    const rows=page.value?.items||[];if(!rows.length)return;
+    const index=item.value?rows.findIndex(row=>row.image_id===item.value?.image_id):-1;
+    const target=rows[Math.max(0,Math.min(rows.length-1,index+delta))];
+    if(target&&target.image_id!==item.value?.image_id)await inspect(target);
+  }
   async function inspect(row:ReviewCandidate){
     if(!scope)return;
     closeImage();item.value=row;
@@ -995,7 +1001,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
   }
   return {task,page,filter,pageNumber,item,diagnostics,taskBusy,pageBusy,itemBusy,diagnosticsBusy,
     taskError,pageError,itemError,diagnosticsError,open,reset,setFilter,nextPage,previousPage,reloadPage,
-    inspect,closeImage,readDiagnostics,refreshAfterDraft,revision,decision,decisionBusy,decisionNotice,
+    inspect,inspectRelative,closeImage,readDiagnostics,refreshAfterDraft,revision,decision,decisionBusy,decisionNotice,
     decisionEligible,decisionStorageError,draftOutstanding,decisionOutsidePage,checkDraftOutstanding,
     decide,recoverDecision,retryDecisionRefresh,selectedCount,canSelect,frozenSelection,
     selectionBusy,selectionNotice,selectionReason,isSelected,selectCandidate,selectPage,freezeSelection,clearSelection,transferRange,ambiguityRange,refreshAfterCandidateMutation,

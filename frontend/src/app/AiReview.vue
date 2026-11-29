@@ -103,6 +103,17 @@ async function verifySession(){
     if(!controller.signal.aborted)sessionError.value=(cause as Error).message;
   }
 }
+function shortcut(event:KeyboardEvent){
+  const target=event.target as HTMLElement|null;
+  if(event.ctrlKey||event.metaKey||event.altKey||editing.value||transferOpen.value||ambiguityOpen.value)return;
+  if(target?.closest('input,textarea,select,[contenteditable="true"],.el-dialog'))return;
+  const key=event.key.toLowerCase();
+  if(key==='j'||event.key==='ArrowRight'){event.preventDefault();void review.inspectRelative(1);return}
+  if(key==='k'||event.key==='ArrowLeft'){event.preventDefault();void review.inspectRelative(-1);return}
+  if(key==='escape'){review.closeImage();return}
+  if(key==='a'&&review.decisionEligible){event.preventDefault();decide(true);return}
+  if(key==='r'&&review.decisionEligible){event.preventDefault();decide(false);return}
+}
 function release(){
   sessionRead?.abort();
   closeEditor();
@@ -115,6 +126,7 @@ onMounted(()=>{
   window.addEventListener('workspace-before-logout',beforeLogout);
   window.addEventListener('pagehide',release);
   window.addEventListener('pageshow',restore);
+  window.addEventListener('keydown',shortcut);
 });
 onBeforeUnmount(()=>{
   document.removeEventListener('visibilitychange',verifySession);
@@ -122,6 +134,7 @@ onBeforeUnmount(()=>{
   window.removeEventListener('workspace-before-logout',beforeLogout);
   window.removeEventListener('pagehide',release);
   window.removeEventListener('pageshow',restore);
+  window.removeEventListener('keydown',shortcut);
   release();
 });
 
