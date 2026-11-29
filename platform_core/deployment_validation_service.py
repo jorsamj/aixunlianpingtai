@@ -359,6 +359,18 @@ class DeploymentValidationService:
         ))
         return JSONResponse(status_code=202, content=self.public_deployment_test(record))
 
+    def list_deployment_tests(self, project_id: str, *, limit: int = 50, cursor: str = ""):
+        self.dependencies.get_project(project_id)
+        page = self.dependencies.shared_task_repository().list(
+            project_id=project_id, kinds=(TaskKind.DEPLOYMENT_TEST,),
+            limit=max(1, min(int(limit), 100)), cursor=cursor or None,
+        )
+        return {
+            "ok": True, "project_id": project_id,
+            "items": [self.public_deployment_test(task) for task in page.items],
+            "next_cursor": page.next_cursor,
+        }
+
     def get_deployment_creation(self, project_id: str, creation_id: str):
         from platform_core.deployment.scenario_preparation import creation_state
         self.dependencies.get_project(project_id)
