@@ -1,4 +1,4 @@
-import {freezeAmbiguityDrafts} from '../api/ai-review';
+import {freezeAmbiguityDrafts,reviewFilters} from '../api/ai-review';
 import {computed,ref,shallowRef} from 'vue';
 import {defineStore} from 'pinia';
 import {getReviewTask,getReviewPage,getReviewCandidateDetail,getReviewDiagnostics,sendSingleDecision,getDecisionReceipt,freezeReviewSelection,getReviewLabels,getFormalAnnotation,submitFormalDecision,getFormalReceipt,sealBulkFormalIntent,getBulkFormalIntent,startBulkFormalExecution,getBulkFormalExecution,cancelBulkFormalExecution,recoverBulkFormalExecution} from '../api/ai-review';
@@ -13,6 +13,8 @@ import type {DecisionRecovery} from './ai-review-decision';
 type Scope=ReviewAddress&{actorKey:string};
 export const useAiReviewStore=defineStore('ai-review-native',()=>{
   const task=shallowRef<ReviewTask>(),page=shallowRef<ReviewPage>(),filter=ref<ReviewFilter>('all');
+  const filterKey=(address:Scope)=>`ai-review-filter:v1:${address.actorKey}:${address.projectId}:${address.taskId}`;
+  function savedFilter(address:Scope):ReviewFilter{try{const raw=sessionStorage.getItem(filterKey(address));return (reviewFilters as readonly (readonly [string,string])[]).some(([key])=>key===raw)?raw as ReviewFilter:'all'}catch{return 'all'}}
   const cursors=ref<(string|null)[]>([null]);
   const pageNumber=computed(()=>cursors.value.length);
   const item=shallowRef<ReviewCandidate>(),diagnostics=shallowRef<ReviewDiagnostics>();
@@ -125,6 +127,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
           invalidateSelection();
         membershipId.value=frozenSelection.value?.selection_id;
         page.value=result;filter.value=nextFilter;cursors.value=nextCursors;
+        if(scope)try{sessionStorage.setItem(filterKey(scope),nextFilter)}catch{}
         return true;
       }
     }catch(cause){if(current()&&!preserveImage)pageError.value=message(cause)}
@@ -153,7 +156,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
         }catch(cause){
           if(current()){formalStorageError.value=true;formalNotice.value=message(cause)}
         }
-        if(current())await readPage('all',[null]);
+        if(current())await readPage(savedFilter(next),[null]);
         if(current())await restoreBulk(next);
       }
     }catch(cause){if(current())taskError.value=message(cause)}
