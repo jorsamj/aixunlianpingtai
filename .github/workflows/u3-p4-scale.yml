@@ -20,6 +20,11 @@ on:
         description: "Measured samples per scenario"
         required: false
         default: "15"
+      full_freeze:
+        description: "Run 20k/30k full TRAINING_PREPARE input freeze"
+        type: boolean
+        required: false
+        default: false
   push:
     paths:
       - ".github/workflows/u3-p4-scale.yml"
@@ -82,3 +87,26 @@ jobs:
           name: u3-p4-scale-results
           path: u3-p4-results.json
           if-no-files-found: warn
+
+  training-full-freeze:
+    if: github.event_name == 'workflow_dispatch' && inputs.full_freeze
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install training freeze dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring filelock boto3 oss2 pytest httpx "psycopg[binary]"
+      - name: Run 20k/30k full input freeze
+        env:
+          U3_SCALE_FULL_FREEZE: "1"
+        run: |
+          python -m pytest -q -p no:cacheprovider -s \
+            tests/api/test_training_request.py \
+            -k "frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard"
