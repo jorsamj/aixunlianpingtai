@@ -26,16 +26,18 @@ const algorithmQuery=ref(''),algorithmPage=ref(1),algorithmTotal=ref(0);
 const mode=ref<'single'|'batch'|'compare'>('single'),secondAlgorithmId=ref(''),secondVersions=ref<Record<string,unknown>[]>([]),secondVersionId=ref(''),secondLabel=ref(''),envs=ref<Record<string,unknown>[]>([]),envId=ref('');
 const id=(row:Record<string,unknown>)=>String(row.task_id||row.id||'');
 const status=(row:Record<string,unknown>)=>String(row.status||'UNKNOWN');
+let listEpoch=0,algorithmEpoch=0,envEpoch=0;
 async function load(cursor=''){
-  if(busy.value)return;busy.value=true;error.value='';
-  try{const value=await request<{ok:boolean;project_id:string;items:Record<string,unknown>[];next_cursor?:string}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-tests?limit=50${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`,{signal:controller.signal});if(!value.ok||value.project_id!==props.projectId)throw new Error('场景实测响应身份不一致');items.value=value.items||[];next.value=value.next_cursor||'';}
-  catch(e){if(!controller.signal.aborted)error.value=e instanceof Error?e.message:'读取失败'}
-  finally{busy.value=false}
+  if(busy.value)return;busy.value=true;error.value='';const epoch=++listEpoch;
+  try{const value=await request<{ok:boolean;project_id:string;items:Record<string,unknown>[];next_cursor?:string}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/deployment-tests?limit=50${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`,{signal:controller.signal});if(epoch!==listEpoch)return;if(!value.ok||value.project_id!==props.projectId)throw new Error('场景实测响应身份不一致');items.value=value.items||[];next.value=value.next_cursor||'';}
+  catch(e){if(epoch===listEpoch&&!controller.signal.aborted)error.value=e instanceof Error?e.message:'读取失败'}
+  finally{if(epoch===listEpoch)busy.value=false}
 }
-async function loadEnvs(){try{const value=await request<{items?:Record<string,unknown>[]}>(`/api/v16/inference_envs`,{signal:controller.signal});envs.value=value.items||[];const ready=envs.value.find(row=>row.status==='ready');envId.value=String(ready?.id||'');}catch(e){if(!controller.signal.aborted)error.value=`读取推理环境失败：${e instanceof Error?e.message:'未知错误'}`}}
+async function loadEnvs(){const epoch=++envEpoch;try{const value=await request<{items?:Record<string,unknown>[]}>(`/api/v16/inference_envs`,{signal:controller.signal});if(epoch!==envEpoch)return;envs.value=value.items||[];const ready=envs.value.find(row=>row.status==='ready');envId.value=String(ready?.id||'');}catch(e){if(epoch===envEpoch&&!controller.signal.aborted)error.value=`读取推理环境失败：${e instanceof Error?e.message:'未知错误'}`}}
 async function loadAlgorithms(){
-  try{const value=await request<{items?:Record<string,unknown>[];total?:number}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms?summary_only=true&asset_view=true&page=${algorithmPage.value}&page_size=20&query=${encodeURIComponent(algorithmQuery.value)}`,{signal:controller.signal});algorithms.value=value.items||[];algorithmTotal.value=Number(value.total||0);}
-  catch(e){if(!controller.signal.aborted)error.value=`读取算法失败：${e instanceof Error?e.message:'未知错误'}`}
+  const epoch=++algorithmEpoch,page=algorithmPage.value,query=algorithmQuery.value;
+  try{const value=await request<{items?:Record<string,unknown>[];total?:number}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms?summary_only=true&asset_view=true&page=${page}&page_size=20&query=${encodeURIComponent(query)}`,{signal:controller.signal});if(epoch!==algorithmEpoch||page!==algorithmPage.value||query!==algorithmQuery.value)return;algorithms.value=value.items||[];algorithmTotal.value=Number(value.total||0);}
+  catch(e){if(epoch===algorithmEpoch&&!controller.signal.aborted)error.value=`读取算法失败：${e instanceof Error?e.message:'未知错误'}`}
 }
 function searchAlgorithms(){algorithmPage.value=1;algorithmId.value='';versions.value=[];versionId.value='';void loadAlgorithms()}
 let versionEpoch=0,secondVersionEpoch=0;
