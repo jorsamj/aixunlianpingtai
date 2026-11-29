@@ -9,7 +9,7 @@ from platform_core.storage_source_delete_evidence import (
     collect_reference_evidence,
     model_artifact_reference_counter,
 )
-from platform_core.storage.source_repository import StorageSource
+from platform_core.storage.source_repository import StorageSource, storage_source_config_digest
 
 
 def _artifact_db(root, project_id, rows):
@@ -54,7 +54,7 @@ def test_collect_delete_evidence_uses_default_artifact_collector(tmp_path):
         projects_root=tmp_path,
         project_ids=["p1"],
         material_count=lambda _project, _source: 0,
-        physical_retirement_probe=lambda _source: {"status": "RETIRED", "proof": "digest"},
+        physical_retirement_probe=lambda source: {"status": "RETIRED", "source_id": source.id, "config_digest": storage_source_config_digest(source), "object_count": 0, "proof": "digest"},
     )
     assert evidence["material_references"] == 0
     assert evidence["artifact_references"] == 2
@@ -71,3 +71,20 @@ def test_reference_evidence_combines_material_and_artifact_counts(tmp_path):
         material_count=lambda _project, _source: 5,
     )
     assert evidence == {"material_references": 5, "artifact_references": 1}
+
+
+def test_retirement_proof_must_match_source_identity(tmp_path):
+    from platform_core.storage_source_delete_evidence import validate_physical_retirement
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    with pytest.raises(DeleteEvidenceError):
+        validate_physical_retirement(source, {
+            "status": "RETIRED", "source_id": "other",
+            "config_digest": storage_source_config_digest(source),
+            "object_count": 0, "proof": "digest",
+        })
+    with pytest.raises(DeleteEvidenceError):
+        validate_physical_retirement(source, {
+            "status": "RETIRED", "source_id": "src-a",
+            "config_digest": storage_source_config_digest(source),
+            "object_count": 3, "proof": "digest",
+        })

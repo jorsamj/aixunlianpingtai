@@ -127,6 +127,56 @@ def collect_reference_evidence(
     return {"material_references": materials, "artifact_references": artifacts}
 
 
+def validate_physical_retirement(
+    source: StorageSource, proof: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Validate an attested physical-retirement proof against this source identity.
+
+    A free-form status string is not proof. The attestation must name the same
+    source, the same config digest, report zero remaining objects and carry a
+    non-empty proof digest.
+    """
+    value = dict(proof or {})
+    expected_digest = storage_source_config_digest(source)
+    if str(value.get("status") or "").upper() != "RETIRED":
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the physical objects are not proven retired",
+            detail=f"status={value.get('status')!r}",
+        )
+    if str(value.get("source_id") or "") != str(source.id):
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement proof belongs to another source",
+            detail=f"proof_source={value.get('source_id')!r}",
+        )
+    if str(value.get("config_digest") or "") != expected_digest:
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement proof was produced for another configuration",
+        )
+    objects = value.get("object_count")
+    if type(objects) is not int or objects != 0:
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement proof does not prove zero remaining objects",
+            detail=f"object_count={objects!r}",
+        )
+    proof_digest = str(value.get("proof") or "").strip()
+    if not proof_digest:
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "the retirement proof digest is empty",
+        )
+    return {
+        "status": "RETIRED",
+        "source_id": str(source.id),
+        "config_digest": expected_digest,
+        "object_count": 0,
+        "proof": proof_digest,
+    }
+
+
 def collect_delete_evidence(
     source: StorageSource,
     *,
@@ -222,14 +272,7 @@ def collect_delete_evidence(
             "the storage retirement procedure could not answer",
             detail=str(error),
         ) from error
-    if str(retirement.get("status") or "").upper() != "RETIRED" or not str(
-        retirement.get("proof") or ""
-    ).strip():
-        raise DeleteEvidenceError(
-            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
-            "the physical objects are not proven retired",
-            detail=f"status={retirement.get('status')!r}",
-        )
+    retirement = validate_physical_retirement(source, retirement)
 
     return {
         "scope": str(scope),
@@ -239,10 +282,7 @@ def collect_delete_evidence(
         "source_revision": int(source.runtime_revision),
         "material_references": materials,
         "artifact_references": artifacts,
-        "physical_retirement": {
-            "status": "RETIRED",
-            "proof": str(retirement["proof"]),
-        },
+        "physical_retirement": dict(retirement),
         "checked_at": _now(),
         "projects_scanned": len(project_list),
     }
