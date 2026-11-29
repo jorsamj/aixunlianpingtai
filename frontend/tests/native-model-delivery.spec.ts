@@ -1,0 +1,19 @@
+import {expect,test} from '@playwright/test';
+import {resolve} from 'node:path';
+
+test('native delivery reads the existing publish status and assets',async({page})=>{
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v64/external-publish/projects/p/algorithms/a/versions/v')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',version_id:'v',publication:{status:'DRAFT'},requires_sync:true,identity_ready:true,transport_ready:true,publish_ready:true,artifacts:[{artifact_id:'art-1',file_name:'model.onnx',target:'onnx',sync_status:'PENDING',delivery_role:'AUTOMATIC_CURRENT',included_in_delivery:true,size_bytes:12,sha256:'a'.repeat(64)}]}});
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.goto('/app/#/projects/p/algorithms/a/versions/v/delivery');
+  await expect(page.locator('.model-delivery')).toBeVisible();
+  await expect(page.getByText('model.onnx')).toBeVisible();
+});

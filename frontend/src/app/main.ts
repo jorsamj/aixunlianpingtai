@@ -58,6 +58,7 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
   {path:'/projects/:projectId/ai/cleaning',name:'native-cleaning',component:()=>import('./NativeCleaning.vue')},
   {path:'/projects/:projectId/ai/tasks/:taskId/review',name:'ai-review-native',props:true,meta:{immersive:true},component:()=>import('./AiReview.vue')},
   {path:'/projects/:projectId/algorithms/:algorithmId/versions/:versionId/conversions',name:'version-conversions',props:true,component:()=>import('./ConversionHistory.vue')},
+  {path:'/projects/:projectId/algorithms/:algorithmId/versions/:versionId/delivery',name:'version-delivery-native',props:true,component:()=>import('./ModelDeliveryNative.vue')},
   {path:'/projects/:projectId/conversions/new',name:'conversion-create-native',props:true,component:()=>import('./ConversionCreate.vue')},
   {path:'/projects/:projectId/conversions/:jobId',name:'conversion-detail-native',props:true,component:()=>import('./ConversionDetail.vue')},
   {path:'/projects/:projectId/nodes',name:'service-nodes-native',props:true,component:()=>import('./ServiceNodes.vue')},

@@ -432,7 +432,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录（原生）</router-link>
        <router-link v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" :to="externalPublishTarget(row.id)">新畅联交付（原生只读）</router-link>
        <a class="legacy-action" :href="original(selected,'conversion',row.id)">转换 · 原流程</a>
-       <a class="legacy-action" :href="original(selected,'delivery',row.id)">交付 · 原流程</a>
+       <router-link :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付</router-link> <a class="legacy-action" :href="original(selected,'delivery',row.id)">交付 · 原流程</a>
        <a v-if="row.has_model" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a>
        <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
         <el-button v-if="versions.algorithm.current_version_id" link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-button>
