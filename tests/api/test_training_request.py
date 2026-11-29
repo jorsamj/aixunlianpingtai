@@ -2451,10 +2451,12 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
     assert frozen.get('input_freeze_id') and frozen.get('schema_version')
     elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
+    digest = lambda values: hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
     evidence = {
         'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
         'batch_size': batch_size, 'material_count': len(rows), 'gt_count': len(rows),
         'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
+        'train_digest': digest(train), 'validation_digest': digest(validation), 'test_digest': digest(test),
         'input_freeze_ref': ref, 'input_freeze_id': frozen.get('input_freeze_id'),
         'elapsed_ms': elapsed, 'parent_status': parent.status.value,
     }
