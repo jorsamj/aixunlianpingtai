@@ -148,6 +148,8 @@ def collect_delete_evidence(
         repository = MaterialRepository(Path(projects_root) / project_id)
         materials += int(repository.reference_count(source_id))
 
+    if artifact_reference_counter is None and projects_root is not None and project_list:
+        artifact_reference_counter = model_artifact_reference_counter(projects_root, project_list)
     if artifact_reference_counter is None:
         raise DeleteEvidenceError(
             "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",

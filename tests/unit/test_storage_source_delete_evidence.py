@@ -5,8 +5,10 @@ import pytest
 
 from platform_core.storage_source_delete_evidence import (
     DeleteEvidenceError,
+    collect_delete_evidence,
     model_artifact_reference_counter,
 )
+from platform_core.storage.source_repository import StorageSource
 
 
 def _artifact_db(root, project_id, rows):
@@ -41,3 +43,18 @@ def test_artifact_reference_counter_fails_closed_without_schema(tmp_path):
     with pytest.raises(DeleteEvidenceError) as error:
         counter(SimpleNamespace(id="src-a"))
     assert error.value.code == "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE"
+
+
+def test_collect_delete_evidence_uses_default_artifact_collector(tmp_path):
+    _artifact_db(tmp_path, "p1", ["src-a", "src-a"])
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=3)
+    evidence = collect_delete_evidence(
+        source,
+        projects_root=tmp_path,
+        project_ids=["p1"],
+        material_count=lambda _project, _source: 0,
+        physical_retirement_probe=lambda _source: {"status": "RETIRED", "proof": "digest"},
+    )
+    assert evidence["material_references"] == 0
+    assert evidence["artifact_references"] == 2
+    assert evidence["physical_retirement"]["status"] == "RETIRED"
