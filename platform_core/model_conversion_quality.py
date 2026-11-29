@@ -22,6 +22,13 @@ def _box(row: Mapping[str, Any]) -> tuple[float, float, float, float]:
     return x1, y1, x2, y2
 
 
+def _raw_box(row: Mapping[str, Any]) -> tuple[float, float, float, float]:
+    values = tuple(row.get(key) for key in ("x1", "y1", "x2", "y2"))
+    if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in values):
+        raise ValueError("box must contain numeric values")
+    return tuple(float(value) for value in values)  # type: ignore[return-value]
+
+
 def _iou(left: tuple[float, float, float, float], right: tuple[float, float, float, float]) -> float:
     x1, y1 = max(left[0], right[0]), max(left[1], right[1])
     x2, y2 = min(left[2], right[2]), min(left[3], right[3])
@@ -157,3 +164,60 @@ def compare_letterboxed_detections(
         "padding": [transform.pad_x, transform.pad_y],
     }
     return report
+
+
+def normalize_boxes(
+    boxes: Sequence[Mapping[str, Any]], layout: str = "xyxy",
+) -> list[dict[str, Any]]:
+    """Normalize supported box layouts to absolute x1/y1/x2/y2."""
+    mode = str(layout or "").lower()
+    if mode not in {"xyxy", "xywh", "cxcywh"}:
+        raise ValueError("unsupported box layout")
+    result = []
+    for row in boxes:
+        x1, y1, x2, y2 = _box(row) if mode == "xyxy" else _raw_box(row)
+        if mode == "xywh":
+            if x2 < 0 or y2 < 0:
+                raise ValueError("box width/height must be non-negative")
+            x2, y2 = x1 + x2, y1 + y2
+        elif mode == "cxcywh":
+            cx, cy, width, height = x1, y1, x2, y2
+            if width < 0 or height < 0:
+                raise ValueError("box width/height must be non-negative")
+            x1, y1, x2, y2 = cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2
+        result.append({**dict(row), "x1": x1, "y1": y1, "x2": x2, "y2": y2})
+    return result
+
+
+def validate_preprocess_contract(contract: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize a model input preprocess contract."""
+    color_order = str(contract.get("color_order") or "").upper()
+    if color_order not in {"RGB", "BGR"}:
+        raise ValueError("color_order must be RGB or BGR")
+    layout = str(contract.get("input_layout") or "NCHW").upper()
+    if layout not in {"NCHW", "NHWC"}:
+        raise ValueError("input_layout must be NCHW or NHWC")
+    output_layout = str(contract.get("output_layout") or "xyxy").lower()
+    if output_layout not in {"xyxy", "xywh", "cxcywh"}:
+        raise ValueError("output_layout is unsupported")
+    scale = contract.get("scale", 1.0)
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or float(scale) <= 0:
+        raise ValueError("scale must be positive")
+    mean = contract.get("mean", [0, 0, 0])
+    std = contract.get("std", [1, 1, 1])
+    for name, values in (("mean", mean), ("std", std)):
+        if not isinstance(values, (list, tuple)) or len(values) != 3 or any(
+            isinstance(value, bool) or not isinstance(value, (int, float)) for value in values
+        ):
+            raise ValueError(f"{name} must contain three numeric channels")
+        if name == "std" and any(float(value) == 0 for value in values):
+            raise ValueError("std channels must be non-zero")
+    return {
+        "color_order": color_order,
+        "input_layout": layout,
+        "output_layout": output_layout,
+        "scale": float(scale),
+        "mean": [float(value) for value in mean],
+        "std": [float(value) for value in std],
+        "normalized_output": bool(contract.get("normalized_output", False)),
+    }

@@ -1,6 +1,11 @@
 import pytest
 
-from platform_core.model_conversion_quality import compare_detections, compare_letterboxed_detections
+from platform_core.model_conversion_quality import (
+    compare_detections,
+    compare_letterboxed_detections,
+    normalize_boxes,
+    validate_preprocess_contract,
+)
 from platform_core.letterbox_geometry import boxes_to_letterbox, letterbox_transform
 
 
@@ -74,3 +79,19 @@ def test_letterboxed_candidate_is_compared_in_original_coordinates():
     assert report["matched"] == 1
     assert report["coordinate_space"] == "ORIGINAL_IMAGE"
     assert report["letterbox"]["padding"] == [0, 16]
+
+
+def test_box_layouts_normalize_to_xyxy():
+    assert normalize_boxes([{"x1": 10, "y1": 20, "x2": 5, "y2": 6}], "xywh")[0]["x2"] == 15
+    centered = normalize_boxes([{"x1": 50, "y1": 50, "x2": 20, "y2": 10}], "cxcywh")[0]
+    assert centered == {"x1": 40.0, "y1": 45.0, "x2": 60.0, "y2": 55.0}
+    with pytest.raises(ValueError):
+        normalize_boxes([], "unsupported")
+
+
+def test_preprocess_contract_rejects_invalid_color_and_std():
+    assert validate_preprocess_contract({"color_order": "bgr", "input_layout": "nhwc"})["color_order"] == "BGR"
+    with pytest.raises(ValueError):
+        validate_preprocess_contract({"color_order": "RGB", "std": [1, 0, 1]})
+    with pytest.raises(ValueError):
+        validate_preprocess_contract({"color_order": "RGBA"})
