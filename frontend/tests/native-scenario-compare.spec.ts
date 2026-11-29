@@ -1,0 +1,35 @@
+import {expect,test} from '@playwright/test';
+import {resolve} from 'node:path';
+
+test('A/B comparison joins both sides of one batch item',async({page})=>{
+  const tasks=[
+    {task_id:'task-a',status:'SUCCEEDED',model_name:'模型 A',detection_batch:{batch_id:'batch-1',item_index:0,item_total:1,side:'A'}},
+    {task_id:'task-b',status:'SUCCEEDED',model_name:'模型 B',detection_batch:{batch_id:'batch-1',item_index:0,item_total:1,side:'B'}},
+  ];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v61/projects/p/deployment-tests')return route.fulfill({json:{ok:true,project_id:'p',items:tasks,next_cursor:''}});
+    if(path==='/api/v61/projects/p/deployment-tests/task-a')return route.fulfill({json:{...tasks[0],result:{image_url:'/api/v61/projects/p/deployment-tests/task-a/result',detections:[{label:'smoke',confidence:.91,x1:5,y1:6,x2:50,y2:60}]}}});
+    if(path==='/api/v61/projects/p/deployment-tests/task-b')return route.fulfill({json:{...tasks[1],result:{image_url:'/api/v61/projects/p/deployment-tests/task-b/result',detections:[{label:'fire',confidence:.82,x1:8,y1:9,x2:55,y2:66}]}}});
+    return route.fulfill({json:{items:[]}});
+  });
+  await page.goto('/app/#/projects/p/scenario-validation');
+  await expect(page.getByText('batch-1 · A 侧')).toBeVisible();
+  await expect(page.getByText('batch-1 · B 侧')).toBeVisible();
+  await page.getByRole('button',{name:'A/B 对比'}).first().click();
+  const dialog=page.getByRole('dialog',{name:'A/B 检测结果对比'});
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('heading',{name:/A 侧/})).toBeVisible();
+  await expect(dialog.getByRole('heading',{name:/B 侧/})).toBeVisible();
+  await expect(dialog).toContainText('smoke');
+  await expect(dialog).toContainText('fire');
+  await expect(dialog).toContainText('91.0%');
+  await expect(dialog).toContainText('82.0%');
+  await expect(dialog.getByAltText('检测结果图')).toHaveCount(2);
+});
