@@ -108,11 +108,12 @@ jobs:
             psutil keyring cryptography filelock boto3 oss2 pytest httpx "psycopg[binary]"
       - name: Run 20k/30k full input freeze
         env:
+          U3_SCALE_FULL_FREEZE: "1"
           U3_FULL_FREEZE_ARTIFACT: full-freeze-evidence.json
         run: |
           set -o pipefail
           python -m pytest -q -p no:cacheprovider -s \
-            tests/api/test_training_request.py::test_full_input_freeze_with_real_images \
+            tests/api/test_training_request.py::test_full_input_freeze_scale_real_handler_run \
             2>&1 | tee training-full-freeze.log
       - name: Upload full-freeze evidence
         if: always()

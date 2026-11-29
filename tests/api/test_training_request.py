@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -2346,62 +2347,124 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
     assert frozen_test == set(payload["test_image_ids"])
 
 
-def test_full_input_freeze_with_real_images(client, seeded_project):
-    """Small real end-to-end freeze: real bytes, real GT, real prepare, no GPU."""
+@pytest.mark.parametrize('batch_size', [12, 20_000, 30_000])
+def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size):
+    """Same real handler.run path at 12 local and 20k/30k in opt-in CI."""
+    if batch_size > 100 and os.environ.get('U3_SCALE_FULL_FREEZE') != '1':
+        pytest.skip('20k/30k full freeze requires U3_SCALE_FULL_FREEZE=1 on GitHub CI')
     import app as platform
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.material_repository import MaterialRepository
     from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import TaskKind, WorkerContext
 
     project_id, _seed = seeded_project
-    images = [
-        _upload_training_ready(client, project_id, f'full-freeze-{index[0]}-{index[1]}-{index[2]}.jpg', index)
-        for index in [(10,10,10),(240,10,10),(10,240,10),(10,10,240),(240,240,10),(10,240,240)]
-    ]
-    image_ids = [image['id'] for image in images]
-    assert len({image['content_sha256'] for image in images}) == 6
+    project = platform.project_dir(project_id)
+    upload_root = project / 'uploads'
+    upload_root.mkdir(parents=True, exist_ok=True)
+    rows, images = [], []
+    for index in range(batch_size):
+        color = ((index * 7) % 256, (index * 13) % 256, (index * 29) % 256)
+        data = _image_bytes(color)
+        prefix = 'scale-test-' if index >= batch_size - 2 else 'scale-pool-'
+        image_id = f'{prefix}{index:06d}'
+        name = image_id + '.jpg'
+        (upload_root / name).write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        rows.append({
+            'id': image_id, 'filename': name, 'object_key': 'uploads/' + name,
+            'processing_status': 'processed', 'content_sha256': digest,
+            'width': 128, 'height': 128, 'size_bytes': len(data),
+            'storage_source_id': 'default_local',
+        })
+        images.append(image_id)
+    assert len({row['content_sha256'] for row in rows}) == batch_size
+    MaterialRepository(project).upsert_many(rows)
+    AnnotationRepository(project).upsert_many([
+        {'image_id': image_id, 'annotation_state': 'annotated',
+         'annotation_scope': ['fire'],
+         'boxes': [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
+        for image_id in images
+    ])
+    test_ids = images[-2:]
+    pool_ids = images[:-2]
     algorithm = client.post(
         f'/api/v12/projects/{project_id}/algorithms',
-        json={'name': '完整冻结真实图片验收', 'algorithm_type': 'yolo_ultralytics'},
+        json={'name': f'完整冻结规模{batch_size}', 'algorithm_type': 'yolo_ultralytics'},
     )
     assert algorithm.status_code == 200, algorithm.text
     algorithm_id = algorithm.json()['algorithm']['id']
+    task_id = 'train_' + hashlib.sha256(f'full-freeze-{batch_size}'.encode()).hexdigest()[:24]
     request = {
-        'task_id': 'train_' + hashlib.sha256(b'full-freeze-real-images').hexdigest()[:24],
-        'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
+        'task_id': task_id, 'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
         'model': 'yolo11n.pt', 'device': 'cpu', 'admission_mode': 'background',
-        'split_mode': 'random_test_from_training_pool', 'train_labels': ['fire'],
-        'train_image_ids': image_ids, 'test_image_ids': [],
-        'validation_percent': 20, 'experiment_percent': 20,
+        'split_mode': 'independent_test_set', 'train_labels': ['fire'],
+        'train_image_ids': pool_ids, 'test_image_ids': test_ids,
+        'validation_percent': 20, 'experiment_percent': None,
     }
+    started_at = __import__('time').perf_counter()
+    freeze_response = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': 'scale-pool-'},
+    )
+    assert freeze_response.status_code == 200, freeze_response.text
+    selection = freeze_response.json()
+    request['train_selection_ref'] = selection['selection_ref']
+    request['train_image_ids'] = []
     started = client.post(f'/api/v12/projects/{project_id}/train/start', json=request)
     assert started.status_code == 202, started.text
     parent_id = started.json()['task']['id']
-    started_at = __import__('time').perf_counter()
-    frozen_payload = _freeze_admitted_training(platform, parent_id)
-    elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
-    ref = frozen_payload.get('input_freeze_ref')
-    assert ref
+    repository = platform.shared_task_repository()
+    prepare_id = started.json()['preparation_task_id']
+    lease = None
+    for _ in range(10):
+        lease = repository.claim_next(
+            'full-freeze-worker', [TaskKind.TRAINING_PREPARE], {'training.prepare'},
+            admission=lambda database, candidate, *args: (candidate['task_id'] == prepare_id, 'full freeze target'),
+        )
+        if lease is not None:
+            break
+    assert lease is not None and lease.task.task_id == prepare_id
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    # Isolated test host: keep the real freeze/publish path, skip only base-model runtime loading.
+    monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    context = WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts())
+    status, _result_ref = handler.run(context)
+    assert status.value == 'SUCCEEDED'
+    parent = repository.get(parent_id)
+    assert parent is not None
+    payload = platform.shared_task_artifacts().read_json(parent_id, parent.payload_ref)
+    assert payload['training_input_state'] == 'READY'
+    ref = payload['input_freeze_ref']
     frozen = platform.shared_task_artifacts().read_json(parent_id, ref)
-    split = frozen['split']
-    train = set(split['train_image_ids'])
-    validation = set(split.get('validation_image_ids') or [])
-    test = set(split['test_image_ids'])
-    assert train and train | validation | test == set(image_ids)
+    from platform_core.training_tasks import SplitRequest, resolve_training_input_freeze
+    split_request = SplitRequest.from_payload(payload)
+    _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(payload.get('seed') or 0),
+    )
+    train = set(manifest.ids['train'])
+    validation = set(manifest.ids.get('validation') or ())
+    test = set(manifest.ids['test'])
+    assert train and validation and test
+    assert train | validation == set(pool_ids)
+    assert test == set(test_ids)
     assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
-    assert frozen.get('input_freeze_id')
-    assert frozen.get('schema_version')
+    assert frozen.get('input_freeze_id') and frozen.get('schema_version')
+    elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
+    evidence = {
+        'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
+        'batch_size': batch_size, 'material_count': len(rows), 'gt_count': len(rows),
+        'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
+        'input_freeze_ref': ref, 'input_freeze_id': frozen.get('input_freeze_id'),
+        'elapsed_ms': elapsed, 'parent_status': parent.status.value,
+    }
+    print('FULL_INPUT_FREEZE ' + json.dumps(evidence, ensure_ascii=False, sort_keys=True))
     artifact_path = os.environ.get('U3_FULL_FREEZE_ARTIFACT')
     if artifact_path:
-        import json as _json
-        with open(artifact_path, 'w', encoding='utf-8') as stream:
-            _json.dump({
-                'sha': os.environ.get('GITHUB_SHA', ''),
-                'material_count': len(image_ids),
-                'gt_count': len(image_ids),
-                'train_count': len(train), 'validation_count': len(validation),
-                'test_count': len(test), 'input_freeze_ref': ref,
-                'input_freeze_id': frozen.get('input_freeze_id'),
-                'elapsed_ms': elapsed, 'mode': 'SMALL_REAL_FULL_INPUT_FREEZE',
-            }, stream, ensure_ascii=False, sort_keys=True)
+        base = Path(artifact_path)
+        target = base.with_name(f'{base.stem}-{batch_size}{base.suffix}')
+        with open(target, 'w', encoding='utf-8') as stream:
+            json.dump(evidence, stream, ensure_ascii=False, sort_keys=True)
 
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
