@@ -29,7 +29,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from .material_repository import MaterialRepository
 from .storage.source_repository import (
     DEFAULT_SCOPE,
     StorageSource,
@@ -48,6 +47,25 @@ class DeleteEvidenceError(RuntimeError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _material_reference_count(project_path: Path, source_id: str) -> int:
+    database_path = Path(project_path) / "materials.sqlite3"
+    if not database_path.is_file():
+        return 0
+    with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
+        try:
+            row = database.execute(
+                "SELECT COUNT(*) FROM materials WHERE storage_source_id=?",
+                (str(source_id),),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise DeleteEvidenceError(
+                "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                "the material store could not be read",
+                detail=f"project={Path(project_path).name} error={error}",
+            ) from error
+    return int(row[0] if row else 0)
 
 
 def retirement_manifest_probe(
@@ -174,9 +192,7 @@ def collect_reference_evidence(
         if material_count is not None:
             materials += int(material_count(project_id, source_id))
         else:
-            materials += int(
-                MaterialRepository(Path(projects_root) / project_id).reference_count(source_id)
-            )
+            materials += _material_reference_count(Path(projects_root) / project_id, source_id)
     artifacts = model_artifact_reference_counter(
         projects_root, project_list,
     )(source) if projects_root is not None and project_list else 0
@@ -281,7 +297,7 @@ def collect_delete_evidence(
     """Build the delete evidence for one source, or refuse to guess.
 
     ``material_count(project_id, source_id)`` defaults to the indexed
-    ``MaterialRepository.reference_count`` read of each project; passing it
+    read-only indexed material count of each project; passing it
     explicitly keeps the function usable from a caller that already batching the
     project scan. ``project_ids`` bounds the scan; a projects root without an
     explicit id list is enumerated in a bounded way and refused beyond
@@ -326,8 +342,7 @@ def collect_delete_evidence(
         if material_count is not None:
             materials += int(material_count(project_id, source_id))
             continue
-        repository = MaterialRepository(Path(projects_root) / project_id)
-        materials += int(repository.reference_count(source_id))
+        materials += _material_reference_count(Path(projects_root) / project_id, source_id)
 
     if artifact_reference_counter is None and projects_root is not None and project_list:
         artifact_reference_counter = model_artifact_reference_counter(projects_root, project_list)
