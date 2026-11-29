@@ -9,6 +9,7 @@ import type {DeployResource} from '../types/conversion-job';
 import ConversionResourceEditor from '../components/ConversionResourceEditor.vue';
 import CatalogPreview from '../views/CatalogPreview.vue';
 import {request} from './http';
+import {ElMessageBox} from 'element-plus';
 import {legacyUrl} from './navigation';
 import '../styles/theme.css';
 
@@ -103,6 +104,19 @@ async function save(configuration:ResourceConfiguration){
     await load();
   }finally{saving.value=false}
 }
+async function removeResource(row:DeployResource){
+  if(row.builtin||locked.value||editing.value)return;
+  try{await ElMessageBox.confirm(`删除转换资源“${row.name||row.id}”？删除后相关转换任务仍按原历史保护处理。`,'删除转换资源',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'});}catch{return}
+  if(controller.signal.aborted)return;
+  saving.value=true;actionError.value='';notice.value='';
+  try{
+    await request(`/api/v39/deploy/resources/${encodeURIComponent(row.id)}`,{method:'DELETE',signal:controller.signal});
+    notice.value='转换资源已删除。';
+    await load();
+  }catch(error){
+    if(!controller.signal.aborted)actionError.value=`${failureText(error)}。请刷新资源列表核对删除结果。`;
+  }finally{saving.value=false}
+}
 async function check(row:DeployResource,observeOnly:boolean){
   if(locked.value||editing.value)return;
   checking.value=row.id;actionError.value='';notice.value='';
@@ -185,6 +199,7 @@ async function detectLocal(){
       <p v-if="row.solution">{{ row.solution }}</p>
       <footer class="environment-actions">
        <el-button v-if="!row.builtin" :disabled="locked||!!reads.errors.resources" @click="startEditing(row)">编辑</el-button>
+       <el-button v-if="!row.builtin" type="danger" plain :disabled="locked||!!reads.errors.resources" @click="removeResource(row)">删除</el-button>
        <el-button :disabled="locked||!!reads.errors.resources||row.detection?.state==='checking'" @click="check(row,false)">检测</el-button>
        <el-button :loading="checking===row.id" :disabled="locked" @click="check(row,true)">读取检测结果</el-button>
       </footer>
@@ -192,7 +207,7 @@ async function detectLocal(){
     </div>
     <details class="environment-help"><summary>远程工具链接入说明</summary>
      <p>瑞芯微 RKNN-Toolkit2、算能 TPU-MLIR、华为 CANN / ATC 按厂商工具链执行。Windows 主机可执行 ONNX 导出。RKNN 可使用 Linux/WSL2、远程转换服务器或已安装相应工具的服务节点 Agent。</p>
-     <p>删除资源入口保留在原转换环境管理。</p>
+     <p>删除使用原转换资源删除合同；历史转换任务和产物保护由服务端执行。</p>
     </details>
    </el-tab-pane>
    <el-tab-pane name="catalog" label="厂商与芯片字典">
