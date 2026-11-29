@@ -107,6 +107,15 @@ jobs:
         env:
           U3_SCALE_FULL_FREEZE: "1"
         run: |
+          set -o pipefail
           python -m pytest -q -p no:cacheprovider -s \
             tests/api/test_training_request.py \
-            -k "frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard"
+            -k "frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard" \
+            2>&1 | tee training-full-freeze.log
+      - name: Upload full-freeze evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-full-freeze-evidence
+          path: training-full-freeze.log
+          if-no-files-found: warn
