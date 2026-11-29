@@ -2403,10 +2403,12 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
         images.append(image_id)
     assert len({row['content_sha256'] for row in rows}) == batch_size
     MaterialRepository(project).upsert_many(rows)
+    negative_ids = set(images[-4:-2])
     AnnotationRepository(project).upsert_many([
-        {'image_id': image_id, 'annotation_state': 'annotated',
-         'annotation_scope': ['fire'],
-         'boxes': [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
+        {'image_id': image_id,
+         'annotation_state': 'confirmed_empty' if image_id in negative_ids else 'annotated',
+         'annotation_scope': [] if image_id in negative_ids else ['fire'],
+         'boxes': [] if image_id in negative_ids else [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
         for image_id in images
     ])
     test_ids = images[-2:]
@@ -2417,6 +2419,18 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     )
     assert algorithm.status_code == 200, algorithm.text
     algorithm_id = algorithm.json()['algorithm']['id']
+    from platform_core.negative_pool import NegativePool
+    from platform_core.training_label_tasks import task_negative_context, task_negative_identity
+    contract = {'algorithm_id': algorithm_id, 'effective_label_codes': ['fire'], 'task_negative_confirmations': []}
+    annotations = AnnotationRepository(project)
+    materials = MaterialRepository(project)
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity({**annotations.get(image_id), 'content_sha256': materials.get(image_id)['content_sha256'], 'id': image_id}, contract)
+         for image_id in negative_ids],
+        {'actor_id': 'scale-freeze'},
+    )
+    NegativePool(materials).members(sorted(negative_ids), action='add', algorithm_id=algorithm_id, require_empty_gt=True)
     task_id = 'train_' + hashlib.sha256(f'full-freeze-{batch_size}'.encode()).hexdigest()[:24]
     request = {
         'task_id': task_id, 'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
@@ -2470,6 +2484,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     test = set(manifest.ids['test'])
     assert train and validation and test
     assert train | validation == set(pool_ids)
+    assert negative_ids <= (train | validation)
     assert test == set(test_ids)
     assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
     assert frozen.get('input_freeze_id') and frozen.get('schema_version')
@@ -2478,7 +2493,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     evidence = {
         'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
         'batch_size': batch_size, 'total_material_count': len(rows), 'requested_train_pool_count': len(pool_ids),
-        'gt_count': len(rows), 'selected_train_count': len(train) + len(validation),
+        'gt_count': len(rows), 'negative_count': len(negative_ids), 'selected_train_count': len(train) + len(validation),
         'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
         'handler_run_status': status.value,
         'train_digest': digest(train), 'validation_digest': digest(validation), 'test_digest': digest(test),
