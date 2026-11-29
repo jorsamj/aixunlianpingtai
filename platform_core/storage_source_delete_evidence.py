@@ -21,6 +21,7 @@ no end-to-end evidence path - that limitation is reported, not hidden.
 """
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,44 @@ class DeleteEvidenceError(RuntimeError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def model_artifact_reference_counter(
+    projects_root: str | Path,
+    project_ids: Iterable[str],
+) -> Callable[[StorageSource], int]:
+    """Read-only ModelArtifact reference counter over a complete project scope.
+
+    A missing artifact database means that project has no model-artifact store,
+    which is a legitimate zero; an existing database without the expected table
+    is an unavailable owner and must not be reported as zero.
+    """
+    root = Path(projects_root)
+    projects = tuple(dict.fromkeys(str(value) for value in project_ids if str(value)))
+
+    def count(source: StorageSource) -> int:
+        source_id = str(source.id)
+        total = 0
+        for project_id in projects:
+            database_path = root / project_id / "model_artifacts" / "artifacts.sqlite3"
+            if not database_path.is_file():
+                continue
+            with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
+                try:
+                    row = database.execute(
+                        "SELECT COUNT(*) FROM model_artifacts WHERE storage_source_id=?",
+                        (source_id,),
+                    ).fetchone()
+                except sqlite3.Error as error:
+                    raise DeleteEvidenceError(
+                        "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                        "the model-artifact store could not be read",
+                        detail=f"project={project_id} error={error}",
+                    ) from error
+            total += int(row[0] if row else 0)
+        return total
+
+    return count
 
 
 def collect_delete_evidence(
