@@ -14,6 +14,10 @@ type Scope=ReviewAddress&{actorKey:string};
 export const useAiReviewStore=defineStore('ai-review-native',()=>{
   const task=shallowRef<ReviewTask>(),page=shallowRef<ReviewPage>(),filter=ref<ReviewFilter>('all');
   const filterKey=(address:Scope)=>`ai-review-filter:v1:${address.actorKey}:${address.projectId}:${address.taskId}`;
+  const selectionKey=(address:Scope)=>`ai-review-selection:v1:${address.actorKey}:${address.projectId}:${address.taskId}`;
+  function saveSelection(){if(!scope||!frozenSelection.value)return;try{sessionStorage.setItem(selectionKey(scope),JSON.stringify({selection:frozenSelection.value,excluded:[...excludedIds.value]}))}catch{}}
+  function readSavedSelection(address:Scope){try{const raw=JSON.parse(sessionStorage.getItem(selectionKey(address))??'null');const selection=raw?.selection;if(!selection||typeof selection.selection_id!=='string'||typeof selection.filter!=='string'||!Number.isInteger(selection.review_revision)||!Number.isSafeInteger(selection.count))return null;return {selection,excluded:Array.isArray(raw.excluded)?raw.excluded.filter((id:unknown)=>typeof id==='string'):[]}}catch{return null}}
+  function clearSavedSelection(){if(!scope)return;try{sessionStorage.removeItem(selectionKey(scope))}catch{}}
   function savedFilter(address:Scope):ReviewFilter{try{const raw=sessionStorage.getItem(filterKey(address));return (reviewFilters as readonly (readonly [string,string])[]).some(([key])=>key===raw)?raw as ReviewFilter:'all'}catch{return 'all'}}
   const cursors=ref<(string|null)[]>([null]);
   const pageNumber=computed(()=>cursors.value.length);
@@ -156,7 +160,9 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
         }catch(cause){
           if(current()){formalStorageError.value=true;formalNotice.value=message(cause)}
         }
-        if(current())await readPage(savedFilter(next),[null]);
+        const restored=readSavedSelection(next),restoredFilter=savedFilter(next);
+        if(current()&&restored&&restored.selection.filter===restoredFilter){frozenSelection.value=restored.selection as ReviewSelection;excludedIds.value=new Set(restored.excluded)}
+        if(current())await readPage(restoredFilter,[null]);
         if(current())await restoreBulk(next);
       }
     }catch(cause){if(current())taskError.value=message(cause)}
@@ -171,12 +177,12 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     if(formalLocked.value)return;
     selectionRequest?.abort();selectionBusy.value=false;
     explicitSelection.value.clear();excludedIds.value.clear();
-    frozenSelection.value=undefined;membershipId.value=undefined;selectionNotice.value='';
+    frozenSelection.value=undefined;membershipId.value=undefined;selectionNotice.value='';clearSavedSelection();
   }
   function invalidateSelection(){
     explicitSelection.value.clear();excludedIds.value.clear();
     frozenSelection.value=undefined;membershipId.value=undefined;
-    selectionNotice.value='筛选快照已失效，请重新选择';
+    selectionNotice.value='筛选快照已失效，请重新选择';clearSavedSelection();
   }
   function selectionReason(row:ReviewCandidate){
     const snapshot=frozenSelection.value;
@@ -252,7 +258,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
         return;
       }
       frozenSelection.value=snapshot;
-      explicitSelection.value.clear();excludedIds.value.clear();membershipId.value=undefined;
+      explicitSelection.value.clear();excludedIds.value.clear();membershipId.value=undefined;saveSelection();
       if(!await readPage(requestedFilter,cursors.value,true,controller.signal)&&current())
         invalidateSelection();
     }catch(cause){
