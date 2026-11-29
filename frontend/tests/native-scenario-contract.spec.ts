@@ -37,3 +37,47 @@ test('single scenario submission carries a valid batch, side and stable creation
   expect(posted).toContain('name="model_scope"\r\n\r\nscenario\r\n');
   expect(posted).toContain('name="inference_env_id"\r\n\r\nenv\r\n');
 });
+
+
+test('batch scenario keeps one batch and distinct creation ids per image',async({page})=>{
+  const posted:string[]=[];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),path=new URL(request.url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v61/projects/p/deployment-tests'&&request.method()==='GET')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:''}});
+    if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{items:[{id:'a',name:'火焰算法',current_version_id:'v'}],total:1}});
+    if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{items:[{id:'v',version_name:'v1',training_status:'done',artifact_verified:true}]}});
+    if(path==='/api/v16/inference_envs')return route.fulfill({json:{items:[{id:'env',name:'Ultralytics',status:'ready'}]}});
+    if(path==='/api/v61/projects/p/deployment-tests'&&request.method()==='POST'){
+      posted.push(request.postDataBuffer()?.toString('utf8')||'');
+      return route.fulfill({json:{ok:true,task_id:`task-${posted.length}`}});
+    }
+    return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+  });
+  await page.goto('/app/#/projects/p/scenario-validation');
+  await page.getByRole('button',{name:'新建场景检测'}).click();
+  await page.locator('.scenario-create .el-select').nth(0).click();
+  await page.getByRole('option',{name:'批量单模型'}).click();
+  await page.locator('.scenario-create .el-select').nth(1).click();
+  await page.getByRole('option',{name:'火焰算法'}).click();
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZcAAAAASUVORK5CYII=','base64');
+  await page.getByLabel('待检测图片').setInputFiles([
+    {name:'a.png',mimeType:'image/png',buffer:png},
+    {name:'b.png',mimeType:'image/png',buffer:png},
+  ]);
+  await page.getByRole('button',{name:'提交检测任务'}).click();
+  await expect.poll(()=>posted.length).toBe(2);
+  const batch=(body:string)=>body.match(/name="detection_batch_id"\r\n\r\n([^\r]+)/)?.[1];
+  const creation=(body:string)=>body.match(/name="creation_id"\r\n\r\n([^\r]+)/)?.[1];
+  expect(batch(posted[0])).toBe(batch(posted[1]));
+  expect(creation(posted[0])).not.toBe(creation(posted[1]));
+  expect(posted[0]).toContain('name="detection_item_index"\r\n\r\n0\r\n');
+  expect(posted[1]).toContain('name="detection_item_index"\r\n\r\n1\r\n');
+  expect(posted[0]).toContain('name="detection_item_total"\r\n\r\n2\r\n');
+  expect(posted[0]).toContain('name="detection_side"\r\n\r\nA\r\n');
+});
