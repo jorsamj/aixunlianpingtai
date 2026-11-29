@@ -23,3 +23,22 @@ test('native delivery reads the existing publish status and assets',async({page}
   await page.getByRole('button',{name:/确认同步/}).click();
   await expect.poll(()=>posts).toBe(1);
 });
+
+
+test('native delivery keeps an unresolved journal publish-blocked after reload',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('native-model-delivery:v1:p:a:v',JSON.stringify({projectId:'p',algorithmId:'a',versionId:'v',state:'UNKNOWN'})));
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v64/external-publish/projects/p/algorithms/a/versions/v')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',version_id:'v',publication:{status:'DRAFT'},requires_sync:true,identity_ready:true,transport_ready:true,publish_ready:true,mapped_artifact_count:1,discovered:[],artifacts:[]}});
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.goto('/app/#/projects/p/algorithms/a/versions/v/delivery');
+  await expect(page.getByText('UNKNOWN · 发布结果尚未确认')).toBeVisible();
+  await expect(page.getByRole('button',{name:/确认同步/})).toBeDisabled();
+});
