@@ -24,4 +24,10 @@ test('material selection supports invert page and exclude page selected',async({
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.getByRole('button',{name:'排除本页已选'}).click();
   await expect(page.getByText('已选素材摘要 · 2 张')).toHaveCount(0);
+  await page.getByRole('button',{name:'全选筛选结果'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByRole('button',{name:'反选本页'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 0 张');
+  await page.getByRole('button',{name:'反选本页'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
 });
