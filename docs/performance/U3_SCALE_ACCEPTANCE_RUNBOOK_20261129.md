@@ -68,3 +68,28 @@ CI 规模运行由现有 GitHub-hosted Job 执行，不在本机重复。
 3. 最后跑增量同步/READY 对账。
 4. 汇总集合、摘要、性能、失败关闭证据。
 5. 通过后才进入部署准备和双 4070 环境验收；真实硬件仍保持 `HARDWARE_PENDING`，直到独立板端证据。
+
+## 7. 当前证据矩阵（2026-11-29）
+
+| 证据 | 状态 | 说明 |
+|---|---|---|
+| 20k/30k 正式 HTTP 冻结 | 已有 | `selection-reference`、冻结引用、持久父任务 |
+| 20k/30k Worker 引用 guard | 已有 | stop after real reference guard |
+| 20k/30k 完整 TRAINING_PREPARE `input_freeze` | **NOT_VERIFIED** | 现有测试在 reference guard 后停止；不得冒充完整冻结 |
+| 小型真实 start → prepare → input_freeze | 已有 | 证明分区与冻结文件合同 |
+| 正式 API/SQLite/PG 业务集合 | 已有 | 36 项 picker 差分通过 |
+| 20 万 P4 | **未触发** | 等待 GPT 核验候选后统一触发 |
+| 真实硬件 | **HARDWARE_PENDING** | 无板端证据 |
+
+## 8. 20k/30k 完整冻结准入闸门
+
+在 GitHub-hosted CI 补完整 `input_freeze` 前，必须满足：
+
+1. 20k/30k 素材、正式 GT、Train/Val/Test 分区真实存在；
+2. 使用正式 `TRAINING_PREPARE`，不得用手工摘要或引用 guard 代替；
+3. 读取真实 `input_freeze_ref`，核对 Train/Val/Test 完整分区、数量、摘要；
+4. 同一请求身份、同一算法版本、同一固定 Test；
+5. 失败关闭，不生成第二套 Owner；
+6. 不在本地生成万级素材或文件。
+
+未满足以上条件时，只报告 `NOT_VERIFIED`，不得进入双 4070 部署验收。
