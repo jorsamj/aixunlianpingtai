@@ -131,13 +131,17 @@ jobs:
               assert data['handler_run_status'] == 'SUCCEEDED', path
               assert data['parent_status'] in {'QUEUED','READY'}, path
               assert data['total_material_count'] >= data['requested_train_pool_count'] >= 1, path
-              assert data['train_count'] > 0 and data['validation_count'] > 0 and data['test_count'] > 0, path
-              assert data['negative_count'] >= 1 and data['excluded_count'] >= 1, path
+              assert data['train_count'] > 0 and data['validation_count'] > 0, path
+              assert data['test_count'] == 2, path
+              assert data['negative_count'] == 2, path
+              assert data['excluded_count'] == 1, path
               assert data.get('duplicate_review_present') is True, path
               assert data['original_candidate_count'] == size + 1, path
               assert data['total_material_count'] == size + 3, path
               assert data['requested_train_pool_count'] == size, path
-              assert data['selected_train_count'] == data['train_count'] + data['validation_count'], path
+              assert data['selected_train_count'] == size, path
+              assert data['train_count'] + data['validation_count'] == size, path
+              assert isinstance(data.get('excluded_digest'), str) and len(data['excluded_digest']) == 64 and all(ch in '0123456789abcdef' for ch in data['excluded_digest']), path
               for key in ('train_digest','validation_digest','test_digest','input_freeze_ref','input_freeze_id','frozen_digest'):
                   assert data.get(key), (path, key)
           assert seen == expected, f'missing evidence: {expected - seen}'

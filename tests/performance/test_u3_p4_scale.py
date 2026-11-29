@@ -479,7 +479,6 @@ def test_u3_p4_scale_measurement(tmp_path):
             )
             candidate_metrics = {}
             if profile:
-                from dataclasses import replace
                 stream_query = replace(query, page=None)
                 for label, provider in (
                     ("sqlite", sqlite_business), ("postgres", postgres_business),
