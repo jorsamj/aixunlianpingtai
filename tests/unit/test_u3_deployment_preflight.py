@@ -40,3 +40,15 @@ def test_preflight_rejects_missing_retirement_ledger(tmp_path):
     result = preflight(data_dir, "")
     assert result["projects"]["p1"]["status"] == "INCOMPLETE"
     assert result["projects"]["p1"]["reason"] == "MATERIAL_TABLES_MISSING"
+
+
+def test_preflight_refuses_an_unbounded_project_scan(tmp_path):
+    data_dir = tmp_path / "data"
+    for project_id in ("p1", "p2"):
+        project = data_dir / "projects" / project_id
+        MaterialRepository(project)
+        AnnotationRepository(project)
+    result = preflight(data_dir, "", max_projects=1)
+    assert result["status"] == "BLOCKED"
+    assert "PROJECT_SCAN_UNBOUNDED:2" in result["blockers"]
+    assert result["writes_performed"] is False

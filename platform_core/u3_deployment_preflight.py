@@ -126,19 +126,24 @@ def _sqlite_owner_state(project: Path) -> dict[str, Any]:
         return {"status": "INCOMPLETE", "reason": str(error)[:300]}
 
 
-def preflight(data_dir: str | Path, dsn: str) -> dict[str, Any]:
+def preflight(
+    data_dir: str | Path, dsn: str, *, max_projects: int = 500,
+) -> dict[str, Any]:
     """Read-only prerequisite assessment; never initializes or writes."""
     root = Path(data_dir)
     projects_root = root / "projects"
-    projects = sorted(
+    candidates = sorted(
         path for path in projects_root.iterdir()
         if path.is_dir() and (path / "materials.sqlite3").is_file()
     ) if projects_root.is_dir() else []
+    blockers: list[str] = []
+    if len(candidates) > int(max_projects):
+        blockers.append(f"PROJECT_SCAN_UNBOUNDED:{len(candidates)}")
+    projects = candidates[: int(max_projects)]
     pg = _pg_state(dsn)
     owners = {
         project.name: _sqlite_owner_state(project) for project in projects
     }
-    blockers: list[str] = []
     if pg.get("status") != "AVAILABLE":
         blockers.append(f"PG_{pg.get('status')}")
     elif not pg.get("supports_u3"):
