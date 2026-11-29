@@ -28,7 +28,8 @@ async function loadAlgorithms(){
   catch(e){if(!controller.signal.aborted)error.value=`读取算法失败：${e instanceof Error?e.message:'未知错误'}`}
 }
 function searchAlgorithms(){algorithmPage.value=1;algorithmId.value='';versions.value=[];versionId.value='';void loadAlgorithms()}
-async function loadVersions(){
+async function loadVersions(value?:unknown){
+  if(value!==undefined)algorithmId.value=String(value||'');
   versions.value=[];versionId.value='';
   if(!algorithmId.value)return;
   try{const value=await request<{items?:Record<string,unknown>[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(algorithmId.value)}?asset_view=true&page=1&page_size=100`,{signal:controller.signal});versions.value=(value.items||[]).filter(row=>String(row.training_status||'').toLowerCase()==='done'||row.artifact_verified===true);
@@ -44,7 +45,8 @@ async function act(row:Record<string,unknown>,kind:'retry'|'cancel'|'feedback-ev
   catch(e){if(!controller.signal.aborted)error.value=e instanceof Error?e.message:'操作失败'}
   finally{busy.value=false}
 }
-async function loadSecondVersions(){
+async function loadSecondVersions(value?:unknown){
+  if(value!==undefined)secondAlgorithmId.value=String(value||'');
   secondVersions.value=[];secondVersionId.value='';
   if(!secondAlgorithmId.value)return;
   try{const value=await request<{items?:Record<string,unknown>[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(secondAlgorithmId.value)}?asset_view=true&page=1&page_size=100`,{signal:controller.signal});secondVersions.value=(value.items||[]).filter(row=>String(row.training_status||'').toLowerCase()==='done'||row.artifact_verified===true);
