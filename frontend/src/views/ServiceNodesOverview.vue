@@ -13,32 +13,44 @@ const rotationKey=`scenario-rotation:${props.context.projectId||'unknown'}`;
 const rotationPending=ref<{node:string;baseline?:number;state:string}|null>(null);
 const rotationCorrupt=ref(false);
 function saveRotationPending(){try{rotationPending.value?sessionStorage.setItem(rotationKey,JSON.stringify(rotationPending.value)):sessionStorage.removeItem(rotationKey);return true}catch{return false}}
-function loadRotationPending(){try{const raw=sessionStorage.getItem(rotationKey);if(!raw)return;const value=JSON.parse(raw);if(!value||typeof value.node!=='string'||!value.node||!Number.isFinite(Number(value.baseline))||!['UNKNOWN','ROTATED_TOKEN_LOST'].includes(String(value.state)))throw new Error('invalid rotation record');rotationPending.value={node:value.node,baseline:Number(value.baseline),state:String(value.state)};}catch{rotationPending.value=null;rotationCorrupt.value=true}}
-async function clearRotationPending(){
-  if(rotationPending.value?.state==='UNKNOWN'){actionResult.value='轮换状态仍未知，不能直接清除；请先核验权威版本';return}
-  if(!rotationCorrupt.value&&rotationPending.value?.state==='ROTATED_TOKEN_LOST'){
-    try{await ElMessageBox.confirm('权威版本已变化但一次性令牌不可恢复。清除待核验记录不代表原请求可被撤销；后续重新轮换会使当前 Agent 令牌再次失效。','确认轮换影响',{type:'warning',confirmButtonText:'确认影响并清除',cancelButtonText:'取消'});}catch{return}
-  }
-  try{sessionStorage.removeItem(rotationKey)}catch{actionResult.value='无法清除损坏的轮换记录，保持失败关闭';return}
-  rotationPending.value=null;rotationCorrupt.value=false;actionResult.value='已清除本地轮换记录；这不证明原轮换未执行。';
+function loadRotationPending(){
+  let raw: string | null;
+  try { raw = sessionStorage.getItem(rotationKey); } catch { rotationPending.value=null; rotationCorrupt.value=true; return; }
+  if (raw === null) return;
+  try {
+    const value=JSON.parse(raw);
+    if(!value||typeof value.node!=='string'||!value.node.trim()
+       ||typeof value.baseline!=='number'||!Number.isSafeInteger(value.baseline)||value.baseline<0
+       ||!['UNKNOWN','ROTATED_TOKEN_LOST'].includes(String(value.state)))throw new Error('invalid rotation record');
+    rotationPending.value={node:value.node,baseline:value.baseline,state:String(value.state)};
+  } catch { rotationPending.value=null; rotationCorrupt.value=true; }
 }
+
 async function verifyRotation(){
   if(!rotationPending.value||actionBusy.value)return;
+  const target=rotationPending.value.node;
   actionBusy.value='verify-rotation';
   try{
     const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes');
     if(!Array.isArray(response.items))throw new Error('节点响应格式无效');
     nodes.value=response.items;loaded.value=true;
-    const row=nodes.value.find(value=>value.node_id===rotationPending.value?.node);
-    const current=Number(row?.token_version),baseline=Number(rotationPending.value.baseline);
-    if(!row||!Number.isFinite(current)||!Number.isFinite(baseline)||current<baseline)rotationPending.value={...rotationPending.value,state:'UNKNOWN'};
-    else if(current>baseline)rotationPending.value={...rotationPending.value,state:'ROTATED_TOKEN_LOST'};
-    else rotationPending.value={...rotationPending.value,state:'UNKNOWN'};
+    if(rotationPending.value?.node!==target)return;
+    const row=nodes.value.find(value=>value.node_id===target);
+    const current=row?.token_version,baseline=rotationPending.value.baseline;
+    if(!row||typeof current!=='number'||!Number.isSafeInteger(current)||current<0
+       ||typeof baseline!=='number'||!Number.isSafeInteger(baseline)||baseline<0||current<baseline){
+      rotationPending.value={...rotationPending.value,state:'UNKNOWN'};
+    } else if(current>baseline){
+      rotationPending.value={...rotationPending.value,state:'ROTATED_TOKEN_LOST'};
+    } else {
+      rotationPending.value={...rotationPending.value,state:'UNKNOWN'};
+    }
     saveRotationPending();
     actionResult.value=rotationPending.value.state==='ROTATED_TOKEN_LOST'?'权威 token_version 已变化，但无证据归因于本次请求；一次性令牌不可恢复，禁止自动重轮换。':'权威 token_version 未变化或不可核验，只能说明未观察到变化，不能证明旧请求未执行，保持未知。';
-  }catch(e){rotationPending.value={...rotationPending.value,state:'UNKNOWN'};saveRotationPending();actionResult.value=`核验轮换状态失败，保持未知：${e instanceof Error?e.message:'未知错误'}`}
+  }catch(e){if(rotationPending.value?.node===target){rotationPending.value={...rotationPending.value,state:'UNKNOWN'};saveRotationPending();}actionResult.value=`核验轮换状态失败，保持未知：${e instanceof Error?e.message:'未知错误'}`}
   finally{actionBusy.value=''}
 }
+
 let controller:AbortController|undefined,alive=true;
 const capabilities=computed(()=>[...new Set(nodes.value.flatMap(node=>[...(node.allowed_capabilities||[]),...(node.reported_capabilities||[]),...(node.effective_capabilities||[])]))].sort());
 const filtered=computed(()=>nodes.value.filter(node=>(!query.value||`${node.node_id} ${node.display_name||''}`.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))&&(!status.value||node.status===status.value)&&(!capability.value||[...(node.allowed_capabilities||[]),...(node.reported_capabilities||[]),...(node.effective_capabilities||[])].includes(capability.value))));
@@ -78,6 +90,7 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
   actionBusy.value=kind;actionResult.value='';rotatedToken.value='';rotatedNode.value='';
   const baselineVersion=kind==='rotate-token'?nodes.value.find(row=>row.node_id===node)?.token_version:undefined;
   if(kind==='rotate-token'){
+    if(typeof baselineVersion!=='number'||!Number.isSafeInteger(baselineVersion)||baselineVersion<0){actionResult.value='缺少合法 baseline token_version，已停止轮换';actionBusy.value='';return}
     rotationPending.value={node,baseline:baselineVersion,state:'UNKNOWN'};
     if(!saveRotationPending()){rotationPending.value=null;actionResult.value='无法保存待核验轮换身份，已停止轮换请求';actionBusy.value='';return}
   }
