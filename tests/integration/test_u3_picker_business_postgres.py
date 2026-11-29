@@ -129,6 +129,15 @@ def _box(label: str, index: int) -> dict:
     return {"id": f"b{index}", "label": label, "x1": 10, "y1": 10, "x2": 40, "y2": 40}
 
 
+
+
+def _create_algorithm(project, name):
+    from platform_core.algorithms import create_algorithm
+    return create_algorithm(
+        project / "algorithms.json", {"name": name},
+        "2026-11-29T00:00:00+00:00",
+    )
+
 def _business_project(tmp_path, project_id: str = "p1"):
     """One project with every history/role state the P2 contract must classify."""
     data_dir = tmp_path / "data"
@@ -871,7 +880,6 @@ def test_browse_mode_keeps_the_real_confirmation_role(tmp_path):
 
 
 def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, client, monkeypatch):
-    import app as app_module
     from platform_core.training_selection_reference import read_selection, selection_context
 
     project, _usage = _business_project(tmp_path)
@@ -879,11 +887,8 @@ def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, clien
         '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
-    algorithm = app_module.create_algorithm_asset(
-        project / "algorithms.json", {"name": "triple-diff"}, app_module.now_iso(),
-    )
+    algorithm = _create_algorithm(project, {"name": "triple-diff"})
     algorithm_id = str(algorithm["id"])
     sqlite_business, postgres_business = _providers(pg, project)
     payload = {
@@ -914,7 +919,6 @@ def test_selection_reference_api_matches_sqlite_and_postgres(pg, tmp_path, clien
 def test_selection_reference_api_matches_confirmed_negative_role(
     pg, tmp_path, client, monkeypatch,
 ):
-    import app as app_module
     from platform_core.training_selection_reference import read_selection, selection_context
 
     project, _usage = _business_project(tmp_path)
@@ -922,11 +926,8 @@ def test_selection_reference_api_matches_confirmed_negative_role(
         '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
-    algorithm = app_module.create_algorithm_asset(
-        project / "algorithms.json", {"name": "negative-triple-diff"}, app_module.now_iso(),
-    )
+    algorithm = _create_algorithm(project, {"name": "negative-triple-diff"})
     algorithm_id = str(algorithm["id"])
     annotations = AnnotationRepository(project)
     material = {
@@ -975,18 +976,14 @@ def test_selection_reference_api_matches_confirmed_negative_role(
 def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admission(
     pg, tmp_path, client, monkeypatch,
 ):
-    import app as app_module
 
     project, _usage = _business_project(tmp_path)
     (project / "meta.json").write_text(
         '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
-    algorithm = app_module.create_algorithm_asset(
-        project / "algorithms.json", {"name": "pending-boundary"}, app_module.now_iso(),
-    )
+    algorithm = _create_algorithm(project, {"name": "pending-boundary"})
     algorithm_id = str(algorithm["id"])
     sqlite_business, _ = _providers(pg, project)
     pending = set(_stream(
@@ -1016,7 +1013,6 @@ def test_pending_review_is_browsable_and_reference_freeze_does_not_grant_admissi
 def test_selection_reference_api_matches_target_algorithm_pool(
     pg, tmp_path, client, monkeypatch,
 ):
-    import app as app_module
     from platform_core.training_selection_reference import read_selection, selection_context
 
     project, _usage = _business_project(tmp_path)
@@ -1024,7 +1020,6 @@ def test_selection_reference_api_matches_target_algorithm_pool(
         '{"id":"p1","name":"Project","labels":[{"code":"fire"}]}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
     sqlite_business, postgres_business = _providers(pg, project)
     filters = BusinessFilter(
@@ -1056,7 +1051,6 @@ def test_selection_reference_api_matches_target_algorithm_pool(
 def test_reserved_test_is_browsable_but_not_train_freezable(
     pg, tmp_path, client, monkeypatch,
 ):
-    import app as app_module
     from platform_core.training_selection_reference import read_selection, selection_context
 
     project, usage = _business_project(tmp_path)
@@ -1073,7 +1067,6 @@ def test_reserved_test_is_browsable_but_not_train_freezable(
          "images": [{"image_id": "m000", "role": "test",
                      "content_sha256": material["content_sha256"]}]},
     )
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
     sqlite_business, postgres_business = _providers(pg, project)
     filters = _filter(usage_state="test_reserved", browse_only=True)
@@ -1097,7 +1090,6 @@ def test_reserved_test_is_browsable_but_not_train_freezable(
 def test_selection_reference_api_matches_history_qualification(
     pg, tmp_path, client, monkeypatch,
 ):
-    import app as app_module
     from platform_core.training_selection_reference import read_selection, selection_context
 
     project, usage = _business_project(tmp_path)
@@ -1116,7 +1108,6 @@ def test_selection_reference_api_matches_history_qualification(
     )
     with sqlite3.connect(tasks_path) as database:
         database.execute("UPDATE training_material_usage SET evidence=1 WHERE task_id='t-old'")
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
     sqlite_business, postgres_business = _providers(pg, project)
     payload = {
@@ -1146,7 +1137,6 @@ def test_selection_reference_api_matches_history_qualification(
 def test_selection_reference_api_matches_retired_material(
     pg, tmp_path, client, monkeypatch,
 ):
-    import app as app_module
     from platform_core.annotation_repository import AnnotationRepository
     from platform_core.training_selection_reference import read_selection, selection_context
 
@@ -1159,7 +1149,6 @@ def test_selection_reference_api_matches_retired_material(
     MaterialRepository(project).retire_many(
         ["m010"], task_id="t-retire", annotations={"m010": annotations.get("m010") or {}},
     )
-    monkeypatch.setattr(app_module, "DATA_DIR", project.parent.parent)
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
     sqlite_business, postgres_business = _providers(pg, project)
     payload = {

@@ -185,10 +185,11 @@ jobs:
           # Pillow/starlette/psutil/PyYAML: the P1 SQLite picker baseline reuses
           # training_material_picker_api, whose module-level import chain pulls
           # Pillow, starlette.requests, psutil (through task_runtime) and yaml
-          # (platform_core/training_tasks.py). FastAPI itself stays a lazy import
-          # inside the router factory.
+          # (platform_core/training_tasks.py).
+          # fastapi/httpx are required only for the real selection-reference HTTP
+          # contracts hosted on a minimal router app; the full app.py is not imported.
           python -m pip install --disable-pip-version-check \
-            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML
+            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML fastapi httpx
 
       - name: Prove the service container is the real server
         run: |
