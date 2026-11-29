@@ -3,6 +3,7 @@ import platform_core.conversion_management_service as conversion_management_owne
 import hashlib
 import io
 import json
+import os
 import re
 from types import SimpleNamespace
 
@@ -2398,6 +2399,14 @@ def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
         "validation_percent": 20,
         "experiment_percent": 20,
     }
+    if os.environ.get('U3_SCALE_FULL_FREEZE') == '1':
+        from platform_core.annotation_repository import AnnotationRepository
+        AnnotationRepository(platform.project_dir(project_id)).upsert_many([
+            {'image_id': image_id, 'annotation_state': 'annotated',
+             'annotation_scope': ['fire'],
+             'boxes': [{'label': 'fire', 'class_id': 0, 'x1': 2, 'y1': 2, 'x2': 30, 'y2': 30}]}
+            for image_id in image_ids
+        ])
     # The same filtered endpoint used by the picker must freeze exactly the
     # matching IDs, not all processed materials or just the first visible page.
     phase_started = perf_counter()
