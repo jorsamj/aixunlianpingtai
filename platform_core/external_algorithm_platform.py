@@ -5,6 +5,7 @@ import json
 import threading
 import sqlite3
 import time
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1887,6 +1888,19 @@ class ExternalAlgorithmPlatformService:
     def _credential_store(self) -> SecretCredentialStore:
         return SecretCredentialStore(self.secret_store_factory())
 
+    def _model_service(self):
+        from .model_artifacts import ModelArtifactService
+        from .storage import StorageSourceRepository
+        return ModelArtifactService(
+            data_dir=self.data_dir,
+            project_dir=lambda pid: self.data_dir / "projects" / str(pid),
+            algorithms_file=lambda pid: self.data_dir / "projects" / str(pid) / "algorithms.json",
+            storage_sources_factory=lambda: StorageSourceRepository(
+                self.data_dir / "storage" / "storage_sources.sqlite3"
+            ),
+            storage_credentials_factory=lambda: SecretCredentialStore(self.secret_store_factory()),
+        )
+
     def _sync_lock(self, project_id: str) -> FileLock:
         digest = hashlib.sha256(str(project_id).encode("utf-8")).hexdigest()[:20]
         return FileLock(str(self.repository.root / f".sync-{digest}.lock"), timeout=0)
@@ -2772,6 +2786,33 @@ class ExternalAlgorithmPlatformService:
             "downloaded_at": utc_now(),
         })
         weight.pop("download_error", None)
+        suffix = Path(str(weight.get("file_name") or "")).suffix.lower().lstrip(".") or "bin"
+        try:
+            artifact = self._model_service().ensure_uploaded({
+                "artifact_id": "ext_" + uuid.uuid4().hex,
+                "project_id": str(project_id),
+                "algorithm_id": str(algorithm_id),
+                "version_id": str(version_id),
+                "artifact_kind": "original",
+                "target": suffix,
+                "chip_code": str(weight.get("chip_code") or ""),
+                "file_name": str(weight.get("file_name") or Path(result["path"]).name),
+                "source_path": result["path"],
+                "sha256": result["sha256"],
+                "size_bytes": result["size_bytes"],
+                "metadata": {
+                    "downloaded_from": "changlian_external_weight",
+                    "external_weight_id": str(weight_id),
+                    "external_file_sha256": str(weight.get("file_sha256") or ""),
+                    "remote_sha256_verified": bool(result.get("remote_sha256_verified")),
+                },
+            })
+            weight["artifact_id"] = str(artifact.get("artifact_id") or "")
+            weight["storage_status"] = str(artifact.get("storage_status") or "")
+            weight["storage_error"] = str(artifact.get("storage_error") or "")
+        except Exception as error:
+            weight["storage_status"] = "REGISTRATION_FAILED"
+            weight["storage_error"] = str(error)[:500]
         weights[position] = weight
         repository.patch_version(str(algorithm_id), str(version_id), {"external_weights": weights}, now=utc_now())
         return {"ok": True, "weight": weight}

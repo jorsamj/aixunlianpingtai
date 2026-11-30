@@ -2732,5 +2732,7 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         assert result["weight"]["download_status"] == "DOWNLOADED"
         assert result["weight"]["remote_sha256_verified"] is True
         assert (data / result["weight"]["local_path"]).is_file()
+        assert result["weight"]["artifact_id"].startswith("ext_")
+        assert result["weight"]["storage_status"] in {"PENDING", "UPLOADED"}
     finally:
         server.shutdown()
