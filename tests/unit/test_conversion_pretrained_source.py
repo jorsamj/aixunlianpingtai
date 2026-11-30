@@ -24,6 +24,8 @@ def test_conversion_sources_include_verified_pretrained_pt(tmp_path: Path):
     assert items[0]["path"] == str(checkpoint)
     assert items[0]["type"] == "pt"
     assert items[0]["framework"] == "ultralytics"
+    assert items[0]["source_origin"] == "changlian_pretrained"
+    assert "新畅联历史PT" in items[0]["label"]
 
 
 def test_deploy_source_resolution_uses_pretrained_path(tmp_path: Path, monkeypatch):
