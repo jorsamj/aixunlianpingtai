@@ -1704,3 +1704,18 @@ def test_v2_restore_is_atomic_when_a_write_fails(pg, monkeypatch):
     barrier = AlgorithmSqlStore.read_authority_barrier_file(store.db_path)
     assert barrier["phase"] == "POSTGRES_ACTIVE"
     assert barrier["operation_id"] == "op-atomic"
+
+
+def test_attach_version_make_current_false_preserves_pg_pointer(pg):
+    _initialized(pg)
+    root = pathlib.Path(tempfile.mkdtemp(prefix="t8pointer-"))
+    store = AlgorithmSqlStore(root / "pointer" / "algorithms.json")
+    store.ensure_ready()
+    repo = _admitted_repository(pg, store, "pointer")
+    repo.create_algorithm({"id": "x1", "name": "X1", "algorithm_type": "yolo_ultralytics"})
+    repo.attach_version("x1", {"id": "import-only", "version_name": "imported"}, make_current=False)
+    assert repo.read_one("x1")["current_version_id"] in (None, "")
+    repo.attach_version("x1", {"id": "trained", "version_name": "trained"})
+    assert repo.read_one("x1")["current_version_id"] == "trained"
+    repo.attach_version("x1", {"id": "historical", "version_name": "historical"}, make_current=False)
+    assert repo.read_one("x1")["current_version_id"] == "trained"

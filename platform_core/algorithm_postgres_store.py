@@ -1893,11 +1893,12 @@ class PostgresAlgorithmRepository:
             sort_index = int(cursor.fetchone()["next"])
             self._insert_version(cursor, algorithm_id, value, sort_index)
             updated_at = str(value.get("finished_at") or value.get("created_at") or "") or None
-            cursor.execute(
-                "UPDATE w5_algorithm.algorithm SET current_version_id=%s,"
-                "updated_at=COALESCE(%s,updated_at) WHERE project_id=%s AND id=%s",
-                (version_id, updated_at, self.project_id, algorithm_id),
-            )
+            if make_current:
+                cursor.execute(
+                    "UPDATE w5_algorithm.algorithm SET current_version_id=%s,"
+                    "updated_at=COALESCE(%s,updated_at) WHERE project_id=%s AND id=%s",
+                    (version_id, updated_at, self.project_id, algorithm_id),
+                )
             self._bump_revision(cursor)
         return value
 
