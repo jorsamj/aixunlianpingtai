@@ -2694,3 +2694,43 @@ def test_history_sync_reuses_a_published_local_version(tmp_path: Path):
     assert refreshed["versions"][0]["version_name"] == "local published"
     assert refreshed["versions"][0].get("source_type") != "EXTERNAL_IMPORT"
     assert refreshed["current_version_id"] == "published-local"
+
+
+def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, monkeypatch):
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from platform_core.external_algorithm_platform import (
+        ExternalAlgorithmPlatformService, mirror_products_to_algorithms,
+    )
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from tests.unit.test_external_algorithm_platform import MemorySecretStore
+
+    payload = b"service-model-bytes" * 100
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.send_header("Content-Length", str(len(payload))); self.end_headers(); self.wfile.write(payload)
+        def log_message(self, *_): pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        data = tmp_path / "data"; path = data / "projects" / "p" / "algorithms.json"
+        path.parent.mkdir(parents=True); save_algorithms(path, [])
+        mirror_products_to_algorithms(algorithms_path=path, products=[{"productId": "p1", "productName": "p"}], categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]}, synced_at="2026-01-01T00:00:00+00:00")
+        repository = open_algorithm_repository(path)
+        algorithm = next(row for row in repository.read_all() if row.get("external_product_id") == "p1")
+        repository.attach_version(algorithm["id"], {
+            "id": "v1", "version_name": "v1", "external_weights": [{
+                "weight_id": "w1", "file_name": "model.pt", "file_path": f"http://127.0.0.1:{server.server_port}/model.pt",
+                "file_size": len(payload), "file_sha256": hashlib.sha256(payload).hexdigest(),
+                "download_status": "REMOTE_ONLY",
+            }],
+        }, make_current=False)
+        service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+        result = service.download_weight(project_id="p", algorithm_id=algorithm["id"], version_id="v1", weight_id="w1", allow_private=True)
+        assert result["weight"]["download_status"] == "DOWNLOADED"
+        assert result["weight"]["remote_sha256_verified"] is True
+        assert (data / result["weight"]["local_path"]).is_file()
+    finally:
+        server.shutdown()

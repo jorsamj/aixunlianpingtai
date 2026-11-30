@@ -24,6 +24,7 @@ from .integration_audit import IntegrationAuditRepository, redact
 from .performance_diagnostics import measure
 from .secrets import SecretCredentialStore, secret_ref
 from .algorithm_repository import open_algorithm_repository
+from .external_weight_download import WeightDownloadError, download_weight
 
 
 PROVIDER_LOCAL = "LOCAL"
@@ -2719,6 +2720,62 @@ class ExternalAlgorithmPlatformService:
         }
 
 
+    def download_weight(
+        self,
+        *,
+        project_id: str,
+        algorithm_id: str,
+        version_id: str,
+        weight_id: str,
+        url: str | None = None,
+        allow_private: bool = False,
+    ) -> Dict[str, Any]:
+        algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
+        repository = open_algorithm_repository(algorithms_path)
+        algorithm = repository.read_one(str(algorithm_id))
+        if not isinstance(algorithm, dict):
+            raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id), "请刷新算法列表。", 404)
+        version = next(
+            (row for row in algorithm.get("versions", [])
+             if isinstance(row, Mapping) and str(row.get("id")) == str(version_id)),
+            None,
+        )
+        if version is None:
+            raise PlatformError("ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在", str(version_id), "请刷新版本列表。", 404)
+        weights = [dict(row) for row in version.get("external_weights") or [] if isinstance(row, Mapping)]
+        position = next((index for index, row in enumerate(weights) if str(row.get("weight_id")) == str(weight_id)), None)
+        if position is None:
+            raise PlatformError("EXTERNAL_WEIGHT_NOT_FOUND", "外部权重不存在", str(weight_id), "请重新同步历史版本。", 404)
+        weight = weights[position]
+        target_url = str(url or weight.get("file_path") or "").strip()
+        if not target_url:
+            raise PlatformError("EXTERNAL_WEIGHT_FILE_MISSING", "远端权重没有可下载文件地址", str(weight_id), "请在新畅联补充文件地址后重新同步。", 409)
+        try:
+            result = download_weight(
+                data_dir=self.data_dir, weight=weight, url=target_url,
+                allow_private=allow_private,
+            )
+        except WeightDownloadError as error:
+            weight["download_status"] = "FAILED"
+            weight["download_error"] = str(error)[:500]
+            weights[position] = weight
+            repository.patch_version(str(algorithm_id), str(version_id), {"external_weights": weights}, now=utc_now())
+            raise PlatformError("EXTERNAL_WEIGHT_DOWNLOAD_FAILED", "权重文件下载失败", str(error), "请检查文件地址、网络和校验信息后重试。", 502) from error
+        weight.update({
+            "download_status": "DOWNLOADED",
+            "local_path": str(Path(result["path"]).relative_to(self.data_dir)),
+            "local_sha256": result["sha256"],
+            "file_size": result["size_bytes"],
+            "artifact_verified": bool(result.get("remote_sha256_verified")),
+            "remote_sha256_verified": bool(result.get("remote_sha256_verified")),
+            "remote_sha256_missing": bool(result.get("remote_sha256_missing")),
+            "downloaded_at": utc_now(),
+        })
+        weight.pop("download_error", None)
+        weights[position] = weight
+        repository.patch_version(str(algorithm_id), str(version_id), {"external_weights": weights}, now=utc_now())
+        return {"ok": True, "weight": weight}
+
     def sync(
         self,
         *,
@@ -3074,6 +3131,11 @@ def _provider_browser_response(value: Any) -> Any:
     return value
 
 
+class ExternalWeightDownloadPayload(BaseModel):
+    url: str | None = None
+    allow_private: bool = False
+
+
 def external_algorithm_platform_router(
     *,
     data_dir: Path,
@@ -3348,6 +3410,19 @@ def external_algorithm_platform_router(
     def readiness(project_id: str = Query(..., min_length=1)):
         get_project(project_id)
         return service.readiness(algorithms_path=algorithms_file(project_id))
+
+    @router.post("/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/weights/{weight_id}/download")
+    def download_external_weight(
+        project_id: str, algorithm_id: str, version_id: str, weight_id: str,
+        payload: ExternalWeightDownloadPayload | None = None,
+    ):
+        get_project(project_id)
+        return service.download_weight(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+            weight_id=weight_id,
+            url=payload.url if payload else None,
+            allow_private=bool(payload.allow_private) if payload else False,
+        )
 
     @router.post("/sync")
     def sync(project_id: str = Query(..., min_length=1)):
