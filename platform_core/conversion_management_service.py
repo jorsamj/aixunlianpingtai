@@ -336,6 +336,14 @@ class ConversionManagementService:
                                   for candidate in found if candidate.get("id") == row.get("id"))]
         return {"ok": True, "found": accepted_found, "items": self.dependencies._builtin_deploy_resources() + latest}
 
+    @staticmethod
+    def _version_model_path(version: Mapping[str, Any]) -> Path:
+        for field in ("stored_path", "best_path", "last_path", "pretrained_model_path"):
+            value = str(version.get(field) or "").strip()
+            if value:
+                return Path(value)
+        return Path("")
+
     def _deploy_source_models(self, project_id: str) -> List[Dict[str, Any]]:
         items=[]
         for m in self.dependencies.list_models_internal(project_id):
@@ -347,7 +355,7 @@ class ConversionManagementService:
             versions = list(a.get("versions", []) or [])
             versions.sort(key=lambda version: 0 if str(version.get("id") or "") == current_version_id else 1)
             for v in versions:
-                p=Path(str(v.get("stored_path") or ""))
+                p=self._version_model_path(v)
                 if p.exists():
                     is_current = str(v.get("id") or "") == current_version_id
                     current_suffix = "（当前）" if is_current else ""
@@ -2156,7 +2164,7 @@ class ConversionManagementService:
                 if a.get("id") == payload.algorithm_id:
                     v = next((x for x in a.get("versions", []) if x.get("id") == payload.version_id), None)
                     if v:
-                        model_path = Path(v.get("stored_path", "")); model_name = v.get("model_name") or model_path.name
+                        model_path = self._version_model_path(v); model_name = v.get("model_name") or model_path.name
                         model_key = f"algorithm::{payload.algorithm_id}::{payload.version_id}"
                     break
             if not model_path or not model_path.exists() or not model_path.is_file():
