@@ -13,8 +13,8 @@ from platform_core.storage_source_delete_evidence import (
 from platform_core.storage.source_repository import StorageSource, storage_source_config_digest
 
 
-def _artifact_db(root, project_id, rows):
-    path = root / project_id / "model_artifacts" / "artifacts.sqlite3"
+def _artifact_db(root, rows):
+    path = root / "model_artifacts" / "artifacts.sqlite3"
     path.parent.mkdir(parents=True)
     database = sqlite3.connect(path)
     database.execute(
@@ -22,15 +22,14 @@ def _artifact_db(root, project_id, rows):
     )
     database.executemany(
         "INSERT INTO model_artifacts VALUES (?,?)",
-        [(f"{project_id}-{index}", source) for index, source in enumerate(rows)],
+        [(f"artifact-{index}", source) for index, source in enumerate(rows)],
     )
     database.commit()
     database.close()
 
 
 def test_artifact_reference_counter_is_read_only_and_scope_bounded(tmp_path):
-    _artifact_db(tmp_path, "p1", ["src-a", "src-a", "src-b"])
-    _artifact_db(tmp_path, "p2", ["src-a"])
+    _artifact_db(tmp_path, ["src-a", "src-a", "src-b", "src-a"])
     counter = model_artifact_reference_counter(tmp_path, ["p1", "p2"])
     assert counter(SimpleNamespace(id="src-a")) == 3
     assert counter(SimpleNamespace(id="src-b")) == 1
@@ -38,17 +37,17 @@ def test_artifact_reference_counter_is_read_only_and_scope_bounded(tmp_path):
 
 
 def test_artifact_reference_counter_fails_closed_without_schema(tmp_path):
-    path = tmp_path / "p1" / "model_artifacts" / "artifacts.sqlite3"
+    path = tmp_path / "model_artifacts" / "artifacts.sqlite3"
     path.parent.mkdir(parents=True)
     sqlite3.connect(path).close()
-    counter = model_artifact_reference_counter(tmp_path, ["p1"])
+    counter = model_artifact_reference_counter(tmp_path)
     with pytest.raises(DeleteEvidenceError) as error:
         counter(SimpleNamespace(id="src-a"))
     assert error.value.code == "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE"
 
 
 def test_collect_delete_evidence_uses_default_artifact_collector(tmp_path):
-    _artifact_db(tmp_path, "p1", ["src-a", "src-a"])
+    _artifact_db(tmp_path, ["src-a", "src-a"])
     source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=3)
     evidence = collect_delete_evidence(
         source,
@@ -63,7 +62,7 @@ def test_collect_delete_evidence_uses_default_artifact_collector(tmp_path):
 
 
 def test_reference_evidence_combines_material_and_artifact_counts(tmp_path):
-    _artifact_db(tmp_path, "p1", ["src-a"])
+    _artifact_db(tmp_path, ["src-a"])
     source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
     evidence = collect_reference_evidence(
         source,

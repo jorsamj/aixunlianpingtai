@@ -52,6 +52,12 @@ def _now() -> str:
 def _material_reference_count(project_path: Path, source_id: str) -> int:
     database_path = Path(project_path) / "materials.sqlite3"
     if not database_path.is_file():
+        if (Path(project_path) / "meta.json").is_file():
+            raise DeleteEvidenceError(
+                "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                "the project material store is not initialized",
+                detail=f"project={Path(project_path).name}",
+            )
         return 0
     with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
         try:
@@ -125,39 +131,34 @@ def retirement_manifest_probe(
 
 
 def model_artifact_reference_counter(
-    projects_root: str | Path,
-    project_ids: Iterable[str],
+    data_dir: str | Path,
+    project_ids: Iterable[str] | None = None,
 ) -> Callable[[StorageSource], int]:
-    """Read-only ModelArtifact reference counter over a complete project scope.
-
-    A missing artifact database means that project has no model-artifact store,
-    which is a legitimate zero; an existing database without the expected table
-    is an unavailable owner and must not be reported as zero.
-    """
-    root = Path(projects_root)
-    projects = tuple(dict.fromkeys(str(value) for value in project_ids if str(value)))
+    """Read-only ModelArtifact reference counter over the global Owner store."""
+    database_path = Path(data_dir) / "model_artifacts" / "artifacts.sqlite3"
 
     def count(source: StorageSource) -> int:
-        source_id = str(source.id)
-        total = 0
-        for project_id in projects:
-            database_path = root / project_id / "model_artifacts" / "artifacts.sqlite3"
-            if not database_path.is_file():
-                continue
-            with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
-                try:
-                    row = database.execute(
-                        "SELECT COUNT(*) FROM model_artifacts WHERE storage_source_id=?",
-                        (source_id,),
-                    ).fetchone()
-                except sqlite3.Error as error:
-                    raise DeleteEvidenceError(
-                        "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
-                        "the model-artifact store could not be read",
-                        detail=f"project={project_id} error={error}",
-                    ) from error
-            total += int(row[0] if row else 0)
-        return total
+        if not database_path.parent.exists():
+            return 0
+        if not database_path.is_file():
+            raise DeleteEvidenceError(
+                "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                "the model-artifact store is not initialized",
+                detail=str(database_path),
+            )
+        with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
+            try:
+                row = database.execute(
+                    "SELECT COUNT(*) FROM model_artifacts WHERE storage_source_id=?",
+                    (str(source.id),),
+                ).fetchone()
+            except sqlite3.Error as error:
+                raise DeleteEvidenceError(
+                    "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                    "the model-artifact store could not be read",
+                    detail=str(error),
+                ) from error
+        return int(row[0] if row else 0)
 
     return count
 
@@ -195,11 +196,16 @@ def collect_reference_evidence(
             materials += int(material_count(project_id, source_id))
         else:
             materials += _material_reference_count(Path(projects_root) / project_id, source_id)
+    data_root = (
+        Path(projects_root).parent
+        if Path(projects_root).name == "projects"
+        else Path(projects_root)
+    )
     artifacts = model_artifact_reference_counter(
-        projects_root, project_list,
-    )(source) if projects_root is not None and project_list else 0
+        data_root,
+    )(source) if projects_root is not None else 0
     publications = (
-        external_publication_reference_counter(Path(projects_root).parent)(source)
+        external_publication_reference_counter(data_root)(source)
         if projects_root is not None else 0
     )
     return {
@@ -216,8 +222,14 @@ def external_publication_reference_counter(
     database_path = Path(data_dir) / "external_algorithm_publish" / "publications.sqlite3"
 
     def count(source: StorageSource) -> int:
-        if not database_path.is_file():
+        if not database_path.parent.exists():
             return 0
+        if not database_path.is_file():
+            raise DeleteEvidenceError(
+                "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
+                "the external-publication store is not initialized",
+                detail=str(database_path),
+            )
         with sqlite3.connect(f"{database_path.resolve().as_uri()}?mode=ro", uri=True) as database:
             try:
                 row = database.execute(
