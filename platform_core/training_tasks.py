@@ -3246,6 +3246,7 @@ class TrainingHandler:
                         "training_outcome": job.get("training_outcome"),
                         "completion_reason": job.get("completion_reason"),
                         "base_version_id": job.get("base_version_id"),
+                        "parent_version_id": job.get("base_version_id") or None,
                         "base_version_name": job.get("base_version_name"),
                         "base_selection_reason": job.get("base_selection_reason"),
                         "metrics": training_report.get("metrics") or {},
