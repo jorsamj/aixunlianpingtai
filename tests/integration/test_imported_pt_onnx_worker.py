@@ -79,3 +79,18 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path):
     onnx.checker.check_model(onnx.load(str(onnx_path)))
     session = onnxruntime.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     assert session.get_inputs() and session.get_inputs()[0].shape[1] == 3
+    import numpy as np
+    import torch
+    from ultralytics import YOLO
+    input_meta = session.get_inputs()[0]
+    tensor = np.zeros(input_meta.shape, dtype=np.float32)
+    onnx_output = session.run(None, {input_meta.name: tensor})[0]
+    pt_model = YOLO(str(checkpoint)).model.eval()
+    with torch.no_grad():
+        pt_output = pt_model(torch.from_numpy(tensor))
+    if isinstance(pt_output, (list, tuple)):
+        pt_output = pt_output[0]
+    pt_array = pt_output.detach().cpu().numpy()
+    assert onnx_output.shape == pt_array.shape, (onnx_output.shape, pt_array.shape)
+    assert np.isfinite(onnx_output).all()
+    assert float(np.max(np.abs(onnx_output - pt_array))) <= 0.05
