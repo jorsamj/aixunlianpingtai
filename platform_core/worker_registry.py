@@ -18,6 +18,7 @@ ROLE_MODULES = {
     "annotation": "platform_core.annotation_task_service",
     "conversion": "platform_core.deployment.conversion_tasks",
     "deployment-test": "platform_core.deployment.inference_tasks",
+    "external-weights": "platform_core.external_weight_tasks",
 }
 
 

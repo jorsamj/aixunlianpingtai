@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from .external_algorithm_platform import ExternalAlgorithmPlatformService
+from .secrets import KeyringSecretStore
+from .task_runtime import TaskKind
+
+PROGRESS_REF = "progress.json"
+
+
+class ExternalWeightDownloadHandler:
+    def __init__(self, data_dir: str | Path) -> None:
+        self.data_dir = Path(data_dir).expanduser().resolve()
+
+    def run(self, context):
+        request = context.artifacts.read_json(
+            context.task.task_id, context.task.payload_ref, default=None,
+        )
+        if not isinstance(request, dict):
+            raise ValueError("external weight download request is missing")
+        project_id = str(request.get("project_id") or "").strip()
+        if not project_id:
+            raise ValueError("project_id is required")
+        limit = max(1, min(int(request.get("limit") or 20), 100))
+        if context.cancel_requested():
+            raise InterruptedError("external weight download cancelled")
+        service = ExternalAlgorithmPlatformService(
+            data_dir=self.data_dir,
+            secret_store_factory=lambda: KeyringSecretStore(),
+        )
+        result: dict[str, Any] = service.download_pending_weights(
+            project_id=project_id, limit=limit,
+        )
+        context.artifacts.atomic_write_json(
+            context.task.task_id, PROGRESS_REF,
+            {**result, "stage": "completed"},
+        )
+        context.save_checkpoint(result)
+        context.repository.heartbeat(
+            context.task.task_id,
+            context.lease.lease_token,
+            stage="completed",
+            current_item=project_id,
+        )
+        return result
+
+
+def worker_registration(data_dir: Path):
+    return {
+        "handlers": {TaskKind.EXTERNAL_WEIGHT_DOWNLOAD: ExternalWeightDownloadHandler(data_dir)},
+        "capabilities": {"external.weight.download"},
+    }
+
+
+__all__ = ["ExternalWeightDownloadHandler", "PROGRESS_REF", "worker_registration"]

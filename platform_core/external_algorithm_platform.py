@@ -3262,6 +3262,8 @@ def external_algorithm_platform_router(
     get_project: Callable[[str], Any],
     algorithms_file: Callable[[str], Path],
     secret_store_factory: Callable[[], Any],
+    task_repository_factory: Callable[[], Any] | None = None,
+    task_artifacts_factory: Callable[[], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v63/external-algorithm-platform", tags=["external-algorithm-platform"])
     service = ExternalAlgorithmPlatformService(
@@ -3530,6 +3532,32 @@ def external_algorithm_platform_router(
     def readiness(project_id: str = Query(..., min_length=1)):
         get_project(project_id)
         return service.readiness(algorithms_path=algorithms_file(project_id))
+
+    @router.post("/projects/{project_id}/external-weights/download-task")
+    def create_external_weight_download_task(
+        project_id: str, limit: int = Query(default=20, ge=1, le=100),
+    ):
+        from .task_runtime import TaskKind, TaskRecord
+        get_project(project_id)
+        if task_repository_factory is None or task_artifacts_factory is None:
+            raise PlatformError(
+                "EXTERNAL_WEIGHT_TASK_RUNTIME_UNAVAILABLE",
+                "外部权重下载任务运行时不可用",
+                "task repository/artifacts are not configured",
+                "请检查 Worker 运行时配置后重试。",
+                503,
+            )
+        task_id = "extweights_" + uuid.uuid4().hex[:12]
+        artifacts = task_artifacts_factory()
+        artifacts.atomic_write_json(task_id, "request.json", {
+            "project_id": project_id, "limit": int(limit),
+        })
+        task = task_repository_factory().create(TaskRecord.new(
+            task_id, project_id, TaskKind.EXTERNAL_WEIGHT_DOWNLOAD,
+            "request.json", "external.weight.download",
+            required_capabilities=("external.weight.download",),
+        ))
+        return {"ok": True, "task": task}
 
     @router.post("/projects/{project_id}/external-weights/download-pending")
     def download_pending_weights(project_id: str, limit: int = Query(default=20, ge=1, le=100)):

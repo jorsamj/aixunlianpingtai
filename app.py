@@ -17598,6 +17598,8 @@ app.include_router(external_algorithm_platform_router(
     get_project=_authorize_business_file_project,
     algorithms_file=algorithms_file,
     secret_store_factory=_v35_secret_store,
+    task_repository_factory=shared_task_repository,
+    task_artifacts_factory=shared_task_artifacts,
 ))
 app.include_router(external_algorithm_publish_router(
     data_dir=DATA_DIR,
