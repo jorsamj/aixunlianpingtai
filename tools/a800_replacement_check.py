@@ -8,10 +8,13 @@ writes business data.
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import json
 import os
+import platform
 import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,7 +71,135 @@ def replacement_sequence(*, data_dir: Path, repo: Path, version_matches: bool,
     return steps
 
 
-def inventory(data_dir: Path, repo: Path) -> dict:
+def gpu_inventory() -> dict:
+    """Real NVIDIA GPU/driver inventory; never starts a device workload."""
+    executable = shutil.which("nvidia-smi")
+    if not executable:
+        return {"available": False, "device_count": 0, "devices": [], "error": "nvidia-smi not found"}
+    try:
+        completed = subprocess.run(
+            [executable, "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"available": False, "device_count": 0, "devices": [], "error": str(error)[:300]}
+    if completed.returncode != 0:
+        return {"available": False, "device_count": 0, "devices": [],
+                "error": (completed.stderr or "nvidia-smi failed")[:300]}
+    devices = []
+    for line in (completed.stdout or "").splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) >= 3:
+            devices.append({"name": parts[0], "driver": parts[1], "memory": parts[2]})
+    return {"available": bool(devices), "device_count": len(devices), "devices": devices,
+            "error": "" if devices else "no GPU reported"}
+
+
+def runtime_inventory() -> dict:
+    """Python/CUDA/training/conversion runtime versions without heavy probes."""
+    packages = {}
+    for name in ("torch", "ultralytics", "onnx", "onnxruntime", "psycopg"):
+        try:
+            packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            packages[name] = ""
+    cuda = {"available": None, "device_count": 0, "version": "", "error": ""}
+    if packages["torch"]:
+        try:
+            import torch  # noqa: PLC0415 - optional heavy runtime
+            cuda = {
+                "available": bool(torch.cuda.is_available()),
+                "device_count": int(torch.cuda.device_count()),
+                "version": str(torch.version.cuda or ""),
+                "error": "",
+            }
+        except Exception as error:  # noqa: BLE001 - report the real reason
+            cuda = {"available": False, "device_count": 0, "version": "", "error": str(error)[:300]}
+    return {"python": platform.python_version(), "packages": packages, "cuda": cuda}
+
+
+def postgres_inventory(dsn: str) -> dict:
+    scheme = str(dsn or "").split(":", 1)[0].lower()
+    if not dsn or scheme not in {"postgres", "postgresql"}:
+        return {"configured": False, "reachable": False, "schemas": {}, "server_version": "", "error": ""}
+    try:
+        import psycopg  # noqa: PLC0415 - optional dependency
+    except ImportError:
+        return {"configured": True, "reachable": False, "schemas": {}, "server_version": "",
+                "error": "psycopg is unavailable"}
+    try:
+        with psycopg.connect(dsn, connect_timeout=5) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT version()")
+                server = str(cursor.fetchone()[0])
+                cursor.execute(
+                    "SELECT to_regclass('w5_algorithm.algorithm'), "
+                    "to_regclass('w4_storage_source.storage_source'), "
+                    "to_regclass('w3_material_gt.material')"
+                )
+                algorithm, storage, u3 = cursor.fetchone()
+    except Exception as error:  # noqa: BLE001 - report only a bounded reason
+        return {"configured": True, "reachable": False, "schemas": {}, "server_version": "",
+                "error": str(error)[:300]}
+    return {"configured": True, "reachable": True, "server_version": server[:80],
+            "schemas": {"algorithm": bool(algorithm), "storage": bool(storage), "u3": bool(u3)},
+            "error": ""}
+
+
+def service_inventory() -> dict:
+    if os.name != "posix" or not shutil.which("systemctl"):
+        return {"supported": False, "units": {}}
+    units = {}
+    for name, unit in (("web", "changlian-web.service"), ("worker", "changlian-worker.service")):
+        try:
+            completed = subprocess.run(["systemctl", "is-active", unit], capture_output=True,
+                                       text=True, timeout=5)
+            units[name] = completed.stdout.strip() or "unknown"
+        except (OSError, subprocess.SubprocessError) as error:
+            units[name] = f"error: {error}"[:120]
+    return {"supported": True, "units": units}
+
+
+def toolchain_inventory() -> dict:
+    result = {}
+    for name in ("node", "npm"):
+        executable = shutil.which(name)
+        result[name] = {"available": bool(executable), "version": ""}
+        if executable:
+            try:
+                completed = subprocess.run([executable, "--version"], capture_output=True,
+                                           text=True, timeout=10)
+                result[name]["version"] = (completed.stdout or "").strip()[:40]
+            except (OSError, subprocess.SubprocessError) as error:
+                result[name]["version"] = f"error: {error}"[:80]
+    return result
+
+
+def environment_inventory(data_dir: Path, repo: Path) -> dict:
+    dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
+    gpu = gpu_inventory()
+    runtime = runtime_inventory()
+    postgres = postgres_inventory(dsn)
+    services = service_inventory()
+    toolchain = toolchain_inventory()
+    ready = bool(
+        gpu["available"]
+        and runtime["cuda"].get("available") is True
+        and runtime["packages"].get("torch")
+        and runtime["packages"].get("ultralytics")
+        and runtime["packages"].get("onnx")
+        and runtime["packages"].get("onnxruntime")
+        and postgres["reachable"]
+        and all(postgres["schemas"].values())
+        and (not services["supported"] or all(state == "active" for state in services["units"].values()))
+        and toolchain["node"]["available"]
+        and toolchain["npm"]["available"]
+    )
+    return {"gpu": gpu, "runtime": runtime, "postgres": postgres,
+            "services": services, "toolchain": toolchain, "ready": ready}
+
+
+def inventory(data_dir: Path, repo: Path, *, require_runtime: bool = False) -> dict:
     version_file = next(
         (candidate for candidate in (repo / "VERSION.txt", repo / "VERSION") if candidate.is_file()),
         None,
@@ -111,6 +242,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
     )
     dsn_valid = bool(migration_dsn) and migration_scheme in {"postgres", "postgresql"}
     space_ok = usage.free >= backup_bytes
+    environment = environment_inventory(data_dir, repo)
     sequence = replacement_sequence(
         data_dir=data_dir, repo=repo, version_matches=version == EXPECTED_VERSION,
         database_errors=errors, dsn_valid=dsn_valid, space_ok=space_ok,
@@ -140,6 +272,9 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "writes_performed": False,
         "hardware_status": "HARDWARE_PENDING",
         "production_status": "PRODUCTION_NOT_VERIFIED",
+        "environment": environment,
+        "environment_ready": environment["ready"],
+        "runtime_required": require_runtime,
         "ready_for_replacement_preflight": bool(
             version == EXPECTED_VERSION
             and data_dir.is_dir()
@@ -148,6 +283,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
             and not checkpoint_failed
             and space_ok
             and (not migration_dsn or dsn_valid)
+            and (environment["ready"] if require_runtime else True)
         ),
     }
 
@@ -157,8 +293,10 @@ def main(argv=None) -> int:
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--require-runtime", action="store_true",
+                        help="also require GPU/CUDA/torch/Ultralytics/ONNX/PostgreSQL/services/node for readiness")
     args = parser.parse_args(argv)
-    report = inventory(args.data_dir, args.repo)
+    report = inventory(args.data_dir, args.repo, require_runtime=args.require_runtime)
     text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
     if args.output:
         args.output.write_text(text + "\n", encoding="utf-8")

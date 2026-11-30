@@ -149,3 +149,52 @@ def test_a800_sequence_marks_a_failed_checkpoint_as_a_drain_blocker(tmp_path):
     assert steps["drain-and-verify-idle"]["ready"] is False
     assert "failed projects" in steps["drain-and-verify-idle"]["blocked_reason"]
     assert steps["rollback"]["ready"] is True
+
+def test_gpu_inventory_parses_nvidia_smi(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tools import a800_replacement_check as tool
+
+    monkeypatch.setattr(tool.shutil, "which", lambda _name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(
+        tool.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="NVIDIA A800, 535.104, 81920 MiB\n", stderr="",
+        ),
+    )
+    result = tool.gpu_inventory()
+    assert result["available"] is True
+    assert result["device_count"] == 1
+    assert result["devices"][0]["name"] == "NVIDIA A800"
+
+
+def test_gpu_inventory_reports_a_missing_tool(monkeypatch):
+    from tools import a800_replacement_check as tool
+
+    monkeypatch.setattr(tool.shutil, "which", lambda _name: None)
+    result = tool.gpu_inventory()
+    assert result["available"] is False
+    assert "nvidia-smi" in result["error"]
+
+
+def test_require_runtime_blocks_readiness_without_a_real_runtime(tmp_path, monkeypatch):
+    from tools import a800_replacement_check as tool
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION.txt").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    (data / "projects" / "p1").mkdir(parents=True)
+    monkeypatch.setattr(
+        tool, "environment_inventory",
+        lambda *_args, **_kwargs: {"ready": False, "gpu": {"available": False}},
+    )
+    output = tmp_path / "report.json"
+    code = tool.main([
+        "--repo", str(repo), "--data-dir", str(data),
+        "--output", str(output), "--require-runtime",
+    ])
+    assert code == 2
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["runtime_required"] is True
+    assert report["environment_ready"] is False
+    assert report["ready_for_replacement_preflight"] is False
