@@ -162,6 +162,10 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
             "candidate_commit": {"task_id": "task-proof", "operation_id": "d" * 64},
         }], return_rows=True)
         assert repository.get("m2")["version"] == 1
+        assert repository.candidate_committed_ids("task-proof", ["m2"]) == {"m2"}
+        receipts = repository.candidate_commit_receipts("task-proof", "d" * 64, ["m2"])
+        assert receipts["m2"]["expected_version"] == 1
+        assert receipts["m2"]["version"] == 1
         with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
             cursor.execute(
                 "SELECT COUNT(*) FROM w3_material_gt.annotation_candidate_commit "

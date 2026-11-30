@@ -376,6 +376,42 @@ class PostgresAnnotationRepository:
         )
         materials.patch_annotation_projections(projections)
 
+    def _candidate_table_exists(self, cursor) -> bool:
+        cursor.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.annotation_candidate_commit",))
+        row = cursor.fetchone()
+        return bool(row and (row.get("to_regclass") if isinstance(row, Mapping) else row[0]))
+
+    def candidate_committed_ids(self, task_id: str, image_ids: Iterable[str]) -> set[str]:
+        ids = list(dict.fromkeys(str(value) for value in image_ids if str(value or "").strip()))
+        if not ids or len(ids) > 200:
+            raise ValueError("candidate receipt lookup requires 1-200 image IDs")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            if not self._candidate_table_exists(cursor):
+                return set()
+            cursor.execute(
+                f"SELECT image_id FROM {SCHEMA}.annotation_candidate_commit "
+                "WHERE project_id=%s AND task_id=%s AND image_id = ANY(%s)",
+                (self.project_id, str(task_id), ids),
+            )
+            return {str(row["image_id"]) for row in cursor.fetchall()}
+
+    def candidate_commit_receipts(self, task_id: str, operation_id: str, image_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        ids = list(dict.fromkeys(str(value) for value in image_ids if str(value or "").strip()))
+        if not ids or len(ids) > 200:
+            raise ValueError("candidate receipt lookup requires 1-200 image IDs")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            if not self._candidate_table_exists(cursor):
+                return {}
+            cursor.execute(
+                f"SELECT image_id, receipt FROM {SCHEMA}.annotation_candidate_commit "
+                "WHERE project_id=%s AND task_id=%s AND operation_id=%s AND image_id = ANY(%s)",
+                (self.project_id, str(task_id), str(operation_id), ids),
+            )
+            return {
+                str(row["image_id"]): (dict(row["receipt"]) if isinstance(row["receipt"], Mapping) else json.loads(row["receipt"]))
+                for row in cursor.fetchall()
+            }
+
     def repair_candidate_commit_projections(self, receipts) -> None:
         """Repair a lost material projection from a verified candidate receipt."""
         from .annotation_repository import AnnotationRepository
