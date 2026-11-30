@@ -2778,3 +2778,18 @@ def test_batch_download_cancels_between_weights_and_keeps_checkpoint(tmp_path: P
     checkpoint = data / "external_weight_downloads" / "p.json"
     assert checkpoint.is_file()
     assert calls["n"] == 1
+
+
+def test_weight_url_resolution_rejects_untrusted_and_unknown_object_sources(tmp_path: Path):
+    import pytest
+    from platform_core.errors import PlatformError
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    service = ExternalAlgorithmPlatformService(data_dir=tmp_path, secret_store_factory=lambda: MemorySecretStore())
+    url, trusted = service._resolve_weight_url("https://files.example/model.pt")
+    assert url == "https://files.example/model.pt" and trusted is False
+    with pytest.raises(PlatformError) as unsupported:
+        service._resolve_weight_url("ftp://files.example/model.pt")
+    assert unsupported.value.code == "EXTERNAL_WEIGHT_FILE_URI_UNSUPPORTED"
+    with pytest.raises(PlatformError) as missing:
+        service._resolve_weight_url("oss://unconfigured/model.pt")
+    assert missing.value.code == "EXTERNAL_WEIGHT_STORAGE_NOT_CONFIGURED"

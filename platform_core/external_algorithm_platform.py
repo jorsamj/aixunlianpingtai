@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Literal, Mapping, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from fastapi import APIRouter, Query, Request
@@ -2805,6 +2805,59 @@ class ExternalAlgorithmPlatformService:
         )
         return {"ok": True, **summary, "checkpoint": str(checkpoint_path.relative_to(self.data_dir))}
 
+    def _resolve_weight_url(self, file_path: str) -> tuple[str, bool]:
+        """Resolve an http URL or a trusted configured OSS/S3 object reference."""
+        value = str(file_path or "").strip()
+        parsed = urlparse(value)
+        if parsed.scheme in {"http", "https"}:
+            return value, False
+        if parsed.scheme not in {"oss", "s3"} or not parsed.netloc or not parsed.path:
+            raise PlatformError(
+                "EXTERNAL_WEIGHT_FILE_URI_UNSUPPORTED",
+                "不支持的权重文件地址",
+                value[:300],
+                "仅支持 HTTP(S) 或已配置存储源的 oss://、s3:// 对象地址。",
+                422,
+            )
+        from .storage import StorageSourceRepository
+        from .storage.factory import StorageProviderFactory
+        sources = StorageSourceRepository(self.data_dir / "storage" / "storage_sources.sqlite3")
+        source = next(
+            (
+                row for row in sources.list()
+                if row.enabled and str(row.type).lower() == parsed.scheme
+                and str(row.config.get("bucket") or "") == parsed.netloc
+            ),
+            None,
+        )
+        if source is None:
+            raise PlatformError(
+                "EXTERNAL_WEIGHT_STORAGE_NOT_CONFIGURED",
+                "权重对象存储源未配置",
+                f"{parsed.scheme}://{parsed.netloc}",
+                "请在存储配置中添加并启用对应 Bucket 后重试。",
+                409,
+            )
+        secret = {}
+        if source.secret_ref:
+            secret = SecretCredentialStore(self.secret_store_factory()).get(source.secret_ref) or {}
+        provider = StorageProviderFactory(
+            data_dir=self.data_dir,
+            project_dir=self.data_dir / "projects" / str(source.id),
+            credentials={source.id: secret},
+        ).create(source)
+        key = parsed.path.lstrip("/")
+        url = provider.generate_preview_url(key, expires_seconds=900)
+        if not url:
+            raise PlatformError(
+                "EXTERNAL_WEIGHT_DOWNLOAD_URL_UNAVAILABLE",
+                "存储源无法生成权重下载地址",
+                f"{source.id}/{key}",
+                "请检查存储源签名配置或对象是否存在。",
+                409,
+            )
+        return str(url), True
+
     def external_weights(
         self, *, project_id: str, algorithm_id: str, version_id: str,
     ) -> list[Dict[str, Any]]:
@@ -2851,10 +2904,11 @@ class ExternalAlgorithmPlatformService:
         target_url = str(url or weight.get("file_path") or "").strip()
         if not target_url:
             raise PlatformError("EXTERNAL_WEIGHT_FILE_MISSING", "远端权重没有可下载文件地址", str(weight_id), "请在新畅联补充文件地址后重新同步。", 409)
+        target_url, trusted_source = self._resolve_weight_url(target_url)
         try:
             result = download_weight(
                 data_dir=self.data_dir, weight=weight, url=target_url,
-                allow_private=allow_private,
+                allow_private=allow_private or trusted_source,
             )
         except WeightDownloadError as error:
             weight["download_status"] = "FAILED"
