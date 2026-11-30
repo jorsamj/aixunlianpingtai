@@ -45,6 +45,22 @@ def inventory(data_dir: Path, repo: Path) -> dict:
                 path = project_dir / name
                 if path.is_file():
                     project_databases.append(check_database(path))
+    checkpoint_root = data_dir / "migration_center"
+    checkpoints = sorted(
+        (path for path in checkpoint_root.glob("*.json") if path.is_file()),
+        key=lambda path: path.stat().st_mtime, reverse=True,
+    ) if checkpoint_root.is_dir() else []
+    latest_checkpoint = None
+    if checkpoints:
+        try:
+            payload = json.loads(checkpoints[0].read_text(encoding="utf-8"))
+            latest_checkpoint = {
+                "task_id": payload.get("task_id") or checkpoints[0].stem,
+                "completed": len(payload.get("completed") or {}),
+                "failed": len(payload.get("failed") or {}),
+            }
+        except (OSError, ValueError):
+            latest_checkpoint = {"task_id": checkpoints[0].stem, "error": "checkpoint unreadable"}
     backup_root = data_dir / "migration_center" / "backups"
     backup_bytes = sum(path.stat().st_size for path in backup_root.rglob("*") if path.is_file()) if backup_root.is_dir() else 0
     usage = shutil.disk_usage(data_dir if data_dir.exists() else repo)
@@ -60,6 +76,8 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "project_database_errors": errors,
         "free_bytes": usage.free,
         "migration_backup_bytes": backup_bytes,
+        "migration_checkpoint_count": len(checkpoints),
+        "migration_latest_checkpoint": latest_checkpoint,
         "migration_dsn_configured": bool(os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()),
         "writes_performed": False,
         "hardware_status": "HARDWARE_PENDING",

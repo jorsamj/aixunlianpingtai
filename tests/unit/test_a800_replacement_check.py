@@ -15,6 +15,8 @@ def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
     backup = data / "migration_center" / "backups" / "t1" / "p1"
     backup.mkdir(parents=True)
     (backup / "materials.sqlite3").write_bytes(b"backup")
+    checkpoint = data / "migration_center" / "t1.json"
+    checkpoint.write_text(json.dumps({"task_id": "t1", "completed": {"p1": {}}, "failed": {}}), encoding="utf-8")
     output = tmp_path / "report.json"
     code = main([
         "--repo", str(repo), "--data-dir", str(data), "--output", str(output),
@@ -24,6 +26,8 @@ def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
     assert report["version"] == "42.24.592"
     assert report["writes_performed"] is False
     assert report["migration_backup_bytes"] == 6
+    assert report["migration_checkpoint_count"] == 1
+    assert report["migration_latest_checkpoint"]["completed"] == 1
     assert report["hardware_status"] == "HARDWARE_PENDING"
     assert report["ready_for_replacement_preflight"] is True
 
