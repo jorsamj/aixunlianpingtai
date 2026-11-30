@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock, Timeout
+
 from .legacy_migration_center import migrate
 from .task_runtime import TaskKind
 
@@ -28,6 +30,19 @@ class LegacyMigrationHandler:
             raise ValueError(f"{DSN_ENV} is not configured")
         if context.cancel_requested():
             raise InterruptedError("legacy migration cancelled")
+        lock_path = self.data_dir / "migration_center" / "migration.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(lock_path))
+        try:
+            lock.acquire(timeout=0)
+        except Timeout as error:
+            raise ValueError("another legacy migration is already running") from error
+        try:
+            return self._migrate(context, task_id, project_ids, dsn)
+        finally:
+            lock.release()
+
+    def _migrate(self, context, task_id: str, project_ids: list[str], dsn: str):
         def progress(state: dict[str, Any]) -> None:
             context.artifacts.atomic_write_json(
                 context.task.task_id, PROGRESS_REF,
@@ -55,6 +70,13 @@ class LegacyMigrationHandler:
             context.task.task_id, context.lease.lease_token,
             stage="completed", current_item=task_id,
         )
+        if result.get("ok") is not True:
+            failed = sorted(str(value) for value in (result.get("failed") or {}))
+            raise RuntimeError(
+                "migration finished with failed projects: "
+                + ", ".join(failed[:10])
+                + ("…" if len(failed) > 10 else "")
+            )
         return result
 
 

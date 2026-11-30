@@ -11,7 +11,7 @@ import os
 import shutil
 import sqlite3
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from .algorithm_migration import (
     export_source_snapshot_v2,
@@ -67,6 +67,15 @@ def backup_project(project_dir: Path, destination: Path) -> dict[str, Any]:
 
 def _checkpoint_path(data_dir: Path, task_id: str) -> Path:
     return data_dir / "migration_center" / f"{task_id}.json"
+
+
+def _write_checkpoint(path: Path, value: Mapping[str, Any]) -> None:
+    """Atomic checkpoint: a crash never leaves a half-written resume state."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(dict(value), ensure_ascii=False, indent=2), encoding="utf-8",
+    )
+    os.replace(temporary, path)
 
 
 def scan(data_dir: str | Path) -> dict[str, Any]:
@@ -145,10 +154,21 @@ def migrate(
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     state = {"task_id": task_id, "completed": {}, "failed": {}}
     if checkpoint.is_file():
-        state.update(json.loads(checkpoint.read_text(encoding="utf-8")))
+        try:
+            loaded = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(
+                "migration checkpoint is unreadable; start a new migration task"
+            ) from error
+        if not isinstance(loaded, dict) or str(loaded.get("task_id") or "") != task_id:
+            raise ValueError("migration checkpoint does not belong to this task")
+        state.update(loaded)
     selected = list(project_ids or [])
     if not selected:
         selected = [row["project_id"] for row in scan(data)["projects"]]
+    unknown = [project_id for project_id in selected if not (data / "projects" / project_id).is_dir()]
+    if unknown:
+        raise ValueError("unknown migration project(s): " + ", ".join(unknown[:10]))
     imported = 0
     free = shutil.disk_usage(data).free
     storage_path = data / "storage" / "storage_sources.sqlite3"
@@ -224,7 +244,7 @@ def migrate(
                     "algorithm": algorithm_result,
                 }
                 imported += 1
-            checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            _write_checkpoint(checkpoint, state)
             if on_progress is not None:
                 on_progress({"project_id": project_id, "completed": len(state["completed"]), "failed": len(state["failed"]), "total": len(selected)})
     return {

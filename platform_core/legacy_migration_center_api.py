@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -9,8 +10,8 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .legacy_migration_center import scan
-from .task_runtime import TaskKind, TaskRecord
+from .legacy_migration_center import MAX_PROJECTS, scan
+from .task_runtime import TaskKind, TaskRecord, TaskStatus
 
 
 class MigrationTaskRequest(BaseModel):
@@ -25,6 +26,21 @@ def legacy_migration_center_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v63/migration-center", tags=["migration-center"])
     data = Path(data_dir)
+
+    def _validated_project_ids(values: list[str]) -> list[str]:
+        """Only real project directories may enter a migration task."""
+        selected: list[str] = []
+        for raw in values:
+            value = str(raw or "").strip()
+            if not value:
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", value) or not (data / "projects" / value).is_dir():
+                raise HTTPException(404, detail=f"项目不存在或不可迁移：{value}")
+            if value not in selected:
+                selected.append(value)
+        if len(selected) > MAX_PROJECTS:
+            raise HTTPException(400, detail=f"一次最多迁移 {MAX_PROJECTS} 个项目")
+        return selected
 
     @router.get("/config")
     def migration_config():
@@ -73,11 +89,26 @@ def legacy_migration_center_router(
 
     @router.post("/tasks")
     def create_migration_task(payload: MigrationTaskRequest):
+        selected = _validated_project_ids(payload.project_ids)
+        repository = task_repository_factory()
+        active = repository.list(
+            project_id="__system__",
+            kinds=[TaskKind.LEGACY_MIGRATION],
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING],
+            limit=1,
+        )
+        running = list(getattr(active, "items", None) or [])
+        if running:
+            raise HTTPException(409, detail={
+                "code": "MIGRATION_ALREADY_RUNNING",
+                "message": "已有迁移任务在排队或运行，请等待完成或先停止该任务",
+                "task_id": running[0].task_id,
+            })
         task_id = "migrate_" + uuid.uuid4().hex[:16]
         migration_task_id = "migration_" + uuid.uuid4().hex[:16]
         task_artifacts_factory().atomic_write_json(task_id, "request.json", {
             "migration_task_id": migration_task_id,
-            "project_ids": [value for value in payload.project_ids if value],
+            "project_ids": selected,
         })
         task = task_repository_factory().create(TaskRecord.new(
             task_id, "__system__", TaskKind.LEGACY_MIGRATION,

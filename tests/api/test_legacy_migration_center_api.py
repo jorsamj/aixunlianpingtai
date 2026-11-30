@@ -38,6 +38,55 @@ def test_migration_worker_registration(tmp_path: Path):
     assert "legacy.migration" in registration.capabilities
 
 
+def test_create_migration_task_validates_scope_and_rejects_duplicates(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from platform_core.legacy_migration_center_api import legacy_migration_center_router
+
+    (tmp_path / "projects" / "p1").mkdir(parents=True)
+    created = []
+    artifacts = SimpleNamespace(last=None)
+
+    class Repository:
+        active = []
+
+        def list(self, **_kwargs):
+            return SimpleNamespace(items=self.active)
+
+        def create(self, record):
+            created.append(record)
+            return {"task_id": record.task_id, "kind": record.kind.value}
+
+    def write_request(task_id, name, value):
+        artifacts.last = (task_id, name, value)
+
+    artifacts.atomic_write_json = write_request
+    app = FastAPI()
+    app.include_router(legacy_migration_center_router(
+        data_dir=tmp_path,
+        task_repository_factory=Repository,
+        task_artifacts_factory=lambda: artifacts,
+    ))
+    client = TestClient(app)
+
+    missing = client.post("/api/v63/migration-center/tasks", json={"project_ids": ["missing"]})
+    assert missing.status_code == 404
+    assert created == []
+
+    accepted = client.post("/api/v63/migration-center/tasks", json={"project_ids": ["p1", "p1"]})
+    assert accepted.status_code == 200, accepted.text
+    assert artifacts.last[2]["project_ids"] == ["p1"]
+
+    Repository.active = [SimpleNamespace(task_id="migrate_active")]
+    rejected = client.post("/api/v63/migration-center/tasks", json={"project_ids": ["p1"]})
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "MIGRATION_ALREADY_RUNNING"
+    assert len(created) == 1
+
+
 def test_migration_preflight_rejects_non_postgres_scheme(client, monkeypatch):
     monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
     response = client.get("/api/v63/migration-center/preflight")

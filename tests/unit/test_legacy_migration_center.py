@@ -55,3 +55,23 @@ def test_migration_refuses_when_backup_space_is_insufficient(tmp_path: Path, mon
     monkeypatch.setattr(legacy_migration_center.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
     with pytest.raises(ValueError, match="insufficient backup space"):
         legacy_migration_center.migrate(tmp_path, dsn="postgresql://unused", task_id="t1", project_ids=["p1"])
+
+
+def test_migration_rejects_unknown_projects_before_touching_postgres(tmp_path: Path):
+    import pytest
+    with pytest.raises(ValueError, match="unknown migration project"):
+        legacy_migration_center.migrate(
+            tmp_path, dsn="postgresql://unused", task_id="t1", project_ids=["missing"],
+        )
+
+
+def test_migration_refuses_a_checkpoint_from_another_task(tmp_path: Path):
+    import json
+    import pytest
+    checkpoint = tmp_path / "migration_center" / "t1.json"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text(json.dumps({"task_id": "other", "completed": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="does not belong to this task"):
+        legacy_migration_center.migrate(
+            tmp_path, dsn="postgresql://unused", task_id="t1", project_ids=[],
+        )
