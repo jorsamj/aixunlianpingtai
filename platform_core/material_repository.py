@@ -2622,3 +2622,57 @@ def open_material_repository(
     return PostgresMaterialRepository(
         project_path, resolved_dsn, project_id=Path(project_path).name, admission=admission,
     )
+
+MATERIAL_POSTGRES_COLUMNS = (
+    "project_id", "id", "filename", "storage_source_id", "storage_type", "object_key",
+    "content_sha256", "size_bytes", "etag", "processing_status", "box_count", "annotated",
+    "created_at", "updated_at", "payload",
+)
+
+
+def material_postgres_row(project_id: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    """Project one material payload onto w3_material_gt.material columns."""
+    material_id = str(row.get("id") or "").strip()
+    if not material_id:
+        raise MaterialStoreProviderError("MATERIAL_STORE_ROW_ID_REQUIRED")
+    def integer(value: Any) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+    annotated = row.get("annotated")
+    return {
+        "project_id": str(project_id),
+        "id": material_id,
+        "filename": str(row.get("original_name") or row.get("filename") or row.get("name") or ""),
+        "storage_source_id": str(row.get("storage_source_id") or ""),
+        "storage_type": str(row.get("storage_type") or row.get("storage_kind") or ""),
+        "object_key": str(row.get("object_key") or row.get("storage_key") or ""),
+        "content_sha256": str(row.get("content_sha256") or row.get("sha256") or ""),
+        "size_bytes": integer(row.get("size_bytes") or row.get("file_size")),
+        "etag": str(row.get("etag") or ""),
+        "processing_status": str(row.get("processing_status") or "processed"),
+        "box_count": integer(row.get("box_count")),
+        "annotated": integer(annotated),
+        "created_at": str(row.get("created_at") or ""),
+        "updated_at": str(row.get("updated_at") or ""),
+        "payload": dict(row),
+    }
+
+
+def material_from_postgres(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Restore the business payload; denormalized columns never override it."""
+    payload = record.get("payload")
+    row = dict(payload) if isinstance(payload, Mapping) else {}
+    for key, column in (
+        ("id", "id"), ("original_name", "filename"), ("storage_source_id", "storage_source_id"),
+        ("content_sha256", "content_sha256"), ("size_bytes", "size_bytes"),
+        ("processing_status", "processing_status"), ("box_count", "box_count"),
+        ("created_at", "created_at"), ("updated_at", "updated_at"),
+    ):
+        value = record.get(column)
+        if row.get(key) in (None, "") and value not in (None, ""):
+            row[key] = value
+    return row

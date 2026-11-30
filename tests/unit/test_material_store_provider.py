@@ -77,3 +77,31 @@ def test_admission_binds_the_dsn_and_blocks_stale_sqlite(tmp_path):
                 "MC_MATERIAL_POSTGRES_DSN": "postgresql://db/app",
             },
         )
+
+def test_material_postgres_row_roundtrip_keeps_the_business_payload():
+    from platform_core.material_repository import (
+        material_from_postgres, material_postgres_row,
+    )
+
+    row = {
+        "id": "m1", "original_name": "a.jpg", "storage_source_id": "s1",
+        "object_key": "k/1.jpg", "content_sha256": "a" * 64, "size_bytes": 10,
+        "processing_status": "processed", "box_count": 2, "annotated": 1,
+        "split": "train", "dataset_id": "d1",
+    }
+    stored = material_postgres_row("p1", row)
+    assert stored["project_id"] == "p1" and stored["id"] == "m1"
+    assert stored["filename"] == "a.jpg" and stored["payload"] == row
+    assert material_from_postgres(stored)["split"] == "train"
+
+    with pytest.raises(MaterialStoreProviderError, match="ROW_ID_REQUIRED"):
+        material_postgres_row("p1", {"original_name": "x.jpg"})
+
+
+def test_material_from_postgres_prefers_payload_over_columns():
+    from platform_core.material_repository import material_from_postgres
+
+    restored = material_from_postgres({
+        "id": "m1", "filename": "column.jpg", "payload": {"id": "m1", "original_name": "payload.jpg"},
+    })
+    assert restored["original_name"] == "payload.jpg"
