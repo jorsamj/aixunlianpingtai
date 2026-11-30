@@ -41,6 +41,7 @@ const vendor=computed(()=>catalog.value?.vendors.find(row=>row.id===vendorId.val
 const template=computed(()=>catalog.value?.templates.find(row=>row.id===vendor.value?.template_id));
 const target=computed(()=>String(template.value?.adapter||''));
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
+const catalogIncomplete=computed(()=>!catalog.value?.vendors?.length||!catalog.value?.chips?.length);
 const historicalSource=computed(()=>source.value?.source_origin==='changlian_pretrained');
 const resource=computed(()=>resources.value.find(row=>row.id===resourceId.value));
 const chip=computed(()=>catalog.value?.chips.find(row=>row.id===chipId.value));
@@ -230,7 +231,7 @@ watch(formSignature,scheduleResolve);
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
  <el-alert v-if="reads.errors.catalog" :title="reads.errors.catalog" type="error" :closable="false"/>
- <el-alert v-if="historicalSource" title="新畅联历史 PT" type="info" :closable="false">当前源模型来自新畅联历史权重；转换将使用其真实文件、类别与精度证据，不会回退到母模型。</el-alert><el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
+ <el-alert v-if="catalogIncomplete" title="转换字典未配置完整" type="warning" :closable="false">当前没有已启用的转换厂商/芯片，无法通过芯片或 ONNX 转换准入。请先到“模型转换环境”配置厂商、芯片和 SDK 编码。</el-alert><el-alert v-if="historicalSource" title="新畅联历史 PT" type="info" :closable="false">当前源模型来自新畅联历史权重；转换将使用其真实文件、类别与精度证据，不会回退到母模型。</el-alert><el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
  <el-alert v-if="reads.errors.sources" :title="reads.errors.sources" type="error" :closable="false"/>
  <div class="create-layout">
   <main>
