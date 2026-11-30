@@ -228,6 +228,26 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
             except (OSError, ValueError, TypeError, KeyError, PayloadPublicationError):
                 pass
     best = report.get('best_metrics')
+    # Timing is read from the existing durable/attempt records; wall time, active
+    # training time and the latest attempt stay separate facts, and unknown
+    # values stay None instead of being guessed.
+    from .training_timing import timing_view
+    task_status = str(getattr(getattr(task, 'status', None), 'value', '') or '')
+    timing_runtime = {'status': task_status or text(legacy.get('status'))}
+    finished_at = finalized.get('finished_at') or legacy.get('finished_at')
+    if finished_at:
+        timing_runtime['finished_at'] = finished_at
+    timing_source = dict(legacy)
+    for key in ('first_started_at', 'first_batch_at', 'training_attempts'):
+        if finalized.get(key) is not None:
+            timing_source[key] = finalized[key]
+    timing = timing_view(timing_source, timing_runtime)
+    timing_payload = {key: timing.get(key) for key in (
+        'timing_status', 'first_started_at', 'wall_finished_at',
+        'wall_elapsed_seconds', 'active_training_seconds',
+        'active_training_seconds_complete', 'attempt_started_at',
+        'attempt_elapsed_seconds', 'timing_observed_at',
+    )}
     return {'state':state,'source':'DURABLE_FINALIZED' if committed else 'LEGACY_RECORDED',
         'message':'仅展示已记录结果，未生成完整报告' if state in ('PARTIAL','NOT_GENERATED') else '',
         'configuration':configuration,'actual_parameters':actual,'historical_parameters':historical,'result':result,'sample_distribution':sample_distribution,
@@ -237,4 +257,5 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'test_status':text(evaluation.get('status')) if isinstance(evaluation,dict) else None,
         'credibility':fields(canonical.get('metric_credibility'),('status','level','message','reason','note','source')),
         'warnings':[value for value in warnings if value], 'quality_status':quality['status'],
+        'timing':timing_payload,
         'history':history,'history_truncated':history_start>0 or history_start+history_limit<history_total,'history_total':history_total,'history_offset':history_start,'history_limit':history_limit,'history_has_next':history_start+history_limit<history_total}

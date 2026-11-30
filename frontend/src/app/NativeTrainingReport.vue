@@ -20,6 +20,23 @@ const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(
 const offset=ref(0),job=ref('');
 const query=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const PANES=['overview','history','evaluation','samples','trace'] as const;
+function durationText(value:unknown){
+ const seconds=Number(value);
+ if(value==null||!Number.isFinite(seconds)||seconds<0)return '未记录';
+ const total=Math.round(seconds),hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60),rest=total%60;
+ return hours?`${hours} 小时 ${minutes} 分`:(minutes?`${minutes} 分 ${rest} 秒`:`${rest} 秒`);
+}
+const timingFacts=computed<[string,unknown][]>(()=>{
+ const timing=report.value?.timing;
+ if(!timing)return[['训练计时','未记录']];
+ return [
+  ['自然经过时间',durationText(timing.wall_elapsed_seconds)],
+  ['有效训练时间',timing.active_training_seconds==null?'未记录':durationText(timing.active_training_seconds)+(timing.active_training_seconds_complete===true?'':'（记录不完整）')],
+  ['最近一次执行耗时',durationText(timing.attempt_elapsed_seconds)],
+  ['首次开始时间',timing.first_started_at||'未记录'],
+  ['计时状态',timing.timing_status==='verified'?'已核验':'未核验（缺少可靠起止时间）'],
+ ];
+});
 const pane=computed(()=>PANES.includes(query('tab') as typeof PANES[number])?query('tab'):'overview');
 // Lineage is read on demand with one bounded version-detail call per opened report;
 // it never scans the version history or infers relationships from names. Every
@@ -176,6 +193,11 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <h3>{{states[report.state]||report.state}}</h3>
         <p v-if="report.message">{{report.message}}</p>
         <ReadOnlyFacts :fields="[['记录来源',report.source],['任务状态',report.result?.status],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['最终 Epoch',report.result?.completed_epochs??report.result?.current_epoch],['请求 Epoch',report.result?.requested_epochs],['最佳 Epoch',report.result?.best_epoch],['训练耗时（秒）',report.result?.elapsed_seconds],['开始时间',report.result?.started_at],['完成时间',report.result?.finished_at],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id]]"/>
+      </section>
+      <section v-if="pane==='overview'" class="report-panel">
+        <h3>训练计时</h3>
+        <ReadOnlyFacts :fields="timingFacts"/>
+        <p>自然经过时间包含排队与等待；有效训练时间只统计 Trainer 记录的实际训练秒数，记录不完整时不做补齐。</p>
       </section>
       <section v-if="pane==='overview'" class="report-panel">
         <h3>冻结快照的样本分布</h3>
