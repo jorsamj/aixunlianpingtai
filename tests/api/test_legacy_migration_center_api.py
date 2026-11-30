@@ -10,6 +10,11 @@ def test_migration_center_scan_and_task_api(client):
     assert config.json()["target"] == "postgresql"
     assert config.json()["scheme"] in {"", "postgres", "postgresql"}
 
+    preflight = client.get("/api/v63/migration-center/preflight")
+    assert preflight.status_code == 200
+    assert preflight.json()["ok"] is True
+    assert preflight.json()["schemas"] == {}
+
     scanned = client.get("/api/v63/migration-center/scan")
     assert scanned.status_code == 200
     assert scanned.json()["ok"] is True

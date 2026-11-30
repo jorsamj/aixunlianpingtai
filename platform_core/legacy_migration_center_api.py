@@ -37,6 +37,36 @@ def legacy_migration_center_router(
             "scheme": scheme,
         }
 
+    @router.get("/preflight")
+    def migration_preflight():
+        dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
+        scheme = dsn.split(":", 1)[0].lower() if dsn else ""
+        if not dsn or scheme not in {"postgres", "postgresql"}:
+            return {"ok": True, "reachable": False, "configured": False, "schemas": {}}
+        try:
+            import psycopg
+            with psycopg.connect(dsn, connect_timeout=5) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT to_regclass('w5_algorithm.algorithm'), "
+                        "to_regclass('w4_storage_source.storage_source'), "
+                        "to_regclass('u3_shadow.material')"
+                    )
+                    algorithm, storage, u3 = cursor.fetchone()
+        except Exception as error:  # noqa: BLE001 - report only a bounded reason
+            return {"ok": True, "reachable": False, "configured": True,
+                    "schemas": {}, "error": str(error)[:300]}
+        return {
+            "ok": True,
+            "reachable": True,
+            "configured": True,
+            "schemas": {
+                "algorithm": bool(algorithm),
+                "storage": bool(storage),
+                "u3": bool(u3),
+            },
+        }
+
     @router.get("/scan")
     def migration_scan():
         return scan(data)
