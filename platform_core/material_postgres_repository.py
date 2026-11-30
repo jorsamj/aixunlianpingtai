@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from .material_repository import (
+    DATASET_DELETE_CLAIM_FIELD,
+    MATERIAL_BATCH_DELETE_CLAIM_FIELD,
+    AnnotationMaterialLifecycleError,
     AnnotationProjectionConflictError,
     MaterialStoreProviderError,
     material_from_postgres,
@@ -284,6 +287,37 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return updated
+
+    def assert_formal_annotation_admission(
+        self, expected_content_sha256_by_id: Mapping[str, str | None],
+    ) -> dict[str, dict[str, Any]]:
+        """Return Material rows only when a formal GT commit is safe (SQLite contract)."""
+        expected = {
+            str(image_id): (str(value or "").strip().lower() or None)
+            for image_id, value in expected_content_sha256_by_id.items() if str(image_id)
+        }
+        if len(expected) > 500:
+            raise ValueError("formal annotation admission is limited to 500 image ids")
+        if not expected:
+            return {}
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s) FOR SHARE",
+                (self.project_id, list(expected)),
+            )
+            by_id = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
+        for image_id, expected_hash in expected.items():
+            row = by_id.get(image_id)
+            if row is None:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} does not exist")
+            if row.get(DATASET_DELETE_CLAIM_FIELD) or row.get(MATERIAL_BATCH_DELETE_CLAIM_FIELD):
+                raise AnnotationMaterialLifecycleError(f"material {image_id} is being deleted")
+            if row.get("source_available") is False:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} source is unavailable")
+            current_hash = str(row.get("content_sha256") or "").strip().lower()
+            if expected_hash is not None and expected_hash != current_hash:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} content changed")
+        return by_id
 
     def patch_annotation_projections(self, projections: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         """Apply derived GT projections without allowing version regression."""

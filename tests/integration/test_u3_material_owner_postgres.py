@@ -22,6 +22,7 @@ if not DSN:
     _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
 
 from platform_core.material_repository import (  # noqa: E402
+    AnnotationMaterialLifecycleError,
     AnnotationProjectionConflictError,
     open_material_repository, write_material_store_admission,
 )
@@ -80,6 +81,15 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert [row["id"] for row in repository.list_page({"labels": ["fire"]})] == ["m1"]
         assert [row["id"] for row in repository.list_page({"split": "val"})] == ["m2"]
         assert [row["id"] for row in repository.list_page({"processing_status": "unprocessed"})] == ["m3"]
+
+        admitted = repository.assert_formal_annotation_admission(
+            {"m1": "a" * 64, "m2": None},
+        )
+        assert set(admitted) == {"m1", "m2"}
+        with pytest.raises(AnnotationMaterialLifecycleError):
+            repository.assert_formal_annotation_admission({"absent": None})
+        with pytest.raises(AnnotationMaterialLifecycleError):
+            repository.assert_formal_annotation_admission({"m2": "b" * 64})
 
         projected = repository.patch_annotation_projections({
             "m1": {"annotation_version": 1, "annotation_hash": "c" * 64,
