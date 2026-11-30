@@ -198,12 +198,16 @@ def migrate(
                     algorithm_report = verify_algorithm_migration(connection, algorithm_snapshot)
                     if str(algorithm_report.get("verdict") or "") != "OK":
                         raise RuntimeError("algorithm migration verification mismatch")
-                snapshot = export_project_snapshot(project_dir, project_id)
-                result = import_project_snapshot(connection, snapshot, mode="full")
-                target = read_target_snapshot(connection, project_id)
-                comparison = reconcile(snapshot, target)
-                if comparison.get("same") is not True:
-                    raise RuntimeError("migration verification mismatch")
+                u3_owner = (project_dir / "materials.sqlite3").is_file() or (project_dir / "annotations.sqlite3").is_file()
+                if u3_owner:
+                    snapshot = export_project_snapshot(project_dir, project_id)
+                    result = import_project_snapshot(connection, snapshot, mode="full")
+                    target = read_target_snapshot(connection, project_id)
+                    comparison = reconcile(snapshot, target)
+                    if comparison.get("same") is not True:
+                        raise RuntimeError("migration verification mismatch")
+                else:
+                    result = {"skipped": "no_u3_owner"}
             except Exception as error:  # noqa: BLE001 - isolate one project
                 state["failed"][project_id] = str(error)[:1000]
             else:

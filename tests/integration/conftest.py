@@ -58,3 +58,46 @@ def picker_client():
     ))
     with TestClient(application) as value:
         yield value
+
+def _import_postgres_or_skip(name: str, reason: str):
+    import importlib
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+class _ExternalPostgres:
+    def __init__(self, dsn: str):
+        self._dsn = dsn
+
+    def get_uri(self) -> str:
+        return self._dsn
+
+    def cleanup(self) -> None:
+        psycopg = _import_postgres_or_skip("psycopg", "psycopg 3 is required")
+        try:
+            with psycopg.connect(self._dsn) as connection:
+                with connection.cursor() as cursor:
+                    for schema in ("u3_shadow", "w5_algorithm", "w4_storage_source"):
+                        cursor.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+                connection.commit()
+        except Exception:
+            pass
+
+
+@pytest.fixture
+def pg():
+    external = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+    if external:
+        server = _ExternalPostgres(external)
+        yield server
+        server.cleanup()
+        return
+    pgserver = _import_postgres_or_skip("pgserver", "an isolated local PostgreSQL server is required")
+    root = Path(tempfile.mkdtemp(prefix="pg-migration-")) / "data"
+    server = pgserver.get_server(root, cleanup_mode="delete")
+    yield server
+    server.cleanup()
