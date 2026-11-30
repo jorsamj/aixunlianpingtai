@@ -96,6 +96,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "ready_for_replacement_preflight": bool(
             version == EXPECTED_VERSION
             and data_dir.is_dir()
+            and project_count > 0
             and not errors
             and not (latest_checkpoint and latest_checkpoint.get("failed"))
             and not (latest_checkpoint and latest_checkpoint.get("error"))

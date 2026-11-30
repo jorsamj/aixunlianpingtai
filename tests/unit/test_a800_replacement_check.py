@@ -17,6 +17,7 @@ def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
     (backup / "materials.sqlite3").write_bytes(b"backup")
     checkpoint = data / "migration_center" / "t1.json"
     checkpoint.write_text(json.dumps({"task_id": "t1", "completed": {"p1": {}}, "failed": {}}), encoding="utf-8")
+    (data / "projects" / "p1").mkdir(parents=True)
     output = tmp_path / "report.json"
     code = main([
         "--repo", str(repo), "--data-dir", str(data), "--output", str(output),
@@ -50,6 +51,7 @@ def test_a800_check_reports_dsn_scheme_without_credentials(tmp_path, monkeypatch
     (repo / "VERSION").write_text("42.24.592", encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
+    (data / "projects" / "p1").mkdir(parents=True)
     monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "postgresql://user:secret@db.example/app")
     output = tmp_path / "report.json"
     assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 0
@@ -90,8 +92,21 @@ def test_a800_check_reads_version_txt(tmp_path):
     (repo / "VERSION.txt").write_text("42.24.592", encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
+    (data / "projects" / "p1").mkdir(parents=True)
     output = tmp_path / "report.json"
     assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 0
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["version"] == "42.24.592"
+    assert report["version_matches"] is True
+
+
+def test_a800_check_reads_the_real_repository_version(tmp_path):
+    from tools.a800_replacement_check import EXPECTED_VERSION
+    repo = Path(__file__).resolve().parents[2]
+    data = tmp_path / "data"
+    data.mkdir()
+    output = tmp_path / "report.json"
+    assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 2
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["version"] == EXPECTED_VERSION
     assert report["version_matches"] is True
