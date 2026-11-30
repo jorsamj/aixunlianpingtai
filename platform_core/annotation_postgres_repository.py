@@ -96,6 +96,15 @@ class PostgresAnnotationRepository:
         row = cursor.fetchone()
         return int(row["revision"] or 0) if row else 0
 
+    def _ensure_review_table(self, cursor) -> None:
+        cursor.execute(
+            f"CREATE TABLE IF NOT EXISTS {SCHEMA}.annotation_negative_review ("
+            "project_id TEXT NOT NULL, image_id TEXT NOT NULL, source_version INTEGER NOT NULL, "
+            "actor_id TEXT NOT NULL, reviewed_scope JSONB NOT NULL, source_content_sha256 TEXT NOT NULL, "
+            "annotation_version INTEGER NOT NULL, annotation_digest TEXT NOT NULL, reviewed_at TEXT NOT NULL, "
+            "PRIMARY KEY (project_id, image_id, source_version, actor_id, reviewed_scope))"
+        )
+
     def _bump(self, cursor) -> None:
         cursor.execute(
             f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
@@ -162,9 +171,9 @@ class PostgresAnnotationRepository:
         prepared_rows = []
         for row in rows or []:
             row = dict(row)
-            if row.get("candidate_commit") or row.get("review_evidence"):
+            if row.get("candidate_commit"):
                 raise AnnotationPostgresUnsupported(
-                    "PostgreSQL annotation owner does not implement candidate commits or review evidence yet"
+                    "PostgreSQL annotation owner does not implement candidate commit receipts yet"
                 )
             image_id = self._id(row.get("image_id"))
             payload = self._payload(row.get("boxes") or [], row.get("annotation_state"), row.get("annotation_scope"))
@@ -218,6 +227,24 @@ class PostgresAnnotationRepository:
                 )
                 persisted = self._decode(cursor.fetchone())
                 self._write_refs(cursor, image_id, prepared)
+                evidence = row.get("review_evidence")
+                if evidence:
+                    actor = str(evidence.get("actor_id") or "").strip()
+                    labels = _normalize_scope(evidence.get("reviewed_label_codes"))
+                    if not actor or not labels or "*" in labels or expected_version is None:
+                        raise ValueError(
+                            "review evidence requires actor, concrete labels and expected version"
+                        )
+                    self._ensure_review_table(cursor)
+                    cursor.execute(
+                        f"INSERT INTO {SCHEMA}.annotation_negative_review(project_id,image_id,source_version,"
+                        "actor_id,reviewed_scope,source_content_sha256,annotation_version,annotation_digest,reviewed_at) "
+                        "VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                        (self.project_id, image_id, expected_version, actor,
+                         json.dumps(labels, ensure_ascii=False),
+                         str(evidence.get("source_content_sha256") or ""),
+                         persisted["version"], persisted["content_digest"], now),
+                    )
                 self._bump(cursor)
                 persisted_rows.append(persisted)
                 written.append(persisted)

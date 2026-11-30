@@ -86,6 +86,29 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
             )
             assert {row[0] for row in cursor.fetchall()} == {"fire"}
 
+        evidence = repository.upsert(
+            "m3", [], annotation_state="confirmed_empty", annotation_scope=["fire"],
+            expected_version=0,
+            review_evidence={
+                "actor_id": "qa", "reviewed_label_codes": ["fire"],
+                "source_content_sha256": "b" * 64,
+            },
+        )
+        assert evidence["version"] == 1
+        with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM w3_material_gt.annotation_negative_review "
+                "WHERE project_id=%s AND image_id=%s",
+                (PROJECT_ID, "m3"),
+            )
+            assert cursor.fetchone()[0] == 1
+        with pytest.raises(ValueError):
+            repository.upsert(
+                "m4", [], annotation_state="confirmed_empty", annotation_scope=["fire"],
+                expected_version=0,
+                review_evidence={"reviewed_label_codes": ["fire"]},
+            )
+
         with pytest.raises(AnnotationPostgresUnsupported):
             repository.upsert("m2", [box], annotation_state="annotated",
                               candidate_commit={"task_id": "t"})
