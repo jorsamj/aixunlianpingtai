@@ -27,6 +27,8 @@ on:
       - 'tests/unit/storage/**'
       - 'tests/integration/test_storage_source_postgres.py'
       - 'tests/integration/test_u3_*.py'
+      - 'tests/integration/test_legacy_migration_center_postgres.py'
+      - 'platform_core/legacy_migration_center.py'
       - 'tests/frontend/storage-*.test.mjs'
       - '.github/workflows/storage-cache-governance.yml'
       - 'docs/STORAGE_CACHE_AND_OBJECT_IMMUTABILITY.md'
@@ -52,6 +54,8 @@ on:
       - 'tests/unit/storage/**'
       - 'tests/integration/test_storage_source_postgres.py'
       - 'tests/integration/test_u3_*.py'
+      - 'tests/integration/test_legacy_migration_center_postgres.py'
+      - 'platform_core/legacy_migration_center.py'
       - 'tests/frontend/storage-*.test.mjs'
       - '.github/workflows/storage-cache-governance.yml'
       - 'docs/STORAGE_CACHE_AND_OBJECT_IMMUTABILITY.md'
@@ -222,6 +226,13 @@ jobs:
             --junitxml=u3-p0-postgres.xml \
             tests/integration/test_u3_material_gt_postgres.py \
             tests/integration/test_u3_schema_upgrade_postgres.py
+
+      - name: Combined U1+U2+U3 migration contract
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs \
+            --confcutdir=tests/integration \
+            --junitxml=combined-migration-postgres.xml \
+            tests/integration/test_legacy_migration_center_postgres.py
 
       - name: U3 P1 picker read provider contracts
         run: |
