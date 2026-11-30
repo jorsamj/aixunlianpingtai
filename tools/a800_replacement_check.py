@@ -34,8 +34,11 @@ def check_database(path: Path) -> dict:
 
 
 def inventory(data_dir: Path, repo: Path) -> dict:
-    version_file = repo / "VERSION"
-    version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else ""
+    version_file = next(
+        (candidate for candidate in (repo / "VERSION.txt", repo / "VERSION") if candidate.is_file()),
+        None,
+    )
+    version = version_file.read_text(encoding="utf-8").strip() if version_file else ""
     projects = data_dir / "projects"
     project_count = sum(1 for row in projects.iterdir() if row.is_dir()) if projects.is_dir() else 0
     databases = [check_database(data_dir / name) for name in CONTROL_DATABASES if (data_dir / name).is_file()]

@@ -82,3 +82,16 @@ def test_a800_check_blocks_a_mismatched_version(tmp_path):
     output = tmp_path / "report.json"
     assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 2
     assert '"version_matches": false' in output.read_text(encoding="utf-8")
+
+
+def test_a800_check_reads_version_txt(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION.txt").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    output = tmp_path / "report.json"
+    assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["version"] == "42.24.592"
+    assert report["version_matches"] is True
