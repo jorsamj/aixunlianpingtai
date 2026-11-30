@@ -2657,3 +2657,38 @@ def test_history_sync_reports_truncation(tmp_path: Path):
     result = sync_external_history(algorithms_path=path, client=Client(), products=[{"productId": "p1"}], max_versions=1)
     assert result["truncated"] == 1
     assert result["versions"] == 1
+
+
+def test_history_sync_reuses_a_published_local_version(tmp_path: Path):
+    import sqlite3
+    from platform_core.external_algorithm_platform import PROVIDER_CHANGLIAN, mirror_products_to_algorithms, sync_external_history
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    data = tmp_path / "data"; path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True); save_algorithms(path, [])
+    mirror_products_to_algorithms(algorithms_path=path, products=[{"productId": "p1", "productName": "p"}], categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]}, synced_at="2026-01-01T00:00:00+00:00")
+    repository = open_algorithm_repository(path)
+    algorithm = next(row for row in repository.read_all() if row.get("external_product_id") == "p1")
+    algorithm_id = algorithm["id"]
+    repository.attach_version(algorithm_id, {"id": "published-local", "version_name": "local published"})
+    publications = data / "external_algorithm_publish" / "publications.sqlite3"
+    publications.parent.mkdir(parents=True)
+    database = sqlite3.connect(publications)
+    database.execute("CREATE TABLE external_version_publications (provider TEXT, project_id TEXT, algorithm_id TEXT, version_id TEXT, external_algo_version_id TEXT)")
+    database.execute("INSERT INTO external_version_publications VALUES (?,?,?,?,?)", (PROVIDER_CHANGLIAN, "p", algorithm_id, "published-local", "v1"))
+    database.commit(); database.close()
+
+    class Client:
+        def version_list_by_product(self, product_id):
+            return [{"algoVersionId": "v1", "versionNo": "1"}]
+        def weight_list_by_version(self, version_id):
+            return []
+
+    result = sync_external_history(algorithms_path=path, client=Client(), products=[{"productId": "p1"}], data_dir=data)
+    assert result["versions"] == 1
+    refreshed = open_algorithm_repository(path).read_one(algorithm_id)
+    assert len(refreshed["versions"]) == 1
+    assert refreshed["versions"][0]["id"] == "published-local"
+    assert refreshed["versions"][0]["external_version_id"] == "v1"
+    assert refreshed["current_version_id"] == "published-local"

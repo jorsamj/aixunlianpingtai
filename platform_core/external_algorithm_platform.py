@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import sqlite3
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -1450,11 +1451,39 @@ def _merge_remote_weight_state(
     return merged
 
 
+def _published_local_versions(
+    data_dir: Path | None, provider: str,
+) -> Dict[str, str]:
+    """Map an already-published remote version to its local version id."""
+    if data_dir is None:
+        return {}
+    database_path = Path(data_dir) / "external_algorithm_publish" / "publications.sqlite3"
+    if not database_path.is_file():
+        return {}
+    try:
+        with sqlite3.connect(
+            f"{database_path.resolve().as_uri()}?mode=ro", uri=True,
+        ) as database:
+            rows = database.execute(
+                "SELECT algorithm_id, version_id, external_algo_version_id "
+                "FROM external_version_publications WHERE provider=? "
+                "AND external_algo_version_id<>''",
+                (provider,),
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {
+        str(remote): f"{algorithm_id}::{version_id}"
+        for algorithm_id, version_id, remote in rows
+    }
+
+
 def sync_external_history(
     *,
     algorithms_path: Path,
     client: Any,
     products: Iterable[Mapping[str, Any]],
+    data_dir: Path | None = None,
     provider: str = PROVIDER_CHANGLIAN,
     synced_at: Optional[str] = None,
     max_versions: int = 5000,
@@ -1472,6 +1501,7 @@ def sync_external_history(
         return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0}
     synced_at = synced_at or utc_now()
     repository = open_algorithm_repository(Path(algorithms_path))
+    published = _published_local_versions(data_dir, provider)
     counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0, "weights_unknown": 0, "truncated": 0}
     seen_versions = 0
     seen_weights = 0
@@ -1491,6 +1521,14 @@ def sync_external_history(
             for row in algorithm.get("versions", [])
             if isinstance(row, Mapping) and _value_from(row, "external_version_id")
         }
+        local_versions = {
+            str(row.get("id")): row for row in algorithm.get("versions", [])
+            if isinstance(row, Mapping)
+        }
+        for remote_id, local in published.items():
+            algorithm_part, _, version_part = local.partition("::")
+            if algorithm_part == algorithm_id and version_part in local_versions:
+                existing.setdefault(remote_id, local_versions[version_part])
         try:
             version_rows = _validated_external_items(
                 version_loader(pid),
@@ -2855,7 +2893,7 @@ class ExternalAlgorithmPlatformService:
             self._update_sync_operation(project_id, str(operation_id), current_phase="history_commit")
             history = sync_external_history(
                 algorithms_path=algorithms_path, client=client, products=products,
-                provider=PROVIDER_CHANGLIAN, synced_at=synced_at,
+                data_dir=Path(self.data_dir), provider=PROVIDER_CHANGLIAN, synced_at=synced_at,
             )
 
             counts = {
