@@ -23,6 +23,7 @@ def test_conversion_sources_include_verified_pretrained_pt(tmp_path: Path):
     assert items[0]["id"] == "version::a1::v1"
     assert items[0]["path"] == str(checkpoint)
     assert items[0]["type"] == "pt"
+    assert items[0]["framework"] == "ultralytics"
 
 
 def test_deploy_source_resolution_uses_pretrained_path(tmp_path: Path, monkeypatch):

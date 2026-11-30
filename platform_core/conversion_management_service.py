@@ -359,7 +359,7 @@ class ConversionManagementService:
                 if p.exists():
                     is_current = str(v.get("id") or "") == current_version_id
                     current_suffix = "（当前）" if is_current else ""
-                    items.append({"id":f"version::{a.get('id')}::{v.get('id')}","kind":"algorithm_version","name":v.get("model_name") or p.name,"path":str(p),"type":p.suffix.lower().lstrip('.'),"framework":v.get("report",{}).get("framework", ""),"job_id":v.get("job_id", ""),"config_path":"","size_mb":v.get("size_mb",0),"algorithm_id":a.get("id"),"algorithm_name":a.get("name"),"version_id":v.get("id"),"version_name":v.get("version_name"),"is_current_version":is_current,"label":f"{a.get('name')} / {v.get('version_name')}{current_suffix} / {p.name}"})
+                    items.append({"id":f"version::{a.get('id')}::{v.get('id')}","kind":"algorithm_version","name":v.get("model_name") or p.name,"path":str(p),"type":p.suffix.lower().lstrip('.'),"framework":(v.get("report",{}) or {}).get("framework") or v.get("pretrained_framework") or ("ultralytics" if p.suffix.lower()==".pt" else ""),"job_id":v.get("job_id", ""),"config_path":"","size_mb":v.get("size_mb",0),"algorithm_id":a.get("id"),"algorithm_name":a.get("name"),"version_id":v.get("id"),"version_name":v.get("version_name"),"is_current_version":is_current,"label":f"{a.get('name')} / {v.get('version_name')}{current_suffix} / {p.name}"})
         return items
 
     def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
