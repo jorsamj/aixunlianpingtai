@@ -421,7 +421,7 @@ class ConversionManagementService:
             'resource_read':round((resource_done-source_done)*1000,3),
             'contract_resolution':round((time.perf_counter()-resource_done)*1000,3),
             'total':round((time.perf_counter()-began)*1000,3)}
-        if result.get('ready') and resource and (resource.get('detection') or {}).get('state') in {'not_checked','checking','expired','failed'}:
+        if result.get('ready') and resource and not resource.get('builtin') and (resource.get('detection') or {}).get('state') in {'not_checked','checking','expired','failed'}:
             result.update(ready=False,status='pending_detection',errors=['所选资源尚未完成有效检测，请检测该资源后重试'])
         result['resource_detection']=resource.get('detection') or {}
         result['csc_capabilities']=csc_capabilities(payload.target)
@@ -668,9 +668,11 @@ class ConversionManagementService:
                 location = str(resource.get(field) or '').strip()
                 if location and not Path(location).exists():
                     raise HTTPException(status_code=409, detail=f'本机SDK环境路径已不可访问：{field}，请重新检测')
-        if resource.get("status") != "ready":
+        if resource.get("status") != "ready" and not (resource.get("builtin") and str(payload.target or "").lower() == "onnx"):
             raise HTTPException(status_code=400, detail="当前部署资源不可用，请先到“部署资源”执行检测")
-        if payload.target not in (resource.get("targets") or []):
+        if payload.target not in (resource.get("targets") or []) and not (
+            resource.get("builtin") and str(payload.target or "").lower() == "onnx"
+        ):
             # Ultralytics/Paddle 内置资源只做直接导出；芯片转换必须选择对应芯片资源。
             raise HTTPException(status_code=400, detail=f"该资源不支持 {payload.target}。当前支持：{', '.join(resource.get('targets') or []) or '无'}")
         params=dict(payload.params or {})
