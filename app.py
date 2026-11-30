@@ -118,6 +118,7 @@ from platform_core.mother_model_assets import (
 )
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models
 from platform_core.material_repository import (
+    open_material_repository,
     AnnotationMaterialLifecycleError,
     DATASET_DELETE_CLAIM_FIELD,
     MaterialEvidenceIncomplete,
@@ -1830,8 +1831,10 @@ def ensure_project_dirs(pid: str):
         (p / d).mkdir(parents=True, exist_ok=True)
 
 
-def material_store(project_id: str) -> MaterialRepository:
-    return MaterialRepository(project_dir(project_id))
+def material_store(project_id: str):
+    # One authoritative material owner: SQLite today, admitted PostgreSQL when the
+    # project has a material-store admission record.
+    return open_material_repository(project_dir(project_id))
 
 
 def storage_source_repository() -> StorageSourceRepository:
