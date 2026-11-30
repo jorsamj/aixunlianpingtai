@@ -105,6 +105,16 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
                 "counts": counts,
                 "has_data": bool(counts),
             })
+    storage = {"status": "ABSENT", "source_count": 0}
+    storage_path = data / "storage" / "storage_sources.sqlite3"
+    if storage_path.is_file():
+        try:
+            snapshot = export_storage_snapshot(storage_path, STORAGE_SCOPE)
+        except Exception as error:  # noqa: BLE001 - unreadable owner is an anomaly
+            storage = {"status": "ERROR", "error": str(error)[:500], "source_count": 0}
+        else:
+            storage = {"status": "READY", "source_count": len(snapshot.get("rows") or [])}
+            totals["storage.sources"] = storage["source_count"]
     return {
         "ok": True,
         "source": "sqlite",
@@ -112,6 +122,7 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
         "projects": projects,
         "project_count": len(projects),
         "totals": totals,
+        "storage": storage,
         "truncated": len(projects) >= MAX_PROJECTS,
     }
 

@@ -8,6 +8,7 @@ const scan=ref<ScanResult|null>(null),busy=ref(false),error=ref(''),taskId=ref('
 const cards=computed(()=>{const totals=scan.value?.totals||{};return [
   ['项目',scan.value?.project_count||0],
   ['算法',totals['algorithms.algorithms']||0],
+  ['存储源',totals['storage.sources']||0],
   ['素材',totals['materials.materials']||0],
   ['正式标注',totals['annotations.annotations']||0],
   ['负样本成员',totals['materials.negative_pool_members']||0],

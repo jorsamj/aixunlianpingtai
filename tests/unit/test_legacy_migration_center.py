@@ -18,6 +18,7 @@ def test_scan_aggregates_project_counts_and_records_errors(tmp_path: Path, monke
     assert result["totals"]["materials.materials"] == 3
     assert result["totals"]["annotations.annotations"] == 2
     assert next(row for row in result["projects"] if row["project_id"] == "p2")["status"] == "ERROR"
+    assert result["storage"]["status"] == "ABSENT"
 
 
 def test_migrate_requires_dsn(tmp_path: Path):
