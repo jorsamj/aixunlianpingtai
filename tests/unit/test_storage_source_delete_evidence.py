@@ -169,3 +169,11 @@ def test_initialized_owner_without_database_fails_closed(tmp_path):
     (tmp_path / "external_algorithm_publish").mkdir()
     with pytest.raises(DeleteEvidenceError):
         external_publication_reference_counter(tmp_path)(source)
+
+
+def test_absent_owner_stores_are_explicit_zero_only_before_initialization(tmp_path):
+    from platform_core.storage_source_delete_evidence import model_artifact_reference_counter
+    from platform_core.storage_source_delete_evidence import external_publication_reference_counter
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    assert model_artifact_reference_counter(tmp_path)(source) == 0
+    assert external_publication_reference_counter(tmp_path)(source) == 0
