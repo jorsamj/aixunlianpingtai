@@ -13908,7 +13908,7 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
         if len(identity) == 3 and identity[1] and identity[2]:
             algorithm, version = _deploy_selected_algorithm_version(project_id, identity[1], identity[2])
             if algorithm and version:
-                path = Path(str(version.get("stored_path") or ""))
+                path = ConversionManagementService._version_model_path(version)
                 current = str(version.get("id") or "") == str(algorithm.get("current_version_id") or "")
                 row = {"id": source_id, "kind": "algorithm_version",
                        "name": version.get("model_name") or path.name, "path": str(path),
