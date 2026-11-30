@@ -109,6 +109,34 @@ def _u3_projects(data_dir: Path, project_ids: Iterable[str]) -> list[tuple[str, 
     return result
 
 
+def latest_admission_baseline(data_dir: str | Path, project_id: str) -> dict[str, int] | None:
+    """Return the newest recorded PG store revisions for one admitted project."""
+    evidence_dir = Path(data_dir) / "migration_center" / "cutover_evidence"
+    if not evidence_dir.is_dir():
+        return None
+    for path in sorted(evidence_dir.glob("u3_admission_*.json"), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        revisions = (payload.get("revisions") or {}).get(str(project_id))
+        if revisions:
+            return {str(key): int(value) for key, value in dict(revisions).items()}
+    return None
+
+
+def newer_pg_writes(
+    baseline: Mapping[str, int] | None, current: Mapping[str, int] | None,
+) -> list[str]:
+    """Stores whose PostgreSQL revision advanced after the recorded admission."""
+    if not baseline or not current:
+        return []
+    return sorted(
+        store for store, revision in current.items()
+        if int(revision) > int(baseline.get(store) or 0)
+    )
+
+
 def apply_u3_admission(
     data_dir: str | Path,
     project_ids: Iterable[str],
@@ -118,6 +146,7 @@ def apply_u3_admission(
     reason: str,
     acknowledge: bool,
     preflight_report: Mapping[str, Any],
+    revisions: Mapping[str, Mapping[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Publish the U3 PostgreSQL owner only with fresh, ready cutover evidence."""
     from datetime import datetime, timezone
@@ -146,6 +175,8 @@ def apply_u3_admission(
         "reason": str(reason),
         "projects": written,
         "preflight": dict(preflight_report),
+        "revisions": {str(k): {str(s): int(v) for s, v in dict(revs).items()}
+                       for k, revs in (revisions or {}).items()},
         "recorded_at": stamp,
     }
     evidence_path.write_text(
@@ -161,14 +192,35 @@ def revoke_u3_admission(
     *,
     acknowledge: bool,
     reason: str,
+    current_revisions: Mapping[str, Mapping[str, int]] | None = None,
+    acknowledge_newer_pg_writes: bool = False,
 ) -> dict[str, Any]:
-    """Remove the U3 PostgreSQL admission, refusing an unacknowledged rollback."""
+    """Remove the U3 PostgreSQL admission, refusing an unacknowledged rollback.
+
+    Rolling back to SQLite after PostgreSQL already accepted new writes loses
+    those rows. A store whose revision advanced past the recorded admission
+    blocks the rollback unless the operator explicitly acknowledges the loss.
+    """
     from .material_repository import material_store_admission_path
 
     if not acknowledge:
         raise ValueError("U3_ROLLBACK_ACKNOWLEDGEMENT_REQUIRED")
     if not str(reason).strip():
         raise ValueError("U3_ROLLBACK_REASON_REQUIRED")
+    advanced: dict[str, list[str]] = {}
+    if current_revisions and not acknowledge_newer_pg_writes:
+        for project_id, _project_dir in _u3_projects(data_dir, project_ids):
+            stores = newer_pg_writes(
+                latest_admission_baseline(data_dir, project_id),
+                (current_revisions or {}).get(project_id),
+            )
+            if stores:
+                advanced[project_id] = stores
+    if advanced:
+        raise ValueError(
+            "U3_ROLLBACK_WOULD_LOSE_PG_WRITES: "
+            + ", ".join(f"{project_id}({'/'.join(stores)})" for project_id, stores in sorted(advanced.items()))
+        )
     removed: list[str] = []
     for project_id, project_dir in _u3_projects(data_dir, project_ids):
         path = Path(material_store_admission_path(project_dir))
@@ -275,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="remove U3 admission records (rollback)")
     parser.add_argument("--acknowledge", action="store_true",
                         help="acknowledge the admission/rollback consequence")
+    parser.add_argument("--acknowledge-newer-pg-writes", action="store_true",
+                        help="allow rollback even though PostgreSQL has newer writes")
     parser.add_argument("--operator", default="")
     parser.add_argument("--reason", default="")
     args = parser.parse_args(argv)
@@ -305,6 +359,19 @@ def main(argv: list[str] | None = None) -> int:
             )
     except Exception as error:  # noqa: BLE001 - report, never pretend ready
         report = {"ready": False, "error": str(error)[:1000]}
+    def _pg_revisions(project_id: str) -> dict[str, int]:
+        try:
+            with psycopg.connect(dsn) as revision_connection:
+                with revision_connection.cursor() as revision_cursor:
+                    revision_cursor.execute(
+                        "SELECT store, revision FROM w3_material_gt.store_revision "
+                        "WHERE project_id=%s",
+                        (str(project_id),),
+                    )
+                    return {str(row[0]): int(row[1] or 0) for row in revision_cursor.fetchall()}
+        except Exception:  # noqa: BLE001 - absence is treated as no measured revision
+            return {}
+
     if args.admit_u1_u2:
         try:
             from platform_core.algorithm_cutover import (
@@ -340,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
             report["revoked"] = revoke_u3_admission(
                 args.data_dir, selected,
                 acknowledge=args.acknowledge, reason=args.reason,
+                current_revisions={pid: _pg_revisions(pid) for pid in selected},
+                acknowledge_newer_pg_writes=args.acknowledge_newer_pg_writes,
             )
         except ValueError as error:
             report["rollback_error"] = str(error)
@@ -350,6 +419,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.data_dir, selected, dsn=dsn, operator=args.operator,
                 reason=args.reason, acknowledge=args.acknowledge,
                 preflight_report=report,
+                revisions={pid: _pg_revisions(pid) for pid in selected},
             )
         except ValueError as error:
             report["apply_error"] = str(error)

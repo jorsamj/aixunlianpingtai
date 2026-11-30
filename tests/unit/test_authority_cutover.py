@@ -217,3 +217,53 @@ def test_u1_u2_admission_stops_after_a_failed_storage_switch(tmp_path):
     assert calls == ["U2"]
     assert result["failures"][0]["stage"] == "U2"
     assert "storage source is not clean" in result["failures"][0]["error"]
+
+def test_rollback_refuses_to_drop_newer_postgres_writes(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import (
+        apply_u3_admission, latest_admission_baseline, revoke_u3_admission,
+    )
+
+    data = _data(tmp_path)
+    project = data / "projects" / "p1"
+    (project / "materials.sqlite3").write_bytes(b"")
+    apply_u3_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+        acknowledge=True, preflight_report={"ready": True},
+        revisions={"p1": {"materials": 4, "annotations": 2}},
+    )
+    assert latest_admission_baseline(data, "p1") == {"materials": 4, "annotations": 2}
+
+    with pytest.raises(ValueError, match="WOULD_LOSE_PG_WRITES"):
+        revoke_u3_admission(
+            data, ["p1"], acknowledge=True, reason="rollback",
+            current_revisions={"p1": {"materials": 5, "annotations": 2}},
+        )
+    assert (project / "material_store_admission.json").is_file()
+
+    revoked = revoke_u3_admission(
+        data, ["p1"], acknowledge=True, reason="rollback",
+        current_revisions={"p1": {"materials": 5, "annotations": 2}},
+        acknowledge_newer_pg_writes=True,
+    )
+    assert revoked["revoked"] == ["p1"]
+    assert not (project / "material_store_admission.json").exists()
+
+
+def test_rollback_allows_unchanged_revisions(tmp_path):
+    from platform_core.authority_cutover import apply_u3_admission, revoke_u3_admission
+
+    data = _data(tmp_path)
+    project = data / "projects" / "p1"
+    (project / "materials.sqlite3").write_bytes(b"")
+    apply_u3_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+        acknowledge=True, preflight_report={"ready": True},
+        revisions={"p1": {"materials": 4}},
+    )
+    revoked = revoke_u3_admission(
+        data, ["p1"], acknowledge=True, reason="rollback",
+        current_revisions={"p1": {"materials": 4}},
+    )
+    assert revoked["revoked"] == ["p1"]
