@@ -276,7 +276,9 @@ CREATE TABLE IF NOT EXISTS external_version_publications (
     updated_at TEXT NOT NULL,
     published_at TEXT,
     remote_checked_at TEXT,
-    remote_check_error TEXT NOT NULL DEFAULT ''
+    remote_check_error TEXT NOT NULL DEFAULT '',
+    last_operation_id TEXT NOT NULL DEFAULT '',
+    last_requested_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_external_publication_project_version
 ON external_version_publications(project_id, algorithm_id, version_id);
@@ -837,6 +839,7 @@ class ExternalPublicationRepository:
         allowed = {
             "external_algo_version_id", "status", "last_error", "attempts",
             "updated_at", "published_at", "remote_checked_at", "remote_check_error",
+            "last_operation_id", "last_requested_at",
         }
         values = {key: value for key, value in changes.items() if key in allowed}
         values.setdefault("updated_at", utc_now())
@@ -3252,7 +3255,7 @@ class ExternalAlgorithmPublishService:
             "conversion_active": conversion_active,
         }
 
-    def publish(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False) -> Dict[str, Any]:
+    def publish(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False, request_id: str = "") -> Dict[str, Any]:
         with model_delivery_version_fence(
             self.data_dir, project_id, algorithm_id, version_id,
         ):
@@ -3261,9 +3264,10 @@ class ExternalAlgorithmPublishService:
                 algorithm_id=algorithm_id,
                 version_id=version_id,
                 automatic=automatic,
+                request_id=request_id,
             )
 
-    def _publish_under_version_fence(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False) -> Dict[str, Any]:
+    def _publish_under_version_fence(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False, request_id: str = "") -> Dict[str, Any]:
         self._assert_external_enabled()
         algorithm, version = self._algorithm_version(project_id, algorithm_id, version_id)
         self._assert_current_external_identity(algorithm, version)
@@ -3283,6 +3287,12 @@ class ExternalAlgorithmPublishService:
         publication = self._version_publication(
             project_id, algorithm, version, create=True,
         ) or {}
+        if request_id:
+            publication = self.repository.patch_publication(
+                str(publication["publication_key"]),
+                last_operation_id=str(request_id)[:200],
+                last_requested_at=utc_now(),
+            )
         self._assert_publication_reconciled(publication)
         if (
             automatic
@@ -4213,6 +4223,10 @@ def artifact_delivery_quality_projection(
     }
 
 
+class ExternalPublishRequest(BaseModel):
+    request_id: str = ""
+
+
 def external_algorithm_publish_router(
     *,
     data_dir: Path,
@@ -4363,9 +4377,12 @@ def external_algorithm_publish_router(
         return service.select_publication_artifact(project_id,algorithm_id,version_id,**payload.model_dump())
 
     @router.post("/api/v64/external-publish/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/publish")
-    def publish_version(project_id: str, algorithm_id: str, version_id: str):
+    def publish_version(project_id: str, algorithm_id: str, version_id: str, payload: ExternalPublishRequest | None = None):
         get_project(project_id)
-        return service.publish(project_id=project_id, algorithm_id=algorithm_id, version_id=version_id, automatic=False)
+        return service.publish(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+            automatic=False, request_id=payload.request_id if payload else "",
+        )
 
     @router.get("/api/v64/model-artifacts/{artifact_id}/download")
     def download_artifact(artifact_id: str):

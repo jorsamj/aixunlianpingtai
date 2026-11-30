@@ -37,8 +37,8 @@ async function load(){
     const status=await request<Record<string,unknown>>(endpoint,{signal:controller.signal});
     if(controller.signal.aborted)return;
     state.status=status;loaded.value=true;
-    const journal=state.journal as Record<string,unknown>|undefined;const publication=(status.publication as Record<string,unknown>|undefined)||{};const attempts=Number(publication.attempts||0);const beforeAttempts=Number(journal?.beforeAttempts||0);const beforeStatus=String(journal?.beforeStatus||'');const currentStatus=String(publication.status||'');const advanced=attempts>beforeAttempts||(currentStatus==='PUBLISHED'&&beforeStatus!=='PUBLISHED');
-    if(state.uncertain&&status.requires_sync===false&&advanced){clearJournal();state.uncertain=false;state.journal=undefined}
+    const journal=state.journal as Record<string,unknown>|undefined;const publication=(status.publication as Record<string,unknown>|undefined)||{};const operationMatches=!!journal?.requestId&&String(publication.last_operation_id||'')===String(journal.requestId);
+    if(state.uncertain&&status.requires_sync===false&&operationMatches){clearJournal();state.uncertain=false;state.journal=undefined}
     else if(state.awaitingReadback&&status.requires_sync===false){clearJournal();state.awaitingReadback=false;state.message='交付状态已由原发布接口确认'}
   }catch(cause){if(!controller.signal.aborted)state.error=cause instanceof Error?cause.message:'读取交付状态失败'}
   finally{if(!controller.signal.aborted){state.busy='';notify()}}
@@ -49,7 +49,8 @@ async function publish(){
   try{saveJournal()}catch(cause){state.error=cause instanceof Error?cause.message:'交付恢复记录不可用';state.uncertain=true;notify();return}
   state.busy='publishing';state.error='';state.awaitingReadback=true;notify();
   try{
-    await request(`${endpoint}/publish`,{method:'POST',signal:controller.signal});
+    const requestId=String((state.journal as Record<string,unknown>|undefined)?.requestId||'');
+    await request(`${endpoint}/publish`,{method:'POST',signal:controller.signal,body:JSON.stringify({request_id:requestId})});
     state.message='交付请求已返回；最终状态以原发布接口读回为准。';
   }catch(cause){
     state.error=cause instanceof Error?cause.message:'交付请求结果未知；请先核验原发布状态，不会自动重试';
