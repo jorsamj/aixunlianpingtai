@@ -2685,10 +2685,12 @@ def test_history_sync_reuses_a_published_local_version(tmp_path: Path):
         def weight_list_by_version(self, version_id):
             return []
 
-    result = sync_external_history(algorithms_path=path, client=Client(), products=[{"productId": "p1"}], data_dir=data)
+    result = sync_external_history(algorithms_path=path, client=Client(), products=[{"productId": "p1"}], data_dir=data, project_id="p")
     assert result["versions"] == 1
     refreshed = open_algorithm_repository(path).read_one(algorithm_id)
     assert len(refreshed["versions"]) == 1
     assert refreshed["versions"][0]["id"] == "published-local"
     assert refreshed["versions"][0]["external_version_id"] == "v1"
+    assert refreshed["versions"][0]["version_name"] == "local published"
+    assert refreshed["versions"][0].get("source_type") != "EXTERNAL_IMPORT"
     assert refreshed["current_version_id"] == "published-local"

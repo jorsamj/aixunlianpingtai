@@ -1433,32 +1433,55 @@ def _merge_remote_weight_state(
         for row in existing if isinstance(row, Mapping)
     }
     merged: list[Dict[str, Any]] = []
+    seen: set[str] = set()
     for raw in incoming:
         row = dict(raw)
-        previous = local.get(str(row.get("weight_id") or ""))
+        weight_id = str(row.get("weight_id") or "")
+        previous = local.get(weight_id)
         if previous:
+            seen.add(weight_id)
             for key in (
                 "download_status", "artifact_verified", "artifact_id",
                 "local_path", "local_sha256", "downloaded_at",
             ):
                 if key in previous:
                     row[key] = previous[key]
+            for key in (
+                "file_name", "file_path", "file_sha256", "file_size",
+                "image_width", "image_height", "yolo_version", "chip_code",
+                "compute_platform_id", "compute_platform_code", "tags",
+            ):
+                if row.get(key) in (None, "", [], {}) and previous.get(key) not in (None, "", [], {}):
+                    row[key] = previous[key]
             old_sha = str(previous.get("file_sha256") or "")
             new_sha = str(row.get("file_sha256") or "")
             if old_sha and new_sha and old_sha != new_sha:
                 row["download_status"] = "REMOTE_CHANGED"
+            row["remote_visibility"] = "OBSERVED"
         merged.append(row)
+    for weight_id, previous in local.items():
+        if weight_id and weight_id not in seen:
+            preserved = dict(previous)
+            preserved["remote_visibility"] = "UNOBSERVED"
+            merged.append(preserved)
     return merged
 
 
 def _published_local_versions(
-    data_dir: Path | None, provider: str,
+    data_dir: Path | None, provider: str, project_id: str | None,
 ) -> Dict[str, str]:
-    """Map an already-published remote version to its local version id."""
+    """Map an already-published remote version to its local version id.
+
+    Missing store is an explicit empty mapping. An existing but unreadable or
+    schema-incompatible store raises: treating that as "no mapping" could import
+    a duplicate version for an already published local version.
+    """
     if data_dir is None:
         return {}
     database_path = Path(data_dir) / "external_algorithm_publish" / "publications.sqlite3"
     if not database_path.is_file():
+        if database_path.parent.exists():
+            raise RuntimeError("external-publication store is not initialized")
         return {}
     try:
         with sqlite3.connect(
@@ -1467,15 +1490,22 @@ def _published_local_versions(
             rows = database.execute(
                 "SELECT algorithm_id, version_id, external_algo_version_id "
                 "FROM external_version_publications WHERE provider=? "
-                "AND external_algo_version_id<>''",
-                (provider,),
+                "AND project_id=? AND external_algo_version_id<>''",
+                (provider, str(project_id or "")),
             ).fetchall()
-    except sqlite3.Error:
-        return {}
-    return {
-        str(remote): f"{algorithm_id}::{version_id}"
-        for algorithm_id, version_id, remote in rows
-    }
+    except sqlite3.Error as error:
+        raise RuntimeError(f"external-publication mapping unavailable: {error}") from error
+    grouped: Dict[str, set[str]] = {}
+    for algorithm_id, version_id, remote in rows:
+        grouped.setdefault(str(remote), set()).add(
+            f"{algorithm_id}::{version_id}"
+        )
+    conflicts = {remote: values for remote, values in grouped.items() if len(values) > 1}
+    if conflicts:
+        raise RuntimeError(
+            "external-publication mapping conflict: " + repr(sorted(conflicts))
+        )
+    return {remote: next(iter(values)) for remote, values in grouped.items()}
 
 
 def sync_external_history(
@@ -1484,6 +1514,7 @@ def sync_external_history(
     client: Any,
     products: Iterable[Mapping[str, Any]],
     data_dir: Path | None = None,
+    project_id: str | None = None,
     provider: str = PROVIDER_CHANGLIAN,
     synced_at: Optional[str] = None,
     max_versions: int = 5000,
@@ -1501,7 +1532,10 @@ def sync_external_history(
         return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0}
     synced_at = synced_at or utc_now()
     repository = open_algorithm_repository(Path(algorithms_path))
-    published = _published_local_versions(data_dir, provider)
+    try:
+        published = _published_local_versions(data_dir, provider, project_id)
+    except RuntimeError:
+        return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 1, "weights_unknown": 0, "truncated": 0}
     counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0, "weights_unknown": 0, "truncated": 0}
     seen_versions = 0
     seen_weights = 0
@@ -1619,6 +1653,11 @@ def sync_external_history(
                         "external_weights", "external_weight_count",
                     }
                 }
+                if str(current.get("source_type") or "").upper() not in {
+                    "EXTERNAL_IMPORT", "EXTERNAL",
+                }:
+                    for key in ("source_type", "name", "version_name", "version_no"):
+                        remote_only.pop(key, None)
                 if not weights_failed:
                     merged_weights = _merge_remote_weight_state(
                         weights, current.get("external_weights") or [],
@@ -2893,7 +2932,8 @@ class ExternalAlgorithmPlatformService:
             self._update_sync_operation(project_id, str(operation_id), current_phase="history_commit")
             history = sync_external_history(
                 algorithms_path=algorithms_path, client=client, products=products,
-                data_dir=Path(self.data_dir), provider=PROVIDER_CHANGLIAN, synced_at=synced_at,
+                data_dir=Path(self.data_dir), project_id=project_id,
+                provider=PROVIDER_CHANGLIAN, synced_at=synced_at,
             )
 
             counts = {
