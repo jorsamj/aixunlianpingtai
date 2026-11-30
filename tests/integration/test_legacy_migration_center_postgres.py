@@ -24,3 +24,7 @@ def test_combined_u1_u3_migration_runs_on_postgres(pg, tmp_path: Path):
 
     assert result["ok"] is True, result
     assert result["completed"] == 1
+    assert result["acceptance"]["projects_completed"] == 1
+    assert result["acceptance"]["u1_verified"] == 1
+    assert result["acceptance"]["u3_verified"] == 1
+    assert result["acceptance"]["storage_verified"] is True

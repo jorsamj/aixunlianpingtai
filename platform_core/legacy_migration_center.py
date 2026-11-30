@@ -216,6 +216,10 @@ def migrate(
                     **result,
                     "backup": str((backup_dir / "manifest.json").relative_to(data)),
                     "verified": True,
+                    "verification_checks": {
+                        key: bool((value or {}).get("ok"))
+                        for key, value in (comparison.get("checks") or {}).items()
+                    } if u3_owner else {},
                     "backup_databases": len(backup.get("databases") or []),
                     "algorithm": algorithm_result,
                 }
@@ -231,4 +235,15 @@ def migrate(
         "failed": state["failed"],
         "checkpoint": str(checkpoint.relative_to(data)),
         "storage": storage_result,
+        "acceptance": {
+            "projects_completed": len(state["completed"]),
+            "projects_failed": len(state["failed"]),
+            "storage_verified": bool((storage_result or {}).get("verified")),
+            "u1_verified": sum(
+                1 for row in state["completed"].values() if row.get("algorithm")
+            ),
+            "u3_verified": sum(
+                1 for row in state["completed"].values() if row.get("verification_checks")
+            ),
+        },
     }
