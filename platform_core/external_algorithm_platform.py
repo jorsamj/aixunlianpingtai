@@ -1519,8 +1519,23 @@ def _history_cursor_path(data_dir: Path, provider: str, project_id: str) -> Path
     return Path(data_dir) / "external_history_sync" / f"{key}.json"
 
 
-def _read_history_cursor(path: Path, provider: str, project_id: str) -> Optional[Dict[str, Any]]:
-    """Resume state belongs to one provider and project, never to another tenant."""
+def _connection_fingerprint(client: Any) -> str:
+    """Identify the connection/tenant without persisting a credential.
+
+    A cursor from another base URL or account must never be resumed: the remote
+    product/version order belongs to that tenant, not to this one.
+    """
+    base = str(getattr(client, "base_url", "") or "").strip().lower()
+    account = str(getattr(client, "access_key", "") or "").strip()
+    if not base and not account:
+        return ""
+    return hashlib.sha256(f"{base}\n{account}".encode("utf-8")).hexdigest()
+
+
+def _read_history_cursor(
+    path: Path, provider: str, project_id: str, connection_fingerprint: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Resume state belongs to one provider, project and connection."""
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -1532,16 +1547,20 @@ def _read_history_cursor(path: Path, provider: str, project_id: str) -> Optional
         or str(value.get("project_id") or "") != project_id
     ):
         return None
+    if connection_fingerprint and str(value.get("connection_fingerprint") or "") != connection_fingerprint:
+        return None
     return value
 
 
 def _write_history_cursor(
     path: Path, provider: str, project_id: str, product_id: str, version_id: str,
+    connection_fingerprint: str = "",
 ) -> None:
     atomic_write_json(path, {
         "schema": 1,
         "provider": provider,
         "project_id": project_id,
+        "connection_fingerprint": connection_fingerprint,
         "last_product_id": product_id,
         "last_version_id": version_id,
         "updated_at": utc_now(),
@@ -1589,7 +1608,10 @@ def sync_external_history(
         _history_cursor_path(data_dir, provider, project_id)
         if data_dir is not None and project_id else None
     )
-    cursor = _read_history_cursor(cursor_path, provider, project_id) if cursor_path else None
+    cursor = (
+        _read_history_cursor(cursor_path, provider, project_id, _connection_fingerprint(client))
+        if cursor_path else None
+    )
     resume_product = str((cursor or {}).get("last_product_id") or "")
     resume_version = str((cursor or {}).get("last_version_id") or "")
     if resume_product and resume_product not in {_product_id(row) for row in product_rows}:
@@ -1756,7 +1778,10 @@ def sync_external_history(
             break
     if cursor_path is not None:
         if truncated and last_product:
-            _write_history_cursor(cursor_path, provider, project_id, last_product, last_version)
+            _write_history_cursor(
+                cursor_path, provider, project_id, last_product, last_version,
+                _connection_fingerprint(client),
+            )
         elif not truncated:
             _discard_history_cursor(cursor_path)
     counts["truncated"] = 1 if truncated else 0

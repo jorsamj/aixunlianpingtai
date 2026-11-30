@@ -2758,6 +2758,57 @@ def test_history_sync_keeps_every_weight_of_a_partially_reached_version(tmp_path
     assert {row["weight_id"] for row in version["external_weights"]} == {"w0", "w1", "w2"}
 
 
+def test_history_sync_ignores_a_cursor_from_another_connection(tmp_path: Path):
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms, sync_external_history
+    from platform_core.algorithms import save_algorithms
+
+    data = tmp_path / "tenant"
+    path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    mirror_products_to_algorithms(
+        algorithms_path=path,
+        products=[{"productId": "p1", "productName": "a"}, {"productId": "p2", "productName": "b"}],
+        categories=[],
+        analyses_by_product={"p1": [{"analysisId": "a1"}], "p2": [{"analysisId": "a2"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+
+    class TenantClient:
+        base_url = "https://tenant-a.example"
+        access_key = "key-a"
+        calls = []
+
+        def version_list_by_product(self, product_id):
+            self.calls.append(product_id)
+            return {"p1": [{"algoVersionId": "v1"}, {"algoVersionId": "v2"}],
+                    "p2": [{"algoVersionId": "v3"}, {"algoVersionId": "v4"}]}[product_id]
+
+        def weight_list_by_version(self, version_id):
+            return []
+
+    products = [{"productId": "p1"}, {"productId": "p2"}]
+    first = sync_external_history(
+        algorithms_path=path, client=TenantClient(), products=products,
+        data_dir=data, project_id="p", max_versions=2,
+    )
+    assert first["truncated"] == 1
+
+    class OtherTenant(TenantClient):
+        base_url = "https://tenant-b.example"
+        access_key = "key-b"
+
+    other = OtherTenant()
+    second = sync_external_history(
+        algorithms_path=path, client=other, products=products,
+        data_dir=data, project_id="p", max_versions=10,
+    )
+    # A different connection/tenant must start a fresh pass, never resume the
+    # other tenant's position.
+    assert other.calls[0] == "p1"
+    assert second["versions"] == 4 and second["pass_completed"] == 1
+
+
 def test_history_sync_reuses_a_published_local_version(tmp_path: Path):
     import sqlite3
     from platform_core.external_algorithm_platform import PROVIDER_CHANGLIAN, mirror_products_to_algorithms, sync_external_history
