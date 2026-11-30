@@ -24,3 +24,19 @@ def test_migrate_requires_dsn(tmp_path: Path):
     import pytest
     with pytest.raises(ValueError):
         legacy_migration_center.migrate(tmp_path, dsn="", task_id="t1")
+
+
+def test_backup_project_copies_sqlite_databases_consistently(tmp_path: Path):
+    import sqlite3
+    from platform_core.legacy_migration_center import backup_project
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    with sqlite3.connect(project / "materials.sqlite3") as database:
+        database.execute("CREATE TABLE materials (id TEXT PRIMARY KEY)")
+        database.execute("INSERT INTO materials VALUES ('m1')")
+        database.commit()
+    manifest = backup_project(project, tmp_path / "backup")
+    assert manifest["project_id"] == "p1"
+    assert manifest["databases"][0]["database"] == "materials.sqlite3"
+    with sqlite3.connect(tmp_path / "backup" / "materials.sqlite3") as database:
+        assert database.execute("SELECT COUNT(*) FROM materials").fetchone()[0] == 1

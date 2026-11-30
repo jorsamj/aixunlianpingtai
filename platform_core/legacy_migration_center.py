@@ -8,12 +8,37 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
-from .u3_shadow import ensure_schema, export_project_snapshot, import_project_snapshot
+from .u3_shadow import (
+    ensure_schema, export_project_snapshot, import_project_snapshot,
+    read_target_snapshot, reconcile,
+)
 
 MAX_PROJECTS = 500
+BACKUP_DATABASES = ("materials.sqlite3", "annotations.sqlite3", "algorithms.sqlite3", "tasks.sqlite3")
+
+
+def backup_project(project_dir: Path, destination: Path) -> dict[str, Any]:
+    """Consistent SQLite backup of the authoritative databases before import."""
+    destination.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name in BACKUP_DATABASES:
+        source = Path(project_dir) / name
+        if not source.is_file():
+            continue
+        target = destination / name
+        with sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True) as src:
+            with sqlite3.connect(target) as dst:
+                src.backup(dst)
+        rows.append({"database": name, "bytes": target.stat().st_size})
+    manifest = {"project_id": Path(project_dir).name, "databases": rows}
+    (destination / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8",
+    )
+    return manifest
 
 
 def _checkpoint_path(data_dir: Path, task_id: str) -> Path:
@@ -87,12 +112,23 @@ def migrate(
                 continue
             project_dir = data / "projects" / project_id
             try:
+                backup_dir = data / "migration_center" / "backups" / task_id / project_id
+                backup = backup_project(project_dir, backup_dir)
                 snapshot = export_project_snapshot(project_dir, project_id)
                 result = import_project_snapshot(connection, snapshot, mode="full")
+                target = read_target_snapshot(connection, project_id)
+                comparison = reconcile(snapshot, target)
+                if comparison.get("same") is not True:
+                    raise RuntimeError("migration verification mismatch")
             except Exception as error:  # noqa: BLE001 - isolate one project
                 state["failed"][project_id] = str(error)[:1000]
             else:
-                state["completed"][project_id] = result
+                state["completed"][project_id] = {
+                    **result,
+                    "backup": str((backup_dir / "manifest.json").relative_to(data)),
+                    "verified": True,
+                    "backup_databases": len(backup.get("databases") or []),
+                }
                 imported += 1
             checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
