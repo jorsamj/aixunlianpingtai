@@ -64,8 +64,8 @@ class TrainReq(BaseModel):
     algorithm_asset_id: Optional[str] = ""
     base_version_id: Optional[str] = ""
     model: str = "yolo11n.pt"
-    epochs: int = 150
-    imgsz: int = 640
+    epochs: int = 250
+    imgsz: int = 800
     batch: StrictInt = 8
     training_mode: Optional[Literal["quick", "full", "complex", "custom"]] = None
     history_policy: Optional[Literal["new_for_algorithm", "include_history"]] = None
@@ -89,7 +89,7 @@ class TrainReq(BaseModel):
     early_stopping_enabled: bool = False
     time: Optional[float] = None
     precision: Literal["auto", "fp16", "bf16", "fp32"] = "auto"
-    workers: StrictInt = 0
+    workers: StrictInt = 12
     optimizer: str = "auto"
     lr0: float = 0.01
     lrf: float = 0.01
