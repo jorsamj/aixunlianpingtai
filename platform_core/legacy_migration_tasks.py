@@ -34,9 +34,12 @@ class LegacyMigrationHandler:
                 {**state, "stage": "migrating"},
             )
             context.save_checkpoint(state)
+            total = max(1, int(state.get("total") or 0))
+            percent = min(100.0, 100.0 * (int(state.get("completed") or 0) + int(state.get("failed") or 0)) / total)
             context.repository.heartbeat(
                 context.task.task_id, context.lease.lease_token,
-                stage="migrating", current_item=str(state.get("project_id") or ""),
+                progress=percent, stage="migrating",
+                current_item=str(state.get("project_id") or ""),
             )
 
         result: dict[str, Any] = migrate(

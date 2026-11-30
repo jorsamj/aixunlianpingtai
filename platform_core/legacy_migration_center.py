@@ -152,7 +152,7 @@ def migrate(
                 imported += 1
             checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
             if on_progress is not None:
-                on_progress({"project_id": project_id, "completed": len(state["completed"]), "failed": len(state["failed"])})
+                on_progress({"project_id": project_id, "completed": len(state["completed"]), "failed": len(state["failed"]), "total": len(selected)})
     return {
         "ok": not state["failed"],
         "task_id": task_id,
