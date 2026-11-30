@@ -36,3 +36,14 @@ def test_migration_worker_registration(tmp_path: Path):
     registration = resolve_worker_registration(tmp_path, {"migration"})
     assert TaskKind.LEGACY_MIGRATION in registration.handlers
     assert "legacy.migration" in registration.capabilities
+
+
+def test_migration_preflight_rejects_non_postgres_scheme(client, monkeypatch):
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
+    response = client.get("/api/v63/migration-center/preflight")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["configured"] is False
+    assert body["reachable"] is False
+    assert body["schemas"] == {}
+    assert "secret" not in response.text
