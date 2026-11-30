@@ -240,6 +240,15 @@ class StorageConfigurationService:
                         status_code=409,
                         detail=f"存储退役证明无效：{error}",
                     ) from error
+            current = repository.get(source_id)
+            if current is None or int(current.runtime_revision) != int(source.runtime_revision):
+                raise HTTPException(status_code=409, detail="存储源在删除核验期间发生变化，请重新读取")
+            try:
+                confirmed = collect_reference_evidence(source, projects_root=projects_root)
+            except DeleteEvidenceError as error:
+                raise HTTPException(status_code=409, detail=f"存储源删除证据复核失败：{error}") from error
+            if confirmed != references:
+                raise HTTPException(status_code=409, detail="存储源引用在删除核验期间发生变化，请重试")
             try:
                 repository.delete(source_id)
             except StorageSourceOperationBlocked as error:
