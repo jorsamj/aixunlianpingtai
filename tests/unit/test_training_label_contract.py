@@ -1243,3 +1243,21 @@ def test_scope_issue_reports_missing_formal_annotation():
 
     assert issue["issue_type"] == "missing_annotation"
     assert issue["missing_label_codes"] == ["helmet"]
+
+
+def test_explicit_pretrained_base_requires_verified_pt(tmp_path: Path):
+    import pytest
+    from platform_core.training_label_tasks import _iteration_base
+    checkpoint = tmp_path / "history.pt"
+    checkpoint.write_bytes(b"pretrained-pt-bytes")
+    algorithm = {"id": "a", "versions": [
+        {"id": "v1", "version_name": "imported", "pretrained_eligible": True,
+         "pretrained_model_path": str(checkpoint), "training_status": "IMPORTED"},
+    ]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
+    assert previous["id"] == "v1"
+    assert selection["base_selection_reason"] == "explicit_pretrained_version"
+    assert selection["base_model_path"] == str(checkpoint.resolve())
+    algorithm["versions"][0]["pretrained_eligible"] = False
+    with pytest.raises(ValueError):
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")

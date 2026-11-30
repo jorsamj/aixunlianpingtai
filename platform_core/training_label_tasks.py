@@ -12,10 +12,12 @@ from typing import Any, Mapping, Sequence
 from . import training_tasks as base
 from .algorithms import (
     choose_algorithm_iteration_base,
+    is_trainable_version,
     list_algorithms,
     update_algorithm_version,
 )
 from .annotation_repository import AnnotationRepository
+from .errors import PlatformError
 from .task_runtime import ArtifactStore, TaskKind, TaskStatus
 
 
@@ -417,9 +419,57 @@ def _iteration_base(
     algorithm: Mapping[str, Any],
     mother_model: str,
     framework: str,
+    requested_version_id: str = "",
 ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
     framework_value = str(framework or "ultralytics").strip().lower()
     versions = list(algorithm.get("versions") or [])
+    requested = str(requested_version_id or "").strip()
+    if requested:
+        previous = next(
+            (row for row in versions if str(row.get("id") or "") == requested),
+            None,
+        )
+        if previous is None:
+            raise ValueError("指定训练基座版本不存在，请刷新算法列表后重试")
+        pretrained = str(previous.get("pretrained_eligible")) in {"True", "true", "1"}
+        if pretrained:
+            path = str(previous.get("pretrained_model_path") or "").strip()
+            candidate = Path(path).expanduser() if path else None
+            if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":
+                raise ValueError("历史 PT 文件不存在或格式不是 .pt")
+            return previous, {
+                "base_version_id": requested,
+                "base_version_name": str(previous.get("version_name") or requested),
+                "base_model_path": str(candidate.resolve()),
+                "base_model_kind": "pretrained_checkpoint",
+                "base_selection_reason": "explicit_pretrained_version",
+            }
+        if not is_trainable_version(previous, framework_value):
+            raise ValueError("指定版本既不是已验证训练版本，也没有已验证的历史 PT")
+        path = next(
+            (
+                str(previous.get(field) or "").strip()
+                for field in ("best_path", "last_path", "stored_path", "path")
+                if str(previous.get(field) or "").strip()
+            ),
+            "",
+        )
+        candidate = Path(path).expanduser() if path else None
+        if candidate is None or not candidate.is_file():
+            raise PlatformError(
+                "ITERATION_BASE_UNAVAILABLE",
+                "指定训练版本模型不可用",
+                str(previous.get("version_name") or requested),
+                "请恢复该版本的有效模型产物，或改选其他已验证版本。",
+                409,
+            )
+        return previous, {
+            "base_version_id": requested,
+            "base_version_name": str(previous.get("version_name") or requested),
+            "base_model_path": str(candidate.resolve()),
+            "base_model_kind": "train_checkpoint",
+            "base_selection_reason": "explicit_verified_version",
+        }
     selection = choose_algorithm_iteration_base(
         algorithm,
         mother_model,
@@ -538,6 +588,7 @@ def resolve_training_label_contract(
         algorithm,
         mother,
         framework_value,
+        str(payload.get("base_version_id") or ""),
     )
     base_contract = _frozen_base_contract(
         previous,
