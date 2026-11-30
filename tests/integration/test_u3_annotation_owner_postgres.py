@@ -56,7 +56,7 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
     try:
         repository = PostgresAnnotationRepository(project, DSN)
         materials = PostgresMaterialRepository(project, DSN)
-        for material_id in ("m1", "m2", "m3", "m4", "m9"):
+        for material_id in ("m1", "m2", "m3", "m4", "m9", "m5"):
             materials.upsert({"id": material_id, "original_name": f"{material_id}.jpg"})
         first = repository.upsert(
             "m1", [box], annotation_state="annotated", annotation_scope=["fire"],
@@ -117,6 +117,21 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
                 expected_version=0,
                 review_evidence={"reviewed_label_codes": ["fire"]},
             )
+
+        materials.upsert({"id": "m5", "original_name": "m5.jpg", "content_sha256": "a" * 64})
+        written = repository.upsert(
+            "m5", [box], annotation_state="annotated", annotation_scope=["fire"],
+            expected_version=0,
+        )
+        materials.upsert({"id": "m5", "annotation_version": 0, "annotation_hash": ""})
+        repository.repair_candidate_commit_projections([{
+            "image_id": "m5", "version": written["version"],
+            "content_digest": written["content_digest"], "source_sha256": "a" * 64,
+            "summary": {"gt_write_performed": True, "annotation_origin": "ai"},
+        }])
+        repaired = materials.get("m5")
+        assert repaired["annotation_version"] == written["version"]
+        assert repaired["annotation_origin"] == "ai"
 
         with pytest.raises(AnnotationMaterialLifecycleError):
             repository.upsert(

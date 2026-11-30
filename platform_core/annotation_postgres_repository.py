@@ -376,6 +376,47 @@ class PostgresAnnotationRepository:
         )
         materials.patch_annotation_projections(projections)
 
+    def repair_candidate_commit_projections(self, receipts) -> None:
+        """Repair a lost material projection from a verified candidate receipt."""
+        from .annotation_repository import AnnotationRepository
+        from .material_postgres_repository import PostgresMaterialRepository
+
+        writes = {
+            row["image_id"]: row for row in receipts
+            if (row.get("summary") or {}).get("gt_write_performed")
+        }
+        if not writes:
+            return
+        materials = PostgresMaterialRepository(
+            self.project_path, self.dsn, project_id=self.project_id, admission=self.admission,
+        )
+        annotations = self.get_many(list(writes))
+        patches = {}
+        for material in materials.get_many(list(writes)):
+            image_id = str(material["id"])
+            receipt = writes[image_id]
+            annotation = annotations.get(image_id) or {}
+            if (
+                annotation.get("version") != receipt["version"]
+                or annotation.get("content_digest") != receipt["content_digest"]
+                or material.get("content_sha256") != receipt["source_sha256"]
+                or material.get("source_available") is False
+                or material.get("_dataset_delete_claim")
+                or material.get("_material_batch_delete_claim")
+                or (
+                    material.get("annotation_version") == receipt["version"]
+                    and material.get("annotation_hash") == receipt["content_digest"]
+                )
+            ):
+                continue
+            patches[image_id] = AnnotationRepository._material_projection(
+                annotation, material,
+                (receipt.get("summary") or {}).get("annotation_origin"),
+                annotation["updated_at"],
+            )
+        if patches:
+            materials.patch_annotation_projections(patches)
+
     def remove(self, image_ids) -> None:
         ids = list(dict.fromkeys(self._id(value) for value in image_ids))
         if not ids:
