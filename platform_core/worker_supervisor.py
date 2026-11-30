@@ -19,6 +19,7 @@ BACKGROUND_ROLES = (
     "deployment-test",
     "training-prep",
     "external-weights",
+    "migration",
 )
 SUPERVISOR_POLL_SECONDS = 0.25
 

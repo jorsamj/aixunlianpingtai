@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from .legacy_migration_center import migrate
+from .task_runtime import TaskKind
+
+PROGRESS_REF = "progress.json"
+DSN_ENV = "MC_MIGRATION_POSTGRES_DSN"
+
+
+class LegacyMigrationHandler:
+    def __init__(self, data_dir: str | Path) -> None:
+        self.data_dir = Path(data_dir).expanduser().resolve()
+
+    def run(self, context):
+        request = context.artifacts.read_json(
+            context.task.task_id, context.task.payload_ref, default=None,
+        )
+        if not isinstance(request, dict):
+            raise ValueError("migration request is missing")
+        task_id = str(request.get("migration_task_id") or context.task.task_id)
+        project_ids = [str(value) for value in request.get("project_ids") or [] if str(value)]
+        dsn = os.environ.get(DSN_ENV, "")
+        if not dsn:
+            raise ValueError(f"{DSN_ENV} is not configured")
+        if context.cancel_requested():
+            raise InterruptedError("legacy migration cancelled")
+        result: dict[str, Any] = migrate(
+            self.data_dir, dsn=dsn, task_id=task_id,
+            project_ids=project_ids or None,
+        )
+        context.artifacts.atomic_write_json(
+            context.task.task_id, PROGRESS_REF, {**result, "stage": "completed"},
+        )
+        context.save_checkpoint(result)
+        context.repository.heartbeat(
+            context.task.task_id, context.lease.lease_token,
+            stage="completed", current_item=task_id,
+        )
+        return result
+
+
+def worker_registration(data_dir: Path):
+    return {
+        "handlers": {TaskKind.LEGACY_MIGRATION: LegacyMigrationHandler(data_dir)},
+        "capabilities": {"legacy.migration"},
+    }
+
+
+__all__ = ["LegacyMigrationHandler", "PROGRESS_REF", "worker_registration"]

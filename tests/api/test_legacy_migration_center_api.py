@@ -1,0 +1,25 @@
+from pathlib import Path
+
+from platform_core.task_runtime import TaskKind
+from platform_core.worker_registry import resolve_worker_registration
+
+
+def test_migration_center_scan_and_task_api(client):
+    scanned = client.get("/api/v63/migration-center/scan")
+    assert scanned.status_code == 200
+    assert scanned.json()["ok"] is True
+
+    created = client.post("/api/v63/migration-center/tasks", json={"project_ids": []})
+    assert created.status_code == 200, created.text
+    task = created.json()["task"]
+    assert task["kind"] == "LEGACY_MIGRATION"
+
+    status = client.get(f"/api/v63/migration-center/tasks/{task['task_id']}")
+    assert status.status_code == 200
+    assert status.json()["task"]["status"] == "QUEUED"
+
+
+def test_migration_worker_registration(tmp_path: Path):
+    registration = resolve_worker_registration(tmp_path, {"migration"})
+    assert TaskKind.LEGACY_MIGRATION in registration.handlers
+    assert "legacy.migration" in registration.capabilities

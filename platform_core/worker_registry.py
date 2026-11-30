@@ -19,6 +19,7 @@ ROLE_MODULES = {
     "conversion": "platform_core.deployment.conversion_tasks",
     "deployment-test": "platform_core.deployment.inference_tasks",
     "external-weights": "platform_core.external_weight_tasks",
+    "migration": "platform_core.legacy_migration_tasks",
 }
 
 
