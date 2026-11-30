@@ -2958,12 +2958,15 @@ class ExternalAlgorithmPlatformService:
                 total_products=len(products),
                 success_count=len(products),
                 error_count=int(history.get("history_errors") or 0),
-            ) or {
-                **operation,
-                "status": "success",
-                "finished_at": finished_at,
-                "counts": counts,
-            }
+            )
+            if not final:
+                raise PlatformError(
+                    "EXTERNAL_PLATFORM_SYNC_RECEIPT_UNAVAILABLE",
+                    "新畅联同步回执无法持久化",
+                    f"operation={operation_id}",
+                    "请查看后端状态后重新核验同步结果，不要重复执行远端写操作。",
+                    503,
+                )
             self.repository.append_history(final)
             return {"ok": True, "sync": final, "operation": final, "mirror": mirror}
         except Exception as error:
