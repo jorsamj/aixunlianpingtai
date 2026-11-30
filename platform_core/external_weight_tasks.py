@@ -43,10 +43,18 @@ class ExternalWeightDownloadHandler:
                 current_item=str(state.get("current_item") or ""),
             )
 
-        result: dict[str, Any] = service.download_pending_weights(
-            project_id=project_id, limit=limit,
-            on_progress=progress, should_cancel=context.cancel_requested,
-        )
+        totals = {"attempted": 0, "downloaded": 0, "failed": 0, "skipped": 0, "remaining": 0}
+        for _batch in range(5):
+            result = service.download_pending_weights(
+                project_id=project_id, limit=limit,
+                on_progress=progress, should_cancel=context.cancel_requested,
+            )
+            for key in ("attempted", "downloaded", "failed", "skipped"):
+                totals[key] += int(result.get(key) or 0)
+            totals["remaining"] = int(result.get("remaining") or 0)
+            if totals["remaining"] <= 0:
+                break
+        result = {**totals, "checkpoint": result.get("checkpoint", "")}
         context.artifacts.atomic_write_json(
             context.task.task_id, PROGRESS_REF,
             {**result, "stage": "completed"},
