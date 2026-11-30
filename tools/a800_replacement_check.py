@@ -78,6 +78,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "project_database_errors": errors,
         "free_bytes": usage.free,
         "migration_backup_bytes": backup_bytes,
+        "space_sufficient_for_migration_backups": usage.free >= backup_bytes,
         "migration_checkpoint_count": len(checkpoints),
         "migration_latest_checkpoint": latest_checkpoint,
         "migration_dsn_configured": bool(migration_dsn),
@@ -92,6 +93,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
             and not errors
             and not (latest_checkpoint and latest_checkpoint.get("failed"))
             and not (latest_checkpoint and latest_checkpoint.get("error"))
+            and usage.free >= backup_bytes
             and (not migration_dsn or migration_scheme in {"postgres", "postgresql"})
         ),
     }
