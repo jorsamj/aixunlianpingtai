@@ -3138,10 +3138,75 @@ def restore_data_backup(
 # Upgrade entry point
 # ---------------------------------------------------------------------------
 
+MIGRATION_DSN_ENV = "MC_MIGRATION_POSTGRES_DSN"
+
+
+def require_history_migration_dsn() -> str:
+    dsn = os.environ.get(MIGRATION_DSN_ENV, "").strip()
+    scheme = dsn.split(":", 1)[0].lower() if dsn else ""
+    if not dsn or scheme not in {"postgres", "postgresql"}:
+        raise UpgradeRefused(
+            "HISTORY_MIGRATION_DSN_REQUIRED: set "
+            f"{MIGRATION_DSN_ENV} to a PostgreSQL DSN before the history "
+            "migration step"
+        )
+    return dsn
+
+
+def run_history_migration_step(
+    repo: Path, data_dir: Path, backup_dir: Path | None, *,
+    dsn: str | None = None,
+) -> dict:
+    """Run the existing migration-center importer before code is switched.
+
+    The migration center stays the only owner of U1/U2/U3 history import; this
+    step never copies databases itself and never changes which store is
+    authoritative. A failed run refuses the upgrade while the old code runs.
+    """
+    resolved_dsn = dsn or require_history_migration_dsn()
+    repo_root = str(Path(repo).resolve())
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    try:
+        from platform_core.legacy_migration_center import migrate as migrate_history
+    except Exception as error:  # noqa: BLE001 - the operator must see the reason
+        raise UpgradeRefused(
+            f"HISTORY_MIGRATION_UNAVAILABLE: {type(error).__name__}: {error}"
+        ) from error
+    started = datetime.now(timezone.utc)
+    task_id = "upgrade-" + started.strftime("%Y%m%d%H%M%S")
+    result = migrate_history(Path(data_dir), dsn=resolved_dsn, task_id=task_id)
+    report = {
+        "schema": 1,
+        "task_id": task_id,
+        "ran_at": started.isoformat(),
+        "ok": result.get("ok") is True,
+        "result": result,
+    }
+    destination = (
+        Path(backup_dir) / "history_migration.json"
+        if backup_dir is not None
+        else Path(data_dir) / "migration_center" / f"{task_id}.upgrade.json"
+    )
+    _atomic_write_bytes(
+        destination,
+        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8"),
+    )
+    if not report["ok"]:
+        failed = sorted(str(value) for value in (result.get("failed") or {}))
+        raise UpgradeRefused(
+            "HISTORY_MIGRATION_FAILED: "
+            + (", ".join(failed[:10]) or "verification mismatch")
+            + f". The previous code still runs; inspect {destination}"
+        )
+    return {**report, "report_path": str(destination)}
+
+
 def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             acknowledge_no_backup: bool,
             backup_dir: Path | None = None,
-            force_idle: bool = False) -> None:
+            force_idle: bool = False,
+            migrate_history: bool = False) -> None:
     repo = repo.resolve()
     os.umask(0o022)
     if not re.fullmatch(r"[0-9a-f]{40}", target):
@@ -3189,6 +3254,12 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                 "DRY RUN: --apply would create and verify a control-plane "
                 f"database backup in {backup_dir} before switching code."
             )
+        if migrate_history:
+            require_history_migration_dsn()
+            print(
+                "DRY RUN: --apply would run the history migration through the "
+                "migration center after the backup and before switching code."
+            )
         return
     if backup_dir is None:
         if not acknowledge_no_backup:
@@ -3228,6 +3299,13 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             f"forced_reasons={post_stop_activity['forced_reasons']} "
             "(write_silence stays unverified; this is not a consistency claim)."
         )
+        if migrate_history:
+            migration = run_history_migration_step(repo, data_dir, backup)
+            print(
+                "HISTORY MIGRATION: ok=true "
+                f"task={migration['task_id']} "
+                f"report={migration['report_path']}"
+            )
         command("git", "merge", "--ff-only", target, cwd=repo)
         switched = True
         changed = restore_tracked_code_modes(repo)
@@ -3397,7 +3475,13 @@ def main() -> int:
             "Post-stop recheck: after the services stop, runtime activity "
             "(active tasks, unreleased holds, agent heartbeats, worker build "
             "marker) is re-probed and positive evidence fails closed; only the "
-            "explicit --force-idle override records a forced decision."
+            "explicit --force-idle override records a forced decision.\n"
+            "History migration: --run-history-migration runs the existing "
+            "migration-center import after the verified backup and before the "
+            "code switch, using MC_MIGRATION_POSTGRES_DSN. A missing DSN, an "
+            "unavailable importer or a failed/mismatched import refuses the "
+            "upgrade while the previous code keeps running. The step never "
+            "changes which store is authoritative."
         ),
     )
     parser.add_argument("--repo", type=Path, default=Path("/data/platform/aixunlianpingtai"))
@@ -3426,6 +3510,11 @@ def main() -> int:
                         help="with --backup-only/--rollback/--apply upgrade: override active-task/"
                              "resource-hold/agent/build-marker probes; backup.json records forced and "
                              "write_silence stays unverified (no consistency claim)")
+    parser.add_argument("--run-history-migration", action="store_true",
+                        help="with --target: run the migration-center history import after the "
+                             "verified backup and before switching code (requires "
+                             f"{MIGRATION_DSN_ENV}); a failure refuses the upgrade while the "
+                             "previous code keeps running")
     parser.add_argument("--require-idle-only", action="store_true",
                         help="with --backup-only: also refuse when a read-only idleness probe is "
                              "unavailable (unknown is never treated as idle)")
@@ -3487,7 +3576,8 @@ def main() -> int:
             )
         upgrade(args.repo, args.data_dir, args.target, args.apply,
                 args.acknowledge_no_data_backup, backup_dir=args.backup_dir,
-                force_idle=args.force_idle)
+                force_idle=args.force_idle,
+                migrate_history=args.run_history_migration)
         return 0
     except PartialRestoreFailed as exc:
         print(json.dumps(
