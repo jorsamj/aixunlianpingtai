@@ -29,3 +29,15 @@ def test_uat_probe_parses_nvidia_smi_inventory(monkeypatch):
     assert result["status"] == "AVAILABLE"
     assert result["count"] == 2
     assert result["devices"][0]["name"] == "NVIDIA GeForce RTX 4070"
+
+
+def test_uat_probe_requires_expected_gpu_count(tmp_path, monkeypatch):
+    import tools.uat_environment_probe as probe
+    monkeypatch.setattr(probe, "_runtime", lambda: {})
+    monkeypatch.setattr(probe, "_gpu_inventory", lambda: {"status": "AVAILABLE", "count": 2, "devices": []})
+    output = tmp_path / "uat.json"
+    assert probe.main(["--data-dir", str(tmp_path), "--expect-gpus", "2", "--output", str(output)]) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["observed_gpus"] == 2 and report["uat_ready"] is True
+    monkeypatch.setattr(probe, "_gpu_inventory", lambda: {"status": "AVAILABLE", "count": 1, "devices": []})
+    assert probe.main(["--data-dir", str(tmp_path), "--expect-gpus", "2", "--output", str(output)]) == 2

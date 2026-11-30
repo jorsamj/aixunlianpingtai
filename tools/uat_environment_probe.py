@@ -74,6 +74,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--basic-only", action="store_true")
+    parser.add_argument("--expect-gpus", type=int, default=None)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     data_dir = args.data_dir
@@ -97,11 +98,19 @@ def main(argv=None) -> int:
     if not args.basic_only:
         report["runtime"] = _runtime()
         report["gpu"] = _gpu_inventory()
+    expected = args.expect_gpus
+    if expected is not None:
+        observed = int((report.get("gpu") or {}).get("count") or 0)
+        report["expected_gpus"] = expected
+        report["observed_gpus"] = observed
+        report["uat_ready"] = (not args.basic_only) and observed >= expected
     text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
     if args.output:
         args.output.write_text(text + "\n", encoding="utf-8")
     else:
         print(text)
+    if expected is not None and not report.get("uat_ready"):
+        return 2
     return 0
 
 
