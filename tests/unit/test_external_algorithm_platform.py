@@ -2748,3 +2748,33 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         assert (data / batch["checkpoint"]).is_file()
     finally:
         server.shutdown()
+
+
+def test_batch_download_cancels_between_weights_and_keeps_checkpoint(tmp_path: Path):
+    import pytest
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService, mirror_products_to_algorithms
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    data = tmp_path / "data"; path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True); save_algorithms(path, [])
+    mirror_products_to_algorithms(algorithms_path=path, products=[{"productId": "p1", "productName": "p"}], categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]}, synced_at="2026-01-01T00:00:00+00:00")
+    repository = open_algorithm_repository(path)
+    algorithm = next(row for row in repository.read_all() if row.get("external_product_id") == "p1")
+    repository.attach_version(algorithm["id"], {"id": "v1", "external_weights": [
+        {"weight_id": "w1", "file_name": "a.pt", "download_status": "REMOTE_ONLY"},
+        {"weight_id": "w2", "file_name": "b.pt", "download_status": "REMOTE_ONLY"},
+    ]}, make_current=False)
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    service.download_weight = lambda **_kwargs: {"path": str(data / "x.pt"), "sha256": "a" * 64, "size_bytes": 1}
+    calls = {"n": 0}
+    def progress(_state):
+        calls["n"] += 1
+    with pytest.raises(InterruptedError):
+        service.download_pending_weights(
+            project_id="p", limit=5, on_progress=progress,
+            should_cancel=lambda: calls["n"] >= 1,
+        )
+    checkpoint = data / "external_weight_downloads" / "p.json"
+    assert checkpoint.is_file()
+    assert calls["n"] == 1

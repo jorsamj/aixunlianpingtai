@@ -2740,6 +2740,8 @@ class ExternalAlgorithmPlatformService:
         project_id: str,
         limit: int = 20,
         allow_private: bool = False,
+        on_progress: Callable[[Dict[str, Any]], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         repository = open_algorithm_repository(algorithms_path)
@@ -2770,6 +2772,8 @@ class ExternalAlgorithmPlatformService:
                     if completed.get(key) == "DOWNLOADED":
                         summary["skipped"] += 1
                         continue
+                    if should_cancel is not None and should_cancel():
+                        raise InterruptedError("external weight download cancelled")
                     if summary["attempted"] >= int(limit):
                         summary["remaining"] += 1
                         continue
@@ -2782,6 +2786,8 @@ class ExternalAlgorithmPlatformService:
                         )
                         completed[key] = "DOWNLOADED"
                         summary["downloaded"] += 1
+                    except InterruptedError:
+                        raise
                     except Exception as error:
                         completed[key] = f"FAILED: {str(error)[:300]}"
                         summary["failed"] += 1
@@ -2790,6 +2796,8 @@ class ExternalAlgorithmPlatformService:
                                    ensure_ascii=False, indent=2),
                         encoding="utf-8",
                     )
+                    if on_progress is not None:
+                        on_progress({**summary, "current_item": key})
         checkpoint_path.write_text(
             json.dumps({"project_id": project_id, "completed": completed},
                        ensure_ascii=False, indent=2),

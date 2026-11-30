@@ -30,8 +30,22 @@ class ExternalWeightDownloadHandler:
             data_dir=self.data_dir,
             secret_store_factory=lambda: KeyringSecretStore(),
         )
+        def progress(state: dict[str, Any]) -> None:
+            payload = {**state, "stage": "downloading"}
+            context.artifacts.atomic_write_json(
+                context.task.task_id, PROGRESS_REF, payload,
+            )
+            context.save_checkpoint(payload)
+            context.repository.heartbeat(
+                context.task.task_id,
+                context.lease.lease_token,
+                stage="downloading",
+                current_item=str(state.get("current_item") or ""),
+            )
+
         result: dict[str, Any] = service.download_pending_weights(
             project_id=project_id, limit=limit,
+            on_progress=progress, should_cancel=context.cancel_requested,
         )
         context.artifacts.atomic_write_json(
             context.task.task_id, PROGRESS_REF,
