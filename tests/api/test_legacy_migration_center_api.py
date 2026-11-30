@@ -5,6 +5,11 @@ from platform_core.worker_registry import resolve_worker_registration
 
 
 def test_migration_center_scan_and_task_api(client):
+    config = client.get("/api/v63/migration-center/config")
+    assert config.status_code == 200
+    assert config.json()["target"] == "postgresql"
+    assert config.json()["scheme"] in {"", "postgres", "postgresql"}
+
     scanned = client.get("/api/v63/migration-center/scan")
     assert scanned.status_code == 200
     assert scanned.json()["ok"] is True

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -24,6 +25,17 @@ def legacy_migration_center_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v63/migration-center", tags=["migration-center"])
     data = Path(data_dir)
+
+    @router.get("/config")
+    def migration_config():
+        dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
+        scheme = dsn.split(":", 1)[0].lower() if dsn else ""
+        return {
+            "ok": True,
+            "target": "postgresql",
+            "configured": bool(dsn) and scheme in {"postgres", "postgresql"},
+            "scheme": scheme,
+        }
 
     @router.get("/scan")
     def migration_scan():

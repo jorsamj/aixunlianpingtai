@@ -4,7 +4,7 @@ import {request} from './http';
 const props=defineProps<{projectId:string}>();
 interface ScanProject {project_id:string;status:string;owner_revision?:number|null;counts:Record<string,number>;has_data?:boolean;error?:string}
 interface ScanResult {project_count:number;totals:Record<string,number>;projects:ScanProject[];truncated:boolean}
-const scan=ref<ScanResult|null>(null),busy=ref(false),error=ref(''),taskId=ref(''),taskStatus=ref(''),taskStage=ref(''),taskProgress=ref(0),report=ref<Record<string,unknown>|null>(null);
+const scan=ref<ScanResult|null>(null),config=ref<{configured?:boolean;scheme?:string}|null>(null),busy=ref(false),error=ref(''),taskId=ref(''),taskStatus=ref(''),taskStage=ref(''),taskProgress=ref(0),report=ref<Record<string,unknown>|null>(null);
 const cards=computed(()=>{const totals=scan.value?.totals||{};return [
   ['项目',scan.value?.project_count||0],
   ['算法',totals['algorithms.algorithms']||0],
@@ -14,7 +14,7 @@ const cards=computed(()=>{const totals=scan.value?.totals||{};return [
   ['负样本成员',totals['materials.negative_pool_members']||0],
 ];});
 async function cancelTask(){if(!taskId.value||busy.value)return;try{await request(`/api/v63/migration-center/tasks/${encodeURIComponent(taskId.value)}/cancel`,{method:'POST',body:JSON.stringify({})});taskStatus.value='CANCEL_REQUESTED';}catch(cause){error.value=cause instanceof Error?cause.message:'取消失败';}}
-async function loadScan(){busy.value=true;error.value='';try{scan.value=await request<ScanResult>('/api/v63/migration-center/scan');}catch(cause){error.value=cause instanceof Error?cause.message:'扫描失败';}finally{busy.value=false;}}
+async function loadScan(){busy.value=true;error.value='';try{[scan.value,config.value]=await Promise.all([request<ScanResult>('/api/v63/migration-center/scan'),request<{configured?:boolean;scheme?:string}>('/api/v63/migration-center/config')]);}catch(cause){error.value=cause instanceof Error?cause.message:'扫描失败';}finally{busy.value=false;}}
 const acceptance=computed(()=>report.value?.acceptance as Record<string,unknown>|undefined);
 const failedProjects=computed(()=>Object.keys((report.value?.failed as Record<string,string>)||{}));
 function downloadReport(){if(!report.value)return;const blob=new Blob([JSON.stringify(report.value,null,2)],{type:'application/json'});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=`migration-report-${taskId.value||'task'}.json`;link.click();URL.revokeObjectURL(link.href);}
@@ -26,7 +26,7 @@ onMounted(()=>{void loadScan();const saved=localStorage.getItem(taskStorageKey.v
 <template><main class="migration-center"><header><div><h1>历史数据迁移中心</h1><p>项目 {{ projectId }} · SQLite 源数据 → PostgreSQL 投影；原文件与原始数据库保留。</p></div><div class="actions"><el-button :loading="busy" @click="loadScan">扫描历史数据</el-button><el-button type="primary" :loading="busy" @click="start()">开始迁移</el-button></div></header>
  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon/>
  <section class="cards"><article v-for="[label,value] in cards" :key="label"><span>{{ label }}</span><strong>{{ value }}</strong></article></section>
- <el-alert v-if="scan?.truncated" title="项目数量超过单次扫描上限，本次结果不完整。" type="warning" :closable="false"/>
+ <el-alert v-if="config&&!config.configured" title="迁移目标 PostgreSQL 未配置" type="warning" :closable="false">未设置合法的 MC_MIGRATION_POSTGRES_DSN，可以扫描但不能启动迁移；请由运维配置后重试。</el-alert><el-alert v-if="scan?.truncated" title="项目数量超过单次扫描上限，本次结果不完整。" type="warning" :closable="false"/>
  <el-button v-if="taskId&&['QUEUED','RUNNING'].includes(taskStatus)&&!busy" @click="cancelTask">停止迁移</el-button><el-button v-if="report" @click="downloadReport">下载验收报告</el-button><el-button v-if="failedProjects.length&&!busy" @click="start(failedProjects)">重试失败项（{{ failedProjects.length }}）</el-button><section class="task" v-if="taskId"><h2>迁移任务</h2><p>任务 {{ taskId }} · 状态 {{ taskStatus||'创建中' }} · 阶段 {{ taskStage||'等待 Worker' }} · {{ taskProgress.toFixed(0) }}%</p><el-progress :percentage="Math.min(100,taskProgress)" :status="taskStatus==='FAILED'?'exception':taskStatus==='SUCCEEDED'?'success':'active'"/><div v-if="acceptance" class="acceptance"><p>验收：完成项目 {{ acceptance.projects_completed }} · 失败 {{ acceptance.projects_failed }} · U1 {{ acceptance.u1_verified }} · U3 {{ acceptance.u3_verified }} · 存储 {{ acceptance.storage_verified?'已核验':'未核验' }}</p></div><pre v-if="report">{{ JSON.stringify(report,null,2) }}</pre></section>
  <section class="domains"><h2>数据域</h2><el-table :data="scan?.projects||[]" empty-text="没有可扫描项目"><el-table-column prop="project_id" label="项目" min-width="180"/><el-table-column prop="status" label="状态" width="100"/><el-table-column label="素材" width="100"><template #default="{row}">{{ row.counts['materials.materials']||0 }}</template></el-table-column><el-table-column label="正式标注" width="110"><template #default="{row}">{{ row.counts['annotations.annotations']||0 }}</template></el-table-column><el-table-column label="负样本" width="100"><template #default="{row}">{{ row.counts['materials.negative_pool_members']||0 }}</template></el-table-column><el-table-column prop="error" label="异常" min-width="220"/></el-table></section>
 </main></template>
