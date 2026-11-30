@@ -9,7 +9,9 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import socket
+import time
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
@@ -21,6 +23,8 @@ ALLOWED_SUFFIXES = {
     ".pdmodel", ".pdparams", ".paddle", ".zip", ".tar", ".gz",
 }
 CHUNK_SIZE = 1024 * 1024
+CHECKPOINT_SCHEMA = 1
+LOCK_STALE_SECONDS = 6 * 60 * 60
 
 
 class WeightDownloadError(RuntimeError):
@@ -74,6 +78,66 @@ def _write_status(path: Path, value: Mapping[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _url_identity(url: str) -> str:
+    """Bind a partial file to its object without persisting the signed URL."""
+    return hashlib.sha256(str(url).encode("utf-8")).hexdigest()
+
+
+def _parse_content_range(value: str) -> tuple[int, int, int] | None:
+    match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", str(value or "").strip())
+    if not match:
+        return None
+    start, end, total = (int(part) for part in match.groups())
+    if end < start or total <= end:
+        return None
+    return start, end, total
+
+
+def _discard(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise WeightDownloadError(f"cannot remove stale download state: {error}") from error
+
+
+def _acquire_lock(path: Path) -> None:
+    """One writer per weight; a stale lock from a dead process may be reclaimed."""
+    for attempt in range(2):
+        try:
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if attempt:
+                raise WeightDownloadError("weight download is already in progress")
+            try:
+                age = time.time() - path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age < LOCK_STALE_SECONDS:
+                raise WeightDownloadError("weight download is already in progress")
+            _discard(path)
+            continue
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(str(os.getpid()))
+        return
+
+
+def _release_lock(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
 def download_weight(
     *,
     data_dir: Path,
@@ -86,8 +150,9 @@ def download_weight(
     """Download one weight into a staging directory with resumable evidence.
 
     The destination is deterministic per weight id. A complete local file with a
-    matching remote SHA (when present) is reused; otherwise a partial file is
-    resumed with an HTTP Range request.
+    matching remote SHA (when present) is reused. A partial file is resumed only
+    when the server proves the same object with a matching ``Content-Range`` and
+    an ``If-Range`` validator; otherwise the transfer restarts from zero.
     """
     weight_id = str(weight.get("weight_id") or "").strip()
     file_name = str(weight.get("file_name") or "").strip()
@@ -101,7 +166,9 @@ def download_weight(
     root = Path(data_dir) / "external_weight_downloads" / weight_id
     target = root / f"weight{suffix}"
     part = root / f"weight{suffix}.part"
+    checkpoint_path = root / f"weight{suffix}.part.json"
     status_path = root / "status.json"
+    lock_path = root / "download.lock"
     root.mkdir(parents=True, exist_ok=True)
 
     if target.is_file():
@@ -122,62 +189,192 @@ def download_weight(
             _write_status(status_path, status)
             return status
 
-    offset = part.stat().st_size if part.is_file() else 0
-    if max_bytes and offset > max_bytes:
-        raise WeightDownloadError("partial weight file exceeds the configured limit")
-    headers = {"Range": f"bytes={offset}-"} if offset else {}
+    url_id = _url_identity(safe_url)
+    _acquire_lock(lock_path)
     try:
-        response = requests.get(
-            safe_url, stream=True, timeout=timeout, headers=headers,
-            allow_redirects=False,
-        )
-    except requests.RequestException as error:
-        raise WeightDownloadError(f"weight download request failed: {error}") from error
-    with response:
-        if response.status_code not in {200, 206}:
-            raise WeightDownloadError(f"weight download failed with HTTP {response.status_code}")
-        mode = "ab" if offset and response.status_code == 206 else "wb"
-        if mode == "wb":
-            offset = 0
-        declared = int(response.headers.get("Content-Length") or 0)
-        if mode == "ab" and declared:
-            declared += offset
-        if max_bytes and declared > max_bytes:
-            raise WeightDownloadError("weight file exceeds the configured size limit")
-        written = offset
-        digest = hashlib.sha256()
-        if mode == "ab":
-            with part.open("rb") as existing:
-                for chunk in iter(lambda: existing.read(CHUNK_SIZE), b""):
+        checkpoint = _read_json(checkpoint_path)
+        if checkpoint is not None and not _checkpoint_matches(
+            checkpoint,
+            weight_id=weight_id,
+            url_id=url_id,
+            remote_sha=remote_sha,
+            expected_size=expected_size,
+        ):
+            checkpoint = None
+            _discard(checkpoint_path)
+        if not part.is_file():
+            checkpoint = None
+            _discard(checkpoint_path)
+        elif checkpoint is None:
+            # A partial file without a trustworthy checkpoint cannot be resumed.
+            _discard(part)
+        offset = part.stat().st_size if part.is_file() else 0
+        if max_bytes and offset > max_bytes:
+            raise WeightDownloadError("partial weight file exceeds the configured limit")
+
+        headers: dict[str, str] = {}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+            validator = str(
+                (checkpoint or {}).get("etag")
+                or (checkpoint or {}).get("last_modified")
+                or ""
+            )
+            if validator:
+                headers["If-Range"] = validator
+        try:
+            response = requests.get(
+                safe_url, stream=True, timeout=timeout, headers=headers,
+                allow_redirects=False,
+            )
+        except requests.RequestException as error:
+            raise WeightDownloadError(f"weight download request failed: {error}") from error
+
+        with response:
+            status_code = response.status_code
+            if status_code == 416:
+                _discard(part)
+                _discard(checkpoint_path)
+                raise WeightDownloadError(
+                    "weight server rejected the partial range; retry the download"
+                )
+            if status_code not in {200, 206}:
+                raise WeightDownloadError(
+                    f"weight download failed with HTTP {status_code}"
+                )
+            response_etag = str(response.headers.get("ETag") or "")
+            response_modified = str(response.headers.get("Last-Modified") or "")
+            total_bytes = 0
+            if status_code == 206:
+                if not offset or checkpoint is None:
+                    _discard(part)
+                    _discard(checkpoint_path)
+                    raise WeightDownloadError(
+                        "weight server returned a partial body without a resumable local file"
+                    )
+                parsed = _parse_content_range(
+                    str(response.headers.get("Content-Range") or "")
+                )
+                if parsed is None:
+                    _discard(part)
+                    _discard(checkpoint_path)
+                    raise WeightDownloadError(
+                        "weight server returned no usable Content-Range"
+                    )
+                start, _end, total_bytes = parsed
+                if start != offset:
+                    _discard(part)
+                    _discard(checkpoint_path)
+                    raise WeightDownloadError(
+                        "weight partial range does not start at the local offset"
+                    )
+                recorded_total = int(checkpoint.get("total_bytes") or 0)
+                if expected_size and total_bytes != expected_size:
+                    _discard(part)
+                    _discard(checkpoint_path)
+                    raise WeightDownloadError(
+                        "weight object size changed since the partial download"
+                    )
+                if recorded_total and recorded_total != total_bytes:
+                    _discard(part)
+                    _discard(checkpoint_path)
+                    raise WeightDownloadError(
+                        "weight object identity changed since the partial download"
+                    )
+                recorded_etag = str(checkpoint.get("etag") or "")
+                if recorded_etag and response_etag and recorded_etag != response_etag:
+                    _discard(part)
+                    _discard(checkpoint_path)
+                    raise WeightDownloadError(
+                        "weight object ETag changed since the partial download"
+                    )
+                mode = "ab"
+                etag = response_etag or recorded_etag
+                modified = response_modified or str(checkpoint.get("last_modified") or "")
+            else:
+                # A full body means the object changed or ranges are unsupported;
+                # never append it to bytes from a different version.
+                mode = "wb"
+                offset = 0
+                total_bytes = int(response.headers.get("Content-Length") or 0)
+                etag = response_etag
+                modified = response_modified
+            declared = total_bytes or int(response.headers.get("Content-Length") or 0)
+            if max_bytes and declared > max_bytes:
+                raise WeightDownloadError("weight file exceeds the configured size limit")
+            _write_status(checkpoint_path, {
+                "schema": CHECKPOINT_SCHEMA, "weight_id": weight_id,
+                "file_name": file_name, "url_sha256": url_id, "etag": etag,
+                "last_modified": modified, "total_bytes": total_bytes,
+                "size_bytes": offset, "remote_sha256": remote_sha,
+                "expected_size": expected_size,
+            })
+            written = offset
+            digest = hashlib.sha256()
+            if mode == "ab":
+                with part.open("rb") as existing:
+                    for chunk in iter(lambda: existing.read(CHUNK_SIZE), b""):
+                        digest.update(chunk)
+            with part.open(mode) as stream:
+                for chunk in response.iter_content(CHUNK_SIZE):
+                    if not chunk:
+                        continue
+                    written += len(chunk)
+                    if max_bytes and written > max_bytes:
+                        raise WeightDownloadError(
+                            "weight file exceeds the configured size limit"
+                        )
                     digest.update(chunk)
-        with part.open(mode) as stream:
-            for chunk in response.iter_content(CHUNK_SIZE):
-                if not chunk:
-                    continue
-                written += len(chunk)
-                if max_bytes and written > max_bytes:
-                    raise WeightDownloadError("weight file exceeds the configured size limit")
-                digest.update(chunk)
-                stream.write(chunk)
-            stream.flush()
-            os.fsync(stream.fileno())
-    local_sha = digest.hexdigest()
-    if expected_size and written != expected_size:
-        raise WeightDownloadError(
-            f"weight size mismatch: expected {expected_size}, got {written}"
-        )
-    if remote_sha and local_sha != remote_sha:
-        raise WeightDownloadError(
-            f"weight SHA256 mismatch: remote {remote_sha}, local {local_sha}"
-        )
-    os.replace(part, target)
-    status = {
-        "weight_id": weight_id, "status": "DOWNLOADED", "file_name": file_name,
-        "path": str(target), "sha256": local_sha, "size_bytes": written,
-        "remote_sha256": remote_sha,
-        "remote_sha256_verified": bool(remote_sha),
-        "remote_sha256_missing": not remote_sha,
-        "source_host": urlparse(safe_url).hostname,
-    }
-    _write_status(status_path, status)
-    return status
+                    stream.write(chunk)
+                stream.flush()
+                os.fsync(stream.fileno())
+        local_sha = digest.hexdigest()
+        if total_bytes and written != total_bytes:
+            raise WeightDownloadError(
+                f"weight transfer incomplete: expected {total_bytes}, got {written}"
+            )
+        if expected_size and written != expected_size:
+            _discard(part)
+            _discard(checkpoint_path)
+            raise WeightDownloadError(
+                f"weight size mismatch: expected {expected_size}, got {written}"
+            )
+        if remote_sha and local_sha != remote_sha:
+            _discard(part)
+            _discard(checkpoint_path)
+            raise WeightDownloadError(
+                f"weight SHA256 mismatch: remote {remote_sha}, local {local_sha}"
+            )
+        os.replace(part, target)
+        _discard(checkpoint_path)
+        status = {
+            "weight_id": weight_id, "status": "DOWNLOADED", "file_name": file_name,
+            "path": str(target), "sha256": local_sha, "size_bytes": written,
+            "remote_sha256": remote_sha,
+            "remote_sha256_verified": bool(remote_sha),
+            "remote_sha256_missing": not remote_sha,
+            "source_host": urlparse(safe_url).hostname,
+        }
+        _write_status(status_path, status)
+        return status
+    finally:
+        _release_lock(lock_path)
+
+
+def _checkpoint_matches(
+    checkpoint: Mapping[str, Any],
+    *,
+    weight_id: str,
+    url_id: str,
+    remote_sha: str,
+    expected_size: int,
+) -> bool:
+    """A resume checkpoint must belong to this weight, URL and object identity."""
+    if str(checkpoint.get("weight_id") or "") != weight_id:
+        return False
+    if str(checkpoint.get("url_sha256") or "") != url_id:
+        return False
+    if str(checkpoint.get("remote_sha256") or "") != remote_sha:
+        return False
+    recorded_size = int(checkpoint.get("expected_size") or 0)
+    return not (expected_size and recorded_size and recorded_size != expected_size)
