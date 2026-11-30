@@ -2734,6 +2734,69 @@ class ExternalAlgorithmPlatformService:
         }
 
 
+    def download_pending_weights(
+        self,
+        *,
+        project_id: str,
+        limit: int = 20,
+        allow_private: bool = False,
+    ) -> Dict[str, Any]:
+        algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
+        repository = open_algorithm_repository(algorithms_path)
+        checkpoint_path = self.data_dir / "external_weight_downloads" / f"{project_id}.json"
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        completed: Dict[str, str] = {}
+        if checkpoint_path.is_file():
+            try:
+                completed = dict(json.loads(checkpoint_path.read_text(encoding="utf-8")).get("completed") or {})
+            except (OSError, ValueError):
+                completed = {}
+        summary = {"attempted": 0, "downloaded": 0, "failed": 0, "skipped": 0, "remaining": 0}
+        for algorithm in repository.read_all():
+            algorithm_id = str(algorithm.get("id") or "")
+            for version in algorithm.get("versions") or []:
+                if not isinstance(version, Mapping):
+                    continue
+                version_id = str(version.get("id") or "")
+                for weight in version.get("external_weights") or []:
+                    if not isinstance(weight, Mapping):
+                        continue
+                    weight_id = str(weight.get("weight_id") or "")
+                    key = f"{algorithm_id}::{version_id}::{weight_id}"
+                    if not weight_id or weight.get("download_status") == "DOWNLOADED" or weight.get("artifact_id"):
+                        summary["skipped"] += 1
+                        completed[key] = "DOWNLOADED"
+                        continue
+                    if completed.get(key) == "DOWNLOADED":
+                        summary["skipped"] += 1
+                        continue
+                    if summary["attempted"] >= int(limit):
+                        summary["remaining"] += 1
+                        continue
+                    summary["attempted"] += 1
+                    try:
+                        self.download_weight(
+                            project_id=project_id, algorithm_id=algorithm_id,
+                            version_id=version_id, weight_id=weight_id,
+                            allow_private=allow_private,
+                        )
+                        completed[key] = "DOWNLOADED"
+                        summary["downloaded"] += 1
+                    except Exception as error:
+                        completed[key] = f"FAILED: {str(error)[:300]}"
+                        summary["failed"] += 1
+                    checkpoint_path.write_text(
+                        json.dumps({"project_id": project_id, "completed": completed},
+                                   ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+        checkpoint_path.write_text(
+            json.dumps({"project_id": project_id, "completed": completed},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return {"ok": True, **summary, "checkpoint": str(checkpoint_path.relative_to(self.data_dir))}
+
     def external_weights(
         self, *, project_id: str, algorithm_id: str, version_id: str,
     ) -> list[Dict[str, Any]]:
@@ -3467,6 +3530,11 @@ def external_algorithm_platform_router(
     def readiness(project_id: str = Query(..., min_length=1)):
         get_project(project_id)
         return service.readiness(algorithms_path=algorithms_file(project_id))
+
+    @router.post("/projects/{project_id}/external-weights/download-pending")
+    def download_pending_weights(project_id: str, limit: int = Query(default=20, ge=1, le=100)):
+        get_project(project_id)
+        return service.download_pending_weights(project_id=project_id, limit=limit)
 
     @router.get("/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/external-weights")
     def external_weights(project_id: str, algorithm_id: str, version_id: str):

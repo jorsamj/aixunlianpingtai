@@ -2737,5 +2737,14 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         listed = service.external_weights(project_id="p", algorithm_id=algorithm["id"], version_id="v1")
         assert listed[0]["download_status"] == "DOWNLOADED"
         assert listed[0]["artifact_id"] == result["weight"]["artifact_id"]
+        repository.patch_version(algorithm["id"], "v1", {"external_weights": [listed[0], {
+            "weight_id": "w2", "file_name": "second.pt",
+            "file_path": f"http://127.0.0.1:{server.server_port}/second.pt",
+            "file_size": len(payload), "file_sha256": hashlib.sha256(payload).hexdigest(),
+            "download_status": "REMOTE_ONLY",
+        }]}, now="2026-01-02T00:00:00+00:00")
+        batch = service.download_pending_weights(project_id="p", limit=1, allow_private=True)
+        assert batch["downloaded"] == 1 and batch["skipped"] == 1
+        assert (data / batch["checkpoint"]).is_file()
     finally:
         server.shutdown()
