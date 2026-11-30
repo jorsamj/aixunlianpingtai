@@ -80,10 +80,20 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert [row["id"] for row in repository.list_page({"split": "val"})] == ["m2"]
         assert [row["id"] for row in repository.list_page({"processing_status": "unprocessed"})] == ["m3"]
 
-        repository.patch({"m1": {"split": "val"}})
-        assert repository.get("m1")["split"] == "val"
+        # A partial upsert merges with the stored payload instead of replacing it.
+        partial = repository.upsert({"id": "m1", "split": "val"})
+        assert partial["original_name"] == "fire.jpg"
+        assert partial["split"] == "val"
+        assert repository.get("m1")["processing_status"] == "processed"
 
-        assert repository.remove(["m3"]) == 1
+        repository.patch({"m1": {"dataset_id": "review"}})
+        refreshed = repository.get("m1")
+        assert refreshed["dataset_id"] == "review"
+        assert refreshed["original_name"] == "fire.jpg"
+
+        removed = repository.remove(["m3"])
+        assert [row["id"] for row in removed] == ["m3"]
+        assert removed[0]["original_name"] == "other.jpg"
         snapshot = repository.read()
         assert {row["id"] for row in snapshot.rows} == {"m1", "m2"}
         assert repository.summary()["total"] == 2

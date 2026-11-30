@@ -57,13 +57,23 @@ class PostgresMaterialRepository:
 
     # -- reads ------------------------------------------------------------
     def read(self) -> MaterialSnapshot:
-        with closing(self._connect()) as connection, connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s ORDER BY created_at, id",
-                (self.project_id,),
-            )
-            rows = [material_from_postgres(row) for row in cursor.fetchall()]
-        return MaterialSnapshot(revision=self.current_revision(), rows=rows)
+        # Rows and revision must come from one consistent snapshot.
+        with closing(self._connect()) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"SELECT revision FROM {SCHEMA}.store_revision WHERE project_id=%s AND store=%s",
+                    (self.project_id, "materials"),
+                )
+                revision_row = cursor.fetchone()
+                cursor.execute(
+                    f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s ORDER BY created_at, id",
+                    (self.project_id,),
+                )
+                rows = [material_from_postgres(row) for row in cursor.fetchall()]
+            connection.commit()
+        revision = int(revision_row["revision"] or 0) if revision_row else 0
+        return MaterialSnapshot(revision=revision, rows=rows)
 
     def get(self, image_id: str) -> dict[str, Any] | None:
         rows = self.get_many([image_id])
@@ -206,25 +216,41 @@ class PostgresMaterialRepository:
         rows = [material_postgres_row(self.project_id, row) for row in records if isinstance(row, Mapping)]
         if not rows:
             return []
+        persisted: list[dict[str, Any]] = []
         with closing(self._connect()) as connection, connection.cursor() as cursor:
             for row in rows:
+                # A partial record must merge with the stored payload exactly like
+                # the SQLite owner: existing fields survive, incoming fields win.
                 cursor.execute(
                     f"INSERT INTO {SCHEMA}.material(project_id,id,filename,storage_source_id,storage_type,object_key,"
                     "content_sha256,size_bytes,etag,processing_status,box_count,annotated,created_at,updated_at,payload) "
                     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) "
-                    "ON CONFLICT (project_id,id) DO UPDATE SET filename=EXCLUDED.filename, storage_source_id=EXCLUDED.storage_source_id, "
-                    "storage_type=EXCLUDED.storage_type, object_key=EXCLUDED.object_key, content_sha256=EXCLUDED.content_sha256, "
-                    "size_bytes=EXCLUDED.size_bytes, etag=EXCLUDED.etag, processing_status=EXCLUDED.processing_status, "
-                    "box_count=EXCLUDED.box_count, annotated=EXCLUDED.annotated, updated_at=EXCLUDED.updated_at, payload=EXCLUDED.payload",
+                    "ON CONFLICT (project_id,id) DO UPDATE SET payload = "
+                    + SCHEMA + ".material.payload || EXCLUDED.payload "
+                    "RETURNING *",
                     (row["project_id"], row["id"], row["filename"], row["storage_source_id"], row["storage_type"],
                      row["object_key"], row["content_sha256"], row["size_bytes"], row["etag"], row["processing_status"],
                      row["box_count"], row["annotated"], row["created_at"], row["updated_at"],
                      json.dumps(row["payload"], ensure_ascii=False, default=str)),
                 )
-                self._write_labels(cursor, row["id"], row["payload"])
+                merged = material_from_postgres(cursor.fetchone())
+                merged["id"] = row["id"]
+                merged_row = material_postgres_row(self.project_id, merged)
+                cursor.execute(
+                    f"UPDATE {SCHEMA}.material SET filename=%s, storage_source_id=%s, storage_type=%s, object_key=%s, "
+                    "content_sha256=%s, size_bytes=%s, etag=%s, processing_status=%s, box_count=%s, annotated=%s, "
+                    "created_at=%s, updated_at=%s WHERE project_id=%s AND id=%s",
+                    (merged_row["filename"], merged_row["storage_source_id"], merged_row["storage_type"],
+                     merged_row["object_key"], merged_row["content_sha256"], merged_row["size_bytes"],
+                     merged_row["etag"], merged_row["processing_status"], merged_row["box_count"],
+                     merged_row["annotated"], merged_row["created_at"], merged_row["updated_at"],
+                     self.project_id, merged_row["id"]),
+                )
+                self._write_labels(cursor, merged_row["id"], merged)
+                persisted.append(merged)
             self._bump_revision(cursor)
             connection.commit()
-        return [row["payload"] for row in rows]
+        return persisted
 
     def patch(self, patches: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         if not patches:
@@ -256,13 +282,23 @@ class PostgresMaterialRepository:
             connection.commit()
         return updated
 
-    def remove(self, image_ids: Iterable[str]) -> int:
-        ids = [str(value) for value in image_ids if str(value or "").strip()]
+    def remove(self, image_ids: Iterable[str]) -> list[dict[str, Any]]:
+        """Delete materials and return their removed payloads (SQLite contract)."""
+        ids = list(dict.fromkeys(str(value) for value in image_ids if str(value or "").strip()))
         if not ids:
-            return 0
+            return []
         with closing(self._connect()) as connection, connection.cursor() as cursor:
-            cursor.execute(f"DELETE FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s)", (self.project_id, ids))
-            removed = int(cursor.rowcount or 0)
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s) FOR UPDATE",
+                (self.project_id, ids),
+            )
+            by_id = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
+            if not by_id:
+                return []
+            cursor.execute(
+                f"DELETE FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s)",
+                (self.project_id, list(by_id)),
+            )
             self._bump_revision(cursor)
             connection.commit()
-        return removed
+        return [by_id[value] for value in ids if value in by_id]
