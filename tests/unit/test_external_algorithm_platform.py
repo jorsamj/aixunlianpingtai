@@ -2734,5 +2734,8 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         assert (data / result["weight"]["local_path"]).is_file()
         assert result["weight"]["artifact_id"].startswith("ext_")
         assert result["weight"]["storage_status"] in {"PENDING", "UPLOADED"}
+        listed = service.external_weights(project_id="p", algorithm_id=algorithm["id"], version_id="v1")
+        assert listed[0]["download_status"] == "DOWNLOADED"
+        assert listed[0]["artifact_id"] == result["weight"]["artifact_id"]
     finally:
         server.shutdown()

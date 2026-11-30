@@ -2734,6 +2734,22 @@ class ExternalAlgorithmPlatformService:
         }
 
 
+    def external_weights(
+        self, *, project_id: str, algorithm_id: str, version_id: str,
+    ) -> list[Dict[str, Any]]:
+        algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
+        algorithm = open_algorithm_repository(algorithms_path).read_one(str(algorithm_id))
+        if not isinstance(algorithm, dict):
+            raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id), "请刷新算法列表。", 404)
+        version = next(
+            (row for row in algorithm.get("versions", [])
+             if isinstance(row, Mapping) and str(row.get("id")) == str(version_id)),
+            None,
+        )
+        if version is None:
+            raise PlatformError("ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在", str(version_id), "请刷新版本列表。", 404)
+        return [dict(row) for row in version.get("external_weights") or [] if isinstance(row, Mapping)]
+
     def download_weight(
         self,
         *,
@@ -3451,6 +3467,13 @@ def external_algorithm_platform_router(
     def readiness(project_id: str = Query(..., min_length=1)):
         get_project(project_id)
         return service.readiness(algorithms_path=algorithms_file(project_id))
+
+    @router.get("/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/external-weights")
+    def external_weights(project_id: str, algorithm_id: str, version_id: str):
+        get_project(project_id)
+        return {"ok": True, "items": service.external_weights(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+        )}
 
     @router.post("/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/weights/{weight_id}/download")
     def download_external_weight(
