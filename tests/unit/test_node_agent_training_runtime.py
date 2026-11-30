@@ -1085,16 +1085,17 @@ def test_training_object_model_is_downloaded_before_worker(tmp_path):
 def test_training_cancellation_kills_worker_and_never_publishes_success(tmp_path):
     current, downloads = training_lease(tmp_path)
     transfer = FakeTransferSession(downloads)
-    client = FakeControlClient(
-        transfer,
-        cancel_at_heartbeat=7,
-    )
+    client = FakeControlClient(transfer)
     runner, runtime_root, _workdirs = build_runner(
         tmp_path,
         client,
         transfer,
         sleep_seconds=10,
     )
+    # Cancel only after the worker has actually started. Wall-clock heartbeat
+    # counts can expire before Windows has spawned Python, which made this test
+    # assert a marker for a worker that was never started.
+    client.cancel_when = lambda: (runtime_root / "started.marker").is_file()
 
     started = time.monotonic()
     outcome = runner.run(current)
