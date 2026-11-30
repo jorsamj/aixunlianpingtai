@@ -496,6 +496,19 @@ def test_delete_requires_complete_cross_domain_evidence():
         )
     assert getattr(referenced.value, "code", "") == "STORAGE_SOURCE_DELETE_STILL_REFERENCED"
 
+    with pytest.raises(Exception) as publication:
+        repository._require_delete_evidence(
+            {
+                **identity,
+                "source_revision": 1,
+                "material_references": 0,
+                "artifact_references": 0,
+                "publication_references": 1,
+                "physical_retirement": {"status": "RETIRED", "proof": "x"},
+            }
+        )
+    assert getattr(publication.value, "code", "") == "STORAGE_SOURCE_DELETE_STILL_REFERENCED"
+
     # Objects not proven retired (zero references is not proof).
     with pytest.raises(Exception) as unproven:
         repository._require_delete_evidence(
