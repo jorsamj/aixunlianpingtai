@@ -83,7 +83,7 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path):
     import torch
     from ultralytics import YOLO
     input_meta = session.get_inputs()[0]
-    tensor = np.zeros(input_meta.shape, dtype=np.float32)
+    tensor = np.random.default_rng(0).standard_normal(input_meta.shape).astype(np.float32)
     onnx_output = session.run(None, {input_meta.name: tensor})[0]
     pt_model = YOLO(str(checkpoint)).model.eval()
     with torch.no_grad():
@@ -94,3 +94,9 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path):
     assert onnx_output.shape == pt_array.shape, (onnx_output.shape, pt_array.shape)
     assert np.isfinite(onnx_output).all()
     assert float(np.max(np.abs(onnx_output - pt_array))) <= 0.05
+    from ultralytics.utils.nms import non_max_suppression
+    pt_det = non_max_suppression(torch.from_numpy(pt_array), conf_thres=0.05, iou_thres=0.7)[0]
+    onnx_det = non_max_suppression(torch.from_numpy(onnx_output), conf_thres=0.05, iou_thres=0.7)[0]
+    assert onnx_det.shape == pt_det.shape, (onnx_det.shape, pt_det.shape)
+    if pt_det.numel():
+        assert np.allclose(onnx_det.cpu().numpy(), pt_det.cpu().numpy(), atol=1e-2)
