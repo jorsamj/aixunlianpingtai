@@ -2608,3 +2608,52 @@ def test_history_sync_imports_versions_and_weights_idempotently(tmp_path: Path):
     assert imported["artifact_verified"] is True
     assert imported["external_weights"][0]["download_status"] == "DOWNLOADED"
     assert imported["external_weights"][0]["artifact_id"] == "artifact-1"
+
+
+def test_history_weight_failure_preserves_previous_weights(tmp_path: Path):
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms, sync_external_history
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    path = tmp_path / "history-failure" / "algorithms.json"
+    path.parent.mkdir(parents=True); save_algorithms(path, [])
+    mirror_products_to_algorithms(algorithms_path=path, products=[{"productId": "p1", "productName": "p"}], categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]}, synced_at="2026-01-01T00:00:00+00:00")
+
+    class Client:
+        fail = False
+        def version_list_by_product(self, product_id):
+            return [{"algoVersionId": "v1", "versionNo": "1"}]
+        def weight_list_by_version(self, version_id):
+            if self.fail:
+                raise RuntimeError("upstream 503")
+            return [{"weightId": "w1", "algoVersionId": "v1", "fileName": "m.pt"}]
+
+    client = Client()
+    sync_external_history(algorithms_path=path, client=client, products=[{"productId": "p1"}], synced_at="2026-01-01T00:00:00+00:00")
+    client.fail = True
+    second = sync_external_history(algorithms_path=path, client=client, products=[{"productId": "p1"}], synced_at="2026-01-02T00:00:00+00:00")
+    assert second["history_errors"] == 1 and second["weights_unknown"] == 1
+    repository = open_algorithm_repository(path)
+    algorithm = next(row for row in repository.read_all() if row.get("external_product_id") == "p1")
+    imported = next(row for row in algorithm["versions"] if row.get("external_version_id") == "v1")
+    assert imported["external_weights"][0]["weight_id"] == "w1"
+    assert imported["external_weights_status"] == "UNKNOWN"
+
+
+def test_history_sync_reports_truncation(tmp_path: Path):
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms, sync_external_history
+    from platform_core.algorithms import save_algorithms
+
+    path = tmp_path / "history-truncated" / "algorithms.json"
+    path.parent.mkdir(parents=True); save_algorithms(path, [])
+    mirror_products_to_algorithms(algorithms_path=path, products=[{"productId": "p1", "productName": "p"}], categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]}, synced_at="2026-01-01T00:00:00+00:00")
+
+    class Client:
+        def version_list_by_product(self, product_id):
+            return [{"algoVersionId": "v1"}, {"algoVersionId": "v2"}]
+        def weight_list_by_version(self, version_id):
+            return []
+
+    result = sync_external_history(algorithms_path=path, client=Client(), products=[{"productId": "p1"}], max_versions=1)
+    assert result["truncated"] == 1
+    assert result["versions"] == 1

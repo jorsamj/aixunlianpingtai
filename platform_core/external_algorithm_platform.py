@@ -1472,11 +1472,12 @@ def sync_external_history(
         return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0}
     synced_at = synced_at or utc_now()
     repository = open_algorithm_repository(Path(algorithms_path))
-    counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0}
+    counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0, "weights_unknown": 0, "truncated": 0}
     seen_versions = 0
     seen_weights = 0
     for raw_product in products:
         if seen_versions >= max_versions:
+            counts["truncated"] = 1
             break
         pid = _product_id(raw_product)
         if not pid:
@@ -1502,12 +1503,14 @@ def sync_external_history(
             continue
         for raw_version in version_rows:
             if seen_versions >= max_versions:
+                counts["truncated"] = 1
                 break
             seen_versions += 1
             external_version_id = str(_value_from(raw_version, "algoVersionId", "id") or "")
             if not external_version_id:
                 continue
             weights: list[Dict[str, Any]] = []
+            weights_failed = False
             try:
                 weight_rows = _validated_external_items(
                     weight_loader(external_version_id),
@@ -1517,9 +1520,12 @@ def sync_external_history(
                 )
             except Exception:
                 counts["history_errors"] += 1
+                counts["weights_unknown"] += 1
+                weights_failed = True
                 weight_rows = []
             for raw_weight in weight_rows:
                 if seen_weights >= max_weights:
+                    counts["truncated"] = 1
                     break
                 seen_weights += 1
                 weight_id = str(_value_from(raw_weight, "weightId", "id") or "")
@@ -1561,6 +1567,7 @@ def sync_external_history(
                 "external_last_synced_at": synced_at,
                 "external_weights": weights,
                 "external_weight_count": len(weights),
+                "external_weights_status": "UNKNOWN" if weights_failed else "OBSERVED",
                 "training_status": "IMPORTED",
                 "artifact_verified": False,
                 "training_eligible": False,
@@ -1574,11 +1581,12 @@ def sync_external_history(
                         "external_weights", "external_weight_count",
                     }
                 }
-                merged_weights = _merge_remote_weight_state(
-                    weights, current.get("external_weights") or [],
-                )
-                remote_only["external_weights"] = merged_weights
-                remote_only["external_weight_count"] = len(merged_weights)
+                if not weights_failed:
+                    merged_weights = _merge_remote_weight_state(
+                        weights, current.get("external_weights") or [],
+                    )
+                    remote_only["external_weights"] = merged_weights
+                    remote_only["external_weight_count"] = len(merged_weights)
                 repository.patch_version(
                     algorithm_id, str(current.get("id")), remote_only, now=synced_at,
                 )
@@ -2859,18 +2867,19 @@ class ExternalAlgorithmPlatformService:
                 **history,
                 **purge_summary,
             }
+            partial = bool(history.get("history_errors")) or bool(history.get("truncated"))
             finished_at = utc_now()
             final = self._update_sync_operation(
                 project_id,
                 str(operation_id),
-                status="success",
+                status="partial" if partial else "success",
                 current_phase="completed",
                 finished_at=finished_at,
                 counts=counts,
                 processed_products=len(products),
                 total_products=len(products),
                 success_count=len(products),
-                error_count=0,
+                error_count=int(history.get("history_errors") or 0),
             ) or {
                 **operation,
                 "status": "success",
