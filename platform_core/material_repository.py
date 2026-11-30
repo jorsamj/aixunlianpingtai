@@ -2612,12 +2612,7 @@ def open_material_repository(
         raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_REQUIRED")
     if hashlib.sha256(resolved_dsn.encode("utf-8")).hexdigest() != str(admission.get("dsn_sha256") or ""):
         raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISMATCH")
-    try:
-        from .material_postgres_repository import PostgresMaterialRepository
-    except ImportError as error:
-        raise MaterialStoreProviderError(
-            "MATERIAL_STORE_POSTGRES_PROVIDER_UNAVAILABLE"
-        ) from error
+    from .material_postgres_repository import PostgresMaterialRepository
 
     return PostgresMaterialRepository(
         project_path, resolved_dsn, project_id=Path(project_path).name, admission=admission,

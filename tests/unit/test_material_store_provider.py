@@ -67,16 +67,19 @@ def test_admission_binds_the_dsn_and_blocks_stale_sqlite(tmp_path):
         )
     with pytest.raises(MaterialStoreProviderError, match="ADMISSION_ACTIVE"):
         open_material_repository(project, environ={})
-    # The admitted DSN reaches the PostgreSQL owner entry point and fails closed
-    # until that provider is implemented; it never falls back to SQLite.
-    with pytest.raises(MaterialStoreProviderError, match="POSTGRES_PROVIDER_UNAVAILABLE"):
-        open_material_repository(
-            project,
-            environ={
-                "MATERIAL_STORE_PROVIDER": "postgresql",
-                "MC_MATERIAL_POSTGRES_DSN": "postgresql://db/app",
-            },
-        )
+    # An admitted DSN opens the PostgreSQL owner (no connection until first use)
+    # and must never fall back to SQLite.
+    from platform_core.material_postgres_repository import PostgresMaterialRepository
+
+    repo = open_material_repository(
+        project,
+        environ={
+            "MATERIAL_STORE_PROVIDER": "postgresql",
+            "MC_MATERIAL_POSTGRES_DSN": "postgresql://db/app",
+        },
+    )
+    assert isinstance(repo, PostgresMaterialRepository)
+    assert repo.project_id == "p1"
 
 def test_material_postgres_row_roundtrip_keeps_the_business_payload():
     from platform_core.material_repository import (

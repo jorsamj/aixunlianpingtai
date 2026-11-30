@@ -1,0 +1,92 @@
+"""U3-A PostgreSQL material owner contracts (isolated real PostgreSQL)."""
+from __future__ import annotations
+
+import importlib
+import os
+
+import pytest
+
+
+def _require_or_skip(module_name: str, reason: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {module_name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+psycopg = _require_or_skip("psycopg", "psycopg 3 is required for PostgreSQL contracts")
+DSN = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+if not DSN:
+    _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
+
+from platform_core.material_repository import (  # noqa: E402
+    open_material_repository, write_material_store_admission,
+)
+from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
+from platform_core.u3_shadow import ensure_schema  # noqa: E402
+
+PROJECT_ID = "u3-material-owner"
+
+
+def _cleanup() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for statement in (
+                "DELETE FROM w3_material_gt.material_label WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.material_annotation_scope WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.material WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
+            ):
+                cursor.execute(statement, (PROJECT_ID,))
+        connection.commit()
+
+
+def _rows() -> list[dict]:
+    return [
+        {"id": "m1", "original_name": "fire.jpg", "created_at": "2026-01-01T00:00:00+00:00",
+         "split": "train", "processing_status": "processed", "labels": {"fire": 1},
+         "annotated": 1, "box_count": 1, "size_bytes": 10, "content_sha256": "a" * 64},
+        {"id": "m2", "original_name": "smoke.jpg", "created_at": "2026-01-02T00:00:00+00:00",
+         "split": "val", "processing_status": "processed", "labels": {"smoke": 2},
+         "annotated": 1, "box_count": 2},
+        {"id": "m3", "original_name": "other.jpg", "created_at": "2026-01-03T00:00:00+00:00",
+         "split": "test", "processing_status": "unprocessed"},
+    ]
+
+
+def test_postgres_material_owner_crud_and_queries(tmp_path):
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        write_material_store_admission(project, dsn=DSN, operator="ci", reason="material owner contract")
+        repository = open_material_repository(project, provider="postgresql", dsn=DSN)
+        assert isinstance(repository, PostgresMaterialRepository)
+
+        stored = repository.upsert_many(_rows())
+        assert [row["id"] for row in stored] == ["m1", "m2", "m3"]
+        assert repository.current_revision() >= 1
+
+        assert repository.get("m1")["split"] == "train"
+        assert [row["id"] for row in repository.get_many(["m3", "m1"])] == ["m3", "m1"]
+        assert repository.count_filtered({}) == 3
+        assert repository.count_filtered({"query": "smoke"}) == 1
+        assert [row["id"] for row in repository.list_page({"labels": ["fire"]})] == ["m1"]
+        assert [row["id"] for row in repository.list_page({"split": "val"})] == ["m2"]
+        assert [row["id"] for row in repository.list_page({"processing_status": "unprocessed"})] == ["m3"]
+
+        repository.patch({"m1": {"split": "val"}})
+        assert repository.get("m1")["split"] == "val"
+
+        assert repository.remove(["m3"]) == 1
+        snapshot = repository.read()
+        assert {row["id"] for row in snapshot.rows} == {"m1", "m2"}
+        assert repository.summary()["total"] == 2
+        assert repository.current_revision() >= 2
+    finally:
+        _cleanup()

@@ -1,0 +1,268 @@
+"""PostgreSQL owner for the U3 material domain (U3-A core).
+
+The authorized ``w3_material_gt`` schema stores the business row in ``payload``
+JSONB plus denormalized columns for bounded filtering. This class is the single
+PostgreSQL implementation behind ``open_material_repository``.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from .material_repository import (
+    MaterialStoreProviderError, material_from_postgres, material_postgres_row,
+)
+from .material_selection import MaterialFilters
+from .material_store import MaterialSnapshot
+
+SCHEMA = "w3_material_gt"
+MAX_PAGE_SIZE = 200
+
+
+class PostgresMaterialRepository:
+    """Bounded, project-scoped PostgreSQL material owner."""
+
+    def __init__(self, project_path: str | Path, dsn: str, *, project_id: str = "", admission: Mapping[str, Any] | None = None) -> None:
+        self.project_path = Path(project_path)
+        self.project_id = str(project_id or self.project_path.name)
+        self.dsn = str(dsn)
+        self.admission = dict(admission or {})
+
+    def _connect(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        return psycopg.connect(self.dsn, row_factory=dict_row)
+
+    # -- revision ---------------------------------------------------------
+    def current_revision(self) -> int:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT revision FROM {SCHEMA}.store_revision WHERE project_id=%s AND store=%s",
+                (self.project_id, "materials"),
+            )
+            row = cursor.fetchone()
+        return int(row["revision"] or 0) if row else 0
+
+    def _bump_revision(self, cursor, store: str = "materials") -> None:
+        cursor.execute(
+            f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
+            "VALUES (%s,%s,1,now()) ON CONFLICT (project_id, store) DO UPDATE "
+            "SET revision=COALESCE(" + SCHEMA + ".store_revision.revision,0)+1, recorded_at=now()",
+            (self.project_id, store),
+        )
+
+    # -- reads ------------------------------------------------------------
+    def read(self) -> MaterialSnapshot:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s ORDER BY created_at, id",
+                (self.project_id,),
+            )
+            rows = [material_from_postgres(row) for row in cursor.fetchall()]
+        return MaterialSnapshot(revision=self.current_revision(), rows=rows)
+
+    def get(self, image_id: str) -> dict[str, Any] | None:
+        rows = self.get_many([image_id])
+        return rows[0] if rows else None
+
+    def get_many(self, image_ids: Iterable[str]) -> list[dict[str, Any]]:
+        ids = [str(value) for value in image_ids if str(value or "").strip()]
+        if not ids:
+            return []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s)",
+                (self.project_id, ids),
+            )
+            found = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
+        return [found[value] for value in ids if value in found]
+
+    def list_all_ids(self) -> list[str]:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT id FROM {SCHEMA}.material WHERE project_id=%s ORDER BY created_at, id",
+                (self.project_id,),
+            )
+            return [str(row["id"]) for row in cursor.fetchall()]
+
+    def _filters(self, filters: MaterialFilters | Mapping[str, Any] | None = None, **legacy: Any) -> tuple[list[str], list[Any]]:
+        if filters is not None and legacy:
+            raise ValueError("pass either filters or keyword filters, not both")
+        selected = MaterialFilters.from_mapping(filters if filters is not None else legacy)
+        clauses: list[str] = ["m.project_id=%s"]
+        params: list[Any] = [self.project_id]
+        if selected.query:
+            clauses.append("m.filename ILIKE %s")
+            params.append(f"%{selected.query}%")
+        if selected.storage_source_ids:
+            clauses.append("m.storage_source_id = ANY(%s)")
+            params.append(list(selected.storage_source_ids))
+        if selected.processing_status:
+            if selected.processing_status == "unprocessed":
+                clauses.append("m.processing_status IN ('unprocessed','pending_decision','cleaning')")
+            else:
+                clauses.append("m.processing_status=%s")
+                params.append(selected.processing_status)
+        if selected.split:
+            clauses.append("COALESCE(m.payload->>'split','unassigned')=%s")
+            params.append(selected.split)
+        if selected.annotated is not None:
+            clauses.append("m.annotated=%s")
+            params.append(int(selected.annotated))
+        if selected.source_batch_id:
+            if selected.source_batch_image_ids:
+                clauses.append("(m.payload->>'import_batch_id'=%s OR m.id = ANY(%s))")
+                params.extend([selected.source_batch_id, list(selected.source_batch_image_ids)])
+            else:
+                clauses.append("m.payload->>'import_batch_id'=%s")
+                params.append(selected.source_batch_id)
+        if selected.created_from:
+            clauses.append("m.created_at >= %s")
+            params.append(selected.created_from)
+        if selected.created_to:
+            clauses.append("m.created_at < %s")
+            params.append((date.fromisoformat(selected.created_to) + timedelta(days=1)).isoformat())
+        if selected.quality_status == "pending_decision":
+            clauses.append("m.processing_status IN ('unprocessed','pending_decision')")
+        elif selected.quality_status == "processed":
+            clauses.append("m.processing_status='processed'")
+        elif selected.quality_status == "issue":
+            clauses.append("m.payload->>'quality_status'='issue'")
+        if selected.annotation_state == "needs_review":
+            clauses.append("(COALESCE((m.payload->>'annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'external_annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'needs_review')::int,0)<>0)")
+        elif selected.annotation_state == "partial":
+            clauses.append("m.annotated <> 0")
+            clauses.append(f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.material_annotation_scope s WHERE s.project_id=m.project_id AND s.material_id=m.id AND s.label_code='*')")
+            if selected.partial_labels:
+                clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_annotation_scope s WHERE s.project_id=m.project_id AND s.material_id=m.id AND s.label_code = ANY(%s))")
+                params.append(list(selected.partial_labels))
+        elif selected.annotation_state:
+            clauses.append("COALESCE(m.payload->>'annotation_state', m.payload->>'annotation_status', CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END)=%s")
+            params.append(selected.annotation_state)
+        if selected.labels:
+            clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_label ml WHERE ml.project_id=m.project_id AND ml.material_id=m.id AND ml.label_code = ANY(%s))")
+            params.append(list(selected.labels))
+        return clauses, params
+
+    def count_filtered(self, filters: MaterialFilters | Mapping[str, Any] | None = None) -> int:
+        clauses, params = self._filters(filters)
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)}", params)
+            return int(cursor.fetchone()["total"])
+
+    def list_page(self, filters: MaterialFilters | Mapping[str, Any] | None = None, *, offset: int = 0, limit: int = 60, **legacy: Any) -> list[dict[str, Any]]:
+        clauses, params = self._filters(filters, **legacy)
+        bounded = max(1, min(MAX_PAGE_SIZE, int(limit)))
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)} ORDER BY m.created_at, m.id OFFSET %s LIMIT %s",
+                [*params, max(0, int(offset)), bounded],
+            )
+            return [material_from_postgres(row) for row in cursor.fetchall()]
+
+    def list_ids(self, **filters: Any) -> list[str]:
+        clauses, params = self._filters(filters)
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(f"SELECT m.id FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)} ORDER BY m.created_at, m.id", params)
+            return [str(row["id"]) for row in cursor.fetchall()]
+
+    def summary(self) -> dict[str, int]:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN annotated<>0 THEN 1 ELSE 0 END),0) AS annotated, "
+                f"COALESCE(SUM(box_count),0) AS boxes FROM {SCHEMA}.material WHERE project_id=%s",
+                (self.project_id,),
+            )
+            row = cursor.fetchone()
+        return {"total": int(row["total"] or 0), "annotated": int(row["annotated"] or 0),
+                "boxes": int(row["boxes"] or 0), "revision": self.current_revision()}
+
+    # -- writes -----------------------------------------------------------
+    def _write_labels(self, cursor, material_id: str, row: Mapping[str, Any]) -> None:
+        cursor.execute(f"DELETE FROM {SCHEMA}.material_label WHERE project_id=%s AND material_id=%s", (self.project_id, material_id))
+        labels = row.get("labels")
+        if isinstance(labels, Mapping):
+            items = [(str(code), int((value or {}).get("count") or 0) if isinstance(value, Mapping) else 1) for code, value in labels.items()]
+        elif isinstance(labels, (list, tuple)):
+            items = [(str(code), 1) for code in labels]
+        else:
+            items = []
+        for code, count in items:
+            if code:
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.material_label(project_id, material_id, label_code, box_count) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT (project_id, material_id, label_code) DO UPDATE SET box_count=EXCLUDED.box_count",
+                    (self.project_id, material_id, code, count),
+                )
+
+    def upsert(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        return self.upsert_many([record])[0]
+
+    def upsert_many(self, records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        rows = [material_postgres_row(self.project_id, row) for row in records if isinstance(row, Mapping)]
+        if not rows:
+            return []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            for row in rows:
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.material(project_id,id,filename,storage_source_id,storage_type,object_key,"
+                    "content_sha256,size_bytes,etag,processing_status,box_count,annotated,created_at,updated_at,payload) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) "
+                    "ON CONFLICT (project_id,id) DO UPDATE SET filename=EXCLUDED.filename, storage_source_id=EXCLUDED.storage_source_id, "
+                    "storage_type=EXCLUDED.storage_type, object_key=EXCLUDED.object_key, content_sha256=EXCLUDED.content_sha256, "
+                    "size_bytes=EXCLUDED.size_bytes, etag=EXCLUDED.etag, processing_status=EXCLUDED.processing_status, "
+                    "box_count=EXCLUDED.box_count, annotated=EXCLUDED.annotated, updated_at=EXCLUDED.updated_at, payload=EXCLUDED.payload",
+                    (row["project_id"], row["id"], row["filename"], row["storage_source_id"], row["storage_type"],
+                     row["object_key"], row["content_sha256"], row["size_bytes"], row["etag"], row["processing_status"],
+                     row["box_count"], row["annotated"], row["created_at"], row["updated_at"],
+                     json.dumps(row["payload"], ensure_ascii=False, default=str)),
+                )
+                self._write_labels(cursor, row["id"], row["payload"])
+            self._bump_revision(cursor)
+            connection.commit()
+        return [row["payload"] for row in rows]
+
+    def patch(self, patches: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+        if not patches:
+            return []
+        updated: list[dict[str, Any]] = []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            for material_id, patch in patches.items():
+                cursor.execute(f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id=%s FOR UPDATE",
+                               (self.project_id, str(material_id)))
+                current = cursor.fetchone()
+                if current is None:
+                    continue
+                merged = {**material_from_postgres(current), **dict(patch)}
+                merged["id"] = str(material_id)
+                row = material_postgres_row(self.project_id, merged)
+                cursor.execute(
+                    f"UPDATE {SCHEMA}.material SET filename=%s, storage_source_id=%s, storage_type=%s, object_key=%s, "
+                    "content_sha256=%s, size_bytes=%s, etag=%s, processing_status=%s, box_count=%s, annotated=%s, "
+                    "updated_at=%s, payload=%s::jsonb WHERE project_id=%s AND id=%s",
+                    (row["filename"], row["storage_source_id"], row["storage_type"], row["object_key"],
+                     row["content_sha256"], row["size_bytes"], row["etag"], row["processing_status"],
+                     row["box_count"], row["annotated"], row["updated_at"],
+                     json.dumps(row["payload"], ensure_ascii=False, default=str),
+                     self.project_id, row["id"]),
+                )
+                self._write_labels(cursor, row["id"], row["payload"])
+                updated.append(row["payload"])
+            self._bump_revision(cursor)
+            connection.commit()
+        return updated
+
+    def remove(self, image_ids: Iterable[str]) -> int:
+        ids = [str(value) for value in image_ids if str(value or "").strip()]
+        if not ids:
+            return 0
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(f"DELETE FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s)", (self.project_id, ids))
+            removed = int(cursor.rowcount or 0)
+            self._bump_revision(cursor)
+            connection.commit()
+        return removed

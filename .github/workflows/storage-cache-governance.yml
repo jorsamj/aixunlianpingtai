@@ -16,6 +16,7 @@ on:
       - platform_core/training_splits.py
       - platform_core/annotation_repository.py
       - platform_core/material_repository.py
+      - platform_core/material_postgres_repository.py
       - platform_core/negative_pool.py
       - platform_core/training_material_business_read.py
       - platform_core/storage_configuration_*.py
@@ -43,6 +44,7 @@ on:
       - platform_core/training_splits.py
       - platform_core/annotation_repository.py
       - platform_core/material_repository.py
+      - platform_core/material_postgres_repository.py
       - platform_core/negative_pool.py
       - platform_core/training_material_business_read.py
       - platform_core/storage_configuration_*.py
@@ -227,6 +229,13 @@ jobs:
             tests/integration/test_u3_material_gt_postgres.py \
             tests/integration/test_u3_schema_upgrade_postgres.py
 
+      - name: U3-A PostgreSQL material owner contracts
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs \
+            --confcutdir=tests/integration \
+            --junitxml=u3-a-material-owner-postgres.xml \
+            tests/integration/test_u3_material_owner_postgres.py
+
       - name: Combined U1+U2+U3 migration contract
         run: |
           python -m pytest -q -p no:cacheprovider -rs \
@@ -266,6 +275,7 @@ jobs:
           # whole file that never ran (or ran entirely as skip).
           stages = {
               "u3-p0-postgres.xml": 50,   # P0 = 57 contracts
+              "u3-a-material-owner-postgres.xml": 1,
               "u3-p1-postgres.xml": 20,   # P1 = 41 contracts
               "u3-p2-postgres.xml": 7,    # P2 = 7 business contracts
               "u3-p3-b2-postgres.xml": 12, # B2/B3/B4 incremental contracts
