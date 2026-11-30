@@ -45,6 +45,8 @@ def inventory(data_dir: Path, repo: Path) -> dict:
                 path = project_dir / name
                 if path.is_file():
                     project_databases.append(check_database(path))
+    backup_root = data_dir / "migration_center" / "backups"
+    backup_bytes = sum(path.stat().st_size for path in backup_root.rglob("*") if path.is_file()) if backup_root.is_dir() else 0
     usage = shutil.disk_usage(data_dir if data_dir.exists() else repo)
     errors = [row for row in databases + project_databases if not row["ok"]]
     return {
@@ -57,6 +59,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "project_databases_checked": len(project_databases),
         "project_database_errors": errors,
         "free_bytes": usage.free,
+        "migration_backup_bytes": backup_bytes,
         "migration_dsn_configured": bool(os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()),
         "writes_performed": False,
         "hardware_status": "HARDWARE_PENDING",
