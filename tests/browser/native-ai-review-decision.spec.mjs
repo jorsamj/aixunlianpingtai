@@ -227,7 +227,7 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
       'store = CandidateStore(app.shared_task_artifacts(), task_id=sys.argv[1])',
       script,
     ].join('\n'),pagingTask],{env});
-    append('store.append_items([dict(image_id="failed-page", filename="failed-page.jpg", status="failed"),dict(image_id="ambiguous-page", filename="ambiguous-page.jpg", status="success", manual_review_required=True)])');
+    append('store.append_items([dict(image_id="failed-page", filename="failed-page.jpg", status="failed"),dict(image_id="ambiguous-page", filename="ambiguous-page.jpg", status="success", manual_review_required=True),dict(image_id="selectable-page", filename="selectable-page.jpg", status="empty")])');
 
     const freezeRequests=[],boundedReads=[],forbidden=[];
     page.on('request',req=>{
@@ -240,7 +240,7 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     });
     const selection=page.getByRole('region',{name:'候选选择'});
     const countSelected=n=>expect(selection.locator('p[aria-live]').filter({hasText:new RegExp('已选 '+n+' 张')})).toBeVisible();
-    const lastBox=page.getByRole('checkbox',{name:'选择 '+names[2],exact:true});
+    const lastBox=page.getByRole('checkbox',{name:'选择 selectable-page.jpg',exact:true});
     const freezeButton=selection.getByRole('button',{name:'选择全部筛选结果'});
     const selectCurrent=selection.getByRole('button',{name:'选择本页'});
     const previous=page.getByRole('button',{name:'上一页'});
@@ -251,19 +251,18 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     await next.click();
     await lastBox.check();
     await countSelected(25);
-    const failed=page.getByRole('checkbox',{name:'选择 failed-page.jpg',exact:true});
-    await expect(failed).toBeDisabled();
     await lastBox.evaluate(node=>{node.dataset.preserveIdentity='true'});
     const frozenResponse=page.waitForResponse(r=>r.ok()&&r.url()===pagingBase+'/review-selection'&&r.request().method()==='POST');
     const membership=page.waitForResponse(r=>r.ok()&&r.url().startsWith(pagingBase+'/candidates?')&&r.url().includes('selection_id'));
     await freezeButton.click();
     const frozen=await (await frozenResponse).json();
-    expect(frozen).toMatchObject({purpose:'gt',filter:'all',filtered_total:27,count:25,reasons:{failed:1,requires_review:1}});
+    expect(frozen).toMatchObject({purpose:'gt',filter:'unreviewed',filtered_total:26,count:25,reasons:{requires_review:1}});
     expect(frozen).not.toHaveProperty('image_ids');
-    expect((await (await membership).json()).items.map(row=>row.selection_member)).toEqual([true,false,false]);
+    const members=(await (await membership).json()).items;
+    expect(members.filter(row=>row.selection_member).map(row=>row.image_id)).toEqual(['selectable-page']);
+    expect(members.filter(row=>!row.selection_member)).toHaveLength(1);
     await expect(lastBox).toHaveAttribute('data-preserve-identity','true');
     await expect(selection.getByRole('button',{name:/^正式入库已选/})).toBeDisabled();
-    await expect(selection).toContainText('生成失败或未生成 1 张');
     await expect(selection).toContainText('待人工消歧 1 张');
     await lastBox.uncheck();
     await countSelected(24);
@@ -274,8 +273,7 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     await expect(lastBox).not.toBeChecked();
     await lastBox.check();
     await countSelected(25);
-    await expect(failed).toBeDisabled();
-    expect(freezeRequests).toEqual([{filter:'all',purpose:'gt',review_revision:frozen.review_revision}]);
+    expect(freezeRequests).toEqual([{filter:'unreviewed',purpose:'gt',review_revision:frozen.review_revision}]);
     expect(boundedReads.length).toBeGreaterThanOrEqual(3);
     expect(boundedReads.every(query=>query.get('limit')==='24'&&query.get('selection_id')===frozen.selection_id)).toBe(true);
     const wrongTask=await request.get(base+'/candidates?limit=24&selection_id='+frozen.selection_id);
@@ -297,6 +295,7 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     await inspector.getByRole('button',{name:'关闭检查'}).click();
     await page.getByRole('button',{name:/^失败/}).click();
     await expect(page.locator('.review-candidate')).toHaveCount(1);
+    const failed=page.getByRole('checkbox',{name:'选择 failed-page.jpg',exact:true});
     await freezeButton.click();
     await expect(selection).toContainText('可操作 0 张');
     await countSelected(0);
@@ -359,7 +358,8 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     await page.goto(formalUrl);
     await page.getByRole('checkbox',{name:'选择 '+names[0],exact:true}).check();
     await next.click();
-    await lastBox.check();
+    const formalLastBox=page.getByRole('checkbox',{name:'选择 '+names[2],exact:true});
+    await formalLastBox.check();
     await selection.getByRole('button',{name:'正式入库已选 2 张'}).click();
     const dialog=page.getByRole('dialog',{name:'确认正式 GT 入库'});
     await expect(dialog).toContainText(/有框 1 张.*零框 1 张/s);
