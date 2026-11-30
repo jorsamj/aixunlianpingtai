@@ -11,7 +11,7 @@ const props=defineProps<{projectId:string}>();
 const projectId=props.projectId,route=useRoute(),router=useRouter(),controller=new AbortController();
 const reads=useReadScope(controller);
 const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
-const sourceId=ref(''),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
+const sourceId=ref(''),targetId=ref('onnx'),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
 const precisionEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
 const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),contractSignature=ref(''),resolving=ref(false);
 const submitting=ref(false),error=ref(''),notice=ref('');
@@ -39,16 +39,40 @@ function savePending(body:ConversionJobRequest){pending.value={requestId:String(
 function clearPending(){pending.value=null;try{sessionStorage.removeItem(pendingKey)}catch{/* nothing to clear */}}
 const vendor=computed(()=>catalog.value?.vendors.find(row=>row.id===vendorId.value));
 const template=computed(()=>catalog.value?.templates.find(row=>row.id===vendor.value?.template_id));
-const target=computed(()=>String(template.value?.adapter||''));
+const target=computed(()=>targetId.value);
+// The target format is chosen first; vendor/chip only apply to silicon formats.
+// ONNX and Paddle Inference come from the built-in export environments.
+const targetOptions=computed(()=>{
+  const rows=[
+    {value:'onnx',label:'ONNX（通用中间格式）'},
+    {value:'paddle_inference',label:'Paddle Inference'},
+    {value:'tensorrt',label:'TensorRT Engine'},
+  ];
+  for(const item of catalog.value?.templates||[]){
+    if(!item.implemented||!item.adapter)continue;
+    if(rows.some(row=>row.value===item.adapter))continue;
+    rows.push({value:item.adapter,label:`${item.name}（${item.adapter}）`});
+  }
+  return rows;
+});
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
-const catalogIncomplete=computed(()=>!catalog.value?.vendors?.length||!catalog.value?.chips?.length);
+const catalogIncomplete=computed(()=>!!target.value&&requiresSilicon.value&&(!catalog.value?.vendors?.length||!catalog.value?.chips?.length));
 const historicalSource=computed(()=>source.value?.source_origin==='changlian_pretrained');
 const resource=computed(()=>resources.value.find(row=>row.id===resourceId.value));
 const chip=computed(()=>catalog.value?.chips.find(row=>row.id===chipId.value));
-const requiresSilicon=computed(()=>String(target.value||'')!=='onnx');
+// Only catalog-templated silicon formats need a vendor + chip + SDK resource.
+const VENDOR_TARGETS=new Set(['rockchip','sophon','ascend']);
+const requiresSilicon=computed(()=>VENDOR_TARGETS.has(String(target.value||'')));
 const chipCapability=computed(()=>chipId.value?catalog.value?.chip_capabilities?.[chipId.value]:undefined);
 const advancedFields=computed(()=>template.value?.advanced_fields||[]);
-const vendorOptions=computed(()=>(catalog.value?.vendors||[]).filter(row=>row.enabled!==false));
+const vendorOptions=computed(()=>{
+  const adapter=String(target.value||'');
+  return (catalog.value?.vendors||[]).filter(row=>{
+    if(row.enabled===false)return false;
+    const item=catalog.value?.templates.find(template=>template.id===row.template_id);
+    return !adapter||item?.adapter===adapter;
+  });
+});
 const chipOptions=computed(()=>(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value));
 const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((row.targets||[]).includes(target.value)||String(row.kind||'')===target.value)));
 const precisionOptions=computed(()=>contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]));
@@ -219,6 +243,7 @@ onMounted(()=>{
     sourceId.value=wanted||sources.value[0]?.id||'';
   })();
 });
+watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
 watch(resourceOptions,rows=>{if(resourceId.value&&!rows.some(row=>row.id===resourceId.value))resourceId.value=''});
@@ -227,12 +252,12 @@ watch(formSignature,scheduleResolve);
 </script>
 <template>
 <section class="conversion-create-page">
- <header class="create-head"><div><button class="back" @click="back">返回转换记录</button><h2>创建模型转换</h2><p>目标厂商、芯片、资源与模板参数均来自现有转换字典和合同校验接口；提交只调用既有转换创建任务接口。ONNX / Paddle / TensorRT 直出仍使用原完整转换界面。</p></div><div><a :href="legacy">原完整转换界面</a></div></header>
+ <header class="create-head"><div><button class="back" @click="back">返回转换记录</button><h2>创建模型转换</h2><p>先选择目标格式：ONNX、Paddle Inference 与 TensorRT 直接使用对应导出/转换资源；RKNN、BModel、Ascend OM 再选择厂商、芯片与 SDK 资源。精度与参数由后端合同校验后确定。</p></div><div><a :href="legacy">原完整转换界面（兼容）</a></div></header>
  <el-alert v-if="pending" type="warning" :closable="false" title="存在待确认的转换创建请求"><p>请求 ID {{ pending.requestId }} · 提交于 {{ new Date(pending.createdAt).toLocaleString() }}</p><p>请先核验原请求；核验前不允许用新请求 ID 重复创建。</p><el-button size="small" :loading="verifying" @click="verifyPending">核验原请求</el-button> <el-button size="small" :loading="retrying" @click="retryPending">按原请求安全重试</el-button></el-alert>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
  <el-alert v-if="reads.errors.catalog" :title="reads.errors.catalog" type="error" :closable="false"/>
- <el-alert v-if="catalogIncomplete" title="转换字典未配置完整" type="warning" :closable="false">当前没有已启用的转换厂商/芯片，无法通过芯片或 ONNX 转换准入。请先到“模型转换环境”配置厂商、芯片和 SDK 编码。</el-alert><el-alert v-if="historicalSource" title="新畅联历史 PT" type="info" :closable="false">当前源模型来自新畅联历史权重；转换将使用其真实文件、类别与精度证据，不会回退到母模型。</el-alert><el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
+ <el-alert v-if="catalogIncomplete" title="转换字典未配置完整" type="warning" :closable="false">当前没有已启用的转换厂商/芯片，无法创建芯片转换。ONNX / Paddle / TensorRT 不依赖该字典；如需芯片转换，请先到“模型转换环境”配置厂商、芯片和 SDK 编码。</el-alert><el-alert v-if="historicalSource" title="新畅联历史 PT" type="info" :closable="false">当前源模型来自新畅联历史权重；转换将使用其真实文件、类别与精度证据，不会回退到母模型。</el-alert><el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
  <el-alert v-if="reads.errors.sources" :title="reads.errors.sources" type="error" :closable="false"/>
  <div class="create-layout">
   <main>
@@ -241,13 +266,14 @@ watch(formSignature,scheduleResolve);
     <div v-if="!sources.length" class="empty-note">当前项目没有可转换的源模型；请先完成训练并生成模型版本。</div>
     <div v-else class="form-grid">
      <label>源模型<el-select v-model="sourceId" filterable placeholder="选择源模型或算法版本" aria-label="源模型"><el-option v-for="row in sources" :key="row.id" :label="row.label||row.name||row.id" :value="row.id"/></el-select><small v-if="source">{{ source.kind==='algorithm_version'?'算法版本来源':'项目模型来源' }} · {{ source.framework||'框架未提供' }} · {{ source.size_mb?source.size_mb+' MB':'大小未提供' }}</small></label>
+     <label>目标格式<el-select v-model="targetId" aria-label="目标格式"><el-option v-for="row in targetOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select><small v-if="!requiresSilicon">使用内置导出/转换资源，不需要厂商与芯片字典。</small></label>
      <label v-if="requiresSilicon">目标厂商<el-select v-model="vendorId" placeholder="选择转换厂商" aria-label="目标厂商"><el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/></el-select></label>
      <label v-if="requiresSilicon">目标芯片<el-select v-model="chipId" :disabled="!vendorId" placeholder="选择目标芯片" aria-label="目标芯片"><el-option v-for="row in chipOptions" :key="row.id" :label="chipOptionLabel(row)" :value="row.id" :disabled="row.enabled===false"/></el-select><small v-if="chipCapability">{{ chipPrecisionText() }}</small></label>
      <label>转换资源<el-select v-model="resourceId" :disabled="!target" placeholder="选择对应 SDK 的转换资源" aria-label="转换资源"><el-option v-for="row in resourceOptions" :key="row.id" :label="`${row.name||row.id} · ${row.status||'状态未提供'}`" :value="row.id" :disabled="row.status!=='ready'"/></el-select><small v-if="!resourceOptions.length&&target">没有与 {{ target }} 模板匹配的转换资源，请先在 <router-link :to="{name:'conversion-environment',params:{projectId}}">模型转换环境</router-link> 登记并检测资源。</small></label>
      <label>转换精度<el-select v-model="precision" :disabled="!precisionOptions.length" placeholder="由后端按芯片与源训练精度推荐" aria-label="转换精度" @change="precisionEdited=true"><el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/></el-select><small>未手动修改时由后端按芯片能力与源训练实际精度推断。</small></label>
      <label>输入尺寸（可选）<el-input v-model="inputSize" inputmode="numeric" placeholder="如 640；留空由版本/ONNX 推断" aria-label="输入尺寸"/><small :class="{invalid:!!inputSizeError}">{{ inputSizeError||'后端会按版本训练尺寸或真实 ONNX 输入核验。' }}</small></label>
     </div>
-    <p v-if="vendorId&&!target" class="hint">所选厂商模板尚无可执行 Adapter，不能创建转换。</p>
+    <p v-if="requiresSilicon&&!vendorOptions.length" class="hint">当前目标格式没有已启用的厂商模板，请先在“模型转换环境”配置对应厂商与芯片。</p>
    </section>
    <section v-if="advancedFields.length" class="card">
     <h3>模板高级参数（后端字典）</h3>
