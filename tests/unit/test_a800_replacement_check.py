@@ -42,3 +42,17 @@ def test_a800_check_fails_on_corrupt_database(tmp_path):
     data.mkdir()
     (data / "tasks.sqlite3").write_bytes(b"not a sqlite database")
     assert main(["--repo", str(repo), "--data-dir", str(data)]) == 2
+
+
+def test_a800_check_reports_dsn_scheme_without_credentials(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "postgresql://user:secret@db.example/app")
+    output = tmp_path / "report.json"
+    assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "postgresql" in text
+    assert "secret" not in text
