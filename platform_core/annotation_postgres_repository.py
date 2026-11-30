@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from .annotation_repository import (
+    _SHA256,
     STATES,
     AnnotationConflictError,
     _active_project_labels,
@@ -105,6 +106,60 @@ class PostgresAnnotationRepository:
             "PRIMARY KEY (project_id, image_id, source_version, actor_id, reviewed_scope))"
         )
 
+    def _ensure_candidate_table(self, cursor) -> None:
+        cursor.execute(
+            f"CREATE TABLE IF NOT EXISTS {SCHEMA}.annotation_candidate_commit ("
+            "project_id TEXT NOT NULL, task_id TEXT NOT NULL, operation_id TEXT NOT NULL, "
+            "image_id TEXT NOT NULL, receipt JSONB NOT NULL, created_at TEXT NOT NULL, "
+            "PRIMARY KEY (project_id, task_id, image_id))"
+        )
+
+    def _record_candidate_commit(self, cursor, row: Mapping[str, Any], image_id: str,
+                                 annotation: Mapping[str, Any], expected_version: int, now: str) -> None:
+        intent = row.get("candidate_commit")
+        if not intent:
+            return
+        if expected_version is None or annotation is None:
+            raise ValueError("candidate commit requires versioned formal GT evidence")
+        task_id = str(intent.get("task_id") or "").strip()
+        operation_id = str(intent.get("operation_id") or "").strip()
+        if not task_id or not operation_id:
+            raise ValueError(f"candidate commit identity is incomplete for {image_id}")
+        evidence = {**dict(intent), "expected_version": int(expected_version),
+                    "version": int(annotation["version"]),
+                    "content_digest": annotation["content_digest"]}
+        self._ensure_candidate_table(cursor)
+        cursor.execute(
+            f"INSERT INTO {SCHEMA}.annotation_candidate_commit(project_id,task_id,operation_id,image_id,receipt,created_at) "
+            "VALUES (%s,%s,%s,%s,%s::jsonb,%s)",
+            (self.project_id, task_id, operation_id, image_id,
+             json.dumps(evidence, ensure_ascii=False, sort_keys=True), now),
+        )
+
+    def _validate_protected_candidate_write(self, row: Mapping[str, Any], image_id: str) -> None:
+        intent = row.get("candidate_commit")
+        summary = intent.get("summary") if isinstance(intent, Mapping) else None
+        version = row.get("expected_version")
+        values = (
+            row.get("expected_content_digest"), intent.get("operation_id") if isinstance(intent, Mapping) else None,
+            intent.get("candidate_digest") if isinstance(intent, Mapping) else None,
+            intent.get("source_sha256") if isinstance(intent, Mapping) else None,
+        )
+        if (
+            row.get("force_version_advance") is not True
+            or row.get("candidate_proof_only") is not False
+            or type(version) is not int or version < 0
+            or not isinstance(intent, Mapping) or not isinstance(summary, Mapping)
+            or intent.get("project_id") != self.project_id
+            or not str(intent.get("task_id") or "").strip()
+            or intent.get("image_id") != image_id
+            or summary.get("image_id") != image_id
+            or summary.get("gt_write_performed") is not True
+            or intent.get("source_sha256") != row.get("source_content_sha256")
+            or not all(isinstance(value, str) and _SHA256.fullmatch(value) for value in values)
+        ):
+            raise ValueError(f"invalid protected formal GT write for {image_id}")
+
     def _bump(self, cursor) -> None:
         cursor.execute(
             f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
@@ -171,10 +226,6 @@ class PostgresAnnotationRepository:
         prepared_rows = []
         for row in rows or []:
             row = dict(row)
-            if row.get("candidate_commit"):
-                raise AnnotationPostgresUnsupported(
-                    "PostgreSQL annotation owner does not implement candidate commit receipts yet"
-                )
             image_id = self._id(row.get("image_id"))
             payload = self._payload(row.get("boxes") or [], row.get("annotation_state"), row.get("annotation_scope"))
             prepared_rows.append((row, image_id, payload))
@@ -203,6 +254,14 @@ class PostgresAnnotationRepository:
                     actual_digest = str(current["content_digest"]) if current else ""
                     if expected_version is None or actual_digest != str(expected_digest):
                         raise ValueError(f"formal GT content changed: {image_id}")
+                if force:
+                    self._validate_protected_candidate_write(row, image_id)
+                if row.get("candidate_commit") and row.get("candidate_proof_only"):
+                    if current is None:
+                        raise ValueError("candidate commit requires versioned formal GT evidence")
+                    self._record_candidate_commit(cursor, row, image_id, self._decode(current),
+                                                  expected_version, datetime.now(timezone.utc).isoformat())
+                    continue
                 if current is not None and str(current["content_digest"]) == prepared["content_digest"] and not force:
                     persisted = self._decode(current)
                     persisted_rows.append(persisted)
@@ -227,6 +286,7 @@ class PostgresAnnotationRepository:
                 )
                 persisted = self._decode(cursor.fetchone())
                 self._write_refs(cursor, image_id, prepared)
+                self._record_candidate_commit(cursor, row, image_id, persisted, expected_version, now)
                 evidence = row.get("review_evidence")
                 if evidence:
                     actor = str(evidence.get("actor_id") or "").strip()

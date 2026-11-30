@@ -109,9 +109,31 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
                 review_evidence={"reviewed_label_codes": ["fire"]},
             )
 
-        with pytest.raises(AnnotationPostgresUnsupported):
-            repository.upsert("m2", [box], annotation_state="annotated",
-                              candidate_commit={"task_id": "t"})
+        # A candidate receipt without an expected version is rejected, while a
+        # proof-only receipt records the commit without editing formal GT.
+        with pytest.raises(ValueError):
+            repository.upsert(
+                "m9", [box], annotation_state="annotated",
+                candidate_commit={"task_id": "task-x", "operation_id": "c" * 64},
+            )
+        repository.upsert(
+            "m2", [box], annotation_state="annotated", annotation_scope=["fire"],
+            expected_version=0,
+        )
+        repository.upsert_many([{
+            "image_id": "m2", "boxes": [box], "annotation_state": "annotated",
+            "annotation_scope": ["fire"], "expected_version": 1,
+            "candidate_proof_only": True,
+            "candidate_commit": {"task_id": "task-proof", "operation_id": "d" * 64},
+        }], return_rows=True)
+        assert repository.get("m2")["version"] == 1
+        with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM w3_material_gt.annotation_candidate_commit "
+                "WHERE project_id=%s AND task_id=%s",
+                (PROJECT_ID, "task-proof"),
+            )
+            assert cursor.fetchone()[0] == 1
 
         repository.remove(["m1"])
         assert repository.get("m1")["annotation_state"] == "unannotated"
