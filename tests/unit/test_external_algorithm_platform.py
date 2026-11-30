@@ -2813,3 +2813,23 @@ def test_weight_url_resolution_rejects_untrusted_and_unknown_object_sources(tmp_
     with pytest.raises(PlatformError) as missing:
         service._resolve_weight_url("oss://unconfigured/model.pt")
     assert missing.value.code == "EXTERNAL_WEIGHT_STORAGE_NOT_CONFIGURED"
+
+
+def test_version_states_separate_current_latest_trainable_and_pretrained(tmp_path: Path):
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService, mirror_products_to_algorithms
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    data = tmp_path / "data"; path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True); save_algorithms(path, [])
+    mirror_products_to_algorithms(algorithms_path=path, products=[{"productId": "p1", "productName": "p"}], categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]}, synced_at="2026-01-01T00:00:00+00:00")
+    repository = open_algorithm_repository(path)
+    algorithm = next(row for row in repository.read_all() if row.get("external_product_id") == "p1")
+    repository.attach_version(algorithm["id"], {"id": "trained", "version_no": "1.0.0", "training_status": "SUCCEEDED", "artifact_verified": True, "framework": "ultralytics"})
+    repository.attach_version(algorithm["id"], {"id": "imported", "version_no": "9.0.0", "pretrained_eligible": True, "training_status": "IMPORTED", "artifact_verified": False}, make_current=False)
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    states = service.version_states(project_id="p", algorithm_id=algorithm["id"])
+    assert states["current"]["version_id"] == "trained"
+    assert states["latest"]["version_id"] == "imported"
+    assert states["latest_trainable"]["version_id"] == "trained"
+    assert states["latest_pretrained"]["version_id"] == "imported"

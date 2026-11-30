@@ -18,7 +18,7 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field
 
 from .compute_platform_catalog import compute_platform_catalog
-from .algorithms import list_algorithms
+from .algorithms import _version_sort_key, is_trainable_version, list_algorithms
 from .annotations import atomic_write_json
 from .errors import PlatformError
 from .integration_audit import IntegrationAuditRepository, redact
@@ -2859,6 +2859,36 @@ class ExternalAlgorithmPlatformService:
             )
         return str(url), True
 
+    def version_states(self, *, project_id: str, algorithm_id: str) -> Dict[str, Any]:
+        algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
+        algorithm = open_algorithm_repository(algorithms_path).read_one(str(algorithm_id))
+        if not isinstance(algorithm, dict):
+            raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id), "请刷新算法列表。", 404)
+        versions = [dict(row) for row in algorithm.get("versions") or [] if isinstance(row, Mapping)]
+        ordered = sorted(versions, key=_version_sort_key, reverse=True)
+        trainable = [row for row in ordered if is_trainable_version(row, "ultralytics")]
+        pretrained = [row for row in ordered if row.get("pretrained_eligible") is True]
+        def brief(row):
+            return None if row is None else {
+                "version_id": str(row.get("id") or ""),
+                "version_name": str(row.get("version_name") or ""),
+                "version_no": str(row.get("version_no") or row.get("external_version_no") or ""),
+                "training_status": str(row.get("training_status") or ""),
+                "source_type": str(row.get("source_type") or ""),
+                "artifact_verified": row.get("artifact_verified"),
+                "pretrained_eligible": row.get("pretrained_eligible") is True,
+            }
+        current_id = str(algorithm.get("current_version_id") or "")
+        current = next((row for row in versions if str(row.get("id")) == current_id), None) if current_id else None
+        return {
+            "ok": True, "project_id": str(project_id), "algorithm_id": str(algorithm_id),
+            "current": brief(current),
+            "latest": brief(ordered[0] if ordered else None),
+            "latest_trainable": brief(trainable[0] if trainable else None),
+            "latest_pretrained": brief(pretrained[0] if pretrained else None),
+            "version_count": len(versions),
+        }
+
     def pretrained_bases(self, *, project_id: str, algorithm_id: str) -> list[Dict[str, Any]]:
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         algorithm = open_algorithm_repository(algorithms_path).read_one(str(algorithm_id))
@@ -3673,6 +3703,11 @@ def external_algorithm_platform_router(
     def download_pending_weights(project_id: str, limit: int = Query(default=20, ge=1, le=100)):
         get_project(project_id)
         return service.download_pending_weights(project_id=project_id, limit=limit)
+
+    @router.get("/projects/{project_id}/algorithms/{algorithm_id}/version-states")
+    def version_states(project_id: str, algorithm_id: str):
+        get_project(project_id)
+        return service.version_states(project_id=project_id, algorithm_id=algorithm_id)
 
     @router.get("/projects/{project_id}/algorithms/{algorithm_id}/pretrained-bases")
     def pretrained_bases(project_id: str, algorithm_id: str):
