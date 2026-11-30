@@ -13,12 +13,20 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
+from .storage_source_migration import (
+    export_snapshot as export_storage_snapshot,
+    export_target_snapshot,
+    import_snapshot as import_storage_snapshot,
+    reconcile as reconcile_storage,
+)
+from .storage_source_postgres_schema import ensure_schema as ensure_storage_schema
 from .u3_shadow import (
     ensure_schema, export_project_snapshot, import_project_snapshot,
     read_target_snapshot, reconcile,
 )
 
 MAX_PROJECTS = 500
+STORAGE_SCOPE = "platform"
 BACKUP_DATABASES = ("materials.sqlite3", "annotations.sqlite3", "algorithms.sqlite3", "tasks.sqlite3")
 
 
@@ -118,13 +126,32 @@ def migrate(
         selected = [row["project_id"] for row in scan(data)["projects"]]
     imported = 0
     free = shutil.disk_usage(data).free
+    storage_path = data / "storage" / "storage_sources.sqlite3"
     required = sum(backup_required_bytes(data / "projects" / pid) for pid in selected)
+    if storage_path.is_file():
+        required += storage_path.stat().st_size
     if required and free < int(required * 1.2):
         raise ValueError(
             f"insufficient backup space: required={int(required * 1.2)} free={free}"
         )
     with psycopg.connect(dsn) as connection:
         ensure_schema(connection)
+        storage_result = None
+        if storage_path.is_file():
+            storage_backup = data / "migration_center" / "backups" / task_id / "storage_sources.sqlite3"
+            storage_backup.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(f"{storage_path.resolve().as_uri()}?mode=ro", uri=True) as src:
+                with sqlite3.connect(storage_backup) as dst:
+                    src.backup(dst)
+        if storage_path.is_file():
+            ensure_storage_schema(connection)
+            storage_snapshot = export_storage_snapshot(storage_path, STORAGE_SCOPE)
+            storage_result = import_storage_snapshot(connection, storage_snapshot)
+            storage_target = export_target_snapshot(connection, STORAGE_SCOPE)
+            storage_verification = reconcile_storage(storage_snapshot, storage_target)
+            if storage_verification.get("same") is not True:
+                raise ValueError("storage-source migration verification mismatch")
+            storage_result = {**storage_result, "verified": True}
         for project_id in selected:
             if should_cancel is not None and should_cancel():
                 raise InterruptedError("legacy migration cancelled")
@@ -160,4 +187,5 @@ def migrate(
         "completed": len(state["completed"]),
         "failed": state["failed"],
         "checkpoint": str(checkpoint.relative_to(data)),
+        "storage": storage_result,
     }
