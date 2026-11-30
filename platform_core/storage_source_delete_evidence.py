@@ -388,6 +388,15 @@ def collect_delete_evidence(
             detail=str(error),
         ) from error
 
+    publications = 0
+    if projects_root is not None:
+        publication_root = (
+            Path(projects_root).parent
+            if Path(projects_root).name == "projects"
+            else Path(projects_root)
+        )
+        publications = int(external_publication_reference_counter(publication_root)(source))
+
     if physical_retirement_probe is None:
         raise DeleteEvidenceError(
             "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE",
@@ -412,6 +421,7 @@ def collect_delete_evidence(
         "source_revision": int(source.runtime_revision),
         "material_references": materials,
         "artifact_references": artifacts,
+        "publication_references": publications,
         "physical_retirement": dict(retirement),
         "checked_at": _now(),
         "projects_scanned": len(project_list),

@@ -191,3 +191,30 @@ def test_collect_reference_evidence_finds_global_artifact_store(tmp_path):
         material_count=lambda _project, _source: 0,
     )
     assert evidence["artifact_references"] == 1
+
+
+def test_collect_delete_evidence_uses_global_stores_and_trusted_proof(tmp_path):
+    data = tmp_path / "data"
+    (data / "projects" / "p1").mkdir(parents=True)
+    _artifact_db(data, ["src-a"])
+    publications = data / "external_algorithm_publish" / "publications.sqlite3"
+    publications.parent.mkdir(parents=True)
+    database = sqlite3.connect(publications)
+    database.execute("CREATE TABLE external_model_artifacts (artifact_id TEXT PRIMARY KEY, storage_source_id TEXT)")
+    database.execute("INSERT INTO external_model_artifacts VALUES ('a','src-a')")
+    database.commit(); database.close()
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    evidence = collect_delete_evidence(
+        source,
+        projects_root=data / "projects",
+        project_ids=["p1"],
+        material_count=lambda _project, _source: 0,
+        physical_retirement_probe=lambda current: {
+            "status": "RETIRED", "evidence_class": "TRUSTED_PHYSICAL_PROBE",
+            "source_id": current.id, "config_digest": storage_source_config_digest(current),
+            "object_count": 0, "proof": "digest",
+        },
+    )
+    assert evidence["artifact_references"] == 1
+    assert evidence["publication_references"] == 1
+    assert evidence["physical_retirement"]["status"] == "RETIRED"
