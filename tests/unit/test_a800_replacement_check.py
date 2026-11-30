@@ -1,0 +1,34 @@
+import json
+import sqlite3
+from pathlib import Path
+
+from tools.a800_replacement_check import main
+
+
+def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    (data / "tasks.sqlite3").parent.mkdir(parents=True)
+    sqlite3.connect(data / "tasks.sqlite3").close()
+    output = tmp_path / "report.json"
+    code = main([
+        "--repo", str(repo), "--data-dir", str(data), "--output", str(output),
+    ])
+    assert code == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["version"] == "42.24.592"
+    assert report["writes_performed"] is False
+    assert report["hardware_status"] == "HARDWARE_PENDING"
+    assert report["ready_for_replacement_preflight"] is True
+
+
+def test_a800_check_fails_on_corrupt_database(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "tasks.sqlite3").write_bytes(b"not a sqlite database")
+    assert main(["--repo", str(repo), "--data-dir", str(data)]) == 2
