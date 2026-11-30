@@ -1,0 +1,97 @@
+"""U3-B PostgreSQL formal GT owner contracts (isolated real PostgreSQL)."""
+from __future__ import annotations
+
+import importlib
+import os
+
+import pytest
+
+
+def _require_or_skip(module_name: str, reason: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {module_name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+psycopg = _require_or_skip("psycopg", "psycopg 3 is required for PostgreSQL contracts")
+DSN = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+if not DSN:
+    _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
+
+from platform_core.annotation_postgres_repository import (  # noqa: E402
+    AnnotationPostgresUnsupported, PostgresAnnotationRepository,
+)
+from platform_core.annotation_repository import AnnotationConflictError  # noqa: E402
+from platform_core.u3_shadow import ensure_schema  # noqa: E402
+
+PROJECT_ID = "u3-annotation-owner"
+
+
+def _cleanup() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for statement in (
+                "DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.annotation WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
+            ):
+                cursor.execute(statement, (PROJECT_ID,))
+        connection.commit()
+
+
+def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    box = {"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 10, "y2": 10}
+    try:
+        repository = PostgresAnnotationRepository(project, DSN)
+        first = repository.upsert(
+            "m1", [box], annotation_state="annotated", annotation_scope=["fire"],
+            expected_version=0,
+        )
+        assert first["version"] == 1
+        assert repository.get("m1")["boxes"][0]["label"] == "fire"
+
+        # Identical content keeps the version (SQLite contract).
+        again = repository.upsert(
+            "m1", [box], annotation_state="annotated", annotation_scope=["fire"],
+            expected_version=1,
+        )
+        assert again["version"] == 1
+
+        with pytest.raises(AnnotationConflictError):
+            repository.upsert(
+                "m1", [box], annotation_state="annotated", annotation_scope=["fire"],
+                expected_version=0,
+            )
+
+        changed = repository.upsert(
+            "m1", [{**box, "x2": 12}], annotation_state="annotated",
+            annotation_scope=["fire"], expected_version=1,
+        )
+        assert changed["version"] == 2
+
+        with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT label_code FROM w3_material_gt.annotation_label_reference "
+                "WHERE project_id=%s AND image_id=%s",
+                (PROJECT_ID, "m1"),
+            )
+            assert {row[0] for row in cursor.fetchall()} == {"fire"}
+
+        with pytest.raises(AnnotationPostgresUnsupported):
+            repository.upsert("m2", [box], annotation_state="annotated",
+                              candidate_commit={"task_id": "t"})
+
+        repository.remove(["m1"])
+        assert repository.get("m1")["annotation_state"] == "unannotated"
+        assert repository.get("m1")["version"] == 0
+    finally:
+        _cleanup()

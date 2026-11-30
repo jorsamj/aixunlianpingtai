@@ -1,0 +1,247 @@
+"""PostgreSQL owner for formal GT (U3-B, first vertical slice).
+
+Mirrors the SQLite AnnotationRepository contracts that the material/GT flows
+rely on: version CAS, content digest, label reference index and the SQLite
+deletion/return semantics. Candidate commit receipts, negative-review evidence
+and material admission projections are explicitly NOT implemented yet and fail
+closed instead of being silently skipped.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from .annotation_repository import (
+    STATES,
+    AnnotationConflictError,
+    _active_project_labels,
+    _normalize_scope,
+)
+
+SCHEMA = "w3_material_gt"
+SOURCE_KIND = "postgresql"
+
+
+class AnnotationPostgresUnsupported(NotImplementedError):
+    """A formal contract that the PostgreSQL owner does not implement yet."""
+
+
+class PostgresAnnotationRepository:
+    def __init__(self, project_path: str | Path, dsn: str, *, project_id: str = "", admission: Mapping[str, Any] | None = None) -> None:
+        self.project_path = Path(project_path)
+        self.project_id = str(project_id or self.project_path.name)
+        self.dsn = str(dsn)
+        self.admission = dict(admission or {})
+
+    def _connect(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        return psycopg.connect(self.dsn, row_factory=dict_row)
+
+    # -- helpers ----------------------------------------------------------
+    def _id(self, value: Any) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("image_id is required")
+        return text
+
+    def _payload(self, boxes: Sequence[Mapping[str, Any]], annotation_state: str | None, annotation_scope: Any) -> dict[str, Any]:
+        boxes = [dict(box) for box in (boxes or [])]
+        state = annotation_state or ("annotated" if boxes else "confirmed_empty")
+        if state not in STATES or bool(boxes) != (state == "annotated"):
+            raise ValueError("annotation state does not agree with boxes")
+        scope_was_provided = annotation_scope is not None
+        scope = _normalize_scope(annotation_scope)
+        if state == "annotated" and not scope and not scope_was_provided:
+            scope = _normalize_scope(box.get("label") or box.get("code") for box in boxes)
+        if state == "confirmed_empty" and not scope and not scope_was_provided:
+            scope = _active_project_labels(self.project_path) or ["*"]
+        if state == "unannotated":
+            scope = []
+        boxes_payload = json.dumps(boxes, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        digest = hashlib.sha256(json.dumps(
+            {"annotation_state": state, "annotation_scope": scope, "boxes": json.loads(boxes_payload)},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        return {"boxes": boxes, "annotation_state": state, "annotation_scope": scope,
+                "boxes_payload": boxes_payload, "content_digest": digest}
+
+    @staticmethod
+    def _decode(row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "image_id": str(row["image_id"]),
+            "annotation_state": str(row["annotation_state"]),
+            "version": int(row["version"]),
+            "content_digest": str(row["content_digest"]),
+            "boxes": row["boxes"] if isinstance(row["boxes"], list) else json.loads(row["boxes"]),
+            "annotation_scope": _normalize_scope(row["scope"] if isinstance(row["scope"], list) else json.loads(row["scope"])),
+            "created_at": str(row["created_at"] or ""),
+            "updated_at": str(row["updated_at"] or ""),
+        }
+
+    def _empty(self, image_id: str) -> dict[str, Any]:
+        return {"image_id": image_id, "annotation_state": "unannotated", "version": 0,
+                "content_digest": "", "boxes": [], "annotation_scope": [],
+                "created_at": "", "updated_at": ""}
+
+    def _revision(self, cursor) -> int:
+        cursor.execute(
+            f"SELECT revision FROM {SCHEMA}.store_revision WHERE project_id=%s AND store=%s",
+            (self.project_id, "annotations"),
+        )
+        row = cursor.fetchone()
+        return int(row["revision"] or 0) if row else 0
+
+    def _bump(self, cursor) -> None:
+        cursor.execute(
+            f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
+            "VALUES (%s,%s,1,now()) ON CONFLICT (project_id, store) DO UPDATE "
+            "SET revision=COALESCE(" + SCHEMA + ".store_revision.revision,0)+1, recorded_at=now()",
+            (self.project_id, "annotations"),
+        )
+
+    def _write_refs(self, cursor, image_id: str, payload: Mapping[str, Any]) -> None:
+        counts: dict[str, int] = {}
+        for box in payload["boxes"]:
+            code = str(box.get("label") or box.get("code") or "").strip()
+            if code:
+                counts[code] = counts.get(code, 0) + 1
+        scoped = {code for code in payload["annotation_scope"] if code and code != "*"}
+        cursor.execute(
+            f"DELETE FROM {SCHEMA}.annotation_label_reference WHERE project_id=%s AND image_id=%s",
+            (self.project_id, image_id),
+        )
+        for code in sorted(set(counts) | scoped):
+            cursor.execute(
+                f"INSERT INTO {SCHEMA}.annotation_label_reference(project_id,image_id,label_code,"
+                "box_count,scope_ref,annotation_state,source_kind) VALUES (%s,%s,%s,%s,%s,%s,%s) "
+                "ON CONFLICT (project_id,image_id,label_code) DO UPDATE SET "
+                "box_count=EXCLUDED.box_count, scope_ref=EXCLUDED.scope_ref, "
+                "annotation_state=EXCLUDED.annotation_state, source_kind=EXCLUDED.source_kind",
+                (self.project_id, image_id, code, counts.get(code, 0), 1 if code in scoped else 0,
+                 payload["annotation_state"], SOURCE_KIND),
+            )
+
+    # -- reads ------------------------------------------------------------
+    def current_revision(self) -> int:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            return self._revision(cursor)
+
+    def get(self, image_id: str) -> dict[str, Any]:
+        rows = self.get_many([image_id])
+        return rows[image_id]
+
+    def get_many(self, image_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        ids = list(dict.fromkeys(self._id(value) for value in image_ids))
+        if len(ids) > 500:
+            raise ValueError("annotation batch lookup is limited to 500 image ids")
+        if not ids:
+            return {}
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.annotation WHERE project_id=%s AND image_id = ANY(%s)",
+                (self.project_id, ids),
+            )
+            found = {str(row["image_id"]): self._decode(row) for row in cursor.fetchall()}
+        return {image_id: found.get(image_id) or self._empty(image_id) for image_id in ids}
+
+    # -- writes -----------------------------------------------------------
+    def upsert(self, image_id, boxes, annotation_state=None, annotation_scope=None, **kwargs):
+        row = {"image_id": image_id, "boxes": boxes, "annotation_state": annotation_state,
+               "annotation_scope": annotation_scope, **kwargs}
+        persisted = self.upsert_many([row], return_rows=True)
+        if not persisted:
+            raise RuntimeError("annotation upsert did not persist a row")
+        return persisted[0]
+
+    def upsert_many(self, rows, *, project_material: bool = True, return_rows: bool = False):
+        prepared_rows = []
+        for row in rows or []:
+            row = dict(row)
+            if row.get("candidate_commit") or row.get("review_evidence"):
+                raise AnnotationPostgresUnsupported(
+                    "PostgreSQL annotation owner does not implement candidate commits or review evidence yet"
+                )
+            image_id = self._id(row.get("image_id"))
+            payload = self._payload(row.get("boxes") or [], row.get("annotation_state"), row.get("annotation_scope"))
+            prepared_rows.append((row, image_id, payload))
+        if not prepared_rows:
+            return []
+        written: list[dict[str, Any]] = []
+        persisted_rows: list[dict[str, Any]] = []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            for row, image_id, prepared in prepared_rows:
+                force = bool(row.get("force_version_advance"))
+                cursor.execute(
+                    f"SELECT * FROM {SCHEMA}.annotation WHERE project_id=%s AND image_id=%s FOR UPDATE",
+                    (self.project_id, image_id),
+                )
+                current = cursor.fetchone()
+                actual_version = int(current["version"]) if current else 0
+                expected_version = row.get("expected_version")
+                if expected_version is not None:
+                    expected_version = int(expected_version)
+                    if expected_version < 0:
+                        raise ValueError("expected annotation version must be >= 0")
+                    if actual_version != expected_version:
+                        raise AnnotationConflictError(image_id, expected_version, actual_version)
+                expected_digest = row.get("expected_content_digest")
+                if expected_digest is not None:
+                    actual_digest = str(current["content_digest"]) if current else ""
+                    if expected_version is None or actual_digest != str(expected_digest):
+                        raise ValueError(f"formal GT content changed: {image_id}")
+                if current is not None and str(current["content_digest"]) == prepared["content_digest"] and not force:
+                    persisted = self._decode(current)
+                    persisted_rows.append(persisted)
+                    written.append(persisted if return_rows else persisted)
+                    continue
+                now = datetime.now(timezone.utc).isoformat()
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.annotation(project_id,image_id,annotation_state,version,"
+                    "content_digest,boxes,scope,created_at,updated_at) "
+                    "VALUES (%s,%s,%s,1,%s,%s::jsonb,%s::jsonb,%s,%s) "
+                    "ON CONFLICT (project_id,image_id) DO UPDATE SET "
+                    "annotation_state=EXCLUDED.annotation_state, version=" + SCHEMA + ".annotation.version+1, "
+                    "content_digest=EXCLUDED.content_digest, boxes=EXCLUDED.boxes, scope=EXCLUDED.scope, "
+                    "updated_at=EXCLUDED.updated_at",
+                    (self.project_id, image_id, prepared["annotation_state"], prepared["content_digest"],
+                     prepared["boxes_payload"], json.dumps(prepared["annotation_scope"], ensure_ascii=False),
+                     now, now),
+                )
+                cursor.execute(
+                    f"SELECT * FROM {SCHEMA}.annotation WHERE project_id=%s AND image_id=%s",
+                    (self.project_id, image_id),
+                )
+                persisted = self._decode(cursor.fetchone())
+                self._write_refs(cursor, image_id, prepared)
+                self._bump(cursor)
+                persisted_rows.append(persisted)
+                written.append(persisted)
+            connection.commit()
+        return persisted_rows if return_rows else written
+
+    def remove(self, image_ids) -> None:
+        ids = list(dict.fromkeys(self._id(value) for value in image_ids))
+        if not ids:
+            return
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT 1 FROM {SCHEMA}.annotation WHERE project_id=%s AND image_id = ANY(%s) LIMIT 1",
+                (self.project_id, ids),
+            )
+            if cursor.fetchone() is None:
+                return
+            cursor.execute(
+                f"DELETE FROM {SCHEMA}.annotation_label_reference WHERE project_id=%s AND image_id = ANY(%s)",
+                (self.project_id, ids),
+            )
+            cursor.execute(
+                f"DELETE FROM {SCHEMA}.annotation WHERE project_id=%s AND image_id = ANY(%s)",
+                (self.project_id, ids),
+            )
+            self._bump(cursor)
+            connection.commit()

@@ -42,6 +42,7 @@ from filelock import FileLock, Timeout
 
 from platform_core.annotations import annotation_summary, atomic_write_json, normalize_boxes, restore_box_provenance
 from platform_core.annotation_repository import (
+    open_annotation_repository,
     AnnotationConflictError,
     AnnotationLabelStateError,
     AnnotationRepository,
@@ -2737,15 +2738,15 @@ def _v50_begin_image_batch(project_id: str):
     })
 
 
-def _v50_annotation_repository(project_id: str) -> AnnotationRepository:
+def _v50_annotation_repository(project_id: str):
     batch = _v50_active_image_batch(project_id)
     if batch is not None:
         repository = batch.get("annotation_repository")
         if repository is None:
-            repository = AnnotationRepository(project_dir(project_id))
+            repository = open_annotation_repository(project_dir(project_id))
             batch["annotation_repository"] = repository
         return repository
-    return AnnotationRepository(project_dir(project_id))
+    return open_annotation_repository(project_dir(project_id))
 
 
 def _v50_storage_manager(project_id: str) -> StorageManager:

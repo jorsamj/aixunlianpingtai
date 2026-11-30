@@ -5,6 +5,7 @@ from .performance_diagnostics import connect_sqlite, observe_connection
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -2112,3 +2113,42 @@ class AnnotationRepository:
                     db, removed, reason="remove",
                     project_id=self.project_path.name,
                 )
+
+def open_annotation_repository(
+    project_path: str | Path,
+    *,
+    provider: str | None = None,
+    dsn: str | None = None,
+    environ: Mapping[str, str] | None = None,
+    allow_stale_sqlite: bool = False,
+):
+    """Open the authoritative formal-GT owner for one project.
+
+    SQLite stays the default. PostgreSQL is only opened with the project's U3
+    admission record and a matching DSN, and never falls back to SQLite.
+    """
+    from .material_repository import (
+        MaterialStoreProviderError,
+        material_store_admission,
+        resolve_material_store_provider,
+    )
+
+    environment = os.environ if environ is None else environ
+    selected = resolve_material_store_provider(provider, environ=environment)
+    admission = material_store_admission(project_path)
+    if selected == "sqlite":
+        if admission is not None and not allow_stale_sqlite:
+            raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_ACTIVE")
+        return AnnotationRepository(project_path)
+    resolved_dsn = str(dsn or environment.get("MC_MATERIAL_POSTGRES_DSN") or "").strip()
+    if not resolved_dsn:
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISSING")
+    if admission is None:
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_REQUIRED")
+    if hashlib.sha256(resolved_dsn.encode("utf-8")).hexdigest() != str(admission.get("dsn_sha256") or ""):
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISMATCH")
+    from .annotation_postgres_repository import PostgresAnnotationRepository
+
+    return PostgresAnnotationRepository(
+        project_path, resolved_dsn, project_id=Path(project_path).name, admission=admission,
+    )
