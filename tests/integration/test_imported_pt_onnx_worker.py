@@ -7,7 +7,12 @@ import app as app_module
 from platform_core.algorithms import save_algorithms
 
 
-def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path):
+def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path, monkeypatch):
+    publish_requests = []
+    monkeypatch.setattr(
+        "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
+        lambda **kwargs: publish_requests.append(kwargs) or True,
+    )
     project = client.post("/api/projects", json={"name": "imported conversion run"}).json()
     project_id = project["id"]
     project_dir = Path(app_module.project_dir(project_id))
@@ -100,3 +105,7 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path):
     assert onnx_det.shape == pt_det.shape, (onnx_det.shape, pt_det.shape)
     if pt_det.numel():
         assert np.allclose(onnx_det.cpu().numpy(), pt_det.cpu().numpy(), atol=1e-2)
+    assert publish_requests, "conversion completion must request the existing publish owner"
+    request = publish_requests[0]
+    assert request["project_id"] == project_id
+    assert request["conversion_job"]["id"] == job["id"]
