@@ -324,6 +324,7 @@ const manifestFacts=computed<[string,unknown][]>(()=>[
   ...facts(job.value?.manifest_integrity,20),
 ]);
 const sourceFacts=computed<[string,unknown][]>(()=>[
+  ['源模型来源',job.value?.source_meta?.source_origin==='changlian_pretrained'?'新畅联历史PT':'本平台训练成果'],
   ['源模型 ID',job.value?.source_trace?.source_id||job.value?.source_id],
   ['算法 ID',job.value?.source_trace?.algorithm_id],
   ['版本 ID',job.value?.source_trace?.version_id],
