@@ -25,6 +25,7 @@ on:
       - 'tests/unit/test_conversion_history.py'
       - 'tests/unit/test_conversion_resource_detection.py'
       - 'tests/api/test_conversion_jobs.py'
+      - 'tests/integration/test_imported_pt_onnx_worker.py'
       - 'tests/api/test_remote_conversion_optional_config.py'
       - 'platform_core/deployment/catalog_api.py'
       - 'platform_core/compute_platform_catalog.py'
@@ -96,6 +97,7 @@ on:
       - 'tests/unit/test_conversion_history.py'
       - 'tests/unit/test_conversion_resource_detection.py'
       - 'tests/api/test_conversion_jobs.py'
+      - 'tests/integration/test_imported_pt_onnx_worker.py'
       - 'tests/api/test_remote_conversion_optional_config.py'
       - 'platform_core/deployment/catalog_api.py'
       - 'platform_core/compute_platform_catalog.py'
@@ -362,6 +364,31 @@ jobs:
           python -m platform_core.build_identity --check-version-file VERSION.txt
           git diff --check
 
+
+  imported-pt-onnx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU-only PyTorch and production Ultralytics
+        timeout-minutes: 10
+        run: >-
+          python -m pip install --disable-pip-version-check
+          'torch==2.5.0+cpu' 'torchvision==0.20.0+cpu'
+          --index-url https://download.pytorch.org/whl/cpu
+      - name: Install conversion runtime dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check
+          'ultralytics==8.4.127' 'numpy==2.2.6' 'onnx==1.19.0' 'onnxruntime==1.22.1'
+          pytest fastapi uvicorn httpx python-multipart pillow pyyaml requests
+          opencv-python-headless psutil keyring filelock boto3 oss2 cryptography pydantic
+      - name: Run a real imported-PT ONNX worker conversion
+        run: >-
+          python -m pytest -q
+          tests/integration/test_imported_pt_onnx_worker.py
 
   real-chrome:
     runs-on: ubuntu-24.04
