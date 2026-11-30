@@ -476,6 +476,7 @@ def test_delete_requires_complete_cross_domain_evidence():
                 "source_revision": 1,
                 "material_references": 0,
                 "artifact_references": 0,
+            "publication_references": 0,
                 "physical_retirement": {"status": "RETIRED", "proof": "x"},
             }
         )
@@ -489,6 +490,7 @@ def test_delete_requires_complete_cross_domain_evidence():
                 "source_revision": 1,
                 "material_references": 0,
                 "artifact_references": 2,
+                "publication_references": 0,
                 "physical_retirement": {"status": "RETIRED", "proof": "x"},
             }
         )
@@ -502,6 +504,7 @@ def test_delete_requires_complete_cross_domain_evidence():
                 "source_revision": 1,
                 "material_references": 0,
                 "artifact_references": 0,
+            "publication_references": 0,
                 "physical_retirement": {"status": "NOT_RETIRED", "proof": ""},
             }
         )
@@ -514,6 +517,7 @@ def test_delete_requires_complete_cross_domain_evidence():
             "source_revision": 3,
             "material_references": 0,
             "artifact_references": 0,
+            "publication_references": 0,
             "physical_retirement": {"status": "RETIRED", "proof": "s3://bucket/empty@digest"},
         }
     )

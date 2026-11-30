@@ -551,6 +551,7 @@ class PostgresStorageSourceRepository:
         "source_revision",
         "material_references",
         "artifact_references",
+        "publication_references",
         "physical_retirement",
         "checked_at",
     )
@@ -575,7 +576,7 @@ class PostgresStorageSourceRepository:
                 "storage source delete evidence is incomplete",
                 detail=f"missing={missing}",
             )
-        for key in ("material_references", "artifact_references", "source_revision"):
+        for key in ("material_references", "artifact_references", "publication_references", "source_revision"):
             value = evidence.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise StorageSourceOperationBlocked(
@@ -583,13 +584,14 @@ class PostgresStorageSourceRepository:
                     "storage source delete evidence has an invalid counter",
                     detail=f"{key}={value!r}",
                 )
-        if int(evidence["material_references"]) or int(evidence["artifact_references"]):
+        if int(evidence["material_references"]) or int(evidence["artifact_references"]) or int(evidence["publication_references"]):
             raise StorageSourceOperationBlocked(
                 "STORAGE_SOURCE_DELETE_STILL_REFERENCED",
                 "storage source is still referenced by other owners",
                 detail=(
                     f"materials={evidence['material_references']} "
-                    f"artifacts={evidence['artifact_references']}"
+                    f"artifacts={evidence['artifact_references']} "
+                    f"publications={evidence['publication_references']}"
                 ),
             )
         if str(evidence.get("scope") or "") != self.scope:

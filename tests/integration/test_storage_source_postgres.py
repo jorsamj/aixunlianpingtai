@@ -831,6 +831,7 @@ def _delete_evidence(source, *, materials=0, artifacts=0, retired=True, proof="s
         "source_revision": int(source.runtime_revision),
         "material_references": materials,
         "artifact_references": artifacts,
+        "publication_references": 0,
         "physical_retirement": {
             "status": "RETIRED" if retired else "NOT_RETIRED",
             "proof": proof,
