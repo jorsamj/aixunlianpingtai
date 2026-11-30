@@ -4224,7 +4224,7 @@ def artifact_delivery_quality_projection(
 
 
 class ExternalPublishRequest(BaseModel):
-    request_id: str = ""
+    request_id: str = Field(default="", max_length=200, pattern=r"^[A-Za-z0-9_-]*$")
 
 
 def external_algorithm_publish_router(
