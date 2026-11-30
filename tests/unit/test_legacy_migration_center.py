@@ -100,3 +100,37 @@ def test_resume_checkpoint_keeps_completed_and_drops_stale_failures(tmp_path: Pa
     assert state["completed"] == {"p1": {"verified": True}}
     assert state["failed"] == {}
     assert load_checkpoint(tmp_path, "missing") is None
+
+def test_resume_binding_requires_same_target_database_and_source_revision():
+    from platform_core.legacy_migration_center import (
+        resume_entry_matches, target_database_fingerprint,
+    )
+
+    first = target_database_fingerprint("postgresql://db/app-a")
+    second = target_database_fingerprint("postgresql://db/app-b")
+    assert first != second
+    assert "postgresql" not in first
+
+    entry = {"target_fingerprint": first, "source_revision": "rev-1"}
+    assert resume_entry_matches(entry, target_fingerprint=first, source_revision="rev-1") is True
+    # Another target database or changed source data must be re-imported.
+    assert resume_entry_matches(entry, target_fingerprint=second, source_revision="rev-1") is False
+    assert resume_entry_matches(entry, target_fingerprint=first, source_revision="rev-2") is False
+    # Legacy checkpoints without the evidence are never skipped.
+    assert resume_entry_matches({"completed": True}, target_fingerprint=first, source_revision="rev-1") is False
+
+
+def test_seed_resume_checkpoint_records_the_target_database_identity(tmp_path: Path):
+    from platform_core.legacy_migration_center import (
+        load_checkpoint, seed_resume_checkpoint,
+    )
+
+    seed_resume_checkpoint(
+        tmp_path, "migration_new",
+        {"task_id": "migration_old", "completed": {"p1": {}}, "failed": {"p2": "boom"}},
+        target_fingerprint="fp-target",
+    )
+    state = load_checkpoint(tmp_path, "migration_new")
+    assert state["target_fingerprint"] == "fp-target"
+    assert state["completed"] == {"p1": {}}
+    assert state["failed"] == {}

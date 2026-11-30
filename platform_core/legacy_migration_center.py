@@ -6,6 +6,7 @@ and the checkpoint is updated only after a project commits.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -65,6 +66,40 @@ def backup_project(project_dir: Path, destination: Path) -> dict[str, Any]:
     return manifest
 
 
+def target_database_fingerprint(dsn: str) -> str:
+    """Identify the target PostgreSQL database without persisting the DSN."""
+    return hashlib.sha256(str(dsn or "").strip().encode("utf-8")).hexdigest()
+
+
+def project_source_revision(project_dir: Path) -> str:
+    """Revision of the SQLite source owner, used to re-verify resumed projects."""
+    try:
+        snapshot = export_project_snapshot(project_dir, Path(project_dir).name)
+    except Exception as error:  # noqa: BLE001 - an unreadable source is not resumable
+        basis: dict[str, Any] = {"unreadable": type(error).__name__}
+    else:
+        basis = {
+            "owner_revision": snapshot.get("owner_revision"),
+            "counts": snapshot.get("counts") or {},
+        }
+    return hashlib.sha256(
+        json.dumps(basis, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def resume_entry_matches(
+    entry: Mapping[str, Any], *, target_fingerprint: str, source_revision: str,
+) -> bool:
+    """A resumed project is skipped only for the same target DB and source data."""
+    if not isinstance(entry, Mapping):
+        return False
+    if str(entry.get("target_fingerprint") or "") != str(target_fingerprint):
+        return False
+    recorded = str(entry.get("source_revision") or "")
+    return bool(recorded) and recorded == str(source_revision)
+
+
+
 def _checkpoint_path(data_dir: Path, task_id: str) -> Path:
     return data_dir / "migration_center" / f"{task_id}.json"
 
@@ -94,6 +129,7 @@ def load_checkpoint(data_dir: str | Path, task_id: str) -> dict[str, Any] | None
 
 def seed_resume_checkpoint(
     data_dir: str | Path, task_id: str, previous: Mapping[str, Any],
+    *, target_fingerprint: str = "",
 ) -> int:
     """Start a new task from a previous checkpoint's completed projects only.
 
@@ -102,7 +138,8 @@ def seed_resume_checkpoint(
     """
     completed = previous.get("completed")
     completed = dict(completed) if isinstance(completed, Mapping) else {}
-    state = {"task_id": str(task_id), "completed": completed, "failed": {}}
+    state = {"task_id": str(task_id), "completed": completed, "failed": {},
+             "target_fingerprint": str(target_fingerprint or "")}
     path = _checkpoint_path(Path(data_dir), str(task_id))
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_checkpoint(path, state)
@@ -202,6 +239,7 @@ def migrate(
         if not isinstance(loaded, dict) or str(loaded.get("task_id") or "") != task_id:
             raise ValueError("migration checkpoint does not belong to this task")
         state.update(loaded)
+    target_fingerprint = target_database_fingerprint(dsn)
     selected = list(project_ids or [])
     if not selected:
         # The scan view is capped for the page; a full migration must still
@@ -243,7 +281,16 @@ def migrate(
             if should_cancel is not None and should_cancel():
                 raise InterruptedError("legacy migration cancelled")
             if project_id in state["completed"]:
-                continue
+                revision = project_source_revision(data / "projects" / project_id)
+                if resume_entry_matches(
+                    state["completed"][project_id],
+                    target_fingerprint=target_fingerprint,
+                    source_revision=revision,
+                ):
+                    continue
+                # A different target database or changed source data must be
+                # imported and verified again, never skipped on a stale mark.
+                state["completed"].pop(project_id, None)
             project_dir = data / "projects" / project_id
             try:
                 backup_dir = data / "migration_center" / "backups" / task_id / project_id
@@ -281,6 +328,8 @@ def migrate(
             else:
                 state["completed"][project_id] = {
                     **result,
+                    "target_fingerprint": target_fingerprint,
+                    "source_revision": project_source_revision(project_dir),
                     "backup": str((backup_dir / "manifest.json").relative_to(data)),
                     "verified": True,
                     "verification_checks": {

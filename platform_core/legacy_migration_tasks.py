@@ -7,7 +7,7 @@ from typing import Any, Mapping
 from filelock import FileLock, Timeout
 
 from .legacy_migration_center import (
-    load_checkpoint, migrate, seed_resume_checkpoint,
+    load_checkpoint, migrate, seed_resume_checkpoint, target_database_fingerprint,
 )
 from .task_runtime import TaskKind
 
@@ -57,7 +57,10 @@ class LegacyMigrationHandler:
                 raise ValueError(
                     "resume checkpoint is missing or belongs to another migration"
                 )
-            seeded = seed_resume_checkpoint(self.data_dir, task_id, previous)
+            seeded = seed_resume_checkpoint(
+                self.data_dir, task_id, previous,
+                target_fingerprint=target_database_fingerprint(dsn),
+            )
             context.artifacts.atomic_write_json(
                 context.task.task_id, PROGRESS_REF,
                 {"stage": "migrating", "resumed_from": resume_task,
