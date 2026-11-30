@@ -3338,12 +3338,47 @@ def run_history_migration_step(
     return {**report, "report_path": str(destination)}
 
 
+def run_authority_preflight(data_dir: Path) -> dict:
+    """Recompute U1/U2/U3 cutover evidence before the code switch."""
+    dsn = os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip()
+    if not dsn:
+        raise UpgradeRefused(
+            "AUTHORITY_PREFLIGHT_DSN_REQUIRED: set MC_AUTHORITY_POSTGRES_DSN "
+            "to run the cutover preflight"
+        )
+    import psycopg
+
+    from platform_core.algorithm_cutover import (
+        cutover_status as algorithm_status,
+        evaluate_admission,
+    )
+    from platform_core.authority_cutover import discover_projects, preflight
+    from platform_core.legacy_migration_center import target_still_matches
+    from platform_core.storage_source_cutover import cutover_status as storage_status
+
+    def evaluate_u1(connection, *, db_path, project_id):
+        current = algorithm_status(connection, project_id)
+        return evaluate_admission(
+            connection, db_path=db_path, project_id=project_id,
+            expected_generation=int(current.get("writer_generation") or 0),
+            operator="upgrade-preflight", reason="A800 replacement preflight",
+        )
+
+    with psycopg.connect(dsn) as connection:
+        return preflight(
+            data_dir, connection, discover_projects(data_dir),
+            evaluate_u1=evaluate_u1, status_u2=storage_status,
+            matches_u3=target_still_matches,
+        )
+
+
 def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             acknowledge_no_backup: bool,
             backup_dir: Path | None = None,
             force_idle: bool = False,
             migrate_history: bool = False,
-            build_frontend: bool = False) -> None:
+            build_frontend: bool = False,
+            authority_preflight: bool = False) -> None:
     repo = repo.resolve()
     os.umask(0o022)
     if not re.fullmatch(r"[0-9a-f]{40}", target):
@@ -3396,6 +3431,16 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             print(
                 "DRY RUN: --apply would run the history migration through the "
                 "migration center after the backup and before switching code."
+            )
+        if authority_preflight:
+            if not os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip():
+                raise UpgradeRefused(
+                    "AUTHORITY_PREFLIGHT_DSN_REQUIRED: set MC_AUTHORITY_POSTGRES_DSN "
+                    "to run the cutover preflight"
+                )
+            print(
+                "DRY RUN: --apply would recompute U1/U2/U3 cutover evidence after "
+                "the migration and refuse the switch unless every authority matches."
             )
         if build_frontend:
             if not shutil.which("npm"):
@@ -3452,6 +3497,18 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                 f"task={migration['task_id']} "
                 f"report={migration['report_path']}"
             )
+        if authority_preflight:
+            preflight = run_authority_preflight(data_dir)
+            print(
+                "AUTHORITY PREFLIGHT: "
+                f"ready={bool(preflight.get('ready'))} "
+                f"blocked={preflight.get('blocked_projects')}"
+            )
+            if not preflight.get("ready"):
+                raise UpgradeRefused(
+                    "AUTHORITY_PREFLIGHT_NOT_READY: "
+                    + json.dumps(preflight, ensure_ascii=False, sort_keys=True)[:2000]
+                )
         command("git", "merge", "--ff-only", target, cwd=repo)
         switched = True
         changed = restore_tracked_code_modes(repo)
@@ -3668,6 +3725,8 @@ def main() -> int:
                              "verified backup and before switching code (requires "
                              f"{MIGRATION_DSN_ENV}); a failure refuses the upgrade while the "
                              "previous code keeps running")
+    parser.add_argument("--run-authority-preflight", action="store_true",
+                        help="recompute U1/U2/U3 cutover evidence after migration before switching")
     parser.add_argument("--build-frontend", action="store_true",
                         help="with --target --apply: rebuild the Vue bundle from the switched "
                              "candidate checkout (npm ci + npm run build) and require the offline "
@@ -3735,7 +3794,8 @@ def main() -> int:
                 args.acknowledge_no_data_backup, backup_dir=args.backup_dir,
                 force_idle=args.force_idle,
                 migrate_history=args.run_history_migration,
-                build_frontend=args.build_frontend)
+                build_frontend=args.build_frontend,
+                authority_preflight=args.run_authority_preflight)
         return 0
     except PartialRestoreFailed as exc:
         print(json.dumps(

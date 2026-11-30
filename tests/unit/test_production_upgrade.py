@@ -727,3 +727,9 @@ def test_cli_rollback_dry_run_verifies_without_services(tmp_path, monkeypatch, c
     output = capsys.readouterr().out
     assert "DRY RUN" in output
     assert '"applied": false' in output
+
+
+def test_authority_preflight_requires_an_explicit_dsn(tmp_path, monkeypatch):
+    monkeypatch.delenv("MC_AUTHORITY_POSTGRES_DSN", raising=False)
+    with pytest.raises(UpgradeRefused, match="AUTHORITY_PREFLIGHT_DSN_REQUIRED"):
+        upgrade_tool.run_authority_preflight(tmp_path)
