@@ -2587,6 +2587,14 @@ def test_history_sync_imports_versions_and_weights_idempotently(tmp_path: Path):
     assert algorithm.get("current_version_id") in (None, "")
 
     repository.attach_version(algorithm_id, {"id": "local-current", "version_name": "local"})
+    repository.patch_version(
+        algorithm_id, versions[0]["id"],
+        {"training_status": "SUCCEEDED", "artifact_verified": True,
+         "external_weights": [{**versions[0]["external_weights"][0],
+                               "download_status": "DOWNLOADED", "artifact_id": "artifact-1",
+                               "artifact_verified": True}]},
+        now="2026-01-01T00:00:00+00:00",
+    )
     second = sync_external_history(
         algorithms_path=path, client=HistoryClient(),
         products=[{"productId": "p1"}], synced_at="2026-01-02T00:00:00+00:00",
@@ -2595,3 +2603,8 @@ def test_history_sync_imports_versions_and_weights_idempotently(tmp_path: Path):
     refreshed = open_algorithm_repository(path).read_one(algorithm_id)
     assert len(refreshed["versions"]) == 2
     assert refreshed["current_version_id"] == "local-current"
+    imported = next(row for row in refreshed["versions"] if row.get("external_version_id") == "v1")
+    assert imported["training_status"] == "SUCCEEDED"
+    assert imported["artifact_verified"] is True
+    assert imported["external_weights"][0]["download_status"] == "DOWNLOADED"
+    assert imported["external_weights"][0]["artifact_id"] == "artifact-1"

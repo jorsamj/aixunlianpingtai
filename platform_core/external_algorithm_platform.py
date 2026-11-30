@@ -1422,6 +1422,34 @@ def mirror_products_to_algorithms(
     return open_algorithm_repository(algorithms_path).sync_external_algorithms(incoming, provider=provider, synced_at=synced_at)
 
 
+def _merge_remote_weight_state(
+    incoming: Iterable[Mapping[str, Any]],
+    existing: Iterable[Mapping[str, Any]],
+) -> list[Dict[str, Any]]:
+    """Merge remote observations while preserving every local asset fact."""
+    local = {
+        str(row.get("weight_id") or ""): dict(row)
+        for row in existing if isinstance(row, Mapping)
+    }
+    merged: list[Dict[str, Any]] = []
+    for raw in incoming:
+        row = dict(raw)
+        previous = local.get(str(row.get("weight_id") or ""))
+        if previous:
+            for key in (
+                "download_status", "artifact_verified", "artifact_id",
+                "local_path", "local_sha256", "downloaded_at",
+            ):
+                if key in previous:
+                    row[key] = previous[key]
+            old_sha = str(previous.get("file_sha256") or "")
+            new_sha = str(row.get("file_sha256") or "")
+            if old_sha and new_sha and old_sha != new_sha:
+                row["download_status"] = "REMOTE_CHANGED"
+        merged.append(row)
+    return merged
+
+
 def sync_external_history(
     *,
     algorithms_path: Path,
@@ -1539,8 +1567,20 @@ def sync_external_history(
             }
             current = existing.get(external_version_id)
             if current:
+                remote_only = {
+                    key: value for key, value in payload.items()
+                    if key not in {
+                        "training_status", "artifact_verified", "training_eligible",
+                        "external_weights", "external_weight_count",
+                    }
+                }
+                merged_weights = _merge_remote_weight_state(
+                    weights, current.get("external_weights") or [],
+                )
+                remote_only["external_weights"] = merged_weights
+                remote_only["external_weight_count"] = len(merged_weights)
                 repository.patch_version(
-                    algorithm_id, str(current.get("id")), payload, now=synced_at,
+                    algorithm_id, str(current.get("id")), remote_only, now=synced_at,
                 )
             else:
                 payload["id"] = _stable_external_id(provider, f"version:{external_version_id}")
