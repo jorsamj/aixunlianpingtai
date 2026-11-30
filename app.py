@@ -14030,6 +14030,32 @@ def _conversion_contract_for_source(project_id, source, resource, params, target
         except Exception as error:
             return {"ready":False,"status":"not_convertible","errors":["无法核验ONNX输入合同："+str(error)],"params":{},"allowed_precisions":[],"chip_options":[]}
     training_job=_version_deploy_training_job(project_id,version)
+    if str(target or "").strip().lower() == "onnx" and not vendor_id and not chip_id:
+        # ONNX is a direct export target, not a vendor/chip adapter. It must not
+        # be blocked by an unconfigured local silicon dictionary.
+        from platform_core.conversion import derive_version_conversion_defaults, validate_target
+        defaults = derive_version_conversion_defaults(version, training_job)
+        values = dict(params or {})
+        if not any(key in values for key in ("input_height", "input_width", "input_size")):
+            values.update(input_height=defaults["input_height"], input_width=defaults["input_width"])
+        values.setdefault("precision", str(defaults.get("training_precision") or "fp16"))
+        values = validate_target("onnx", values, require_calibration=False)
+        return {
+            "ready": True,
+            "status": "convertible",
+            "errors": [],
+            "params": values,
+            "parameter_sources": {
+                "precision": "用户自定义" if params.get("precision") else "训练成果继承",
+                "input_shape": "用户自定义" if any(k in params for k in ("input_size", "input_width", "input_height")) else defaults["input_size_source"],
+            },
+            "vendor_id": "",
+            "chip_id": "",
+            "template": {"id": "onnx", "adapter": "onnx", "version": 1, "implemented": True},
+            "allowed_precisions": ["fp16", "fp32"],
+            "chip_options": [],
+            "constraint_id": "",
+        }
     result=resolve_conversion_contract(catalog,vendor_id=vendor_id,chip_id=chip_id,resource=resource,version=version,params=params,training_job=training_job)
     result["chip_options"]=[]
     for entry in catalog["chips"]:
