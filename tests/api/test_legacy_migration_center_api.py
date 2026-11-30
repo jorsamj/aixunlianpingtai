@@ -17,6 +17,9 @@ def test_migration_center_scan_and_task_api(client):
     status = client.get(f"/api/v63/migration-center/tasks/{task['task_id']}")
     assert status.status_code == 200
     assert status.json()["task"]["status"] == "QUEUED"
+    cancelled = client.post(f"/api/v63/migration-center/tasks/{task['task_id']}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["task"]["status"] in {"CANCEL_REQUESTED", "CANCELLED"}
 
 
 def test_migration_worker_registration(tmp_path: Path):

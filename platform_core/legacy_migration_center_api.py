@@ -44,6 +44,17 @@ def legacy_migration_center_router(
         ))
         return {"ok": True, "task": task, "migration_task_id": migration_task_id}
 
+    @router.post("/tasks/{task_id}/cancel")
+    def cancel_migration_task(task_id: str):
+        task = task_repository_factory().get(task_id)
+        if task is None or task.kind is not TaskKind.LEGACY_MIGRATION:
+            raise HTTPException(404, detail="迁移任务不存在")
+        try:
+            updated = task_repository_factory().request_cancel(task_id)
+        except ValueError as error:
+            raise HTTPException(409, detail=str(error)) from error
+        return {"ok": True, "task": {"task_id": updated.task_id, "status": updated.status.value}}
+
     @router.get("/tasks/{task_id}")
     def migration_task_status(task_id: str):
         task = task_repository_factory().get(task_id)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
@@ -19,6 +20,15 @@ from .u3_shadow import (
 
 MAX_PROJECTS = 500
 BACKUP_DATABASES = ("materials.sqlite3", "annotations.sqlite3", "algorithms.sqlite3", "tasks.sqlite3")
+
+
+def backup_required_bytes(project_dir: Path) -> int:
+    total = 0
+    for name in BACKUP_DATABASES:
+        source = Path(project_dir) / name
+        if source.is_file():
+            total += source.stat().st_size
+    return total
 
 
 def backup_project(project_dir: Path, destination: Path) -> dict[str, Any]:
@@ -90,6 +100,8 @@ def migrate(
     dsn: str,
     task_id: str,
     project_ids: Iterable[str] | None = None,
+    on_progress: Any = None,
+    should_cancel: Any = None,
 ) -> dict[str, Any]:
     import psycopg
 
@@ -105,9 +117,17 @@ def migrate(
     if not selected:
         selected = [row["project_id"] for row in scan(data)["projects"]]
     imported = 0
+    free = shutil.disk_usage(data).free
+    required = sum(backup_required_bytes(data / "projects" / pid) for pid in selected)
+    if required and free < int(required * 1.2):
+        raise ValueError(
+            f"insufficient backup space: required={int(required * 1.2)} free={free}"
+        )
     with psycopg.connect(dsn) as connection:
         ensure_schema(connection)
         for project_id in selected:
+            if should_cancel is not None and should_cancel():
+                raise InterruptedError("legacy migration cancelled")
             if project_id in state["completed"]:
                 continue
             project_dir = data / "projects" / project_id
@@ -131,6 +151,8 @@ def migrate(
                 }
                 imported += 1
             checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            if on_progress is not None:
+                on_progress({"project_id": project_id, "completed": len(state["completed"]), "failed": len(state["failed"])})
     return {
         "ok": not state["failed"],
         "task_id": task_id,

@@ -40,3 +40,17 @@ def test_backup_project_copies_sqlite_databases_consistently(tmp_path: Path):
     assert manifest["databases"][0]["database"] == "materials.sqlite3"
     with sqlite3.connect(tmp_path / "backup" / "materials.sqlite3") as database:
         assert database.execute("SELECT COUNT(*) FROM materials").fetchone()[0] == 1
+
+
+def test_migration_refuses_when_backup_space_is_insufficient(tmp_path: Path, monkeypatch):
+    import sqlite3
+    import pytest
+    from types import SimpleNamespace
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    with sqlite3.connect(project / "materials.sqlite3") as database:
+        database.execute("CREATE TABLE materials (id TEXT PRIMARY KEY)")
+        database.commit()
+    monkeypatch.setattr(legacy_migration_center.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
+    with pytest.raises(ValueError, match="insufficient backup space"):
+        legacy_migration_center.migrate(tmp_path, dsn="postgresql://unused", task_id="t1", project_ids=["p1"])

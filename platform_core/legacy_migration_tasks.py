@@ -28,9 +28,21 @@ class LegacyMigrationHandler:
             raise ValueError(f"{DSN_ENV} is not configured")
         if context.cancel_requested():
             raise InterruptedError("legacy migration cancelled")
+        def progress(state: dict[str, Any]) -> None:
+            context.artifacts.atomic_write_json(
+                context.task.task_id, PROGRESS_REF,
+                {**state, "stage": "migrating"},
+            )
+            context.save_checkpoint(state)
+            context.repository.heartbeat(
+                context.task.task_id, context.lease.lease_token,
+                stage="migrating", current_item=str(state.get("project_id") or ""),
+            )
+
         result: dict[str, Any] = migrate(
             self.data_dir, dsn=dsn, task_id=task_id,
             project_ids=project_ids or None,
+            on_progress=progress, should_cancel=context.cancel_requested,
         )
         context.artifacts.atomic_write_json(
             context.task.task_id, PROGRESS_REF, {**result, "stage": "completed"},
