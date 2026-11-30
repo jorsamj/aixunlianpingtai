@@ -7,8 +7,10 @@ only class names/order and framework evidence.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -33,20 +35,49 @@ class PTInspectionError(RuntimeError):
     pass
 
 
+def _isolated_environment(sandbox: str) -> dict[str, str]:
+    """Only what the loader needs; no control-plane credentials or config paths.
+
+    This is environment and working-directory isolation, not an OS security
+    sandbox: a hostile checkpoint can still reach the network unless the host
+    additionally restricts it.
+    """
+    environment = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "HOME": sandbox,
+        "USERPROFILE": sandbox,
+        "TMPDIR": sandbox,
+        "TEMP": sandbox,
+        "TMP": sandbox,
+        "YOLO_CONFIG_DIR": sandbox,
+        "MPLCONFIGDIR": sandbox,
+    }
+    for key in ("SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC"):
+        if os.environ.get(key):
+            environment[key] = os.environ[key]
+    return environment
+
+
 def inspect_pt_checkpoint(path: str | Path, *, timeout: int = 90) -> dict[str, Any]:
     target = Path(path)
     if not target.is_file() or target.suffix.lower() != ".pt":
         raise PTInspectionError("PT checkpoint is missing or not .pt")
+    checkpoint = str(target.resolve())
     try:
-        result = subprocess.run(
-            [sys.executable, "-c", INSPECT_SCRIPT, str(target)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="pt-inspect-") as sandbox:
+            result = subprocess.run(
+                [sys.executable, "-E", "-B", "-c", INSPECT_SCRIPT, checkpoint],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+                cwd=sandbox,
+                env=_isolated_environment(sandbox),
+            )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PTInspectionError(f"PT inspection failed: {error}") from error
     if result.returncode != 0:
