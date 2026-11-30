@@ -776,8 +776,9 @@ def test_publish_uses_model_artifact_and_provider_mapping_single_owners(tmp_path
     _seed_external_algorithm(tmp_path)
     service = _service(tmp_path, memory)
 
-    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1", request_id="publish-req-1")
     status = service.publication_status("p1", "a1", "v1")
+    assert status["publication"]["last_operation_id"] == "publish-req-1"
     _, durable_version = _version(tmp_path)
     artifact = result["artifacts"][0]
     canonical = service.model_assets.repository.get(artifact["artifact_id"])
