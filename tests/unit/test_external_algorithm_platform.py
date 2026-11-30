@@ -2750,6 +2750,9 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         assert imported["pretrained_sha256"] == hashlib.sha256(payload).hexdigest()
         assert imported["label_schema"] == [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}]
         assert imported["class_count"] == 2
+        bases = service.pretrained_bases(project_id="p", algorithm_id=algorithm["id"])
+        assert bases[0]["version_id"] == "v1"
+        assert bases[0]["labels"][1] == {"class_id": 1, "code": "smoke"}
         assert result["weight"]["storage_status"] == "UPLOADED"
         listed = service.external_weights(project_id="p", algorithm_id=algorithm["id"], version_id="v1")
         assert listed[0]["download_status"] == "DOWNLOADED"

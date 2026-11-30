@@ -2859,6 +2859,29 @@ class ExternalAlgorithmPlatformService:
             )
         return str(url), True
 
+    def pretrained_bases(self, *, project_id: str, algorithm_id: str) -> list[Dict[str, Any]]:
+        algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
+        algorithm = open_algorithm_repository(algorithms_path).read_one(str(algorithm_id))
+        if not isinstance(algorithm, dict):
+            raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id), "请刷新算法列表。", 404)
+        rows = []
+        for version in algorithm.get("versions") or []:
+            if not isinstance(version, Mapping) or version.get("pretrained_eligible") is not True:
+                continue
+            rows.append({
+                "version_id": str(version.get("id") or ""),
+                "version_name": str(version.get("version_name") or ""),
+                "external_version_no": str(version.get("external_version_no") or ""),
+                "sha256": str(version.get("pretrained_sha256") or ""),
+                "size_bytes": int(version.get("pretrained_size_bytes") or 0),
+                "class_count": int(version.get("class_count") or 0),
+                "labels": list(version.get("label_schema") or []),
+                "task": str(version.get("pretrained_task") or ""),
+                "yolo_version": str(version.get("pretrained_yolo_version") or ""),
+                "source_weight_id": str(version.get("pretrained_source_weight_id") or ""),
+            })
+        return rows
+
     def external_weights(
         self, *, project_id: str, algorithm_id: str, version_id: str,
     ) -> list[Dict[str, Any]]:
@@ -3650,6 +3673,13 @@ def external_algorithm_platform_router(
     def download_pending_weights(project_id: str, limit: int = Query(default=20, ge=1, le=100)):
         get_project(project_id)
         return service.download_pending_weights(project_id=project_id, limit=limit)
+
+    @router.get("/projects/{project_id}/algorithms/{algorithm_id}/pretrained-bases")
+    def pretrained_bases(project_id: str, algorithm_id: str):
+        get_project(project_id)
+        return {"ok": True, "items": service.pretrained_bases(
+            project_id=project_id, algorithm_id=algorithm_id,
+        )}
 
     @router.get("/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/external-weights")
     def external_weights(project_id: str, algorithm_id: str, version_id: str):
