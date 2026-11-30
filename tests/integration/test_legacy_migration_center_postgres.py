@@ -1,12 +1,20 @@
 from pathlib import Path
 
+import importlib.util
+
 from platform_core.algorithm_sql_store import AlgorithmSqlStore
+from platform_core.storage.source_repository import StorageSourceRepository
 from platform_core.legacy_migration_center import migrate
 
 
 def test_combined_u1_u3_migration_runs_on_postgres(pg, tmp_path: Path):
-    project = tmp_path / "projects" / "p1"
-    project.mkdir(parents=True)
+    spec = importlib.util.spec_from_file_location("u3fixture", Path(__file__).with_name("test_u3_material_gt_postgres.py"))
+    u3fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(u3fixture)
+    project = u3fixture._fixture(tmp_path, project_id="p1")
+    storage_path = tmp_path / "storage" / "storage_sources.sqlite3"
+    storage_path.parent.mkdir(parents=True)
+    StorageSourceRepository(storage_path).create({"id": "migration-local", "name": "迁移本地", "type": "local", "config": {"root": str(tmp_path / "objects")}, "is_default": True})
     store = AlgorithmSqlStore(project / "algorithms.json")
     store.ensure_ready()
     store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})

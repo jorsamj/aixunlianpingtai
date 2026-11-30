@@ -170,7 +170,7 @@ def migrate(
                 with sqlite3.connect(storage_backup) as dst:
                     src.backup(dst)
         if storage_path.is_file():
-            ensure_storage_schema(connection)
+            ensure_storage_schema(connection, allow_upgrade=True)
             storage_snapshot = export_storage_snapshot(storage_path, STORAGE_SCOPE)
             storage_result = import_storage_snapshot(connection, storage_snapshot)
             storage_target = export_target_snapshot(connection, STORAGE_SCOPE)
@@ -198,6 +198,7 @@ def migrate(
                     algorithm_report = verify_algorithm_migration(connection, algorithm_snapshot)
                     if str(algorithm_report.get("verdict") or "") != "OK":
                         raise RuntimeError("algorithm migration verification mismatch")
+                    connection.commit()
                 u3_owner = (project_dir / "materials.sqlite3").is_file() or (project_dir / "annotations.sqlite3").is_file()
                 if u3_owner:
                     snapshot = export_project_snapshot(project_dir, project_id)
