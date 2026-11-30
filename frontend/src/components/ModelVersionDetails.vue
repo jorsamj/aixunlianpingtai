@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {computed} from 'vue';
+import {computed,ref,watch} from 'vue';
+import {request} from '../app/http';
 import type {VersionDetail} from '../types/model-browse';
 import ReadOnlyFacts from './ReadOnlyFacts.vue';
 import {shownValue} from '../api/model-browse';
@@ -9,6 +10,11 @@ const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string
 // page; otherwise the raw id is shown as unresolved.
 const resolve=(id?:string)=>id?(props.versionNames?.[id]||''):'';
 const lineageFacts=computed(()=>Object.entries(props.detail.version.training_lineage||{}));
+interface ExternalWeight {weight_id:string;file_name?:string;file_path?:string;chip_code?:string;compute_platform_code?:string;file_size?:number;file_sha256?:string;local_sha256?:string;download_status?:string;download_error?:string;artifact_id?:string;storage_status?:string;remote_sha256_verified?:boolean;remote_sha256_missing?:boolean;}
+const externalWeights=ref<ExternalWeight[]>([]),weightsBusy=ref(false),weightsError=ref(''),downloading=ref('');
+async function loadExternalWeights(){if(!props.projectId)return;weightsBusy.value=true;weightsError.value='';try{const result=await request<{ok:boolean;items:ExternalWeight[]}>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/external-weights`);externalWeights.value=result.items||[];}catch(cause){externalWeights.value=[];weightsError.value=cause instanceof Error?cause.message:'读取外部权重失败';}finally{weightsBusy.value=false;}}
+async function downloadWeight(weight:ExternalWeight){if(!props.projectId||downloading.value)return;if(!window.confirm(`确认下载外部权重 ${weight.file_name||weight.weight_id}？`))return;downloading.value=weight.weight_id;weightsError.value='';try{await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/weights/${encodeURIComponent(weight.weight_id)}/download`,{method:'POST',body:JSON.stringify({})});await loadExternalWeights();}catch(cause){weightsError.value=cause instanceof Error?cause.message:'下载失败';}finally{downloading.value='';}}
+watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()=>{void loadExternalWeights();},{immediate:true});
 </script>
 <template><div class="evidence-details">
  <h3>基本信息</h3><ReadOnlyFacts :fields="[['版本',detail.version.version_name],['稳定版本 ID',detail.version.id],['归属算法 ID',detail.algorithm_id],['训练状态',detail.version.training_status],['版本状态',detail.version.status],['创建时间',detail.version.created_at],['完成时间',detail.version.finished_at],['来源',detail.version.source_type],['框架',detail.version.framework]]"/>
