@@ -1,5 +1,20 @@
 # AI 开发接续入口
 
+> **2026-11-30 / 国产芯片、下载、同步、迁移、对接与 PT 收口（本批）**：
+> 瑞芯微统一到 `rknn_runtime.py` 的单一平台表（rk3568/rk3576/rk3588，RK3566 与
+> RK3588S 为别名），字典能力解析、后端准入、Agent prepare/confirm、板端识别、
+> RKNNLite 执行器与发布芯片映射全部改用该表；真实支持仍由节点 RKNN-Toolkit2 的
+> `rknn.config(target_platform=...)` 决定。权重下载改为对象身份绑定：持久化
+> checkpoint（URL 哈希、ETag、总量）、If-Range、Content-Range 起点/总量校验、
+> 200 时从头重下、损坏部分丢弃、单权重互斥锁、原子提交。新畅联历史同步增加按
+> provider+project 的持久游标，跨调用续跑且只在整轮完成后清除；单版本权重不拆分。
+> 迁移中心增加项目范围校验、并发互斥（MIGRATION_ALREADY_RUNNING）、原子检查点、
+> 检查点归属校验，失败项目使任务如实 FAILED。平台对接芯片绑定改为本地芯片→算力
+> 环境选择器（JSON 仅作高级诊断）。历史 PT 检查在临时目录 + 净化环境（-E -B）执行。
+> 定向验证：rknn/catalog 42、Agent 转换 27、部署/便携合同 47、下载 8、外部平台
+> 128、迁移/A800 20、PT 检查 3 项通过；`vue-tsc --noEmit` 与完整前端构建通过。
+> 硬件 HARDWARE_PENDING；A800 未部署。
+>
 > **2026-11-28 / D/E 继续（本批）**：真实 TRAINING_PREPARE 引用夹具通过；新增冻结
 > 正样本引用 + ≤2000 补充正样本的服务端 union 能力并在 Vue 合并请求传
 > `positive_extra_ids`；训练耗时增加未来开始时间保护。D2 前端来源补数仍未接入，
