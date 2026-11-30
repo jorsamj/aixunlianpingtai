@@ -1511,6 +1511,50 @@ def _published_local_versions(
     return {remote: next(iter(values)) for remote, values in grouped.items()}
 
 
+def _history_cursor_path(data_dir: Path, provider: str, project_id: str) -> Path:
+    key = "".join(
+        character if character.isalnum() or character in "._-" else "_"
+        for character in f"{provider}-{project_id}"
+    )
+    return Path(data_dir) / "external_history_sync" / f"{key}.json"
+
+
+def _read_history_cursor(path: Path, provider: str, project_id: str) -> Optional[Dict[str, Any]]:
+    """Resume state belongs to one provider and project, never to another tenant."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != 1
+        or str(value.get("provider") or "") != provider
+        or str(value.get("project_id") or "") != project_id
+    ):
+        return None
+    return value
+
+
+def _write_history_cursor(
+    path: Path, provider: str, project_id: str, product_id: str, version_id: str,
+) -> None:
+    atomic_write_json(path, {
+        "schema": 1,
+        "provider": provider,
+        "project_id": project_id,
+        "last_product_id": product_id,
+        "last_version_id": version_id,
+        "updated_at": utc_now(),
+    })
+
+
+def _discard_history_cursor(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def sync_external_history(
     *,
     algorithms_path: Path,
@@ -1540,15 +1584,29 @@ def sync_external_history(
     except RuntimeError:
         return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 1, "weights_unknown": 0, "truncated": 0}
     counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0, "weights_unknown": 0, "truncated": 0}
+    product_rows = [row for row in products if _product_id(row)]
+    cursor_path = (
+        _history_cursor_path(data_dir, provider, project_id)
+        if data_dir is not None and project_id else None
+    )
+    cursor = _read_history_cursor(cursor_path, provider, project_id) if cursor_path else None
+    resume_product = str((cursor or {}).get("last_product_id") or "")
+    resume_version = str((cursor or {}).get("last_version_id") or "")
+    if resume_product and resume_product not in {_product_id(row) for row in product_rows}:
+        # The remote product list changed; restart the pass instead of skipping data.
+        resume_product = resume_version = ""
+    resuming = bool(resume_product)
     seen_versions = 0
     seen_weights = 0
-    for raw_product in products:
-        if seen_versions >= max_versions:
-            counts["truncated"] = 1
-            break
+    last_product = ""
+    last_version = ""
+    truncated = False
+    for raw_product in product_rows:
         pid = _product_id(raw_product)
-        if not pid:
-            continue
+        if resuming:
+            if pid != resume_product:
+                continue
+            resuming = False
         algorithm_id = _stable_external_id(provider, pid)
         algorithm = repository.read_one(algorithm_id)
         if not isinstance(algorithm, dict):
@@ -1575,10 +1633,21 @@ def sync_external_history(
             )
         except Exception:
             counts["history_errors"] += 1
+            # Advance past a failing product so one remote error cannot block
+            # the remaining history; the next full pass retries it.
+            last_product, last_version = pid, ""
             continue
-        for raw_version in version_rows:
+        start = 0
+        if resume_version and pid == resume_product:
+            start = next(
+                (index + 1 for index, row in enumerate(version_rows)
+                 if str(_value_from(row, "algoVersionId", "id") or "") == resume_version),
+                0,
+            )
+            resume_version = ""
+        for raw_version in version_rows[start:]:
             if seen_versions >= max_versions:
-                counts["truncated"] = 1
+                truncated = True
                 break
             seen_versions += 1
             external_version_id = str(_value_from(raw_version, "algoVersionId", "id") or "")
@@ -1599,9 +1668,6 @@ def sync_external_history(
                 weights_failed = True
                 weight_rows = []
             for raw_weight in weight_rows:
-                if seen_weights >= max_weights:
-                    counts["truncated"] = 1
-                    break
                 seen_weights += 1
                 weight_id = str(_value_from(raw_weight, "weightId", "id") or "")
                 if not weight_id:
@@ -1682,6 +1748,19 @@ def sync_external_history(
             counts["versions"] += 1
             counts["versions_imported"] += 1
             counts["weights_imported"] += len(weights)
+            last_product, last_version = pid, external_version_id
+            if seen_weights >= max_weights:
+                truncated = True
+                break
+        if truncated:
+            break
+    if cursor_path is not None:
+        if truncated and last_product:
+            _write_history_cursor(cursor_path, provider, project_id, last_product, last_version)
+        elif not truncated:
+            _discard_history_cursor(cursor_path)
+    counts["truncated"] = 1 if truncated else 0
+    counts["pass_completed"] = 0 if truncated else 1
     return counts
 
 

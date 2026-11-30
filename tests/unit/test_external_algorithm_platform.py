@@ -2659,6 +2659,105 @@ def test_history_sync_reports_truncation(tmp_path: Path):
     assert result["versions"] == 1
 
 
+def test_history_sync_resumes_from_the_persisted_cursor(tmp_path: Path):
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms, sync_external_history
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    data = tmp_path / "resume"
+    path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    mirror_products_to_algorithms(
+        algorithms_path=path,
+        products=[{"productId": "p1", "productName": "a"}, {"productId": "p2", "productName": "b"}],
+        categories=[],
+        analyses_by_product={"p1": [{"analysisId": "a1"}], "p2": [{"analysisId": "a2"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+    version_calls: list[str] = []
+    weight_calls: list[str] = []
+
+    class Client:
+        def version_list_by_product(self, product_id):
+            version_calls.append(product_id)
+            return {
+                "p1": [{"algoVersionId": "v1"}, {"algoVersionId": "v2"}],
+                "p2": [{"algoVersionId": "v3"}, {"algoVersionId": "v4"}],
+            }[product_id]
+
+        def weight_list_by_version(self, version_id):
+            weight_calls.append(version_id)
+            return [{"weightId": f"w-{version_id}", "algoVersionId": version_id, "fileName": "m.pt"}]
+
+    products = [{"productId": "p1"}, {"productId": "p2"}]
+    first = sync_external_history(
+        algorithms_path=path, client=Client(), products=products, data_dir=data,
+        project_id="p", max_versions=2,
+    )
+    assert first["truncated"] == 1 and first["pass_completed"] == 0
+    assert first["versions"] == 2
+    assert weight_calls == ["v1", "v2"]
+    cursor = data / "external_history_sync" / "CHANG_LIAN-p.json"
+    assert cursor.is_file()
+
+    weight_calls.clear()
+    second = sync_external_history(
+        algorithms_path=path, client=Client(), products=products, data_dir=data,
+        project_id="p", max_versions=2,
+    )
+    assert second["truncated"] == 0 and second["pass_completed"] == 1
+    assert second["versions"] == 2
+    assert weight_calls == ["v3", "v4"]
+    assert not cursor.exists()
+
+    repository = open_algorithm_repository(path)
+    imported = {
+        str(version.get("external_version_id"))
+        for row in repository.read_all() for version in row.get("versions", [])
+        if version.get("external_version_id")
+    }
+    assert imported == {"v1", "v2", "v3", "v4"}
+
+
+def test_history_sync_keeps_every_weight_of_a_partially_reached_version(tmp_path: Path):
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms, sync_external_history
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    data = tmp_path / "weights"
+    path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    mirror_products_to_algorithms(
+        algorithms_path=path,
+        products=[{"productId": "p1", "productName": "a"}],
+        categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+
+    class Client:
+        def version_list_by_product(self, product_id):
+            return [{"algoVersionId": "v1"}]
+
+        def weight_list_by_version(self, version_id):
+            return [
+                {"weightId": f"w{index}", "algoVersionId": version_id, "fileName": "m.pt"}
+                for index in range(3)
+            ]
+
+    result = sync_external_history(
+        algorithms_path=path, client=Client(), products=[{"productId": "p1"}],
+        data_dir=data, project_id="p", max_weights=1,
+    )
+    assert result["truncated"] == 1
+    algorithm = next(row for row in open_algorithm_repository(path).read_all()
+                     if row.get("external_product_id") == "p1")
+    version = next(row for row in algorithm["versions"] if row.get("external_version_id") == "v1")
+    assert version["external_weights_status"] == "OBSERVED"
+    assert {row["weight_id"] for row in version["external_weights"]} == {"w0", "w1", "w2"}
+
+
 def test_history_sync_reuses_a_published_local_version(tmp_path: Path):
     import sqlite3
     from platform_core.external_algorithm_platform import PROVIDER_CHANGLIAN, mirror_products_to_algorithms, sync_external_history
