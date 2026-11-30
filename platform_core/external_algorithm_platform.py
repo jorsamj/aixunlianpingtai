@@ -1371,6 +1371,7 @@ def mirror_products_to_algorithms(
     provider: str = PROVIDER_CHANGLIAN,
     synced_at: Optional[str] = None,
     master_digest: str = "",
+    connection_fingerprint: str = "",
 ) -> Dict[str, int]:
     synced_at = synced_at or utc_now()
     algorithms_path = Path(algorithms_path)
@@ -1421,7 +1422,25 @@ def mirror_products_to_algorithms(
             "external_deletion_status": "NORMAL",
             "external_last_synced_at": synced_at,
             "external_master_data_digest": str(master_digest or ""),
+            "external_connection_fingerprint": str(connection_fingerprint or ""),
         }
+
+    if connection_fingerprint:
+        repository = open_algorithm_repository(algorithms_path)
+        conflicts = []
+        for pid in incoming:
+            existing = repository.read_one(_stable_external_id(provider, pid))
+            stored = str((existing or {}).get("external_connection_fingerprint") or "")
+            if stored and stored != connection_fingerprint:
+                conflicts.append(pid)
+        if conflicts:
+            # A remote product id is only unique inside one connection/tenant.
+            # Never overwrite another tenant's mirrored algorithm silently.
+            raise ValueError(
+                "EXTERNAL_CONNECTION_IDENTITY_CONFLICT: remote products already "
+                "belong to another connection/tenant: "
+                + ", ".join(sorted(conflicts)[:10])
+            )
 
     return open_algorithm_repository(algorithms_path).sync_external_algorithms(incoming, provider=provider, synced_at=synced_at)
 
@@ -1602,14 +1621,15 @@ def sync_external_history(
         published = _published_local_versions(data_dir, provider, project_id)
     except RuntimeError:
         return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 1, "weights_unknown": 0, "truncated": 0}
-    counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0, "weights_unknown": 0, "truncated": 0}
+    counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0, "weights_unknown": 0, "connection_conflicts": 0, "truncated": 0}
+    connection_fingerprint = _connection_fingerprint(client)
     product_rows = [row for row in products if _product_id(row)]
     cursor_path = (
         _history_cursor_path(data_dir, provider, project_id)
         if data_dir is not None and project_id else None
     )
     cursor = (
-        _read_history_cursor(cursor_path, provider, project_id, _connection_fingerprint(client))
+        _read_history_cursor(cursor_path, provider, project_id, connection_fingerprint)
         if cursor_path else None
     )
     resume_product = str((cursor or {}).get("last_product_id") or "")
@@ -1632,6 +1652,15 @@ def sync_external_history(
         algorithm_id = _stable_external_id(provider, pid)
         algorithm = repository.read_one(algorithm_id)
         if not isinstance(algorithm, dict):
+            continue
+        stored_fingerprint = str(algorithm.get("external_connection_fingerprint") or "")
+        if (
+            connection_fingerprint and stored_fingerprint
+            and stored_fingerprint != connection_fingerprint
+        ):
+            # The same remote product id under another connection/tenant must not
+            # overwrite or extend the algorithm that belongs to the first one.
+            counts["connection_conflicts"] += 1
             continue
         existing = {
             str(_value_from(row, "external_version_id") or ""): row
@@ -1780,7 +1809,7 @@ def sync_external_history(
         if truncated and last_product:
             _write_history_cursor(
                 cursor_path, provider, project_id, last_product, last_version,
-                _connection_fingerprint(client),
+                connection_fingerprint,
             )
         elif not truncated:
             _discard_history_cursor(cursor_path)
@@ -3344,6 +3373,7 @@ class ExternalAlgorithmPlatformService:
                     algorithms_path=algorithms_path, products=products, categories=categories,
                     analyses_by_product=analyses_by_product, provider=PROVIDER_CHANGLIAN,
                     synced_at=synced_at, master_digest=digest,
+                    connection_fingerprint=_connection_fingerprint(client),
                 )
             except Exception:
                 self.repository.save_cache(previous_cache)

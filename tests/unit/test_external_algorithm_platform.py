@@ -2809,6 +2809,68 @@ def test_history_sync_ignores_a_cursor_from_another_connection(tmp_path: Path):
     assert second["versions"] == 4 and second["pass_completed"] == 1
 
 
+def test_mirror_refuses_to_overwrite_an_algorithm_from_another_connection(tmp_path: Path):
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    path = tmp_path / "tenant-mirror" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    common = dict(
+        algorithms_path=path,
+        products=[{"productId": "p1", "productName": "a"}],
+        categories=[],
+        analyses_by_product={"p1": [{"analysisId": "a1"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+    mirror_products_to_algorithms(**common, connection_fingerprint="fp-a")
+    with pytest.raises(ValueError, match="EXTERNAL_CONNECTION_IDENTITY_CONFLICT"):
+        mirror_products_to_algorithms(**common, connection_fingerprint="fp-b")
+    row = next(
+        item for item in open_algorithm_repository(path).read_all()
+        if item.get("external_product_id") == "p1"
+    )
+    assert row["external_connection_fingerprint"] == "fp-a"
+
+
+def test_history_sync_skips_products_owned_by_another_connection(tmp_path: Path):
+    from platform_core.external_algorithm_platform import (
+        mirror_products_to_algorithms, sync_external_history,
+    )
+    from platform_core.algorithms import save_algorithms
+
+    data = tmp_path / "tenant-history"
+    path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    mirror_products_to_algorithms(
+        algorithms_path=path,
+        products=[{"productId": "p1", "productName": "a"}],
+        categories=[],
+        analyses_by_product={"p1": [{"analysisId": "a1"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+        connection_fingerprint="fp-a",
+    )
+
+    class OtherTenant:
+        base_url = "https://tenant-b.example"
+        access_key = "key-b"
+
+        def version_list_by_product(self, product_id):
+            raise AssertionError("another tenant's product must not be read")
+
+        def weight_list_by_version(self, version_id):
+            raise AssertionError("another tenant's weight must not be read")
+
+    result = sync_external_history(
+        algorithms_path=path, client=OtherTenant(),
+        products=[{"productId": "p1"}], data_dir=data, project_id="p",
+    )
+    assert result["connection_conflicts"] == 1
+    assert result["versions"] == 0 and result["weights"] == 0
+
+
 def test_history_sync_reuses_a_published_local_version(tmp_path: Path):
     import sqlite3
     from platform_core.external_algorithm_platform import PROVIDER_CHANGLIAN, mirror_products_to_algorithms, sync_external_history
