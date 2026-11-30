@@ -86,7 +86,14 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "writes_performed": False,
         "hardware_status": "HARDWARE_PENDING",
         "production_status": "PRODUCTION_NOT_VERIFIED",
-        "ready_for_replacement_preflight": bool(version and data_dir.is_dir() and not errors),
+        "ready_for_replacement_preflight": bool(
+            version
+            and data_dir.is_dir()
+            and not errors
+            and not (latest_checkpoint and latest_checkpoint.get("failed"))
+            and not (latest_checkpoint and latest_checkpoint.get("error"))
+            and (not migration_dsn or migration_scheme in {"postgres", "postgresql"})
+        ),
     }
 
 

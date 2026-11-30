@@ -56,3 +56,18 @@ def test_a800_check_reports_dsn_scheme_without_credentials(tmp_path, monkeypatch
     text = output.read_text(encoding="utf-8")
     assert "postgresql" in text
     assert "secret" not in text
+
+
+def test_a800_check_blocks_on_failed_migration_or_invalid_dsn(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    checkpoint = data / "migration_center" / "t1.json"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text(json.dumps({"task_id": "t1", "completed": {}, "failed": {"p1": "boom"}}), encoding="utf-8")
+    assert main(["--repo", str(repo), "--data-dir", str(data)]) == 2
+    checkpoint.write_text(json.dumps({"task_id": "t1", "completed": {"p1": {}}, "failed": {}}), encoding="utf-8")
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
+    assert main(["--repo", str(repo), "--data-dir", str(data)]) == 2
