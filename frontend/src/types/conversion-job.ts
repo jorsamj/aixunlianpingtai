@@ -134,6 +134,7 @@ export interface ConversionSource {
   version_id?: string;
   version_name?: string;
   is_current_version?: boolean;
+  source_origin?: string;
 }
 
 export interface ConversionChipOption {
