@@ -30,6 +30,7 @@ from .conversion import (
     SUPPORTED_ROCKCHIP_CHIPS,
     verify_source_manifest_digest,
 )
+from .rknn_runtime import rknn_platform_code
 from .external_publish_request import request_external_auto_publish_if_enabled
 from .material_repository import MaterialRepository
 from .model_artifacts import ModelArtifactService, build_artifact_object_key
@@ -419,11 +420,12 @@ class RemoteExecutionTransportService:
                 "RKNN board verification requires configured OSS/S3/MinIO object storage",
                 409,
             )
-        chip = str(chip or "").strip().lower()
+        chip = rknn_platform_code(chip)
         if chip not in SUPPORTED_PORTABLE_RKNN_CHIPS:
             raise RemoteExecutionTransportError(
                 "REMOTE_RKNN_BOARD_CHIP_INVALID",
-                "RKNN board verification supports rk3566/rk3568/rk3576/rk3588",
+                "RKNN board verification supports rk3566/rk3568/rk3576/rk3588 "
+                "(rk3588s maps to rk3588)",
                 422,
             )
         try:
@@ -897,12 +899,15 @@ class RemoteExecutionTransportService:
             return common
 
         chip = str(values.get("chip") or "").strip().lower()
-        if chip not in SUPPORTED_PORTABLE_RKNN_CHIPS:
+        platform = rknn_platform_code(chip)
+        if platform not in SUPPORTED_PORTABLE_RKNN_CHIPS:
             raise RemoteExecutionTransportError(
                 "REMOTE_CONVERSION_PARAMS_INVALID",
-                "portable Agent RKNN conversion supports rk3566/rk3568/rk3576/rk3588",
+                "portable Agent RKNN conversion supports rk3566/rk3568/rk3576/rk3588 "
+                f"(rk3588s maps to rk3588); got {chip or '<empty>'}",
                 422,
             )
+        chip = platform
         precision = str(values.get("precision") or "fp16").strip().lower()
         if precision not in {"fp16", "int8"}:
             raise RemoteExecutionTransportError(

@@ -1995,36 +1995,45 @@ def _portable_rknn_contract(tmp_path, monkeypatch, *, chip="rk3568"):
     return transport, provider, model, digest, contract
 
 
-@pytest.mark.parametrize("chip", ["rk3568", "rk3576"])
-def test_stage_model_conversion_builds_portable_rknn_contract(tmp_path, monkeypatch, chip):
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [("rk3566", "rk3568"), ("rk3568", "rk3568"), ("rk3576", "rk3576"),
+     ("rk3588", "rk3588"), ("rk3588s", "rk3588")],
+)
+def test_stage_model_conversion_builds_portable_rknn_contract(tmp_path, monkeypatch, requested, expected):
     _transport, _provider, model, digest, contract = _portable_rknn_contract(
-        tmp_path, monkeypatch, chip=chip
+        tmp_path, monkeypatch, chip=requested
     )
     conversion = contract["conversion"]
     assert conversion["target"] == "rockchip"
     assert conversion["source"]["sha256"] == digest
-    assert conversion["params"]["chip"] == chip
+    assert conversion["params"]["chip"] == expected
     assert conversion["params"]["precision"] == "fp16"
     assert conversion["params"]["batch"] == 1
     assert conversion["params"]["dynamic"] is False
-    assert conversion["output"]["file_name"] == f"model_{chip}.rknn"
-    assert conversion["output"]["object_key"].endswith(f"/model_{chip}.rknn")
+    assert conversion["output"]["file_name"] == f"model_{expected}.rknn"
+    assert conversion["output"]["object_key"].endswith(f"/model_{expected}.rknn")
     assert str(model.resolve()) not in str(contract)
 
 
 @pytest.mark.parametrize(
-    ("params", "message"),
+    ("params", "code", "message"),
     [
-        ({"chip": "rk3578", "precision": "fp16"}, "rk3568 or rk3576"),
-        ({"chip": "rk3588", "precision": "fp16"}, "rk3568 or rk3576"),
-        ({"chip": "rk3568", "precision": "fp32"}, "fp16 or int8"),
-        ({"chip": "rk3568", "precision": "fp16", "dynamic": True}, "static input shape"),
-        ({"chip": "rk3568", "precision": "fp16", "batch": 2}, "batch=1"),
+        ({"chip": "rk3578", "precision": "fp16"},
+         "REMOTE_CONVERSION_PARAMS_INVALID", "rk3566/rk3568/rk3576/rk3588"),
+        ({"chip": "rk9999", "precision": "fp16"},
+         "REMOTE_CONVERSION_PARAMS_INVALID", "rk3566/rk3568/rk3576/rk3588"),
+        ({"chip": "rk3568", "precision": "fp32"},
+         "REMOTE_CONVERSION_PARAMS_INVALID", "fp16 or int8"),
+        ({"chip": "rk3568", "precision": "fp16", "dynamic": True},
+         "REMOTE_CONVERSION_PARAMS_INVALID", "static input shape"),
+        ({"chip": "rk3568", "precision": "fp16", "batch": 2},
+         "REMOTE_CONVERSION_PARAMS_INVALID", "batch=1"),
     ],
 )
-def test_portable_rknn_params_fail_closed_before_task_staging(tmp_path, params, message):
+def test_portable_rknn_params_fail_closed_before_task_staging(tmp_path, params, code, message):
     transport = service(tmp_path, FakeProvider())
-    with pytest.raises(RemoteExecutionTransportError, match=message):
+    with pytest.raises(RemoteExecutionTransportError) as error:
         transport.stage_model_conversion(
             project_id="p1",
             task_id="convert-rknn-invalid",
@@ -2035,6 +2044,24 @@ def test_portable_rknn_params_fail_closed_before_task_staging(tmp_path, params, 
             target="rockchip",
             params=params,
         )
+    assert error.value.code == code
+    assert message in str(error.value)
+
+
+def test_rk3588_still_rejects_an_unverified_source_asset(tmp_path):
+    transport = service(tmp_path, FakeProvider())
+    with pytest.raises(RemoteExecutionTransportError) as error:
+        transport.stage_model_conversion(
+            project_id="p1",
+            task_id="convert-rk3588-unverified",
+            source_id="version::a1::v1",
+            source_path=tmp_path / "missing.pt",
+            algorithm_id="a1",
+            version_id="v1",
+            target="rockchip",
+            params={"chip": "rk3588", "precision": "fp16"},
+        )
+    assert error.value.code == "REMOTE_CONVERSION_SOURCE_NOT_PORTABLE"
 
 
 def test_rknn_conversion_resolves_and_commits_generation_scoped_unverified_artifact(

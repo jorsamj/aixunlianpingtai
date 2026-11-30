@@ -25,7 +25,8 @@ from .model_metadata import model_metadata
 from .errors import PlatformError
 from .secrets import SecretCredentialStore, KeyringSecretStore, secret_ref
 from .storage import (
-    StorageProviderFactory, StorageSourceRepository, storage_source_lifecycle_fence,
+    StorageProviderFactory, StorageSourceRepository, open_default_storage_source_repository,
+    storage_source_lifecycle_fence,
 )
 
 
@@ -2924,6 +2925,6 @@ def record_version_model_metadata(algorithms_path, algorithm_id, version_id):
     data_dir = path.parent.parent.parent
     service = ModelArtifactService(data_dir=data_dir, project_dir=lambda pid: data_dir / "projects" / pid,
         algorithms_file=lambda pid: data_dir / "projects" / pid / "algorithms.json",
-        storage_sources_factory=lambda: StorageSourceRepository(data_dir / "storage" / "storage_sources.sqlite3"),
+        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
         storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()))  # never accessed during metadata registration
     return service.register_version_metadata(path.parent.name, str(algorithm_id), str(version_id))

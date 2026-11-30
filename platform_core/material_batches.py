@@ -37,7 +37,9 @@ from .materials import mark_ready
 from .storage.errors import StorageError, redact_storage_error
 from .storage.import_tasks import _provider
 from .storage.manager import StorageManager
-from .storage.source_repository import StorageSource, StorageSourceRepository
+from .storage.source_repository import (
+    StorageSource, StorageSourceRepository, open_default_storage_source_repository,
+)
 from .task_runtime import TaskKind, TaskRecord, TaskStatus, task_to_public
 from .task_runtime.models import utc_now
 from .task_runtime.task_logs import append_task_log
@@ -2859,7 +2861,7 @@ class MaterialBatchHandler:
                 context, manifest, project_path, materials,
             )
         append_task_log(context, "processing", f"operation={operation.value} total={manifest.summary()['total']}")
-        sources = StorageSourceRepository(self.data_dir / "storage" / "storage_sources.sqlite3") if operation is BatchOperation.DELETE_SOURCE else None
+        sources = open_default_storage_source_repository(self.data_dir) if operation is BatchOperation.DELETE_SOURCE else None
         source_cache, providers = {}, {}
         manager = index = annotation = None
         if operation is BatchOperation.AI_ANNOTATE:

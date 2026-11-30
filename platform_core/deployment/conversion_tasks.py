@@ -128,15 +128,13 @@ def _finalize_conversion_job(
                 _, algorithm_id, version_id = source_id.split("::", 2)
                 from platform_core.model_artifacts import ModelArtifactService
                 from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
-                from platform_core.storage import StorageSourceRepository
+                from platform_core.storage import open_default_storage_source_repository
                 project_id = str(context.task.project_id)
                 service = ModelArtifactService(
                     data_dir=Path(data_dir),
                     project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
                     algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
-                    storage_sources_factory=lambda: StorageSourceRepository(
-                        Path(data_dir) / "storage" / "storage_sources.sqlite3"
-                    ),
+                    storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
                     storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
                 )
                 service.refresh_conversion_artifacts(

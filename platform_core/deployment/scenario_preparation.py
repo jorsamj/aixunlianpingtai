@@ -133,9 +133,9 @@ class ScenarioPreparationHandler:
         if self.transport_factory:
             return self.transport_factory()
         from ..remote_execution_transport import RemoteExecutionTransportService
-        from ..storage.source_repository import StorageSourceRepository
+        from ..storage.source_repository import open_default_storage_source_repository
         from ..secrets import SecretCredentialStore, KeyringSecretStore
-        sources = StorageSourceRepository(self.data_dir / "storage" / "storage_sources.sqlite3")
+        sources = open_default_storage_source_repository(self.data_dir)
         credentials = SecretCredentialStore(KeyringSecretStore())
         return RemoteExecutionTransportService(data_dir=self.data_dir,
             project_dir=lambda project: self.data_dir / "projects" / project,

@@ -242,6 +242,19 @@ def _refuse_stale_sqlite(
     )
 
 
+def open_default_storage_source_repository(
+    data_dir: str | Path, **kwargs,
+):
+    """Open the authoritative storage-source owner for one deployment data dir.
+
+    Every production reader/writer must use this entry point so the provider
+    selection (SQLite vs admitted PostgreSQL) is the same everywhere.
+    """
+    return open_storage_source_repository(
+        Path(data_dir) / "storage" / "storage_sources.sqlite3", **kwargs,
+    )
+
+
 def open_storage_source_repository(
     path: str | Path,
     *,

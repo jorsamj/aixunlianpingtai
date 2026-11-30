@@ -17,6 +17,7 @@ from .source_repository import (
     StorageSourceProviderConfigError,
     StorageSourceRepository,
     StorageSourceRepositoryError,
+    open_default_storage_source_repository,
     open_storage_source_repository,
     storage_source_lifecycle_fence,
 )

@@ -30,7 +30,9 @@ from .remote_training_transport import (
 from .resource_discovery import OFFICIAL_DOWNLOADABLE_MODELS
 from .secrets import KeyringSecretStore, SecretCredentialStore
 from .storage import StorageManager, StorageProviderFactory, StorageType
-from .storage.source_repository import StorageSourceRepository
+from .storage.source_repository import (
+    StorageSourceRepository, open_default_storage_source_repository,
+)
 from .task_runtime import ExecutionFencedError, TaskKind, TaskStatus
 from .training_bundle_cache import TrainingBundleCache
 from .training_label_tasks import (
@@ -168,9 +170,7 @@ class TrainingPrepareHandler:
         model_artifacts=None,
     ):
         self.data_dir = Path(data_dir).resolve()
-        self.sources = sources or StorageSourceRepository(
-            self.data_dir / "storage" / "storage_sources.sqlite3"
-        )
+        self.sources = sources or open_default_storage_source_repository(self.data_dir)
         self.credentials = credentials or SecretCredentialStore(KeyringSecretStore())
         self.provider_factory = provider_factory
         self.model_artifacts = model_artifacts or ModelArtifactService(

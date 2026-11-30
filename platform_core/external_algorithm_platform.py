@@ -1798,11 +1798,11 @@ class ExternalAlgorithmLocalPurger:
 
     def model_service(self):
         from .model_artifacts import ModelArtifactService
-        from .storage import StorageSourceRepository
+        from .storage import open_default_storage_source_repository
         return ModelArtifactService(
             data_dir=self.data_dir, project_dir=lambda pid: self._project_root(pid),
             algorithms_file=lambda pid: self._project_root(pid) / "algorithms.json",
-            storage_sources_factory=lambda: StorageSourceRepository(self.data_dir / "storage" / "storage_sources.sqlite3"),
+            storage_sources_factory=lambda: open_default_storage_source_repository(self.data_dir),
             storage_credentials_factory=lambda: SecretCredentialStore(self.secret_store_factory()),
         )
 
@@ -1995,14 +1995,12 @@ class ExternalAlgorithmPlatformService:
 
     def _model_service(self):
         from .model_artifacts import ModelArtifactService
-        from .storage import StorageSourceRepository
+        from .storage import open_default_storage_source_repository
         return ModelArtifactService(
             data_dir=self.data_dir,
             project_dir=lambda pid: self.data_dir / "projects" / str(pid),
             algorithms_file=lambda pid: self.data_dir / "projects" / str(pid) / "algorithms.json",
-            storage_sources_factory=lambda: StorageSourceRepository(
-                self.data_dir / "storage" / "storage_sources.sqlite3"
-            ),
+            storage_sources_factory=lambda: open_default_storage_source_repository(self.data_dir),
             storage_credentials_factory=lambda: SecretCredentialStore(self.secret_store_factory()),
         )
 
@@ -2924,9 +2922,9 @@ class ExternalAlgorithmPlatformService:
                 "仅支持 HTTP(S) 或已配置存储源的 oss://、s3:// 对象地址。",
                 422,
             )
-        from .storage import StorageSourceRepository
+        from .storage import open_default_storage_source_repository
         from .storage.factory import StorageProviderFactory
-        sources = StorageSourceRepository(self.data_dir / "storage" / "storage_sources.sqlite3")
+        sources = open_default_storage_source_repository(self.data_dir)
         source = next(
             (
                 row for row in sources.list()
