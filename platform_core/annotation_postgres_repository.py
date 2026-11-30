@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from .annotations import annotation_summary
 from .annotation_repository import (
     _SHA256,
     STATES,
@@ -309,7 +310,39 @@ class PostgresAnnotationRepository:
                 persisted_rows.append(persisted)
                 written.append(persisted)
             connection.commit()
+        if project_material and persisted_rows:
+            self._patch_material_projections(persisted_rows)
         return persisted_rows if return_rows else written
+
+    def _patch_material_projections(self, persisted_rows: Sequence[Mapping[str, Any]]) -> None:
+        from .material_postgres_repository import PostgresMaterialRepository
+
+        projections = {}
+        for persisted in persisted_rows:
+            counts: dict[str, int] = {}
+            for box in persisted["boxes"]:
+                code = str(box.get("label") or box.get("code") or "").strip()
+                if code:
+                    counts[code] = counts.get(code, 0) + 1
+            projections[persisted["image_id"]] = {
+                "annotation_version": int(persisted["version"]),
+                "annotation_state": persisted["annotation_state"],
+                "annotation_scope": persisted["annotation_scope"],
+                "annotation_hash": persisted["content_digest"],
+                "annotated": persisted["annotation_state"] in {"annotated", "confirmed_empty"},
+                "box_count": len(persisted["boxes"]),
+                "labels": sorted(counts),
+                "label_counts": counts,
+                "annotation_preview": annotation_summary(
+                    persisted["boxes"], persisted["annotation_state"],
+                )["annotation_preview"],
+            }
+        if not projections:
+            return
+        materials = PostgresMaterialRepository(
+            self.project_path, self.dsn, project_id=self.project_id, admission=self.admission,
+        )
+        materials.patch_annotation_projections(projections)
 
     def remove(self, image_ids) -> None:
         ids = list(dict.fromkeys(self._id(value) for value in image_ids))

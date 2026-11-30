@@ -22,6 +22,7 @@ if not DSN:
     _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
 
 from platform_core.material_repository import (  # noqa: E402
+    AnnotationProjectionConflictError,
     open_material_repository, write_material_store_admission,
 )
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
@@ -79,6 +80,17 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert [row["id"] for row in repository.list_page({"labels": ["fire"]})] == ["m1"]
         assert [row["id"] for row in repository.list_page({"split": "val"})] == ["m2"]
         assert [row["id"] for row in repository.list_page({"processing_status": "unprocessed"})] == ["m3"]
+
+        projected = repository.patch_annotation_projections({
+            "m1": {"annotation_version": 1, "annotation_hash": "c" * 64,
+                   "annotation_preview": [{"label": "fire"}], "labels": {"fire": 1}},
+        })
+        assert [row["id"] for row in projected] == ["m1"]
+        assert repository.get("m1")["annotation_preview"][0]["label"] == "fire"
+        with pytest.raises(AnnotationProjectionConflictError):
+            repository.patch_annotation_projections({
+                "m1": {"annotation_version": 1, "annotation_hash": "d" * 64},
+            })
 
         # A partial upsert merges with the stored payload instead of replacing it.
         partial = repository.upsert({"id": "m1", "split": "val"})

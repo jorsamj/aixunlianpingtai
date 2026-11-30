@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from .material_repository import (
-    MaterialStoreProviderError, material_from_postgres, material_postgres_row,
+    AnnotationProjectionConflictError,
+    MaterialStoreProviderError,
+    material_from_postgres,
+    material_postgres_row,
 )
 from .material_selection import MaterialFilters
 from .material_store import MaterialSnapshot
@@ -281,6 +284,60 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return updated
+
+    def patch_annotation_projections(self, projections: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Apply derived GT projections without allowing version regression."""
+        incoming = {str(key): dict(value) for key, value in (projections or {}).items() if str(key)}
+        if len(incoming) > 500:
+            raise ValueError("annotation projection batch is limited to 500 image ids")
+        if not incoming:
+            return []
+        changed: list[dict[str, Any]] = []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            for image_id, projection in incoming.items():
+                incoming_version = int(projection.get("annotation_version") or 0)
+                incoming_digest = str(projection.get("annotation_hash") or "").strip()
+                if incoming_version <= 0 or not incoming_digest:
+                    raise ValueError("annotation projection requires a positive version and digest")
+                cursor.execute(
+                    f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id=%s FOR UPDATE",
+                    (self.project_id, image_id),
+                )
+                existing = cursor.fetchone()
+                if existing is None:
+                    continue
+                current = material_from_postgres(existing)
+                current_version = int(current.get("annotation_version") or 0)
+                current_digest = str(current.get("annotation_hash") or "").strip()
+                if incoming_version < current_version:
+                    continue
+                if incoming_version == current_version:
+                    if incoming_digest != current_digest:
+                        raise AnnotationProjectionConflictError(
+                            f"material {image_id} annotation projection version "
+                            f"{incoming_version} has conflicting digests"
+                        )
+                    drifted = any(
+                        field in projection and current.get(field) != projection[field]
+                        for field in ("annotation_preview", "labels", "label_counts", "annotation_scope")
+                    )
+                    if not drifted:
+                        continue
+                current.update(projection)
+                row = material_postgres_row(self.project_id, current)
+                cursor.execute(
+                    f"UPDATE {SCHEMA}.material SET annotated=%s, box_count=%s, updated_at=%s, payload=%s::jsonb "
+                    "WHERE project_id=%s AND id=%s",
+                    (row["annotated"], row["box_count"], row["updated_at"],
+                     json.dumps(row["payload"], ensure_ascii=False, default=str),
+                     self.project_id, row["id"]),
+                )
+                self._write_labels(cursor, row["id"], current)
+                changed.append(current)
+            if changed:
+                self._bump_revision(cursor)
+            connection.commit()
+        return changed
 
     def remove(self, image_ids: Iterable[str]) -> list[dict[str, Any]]:
         """Delete materials and return their removed payloads (SQLite contract)."""

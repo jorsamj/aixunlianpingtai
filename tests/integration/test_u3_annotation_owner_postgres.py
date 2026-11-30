@@ -25,6 +25,7 @@ from platform_core.annotation_postgres_repository import (  # noqa: E402
     AnnotationPostgresUnsupported, PostgresAnnotationRepository,
 )
 from platform_core.annotation_repository import AnnotationConflictError  # noqa: E402
+from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
 PROJECT_ID = "u3-annotation-owner"
@@ -36,6 +37,7 @@ def _cleanup() -> None:
             for statement in (
                 "DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s",
                 "DELETE FROM w3_material_gt.annotation WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.material WHERE project_id=%s",
                 "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
             ):
                 cursor.execute(statement, (PROJECT_ID,))
@@ -52,12 +54,17 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
     box = {"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 10, "y2": 10}
     try:
         repository = PostgresAnnotationRepository(project, DSN)
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "m1", "original_name": "m1.jpg"})
         first = repository.upsert(
             "m1", [box], annotation_state="annotated", annotation_scope=["fire"],
             expected_version=0,
         )
         assert first["version"] == 1
         assert repository.get("m1")["boxes"][0]["label"] == "fire"
+        projected = materials.get("m1")
+        assert projected["annotation_version"] == 1
+        assert projected["annotation_state"] == "annotated"
 
         # Identical content keeps the version (SQLite contract).
         again = repository.upsert(
