@@ -296,6 +296,40 @@ class PostgresMaterialRepository:
             connection.commit()
         return updated
 
+    def label_reference_usage(self) -> dict[str, dict[str, int]]:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT label_code AS label, COUNT(*) AS images FROM {SCHEMA}.material_label "
+                "WHERE project_id=%s GROUP BY label_code",
+                (self.project_id,),
+            )
+            positive = {str(row["label"]): int(row["images"] or 0) for row in cursor.fetchall()}
+            cursor.execute(
+                f"SELECT label_code AS label, COUNT(*) AS images FROM {SCHEMA}.material_annotation_scope "
+                "WHERE project_id=%s AND label_code <> '*' GROUP BY label_code",
+                (self.project_id,),
+            )
+            scoped = {str(row["label"]): int(row["images"] or 0) for row in cursor.fetchall()}
+        return {
+            code: {
+                "positive_images": positive.get(code, 0),
+                "scope_images": scoped.get(code, 0),
+                "affected_images": positive.get(code, 0) + scoped.get(code, 0),
+            }
+            for code in sorted(set(positive) | set(scoped))
+        }
+
+    def annotation_index_counts(self) -> tuple[int, int]:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN "
+                f"COALESCE(payload->>'annotation_summary_at','')='' THEN 1 ELSE 0 END),0) AS pending "
+                f"FROM {SCHEMA}.material WHERE project_id=%s",
+                (self.project_id,),
+            )
+            row = cursor.fetchone()
+        return int(row["pending"] or 0), int(row["total"] or 0)
+
     def processing_status_counts(self, storage_source_ids: Sequence[str] | None = None) -> dict[str, int]:
         """Revision-keyed material summary counters, filtered exactly like SQLite."""
         sources = tuple(sorted({str(item) for item in (storage_source_ids or ()) if str(item)}))

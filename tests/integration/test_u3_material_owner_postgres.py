@@ -113,6 +113,13 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert refreshed["dataset_id"] == "review"
         assert refreshed["original_name"] == "fire.jpg"
 
+        references = repository.label_reference_usage()
+        assert references["fire"]["positive_images"] == 1
+        assert references["fire"]["affected_images"] == 1
+        pending, total = repository.annotation_index_counts()
+        assert total == 3
+        assert pending == 3
+
         counters = repository.processing_status_counts()
         assert counters["total"] == 3
         assert counters["processed"] == 2
