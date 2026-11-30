@@ -1102,3 +1102,30 @@ A dd8254b8ef00c8974a2384cc0146ecabed3f8f3b：30 项失败逐组收口（3 个 AI
 C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出 6、活动旧 v42 编排 17、质量分析/辅助归因/补充素材 5、复用素材治理的显示名编辑 1，共迁出 35 接口、49 函数、8 模型。app.py 18,503→17,657 行，直接路由 78→43；累计 330→43（迁出 287），不以此宣称所有辅助函数均已迁出。根 43 路由完整分类及各共享 Owner 见[模块记录](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)末节；认证、Session、文件授权、生命周期、bootstrap 与兼容拒绝不强拆，旧入口未删除或重新启用。
 
 开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING。本机仅语法、符号、AST/接口/装配/守卫及 Git 检查，未运行 pytest、应用、服务、浏览器或构建；35 接口有效路由与原业务合同交现有 CI。VERSION/AGENTS/四份保护文档、前端和生产未改，无 Vue/正式 PostgreSQL 扩展。统一推送后只取一次完整最终 SHA CI 快照即停止，交 GPT 独立审计。
+
+## 2026-12-01 U3 PostgreSQL 正式 Owner 与 A800 切换编排接续
+
+基线 `c2de63f3`，当前实现 SHA 见本节所在提交与交付消息。VERSION 仍为 `42.24.592`，四份保护文档未动。
+
+**已落地（本地定向验证，未获取新的 CI 通过证据）**
+- PG 素材 Owner `material_postgres_repository.py`：修订、读、有界过滤查询、CRUD、标签索引、`patch_annotation_projections`、admission/DSN 门禁；合同测试 `tests/integration/test_u3_material_owner_postgres.py`。
+- PG 正式 GT Owner `annotation_postgres_repository.py`：get/get_many、版本 CAS、内容摘要、标签引用、删除、负审核证据、候选提交回执、素材准入（FOR SHARE）、GT→素材投影联动；合同测试 `tests/integration/test_u3_annotation_owner_postgres.py`。
+- 工厂 `open_material_repository`、`open_annotation_repository`：默认 SQLite；PG 需 `material_store_admission.json` + DSN 指纹；有准入时拒绝旧 SQLite。
+- 迁移中心：续跑绑定目标指纹 + 源修订，并在跳过前用 `target_still_matches()` 重新对账源/目标。
+- 切换编排 `authority_cutover.py`：U1/U2/U3 就绪预检（只读）、U3 apply/revoke 与证据、U1/U2 顺序切换、U3 回滚保护（比较 `store_revision` 基线，防止丢弃 PG 新写入）。
+- 升级工具 `production_upgrade.py --run-authority-preflight`：迁移后、切码前重算并阻断未就绪切换；A800 预检 `a800_replacement_check.py` 新增 GPU/CUDA/torch/Ultralytics/ONNX/ORT/PG/systemd/node 盘点与 `--require-runtime`。
+
+**验证边界**
+- 本地 `pgserver` 隔离实例通过素材与 GT 合同（含准入拒绝、回滚阻断）；迁移 22 项、预检/准入 13 项、升级 22 项、annotation API 34 项通过。
+- GitHub CI 仅证明 `c2de63f3` 之前/该 SHA 的既有 Workflow；本轮新 SHA 的 Storage Cache Governance U3-A/U3-B stage 为 `CI_PENDING`，不得写成 `CI_PASS`。
+
+**未完成**
+- 负样本、数据集、Picker/训练冻结的正式 PG Owner；Picker API 仍直接构造 `MaterialRepository`。
+- U1/U2/U3 联合切换的端到端演练（真实 PG、备份、回滚）只能交真实 A800 前的隔离演练，当前 `NOT_VERIFIED`。
+- 新 PG Owner 的 20k/200k 规模专项未执行，旧 SQLite/影子 PG 证据不适用。
+- 迁移中心全量扫描与迁移任务的一致性锁未新增专项验证。
+
+**下一步**
+1. 在 GitHub-hosted PostgreSQL 上取得本 SHA 的 U3-A/U3-B stage 结果并按真实日志修正。
+2. 负样本/数据集 PG Owner 与 Picker 读取接管。
+3. 真实 A800 前的隔离演练：迁移→预检→U1/U2/U3 准入→备份→回滚。
