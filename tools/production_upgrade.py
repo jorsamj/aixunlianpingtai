@@ -96,7 +96,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -3153,9 +3153,118 @@ def require_history_migration_dsn() -> str:
     return dsn
 
 
+@contextmanager
+def candidate_worktree(repo: Path, target: str):
+    """Expose the exact candidate code without touching the running checkout.
+
+    The migration step must run the candidate's importer even when the old
+    deployment has no such module, and it must never hot-edit the running tree.
+    """
+    parent = Path(tempfile.mkdtemp(prefix="upgrade-candidate-"))
+    path = parent / "repo"
+    try:
+        command("git", "worktree", "add", "--detach", str(path), target, cwd=repo)
+    except (UpgradeRefused, subprocess.CalledProcessError, OSError) as error:
+        shutil.rmtree(parent, ignore_errors=True)
+        detail = str(getattr(error, "stderr", "") or error)[-1000:]
+        raise UpgradeRefused(f"CANDIDATE_WORKTREE_FAILED: {detail}") from error
+    try:
+        yield path
+    finally:
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(path)],
+            cwd=str(repo), check=False, capture_output=True,
+        )
+        shutil.rmtree(parent, ignore_errors=True)
+
+
+def build_frontend_step(repo: Path, *, timeout: float = 1800.0) -> dict:
+    """Build the candidate Vue bundle in the switched checkout.
+
+    Git does not ship the gitignored static build output, so a code switch
+    without this step would keep serving the previous frontend.
+    """
+    frontend = Path(repo) / "frontend"
+    if not (frontend / "package.json").is_file():
+        raise UpgradeRefused(
+            "FRONTEND_BUILD_UNAVAILABLE: frontend/package.json is missing in the candidate checkout"
+        )
+    npm = shutil.which("npm")
+    if not npm:
+        raise UpgradeRefused(
+            "FRONTEND_BUILD_TOOLCHAIN_MISSING: npm is not available on PATH"
+        )
+    install = [npm, "ci", "--no-audit", "--fund=false"] if (frontend / "package-lock.json").is_file() \
+        else [npm, "install", "--no-audit", "--fund=false"]
+    environment = {**os.environ, "CI": "1"}
+    for argv in (install, [npm, "run", "build"]):
+        try:
+            completed = subprocess.run(
+                argv, cwd=str(frontend), env=environment, timeout=timeout,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise UpgradeRefused(f"FRONTEND_BUILD_FAILED: {argv[-1]}: {error}") from error
+        if completed.returncode != 0:
+            raise UpgradeRefused(
+                "FRONTEND_BUILD_FAILED: "
+                + " ".join(argv[-2:])
+                + ": "
+                + (completed.stderr or completed.stdout or "")[-1500:]
+            )
+    static = Path(repo) / "static" / "vue-app"
+    receipt = static / "offline-assets.json"
+    index = static / "index.html"
+    if not receipt.is_file() or not index.is_file():
+        raise UpgradeRefused(
+            "FRONTEND_BUILD_INCOMPLETE: static/vue-app/index.html or offline-assets.json is missing"
+        )
+    return {
+        "built_at": datetime.now(timezone.utc).isoformat(),
+        "index_sha256": _sha256_file(index),
+        "receipt_sha256": _sha256_file(receipt),
+    }
+
+
+_CANDIDATE_MIGRATION_SCRIPT = (
+    "import json, sys\n"
+    "from platform_core.legacy_migration_center import migrate\n"
+    "result = migrate(sys.argv[1], dsn=sys.argv[2], task_id=sys.argv[3])\n"
+    "print(json.dumps(result, ensure_ascii=False))\n"
+)
+
+
+def _run_candidate_migration(
+    worktree: Path, data_dir: Path, dsn: str, task_id: str,
+) -> dict:
+    """Execute the candidate checkout's importer in its own process."""
+    completed = subprocess.run(
+        [sys.executable, "-c", _CANDIDATE_MIGRATION_SCRIPT,
+         str(data_dir), dsn, task_id],
+        cwd=str(worktree),
+        env={**os.environ, "PYTHONPATH": str(worktree), "PYTHONUTF8": "1"},
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if completed.returncode != 0:
+        raise UpgradeRefused(
+            "HISTORY_MIGRATION_FAILED: "
+            + (completed.stderr or completed.stdout or "candidate importer failed")[-1500:]
+        )
+    lines = [line for line in (completed.stdout or "").splitlines() if line.strip()]
+    try:
+        result = json.loads(lines[-1])
+    except (IndexError, json.JSONDecodeError) as error:
+        raise UpgradeRefused(
+            "HISTORY_MIGRATION_REPORT_INVALID: the candidate importer returned no JSON result"
+        ) from error
+    if not isinstance(result, dict):
+        raise UpgradeRefused("HISTORY_MIGRATION_REPORT_INVALID: unexpected importer result")
+    return result
+
+
 def run_history_migration_step(
     repo: Path, data_dir: Path, backup_dir: Path | None, *,
-    dsn: str | None = None,
+    dsn: str | None = None, target: str | None = None,
 ) -> dict:
     """Run the existing migration-center importer before code is switched.
 
@@ -3164,15 +3273,6 @@ def run_history_migration_step(
     authoritative. A failed run refuses the upgrade while the old code runs.
     """
     resolved_dsn = dsn or require_history_migration_dsn()
-    repo_root = str(Path(repo).resolve())
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
-    try:
-        from platform_core.legacy_migration_center import migrate as migrate_history
-    except Exception as error:  # noqa: BLE001 - the operator must see the reason
-        raise UpgradeRefused(
-            f"HISTORY_MIGRATION_UNAVAILABLE: {type(error).__name__}: {error}"
-        ) from error
     try:
         from filelock import FileLock, Timeout
     except ImportError as error:  # pragma: no cover - production dependency
@@ -3192,7 +3292,24 @@ def run_history_migration_step(
     started = datetime.now(timezone.utc)
     task_id = "upgrade-" + started.strftime("%Y%m%d%H%M%S")
     try:
-        result = migrate_history(Path(data_dir), dsn=resolved_dsn, task_id=task_id)
+        if target:
+            # Run the candidate's importer: the running checkout may predate
+            # the migration-center module, and the running tree is never edited.
+            with candidate_worktree(Path(repo), str(target)) as worktree:
+                result = _run_candidate_migration(
+                    worktree, Path(data_dir), resolved_dsn, task_id,
+                )
+        else:
+            repo_root = str(Path(repo).resolve())
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                from platform_core.legacy_migration_center import migrate as migrate_history
+            except Exception as error:  # noqa: BLE001 - the operator must see the reason
+                raise UpgradeRefused(
+                    f"HISTORY_MIGRATION_UNAVAILABLE: {type(error).__name__}: {error}"
+                ) from error
+            result = migrate_history(Path(data_dir), dsn=resolved_dsn, task_id=task_id)
     finally:
         lock.release()
     report = {
@@ -3225,7 +3342,8 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             acknowledge_no_backup: bool,
             backup_dir: Path | None = None,
             force_idle: bool = False,
-            migrate_history: bool = False) -> None:
+            migrate_history: bool = False,
+            build_frontend: bool = False) -> None:
     repo = repo.resolve()
     os.umask(0o022)
     if not re.fullmatch(r"[0-9a-f]{40}", target):
@@ -3279,6 +3397,15 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                 "DRY RUN: --apply would run the history migration through the "
                 "migration center after the backup and before switching code."
             )
+        if build_frontend:
+            if not shutil.which("npm"):
+                raise UpgradeRefused(
+                    "FRONTEND_BUILD_TOOLCHAIN_MISSING: npm is not available on PATH"
+                )
+            print(
+                "DRY RUN: --apply would rebuild the Vue bundle from the candidate "
+                "checkout before starting Web."
+            )
         return
     if backup_dir is None:
         if not acknowledge_no_backup:
@@ -3319,7 +3446,7 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             "(write_silence stays unverified; this is not a consistency claim)."
         )
         if migrate_history:
-            migration = run_history_migration_step(repo, data_dir, backup)
+            migration = run_history_migration_step(repo, data_dir, backup, target=target)
             print(
                 "HISTORY MIGRATION: ok=true "
                 f"task={migration['task_id']} "
@@ -3331,6 +3458,13 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
         print(f"Code permissions normalized: {changed} tracked files.")
         verify_service_code_access(repo, WEB_UNIT)
         verify_service_code_access(repo, WORKER_UNIT)
+        if build_frontend:
+            frontend_identity = build_frontend_step(repo)
+            print(
+                "FRONTEND BUILD: ok=true "
+                f"index={frontend_identity['index_sha256'][:12]} "
+                f"receipt={frontend_identity['receipt_sha256'][:12]}"
+            )
         command("systemctl", "start", WEB_UNIT)
         health = wait_web_health()
         command("systemctl", "start", WORKER_UNIT)
@@ -3534,6 +3668,10 @@ def main() -> int:
                              "verified backup and before switching code (requires "
                              f"{MIGRATION_DSN_ENV}); a failure refuses the upgrade while the "
                              "previous code keeps running")
+    parser.add_argument("--build-frontend", action="store_true",
+                        help="with --target --apply: rebuild the Vue bundle from the switched "
+                             "candidate checkout (npm ci + npm run build) and require the offline "
+                             "receipt before starting Web; git does not ship the gitignored build")
     parser.add_argument("--require-idle-only", action="store_true",
                         help="with --backup-only: also refuse when a read-only idleness probe is "
                              "unavailable (unknown is never treated as idle)")
@@ -3596,7 +3734,8 @@ def main() -> int:
         upgrade(args.repo, args.data_dir, args.target, args.apply,
                 args.acknowledge_no_data_backup, backup_dir=args.backup_dir,
                 force_idle=args.force_idle,
-                migrate_history=args.run_history_migration)
+                migrate_history=args.run_history_migration,
+                build_frontend=args.build_frontend)
         return 0
     except PartialRestoreFailed as exc:
         print(json.dumps(

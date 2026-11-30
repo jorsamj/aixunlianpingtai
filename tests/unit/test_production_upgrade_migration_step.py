@@ -98,6 +98,30 @@ def test_history_migration_step_shares_the_worker_lock(tmp_path, monkeypatch):
         lock.release()
 
 
+def test_frontend_build_requires_the_candidate_package_manifest(tmp_path):
+    with pytest.raises(upgrade_tool.UpgradeRefused, match="FRONTEND_BUILD_UNAVAILABLE"):
+        upgrade_tool.build_frontend_step(tmp_path)
+
+
+def test_frontend_build_requires_npm(tmp_path, monkeypatch):
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(upgrade_tool.shutil, "which", lambda _name: None)
+    with pytest.raises(upgrade_tool.UpgradeRefused, match="FRONTEND_BUILD_TOOLCHAIN_MISSING"):
+        upgrade_tool.build_frontend_step(tmp_path)
+
+
+def test_candidate_worktree_failure_refuses_the_migration(tmp_path, monkeypatch):
+    monkeypatch.setenv(upgrade_tool.MIGRATION_DSN_ENV, "postgresql://db/app")
+    repo = tmp_path / "not-a-repo"
+    repo.mkdir()
+    with pytest.raises(upgrade_tool.UpgradeRefused, match="CANDIDATE_WORKTREE_FAILED"):
+        upgrade_tool.run_history_migration_step(
+            repo, tmp_path / "data", None, target="2" * 40,
+        )
+
+
 def test_cli_dry_run_requires_the_migration_dsn(tmp_path, monkeypatch, capsys):
     data_dir = tmp_path / "data"
     _write_task_db(data_dir)
