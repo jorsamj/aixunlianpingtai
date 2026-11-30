@@ -2728,12 +2728,20 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
             }],
         }, make_current=False)
         service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+        class FakeArtifacts:
+            def ensure_uploaded(self, discovered):
+                return {"artifact_id": "ext-test", "storage_status": "UPLOADED", "storage_error": ""}
+        service._model_service = lambda: FakeArtifacts()
         result = service.download_weight(project_id="p", algorithm_id=algorithm["id"], version_id="v1", weight_id="w1", allow_private=True)
         assert result["weight"]["download_status"] == "DOWNLOADED"
         assert result["weight"]["remote_sha256_verified"] is True
         assert (data / result["weight"]["local_path"]).is_file()
-        assert result["weight"]["artifact_id"].startswith("ext_")
-        assert result["weight"]["storage_status"] in {"PENDING", "UPLOADED"}
+        assert result["weight"]["artifact_id"] == "ext-test"
+        refreshed = open_algorithm_repository(path).read_one(algorithm["id"])
+        imported = next(row for row in refreshed["versions"] if row["id"] == "v1")
+        assert imported["pretrained_eligible"] is True
+        assert imported["pretrained_sha256"] == hashlib.sha256(payload).hexdigest()
+        assert result["weight"]["storage_status"] == "UPLOADED"
         listed = service.external_weights(project_id="p", algorithm_id=algorithm["id"], version_id="v1")
         assert listed[0]["download_status"] == "DOWNLOADED"
         assert listed[0]["artifact_id"] == result["weight"]["artifact_id"]

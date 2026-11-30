@@ -2955,8 +2955,18 @@ class ExternalAlgorithmPlatformService:
             weight["storage_status"] = "REGISTRATION_FAILED"
             weight["storage_error"] = str(error)[:500]
         weights[position] = weight
-        repository.patch_version(str(algorithm_id), str(version_id), {"external_weights": weights}, now=utc_now())
-        return {"ok": True, "weight": weight}
+        version_patch: Dict[str, Any] = {"external_weights": weights}
+        if suffix == "pt" and str(weight.get("storage_status") or "").upper() == "UPLOADED":
+            version_patch.update({
+                "pretrained_eligible": True,
+                "pretrained_model_path": str(Path(result["path"]).resolve()),
+                "pretrained_sha256": result["sha256"],
+                "pretrained_size_bytes": result["size_bytes"],
+                "pretrained_framework": "ultralytics",
+                "pretrained_source_weight_id": str(weight_id),
+            })
+        repository.patch_version(str(algorithm_id), str(version_id), version_patch, now=utc_now())
+        return {"ok": True, "weight": weight, "version": version_patch}
 
     def sync(
         self,
