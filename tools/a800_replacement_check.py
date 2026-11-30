@@ -33,6 +33,41 @@ def check_database(path: Path) -> dict:
     return {"path": str(path), "ok": bool(result and result[0] == "ok"), "result": result[0] if result else ""}
 
 
+def replacement_sequence(*, data_dir: Path, repo: Path, version_matches: bool,
+                         database_errors: list, dsn_valid: bool,
+                         space_ok: bool, checkpoint_failed: bool) -> list[dict]:
+    """Ordered operator sequence with the real preconditions, never auto-run."""
+    upgrade = (
+        "python tools/production_upgrade.py "
+        f"--repo {repo} --data-dir {data_dir} --target <40-hex-SHA> "
+        "--backup-dir <new-backup-dir>"
+    )
+    steps = [
+        {"step": "preflight", "ready": version_matches and not database_errors,
+         "blocked_reason": "" if version_matches and not database_errors
+         else "VERSION mismatch or unreadable control/project database",
+         "command": f"python tools/a800_replacement_check.py --repo {repo} --data-dir {data_dir}"},
+        {"step": "drain-and-verify-idle", "ready": not checkpoint_failed,
+         "blocked_reason": "" if not checkpoint_failed
+         else "the latest migration checkpoint still records failed projects",
+         "command": "确认无排队/运行任务后由 production_upgrade.py 的 idle 探测与停服复查执行"},
+        {"step": "verified-backup", "ready": space_ok,
+         "blocked_reason": "" if space_ok else "free space is below the recorded migration backup footprint",
+         "command": f"{upgrade} --backup-only"},
+        {"step": "history-migration", "ready": dsn_valid and space_ok,
+         "blocked_reason": "" if dsn_valid and space_ok
+         else "MC_MIGRATION_POSTGRES_DSN must be a PostgreSQL DSN and backup space must suffice",
+         "command": f"{upgrade} --run-history-migration --apply"},
+        {"step": "code-switch-and-health", "ready": dsn_valid and space_ok and not checkpoint_failed,
+         "blocked_reason": "" if dsn_valid and space_ok and not checkpoint_failed
+         else "the migration step is not ready",
+         "command": "由 production_upgrade.py 在同一 --apply 中执行 ff-only 切换、启动 Web/Worker 并检查健康"},
+        {"step": "rollback", "ready": True, "blocked_reason": "",
+         "command": f"{upgrade.replace('--backup-dir', '--rollback --backup-dir')} --apply --acknowledge-data-restore"},
+    ]
+    return steps
+
+
 def inventory(data_dir: Path, repo: Path) -> dict:
     version_file = next(
         (candidate for candidate in (repo / "VERSION.txt", repo / "VERSION") if candidate.is_file()),
@@ -71,6 +106,16 @@ def inventory(data_dir: Path, repo: Path) -> dict:
     migration_scheme = migration_dsn.split(":", 1)[0].lower() if migration_dsn else ""
     usage = shutil.disk_usage(data_dir if data_dir.exists() else repo)
     errors = [row for row in databases + project_databases if not row["ok"]]
+    checkpoint_failed = bool(
+        latest_checkpoint and (latest_checkpoint.get("failed") or latest_checkpoint.get("error"))
+    )
+    dsn_valid = bool(migration_dsn) and migration_scheme in {"postgres", "postgresql"}
+    space_ok = usage.free >= backup_bytes
+    sequence = replacement_sequence(
+        data_dir=data_dir, repo=repo, version_matches=version == EXPECTED_VERSION,
+        database_errors=errors, dsn_valid=dsn_valid, space_ok=space_ok,
+        checkpoint_failed=checkpoint_failed,
+    )
     return {
         "version": version,
         "expected_version": EXPECTED_VERSION,
@@ -84,12 +129,14 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "project_database_errors": errors,
         "free_bytes": usage.free,
         "migration_backup_bytes": backup_bytes,
-        "space_sufficient_for_migration_backups": usage.free >= backup_bytes,
+        "space_sufficient_for_migration_backups": space_ok,
         "migration_checkpoint_count": len(checkpoints),
         "migration_latest_checkpoint": latest_checkpoint,
         "migration_dsn_configured": bool(migration_dsn),
         "migration_dsn_scheme": migration_scheme,
-        "migration_dsn_scheme_valid": migration_scheme in {"postgres", "postgresql"} if migration_dsn else False,
+        "migration_dsn_scheme_valid": dsn_valid,
+        "replacement_sequence": sequence,
+        "replacement_sequence_ready": all(step["ready"] for step in sequence),
         "writes_performed": False,
         "hardware_status": "HARDWARE_PENDING",
         "production_status": "PRODUCTION_NOT_VERIFIED",
@@ -98,10 +145,9 @@ def inventory(data_dir: Path, repo: Path) -> dict:
             and data_dir.is_dir()
             and project_count > 0
             and not errors
-            and not (latest_checkpoint and latest_checkpoint.get("failed"))
-            and not (latest_checkpoint and latest_checkpoint.get("error"))
-            and usage.free >= backup_bytes
-            and (not migration_dsn or migration_scheme in {"postgres", "postgresql"})
+            and not checkpoint_failed
+            and space_ok
+            and (not migration_dsn or dsn_valid)
         ),
     }
 

@@ -110,3 +110,42 @@ def test_a800_check_reads_the_real_repository_version(tmp_path):
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["version"] == EXPECTED_VERSION
     assert report["version_matches"] is True
+
+
+def test_a800_sequence_blocks_the_migration_step_without_a_postgres_dsn(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION.txt").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    (data / "projects" / "p1").mkdir(parents=True)
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
+    output = tmp_path / "report.json"
+    main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)])
+    report = json.loads(output.read_text(encoding="utf-8"))
+    steps = {row["step"]: row for row in report["replacement_sequence"]}
+    assert steps["history-migration"]["ready"] is False
+    assert "PostgreSQL DSN" in steps["history-migration"]["blocked_reason"]
+    assert "--run-history-migration" in steps["history-migration"]["command"]
+    assert steps["code-switch-and-health"]["ready"] is False
+    assert report["replacement_sequence_ready"] is False
+
+
+def test_a800_sequence_marks_a_failed_checkpoint_as_a_drain_blocker(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION.txt").write_text("42.24.592", encoding="utf-8")
+    data = tmp_path / "data"
+    (data / "projects" / "p1").mkdir(parents=True)
+    checkpoint = data / "migration_center" / "t1.json"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text(
+        json.dumps({"task_id": "t1", "completed": {}, "failed": {"p1": "boom"}}),
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.json"
+    main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)])
+    report = json.loads(output.read_text(encoding="utf-8"))
+    steps = {row["step"]: row for row in report["replacement_sequence"]}
+    assert steps["drain-and-verify-idle"]["ready"] is False
+    assert "failed projects" in steps["drain-and-verify-idle"]["blocked_reason"]
+    assert steps["rollback"]["ready"] is True
