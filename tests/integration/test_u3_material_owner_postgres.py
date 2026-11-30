@@ -113,6 +113,13 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert refreshed["dataset_id"] == "review"
         assert refreshed["original_name"] == "fire.jpg"
 
+        counters = repository.processing_status_counts()
+        assert counters["total"] == 3
+        assert counters["processed"] == 2
+        assert counters["unprocessed"] == 1
+        assert repository.label_usage()["fire"] == {"images": 1, "boxes": 1}
+        assert repository.label_usage()["smoke"] == {"images": 1, "boxes": 2}
+
         removed = repository.remove(["m3"])
         assert [row["id"] for row in removed] == ["m3"]
         assert removed[0]["original_name"] == "other.jpg"

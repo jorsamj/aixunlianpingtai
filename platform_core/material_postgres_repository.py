@@ -202,7 +202,15 @@ class PostgresMaterialRepository:
         cursor.execute(f"DELETE FROM {SCHEMA}.material_label WHERE project_id=%s AND material_id=%s", (self.project_id, material_id))
         labels = row.get("labels")
         if isinstance(labels, Mapping):
-            items = [(str(code), int((value or {}).get("count") or 0) if isinstance(value, Mapping) else 1) for code, value in labels.items()]
+            items = []
+            for code, value in labels.items():
+                if isinstance(value, Mapping):
+                    count = int(value.get("count") or 0)
+                elif isinstance(value, int) and not isinstance(value, bool):
+                    count = value
+                else:
+                    count = 1
+                items.append((str(code), count))
         elif isinstance(labels, (list, tuple)):
             items = [(str(code), 1) for code in labels]
         else:
@@ -287,6 +295,48 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return updated
+
+    def processing_status_counts(self, storage_source_ids: Sequence[str] | None = None) -> dict[str, int]:
+        """Revision-keyed material summary counters, filtered exactly like SQLite."""
+        sources = tuple(sorted({str(item) for item in (storage_source_ids or ()) if str(item)}))
+        source_filter = "storage_source_id = ANY(%s) AND " if sources else ""
+        source_params: list[Any] = [list(sources)] if sources else []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) AS total, COALESCE(SUM(annotated),0) AS annotated, "
+                "COALESCE(SUM(box_count),0) AS boxes, "
+                "COALESCE(SUM(CASE WHEN " + source_filter
+                + "processing_status IN ('unprocessed','pending_decision','cleaning') THEN 1 ELSE 0 END),0) AS unprocessed, "
+                "COALESCE(SUM(CASE WHEN " + source_filter
+                + "processing_status='processed' THEN 1 ELSE 0 END),0) AS processed "
+                f"FROM {SCHEMA}.material WHERE project_id=%s",
+                (*source_params, *source_params, self.project_id),
+            )
+            row = cursor.fetchone()
+            cursor.execute(
+                f"SELECT revision FROM {SCHEMA}.store_revision WHERE project_id=%s AND store=%s",
+                (self.project_id, "materials"),
+            )
+            revision_row = cursor.fetchone()
+            revision = int(revision_row["revision"] or 0) if revision_row else 0
+        return {
+            "total": int(row["total"] or 0), "annotated": int(row["annotated"] or 0),
+            "boxes": int(row["boxes"] or 0), "unprocessed": int(row["unprocessed"] or 0),
+            "processed": int(row["processed"] or 0), "revision": int(revision),
+        }
+
+    def label_usage(self) -> dict[str, dict[str, int]]:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT label_code AS label, COUNT(*) AS images, SUM(box_count) AS boxes "
+                f"FROM {SCHEMA}.material_label WHERE project_id=%s AND box_count > 0 "
+                "GROUP BY label_code ORDER BY label_code",
+                (self.project_id,),
+            )
+            return {
+                str(row["label"]): {"images": int(row["images"] or 0), "boxes": int(row["boxes"] or 0)}
+                for row in cursor.fetchall()
+            }
 
     def assert_formal_annotation_admission(
         self, expected_content_sha256_by_id: Mapping[str, str | None],
