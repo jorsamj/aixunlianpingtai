@@ -10,24 +10,35 @@ import type {ModelDeliveryContext,ModelDeliverySnapshot} from '../types/model-de
 const props=defineProps<{projectId:string;algorithmId:string;versionId:string}>();
 const router=useRouter(),controller=new AbortController();
 const listeners=new Set<(snapshot:ModelDeliverySnapshot)=>void>();
-const state=reactive<Record<string,unknown>>({projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,status:null,platformMode:'local',busy:'',error:'',message:'',uncertain:false,awaitingReadback:false,algorithmName:'',versionName:''});
+const state=reactive<Record<string,unknown>>({journal:undefined,projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,status:null,platformMode:'local',busy:'',error:'',message:'',uncertain:false,awaitingReadback:false,algorithmName:'',versionName:''});
 const loaded=ref(false);
 const journalKey=`native-model-delivery:v1:${props.projectId}:${props.algorithmId}:${props.versionId}`;
-function readJournal(){try{return localStorage.getItem(journalKey)!==null}catch{return false}}
-function saveJournal(){const raw=JSON.stringify({projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,state:'UNKNOWN'});localStorage.setItem(journalKey,raw);if(localStorage.getItem(journalKey)!==raw)throw new Error('交付恢复记录未保存，本次未提交')}
+function readJournal(){
+  let raw:string|null
+  try{raw=localStorage.getItem(journalKey)}catch{state.uncertain=true;state.error='交付恢复记录不可读；已阻止发布，请核对原发布状态';return 'UNREADABLE'}
+  if(raw===null){state.uncertain=false;return 'ABSENT'}
+  try{
+    const value=JSON.parse(raw)
+    if(!value||value.projectId!==props.projectId||value.algorithmId!==props.algorithmId||value.versionId!==props.versionId||value.state!=='UNKNOWN'||typeof value.requestId!=='string'||!value.requestId)throw new Error('invalid journal')
+    state.journal=value;state.uncertain=true;return 'PRESENT'
+  }catch{state.uncertain=true;state.error='交付恢复记录损坏；已阻止发布，请核对原发布状态';return 'INVALID'}
+}
+function saveJournal(){const before=state.status as Record<string,unknown>|null;const publication=(before?.publication as Record<string,unknown>|undefined)||{};const requestId=globalThis.crypto?.randomUUID?.()||`req-${Date.now()}-${Math.random().toString(16).slice(2)}`;const record={projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,state:'UNKNOWN',requestId,beforeAttempts:Number(publication.attempts||0),beforeStatus:String(publication.status||''),beforeRequiresSync:before?.requires_sync!==false,createdAt:new Date().toISOString()};const raw=JSON.stringify(record);localStorage.setItem(journalKey,raw);if(localStorage.getItem(journalKey)!==raw)throw new Error('交付恢复记录未保存，本次未提交');state.journal=record}
 function clearJournal(){localStorage.removeItem(journalKey);if(localStorage.getItem(journalKey)!==null)throw new Error('交付结果已核验，恢复记录尚未清除')}
-state.uncertain=readJournal();
+state.journal=undefined;
+readJournal();
 function publishSnapshot(){return deliveryPresentationSnapshot(state)}
 function notify(){const value=publishSnapshot();for(const listener of listeners)listener(value)}
 const endpoint=`/api/v64/external-publish/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.algorithmId)}/versions/${encodeURIComponent(props.versionId)}`;
 async function load(){
   if(controller.signal.aborted)return;
-  state.busy='checking';state.error='';notify();
+  state.busy='checking';if(!state.uncertain)state.error='';notify();
   try{
     const status=await request<Record<string,unknown>>(endpoint,{signal:controller.signal});
     if(controller.signal.aborted)return;
     state.status=status;loaded.value=true;
-    if(state.uncertain&&(status.publication as Record<string,unknown>|undefined)?.status==='PUBLISHED'&&status.requires_sync===false){clearJournal();state.uncertain=false}
+    const journal=state.journal as Record<string,unknown>|undefined;const publication=(status.publication as Record<string,unknown>|undefined)||{};const attempts=Number(publication.attempts||0);const beforeAttempts=Number(journal?.beforeAttempts||0);const beforeStatus=String(journal?.beforeStatus||'');const currentStatus=String(publication.status||'');const advanced=attempts>beforeAttempts||(currentStatus==='PUBLISHED'&&beforeStatus!=='PUBLISHED');
+    if(state.uncertain&&status.requires_sync===false&&advanced){clearJournal();state.uncertain=false;state.journal=undefined}
     else if(state.awaitingReadback&&status.requires_sync===false){clearJournal();state.awaitingReadback=false;state.message='交付状态已由原发布接口确认'}
   }catch(cause){if(!controller.signal.aborted)state.error=cause instanceof Error?cause.message:'读取交付状态失败'}
   finally{if(!controller.signal.aborted){state.busy='';notify()}}
