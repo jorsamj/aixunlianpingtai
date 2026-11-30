@@ -134,3 +134,32 @@ def test_seed_resume_checkpoint_records_the_target_database_identity(tmp_path: P
     assert state["target_fingerprint"] == "fp-target"
     assert state["completed"] == {"p1": {}}
     assert state["failed"] == {}
+
+def test_resume_requires_the_target_to_still_match_the_source(tmp_path: Path):
+    from platform_core.legacy_migration_center import target_still_matches
+
+    project = tmp_path / "p1"
+    project.mkdir()
+
+    assert target_still_matches(
+        object(), project, "p1",
+        exporter=lambda _dir, _pid: {"counts": {"material": 3}},
+        target_reader=lambda _conn, _pid: {"counts": {"material": 3}},
+        reconciler=lambda _source, _target: {"same": True},
+    ) is True
+    assert target_still_matches(
+        object(), project, "p1",
+        exporter=lambda _dir, _pid: {"counts": {"material": 3}},
+        target_reader=lambda _conn, _pid: {"counts": {"material": 0}},
+        reconciler=lambda _source, _target: {"same": False},
+    ) is False
+
+    def missing_target(*_args, **_kwargs):
+        raise RuntimeError("target rows were removed")
+
+    # An unverifiable target must be re-imported, never resumed by its mark.
+    assert target_still_matches(
+        object(), project, "p1",
+        exporter=lambda _dir, _pid: {"counts": {"material": 3}},
+        target_reader=missing_target,
+    ) is False

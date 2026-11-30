@@ -100,6 +100,26 @@ def resume_entry_matches(
 
 
 
+def target_still_matches(
+    connection, project_dir: Path, project_id: str, *,
+    exporter=export_project_snapshot, target_reader=read_target_snapshot,
+    reconciler=reconcile,
+) -> bool:
+    """A resumed project is skipped only if the target still equals the source.
+
+    A checkpoint mark proves what once happened, not that the target rows still
+    exist (another operator could have dropped or edited them). Unreadable
+    source/target states are treated as a mismatch so the project is imported
+    and verified again instead of being trusted blindly.
+    """
+    try:
+        snapshot = exporter(project_dir, project_id)
+        target = target_reader(connection, project_id)
+        return bool((reconciler(snapshot, target) or {}).get("same"))
+    except Exception:  # noqa: BLE001 - never resume on unverifiable state
+        return False
+
+
 def _checkpoint_path(data_dir: Path, task_id: str) -> Path:
     return data_dir / "migration_center" / f"{task_id}.json"
 
@@ -286,7 +306,7 @@ def migrate(
                     state["completed"][project_id],
                     target_fingerprint=target_fingerprint,
                     source_revision=revision,
-                ):
+                ) and target_still_matches(connection, data / "projects" / project_id, project_id):
                     continue
                 # A different target database or changed source data must be
                 # imported and verified again, never skipped on a stale mark.
