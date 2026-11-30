@@ -108,3 +108,32 @@ def test_material_from_postgres_prefers_payload_over_columns():
         "id": "m1", "filename": "column.jpg", "payload": {"id": "m1", "original_name": "payload.jpg"},
     })
     assert restored["original_name"] == "payload.jpg"
+
+
+def test_annotation_factory_uses_the_same_admission_gate(tmp_path):
+    from platform_core.annotation_repository import AnnotationRepository, open_annotation_repository
+    from platform_core.material_repository import write_material_store_admission
+
+    project = _project(tmp_path)
+    assert isinstance(open_annotation_repository(project, environ={}), AnnotationRepository)
+
+    write_material_store_admission(project, dsn="postgresql://db/app", operator="ops", reason="test")
+    with pytest.raises(MaterialStoreProviderError, match="ADMISSION_ACTIVE"):
+        open_annotation_repository(project, environ={})
+    # A stale SQLite read is allowed only with an explicit override.
+    assert isinstance(
+        open_annotation_repository(project, environ={}, allow_stale_sqlite=True),
+        AnnotationRepository,
+    )
+
+    from platform_core.annotation_postgres_repository import PostgresAnnotationRepository
+
+    repository = open_annotation_repository(
+        project,
+        environ={
+            "MATERIAL_STORE_PROVIDER": "postgresql",
+            "MC_MATERIAL_POSTGRES_DSN": "postgresql://db/app",
+        },
+    )
+    assert isinstance(repository, PostgresAnnotationRepository)
+    assert repository.project_id == "p1"
