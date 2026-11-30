@@ -55,8 +55,11 @@ def is_trainable_version(version: Mapping[str, Any], framework: str) -> bool:
 
 def _version_sort_key(version: Mapping[str, Any]) -> tuple:
     """Order by the real version number, never by raw string comparison."""
+    # A catalog projection may add a display-only list position; it is not a
+    # business version number and must not order legacy versions.
+    indexed = str(version.get("version_no_source") or "") == "index"
     raw = str(
-        version.get("version_no")
+        ("" if indexed else version.get("version_no"))
         or version.get("external_version_no")
         or version.get("version_name")
         or version.get("finished_at")

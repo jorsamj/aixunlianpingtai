@@ -87,7 +87,12 @@ class AlgorithmCatalogService:
                 if k not in a: a[k]=v0; changed=True
             if "updated_at" not in a: a["updated_at"]=a.get("created_at") or self.dependencies.now_iso(); changed=True
             for i,v in enumerate(a.get("versions",[]),start=1):
-                if "version_no" not in v: v["version_no"]=i; changed=True
+                if "version_no" not in v:
+                    # Display-only position: it must never become a fabricated
+                    # business version number for legacy ordering/inference.
+                    v["version_no"]=i
+                    v["version_no_source"]="index"
+                    changed=True
                 if "status" not in v: v["status"]="已归属"; changed=True
                 if "created_at" not in v: v["created_at"]=self.dependencies.now_iso(); changed=True
                 if not v.get("report") and (v.get("job_id") or v.get("stored_path")):

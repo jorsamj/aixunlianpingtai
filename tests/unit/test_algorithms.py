@@ -666,3 +666,28 @@ def test_current_version_uses_numeric_version_order():
         ],
     }
     assert resolve_current_version_id(algorithm, framework="ultralytics") == "v10"
+
+def test_catalog_index_version_no_never_orders_legacy_versions(tmp_path):
+    """A display-only list position must not become a business version number."""
+    v5_model = tmp_path / "v5.pt"
+    v3_model = tmp_path / "v3.pt"
+    v5_model.write_bytes(b"v5")
+    v3_model.write_bytes(b"v3")
+    versions = [
+        {
+            "id": "v5", "version_name": "V5", "version_no": 1,
+            "version_no_source": "index", "finished_at": "2026-09-15T00:00:00+00:00",
+            "stored_path": str(v5_model), "artifact_verified": True,
+            "training_status": "SUCCEEDED", "trainable": True, "framework": "ultralytics",
+        },
+        {
+            "id": "v3", "version_name": "V3", "version_no": 2,
+            "version_no_source": "index", "finished_at": "2026-09-13T00:00:00+00:00",
+            "stored_path": str(v3_model), "artifact_verified": True,
+            "training_status": "SUCCEEDED", "trainable": True, "framework": "ultralytics",
+        },
+    ]
+    assert algorithms_module._version_sort_key(versions[0]) > algorithms_module._version_sort_key(versions[1])
+    projected = algorithms_module.project_current_version({"versions": versions})
+    assert projected["current_version_id"] == "v5"
+    assert projected["current_version_inferred"] is True
