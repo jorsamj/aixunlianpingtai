@@ -4979,3 +4979,23 @@ def test_publication_status_and_publish_consume_delivery_quality_preflight(tmp_p
     assert conversion_asset["storage_status"] in {"PENDING", "UPLOADED"}
     assert any("onnx" in item and "model.onnx" in item for item in result["deferred_conversions"])
     assert {row.get("target") for row in result["delivery_quality"]} == {"original", "onnx"}
+
+def test_published_version_accepts_a_new_conversion_artifact(tmp_path):
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    _seed_conversion(tmp_path)
+    service = _service(tmp_path, memory)
+    first = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert first["publication"]["status"] in {"PUBLISHED", "PARTIAL"}
+    assert FakePublishingClient.weight_creates == 2
+
+    _seed_conversion(tmp_path, job_id="convert-2", content=b"second-rknn")
+    algorithm = list_algorithms(_algorithms_file(tmp_path, "p1"))[0]
+    version = algorithm["versions"][0]
+    assert service.publication_requires_sync("p1", algorithm, version, first["publication"]) is True
+
+    second = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert FakePublishingClient.weight_edits >= 1
+    assert second["publication"]["status"] in {"PUBLISHED", "PARTIAL"}
