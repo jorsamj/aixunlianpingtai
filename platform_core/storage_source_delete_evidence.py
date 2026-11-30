@@ -113,11 +113,13 @@ def retirement_manifest_probe(
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
     return {
-        "status": "RETIRED",
+        "status": "DECLARED_RETIRED",
+        "evidence_class": "OPERATOR_DECLARATION",
+        "trusted": False,
         "source_id": str(source.id),
         "config_digest": storage_source_config_digest(source),
-        "object_count": 0,
-        "retired_objects": len(normalized),
+        "object_count": len(normalized),
+        "declared_objects": len(normalized),
         "proof": hashlib.sha256(canonical.encode()).hexdigest(),
     }
 
@@ -244,6 +246,11 @@ def validate_physical_retirement(
     """
     value = dict(proof or {})
     expected_digest = storage_source_config_digest(source)
+    if str(value.get("evidence_class") or "") != "TRUSTED_PHYSICAL_PROBE":
+        raise DeleteEvidenceError(
+            "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
+            "operator declarations are not trusted physical retirement evidence",
+        )
     if str(value.get("status") or "").upper() != "RETIRED":
         raise DeleteEvidenceError(
             "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN",
@@ -276,6 +283,7 @@ def validate_physical_retirement(
         )
     return {
         "status": "RETIRED",
+        "evidence_class": "TRUSTED_PHYSICAL_PROBE",
         "source_id": str(source.id),
         "config_digest": expected_digest,
         "object_count": 0,

@@ -184,7 +184,7 @@ def test_storage_rescan_agent_creation_freezes_baseline_and_uses_portable_contra
     assert store.meta("source_fingerprint")
 
 
-def test_storage_source_delete_accepts_a_manifest_bound_retirement_proof(client, tmp_path):
+def test_storage_source_delete_rejects_an_operator_declaration_as_physical_proof(client, tmp_path):
     from platform_core.storage.source_repository import storage_source_config_digest
 
     source_id = "local_" + uuid.uuid4().hex[:8]
@@ -204,8 +204,9 @@ def test_storage_source_delete_accepts_a_manifest_bound_retirement_proof(client,
         "DELETE", f"/api/v61/storage-sources/{source_id}",
         json={"retirement_manifest": manifest},
     )
-    assert deleted.status_code == 200, deleted.text
-    assert deleted.json()["physical_retirement"]["status"] == "RETIRED"
+    assert deleted.status_code == 409, deleted.text
+    assert "退役证明" in deleted.text
+    assert app_module.storage_source_repository().get(source_id) is not None
 
 
 def test_remote_storage_source_delete_requires_a_retirement_proof(client):

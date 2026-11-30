@@ -55,7 +55,7 @@ def test_collect_delete_evidence_uses_default_artifact_collector(tmp_path):
         projects_root=tmp_path,
         project_ids=["p1"],
         material_count=lambda _project, _source: 0,
-        physical_retirement_probe=lambda source: {"status": "RETIRED", "source_id": source.id, "config_digest": storage_source_config_digest(source), "object_count": 0, "proof": "digest"},
+        physical_retirement_probe=lambda source: {"status": "RETIRED", "source_id": source.id, "config_digest": storage_source_config_digest(source), "object_count": 0, "proof": "digest", "evidence_class": "TRUSTED_PHYSICAL_PROBE"},
     )
     assert evidence["material_references"] == 0
     assert evidence["artifact_references"] == 2
@@ -116,9 +116,11 @@ def test_retirement_manifest_probe_requires_every_object_retired():
         ],
     }
     proof = retirement_manifest_probe(source, manifest)
-    assert proof["status"] == "RETIRED"
-    assert proof["object_count"] == 0
-    assert proof["retired_objects"] == 2
+    assert proof["status"] == "DECLARED_RETIRED"
+    assert proof["evidence_class"] == "OPERATOR_DECLARATION"
+    assert proof["trusted"] is False
+    assert proof["object_count"] == 2
+    assert proof["declared_objects"] == 2
     assert len(proof["proof"]) == 64
     assert retirement_manifest_probe(source, manifest)["proof"] == proof["proof"]
     with pytest.raises(DeleteEvidenceError):
@@ -136,3 +138,16 @@ def test_publication_counter_fails_closed_without_schema(tmp_path):
     with pytest.raises(DeleteEvidenceError) as error:
         counter(SimpleNamespace(id="src-a"))
     assert error.value.code == "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE"
+
+
+def test_operator_manifest_is_never_accepted_as_physical_retirement():
+    from platform_core.storage_source_delete_evidence import validate_physical_retirement
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    proof = retirement_manifest_probe(source, {
+        "source_id": "src-a",
+        "config_digest": storage_source_config_digest(source),
+        "objects": [],
+    })
+    with pytest.raises(DeleteEvidenceError) as error:
+        validate_physical_retirement(source, proof)
+    assert error.value.code == "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN"

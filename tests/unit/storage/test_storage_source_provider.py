@@ -537,7 +537,15 @@ def test_delete_evidence_binds_the_source_identity_and_scope(tmp_path):
     MaterialRepository(projects / "p1").upsert(
         {"id": "m1", "storage_source_id": "nas-1", "object_key": "uploads/m1.jpg", "filename": "m1.jpg"}
     )
-    retirement = lambda _source: {"status": "RETIRED", "proof": "s3://b/empty@sha"}
+    from platform_core.storage.source_repository import storage_source_config_digest
+    retirement = lambda current: {
+        "status": "RETIRED",
+        "evidence_class": "TRUSTED_PHYSICAL_PROBE",
+        "source_id": current.id,
+        "config_digest": storage_source_config_digest(current),
+        "object_count": 0,
+        "proof": "s3://b/empty@sha",
+    }
 
     evidence = collect_delete_evidence(
         source,
