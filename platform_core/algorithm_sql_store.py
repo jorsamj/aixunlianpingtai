@@ -848,7 +848,7 @@ class AlgorithmSqlStore:
                 conn.rollback()
                 raise
 
-    def attach_version(self, algorithm_id: str, version: Mapping[str, Any]) -> dict:
+    def attach_version(self, algorithm_id: str, version: Mapping[str, Any], *, make_current: bool = True) -> dict:
         self.ensure_ready()
         algorithm_id = str(algorithm_id)
         value = dict(version)
@@ -877,10 +877,11 @@ class AlgorithmSqlStore:
                 ).fetchone()[0])
                 self._insert_version_conn(conn, algorithm_id, value, sort_index)
                 updated_at = str(value.get("finished_at") or value.get("created_at") or "") or None
-                conn.execute(
-                    "UPDATE algorithms SET current_version_id=?, updated_at=COALESCE(?,updated_at) WHERE project_id=? AND id=?",
-                    (version_id, updated_at, self.project_id, algorithm_id),
-                )
+                if make_current:
+                    conn.execute(
+                        "UPDATE algorithms SET current_version_id=?, updated_at=COALESCE(?,updated_at) WHERE project_id=? AND id=?",
+                        (version_id, updated_at, self.project_id, algorithm_id),
+                    )
                 self._bump_revision(conn)
                 conn.commit()
             except Exception:

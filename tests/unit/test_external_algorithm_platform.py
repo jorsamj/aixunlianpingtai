@@ -2584,10 +2584,14 @@ def test_history_sync_imports_versions_and_weights_idempotently(tmp_path: Path):
     assert versions[0]["external_version_id"] == "v1"
     assert versions[0]["external_weights"][0]["weight_id"] == "w1"
     assert versions[0]["training_eligible"] is False
+    assert algorithm.get("current_version_id") in (None, "")
 
+    repository.attach_version(algorithm_id, {"id": "local-current", "version_name": "local"})
     second = sync_external_history(
         algorithms_path=path, client=HistoryClient(),
         products=[{"productId": "p1"}], synced_at="2026-01-02T00:00:00+00:00",
     )
     assert second["versions"] == 1
-    assert len(open_algorithm_repository(path).read_one(algorithm_id)["versions"]) == 1
+    refreshed = open_algorithm_repository(path).read_one(algorithm_id)
+    assert len(refreshed["versions"]) == 2
+    assert refreshed["current_version_id"] == "local-current"

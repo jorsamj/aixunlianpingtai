@@ -1543,16 +1543,13 @@ def sync_external_history(
                     algorithm_id, str(current.get("id")), payload, now=synced_at,
                 )
             else:
-                previous_current = algorithm.get("current_version_id")
                 payload["id"] = _stable_external_id(provider, f"version:{external_version_id}")
                 try:
-                    repository.attach_version(algorithm_id, payload)
+                    repository.attach_version(algorithm_id, payload, make_current=False)
                 except PlatformError as error:
                     if error.code != "ALGORITHM_VERSION_ID_DUPLICATED":
                         raise
                     repository.patch_version(algorithm_id, payload["id"], payload, now=synced_at)
-                if previous_current:
-                    repository.patch_algorithm(algorithm_id, {"current_version_id": previous_current})
                 existing[external_version_id] = {"id": payload["id"]}
             counts["versions"] += 1
             counts["versions_imported"] += 1

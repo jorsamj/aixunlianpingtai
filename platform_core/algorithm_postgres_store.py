@@ -1842,7 +1842,7 @@ class PostgresAlgorithmRepository:
                 )
             self._bump_revision(cursor)
 
-    def attach_version(self, algorithm_id: str, version: Mapping[str, Any]) -> dict:
+    def attach_version(self, algorithm_id: str, version: Mapping[str, Any], *, make_current: bool = True) -> dict:
         self.ensure_ready()
         algorithm_id = str(algorithm_id)
         value = dict(version)

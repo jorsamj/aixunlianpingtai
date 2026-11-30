@@ -193,7 +193,7 @@ class AlgorithmRepository(Protocol):
 
     def delete_algorithm(self, algorithm_id: str) -> None: ...
 
-    def attach_version(self, algorithm_id: str, version: Mapping[str, Any]) -> dict: ...
+    def attach_version(self, algorithm_id: str, version: Mapping[str, Any], *, make_current: bool = True) -> dict: ...
 
     def attach_version_if_current(
         self,
@@ -498,8 +498,8 @@ class SqliteAlgorithmRepository:
     def delete_algorithm(self, algorithm_id: str) -> None:
         self.store.delete_algorithm(algorithm_id)
 
-    def attach_version(self, algorithm_id: str, version: Mapping[str, Any]) -> dict:
-        return self.store.attach_version(algorithm_id, version)
+    def attach_version(self, algorithm_id: str, version: Mapping[str, Any], *, make_current: bool = True) -> dict:
+        return self.store.attach_version(algorithm_id, version, make_current=make_current)
 
     def attach_version_if_current(
         self,
