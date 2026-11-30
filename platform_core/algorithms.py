@@ -1,3 +1,4 @@
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -52,8 +53,25 @@ def is_trainable_version(version: Mapping[str, Any], framework: str) -> bool:
     return recorded_framework == str(framework).strip().lower()
 
 
-def _version_sort_key(version: Mapping[str, Any]) -> str:
-    return str(version.get("finished_at") or version.get("created_at") or version.get("version_name") or "")
+def _version_sort_key(version: Mapping[str, Any]) -> tuple:
+    """Order by the real version number, never by raw string comparison."""
+    raw = str(
+        version.get("version_no")
+        or version.get("external_version_no")
+        or version.get("version_name")
+        or version.get("finished_at")
+        or version.get("created_at")
+        or ""
+    ).strip()
+    numeric: list[int] = []
+    for part in re.split(r"[._\-\s]+", raw):
+        if part.isdigit():
+            numeric.append(int(part))
+        else:
+            break
+    if numeric and len("".join(str(item) for item in numeric)) >= 1:
+        return (1, tuple(numeric), raw, str(version.get("finished_at") or version.get("created_at") or ""))
+    return (0, (), raw, str(version.get("finished_at") or version.get("created_at") or ""))
 
 
 def resolve_current_version_id(

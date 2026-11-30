@@ -655,3 +655,14 @@ def test_direct_delete_reports_divergence_when_remote_delete_succeeds_but_local_
     stored = algorithms_module.list_algorithms(path)[0]
     assert stored["current_version_id"] == "v5"
     assert {row["id"] for row in stored["versions"]} == {"v3", "v5"}
+
+
+def test_current_version_uses_numeric_version_order():
+    algorithm = {
+        "id": "a",
+        "versions": [
+            {"id": "v9", "version_no": "1.0.9", "training_status": "SUCCEEDED", "artifact_verified": True, "framework": "ultralytics"},
+            {"id": "v10", "version_no": "1.0.10", "training_status": "SUCCEEDED", "artifact_verified": True, "framework": "ultralytics"},
+        ],
+    }
+    assert resolve_current_version_id(algorithm, framework="ultralytics") == "v10"
