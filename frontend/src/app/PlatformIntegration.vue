@@ -329,7 +329,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <p>外部平台配置 / 平台对接</p>
    <div>
     <el-button :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新</el-button>
-    <el-button tag="a" :href="legacyHref" type="primary">原平台对接（总开关 / 映射）</el-button>
+    <el-button tag="a" :href="legacyHref">原平台对接（自动同步/发布总开关）</el-button>
    </div>
   </div>
 
@@ -366,7 +366,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <label>AccessSecret<el-input v-model="form.access_secret" aria-label="AccessSecret" type="password" autocomplete="new-password" spellcheck="false" :disabled="locked||saving||credentialManaged||credentialUnavailable" :placeholder="credentialManaged?'由环境变量管理':credential.configured?'已配置，编辑时留空表示继续使用原 Secret':'请输入 AccessSecret'"/></label>
     <p>凭据状态：{{ credentialText }} · 存储后端：{{ credential.backend||'未提供' }}。{{ credentialUnavailable?'安全存储不可用，保存凭据会失败关闭，不会降级为明文。':credentialManaged?'凭据由环境变量管理，本页不覆盖。':'AccessSecret 仅提交给后端安全存储，保存后立即清空输入。' }}</p>
     <el-alert v-if="credentialUnavailable" title="安全存储不可用：只能查看公开配置，不能保存新的 AccessKey / AccessSecret。" type="warning" :closable="false"/>
-    <p><small>总开关和映射编辑使用 <a :href="legacyHref">原平台对接</a>。</small></p>
+    <p><small>连接配置与映射在本页维护；自动同步/自动发布总开关仍在 <a :href="legacyHref">原平台对接</a>。</small></p>
    </form>
    <el-alert v-else-if="!reads.busy.platform" title="平台配置尚未读取成功，暂不提供编辑。" type="info" :closable="false"/>
   </section>
