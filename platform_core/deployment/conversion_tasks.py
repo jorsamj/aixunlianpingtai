@@ -122,6 +122,28 @@ def _finalize_conversion_job(
         current_item=str(job.get("source_name") or ""),
     )
     if data_dir is not None:
+        try:
+            source_id = str(job.get("source_id") or "")
+            if source_id.startswith("version::") and str(job.get("status") or "").lower() in {"done", "converted", "published"}:
+                _, algorithm_id, version_id = source_id.split("::", 2)
+                from platform_core.model_artifacts import ModelArtifactService
+                from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
+                from platform_core.storage import StorageSourceRepository
+                project_id = str(context.task.project_id)
+                service = ModelArtifactService(
+                    data_dir=Path(data_dir),
+                    project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
+                    algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
+                    storage_sources_factory=lambda: StorageSourceRepository(
+                        Path(data_dir) / "storage" / "storage_sources.sqlite3"
+                    ),
+                    storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
+                )
+                service.refresh_conversion_artifacts(
+                    project_id, algorithm_id, version_id, str(job.get("id") or ""),
+                )
+        except Exception:
+            pass
         # Publication is additive. Failure to request publishing must never
         # downgrade a conversion artifact that is already committed durably.
         try:

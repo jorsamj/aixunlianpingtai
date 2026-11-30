@@ -7,7 +7,7 @@ import app as app_module
 from platform_core.algorithms import save_algorithms
 
 
-def test_imported_pt_onnx_worker_produces_a_real_artifact(client):
+def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path):
     project = client.post("/api/projects", json={"name": "imported conversion run"}).json()
     project_id = project["id"]
     project_dir = Path(app_module.project_dir(project_id))
@@ -46,12 +46,36 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client):
     assert created.status_code == 200, created.text
     job = created.json()["job"]
     job_dir = project_dir / "deployment" / "jobs" / job["id"]
-    subprocess.run(
-        [sys.executable, str(Path(app_module.BASE_DIR) / "deployment_worker.py"),
-         "--job-dir", str(job_dir)],
-        check=True, capture_output=True, timeout=300,
+    from platform_core.deployment.conversion_tasks import run_conversion
+    from platform_core.task_runtime import (
+        ArtifactStore, FencedTaskRepository, TaskKind, TaskRecord, WorkerContext,
     )
+    repository = FencedTaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts_store = ArtifactStore(tmp_path / "task-artifacts")
+    task_id = "convert-handler"
+    artifacts_store.atomic_write_json(task_id, "request.json", {
+        "job_dir": str(job_dir),
+        "worker_path": str(Path(app_module.BASE_DIR) / "deployment_worker.py"),
+        "python_path": sys.executable,
+    })
+    repository.create(TaskRecord.new(task_id, project_id, TaskKind.MODEL_CONVERSION, "request.json", "cpu:conversion"))
+    lease = repository.claim_next("worker-a", [TaskKind.MODEL_CONVERSION], set())
+    assert lease is not None
+    status, _result_ref = run_conversion(
+        WorkerContext(lease.task, lease, repository, artifacts_store),
+        data_dir=Path(app_module.DATA_DIR),
+    )
+    assert status.value == "SUCCEEDED", status
     record = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
     outputs = [row for row in record.get("outputs") or [] if Path(str(row.get("path"))).is_file()]
     assert outputs, record
     assert any(Path(str(row["path"])).suffix.lower() == ".onnx" for row in outputs)
+    from platform_core.model_artifacts import ModelArtifactRepository
+    artifacts = ModelArtifactRepository(app_module.DATA_DIR).list(project_id=project_id, limit=50)
+    assert any(str(row.get("file_name") or "").lower().endswith(".onnx") for row in artifacts), artifacts
+    import onnx
+    import onnxruntime
+    onnx_path = Path(str(next(row["path"] for row in outputs if str(row["path"]).lower().endswith(".onnx"))))
+    onnx.checker.check_model(onnx.load(str(onnx_path)))
+    session = onnxruntime.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    assert session.get_inputs() and session.get_inputs()[0].shape[1] == 3
