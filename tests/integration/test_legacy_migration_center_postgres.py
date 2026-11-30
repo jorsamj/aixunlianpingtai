@@ -7,7 +7,7 @@ from platform_core.storage.source_repository import StorageSourceRepository
 from platform_core.legacy_migration_center import migrate
 
 
-def test_combined_u1_u3_migration_runs_on_postgres(pg, tmp_path: Path):
+def test_combined_u1_u3_migration_runs_on_postgres(pg, tmp_path: Path, monkeypatch):
     spec = importlib.util.spec_from_file_location("u3fixture", Path(__file__).with_name("test_u3_material_gt_postgres.py"))
     u3fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(u3fixture)
@@ -28,3 +28,15 @@ def test_combined_u1_u3_migration_runs_on_postgres(pg, tmp_path: Path):
     assert result["acceptance"]["u1_verified"] == 1
     assert result["acceptance"]["u3_verified"] == 1
     assert result["acceptance"]["storage_verified"] is True
+
+    from platform_core.legacy_migration_center_api import legacy_migration_center_router
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", pg.get_uri())
+    router = legacy_migration_center_router(
+        data_dir=tmp_path,
+        task_repository_factory=lambda: None,
+        task_artifacts_factory=lambda: None,
+    )
+    preflight = next(route.endpoint for route in router.routes if route.name == "migration_preflight")
+    state = preflight()
+    assert state["reachable"] is True, state
+    assert state["schemas"] == {"algorithm": True, "storage": True, "u3": True}, state

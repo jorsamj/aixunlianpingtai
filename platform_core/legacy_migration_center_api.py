@@ -50,7 +50,7 @@ def legacy_migration_center_router(
                     cursor.execute(
                         "SELECT to_regclass('w5_algorithm.algorithm'), "
                         "to_regclass('w4_storage_source.storage_source'), "
-                        "to_regclass('u3_shadow.material')"
+                        "to_regclass('w3_material_gt.material')"
                     )
                     algorithm, storage, u3 = cursor.fetchone()
         except Exception as error:  # noqa: BLE001 - report only a bounded reason
