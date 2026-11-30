@@ -2732,6 +2732,13 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
             def ensure_uploaded(self, discovered):
                 return {"artifact_id": "ext-test", "storage_status": "UPLOADED", "storage_error": ""}
         service._model_service = lambda: FakeArtifacts()
+        import platform_core.external_algorithm_platform as platform_module
+        monkeypatch.setattr(platform_module, "inspect_pt_checkpoint", lambda _path: {
+            "class_count": 2,
+            "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+            "task": "detect",
+            "yolo_version": "11",
+        })
         result = service.download_weight(project_id="p", algorithm_id=algorithm["id"], version_id="v1", weight_id="w1", allow_private=True)
         assert result["weight"]["download_status"] == "DOWNLOADED"
         assert result["weight"]["remote_sha256_verified"] is True
@@ -2741,6 +2748,8 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         imported = next(row for row in refreshed["versions"] if row["id"] == "v1")
         assert imported["pretrained_eligible"] is True
         assert imported["pretrained_sha256"] == hashlib.sha256(payload).hexdigest()
+        assert imported["label_schema"] == [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}]
+        assert imported["class_count"] == 2
         assert result["weight"]["storage_status"] == "UPLOADED"
         listed = service.external_weights(project_id="p", algorithm_id=algorithm["id"], version_id="v1")
         assert listed[0]["download_status"] == "DOWNLOADED"

@@ -26,6 +26,7 @@ from .performance_diagnostics import measure
 from .secrets import SecretCredentialStore, secret_ref
 from .algorithm_repository import open_algorithm_repository
 from .external_weight_download import WeightDownloadError, download_weight
+from .pt_model_inspection import PTInspectionError, inspect_pt_checkpoint
 
 
 PROVIDER_LOCAL = "LOCAL"
@@ -2958,13 +2959,27 @@ class ExternalAlgorithmPlatformService:
         version_patch: Dict[str, Any] = {"external_weights": weights}
         if suffix == "pt" and str(weight.get("storage_status") or "").upper() == "UPLOADED":
             version_patch.update({
-                "pretrained_eligible": True,
                 "pretrained_model_path": str(Path(result["path"]).resolve()),
                 "pretrained_sha256": result["sha256"],
                 "pretrained_size_bytes": result["size_bytes"],
                 "pretrained_framework": "ultralytics",
                 "pretrained_source_weight_id": str(weight_id),
             })
+            try:
+                inspection = inspect_pt_checkpoint(result["path"])
+            except PTInspectionError as error:
+                version_patch.update({
+                    "pretrained_eligible": False,
+                    "pretrained_inspection_error": str(error)[:500],
+                })
+            else:
+                version_patch.update({
+                    "pretrained_eligible": True,
+                    "label_schema": inspection["labels"],
+                    "class_count": inspection["class_count"],
+                    "pretrained_task": inspection["task"],
+                    "pretrained_yolo_version": inspection["yolo_version"],
+                })
         repository.patch_version(str(algorithm_id), str(version_id), version_patch, now=utc_now())
         return {"ok": True, "weight": weight, "version": version_patch}
 
