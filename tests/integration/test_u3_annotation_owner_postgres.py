@@ -25,6 +25,7 @@ from platform_core.annotation_postgres_repository import (  # noqa: E402
     AnnotationPostgresUnsupported, PostgresAnnotationRepository,
 )
 from platform_core.annotation_repository import AnnotationConflictError  # noqa: E402
+from platform_core.material_repository import AnnotationMaterialLifecycleError  # noqa: E402
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
@@ -55,7 +56,8 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
     try:
         repository = PostgresAnnotationRepository(project, DSN)
         materials = PostgresMaterialRepository(project, DSN)
-        materials.upsert({"id": "m1", "original_name": "m1.jpg"})
+        for material_id in ("m1", "m2", "m3", "m4", "m9"):
+            materials.upsert({"id": material_id, "original_name": f"{material_id}.jpg"})
         first = repository.upsert(
             "m1", [box], annotation_state="annotated", annotation_scope=["fire"],
             expected_version=0,
@@ -114,6 +116,17 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
                 "m4", [], annotation_state="confirmed_empty", annotation_scope=["fire"],
                 expected_version=0,
                 review_evidence={"reviewed_label_codes": ["fire"]},
+            )
+
+        with pytest.raises(AnnotationMaterialLifecycleError):
+            repository.upsert(
+                "missing-material", [box], annotation_state="annotated",
+                annotation_scope=["fire"], expected_version=0,
+            )
+        with pytest.raises(AnnotationMaterialLifecycleError):
+            repository.upsert(
+                "m2", [box], annotation_state="annotated", annotation_scope=["fire"],
+                expected_version=1, source_content_sha256="f" * 64,
             )
 
         # A candidate receipt without an expected version is rejected, while a

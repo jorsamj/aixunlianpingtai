@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from .annotations import annotation_summary
+from .material_repository import (
+    DATASET_DELETE_CLAIM_FIELD,
+    MATERIAL_BATCH_DELETE_CLAIM_FIELD,
+    AnnotationMaterialLifecycleError,
+)
 from .annotation_repository import (
     _SHA256,
     STATES,
@@ -225,16 +230,21 @@ class PostgresAnnotationRepository:
 
     def upsert_many(self, rows, *, project_material: bool = True, return_rows: bool = False):
         prepared_rows = []
+        expectations: dict[str, str | None] = {}
         for row in rows or []:
             row = dict(row)
             image_id = self._id(row.get("image_id"))
             payload = self._payload(row.get("boxes") or [], row.get("annotation_state"), row.get("annotation_scope"))
             prepared_rows.append((row, image_id, payload))
+            if project_material and payload["annotation_state"] in {"annotated", "confirmed_empty"}:
+                expectations[image_id] = str(row.get("source_content_sha256") or "").strip().lower() or None
         if not prepared_rows:
             return []
         written: list[dict[str, Any]] = []
         persisted_rows: list[dict[str, Any]] = []
         with closing(self._connect()) as connection, connection.cursor() as cursor:
+            if expectations:
+                self._admit_materials(cursor, expectations)
             for row, image_id, prepared in prepared_rows:
                 force = bool(row.get("force_version_advance"))
                 cursor.execute(
@@ -313,6 +323,28 @@ class PostgresAnnotationRepository:
         if project_material and persisted_rows:
             self._patch_material_projections(persisted_rows)
         return persisted_rows if return_rows else written
+
+    def _admit_materials(self, cursor, expected: Mapping[str, str | None]) -> None:
+        if len(expected) > 500:
+            raise ValueError("formal annotation admission is limited to 500 image ids")
+        cursor.execute(
+            f"SELECT id, content_sha256, payload FROM {SCHEMA}.material "
+            "WHERE project_id=%s AND id = ANY(%s) FOR SHARE",
+            (self.project_id, list(expected)),
+        )
+        by_id = {str(row["id"]): row for row in cursor.fetchall()}
+        for image_id, expected_hash in expected.items():
+            row = by_id.get(image_id)
+            if row is None:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} does not exist")
+            payload = dict(row["payload"] or {})
+            if payload.get(DATASET_DELETE_CLAIM_FIELD) or payload.get(MATERIAL_BATCH_DELETE_CLAIM_FIELD):
+                raise AnnotationMaterialLifecycleError(f"material {image_id} is being deleted")
+            if payload.get("source_available") is False:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} source is unavailable")
+            current_hash = str(row["content_sha256"] or "").strip().lower()
+            if expected_hash and expected_hash != current_hash:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} content changed")
 
     def _patch_material_projections(self, persisted_rows: Sequence[Mapping[str, Any]]) -> None:
         from .material_postgres_repository import PostgresMaterialRepository
