@@ -13918,6 +13918,11 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
                        "size_mb": version.get("size_mb", 0), "algorithm_id": algorithm.get("id"),
                        "algorithm_name": algorithm.get("name"), "version_id": version.get("id"),
                        "version_name": version.get("version_name"), "is_current_version": current,
+                       "source_origin": (
+                           "changlian_pretrained"
+                           if version.get("pretrained_eligible") and path.suffix.lower() == ".pt"
+                           else "local_training"
+                       ),
                        "label": f"{algorithm.get('name')} / {version.get('version_name')}{'（当前）' if current else ''} / {path.name}",
                        # Request-local only; do not persist in job source_meta.
                        "_resolved_version": version}

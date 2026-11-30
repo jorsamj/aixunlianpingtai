@@ -109,3 +109,8 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path, monk
     request = publish_requests[0]
     assert request["project_id"] == project_id
     assert request["conversion_job"]["id"] == job["id"]
+    detail = client.get(f"/api/v39/projects/{project_id}/deploy/jobs/{job['id']}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    payload = body.get("job", body)
+    assert payload["source_meta"]["source_origin"] == "changlian_pretrained"
