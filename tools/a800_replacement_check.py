@@ -15,6 +15,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+EXPECTED_VERSION = "42.24.592"
 CONTROL_DATABASES = (
     "tasks.sqlite3",
     "storage/storage_sources.sqlite3",
@@ -69,6 +70,8 @@ def inventory(data_dir: Path, repo: Path) -> dict:
     errors = [row for row in databases + project_databases if not row["ok"]]
     return {
         "version": version,
+        "expected_version": EXPECTED_VERSION,
+        "version_matches": version == EXPECTED_VERSION,
         "repo": str(repo),
         "data_dir": str(data_dir),
         "data_dir_exists": data_dir.is_dir(),
@@ -88,7 +91,7 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "hardware_status": "HARDWARE_PENDING",
         "production_status": "PRODUCTION_NOT_VERIFIED",
         "ready_for_replacement_preflight": bool(
-            version
+            version == EXPECTED_VERSION
             and data_dir.is_dir()
             and not errors
             and not (latest_checkpoint and latest_checkpoint.get("failed"))

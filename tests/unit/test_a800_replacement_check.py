@@ -71,3 +71,14 @@ def test_a800_check_blocks_on_failed_migration_or_invalid_dsn(tmp_path, monkeypa
     checkpoint.write_text(json.dumps({"task_id": "t1", "completed": {"p1": {}}, "failed": {}}), encoding="utf-8")
     monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
     assert main(["--repo", str(repo), "--data-dir", str(data)]) == 2
+
+
+def test_a800_check_blocks_a_mismatched_version(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION").write_text("42.24.591", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    output = tmp_path / "report.json"
+    assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 2
+    assert '"version_matches": false' in output.read_text(encoding="utf-8")
