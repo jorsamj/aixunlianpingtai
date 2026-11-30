@@ -5122,7 +5122,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
               <button type="button" class="train-v3-mode-option" data-mode="complex" aria-pressed="false" onclick="setTrainingModeV3('complex')"><b>复杂训练</b><span>长周期、高分辨率</span></button>
               <button type="button" class="train-v3-mode-option" data-mode="custom" aria-pressed="false" onclick="setTrainingModeV3('custom')"><b>自定义配置</b><span>手动设置参数</span></button>
             </div>
-            <div id="trainModeBriefV3" class="train-v3-mode-brief" aria-live="polite">150 Epoch · 640 px · GPU 独占 · 资源自动适配</div>
+            <div id="trainModeBriefV3" class="train-v3-mode-brief" aria-live="polite">250 Epoch · 800 px · GPU 独占 · 资源自动适配</div>
             <div id="trainModeCustomSlotV3" class="train-v3-custom-slot" hidden>
               <button type="button" class="btn train-v3-all-settings" onclick="openTrainSettings429()">配置更多专业参数</button>
             </div>

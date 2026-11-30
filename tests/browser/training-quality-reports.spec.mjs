@@ -405,7 +405,9 @@ test('versioned training locks the latest version and projects the current rando
   await expect(motherModel).toHaveValue('');
   expect(await motherModel.evaluate(select => select.selectedIndex)).toBe(0);
   await dialog.locator('button[data-training-step="2"]').click();
-  await expect(dialog.locator('#trainModeBriefV3')).toContainText('80 Epoch');
+  // Full mode is the dialog default and the product contract is 250 epochs / 800 px.
+  await expect(dialog.locator('#trainModeBriefV3')).toContainText('250 Epoch');
+  await expect(dialog.locator('#trainModeBriefV3')).toContainText('800 px');
   await expect(dialog.locator('.train-v3-summary')).toContainText('随机抽取');
   const settings = await openTrainingSettings(page, dialog);
   await expect(settings.locator('#ts428Model')).toHaveCount(0);
