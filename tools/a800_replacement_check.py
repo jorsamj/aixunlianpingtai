@@ -63,6 +63,8 @@ def inventory(data_dir: Path, repo: Path) -> dict:
             latest_checkpoint = {"task_id": checkpoints[0].stem, "error": "checkpoint unreadable"}
     backup_root = data_dir / "migration_center" / "backups"
     backup_bytes = sum(path.stat().st_size for path in backup_root.rglob("*") if path.is_file()) if backup_root.is_dir() else 0
+    migration_dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
+    migration_scheme = migration_dsn.split(":", 1)[0].lower() if migration_dsn else ""
     usage = shutil.disk_usage(data_dir if data_dir.exists() else repo)
     errors = [row for row in databases + project_databases if not row["ok"]]
     return {
@@ -78,7 +80,9 @@ def inventory(data_dir: Path, repo: Path) -> dict:
         "migration_backup_bytes": backup_bytes,
         "migration_checkpoint_count": len(checkpoints),
         "migration_latest_checkpoint": latest_checkpoint,
-        "migration_dsn_configured": bool(os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()),
+        "migration_dsn_configured": bool(migration_dsn),
+        "migration_dsn_scheme": migration_scheme,
+        "migration_dsn_scheme_valid": migration_scheme in {"postgres", "postgresql"} if migration_dsn else False,
         "writes_performed": False,
         "hardware_status": "HARDWARE_PENDING",
         "production_status": "PRODUCTION_NOT_VERIFIED",

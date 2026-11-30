@@ -29,6 +29,8 @@ def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
     assert report["migration_checkpoint_count"] == 1
     assert report["migration_latest_checkpoint"]["completed"] == 1
     assert report["hardware_status"] == "HARDWARE_PENDING"
+    assert report["migration_dsn_configured"] is False
+    assert report["migration_dsn_scheme"] == ""
     assert report["ready_for_replacement_preflight"] is True
 
 
