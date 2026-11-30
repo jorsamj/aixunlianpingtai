@@ -93,3 +93,48 @@ def test_discover_projects_lists_only_project_directories(tmp_path):
 def _fakes_dict(u1_ok=True, u3_ok=True, storage_state="SQLITE"):
     evaluate, status, matches = _fakes(u1_ok=u1_ok, u3_ok=u3_ok, storage_state=storage_state)
     return {"evaluate_u1": evaluate, "status_u2": status, "matches_u3": matches}
+
+def test_apply_requires_acknowledgement_and_ready_evidence(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import apply_u3_admission
+
+    data = _data(tmp_path)
+    (data / "projects" / "p1" / "materials.sqlite3").write_bytes(b"")
+    with pytest.raises(ValueError, match="ACKNOWLEDGEMENT_REQUIRED"):
+        apply_u3_admission(
+            data, ["p1"], dsn="postgresql://db/app", operator="ops",
+            reason="migration", acknowledge=False, preflight_report={"ready": True},
+        )
+    with pytest.raises(ValueError, match="PREFLIGHT_NOT_READY"):
+        apply_u3_admission(
+            data, ["p1"], dsn="postgresql://db/app", operator="ops",
+            reason="migration", acknowledge=True, preflight_report={"ready": False},
+        )
+
+
+def test_apply_writes_admission_and_evidence_then_revoke(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import apply_u3_admission, revoke_u3_admission
+    from platform_core.material_repository import material_store_admission
+
+    data = _data(tmp_path)
+    project = data / "projects" / "p1"
+    (project / "materials.sqlite3").write_bytes(b"")
+    result = apply_u3_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops",
+        reason="migration", acknowledge=True,
+        preflight_report={"ready": True, "blocked_projects": []},
+    )
+    assert [row["project_id"] for row in result["admitted"]] == ["p1"]
+    record = material_store_admission(project)
+    assert record["provider"] == "postgresql"
+    assert "postgresql://db/app" not in (project / "material_store_admission.json").read_text(encoding="utf-8")
+    assert Path(result["evidence"]).is_file()
+
+    with pytest.raises(ValueError, match="ROLLBACK_ACKNOWLEDGEMENT_REQUIRED"):
+        revoke_u3_admission(data, ["p1"], acknowledge=False, reason="rollback")
+    revoked = revoke_u3_admission(data, ["p1"], acknowledge=True, reason="rollback")
+    assert revoked["revoked"] == ["p1"]
+    assert material_store_admission(project) is None

@@ -100,6 +100,84 @@ def preflight(
     }
 
 
+def _u3_projects(data_dir: Path, project_ids: Iterable[str]) -> list[tuple[str, Path]]:
+    result = []
+    for project_id in project_ids:
+        project_dir = Path(data_dir) / "projects" / str(project_id)
+        if (project_dir / "materials.sqlite3").is_file() or (project_dir / "annotations.sqlite3").is_file():
+            result.append((str(project_id), project_dir))
+    return result
+
+
+def apply_u3_admission(
+    data_dir: str | Path,
+    project_ids: Iterable[str],
+    *,
+    dsn: str,
+    operator: str,
+    reason: str,
+    acknowledge: bool,
+    preflight_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Publish the U3 PostgreSQL owner only with fresh, ready cutover evidence."""
+    from datetime import datetime, timezone
+
+    from .material_repository import write_material_store_admission
+
+    if not acknowledge:
+        raise ValueError("U3_CUTOVER_ACKNOWLEDGEMENT_REQUIRED")
+    if not str(operator).strip() or not str(reason).strip():
+        raise ValueError("U3_CUTOVER_AUDIT_REQUIRED")
+    if not preflight_report.get("ready"):
+        raise ValueError("U3_CUTOVER_PREFLIGHT_NOT_READY")
+    written: list[dict[str, str]] = []
+    for project_id, project_dir in _u3_projects(data_dir, project_ids):
+        write_material_store_admission(
+            project_dir, dsn=dsn, operator=operator, reason=reason,
+        )
+        written.append({"project_id": project_id, "admission": "postgresql"})
+    evidence_dir = Path(data_dir) / "migration_center" / "cutover_evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    evidence_path = evidence_dir / f"u3_admission_{stamp}.json"
+    evidence = {
+        "kind": "U3_MATERIAL_GT_ADMISSION",
+        "operator": str(operator),
+        "reason": str(reason),
+        "projects": written,
+        "preflight": dict(preflight_report),
+        "recorded_at": stamp,
+    }
+    evidence_path.write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+    return {"admitted": written, "evidence": str(evidence_path)}
+
+
+def revoke_u3_admission(
+    data_dir: str | Path,
+    project_ids: Iterable[str],
+    *,
+    acknowledge: bool,
+    reason: str,
+) -> dict[str, Any]:
+    """Remove the U3 PostgreSQL admission, refusing an unacknowledged rollback."""
+    from .material_repository import material_store_admission_path
+
+    if not acknowledge:
+        raise ValueError("U3_ROLLBACK_ACKNOWLEDGEMENT_REQUIRED")
+    if not str(reason).strip():
+        raise ValueError("U3_ROLLBACK_REASON_REQUIRED")
+    removed: list[str] = []
+    for project_id, project_dir in _u3_projects(data_dir, project_ids):
+        path = Path(material_store_admission_path(project_dir))
+        if path.is_file():
+            path.unlink()
+            removed.append(project_id)
+    return {"revoked": removed}
+
+
 def discover_projects(data_dir: str | Path) -> list[str]:
     root = Path(data_dir) / "projects"
     if not root.is_dir():
@@ -116,6 +194,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--projects", default="", help="comma separated project ids (default: all)")
     parser.add_argument("--dsn", default="")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--apply", action="store_true",
+                        help="write U3 admission records after a ready preflight")
+    parser.add_argument("--revoke", action="store_true",
+                        help="remove U3 admission records (rollback)")
+    parser.add_argument("--acknowledge", action="store_true",
+                        help="acknowledge the admission/rollback consequence")
+    parser.add_argument("--operator", default="")
+    parser.add_argument("--reason", default="")
     args = parser.parse_args(argv)
 
     selected = [value for value in args.projects.split(",") if value.strip()] or discover_projects(args.data_dir)
@@ -144,6 +230,25 @@ def main(argv: list[str] | None = None) -> int:
             )
     except Exception as error:  # noqa: BLE001 - report, never pretend ready
         report = {"ready": False, "error": str(error)[:1000]}
+    if args.revoke:
+        try:
+            report["revoked"] = revoke_u3_admission(
+                args.data_dir, selected,
+                acknowledge=args.acknowledge, reason=args.reason,
+            )
+        except ValueError as error:
+            report["rollback_error"] = str(error)
+            report["ready"] = False
+    elif args.apply:
+        try:
+            report["applied"] = apply_u3_admission(
+                args.data_dir, selected, dsn=dsn, operator=args.operator,
+                reason=args.reason, acknowledge=args.acknowledge,
+                preflight_report=report,
+            )
+        except ValueError as error:
+            report["apply_error"] = str(error)
+            report["ready"] = False
     payload = json.dumps(report, ensure_ascii=False, indent=2, default=str)
     if args.output:
         args.output.write_text(payload, encoding="utf-8")
