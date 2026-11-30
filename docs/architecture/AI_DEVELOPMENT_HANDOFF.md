@@ -1,5 +1,22 @@
 # AI 开发接续入口
 
+> **2026-11-30 / 最终交付第 1 轮（本批）**：修复最新 9 项 CI 的共同根因：
+> RKNN 传输合同（rk3566/rk3568/rk3576/rk3588，rk3588s→rk3588，未知芯片与
+> fp32/动态/batch 仍拒绝）、训练默认断言 250/800/12/yolo11n、OSS SDK 依赖与
+> 权威 `open_default_storage_source_repository`（外部权重、模型资产、素材批处理、
+> 远程生命周期/训练、场景准备、转换任务统一走 Provider 选择）、发布芯片身份
+> 规范化（含 RK3578 历史编码、BM1684、RK3588S 不合并）。迁移中心改为运维
+> allowlist（`MC_MIGRATION_CENTER_OPERATORS`）、全项目枚举（不再受 500 扫描上限）、
+> 失败项目事务回滚、CLI 与 Worker 共享迁移锁。转换创建页先选目标格式（ONNX /
+> Paddle / TensorRT 不依赖厂商字典；RKNN/BModel/OM 再选厂商芯片）。升级工具
+> 从候选 SHA 的 detached worktree 运行迁移，新增 `--build-frontend` 重建 Vue 并
+> 校验离线回执。**未完成**：U3 仍无 PG 写入 Owner / cutover（`u3_shadow` 只有
+> 导入对账、Picker 只有只读 Provider、`u3_deployment_preflight` 的
+> `read_switch_enabled=False`）；U1/U2 cutover 机制已存在但未接入升级编排。
+> 定向验证：transport 63、scheduler 8、external platform 129、publish 208、
+> storage 13、model artifacts 98、migration/upgrade 29；前端类型检查与构建通过。
+> CI：`916708b8` 已推送待观察。硬件/生产仍未验证。
+>
 > **2026-11-30 / 接续第 1–3 轮（本批）**：A800 升级流程新增
 > `--run-history-migration`：在已验证备份与停服空闲探测之后、ff-only 切换之前
 > 调用迁移中心导入 U1/U2/U3，DSN 缺失/非法、导入器不可用或有失败项目即拒绝升级且
