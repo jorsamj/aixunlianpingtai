@@ -2541,3 +2541,53 @@ def test_real_product_http_errors_never_become_empty_success(status, body):
     client = _authenticated_mutation_client(session)
     with pytest.raises(Exception):
         client.products(status="")
+
+
+def test_history_sync_imports_versions_and_weights_idempotently(tmp_path: Path):
+    from platform_core.external_algorithm_platform import (
+        _stable_external_id, mirror_products_to_algorithms, sync_external_history,
+    )
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    path = tmp_path / "history" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    mirror_products_to_algorithms(
+        algorithms_path=path,
+        products=[{"productId": "p1", "productName": "history product"}],
+        categories=[],
+        analyses_by_product={"p1": [{"analysisId": "a1", "analysisName": "detect"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+
+    class HistoryClient:
+        def version_list_by_product(self, product_id):
+            assert product_id == "p1"
+            return [{"algoVersionId": "v1", "versionName": "first", "versionNo": "1.0.0"}]
+        def weight_list_by_version(self, version_id):
+            assert version_id == "v1"
+            return [{"weightId": "w1", "algoVersionId": "v1", "fileName": "model.pt",
+                     "filePath": "oss://bucket/model.pt", "fileSize": 10,
+                     "fileSha256": "a" * 64, "chipCode": "rk3588"}]
+
+    first = sync_external_history(
+        algorithms_path=path, client=HistoryClient(),
+        products=[{"productId": "p1"}], synced_at="2026-01-01T00:00:00+00:00",
+    )
+    assert first["versions"] == 1 and first["weights"] == 1 and first["history_errors"] == 0
+    repository = open_algorithm_repository(path)
+    algorithm = next(row for row in repository.read_all() if row.get("external_product_id") == "p1")
+    algorithm_id = algorithm["id"]
+    versions = algorithm["versions"]
+    assert len(versions) == 1
+    assert versions[0]["external_version_id"] == "v1"
+    assert versions[0]["external_weights"][0]["weight_id"] == "w1"
+    assert versions[0]["training_eligible"] is False
+
+    second = sync_external_history(
+        algorithms_path=path, client=HistoryClient(),
+        products=[{"productId": "p1"}], synced_at="2026-01-02T00:00:00+00:00",
+    )
+    assert second["versions"] == 1
+    assert len(open_algorithm_repository(path).read_one(algorithm_id)["versions"]) == 1

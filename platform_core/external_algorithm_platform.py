@@ -1422,6 +1422,144 @@ def mirror_products_to_algorithms(
     return open_algorithm_repository(algorithms_path).sync_external_algorithms(incoming, provider=provider, synced_at=synced_at)
 
 
+def sync_external_history(
+    *,
+    algorithms_path: Path,
+    client: Any,
+    products: Iterable[Mapping[str, Any]],
+    provider: str = PROVIDER_CHANGLIAN,
+    synced_at: Optional[str] = None,
+    max_versions: int = 5000,
+    max_weights: int = 20000,
+) -> Dict[str, int]:
+    """Import every remote version and weight identity into the local algorithm owner.
+
+    Records are metadata-only until a trusted download registers a file. Existing
+    local versions keep their local id and current pointer; remote history never
+    becomes a training success or a fabricated PT artifact.
+    """
+    version_loader = getattr(client, "version_list_by_product", None)
+    weight_loader = getattr(client, "weight_list_by_version", None)
+    if not callable(version_loader) or not callable(weight_loader):
+        return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0}
+    synced_at = synced_at or utc_now()
+    repository = open_algorithm_repository(Path(algorithms_path))
+    counts = {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0, "history_errors": 0}
+    seen_versions = 0
+    seen_weights = 0
+    for raw_product in products:
+        if seen_versions >= max_versions:
+            break
+        pid = _product_id(raw_product)
+        if not pid:
+            continue
+        algorithm_id = _stable_external_id(provider, pid)
+        algorithm = repository.read_one(algorithm_id)
+        if not isinstance(algorithm, dict):
+            continue
+        existing = {
+            str(_value_from(row, "external_version_id") or ""): row
+            for row in algorithm.get("versions", [])
+            if isinstance(row, Mapping) and _value_from(row, "external_version_id")
+        }
+        try:
+            version_rows = _validated_external_items(
+                version_loader(pid),
+                id_resolver=lambda row: _value_from(row, "algoVersionId", "id"),
+                error_code="EXTERNAL_VERSION_ID_MISSING",
+                entity_name=f"算法产品 {pid} 的版本",
+            )
+        except Exception:
+            counts["history_errors"] += 1
+            continue
+        for raw_version in version_rows:
+            if seen_versions >= max_versions:
+                break
+            seen_versions += 1
+            external_version_id = str(_value_from(raw_version, "algoVersionId", "id") or "")
+            if not external_version_id:
+                continue
+            weights: list[Dict[str, Any]] = []
+            try:
+                weight_rows = _validated_external_items(
+                    weight_loader(external_version_id),
+                    id_resolver=lambda row: _value_from(row, "weightId", "id"),
+                    error_code="EXTERNAL_WEIGHT_ID_MISSING",
+                    entity_name=f"算法版本 {external_version_id} 的权重",
+                )
+            except Exception:
+                counts["history_errors"] += 1
+                weight_rows = []
+            for raw_weight in weight_rows:
+                if seen_weights >= max_weights:
+                    break
+                seen_weights += 1
+                weight_id = str(_value_from(raw_weight, "weightId", "id") or "")
+                if not weight_id:
+                    continue
+                bound_version = str(_value_from(raw_weight, "algoVersionId", "versionId") or "")
+                if bound_version and bound_version != external_version_id:
+                    continue
+                weights.append({
+                    "weight_id": weight_id,
+                    "compute_platform_id": str(_value_from(raw_weight, "computePlatformId") or ""),
+                    "compute_platform_code": str(_value_from(raw_weight, "computePlatformCode") or ""),
+                    "chip_code": str(_value_from(raw_weight, "chipCode") or ""),
+                    "file_name": str(_value_from(raw_weight, "fileName") or ""),
+                    "file_path": str(_value_from(raw_weight, "filePath") or ""),
+                    "file_sha256": str(_value_from(raw_weight, "fileSha256") or "").lower(),
+                    "file_size": _value_from(raw_weight, "fileSize"),
+                    "image_width": _value_from(raw_weight, "imageWidth"),
+                    "image_height": _value_from(raw_weight, "imageHeight"),
+                    "yolo_version": str(_value_from(raw_weight, "yoloVersion") or ""),
+                    "tags": list(_value_from(raw_weight, "tags") or []),
+                    "download_status": "REMOTE_ONLY",
+                    "artifact_verified": False,
+                })
+            counts["weights"] += len(weights)
+            payload = {
+                "name": str(_value_from(raw_version, "versionName", "versionNo") or external_version_id),
+                "version_name": str(_value_from(raw_version, "versionName") or ""),
+                "version_no": str(_value_from(raw_version, "versionNo") or ""),
+                "source_type": "EXTERNAL_IMPORT",
+                "source_provider": provider,
+                "external_version_id": external_version_id,
+                "external_version_no": str(_value_from(raw_version, "versionNo") or ""),
+                "external_version_name": str(_value_from(raw_version, "versionName") or ""),
+                "external_product_id": pid,
+                "external_analysis_id": str(_value_from(raw_version, "analysisId") or ""),
+                "external_created_at": str(_value_from(raw_version, "createTime") or ""),
+                "external_updated_at": str(_value_from(raw_version, "updateTime") or ""),
+                "external_last_synced_at": synced_at,
+                "external_weights": weights,
+                "external_weight_count": len(weights),
+                "training_status": "IMPORTED",
+                "artifact_verified": False,
+                "training_eligible": False,
+            }
+            current = existing.get(external_version_id)
+            if current:
+                repository.patch_version(
+                    algorithm_id, str(current.get("id")), payload, now=synced_at,
+                )
+            else:
+                previous_current = algorithm.get("current_version_id")
+                payload["id"] = _stable_external_id(provider, f"version:{external_version_id}")
+                try:
+                    repository.attach_version(algorithm_id, payload)
+                except PlatformError as error:
+                    if error.code != "ALGORITHM_VERSION_ID_DUPLICATED":
+                        raise
+                    repository.patch_version(algorithm_id, payload["id"], payload, now=synced_at)
+                if previous_current:
+                    repository.patch_algorithm(algorithm_id, {"current_version_id": previous_current})
+                existing[external_version_id] = {"id": payload["id"]}
+            counts["versions"] += 1
+            counts["versions_imported"] += 1
+            counts["weights_imported"] += len(weights)
+    return counts
+
+
 class ExternalAlgorithmLocalPurger:
     """Shared legacy identity helpers; execution moved to the Durable handler."""
 
@@ -2669,6 +2807,11 @@ class ExternalAlgorithmPlatformService:
             except Exception:
                 self.repository.save_cache(previous_cache)
                 raise
+            self._update_sync_operation(project_id, str(operation_id), current_phase="history_commit")
+            history = sync_external_history(
+                algorithms_path=algorithms_path, client=client, products=products,
+                provider=PROVIDER_CHANGLIAN, synced_at=synced_at,
+            )
 
             counts = {
                 "categories": len(categories),
@@ -2676,6 +2819,7 @@ class ExternalAlgorithmPlatformService:
                 "analyses": sum(len(rows) for rows in analyses_by_product.values()),
                 "compute_platforms": len(compute_platforms),
                 **mirror,
+                **history,
                 **purge_summary,
             }
             finished_at = utc_now()
