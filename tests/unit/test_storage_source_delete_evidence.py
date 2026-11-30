@@ -150,3 +150,22 @@ def test_operator_manifest_is_never_accepted_as_physical_retirement():
     with pytest.raises(DeleteEvidenceError) as error:
         validate_physical_retirement(source, proof)
     assert error.value.code == "STORAGE_SOURCE_DELETE_RETIREMENT_UNPROVEN"
+
+
+def test_initialized_owner_without_database_fails_closed(tmp_path):
+    from platform_core.storage_source_delete_evidence import collect_reference_evidence
+    from platform_core.storage_source_delete_evidence import model_artifact_reference_counter
+    from platform_core.storage_source_delete_evidence import external_publication_reference_counter
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    (project / "meta.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(DeleteEvidenceError) as material:
+        collect_reference_evidence(source, projects_root=tmp_path / "projects")
+    assert material.value.code == "STORAGE_SOURCE_DELETE_EVIDENCE_OWNER_UNAVAILABLE"
+    (tmp_path / "model_artifacts").mkdir()
+    with pytest.raises(DeleteEvidenceError):
+        model_artifact_reference_counter(tmp_path)(source)
+    (tmp_path / "external_algorithm_publish").mkdir()
+    with pytest.raises(DeleteEvidenceError):
+        external_publication_reference_counter(tmp_path)(source)
