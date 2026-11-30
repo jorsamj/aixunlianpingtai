@@ -25,6 +25,8 @@ function target(page:string){
  if(page==='训练任务')return {name:'training-tasks',params:project};
  if(page==='平台对接')return {name:'platform-integration',params:project};
  if(page==='历史数据迁移中心')return {name:'migration-center',params:project};
+ const native=nativePreviews[page];
+ if(native)return {name:native,params:project};
  return {name:'legacy',params:{...project,page}};
 }
 async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
