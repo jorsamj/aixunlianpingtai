@@ -100,8 +100,13 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
   // Presets never inherit hidden manual/advanced values from a previous custom
   // task or an old dialog session. Keep the explicitly selected mother model and precision;
   // existing optimizer, augmentation and quality defaults remain canonical here.
+  const rawSize = Number(rawConfig.imgsz);
+  // The legacy draft default is 640; a different value is an explicit user
+  // selection and must survive every predefined mode. Mode presets own epochs
+  // and fallback size, never an explicit size.
+  const explicitSize = Number.isInteger(rawSize) && rawSize > 0 && rawSize !== 640;
   const config = preset
-    ? {model: rawConfig.model, imgsz: preset.imgsz, precision: rawConfig.precision, amp: rawConfig.amp, stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
+    ? {model: rawConfig.model, imgsz: explicitSize ? rawSize : preset.imgsz, precision: rawConfig.precision, amp: rawConfig.amp, stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
     : rawConfig;
   return {
     framework: target.framework === 'paddle' ? 'paddle' : 'ultralytics',

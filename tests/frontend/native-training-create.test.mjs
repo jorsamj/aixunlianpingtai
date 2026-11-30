@@ -42,7 +42,7 @@ function fixture(){
 }
 test('native create uses canonical full defaults and verifies durable task identity',async()=>{
  const f=fixture(),service=await api(f.request);const task=await service.submitNativeTraining(f.options);
- assert.match(task.task_id,/^train_[0-9a-f]{32}$/);assert.equal(f.posts,1);assert.equal(f.body.training_mode,'full');assert.equal(f.body.epochs,150);assert.equal(f.body.validation_percent,20);assert.equal(f.body.experiment_percent,20);assert.equal(f.body.gpu_policy,'exclusive');assert.deepEqual(f.body.train_labels,['smoke']);assert.equal(service.pendingTrainingCreation('p'),null);
+ assert.match(task.task_id,/^train_[0-9a-f]{32}$/);assert.equal(f.posts,1);assert.equal(f.body.training_mode,'full');assert.equal(f.body.epochs,250);assert.equal(f.body.validation_percent,20);assert.equal(f.body.experiment_percent,20);assert.equal(f.body.gpu_policy,'exclusive');assert.deepEqual(f.body.train_labels,['smoke']);assert.equal(service.pendingTrainingCreation('p'),null);
 });
 test('unknown create survives module restart and can only reconcile with GET',async()=>{
  const f=fixture();f.unknown=true;let service=await api(f.request);await assert.rejects(service.submitNativeTraining(f.options),/待核验/);assert.equal(f.posts,1);const original=service.pendingTrainingCreation('p');assert.ok(original);

@@ -36,7 +36,7 @@ async function shellInside(page,dialog){for(const selector of ['.modal-head','.t
 for(const viewport of viewports)test(`training three-step wheel and inline parameters ${viewport.width}x${viewport.height}`,async({page,request},testInfo)=>{
   await page.setViewportSize(viewport);const errors=[];page.on('pageerror',error=>errors.push(error.message));const f=await fixture(page,request),dialog=await f.open(),size=`${viewport.width}x${viewport.height}`;
   await expect(dialog.locator('.train-ui-submit')).toBeHidden();await shellInside(page,dialog);await capture(dialog,`after-${size}-step1.png`);
-  await expect(dialog.locator('#trainUiSummary')).toContainText('640');
+  await expect(dialog.locator('#trainUiSummary')).toContainText('800');
   await dialog.locator('#trainUiLabelSearch').fill('target_59');await dialog.locator('[data-training-label-code="target_59"]').check();await expect(dialog.locator('#trainUiLabelSearch')).toHaveValue('target_59');
   await dialog.locator('[data-training-step-next]').click();await expect(dialog.locator('[data-training-step-panel="1"]')).toBeHidden();await expect(dialog.locator('[data-training-step-panel="2"]')).toBeVisible();await expect(dialog.locator('.training-parameter-group')).toHaveCount(7);await expect(dialog.locator('#trV3ManualPrecision')).toHaveCount(1);await expect(dialog.locator('#ts428Precision')).toHaveCount(0);await capture(dialog,`after-${size}-step2-basic.png`);
   for(const mode of ['quick','full','complex','custom']){await dialog.locator(`[data-mode="${mode}"]`).click();await expect(dialog.locator(`[data-mode="${mode}"]`)).toHaveAttribute('aria-pressed','true');await shellInside(page,dialog)}

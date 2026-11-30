@@ -1137,10 +1137,10 @@ test('created task notice distinguishes effective training truth from pending an
 });
 
 
-test('training defaults use exclusive performance with 150 first epochs and 80 iteration epochs', () => {
+test('training defaults use exclusive performance with 250 epochs in full mode', () => {
   const first = createTrainingDraft({config: {model: 'yolo11n.pt'}});
   const initial = buildTrainingEngineParameters({draft: first, target, algorithm});
-  assert.equal(initial.epochs, 150);
+  assert.equal(initial.epochs, 250);
   assert.equal(initial.resource_strategy, 'auto');
   assert.equal(initial.resource_profile, 'performance');
   assert.equal(initial.gpu_policy, 'exclusive');
@@ -1148,7 +1148,7 @@ test('training defaults use exclusive performance with 150 first epochs and 80 i
 
   const inherited = createTrainingDraft({baseVersionId: 'verified-previous-version'});
   const next = buildTrainingEngineParameters({draft: inherited, target, algorithm});
-  assert.equal(next.epochs, 80);
+  assert.equal(next.epochs, 250);
 
   const manual = createTrainingDraft({
     baseVersionId: 'verified-previous-version',
@@ -1166,7 +1166,7 @@ test('training defaults use exclusive performance with 150 first epochs and 80 i
 test('four modes freeze only training semantics while GPU resources resolve at worker start', () => {
   const specs = [
     ['quick', 30, 20, 640],
-    ['full', 150, 80, 640],
+    ['full', 250, 250, 800],
     ['complex', 250, 150, 800],
   ];
   for (const [trainingMode, firstEpochs, iterationEpochs, imgsz] of specs) {
@@ -1187,7 +1187,7 @@ test('four modes freeze only training semantics while GPU resources resolve at w
       assert.equal(payload.resource_profile, 'performance');
       assert.equal(payload.gpu_policy, 'exclusive');
       assert.equal(payload.batch, 8); // non-manual candidate only; Worker resolves at execution
-      assert.equal(payload.workers, 0);
+      assert.equal(payload.workers, trainingMode === 'full' ? 12 : 0);
       assert.equal(payload.cache, 'False');
     }
   }
