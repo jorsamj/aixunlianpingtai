@@ -78,6 +78,37 @@ def _write_checkpoint(path: Path, value: Mapping[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def load_checkpoint(data_dir: str | Path, task_id: str) -> dict[str, Any] | None:
+    """Read one migration checkpoint; a foreign or unreadable file is not resumable."""
+    path = _checkpoint_path(Path(data_dir), str(task_id))
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(value, dict) or str(value.get("task_id") or "") != str(task_id):
+        return None
+    return value
+
+
+def seed_resume_checkpoint(
+    data_dir: str | Path, task_id: str, previous: Mapping[str, Any],
+) -> int:
+    """Start a new task from a previous checkpoint's completed projects only.
+
+    Failed projects from the previous run are retried, so their stale failure
+    entries must not survive into the new checkpoint.
+    """
+    completed = previous.get("completed")
+    completed = dict(completed) if isinstance(completed, Mapping) else {}
+    state = {"task_id": str(task_id), "completed": completed, "failed": {}}
+    path = _checkpoint_path(Path(data_dir), str(task_id))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_checkpoint(path, state)
+    return len(completed)
+
+
 def scan(data_dir: str | Path) -> dict[str, Any]:
     data = Path(data_dir)
     projects_root = data / "projects"
@@ -243,6 +274,7 @@ def migrate(
                     "backup_databases": len(backup.get("databases") or []),
                     "algorithm": algorithm_result,
                 }
+                state["failed"].pop(project_id, None)
                 imported += 1
             _write_checkpoint(checkpoint, state)
             if on_progress is not None:

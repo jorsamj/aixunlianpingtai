@@ -76,3 +76,41 @@ def test_handler_refuses_a_second_concurrent_migration(tmp_path: Path, monkeypat
             )
     finally:
         lock.release()
+
+
+def test_handler_seeds_the_resume_checkpoint_before_running(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "postgresql://unused")
+    from platform_core.legacy_migration_center import (
+        load_checkpoint, seed_resume_checkpoint,
+    )
+    seed_resume_checkpoint(tmp_path, "migration_old", {
+        "task_id": "migration_old",
+        "completed": {"p1": {"verified": True}},
+        "failed": {"p2": "boom"},
+    })
+    seen = {}
+
+    def fake_migrate(data_dir, *, dsn, task_id, project_ids=None, on_progress=None,
+                     should_cancel=None):
+        seen["state"] = load_checkpoint(data_dir, task_id)
+        return {"ok": True, "failed": {}}
+
+    monkeypatch.setattr(legacy_migration_tasks, "migrate", fake_migrate)
+    result = LegacyMigrationHandler(tmp_path).run(_context(tmp_path, {
+        "migration_task_id": "migration_new",
+        "project_ids": [],
+        "resume_from": {"task_id": "migrate_old", "migration_task_id": "migration_old"},
+    }))
+    assert result["ok"] is True
+    assert seen["state"]["completed"] == {"p1": {"verified": True}}
+    assert seen["state"]["failed"] == {}
+
+
+def test_handler_refuses_a_resume_without_a_checkpoint(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "postgresql://unused")
+    with pytest.raises(ValueError, match="resume checkpoint is missing"):
+        LegacyMigrationHandler(tmp_path).run(_context(tmp_path, {
+            "migration_task_id": "migration_new",
+            "project_ids": [],
+            "resume_from": {"migration_task_id": "migration_missing"},
+        }))

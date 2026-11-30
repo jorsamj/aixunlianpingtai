@@ -10,12 +10,13 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .legacy_migration_center import MAX_PROJECTS, scan
+from .legacy_migration_center import MAX_PROJECTS, load_checkpoint, scan
 from .task_runtime import TaskKind, TaskRecord, TaskStatus
 
 
 class MigrationTaskRequest(BaseModel):
     project_ids: list[str] = []
+    resume_from_task_id: str = ""
 
 
 def legacy_migration_center_router(
@@ -91,6 +92,21 @@ def legacy_migration_center_router(
     def create_migration_task(payload: MigrationTaskRequest):
         selected = _validated_project_ids(payload.project_ids)
         repository = task_repository_factory()
+        resume = None
+        if payload.resume_from_task_id:
+            previous = repository.get(payload.resume_from_task_id)
+            if previous is None or previous.kind is not TaskKind.LEGACY_MIGRATION:
+                raise HTTPException(404, detail="要续跑的迁移任务不存在")
+            previous_request = task_artifacts_factory().read_json(
+                previous.task_id, "request.json", default={},
+            ) or {}
+            previous_migration = str(previous_request.get("migration_task_id") or "")
+            if not previous_migration or load_checkpoint(data, previous_migration) is None:
+                raise HTTPException(409, detail="该迁移任务没有可续跑的检查点")
+            resume = {
+                "task_id": previous.task_id,
+                "migration_task_id": previous_migration,
+            }
         active = repository.list(
             project_id="__system__",
             kinds=[TaskKind.LEGACY_MIGRATION],
@@ -109,6 +125,7 @@ def legacy_migration_center_router(
         task_artifacts_factory().atomic_write_json(task_id, "request.json", {
             "migration_task_id": migration_task_id,
             "project_ids": selected,
+            **({"resume_from": resume} if resume else {}),
         })
         task = task_repository_factory().create(TaskRecord.new(
             task_id, "__system__", TaskKind.LEGACY_MIGRATION,

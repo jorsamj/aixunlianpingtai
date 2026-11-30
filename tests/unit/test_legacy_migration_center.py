@@ -75,3 +75,18 @@ def test_migration_refuses_a_checkpoint_from_another_task(tmp_path: Path):
         legacy_migration_center.migrate(
             tmp_path, dsn="postgresql://unused", task_id="t1", project_ids=[],
         )
+
+
+def test_resume_checkpoint_keeps_completed_and_drops_stale_failures(tmp_path: Path):
+    from platform_core.legacy_migration_center import load_checkpoint, seed_resume_checkpoint
+
+    previous = {
+        "task_id": "migration_old",
+        "completed": {"p1": {"verified": True}},
+        "failed": {"p2": "boom"},
+    }
+    assert seed_resume_checkpoint(tmp_path, "migration_new", previous) == 1
+    state = load_checkpoint(tmp_path, "migration_new")
+    assert state["completed"] == {"p1": {"verified": True}}
+    assert state["failed"] == {}
+    assert load_checkpoint(tmp_path, "missing") is None

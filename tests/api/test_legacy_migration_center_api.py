@@ -87,6 +87,63 @@ def test_create_migration_task_validates_scope_and_rejects_duplicates(tmp_path: 
     assert len(created) == 1
 
 
+def test_create_migration_task_resumes_only_from_a_real_checkpoint(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from platform_core.legacy_migration_center import seed_resume_checkpoint
+    from platform_core.legacy_migration_center_api import legacy_migration_center_router
+    from platform_core.task_runtime import TaskKind
+
+    (tmp_path / "projects" / "p1").mkdir(parents=True)
+    seed_resume_checkpoint(tmp_path, "migration_old", {
+        "task_id": "migration_old", "completed": {"p1": {}}, "failed": {},
+    })
+    written = {}
+
+    class Repository:
+        def list(self, **_kwargs):
+            return SimpleNamespace(items=[])
+
+        def get(self, task_id):
+            return (SimpleNamespace(task_id=task_id, kind=TaskKind.LEGACY_MIGRATION)
+                    if task_id == "migrate_old" else None)
+
+        def create(self, record):
+            return {"task_id": record.task_id, "kind": record.kind.value}
+
+    class Artifacts:
+        def read_json(self, task_id, name, default=None):
+            return ({"migration_task_id": "migration_old"}
+                    if task_id == "migrate_old" else default)
+
+        def atomic_write_json(self, task_id, name, value):
+            written.update(value)
+
+    app = FastAPI()
+    app.include_router(legacy_migration_center_router(
+        data_dir=tmp_path,
+        task_repository_factory=Repository,
+        task_artifacts_factory=Artifacts,
+    ))
+    client = TestClient(app)
+
+    accepted = client.post("/api/v63/migration-center/tasks", json={
+        "project_ids": ["p1"], "resume_from_task_id": "migrate_old",
+    })
+    assert accepted.status_code == 200, accepted.text
+    assert written["resume_from"] == {
+        "task_id": "migrate_old", "migration_task_id": "migration_old",
+    }
+
+    missing = client.post("/api/v63/migration-center/tasks", json={
+        "project_ids": ["p1"], "resume_from_task_id": "migrate_missing",
+    })
+    assert missing.status_code == 404
+
+
 def test_migration_preflight_rejects_non_postgres_scheme(client, monkeypatch):
     monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
     response = client.get("/api/v63/migration-center/preflight")

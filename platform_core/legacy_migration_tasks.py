@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from filelock import FileLock, Timeout
 
-from .legacy_migration_center import migrate
+from .legacy_migration_center import (
+    load_checkpoint, migrate, seed_resume_checkpoint,
+)
 from .task_runtime import TaskKind
 
 PROGRESS_REF = "progress.json"
@@ -38,11 +40,29 @@ class LegacyMigrationHandler:
         except Timeout as error:
             raise ValueError("another legacy migration is already running") from error
         try:
-            return self._migrate(context, task_id, project_ids, dsn)
+            resume_from = request.get("resume_from")
+            resume_task = (
+                str(resume_from.get("migration_task_id") or "")
+                if isinstance(resume_from, Mapping) else ""
+            )
+            return self._migrate(context, task_id, project_ids, dsn, resume_task)
         finally:
             lock.release()
 
-    def _migrate(self, context, task_id: str, project_ids: list[str], dsn: str):
+    def _migrate(self, context, task_id: str, project_ids: list[str], dsn: str,
+                 resume_task: str = ""):
+        if resume_task:
+            previous = load_checkpoint(self.data_dir, resume_task)
+            if previous is None:
+                raise ValueError(
+                    "resume checkpoint is missing or belongs to another migration"
+                )
+            seeded = seed_resume_checkpoint(self.data_dir, task_id, previous)
+            context.artifacts.atomic_write_json(
+                context.task.task_id, PROGRESS_REF,
+                {"stage": "migrating", "resumed_from": resume_task,
+                 "completed": seeded, "failed": 0, "total": 0},
+            )
         def progress(state: dict[str, Any]) -> None:
             context.artifacts.atomic_write_json(
                 context.task.task_id, PROGRESS_REF,
