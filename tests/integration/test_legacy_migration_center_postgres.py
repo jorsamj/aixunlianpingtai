@@ -35,8 +35,12 @@ def test_combined_u1_u3_migration_runs_on_postgres(pg, tmp_path: Path, monkeypat
         data_dir=tmp_path,
         task_repository_factory=lambda: None,
         task_artifacts_factory=lambda: None,
+        authorize=lambda _request: "test-operator",
     )
-    preflight = next(route.endpoint for route in router.routes if route.name == "migration_preflight")
-    state = preflight()
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    app = FastAPI()
+    app.include_router(router)
+    state = TestClient(app).get("/api/v63/migration-center/preflight").json()
     assert state["reachable"] is True, state
     assert state["schemas"] == {"algorithm": True, "storage": True, "u3": True}, state

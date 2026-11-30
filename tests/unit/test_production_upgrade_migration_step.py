@@ -81,6 +81,23 @@ def test_history_migration_failure_refuses_and_keeps_a_report(tmp_path, monkeypa
     assert stored["result"]["failed"] == {"p1": "verification mismatch"}
 
 
+def test_history_migration_step_shares_the_worker_lock(tmp_path, monkeypatch):
+    from filelock import FileLock
+
+    monkeypatch.setenv(upgrade_tool.MIGRATION_DSN_ENV, "postgresql://db/app")
+    lock_path = tmp_path / "data" / "migration_center" / "migration.lock"
+    lock_path.parent.mkdir(parents=True)
+    lock = FileLock(str(lock_path))
+    lock.acquire(timeout=0)
+    try:
+        with pytest.raises(upgrade_tool.UpgradeRefused, match="HISTORY_MIGRATION_IN_PROGRESS"):
+            upgrade_tool.run_history_migration_step(
+                tmp_path / "repo", tmp_path / "data", None,
+            )
+    finally:
+        lock.release()
+
+
 def test_cli_dry_run_requires_the_migration_dsn(tmp_path, monkeypatch, capsys):
     data_dir = tmp_path / "data"
     _write_task_db(data_dir)

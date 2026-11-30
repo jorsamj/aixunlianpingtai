@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .legacy_migration_center import MAX_PROJECTS, load_checkpoint, scan
@@ -24,7 +24,14 @@ def legacy_migration_center_router(
     data_dir: Path,
     task_repository_factory: Callable[[], Any],
     task_artifacts_factory: Callable[[], Any],
+    authorize: Callable[[Request], str],
 ) -> APIRouter:
+    """History migration and authority switching is an operator-only surface.
+
+    ``authorize`` must return the verified operator identity or raise; it is
+    required so a deployment can never expose the whole-database migration to
+    every logged-in project user by accident.
+    """
     router = APIRouter(prefix="/api/v63/migration-center", tags=["migration-center"])
     data = Path(data_dir)
 
@@ -44,7 +51,8 @@ def legacy_migration_center_router(
         return selected
 
     @router.get("/config")
-    def migration_config():
+    def migration_config(request: Request):
+        authorize(request)
         dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
         scheme = dsn.split(":", 1)[0].lower() if dsn else ""
         return {
@@ -55,7 +63,8 @@ def legacy_migration_center_router(
         }
 
     @router.get("/preflight")
-    def migration_preflight():
+    def migration_preflight(request: Request):
+        authorize(request)
         dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
         scheme = dsn.split(":", 1)[0].lower() if dsn else ""
         if not dsn or scheme not in {"postgres", "postgresql"}:
@@ -85,11 +94,13 @@ def legacy_migration_center_router(
         }
 
     @router.get("/scan")
-    def migration_scan():
+    def migration_scan(request: Request):
+        authorize(request)
         return scan(data)
 
     @router.post("/tasks")
-    def create_migration_task(payload: MigrationTaskRequest):
+    def create_migration_task(payload: MigrationTaskRequest, request: Request):
+        operator = authorize(request)
         selected = _validated_project_ids(payload.project_ids)
         repository = task_repository_factory()
         resume = None
@@ -125,6 +136,7 @@ def legacy_migration_center_router(
         task_artifacts_factory().atomic_write_json(task_id, "request.json", {
             "migration_task_id": migration_task_id,
             "project_ids": selected,
+            "operator": operator,
             **({"resume_from": resume} if resume else {}),
         })
         task = task_repository_factory().create(TaskRecord.new(
@@ -135,7 +147,8 @@ def legacy_migration_center_router(
         return {"ok": True, "task": task, "migration_task_id": migration_task_id}
 
     @router.post("/tasks/{task_id}/cancel")
-    def cancel_migration_task(task_id: str):
+    def cancel_migration_task(task_id: str, request: Request):
+        authorize(request)
         task = task_repository_factory().get(task_id)
         if task is None or task.kind is not TaskKind.LEGACY_MIGRATION:
             raise HTTPException(404, detail="迁移任务不存在")
@@ -146,7 +159,8 @@ def legacy_migration_center_router(
         return {"ok": True, "task": {"task_id": updated.task_id, "status": updated.status.value}}
 
     @router.get("/tasks/{task_id}")
-    def migration_task_status(task_id: str):
+    def migration_task_status(task_id: str, request: Request):
+        authorize(request)
         task = task_repository_factory().get(task_id)
         if task is None or task.kind is not TaskKind.LEGACY_MIGRATION:
             raise HTTPException(404, detail="迁移任务不存在")

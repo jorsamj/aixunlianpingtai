@@ -3173,9 +3173,28 @@ def run_history_migration_step(
         raise UpgradeRefused(
             f"HISTORY_MIGRATION_UNAVAILABLE: {type(error).__name__}: {error}"
         ) from error
+    try:
+        from filelock import FileLock, Timeout
+    except ImportError as error:  # pragma: no cover - production dependency
+        raise UpgradeRefused(
+            f"HISTORY_MIGRATION_LOCK_UNAVAILABLE: {error}"
+        ) from error
+    lock_path = Path(data_dir) / "migration_center" / "migration.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(lock_path))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout as error:
+        raise UpgradeRefused(
+            "HISTORY_MIGRATION_IN_PROGRESS: a migration-center task already "
+            "holds the migration lock; wait for it to finish or stop it first"
+        ) from error
     started = datetime.now(timezone.utc)
     task_id = "upgrade-" + started.strftime("%Y%m%d%H%M%S")
-    result = migrate_history(Path(data_dir), dsn=resolved_dsn, task_id=task_id)
+    try:
+        result = migrate_history(Path(data_dir), dsn=resolved_dsn, task_id=task_id)
+    finally:
+        lock.release()
     report = {
         "schema": 1,
         "task_id": task_id,

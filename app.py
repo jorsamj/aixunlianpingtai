@@ -1736,6 +1736,37 @@ def _material_governance_actor(request: Request, project_id: str) -> Dict[str, A
     return {'actor_id': actor_id}
 
 
+MIGRATION_CENTER_OPERATORS_ENV = 'MC_MIGRATION_CENTER_OPERATORS'
+
+
+def _migration_center_operator(request: Request) -> str:
+    """Operator-only history migration; login alone is not an admin grant.
+
+    The existing deployment has no role system, so authorization is an explicit
+    environment allowlist of verified usernames. An empty allowlist refuses every
+    real account (the isolated test harness keeps its server-controlled bypass).
+    """
+    claims = getattr(request.state, 'changlian_user', None)
+    if claims is None:
+        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
+    actor_id = str((claims or {}).get('username') or '').strip()
+    if not actor_id:
+        if _auth_test_bypass_enabled():
+            return 'isolated-test'
+        raise HTTPException(401, detail={'code': 'AUTH_REQUIRED', 'message': '请先登录平台后执行历史数据迁移'})
+    allowed = {
+        value.strip()
+        for value in os.environ.get(MIGRATION_CENTER_OPERATORS_ENV, '').split(',')
+        if value.strip()
+    }
+    if actor_id not in allowed:
+        raise HTTPException(403, detail={
+            'code': 'MIGRATION_CENTER_OPERATOR_REQUIRED',
+            'message': '当前账号没有历史数据迁移与权威切换的运维授权',
+        })
+    return actor_id
+
+
 def save_project(project: Dict[str, Any]):
     project["updated_at"] = now_iso()
     meta_path = project_dir(project["id"]) / "meta.json"
@@ -17637,6 +17668,7 @@ app.include_router(legacy_migration_center_router(
     data_dir=DATA_DIR,
     task_repository_factory=shared_task_repository,
     task_artifacts_factory=shared_task_artifacts,
+    authorize=_migration_center_operator,
 ))
 app.include_router(external_algorithm_publish_router(
     data_dir=DATA_DIR,

@@ -167,6 +167,14 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
     }
 
 
+def list_project_ids(data_dir: str | Path) -> list[str]:
+    """Every real project directory, never truncated by the scan page cap."""
+    root = Path(data_dir) / "projects"
+    if not root.is_dir():
+        return []
+    return sorted(row.name for row in root.iterdir() if row.is_dir())
+
+
 def migrate(
     data_dir: str | Path,
     *,
@@ -196,7 +204,9 @@ def migrate(
         state.update(loaded)
     selected = list(project_ids or [])
     if not selected:
-        selected = [row["project_id"] for row in scan(data)["projects"]]
+        # The scan view is capped for the page; a full migration must still
+        # cover every project directory.
+        selected = list_project_ids(data)
     unknown = [project_id for project_id in selected if not (data / "projects" / project_id).is_dir()]
     if unknown:
         raise ValueError("unknown migration project(s): " + ", ".join(unknown[:10]))
@@ -262,6 +272,12 @@ def migrate(
                     result = {"skipped": "no_u3_owner"}
             except Exception as error:  # noqa: BLE001 - isolate one project
                 state["failed"][project_id] = str(error)[:1000]
+                # A failed statement aborts the PostgreSQL transaction; without
+                # an explicit rollback every later project would fail too.
+                try:
+                    connection.rollback()
+                except Exception:  # noqa: BLE001 - keep the original failure
+                    pass
             else:
                 state["completed"][project_id] = {
                     **result,

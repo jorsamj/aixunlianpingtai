@@ -69,6 +69,7 @@ def test_create_migration_task_validates_scope_and_rejects_duplicates(tmp_path: 
         data_dir=tmp_path,
         task_repository_factory=Repository,
         task_artifacts_factory=lambda: artifacts,
+        authorize=lambda _request: "test-operator",
     ))
     client = TestClient(app)
 
@@ -127,6 +128,7 @@ def test_create_migration_task_resumes_only_from_a_real_checkpoint(tmp_path: Pat
         data_dir=tmp_path,
         task_repository_factory=Repository,
         task_artifacts_factory=Artifacts,
+        authorize=lambda _request: "test-operator",
     ))
     client = TestClient(app)
 
@@ -142,6 +144,31 @@ def test_create_migration_task_resumes_only_from_a_real_checkpoint(tmp_path: Pat
         "project_ids": ["p1"], "resume_from_task_id": "migrate_missing",
     })
     assert missing.status_code == 404
+
+
+def test_migration_center_requires_an_explicit_operator_allowlist(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    from fastapi import HTTPException
+
+    import app as platform
+
+    def request_for(username):
+        return SimpleNamespace(
+            state=SimpleNamespace(changlian_user={"username": username}), cookies={},
+        )
+
+    monkeypatch.setenv(platform.MIGRATION_CENTER_OPERATORS_ENV, "ops-a")
+    with pytest.raises(HTTPException) as refused:
+        platform._migration_center_operator(request_for("user-b"))
+    assert refused.value.status_code == 403
+    assert platform._migration_center_operator(request_for("ops-a")) == "ops-a"
+
+    monkeypatch.delenv(platform.MIGRATION_CENTER_OPERATORS_ENV, raising=False)
+    with pytest.raises(HTTPException) as unconfigured:
+        platform._migration_center_operator(request_for("ops-a"))
+    assert unconfigured.value.status_code == 403
 
 
 def test_migration_preflight_rejects_non_postgres_scheme(client, monkeypatch):

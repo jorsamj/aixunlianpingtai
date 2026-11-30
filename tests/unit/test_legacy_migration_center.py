@@ -77,6 +77,16 @@ def test_migration_refuses_a_checkpoint_from_another_task(tmp_path: Path):
         )
 
 
+def test_list_project_ids_is_not_capped_by_the_scan_page(tmp_path: Path):
+    from platform_core.legacy_migration_center import list_project_ids
+
+    for index in range(3):
+        (tmp_path / "projects" / f"p{index}").mkdir(parents=True)
+    (tmp_path / "projects" / "not-a-project.txt").write_text("x", encoding="utf-8")
+    assert list_project_ids(tmp_path) == ["p0", "p1", "p2"]
+    assert list_project_ids(tmp_path / "missing") == []
+
+
 def test_resume_checkpoint_keeps_completed_and_drops_stale_failures(tmp_path: Path):
     from platform_core.legacy_migration_center import load_checkpoint, seed_resume_checkpoint
 
