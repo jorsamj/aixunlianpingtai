@@ -26,6 +26,7 @@ from .node_agent_supervisor_gate import (
     SupervisorExecutionBoundaryRequired,
     SupervisorExecutionBoundaryInvalid,
 )
+from .rknn_runtime import RKNN_PLATFORM_CHIPS, rknn_platform_code
 from .node_agent_executor_runtime import (
     AgentExecutionWorkdir,
     ExecutionLeaseMonitor,
@@ -770,10 +771,14 @@ class AgentConversionRunner:
                     "node-local RKNN Python runtime is unavailable"
                 )
             chip = str(safe_params.get("chip") or "").strip().lower()
-            if chip not in {"rk3568", "rk3576"}:
+            # Accept only canonical RKNN platforms. The node-local RKNN-Toolkit2
+            # decides real support when rknn_convert_runner calls rknn.config().
+            platform = rknn_platform_code(chip)
+            if platform not in RKNN_PLATFORM_CHIPS:
                 raise AgentConversionRuntimeError(
                     f"portable RKNN target chip {chip or '<empty>'} is unsupported"
                 )
+            safe_params["chip"] = platform
             precision = str(safe_params.get("precision") or "fp16").strip().lower()
             if precision not in {"fp16", "int8"}:
                 raise AgentConversionRuntimeError(
@@ -1255,12 +1260,14 @@ class AgentConversionRunner:
                 output_path = self._verified_onnx(job_dir, job)
             else:
                 params = payload.get("params")
-                chip = (
+                raw_chip = (
                     str(params.get("chip") or "").strip().lower()
                     if isinstance(params, Mapping)
                     else ""
                 )
-                output_path = self._verified_rknn(job_dir, job, chip)
+                output_path = self._verified_rknn(
+                    job_dir, job, rknn_platform_code(raw_chip) or raw_chip
+                )
 
             self._heartbeat(
                 monitor,
@@ -1336,11 +1343,12 @@ class AgentConversionRunner:
             }
             if target == "rockchip":
                 params = payload.get("params")
-                runtime_result["chip"] = (
-                    str(params.get("chip") or "")
+                raw_chip = (
+                    str(params.get("chip") or "").strip().lower()
                     if isinstance(params, Mapping)
                     else ""
                 )
+                runtime_result["chip"] = rknn_platform_code(raw_chip) or raw_chip
             if isinstance(job.get("execution_evidence"), Mapping) and job["execution_evidence"]:
                 runtime_result["execution_evidence"] = dict(job["execution_evidence"])
             confirmed = self.client.confirm_result_upload(

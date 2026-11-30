@@ -173,7 +173,7 @@ def _status_time(value: str) -> datetime | None:
 def _canonical_chip_code(value: Any) -> str:
     text = str(value or "").strip()
     compact = re.sub(r"[^A-Za-z0-9]+", "", text).upper()
-    if compact in {"RK3568", "RK3578", "RK3576"}:
+    if compact in {"RK3566", "RK3568", "RK3576", "RK3588", "RK3588S"}:
         return compact
     if compact in {"BM1684X", "BM1688"}:
         return compact

@@ -520,6 +520,52 @@ def test_agent_conversion_runner_publishes_rknn_as_hardware_unverified(tmp_path)
     assert client.finish_calls[-1]["status"] == "BLOCKED_BY_HARDWARE"
 
 
+def test_agent_conversion_runner_accepts_rk3588_and_normalizes_rk3588s(tmp_path):
+    source = b"portable-rknn-source-model"
+    for requested, expected in (("rk3588", "rk3588"), ("rk3588s", "rk3588"), ("rk3566", "rk3568")):
+        runtime_root = tmp_path / f"runtime-{requested}"
+        runtime_root.mkdir()
+        _rknn_worker_script(runtime_root, manifest_chip=expected)
+        client = FakeClient()
+        runner = AgentConversionRunner(
+            client,
+            AgentExecutionWorkdir(tmp_path / f"state-{requested}"),
+            runtime_root=runtime_root,
+            ultralytics_python=sys.executable,
+            rknn_python=sys.executable,
+            transfer_session=FakeSession(source),
+            heartbeat_interval=60,
+            process_poll_interval=0.05,
+        )
+        outcome = runner.run(_rknn_lease(source, chip=requested))
+        assert outcome.status == "BLOCKED_BY_HARDWARE"
+        confirm = next(event for event in client.events if event[0] == "confirm")
+        assert confirm[1]["chip"] == expected
+
+
+def test_agent_conversion_runner_rejects_unknown_rknn_chip_before_launch(tmp_path):
+    source = b"portable-rknn-source-model"
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    _rknn_worker_script(runtime_root)
+    client = FakeClient()
+    runner = AgentConversionRunner(
+        client,
+        AgentExecutionWorkdir(tmp_path / "state"),
+        runtime_root=runtime_root,
+        ultralytics_python=sys.executable,
+        rknn_python=sys.executable,
+        transfer_session=FakeSession(source),
+        heartbeat_interval=60,
+        process_poll_interval=0.05,
+    )
+
+    outcome = runner.run(_rknn_lease(source, chip="rk9999"))
+
+    assert outcome.status == "FAILED"
+    assert not any(event[0] == "prepare" for event in client.events)
+
+
 def test_agent_conversion_runner_rejects_rknn_manifest_chip_mismatch_before_upload(tmp_path):
     source = b"portable-rknn-source-model"
     runtime_root = tmp_path / "runtime"

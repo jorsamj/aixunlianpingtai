@@ -302,7 +302,8 @@ def source_manifest_summary(manifest: Mapping[str, Any], *, max_outputs: int = 6
     return {key: value for key, value in summary.items() if value not in (None, {}, [])}
 
 
-SUPPORTED_ROCKCHIP_CHIPS = frozenset({"rk3568", "rk3576"})
+# Canonical RKNN platform codes; RK3566/RK3588S requests normalize into these.
+SUPPORTED_ROCKCHIP_CHIPS = frozenset({"rk3568", "rk3576", "rk3588"})
 
 
 class ConversionError(RuntimeError):
@@ -417,10 +418,13 @@ def validate_target(kind: str, params: Mapping[str, Any], *, require_calibration
             raise ValueError("Paddle Inference直出不经过ONNX，暂不支持变更输入颜色")
         values.update(color)
     if target in {"rockchip", "rknn"}:
-        chip = str(values.get("chip") or "").strip().lower()
+        from .rknn_runtime import rknn_platform_code
+        requested = str(values.get("chip") or "").strip().lower()
+        chip = rknn_platform_code(requested)
         import re
-        if chip not in SUPPORTED_ROCKCHIP_CHIPS and not (values.get("constraint_id")=="rknn-verified" and re.fullmatch(r"rk\d{4}",chip)):
-            raise ValueError("当前产品瑞芯微转换只支持 rk3568 或 rk3576")
+        if not chip and not (values.get("constraint_id")=="rknn-verified" and re.fullmatch(r"rk\d{4}",requested)):
+            raise ValueError("当前产品瑞芯微转换只支持 rk3566、rk3568、rk3576、rk3588（RK3588S 归入 RK3588 平台）")
+        chip = chip or requested
         values.update({"kind": "rockchip", "chip": chip, "precision": precision})
         import math
         for key,default in (("mean","0,0,0"),("rknn_std","255,255,255")):

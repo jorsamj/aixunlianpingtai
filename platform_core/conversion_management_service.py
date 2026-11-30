@@ -1425,7 +1425,7 @@ class ConversionManagementService:
                 code="RKNN_BOARD_NODE_UNAVAILABLE",
                 message="没有可用的瑞芯微板端验证节点",
                 detail=f"需要在线、已授权 deployment-test.rknn 且真实识别为 {chip.upper()} 的 RKNNLite Agent",
-                solution="请在对应 RK3568/RK3576 设备部署 Node Agent，并安装可用的 RKNN-Toolkit-Lite2 后重试。",
+                solution="请在对应 RK3566/RK3568/RK3576/RK3588 设备部署 Node Agent，并安装可用的 RKNN-Toolkit-Lite2 后重试。",
                 status_code=409,
             )
 

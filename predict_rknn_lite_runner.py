@@ -31,7 +31,7 @@ def main() -> int:
     if args.input_size < 32 or args.input_size > 4096:
         raise SystemExit("input-size is out of range")
     chip = str(args.chip or "").strip().lower()
-    if chip not in {"rk3568", "rk3576"}:
+    if chip not in {"rk3568", "rk3576", "rk3588"}:
         raise SystemExit("unsupported Rockchip verification target")
 
     try:

@@ -8,7 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SUPPORTED_BOARD_CHIPS = ("rk3568", "rk3576")
+from .rknn_runtime import RKNN_CHIP_PLATFORM_ALIASES, RKNN_PLATFORM_CHIPS
+
+SUPPORTED_BOARD_CHIPS = RKNN_PLATFORM_CHIPS
 DEFAULT_COMPATIBLE_PATH = Path("/proc/device-tree/compatible")
 
 
@@ -36,13 +38,19 @@ def detect_rockchip_soc(
         return result
     compatible = raw.replace(b"\x00", b",").decode("utf-8", errors="ignore").lower()
     result["compatible"] = compatible[:2000]
-    if "rk3576" in compatible:
-        result.update(supported=True, chip="rk3576", error="")
-    elif "rk3568" in compatible or "rk3566" in compatible:
-        # RKNN-Toolkit2 uses the RK3566/RK3568 platform family.
-        result.update(supported=True, chip="rk3568", error="")
+    detected = next(
+        (platform for alias, platform in RKNN_CHIP_PLATFORM_ALIASES.items() if alias in compatible),
+        "",
+    )
+    if not detected:
+        detected = next((chip for chip in RKNN_PLATFORM_CHIPS if chip in compatible), "")
+    if detected:
+        result.update(supported=True, chip=detected, error="")
     else:
-        result["error"] = "device-tree compatible is not an RK3568/RK3576 board"
+        result["error"] = (
+            "device-tree compatible is not a supported Rockchip NPU board "
+            "(rk3566/rk3568/rk3576/rk3588/rk3588s)"
+        )
     return result
 
 

@@ -91,7 +91,7 @@ onMounted(()=>{
     const raw=actor?sessionStorage.getItem(storageKey):null;
     if(raw){
       const saved=JSON.parse(raw);
-      if(!['rk3568','rk3576'].includes(saved?.chip)||!(saved?.taskId===''||/^(?:[a-f0-9]{12}|[a-f0-9]{32})$/.test(saved?.taskId))
+      if(!['rk3568','rk3576','rk3588'].includes(saved?.chip)||!(saved?.taskId===''||/^(?:[a-f0-9]{12}|[a-f0-9]{32})$/.test(saved?.taskId))
         ||saved.request&&(!/^[a-f0-9]{32}$/.test(saved.request.request_id)
           ||!(/^[a-f0-9]{64}$/.test(saved.request.model_sha256)&&/^[a-f0-9]{64}$/.test(saved.request.input_sha256))))
         throw new Error('板端验证回执记录无效');
