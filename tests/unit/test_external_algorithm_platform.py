@@ -2813,6 +2813,20 @@ def test_weight_url_resolution_rejects_untrusted_and_unknown_object_sources(tmp_
     with pytest.raises(PlatformError) as missing:
         service._resolve_weight_url("oss://unconfigured/model.pt")
     assert missing.value.code == "EXTERNAL_WEIGHT_STORAGE_NOT_CONFIGURED"
+    from platform_core.storage import StorageSourceRepository
+    sources = StorageSourceRepository(tmp_path / "storage" / "storage_sources.sqlite3")
+    source = sources.create({
+        "id": "oss-main", "name": "OSS", "type": "oss",
+        "config": {"bucket": "bucket", "endpoint": "https://oss.example"},
+        "secret_ref": "storage:oss-main",
+    })
+    from platform_core.secrets import SecretCredentialStore
+    memory = MemorySecretStore()
+    SecretCredentialStore(memory).set(source.secret_ref, {"access_key_id": "ak", "access_key_secret": "sk"})
+    service = ExternalAlgorithmPlatformService(data_dir=tmp_path, secret_store_factory=lambda: memory)
+    url, trusted = service._resolve_weight_url("oss://bucket/model.pt")
+    assert trusted is True
+    assert url.startswith("https://")
 
 
 def test_version_states_separate_current_latest_trainable_and_pretrained(tmp_path: Path):
