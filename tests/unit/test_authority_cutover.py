@@ -138,3 +138,82 @@ def test_apply_writes_admission_and_evidence_then_revoke(tmp_path):
     revoked = revoke_u3_admission(data, ["p1"], acknowledge=True, reason="rollback")
     assert revoked["revoked"] == ["p1"]
     assert material_store_admission(project) is None
+
+
+def _connection_factory(_dsn):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _factory():
+        yield object()
+
+    return _factory()
+
+
+def test_u1_u2_admission_requires_acknowledgement_and_ready_preflight(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import apply_u1_u2_admission
+
+    data = _data(tmp_path)
+    with pytest.raises(ValueError, match="ACKNOWLEDGEMENT_REQUIRED"):
+        apply_u1_u2_admission(
+            data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="r",
+            acknowledge=False, preflight_report={"ready": True},
+            admit_u1=lambda *a, **k: {}, admit_u2=lambda *a, **k: {},
+            connection_factory=_connection_factory,
+        )
+    with pytest.raises(ValueError, match="PREFLIGHT_NOT_READY"):
+        apply_u1_u2_admission(
+            data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="r",
+            acknowledge=True, preflight_report={"ready": False},
+            admit_u1=lambda *a, **k: {}, admit_u2=lambda *a, **k: {},
+            connection_factory=_connection_factory,
+        )
+
+
+def test_u1_u2_admission_switches_storage_before_algorithms_and_records_evidence(tmp_path):
+    from platform_core.authority_cutover import apply_u1_u2_admission
+
+    data = _data(tmp_path)
+    (data / "projects" / "p1" / "algorithms.sqlite3").write_bytes(b"")
+    calls: list[str] = []
+
+    def admit_u2(_connection, _path, *, operator, reason):
+        calls.append("U2")
+        return {"state": "POSTGRES"}
+
+    def admit_u1(_connection, *, db_path, project_id, operator, reason):
+        calls.append(f"U1:{project_id}")
+        return {"admitted": True}
+
+    result = apply_u1_u2_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+        acknowledge=True, preflight_report={"ready": True},
+        admit_u1=admit_u1, admit_u2=admit_u2, connection_factory=_connection_factory,
+    )
+    assert calls == ["U2", "U1:p1"]
+    assert result["failures"] == []
+    assert Path(result["evidence"]).is_file()
+
+
+def test_u1_u2_admission_stops_after_a_failed_storage_switch(tmp_path):
+    from platform_core.authority_cutover import apply_u1_u2_admission
+
+    data = _data(tmp_path)
+    (data / "projects" / "p1" / "algorithms.sqlite3").write_bytes(b"")
+    calls: list[str] = []
+
+    def admit_u2(*_args, **_kwargs):
+        calls.append("U2")
+        raise RuntimeError("storage source is not clean")
+
+    result = apply_u1_u2_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+        acknowledge=True, preflight_report={"ready": True},
+        admit_u1=lambda *a, **k: calls.append("U1"), admit_u2=admit_u2,
+        connection_factory=_connection_factory,
+    )
+    assert calls == ["U2"]
+    assert result["failures"][0]["stage"] == "U2"
+    assert "storage source is not clean" in result["failures"][0]["error"]

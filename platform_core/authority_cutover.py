@@ -178,6 +178,79 @@ def revoke_u3_admission(
     return {"revoked": removed}
 
 
+def apply_u1_u2_admission(
+    data_dir: str | Path,
+    project_ids: Iterable[str],
+    *,
+    dsn: str,
+    operator: str,
+    reason: str,
+    acknowledge: bool,
+    preflight_report: Mapping[str, Any],
+    admit_u1: Callable[..., Mapping[str, Any]],
+    admit_u2: Callable[..., Mapping[str, Any]],
+    connection_factory: Callable[[str], Any],
+) -> dict[str, Any]:
+    """Switch U2 (global storage) then U1 (per project) after a ready preflight.
+
+    Both switches stay owned by their existing cutover modules; this function
+    only enforces the shared preconditions and records one evidence file for
+    the whole handover. Each switch commits in its own transaction, so a
+    failure reports the steps already applied instead of pretending atomicity.
+    """
+    from datetime import datetime, timezone
+
+    if not acknowledge:
+        raise ValueError("AUTHORITY_CUTOVER_ACKNOWLEDGEMENT_REQUIRED")
+    if not str(operator).strip() or not str(reason).strip():
+        raise ValueError("AUTHORITY_CUTOVER_AUDIT_REQUIRED")
+    if not preflight_report.get("ready"):
+        raise ValueError("AUTHORITY_CUTOVER_PREFLIGHT_NOT_READY")
+    data = Path(data_dir)
+    steps: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    with connection_factory(dsn) as connection:
+        storage_path = data / "storage" / "storage_sources.sqlite3"
+        if storage_path.is_file():
+            try:
+                steps.append({"stage": "U2", "result": dict(admit_u2(
+                    connection, storage_path, operator=operator, reason=reason,
+                ))})
+            except Exception as error:  # noqa: BLE001 - report, do not continue blindly
+                failures.append({"stage": "U2", "error": str(error)[:500]})
+        if failures:
+            # A failed global storage switch must not be followed by per-project
+            # algorithm switches; abort with the real evidence instead.
+            project_ids = []
+        for project_id in project_ids:
+            project_dir = data / "projects" / str(project_id)
+            algorithm_db = project_dir / "algorithms.sqlite3"
+            if not algorithm_db.is_file():
+                continue
+            try:
+                steps.append({"stage": "U1", "project_id": str(project_id), "result": dict(admit_u1(
+                    connection, db_path=algorithm_db, project_id=str(project_id),
+                    operator=operator, reason=reason,
+                ))})
+            except Exception as error:  # noqa: BLE001
+                failures.append({"stage": "U1", "project_id": str(project_id), "error": str(error)[:500]})
+    evidence_dir = Path(data_dir) / "migration_center" / "cutover_evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    evidence_path = evidence_dir / f"u1_u2_admission_{stamp}.json"
+    evidence = {
+        "kind": "U1_U2_AUTHORITY_ADMISSION",
+        "operator": str(operator),
+        "reason": str(reason),
+        "steps": steps,
+        "failures": failures,
+        "preflight": dict(preflight_report),
+        "recorded_at": stamp,
+    }
+    evidence_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    return {"applied": steps, "failures": failures, "evidence": str(evidence_path)}
+
+
 def discover_projects(data_dir: str | Path) -> list[str]:
     root = Path(data_dir) / "projects"
     if not root.is_dir():
@@ -196,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--apply", action="store_true",
                         help="write U3 admission records after a ready preflight")
+    parser.add_argument("--admit-u1-u2", action="store_true",
+                        help="switch U2 storage then U1 algorithms after a ready preflight")
     parser.add_argument("--revoke", action="store_true",
                         help="remove U3 admission records (rollback)")
     parser.add_argument("--acknowledge", action="store_true",
@@ -230,7 +305,37 @@ def main(argv: list[str] | None = None) -> int:
             )
     except Exception as error:  # noqa: BLE001 - report, never pretend ready
         report = {"ready": False, "error": str(error)[:1000]}
-    if args.revoke:
+    if args.admit_u1_u2:
+        try:
+            from platform_core.algorithm_cutover import (
+                admit_cutover as admit_algorithm,
+                cutover_status as algorithm_status,
+            )
+            from platform_core.storage_source_cutover import admit_cutover as admit_storage
+
+            def admit_u1(connection, *, db_path, project_id, operator, reason):
+                current = algorithm_status(connection, project_id)
+                return admit_algorithm(
+                    connection, db_path=db_path, project_id=project_id,
+                    expected_generation=int(current.get("writer_generation") or 0),
+                    operator=operator, reason=reason,
+                )
+
+            report["admission"] = apply_u1_u2_admission(
+                args.data_dir, selected, dsn=dsn, operator=args.operator,
+                reason=args.reason, acknowledge=args.acknowledge,
+                preflight_report=report, admit_u1=admit_u1,
+                admit_u2=lambda connection, path, *, operator, reason: admit_storage(
+                    connection, path, operator=operator, reason=reason,
+                ),
+                connection_factory=psycopg.connect,
+            )
+            if report["admission"].get("failures"):
+                report["ready"] = False
+        except ValueError as error:
+            report["admission_error"] = str(error)
+            report["ready"] = False
+    elif args.revoke:
         try:
             report["revoked"] = revoke_u3_admission(
                 args.data_dir, selected,
