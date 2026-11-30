@@ -1227,7 +1227,7 @@ class AnnotationRepository:
             elif str(target_label or '').strip():
                 target_codes.add(str(target_label).strip())
         from .material_repository import (
-            MaterialRepository,
+            open_material_repository,
             material_annotation_lifecycle_fence,
         )
         has_material_registry = (
@@ -1235,7 +1235,7 @@ class AnnotationRepository:
             or (self.project_path / 'images.json').exists()
         )
         materials = (
-            MaterialRepository(self.project_path)
+            open_material_repository(self.project_path)
             if has_material_registry else None
         )
         with label_governance_fence(
@@ -1422,12 +1422,12 @@ class AnnotationRepository:
         return projection
 
     def repair_candidate_commit_projections(self, receipts):
-        from .material_repository import MaterialRepository, material_annotation_lifecycle_fence
+        from .material_repository import open_material_repository, material_annotation_lifecycle_fence
 
         writes = {row['image_id']: row for row in receipts if row['summary']['gt_write_performed']}
         if not writes or not (self.project_path / 'materials.sqlite3').is_file():
             return
-        materials = MaterialRepository(self.project_path)
+        materials = open_material_repository(self.project_path)
         with material_annotation_lifecycle_fence(self.project_path):
             annotations = self.get_many(writes)
             patches = {}
@@ -1557,7 +1557,7 @@ class AnnotationRepository:
                     )
 
             from .material_repository import (
-                MaterialRepository,
+                open_material_repository,
                 material_annotation_lifecycle_fence,
             )
             has_material_registry = (
@@ -1565,7 +1565,7 @@ class AnnotationRepository:
                 or (self.project_path / 'images.json').exists()
             )
             materials = (
-                MaterialRepository(self.project_path)
+                open_material_repository(self.project_path)
                 if has_material_registry else None
             )
             with material_annotation_lifecycle_fence(self.project_path):

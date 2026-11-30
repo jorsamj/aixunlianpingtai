@@ -2517,3 +2517,108 @@ class MaterialRepository:
                 database.execute("ROLLBACK")
                 raise
         return result
+
+# ---------------------------------------------------------------------------
+# Authoritative material-store provider selection (U3)
+# ---------------------------------------------------------------------------
+
+MATERIAL_STORE_PROVIDER_ENV = "MATERIAL_STORE_PROVIDER"
+MATERIAL_STORE_DSN_ENV = "MC_MATERIAL_POSTGRES_DSN"
+MATERIAL_STORE_ADMISSION_NAME = "material_store_admission.json"
+
+
+class MaterialStoreProviderError(RuntimeError):
+    """The authoritative material store cannot be opened safely."""
+
+
+def material_store_admission_path(project_path: str | Path) -> Path:
+    return Path(project_path) / MATERIAL_STORE_ADMISSION_NAME
+
+
+def resolve_material_store_provider(
+    provider: str | None = None, *, environ: Mapping[str, str] | None = None,
+) -> str:
+    environment = os.environ if environ is None else environ
+    value = str(provider or environment.get(MATERIAL_STORE_PROVIDER_ENV) or "sqlite").strip().lower()
+    if value not in {"sqlite", "postgresql"}:
+        raise MaterialStoreProviderError("MATERIAL_STORE_PROVIDER_UNKNOWN: " + (value or "<empty>"))
+    return value
+
+
+def material_store_admission(project_path: str | Path) -> dict[str, Any] | None:
+    path = material_store_admission_path(project_path)
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise MaterialStoreProviderError("MATERIAL_STORE_ADMISSION_UNREADABLE") from error
+    if (
+        not isinstance(record, dict)
+        or record.get("schema") != 1
+        or str(record.get("provider") or "") != "postgresql"
+        or str(record.get("project_id") or "") != Path(project_path).name
+    ):
+        raise MaterialStoreProviderError("MATERIAL_STORE_ADMISSION_INVALID")
+    return record
+
+
+def write_material_store_admission(
+    project_path: str | Path, *, dsn: str, operator: str, reason: str,
+) -> Path:
+    """Publish the PostgreSQL authority record for one project (cutover only)."""
+    if not str(operator or "").strip() or not str(reason or "").strip():
+        raise MaterialStoreProviderError("MATERIAL_STORE_CUTOVER_AUDIT_REQUIRED")
+    path = material_store_admission_path(project_path)
+    record = {
+        "schema": 1,
+        "provider": "postgresql",
+        "project_id": Path(project_path).name,
+        "dsn_sha256": hashlib.sha256(str(dsn).encode("utf-8")).hexdigest(),
+        "operator": str(operator),
+        "reason": str(reason),
+        "admitted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
+def open_material_repository(
+    project_path: str | Path,
+    *,
+    provider: str | None = None,
+    dsn: str | None = None,
+    environ: Mapping[str, str] | None = None,
+    allow_stale_sqlite: bool = False,
+):
+    """Open the authoritative material owner for one project.
+
+    Default stays the existing SQLite owner. PostgreSQL requires a DSN plus the
+    project's cutover admission record, and refuses to fall back to SQLite.
+    """
+    environment = os.environ if environ is None else environ
+    selected = resolve_material_store_provider(provider, environ=environment)
+    admission = material_store_admission(project_path)
+    if selected == "sqlite":
+        if admission is not None and not allow_stale_sqlite:
+            raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_ACTIVE")
+        return MaterialRepository(project_path)
+    resolved_dsn = str(dsn or environment.get(MATERIAL_STORE_DSN_ENV) or "").strip()
+    if not resolved_dsn:
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISSING")
+    if admission is None:
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_REQUIRED")
+    if hashlib.sha256(resolved_dsn.encode("utf-8")).hexdigest() != str(admission.get("dsn_sha256") or ""):
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISMATCH")
+    try:
+        from .material_postgres_repository import PostgresMaterialRepository
+    except ImportError as error:
+        raise MaterialStoreProviderError(
+            "MATERIAL_STORE_POSTGRES_PROVIDER_UNAVAILABLE"
+        ) from error
+
+    return PostgresMaterialRepository(
+        project_path, resolved_dsn, project_id=Path(project_path).name, admission=admission,
+    )
