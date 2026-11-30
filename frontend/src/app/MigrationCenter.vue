@@ -7,6 +7,7 @@ interface ScanResult {project_count:number;totals:Record<string,number>;projects
 const scan=ref<ScanResult|null>(null),busy=ref(false),error=ref(''),taskId=ref(''),taskStatus=ref(''),taskStage=ref(''),taskProgress=ref(0),report=ref<Record<string,unknown>|null>(null);
 const cards=computed(()=>{const totals=scan.value?.totals||{};return [
   ['项目',scan.value?.project_count||0],
+  ['算法',totals['algorithms.algorithms']||0],
   ['素材',totals['materials.materials']||0],
   ['正式标注',totals['annotations.annotations']||0],
   ['负样本成员',totals['materials.negative_pool_members']||0],

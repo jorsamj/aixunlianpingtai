@@ -13,6 +13,12 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
+from .algorithm_migration import (
+    export_source_snapshot_v2,
+    import_snapshot as import_algorithm_snapshot,
+    verify_migration as verify_algorithm_migration,
+)
+from .algorithm_postgres_schema import ensure_schema as ensure_algorithm_schema
 from .storage_source_migration import (
     export_snapshot as export_storage_snapshot,
     export_target_snapshot,
@@ -82,6 +88,14 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
                 })
                 continue
             counts = {str(key): int(value) for key, value in (snapshot.get("counts") or {}).items()}
+            algorithms_db = project_dir / "algorithms.sqlite3"
+            if algorithms_db.is_file():
+                try:
+                    with sqlite3.connect(f"{algorithms_db.resolve().as_uri()}?mode=ro", uri=True) as database:
+                        counts["algorithms.algorithms"] = int(database.execute("SELECT COUNT(*) FROM algorithms").fetchone()[0])
+                        counts["algorithms.versions"] = int(database.execute("SELECT COUNT(*) FROM algorithm_versions").fetchone()[0])
+                except sqlite3.Error:
+                    counts["algorithms.unreadable"] = 1
             for key, value in counts.items():
                 totals[key] = totals.get(key, 0) + value
             projects.append({
@@ -136,6 +150,7 @@ def migrate(
         )
     with psycopg.connect(dsn) as connection:
         ensure_schema(connection)
+        ensure_algorithm_schema(connection, allow_upgrade=True)
         storage_result = None
         if storage_path.is_file():
             storage_backup = data / "migration_center" / "backups" / task_id / "storage_sources.sqlite3"
@@ -161,6 +176,17 @@ def migrate(
             try:
                 backup_dir = data / "migration_center" / "backups" / task_id / project_id
                 backup = backup_project(project_dir, backup_dir)
+                algorithm_db = project_dir / "algorithms.sqlite3"
+                algorithm_result = None
+                if algorithm_db.is_file():
+                    algorithm_snapshot = export_source_snapshot_v2(algorithm_db, project_id)
+                    algorithm_result = import_algorithm_snapshot(
+                        connection, algorithm_snapshot, actor="migration-center",
+                        run_id=task_id,
+                    )
+                    algorithm_report = verify_algorithm_migration(connection, algorithm_snapshot)
+                    if str(algorithm_report.get("verdict") or "") != "OK":
+                        raise RuntimeError("algorithm migration verification mismatch")
                 snapshot = export_project_snapshot(project_dir, project_id)
                 result = import_project_snapshot(connection, snapshot, mode="full")
                 target = read_target_snapshot(connection, project_id)
@@ -175,6 +201,7 @@ def migrate(
                     "backup": str((backup_dir / "manifest.json").relative_to(data)),
                     "verified": True,
                     "backup_databases": len(backup.get("databases") or []),
+                    "algorithm": algorithm_result,
                 }
                 imported += 1
             checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
