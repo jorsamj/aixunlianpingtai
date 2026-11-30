@@ -177,3 +177,17 @@ def test_absent_owner_stores_are_explicit_zero_only_before_initialization(tmp_pa
     source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
     assert model_artifact_reference_counter(tmp_path)(source) == 0
     assert external_publication_reference_counter(tmp_path)(source) == 0
+
+
+def test_collect_reference_evidence_finds_global_artifact_store(tmp_path):
+    data = tmp_path / "data"
+    (data / "projects" / "p1").mkdir(parents=True)
+    _artifact_db(data, ["src-a"])
+    source = StorageSource(id="src-a", name="source", type="local", config={}, runtime_revision=1)
+    evidence = collect_reference_evidence(
+        source,
+        projects_root=data / "projects",
+        project_ids=["p1"],
+        material_count=lambda _project, _source: 0,
+    )
+    assert evidence["artifact_references"] == 1
