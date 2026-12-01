@@ -86,6 +86,28 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
         monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
         monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
 
+        from platform_core.annotation_repository import open_annotation_repository
+
+        def review_negative(project_id, item, codes, actor):
+            repo = open_annotation_repository(data / "projects" / project_id)
+            image_id = str(item["image_id"])
+            expected = int(item["expected_version"])
+            source = str(item["source_content_sha256"])
+            current = repo.get(image_id)
+            if any(str(box.get("label") or box.get("code")) in set(codes)
+                   for box in current.get("boxes") or []):
+                raise ValueError("target present")
+            repo.upsert(
+                image_id, [], annotation_state="confirmed_empty", annotation_scope=codes,
+                expected_version=expected, source_content_sha256=source,
+                review_evidence={
+                    "actor_id": str(actor["actor_id"]),
+                    "reviewed_label_codes": codes,
+                    "source_content_sha256": source,
+                },
+                reviewed_label_codes=codes, project_material=True,
+            )
+
         app = FastAPI()
         app.include_router(training_material_picker_router(
             lambda _pid: None,
@@ -93,6 +115,7 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
             project_path_provider=lambda pid: data / "projects" / pid,
             algorithm_provider=lambda _pid, aid: ({"id": aid, "key": "yolo11", "name": "yolo11"} if aid else None),
             actor_provider=lambda _request, _pid: {"actor_id": "qa"},
+            review_negative_provider=review_negative,
         ))
         client = TestClient(app)
         base = f"/api/v62/projects/{PROJECT_ID}/training-materials"
@@ -154,6 +177,19 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
             "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-api"],
         })
         assert zip_preview.status_code == 200, zip_preview.text
+
+        materials.upsert({"id": "m4", "original_name": "d.jpg", "object_key": "uploads/d.jpg",
+                          "processing_status": "processed", "content_sha256": "c" * 64})
+        review = client.post(base + "/review-negative", json={
+            "confirmed": True, "algorithm_asset_id": "alg-1",
+            "items": [{"image_id": "m4", "expected_version": 0,
+                       "source_content_sha256": "c" * 64}],
+        })
+        assert review.status_code == 200, review.text
+        assert review.json()["succeeded"] == ["m4"]
+        reviewed = PostgresAnnotationRepository(project, DSN).get("m4")
+        assert reviewed["annotation_state"] == "confirmed_empty"
+        assert reviewed["version"] == 1
 
         negative_preview = client.post(base + "/negative-preview", json={
             "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
