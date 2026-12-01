@@ -93,6 +93,14 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         assert ids.status_code == 200, ids.text
         assert set(ids.json()["items"]) == {"m1", "m2"}
 
+        labelled = client.get(base + "/ids", params={"limit": 10, "label": ["fire"]})
+        assert labelled.status_code == 200, labelled.text
+        assert set(labelled.json()["items"]) == {"m1"}
+
+        filtered_page = client.post(base + "/page", json={"page_size": 10, "labels": ["fire"]})
+        assert filtered_page.status_code == 200, filtered_page.text
+        assert filtered_page.json()["total"] == 1
+
         summary = client.post(base + "/selection-summary", json={"image_ids": ["m1", "m2"]})
         assert summary.status_code == 200, summary.text
         body = summary.json()
