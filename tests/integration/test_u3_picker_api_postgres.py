@@ -46,6 +46,16 @@ def _cleanup() -> None:
 
 
 def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatch):
+    import platform_core.training_label_tasks as label_tasks
+
+    monkeypatch.setattr(
+        label_tasks, "resolve_training_label_contract",
+        lambda *_args, **_kwargs: {
+            "effective_label_codes": ["fire"],
+            "task_negative_context": "ctx-1",
+            "base_training_mode": "mother_model_init",
+        },
+    )
     data = tmp_path / "data"
     project = data / "projects" / PROJECT_ID
     project.mkdir(parents=True)
@@ -108,6 +118,23 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         body = summary.json()
         assert body["requested_count"] == 2 and body["matched_count"] == 2
         assert body["eligible_count"] == 1
+
+        role_page = client.post(base + "/role-page", json={
+            "page_size": 10, "algorithm_asset_id": "alg-1",
+        })
+        assert role_page.status_code == 200, role_page.text
+        assert role_page.json()["total"] == 2
+
+        negative_preview = client.post(base + "/negative-preview", json={
+            "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
+        })
+        assert negative_preview.status_code == 200, negative_preview.text
+        assert negative_preview.json()["counts"]["positive"] >= 1
+
+        zip_preview = client.post(base + "/zip-fixed-split-preview", json={
+            "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-api"],
+        })
+        assert zip_preview.status_code == 200, zip_preview.text
 
         zip_sources = client.get(base + "/zip-fixed-sources", params={"offset": 0, "limit": 10})
         assert zip_sources.status_code == 200, zip_sources.text
