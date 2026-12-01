@@ -3340,11 +3340,16 @@ def run_history_migration_step(
 
 
 def service_provider_report() -> dict:
-    """Check that the Web/Worker units themselves select the PostgreSQL provider."""
+    """Check the Web/Worker units select PostgreSQL and the same target database."""
     if not shutil.which("systemctl"):
         return {"ok": False, "supported": False, "units": {},
                 "error": "systemctl is not available"}
+    authority_dsn = os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip()
+    authority_fingerprint = (
+        hashlib.sha256(authority_dsn.encode("utf-8")).hexdigest() if authority_dsn else ""
+    )
     units: dict[str, dict] = {}
+    issues: list[str] = []
     for unit in (WEB_UNIT, WORKER_UNIT):
         try:
             completed = subprocess.run(
@@ -3352,23 +3357,45 @@ def service_provider_report() -> dict:
                 capture_output=True, text=True, timeout=10,
             )
         except (OSError, subprocess.SubprocessError) as error:
-            units[unit] = {"provider": "", "material_dsn": False, "error": str(error)[:200]}
+            units[unit] = {"error": str(error)[:200]}
+            issues.append(f"{unit}: environment unreadable")
             continue
         values: dict[str, str] = {}
         for token in shlex.split(completed.stdout or ""):
             if "=" in token:
                 key, value = token.split("=", 1)
                 values[key.strip()] = value
-        units[unit] = {
-            "provider": values.get("MATERIAL_STORE_PROVIDER", "").strip().lower(),
-            "material_dsn": bool(values.get("MC_MATERIAL_POSTGRES_DSN", "").strip()),
+        material_dsn = values.get("MC_MATERIAL_POSTGRES_DSN", "").strip()
+        storage_dsn = values.get("STORAGE_SOURCE_POSTGRES_DSN", "").strip()
+        row = {
+            "material_provider": values.get("MATERIAL_STORE_PROVIDER", "").strip().lower(),
+            "material_dsn": bool(material_dsn),
+            "storage_provider": values.get("STORAGE_SOURCE_PROVIDER", "").strip().lower(),
+            "storage_dsn": bool(storage_dsn),
+            "identity_match": bool(
+                authority_fingerprint
+                and hashlib.sha256(material_dsn.encode("utf-8")).hexdigest() == authority_fingerprint
+                and hashlib.sha256(storage_dsn.encode("utf-8")).hexdigest() == authority_fingerprint
+            ),
             "error": "" if completed.returncode == 0 else (completed.stderr or "systemctl show failed")[:200],
         }
-    ok = bool(units) and all(
-        row.get("provider") == "postgresql" and row.get("material_dsn") for row in units.values()
-    )
-    return {"ok": ok, "supported": True, "units": units, "error": "" if ok else "unit provider mismatch"}
-
+        units[unit] = row
+        if row["material_provider"] != "postgresql":
+            issues.append(f"{unit}: MATERIAL_STORE_PROVIDER is not postgresql")
+        if row["storage_provider"] != "postgresql":
+            issues.append(f"{unit}: STORAGE_SOURCE_PROVIDER is not postgresql")
+        if not row["material_dsn"] or not row["storage_dsn"]:
+            issues.append(f"{unit}: a provider DSN is missing")
+        if not row["identity_match"]:
+            issues.append(f"{unit}: provider DSN does not match MC_AUTHORITY_POSTGRES_DSN")
+    if not authority_fingerprint:
+        issues.append("MC_AUTHORITY_POSTGRES_DSN is missing")
+    migration_dsn = os.environ.get("MC_MIGRATION_POSTGRES_DSN", "").strip()
+    if migration_dsn and hashlib.sha256(migration_dsn.encode("utf-8")).hexdigest() != authority_fingerprint:
+        issues.append("MC_MIGRATION_POSTGRES_DSN does not match MC_AUTHORITY_POSTGRES_DSN")
+    ok = bool(units) and not issues
+    return {"ok": ok, "supported": True, "units": units, "issues": issues,
+            "error": "" if ok else "; ".join(issues[:6])}
 
 def run_authority_preflight(data_dir: Path) -> dict:
     """Recompute U1/U2/U3 cutover evidence before the code switch."""

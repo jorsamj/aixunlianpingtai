@@ -760,21 +760,33 @@ def test_authority_cutover_refuses_before_writes_when_capabilities_are_incomplet
     with pytest.raises(UpgradeRefused, match="BUSINESS_CAPABILITY_NOT_READY"):
         upgrade_tool.run_authority_cutover(tmp_path, operator="ops", reason="migration")
 
-def test_service_provider_report_requires_both_units_on_postgresql(monkeypatch):
+def test_service_provider_report_requires_matching_provider_identities(monkeypatch):
     from types import SimpleNamespace
 
+    monkeypatch.setenv("MC_AUTHORITY_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.delenv("MC_MIGRATION_POSTGRES_DSN", raising=False)
     monkeypatch.setattr(upgrade_tool.shutil, "which", lambda _name: "/usr/bin/systemctl")
+    healthy = (
+        "MATERIAL_STORE_PROVIDER=postgresql MC_MATERIAL_POSTGRES_DSN=postgresql://db/app "
+        "STORAGE_SOURCE_PROVIDER=postgresql STORAGE_SOURCE_POSTGRES_DSN=postgresql://db/app"
+    )
     monkeypatch.setattr(
         upgrade_tool.subprocess, "run",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=0,
-            stdout="MATERIAL_STORE_PROVIDER=postgresql MC_MATERIAL_POSTGRES_DSN=postgresql://db/app",
-            stderr="",
-        ),
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=healthy, stderr=""),
     )
     report = upgrade_tool.service_provider_report()
-    assert report["ok"] is True
+    assert report["ok"] is True, report
     assert len(report["units"]) == 2
+
+    other_db = healthy.replace("STORAGE_SOURCE_POSTGRES_DSN=postgresql://db/app",
+                               "STORAGE_SOURCE_POSTGRES_DSN=postgresql://db/other")
+    monkeypatch.setattr(
+        upgrade_tool.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=other_db, stderr=""),
+    )
+    mismatch = upgrade_tool.service_provider_report()
+    assert mismatch["ok"] is False
+    assert any("does not match" in issue for issue in mismatch["issues"])
 
     monkeypatch.setattr(
         upgrade_tool.subprocess, "run",
