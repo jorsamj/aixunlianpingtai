@@ -208,3 +208,35 @@ def test_task_input_admission_rejects_changed_and_deleting_material(tmp_path):
         assert deleting.value.code == "MATERIAL_DELETE_IN_PROGRESS"
     finally:
         _cleanup()
+
+def test_pg_lifecycle_fence_serializes_concurrent_writes(tmp_path):
+    import threading
+    import time
+
+    from platform_core.material_repository import material_annotation_lifecycle_fence
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        repository = PostgresMaterialRepository(project, DSN)
+        done = threading.Event()
+
+        def writer():
+            repository.upsert({"id": "fence-1", "object_key": "uploads/f.jpg",
+                               "original_name": "f.jpg", "processing_status": "processed"})
+            done.set()
+
+        with material_annotation_lifecycle_fence(project):
+            thread = threading.Thread(target=writer, daemon=True)
+            thread.start()
+            time.sleep(0.3)
+            assert not done.is_set(), "PG write must wait for the lifecycle fence"
+        thread.join(5)
+        assert done.is_set()
+        assert repository.get("fence-1") is not None
+    finally:
+        _cleanup()
