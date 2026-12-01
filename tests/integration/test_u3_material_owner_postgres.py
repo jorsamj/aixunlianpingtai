@@ -149,6 +149,12 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         with pytest.raises(ValueError):
             repository.mutate_ids(["m1"], rename)
 
+        first_page = repository.iter_filtered_ids({}, limit=2)
+        assert len(first_page.items) == 2 and first_page.total == 3
+        assert first_page.next_cursor
+        second_page = repository.iter_filtered_ids({}, cursor=first_page.next_cursor, limit=2)
+        assert len(second_page.items) == 1
+
         removed = repository.remove(["m3"])
         assert [row["id"] for row in removed] == ["m3"]
         assert removed[0]["original_name"] == "other.jpg"

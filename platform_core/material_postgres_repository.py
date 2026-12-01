@@ -447,6 +447,32 @@ class PostgresMaterialRepository:
             connection.commit()
         return result
 
+    def iter_filtered_ids(self, filters=None, cursor: str | None = None, limit: int = 500, *, include_total: bool = True):
+        from .material_repository import MaterialIdPage, _decode_cursor, _encode_cursor
+
+        selected = MaterialFilters.from_mapping(filters)
+        bounded = max(1, min(500, int(limit)))
+        clauses, params = self._filters(selected)
+        if cursor:
+            created_at, image_id = _decode_cursor(cursor)
+            clauses.append("(m.created_at > %s OR (m.created_at = %s AND m.id > %s))")
+            params.extend([created_at, created_at, image_id])
+        with closing(self._connect()) as connection, connection.cursor() as connection_cursor:
+            connection_cursor.execute(
+                f"SELECT m.id, m.created_at FROM {SCHEMA}.material m WHERE " + " AND ".join(clauses)
+                + " ORDER BY m.created_at, m.id LIMIT %s",
+                [*params, bounded + 1],
+            )
+            rows = connection_cursor.fetchall()
+        visible = rows[:bounded]
+        next_cursor = None
+        if len(rows) > bounded and visible:
+            next_cursor = _encode_cursor(str(visible[-1]["created_at"]), str(visible[-1]["id"]))
+        return MaterialIdPage(
+            items=[str(row["id"]) for row in visible], next_cursor=next_cursor,
+            total=self.count_filtered(selected) if include_total else -1,
+        )
+
     def processing_status_counts(self, storage_source_ids: Sequence[str] | None = None) -> dict[str, int]:
         """Revision-keyed material summary counters, filtered exactly like SQLite."""
         sources = tuple(sorted({str(item) for item in (storage_source_ids or ()) if str(item)}))

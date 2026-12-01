@@ -121,6 +121,12 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
                 review_evidence={"reviewed_label_codes": ["fire"]},
             )
 
+        summary = repository.training_ground_truth_summary(["m1"])
+        assert summary["eligible_ids"] == ["m1"]
+        assert summary["box_count"] >= 1
+        assert summary["label_counts"]["fire"] >= 1
+        assert summary["revision"] == repository.current_revision()
+
         with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO w3_material_gt.task_negative_confirmation"
@@ -183,6 +189,9 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
         receipts = repository.candidate_commit_receipts("task-proof", "d" * 64, ["m2"])
         assert receipts["m2"]["expected_version"] == 1
         assert receipts["m2"]["version"] == 1
+        summary = repository.training_ground_truth_summary(["m1", "m2"])
+        assert set(summary["eligible_ids"]) == {"m1", "m2"}
+        assert summary["label_counts"]["fire"] >= 2
         with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
             cursor.execute(
                 "SELECT COUNT(*) FROM w3_material_gt.annotation_candidate_commit "

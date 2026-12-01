@@ -495,6 +495,45 @@ class PostgresAnnotationRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def training_ground_truth_summary(self, image_ids=None) -> dict[str, Any]:
+        ids = None
+        if image_ids is not None:
+            ids = list(dict.fromkeys(self._id(value) for value in image_ids if str(value)))
+            if len(ids) > 100000:
+                raise ValueError("training ground-truth summary is limited to 100000 image ids")
+        scope = " AND image_id = ANY(%s)" if ids is not None else ""
+        params: list[Any] = [self.project_id, *([ids] if ids is not None else [])]
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT image_id, "
+                "COALESCE(SUM(CASE WHEN annotation_state='annotated' THEN box_count ELSE 0 END),0) AS box_count, "
+                "MAX(CASE WHEN annotation_state='confirmed_empty' AND scope_ref=1 THEN 1 ELSE 0 END) AS confirmed_empty "
+                f"FROM {SCHEMA}.annotation_label_reference WHERE project_id=%s" + scope
+                + " GROUP BY image_id "
+                "HAVING COALESCE(SUM(CASE WHEN annotation_state='annotated' THEN box_count ELSE 0 END),0) > 0 "
+                "OR MAX(CASE WHEN annotation_state='confirmed_empty' AND scope_ref=1 THEN 1 ELSE 0 END) = 1 "
+                "ORDER BY image_id",
+                params,
+            )
+            rows = cursor.fetchall()
+            cursor.execute(
+                f"SELECT label_code, COUNT(DISTINCT image_id) AS image_count "
+                f"FROM {SCHEMA}.annotation_label_reference WHERE project_id=%s "
+                "AND annotation_state='annotated' AND box_count > 0 "
+                "AND label_code <> '' AND label_code <> '*'" + scope
+                + " GROUP BY label_code ORDER BY label_code",
+                params,
+            )
+            label_rows = cursor.fetchall()
+        eligible = [str(row["image_id"]) for row in rows]
+        return {
+            "revision": self.current_revision(),
+            "eligible_ids": eligible,
+            "eligible_count": len(eligible),
+            "box_count": sum(int(row["box_count"] or 0) for row in rows),
+            "label_counts": {str(row["label_code"]): int(row["image_count"] or 0) for row in label_rows},
+        }
+
     def remove(self, image_ids) -> None:
         ids = list(dict.fromkeys(self._id(value) for value in image_ids))
         if not ids:
