@@ -440,3 +440,51 @@ B5 15 项验收矩阵、P0-C C1–C4、D0 只读设计。
 
 定向：`tests/unit/test_external_conversion_imports.py` 5 passed；`vue-tsc --noEmit` exit 0。
 限制：所有证据为本地定向/结构证据，GitHub CI 仍 `CI_PENDING`；真实新畅联/OSS 未验证。
+
+## 11. D0 版本退役只读设计（未实现任何删除能力）
+
+### 11.1 只读核验结论（当前代码，`012a7fdd` 时点）
+
+| 事实 | 位置 | 含义 |
+|---|---|---|
+| 外部版本退役被 409 拦截 | `algorithm_catalog_service._safe_launch_reject_external_version_retirement()` L795，作用于 `v12_delete_version`(L816) 与 `v12_rollback_version`(L864) | 现状即产品保护，不得直接删除该保护 |
+| 远端删除早于本地操作持久化 | `algorithms.rollback_algorithm_version()`：`remote_delete(...)` 在构造 `operation` 之前 | **D0 的核心缺陷**：远端已删、本地未记录，无恢复凭据 |
+| 版本操作记录仍是算法聚合内的数组 | `algorithm_sql_store` L1094：`payload["version_operations"]` 随版本事务同提交 | 可复用为载体，但当前没有"先写意图再删远端"的入口 |
+| 本地清理已具备部分能力 | `_cleanup_algorithm_version_artifacts()`：`purge_version()`（OSS 对象先删后删行）、发布记录删除、版本目录删除、转换产物退役 | 清理顺序可恢复（失败保留 cleanup_pending） |
+| 外部版本 ID 解析已正确 | `delete_version_for_rollback()`：publication → `external_algo_version_id`，缺失时按 name/no/analysis 反查，歧义 409 | 不是"用本地 ID 冒充外部 ID" |
+
+### 11.2 已确认产品规则（不再询问）
+
+回退 V5→V3：保留 V3、V4；退役 V5；同步处理新畅联 V5 及其 Weight；清理本平台 V5 专属 OSS/Artifact/下载缓存/转换产物；保留训练/报告/转换历史/发布/审计；共享与未知归属资产一律不动。仍待确认的只有：新畅联删除的级联语义、是否物理删除外部 OSS、线上部署引用如何核验、如何证明删除完成。
+
+### 11.3 退役操作合同（设计）
+
+复用 `version_operations` 作为持久化载体，不新建调度系统：
+`operation_id / project_id / algorithm_id / provider / connection_fingerprint / external_product_id / external_analysis_id / current_version_id / target_version_id / retired_version_id / external_algo_version_id / weight_ids[] / artifact_ids[] / object_keys[] / local_paths[] / expected_current_version_id / stage / last_result / retry_count / remote_delete_evidence / local_switch_evidence / asset_cleanup_evidence / created_at / updated_at`。
+
+阶段（可按需裁剪）：`PREFLIGHT → PREPARED → REMOTE_RETIRE_PENDING → REMOTE_RETIRED | REMOTE_RETIRE_UNKNOWN → LOCAL_SWITCH_PENDING → LOCAL_SWITCHED → ASSET_CLEANUP_PENDING → COMPLETED | FAILED_RETRYABLE | BLOCKED`。
+
+关键顺序（修正当前缺陷）：**持久化意图 → 远端删除 → 读回确认 → 本地 CAS 切换 → 资产清理**。远端超时先查询；仅当远端确认不存在才推进，否则保持 `REMOTE_RETIRE_UNKNOWN` 并禁止重复删除。
+
+### 11.4 远端合同（以 Apifox + 现有 client 为准）
+
+`GET /internal/algorithm/algorithm-version/remove/{algoVersionIds}`（文档称级联删除该版本全部权重）；`GET /internal/algorithm/algorithm-weight/remove/{weightIds}` 仅作补偿；`listByProduct` 读回确认。删除后必须验证：目标 algoVersionId 不存在、其他版本仍在、对应 Weight 不再返回、product/analysis 身份正确。HTTP 200 不作为删除证明。**新畅联 OSS 物理删除语义未证实，设计上不得宣称文件已删除。**
+
+### 11.5 共享资产与缓存（设计）
+
+- 删除前按 Artifact `object_key` 与 sha256 反查其他版本/算法/项目引用；有引用只解除本版本引用。
+- 下载缓存 `external_weight_downloads/<scope>/<weight_id>/<content_key>` 按「是否仍被任一 Artifact/版本/活动任务引用」判定；共享即保留。
+- 冻结任务引用的文件不删（沿用 `_version_cleanup_snapshot` 与活动任务检查）。
+- SQLite 与 PostgreSQL 必须同合同：新字段（若需）先证明现有 `version_operations` 不足，两库同步实现 + 合同测试，不做生产迁移。
+
+### 11.6 防重建（设计）
+
+退役完成后写入 tombstone（复用 `version_operations` 的 `COMPLETED` + `retired_external_version_id` 作为查询依据）：`sync_external_history()` 对 tombstone 中的外部版本不创建有效版本、只记 `retired_observed`；旧下载/发布回执不得重新激活；用户显式重建需新操作身份。
+
+### 11.7 分阶段计划与验收（未开始）
+
+D1 预检与快照 → D2 持久化意图 → D3 远端删除与读回 → D4 本地 CAS → D5 OSS/Artifact 清理 → D6 缓存回收 → D7 历史保留与产物退役 → D8 防重建 → D9 故障注入（12 项）→ D10 前端增量 → D11 API/权限 → D12 双库合同。
+
+每阶段独立验收；**在本轮与后续 P0-B/P0-C 未验收前，409 保持，不得实现删除**。
+
+状态：仅设计，未修改任何删除路径、未调用真实接口、未解除 409。
