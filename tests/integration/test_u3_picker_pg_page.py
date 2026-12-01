@@ -23,7 +23,7 @@ if not DSN:
 
 from platform_core.annotation_postgres_repository import PostgresAnnotationRepository  # noqa: E402
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
-from platform_core.training_material_picker_pg import picker_page  # noqa: E402
+from platform_core.training_material_picker_pg import picker_page, selection_summary  # noqa: E402
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
 PROJECT_ID = "u3-picker-page"
@@ -79,6 +79,26 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
             materials, annotations, limit=1, page=1, labels=["fire"], filters={},
         )
         assert page["total"] == 2 and page["has_next"] is True and len(page["items"]) == 1
+
+        summary = selection_summary(materials, annotations, ["m1", "m2", "absent"])
+        assert summary["requested_count"] == 3
+        assert summary["matched_count"] == 2
+        assert summary["missing_image_ids"] == ["absent"]
+        assert summary["eligible_count"] == 2
+        assert summary["pending_annotation_count"] == 0
+        assert summary["label_counts"]["fire"] == 2
+        assert summary["annotation_revision"] == annotations.current_revision()
+
+        first = picker_page(
+            materials, annotations, limit=1, labels=["fire"], filters={}, sort_order="oldest",
+        )
+        assert [item["id"] for item in first["items"]] == ["m1"]
+        assert first["next_cursor"]
+        second = picker_page(
+            materials, annotations, limit=1, labels=["fire"], filters={},
+            sort_order="oldest", cursor=first["next_cursor"],
+        )
+        assert [item["id"] for item in second["items"]] == ["m2"]
 
         import platform_core.training_material_picker_api as picker_api
 

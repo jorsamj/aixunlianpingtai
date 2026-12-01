@@ -1007,6 +1007,12 @@ def _selection_summary(
     include_pool_totals: bool = True,
 ) -> dict:
     """Aggregate selected-material facts while formal GT stays Annotation-owned."""
+    if repository.__class__.__name__ == "PostgresMaterialRepository":
+        from .training_material_picker_pg import selection_summary as _pg_selection_summary
+
+        return _pg_selection_summary(
+            repository, annotations, image_ids, include_pool_totals=include_pool_totals,
+        )
     start_material_revision = repository.current_revision()
     start_annotation_revision = annotations.current_revision()
     with closing(observe_connection(connect_sqlite(repository.path, timeout=30))) as database:

@@ -178,7 +178,18 @@ def picker_page(
             )
             params.append(algorithm_id)
 
+    cursor_created = cursor_id = None
+    if cursor:
+        from .material_repository import _decode_cursor
+
+        cursor_created, cursor_id = _decode_cursor(cursor)
     direction = "DESC" if descending else "ASC"
+    if cursor_created is not None:
+        operator = "<" if descending else ">"
+        clauses.append(
+            f"(m.created_at {operator} %s OR (m.created_at = %s AND m.id {operator} %s))"
+        )
+        params.extend([cursor_created, cursor_created, cursor_id])
     order = f"ORDER BY m.created_at {direction}, m.id {direction}"
     where = " WHERE " + " AND ".join(clauses)
     import psycopg
@@ -219,12 +230,99 @@ def picker_page(
             rows = db.fetchall()
         connection.commit()
     visible = rows[:bounded]
+    next_cursor = None
+    if len(rows) > bounded and visible:
+        from .material_repository import _encode_cursor
+
+        last = visible[-1]
+        next_cursor = _encode_cursor(str(last["created_at"]), str(last["id"]))
     return {
         "items": [material_from_postgres(row) for row in visible],
+        "next_cursor": next_cursor,
         "total": total,
         "has_next": len(rows) > bounded,
         "material_revision": repository.current_revision(),
         "annotation_revision": annotation_revision,
         "negative_confirmation_revision": confirmation_revision,
         "negative_pool_revision": pool_revision,
+    }
+
+
+def selection_summary(repository, annotations, image_ids, *, include_pool_totals: bool = True) -> dict[str, Any]:
+    """Same selection summary contract as the SQLite page, over PostgreSQL."""
+    from .training_material_picker_api import _validated_positive_training_label_codes
+
+    start_material_revision = repository.current_revision()
+    start_annotation_revision = annotations.current_revision()
+    ids = _normalize(image_ids)
+    project_id = str(getattr(repository, "project_id", "") or "")
+    dsn = str(getattr(repository, "dsn", "") or "")
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with closing(psycopg.connect(dsn, row_factory=dict_row)) as connection:
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        with connection.cursor() as db:
+            db.execute(
+                f"SELECT COUNT(m.id) AS matched_count, "
+                "COALESCE(SUM(CASE WHEN m.processing_status='processed' THEN 1 ELSE 0 END),0) AS selectable_count, "
+                "COALESCE(SUM(CASE WHEN m.processing_status='processed' THEN m.size_bytes ELSE 0 END),0) AS selectable_size_bytes "
+                "FROM unnest(%s::text[]) AS r(id) "
+                f"LEFT JOIN {SCHEMA}.material m ON m.project_id=%s AND m.id=r.id",
+                (ids, project_id),
+            )
+            row = db.fetchone()
+            db.execute(
+                f"SELECT m.id, m.size_bytes FROM unnest(%s::text[]) AS r(id) "
+                f"JOIN {SCHEMA}.material m ON m.project_id=%s AND m.id=r.id "
+                "WHERE m.processing_status='processed' ORDER BY m.id",
+                (ids, project_id),
+            )
+            processed_rows = db.fetchall()
+            db.execute(
+                f"SELECT r.id FROM unnest(%s::text[]) AS r(id) "
+                f"LEFT JOIN {SCHEMA}.material m ON m.project_id=%s AND m.id=r.id "
+                "WHERE m.id IS NULL ORDER BY r.id",
+                (ids, project_id),
+            )
+            missing_ids = [str(item["id"]) for item in db.fetchall()]
+        connection.commit()
+    processed_ids = [str(item["id"]) for item in processed_rows]
+    size_by_id = {str(item["id"]): max(0, int(item["size_bytes"] or 0)) for item in processed_rows}
+    truth = annotations.training_ground_truth_summary(processed_ids)
+    eligible_ids = set(str(value) for value in truth["eligible_ids"])
+    selectable_count = int(row["selectable_count"] or 0)
+    label_counts = dict(truth["label_counts"])
+    positive_label_codes = _validated_positive_training_label_codes(
+        repository, annotations, processed_ids, list(label_counts),
+    )
+    selectable_total = eligible_total = None
+    if include_pool_totals:
+        # Whole-project pool totals are a SQLite-side cache in the legacy page.
+        # PostgreSQL reports them as unknown rather than fabricating a count from
+        # a different predicate; the caller distinguishes None from zero.
+        selectable_total = eligible_total = None
+    if (repository.current_revision(), annotations.current_revision()) != (
+            start_material_revision, start_annotation_revision) or int(truth["revision"]) != start_annotation_revision:
+        raise ValueError("素材或正式标注在汇总期间已变化，请重新读取")
+    return {
+        "requested_count": len(ids),
+        "matched_count": int(row["matched_count"] or 0),
+        "missing_image_ids": missing_ids,
+        "selectable_count": selectable_count,
+        "eligible_count": len(eligible_ids),
+        "pending_annotation_count": max(0, selectable_count - len(eligible_ids)),
+        "box_count": int(truth["box_count"] or 0),
+        "size_bytes": sum(size_by_id.get(image_id, 0) for image_id in eligible_ids),
+        "selectable_size_bytes": int(row["selectable_size_bytes"] or 0),
+        "label_codes": list(label_counts),
+        "positive_label_codes": positive_label_codes,
+        "label_counts": label_counts,
+        "selectable_total": selectable_total,
+        "eligible_total": eligible_total,
+        "pending_annotation_total": (
+            max(0, selectable_total - eligible_total)
+            if selectable_total is not None and eligible_total is not None else None
+        ),
+        "annotation_revision": max(int(truth["revision"]), int(start_annotation_revision)),
     }
