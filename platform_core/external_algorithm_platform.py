@@ -3839,6 +3839,20 @@ class ExternalAlgorithmPlatformService:
     def _weight_key(entry: Mapping[str, Any]) -> str:
         return f"{entry.get('algorithm_id')}::{entry.get('version_id')}::{entry.get('weight_id')}"
 
+
+    @staticmethod
+    def _weight_lane_turn(checkpoint_path: Path) -> int:
+        try:
+            document = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(document, Mapping):
+            return 0
+        try:
+            return int(document.get("lane_turn") or 0)
+        except (TypeError, ValueError):
+            return 0
+
     @staticmethod
     def _weight_failure_counts(checkpoint_path: Path, project_id: str) -> Dict[str, int]:
         """Persisted per-content failure memory, used only to order retries.
@@ -3914,7 +3928,14 @@ class ExternalAlgorithmPlatformService:
         # download work never starves registration for a whole run.
         failures = self._weight_failure_counts(checkpoint_path, project_id)
         downloads.sort(key=lambda item: failures.get(self._weight_identity(item), 0))
+        uploads.sort(key=lambda item: failures.get(self._weight_identity(item), 0))
         download_budget = max(0, budget - min(len(uploads), max(1, budget // 2)))
+        if budget <= 1 and uploads and downloads:
+            # One slot and two runnable lanes: alternate them across batches so
+            # neither a failing download nor a failing archive owns the lane.
+            lane_turn = self._weight_lane_turn(checkpoint_path)
+            download_budget = 0 if lane_turn % 2 == 0 else 1
+            summary["_lane_turn"] = lane_turn + 1
         processed_downloads = 0
         for entry in downloads:
             if should_cancel is not None and should_cancel():
@@ -4038,6 +4059,7 @@ class ExternalAlgorithmPlatformService:
             "project_id": str(project_id),
             "updated_at": utc_now(),
             "failures": dict(summary.get("_failures") or {}),
+            "lane_turn": int(summary.get("_lane_turn") or self._weight_lane_turn(path)),
             "summary": {key: summary[key] for key in (
                 "attempted", "downloaded", "failed", "storage_retried",
                 "storage_uploaded", "storage_failed", "remaining",

@@ -6,6 +6,7 @@ only class names/order and framework evidence.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -102,3 +103,45 @@ def inspect_pt_checkpoint(path: str | Path, *, timeout: int = 90) -> dict[str, A
         "task": str(payload.get("task") or ""),
         "yolo_version": str(payload.get("yolo_version") or ""),
     }
+
+
+def verify_checkpoint_bytes(
+    path: str | Path,
+    *,
+    expected_sha256: Any,
+    expected_size_bytes: Any,
+    subject: str = "外部 PT",
+) -> dict[str, Any]:
+    """Prove the file is exactly the bytes a prior verification covered.
+
+    Pure byte identity: it never imports Torch and never loads the checkpoint, so
+    it is safe for the control plane and cheap enough for a one-shot admission.
+    """
+    digest = str(expected_sha256 or "").strip().lower()
+    try:
+        expected_size = int(expected_size_bytes or 0)
+    except (TypeError, ValueError):
+        expected_size = 0
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        return {"ok": False, "error": f"{subject} 缺少有效的完整 SHA256 证据，不能作为训练或转换源"}
+    if expected_size <= 0:
+        return {"ok": False, "error": f"{subject} 缺少有效文件大小证据，不能作为训练或转换源"}
+    candidate = Path(path).expanduser()
+    if not candidate.is_file():
+        return {"ok": False, "error": f"{subject} 文件不存在，不能作为训练或转换源"}
+    try:
+        actual_size = int(candidate.stat().st_size)
+    except OSError as error:
+        return {"ok": False, "error": f"{subject} 文件不可读：{error}"}
+    if actual_size != expected_size:
+        return {"ok": False, "error": f"{subject} 文件大小与安全验证记录不一致，不能作为训练或转换源"}
+    computed = hashlib.sha256()
+    try:
+        with candidate.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                computed.update(chunk)
+    except OSError as error:
+        return {"ok": False, "error": f"{subject} 文件不可读：{error}"}
+    if computed.hexdigest() != digest:
+        return {"ok": False, "error": f"{subject} 文件摘要与安全验证记录不一致，不能作为训练或转换源"}
+    return {"ok": True, "error": "", "sha256": digest, "size_bytes": actual_size}

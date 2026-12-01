@@ -1,6 +1,12 @@
 # AI 开发接续入口
 
 
+> **2026-12-01 / P0-A 第六轮收口**：修复 Remote Conversion Runtime 的 imported-PT fixture（补真实
+> SHA/size）；新增 `verify_checkpoint_bytes()` 并让训练与转换共用同一字节安全合同；归档 lane 也按
+> 内容身份失败次数排序，budget=1 时按持久化 `lane_turn` 在下载/归档间交替；Handler 恢复证据对
+> 新格式要求 request 摘要与 demand revision 严格相等，仅无这两个字段的旧结果走 legacy 兼容。
+> 定向 213 passed。CI 待核验；真实环境未验证；P0-B/C/D 未启动。
+
 > **2026-12-01 / G0-G2 收口（本批）**：纠正 `746253a4` 误提交的三份受保护文档（`git rm
 > --cached` + `.gitignore` 精确规则，历史保留不重写）；修复 G1 的过时测试注入（
 > `open_annotation_repository`）；G2-1 同步保留全部本地资产证据并在内容变化时失效旧资格、

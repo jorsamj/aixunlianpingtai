@@ -410,6 +410,19 @@ class ConversionManagementService:
             raise ValueError(
                 "该外部 PT 尚未通过平台安全验证，不能作为转换源"
             )
+        if (
+            version
+            and str(version.get("pretrained_eligible")) in {"True", "true", "1"}
+            and not (version.get("job_id") or version.get("stored_path"))
+        ):
+            from platform_core.pt_model_inspection import verify_checkpoint_bytes
+            check = verify_checkpoint_bytes(
+                str(version.get("pretrained_model_path") or ""),
+                expected_sha256=version.get("pretrained_sha256"),
+                expected_size_bytes=version.get("pretrained_size_bytes"),
+            )
+            if not check["ok"]:
+                raise ValueError(check["error"])
         return project_current_version(algorithm), version
 
     def v39_deploy_source_models(self, project_id: str):

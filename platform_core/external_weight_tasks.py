@@ -220,17 +220,25 @@ class ExternalWeightDownloadHandler:
             return "external weight partial result has no reason"
         if terminal == TaskStatus.PARTIAL_SUCCESS.value and not any(numeric.values()):
             return "external weight result claims partial success without a reported gap"
-        recorded_request_digest = str(result.get("request_sha256") or "")
-        if recorded_request_digest:
-            if request_digest and recorded_request_digest != request_digest:
+        # Legacy evidence (neither field written) keeps its documented compatibility
+        # window; anything written in the new format must bind exactly.
+        new_format = "request_sha256" in result or "demand_revision" in result
+        if new_format:
+            recorded_digest = str(result.get("request_sha256") or "")
+            if not recorded_digest:
+                return "external weight result has no request document digest"
+            if not request_digest:
+                return "external weight recovery cannot recompute the request digest"
+            if recorded_digest != request_digest:
                 return "external weight result was produced from a different request document"
-        elif int(result.get("demand_revision") or 0) or demand_revision:
-            # Only a legacy result (no request digest and no demand revision) may
-            # skip the request-content binding.
-            return "external weight result has no request document digest"
-        recorded_revision = int(result.get("demand_revision") or 0)
-        if demand_revision and recorded_revision and recorded_revision != demand_revision:
-            return "external weight result belongs to another demand revision"
+            if "demand_revision" not in result:
+                return "external weight result has no demand revision"
+            try:
+                recorded_revision = int(result.get("demand_revision"))
+            except (TypeError, ValueError):
+                return "external weight result has an invalid demand revision"
+            if recorded_revision != int(demand_revision):
+                return "external weight result belongs to another demand revision"
         return ""
 
     @staticmethod

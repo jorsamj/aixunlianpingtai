@@ -13,7 +13,7 @@ def test_conversion_sources_include_verified_pretrained_pt(tmp_path: Path):
         list_algorithms_internal=lambda _project: [{
             "id": "a1", "name": "Imported", "current_version_id": "",
             "versions": [{
-                "id": "v1", "version_name": "v1", "pretrained_model_path": str(checkpoint),
+                "id": "v1", "version_name": "v1", "pretrained_model_path": str(checkpoint), "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size,
                 "pretrained_eligible": True, "pretrained_ready": True, "model_name": "history.pt",
             }],
         }],
@@ -33,7 +33,7 @@ def test_deploy_source_resolution_uses_pretrained_path(tmp_path: Path, monkeypat
     checkpoint = tmp_path / "history.pt"
     checkpoint.write_bytes(b"pt")
     algorithm = {"id": "a1", "name": "Imported", "current_version_id": ""}
-    version = {"id": "v1", "version_name": "v1", "pretrained_model_path": str(checkpoint), "model_name": "history.pt"}
+    version = {"id": "v1", "version_name": "v1", "pretrained_model_path": str(checkpoint), "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size, "model_name": "history.pt"}
     monkeypatch.setattr(app_module, "_deploy_selected_algorithm_version", lambda *_args: (algorithm, version))
     row = app_module._resolve_deploy_source("p1", "version::a1::v1")
     assert row["path"] == str(checkpoint)

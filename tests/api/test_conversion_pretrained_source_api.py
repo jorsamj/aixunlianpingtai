@@ -13,7 +13,7 @@ def test_conversion_source_api_lists_verified_pretrained_pt(client):
         "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
         "current_version_id": "", "versions": [{
             "id": "v1", "version_name": "v1", "pretrained_eligible": True, "pretrained_ready": True,
-            "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics",
+            "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics", "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size,
         }],
     }])
     response = client.get(f"/api/v39/projects/{project['id']}/deploy/source-models")

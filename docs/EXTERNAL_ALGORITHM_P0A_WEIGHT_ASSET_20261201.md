@@ -261,7 +261,22 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 - Handler：result 增记 `request_sha256`（请求文档规范化摘要）与 `demand_revision`；恢复时校验请求文档摘要、revision 与 checkpoint/result 摘要一致性，缺失且非 legacy 形态即 fail-closed。
 
 定向：`test_external_weight_tasks` + `test_external_algorithm_platform` 165 passed；`test_training_label_contract` 38 passed。
-**未补**：跨批次失败累计与「demand 写入失败后仍可恢复」两条新增定向测试。
+**已补（见下条）**：跨批次失败累计与「demand 写入失败后仍可恢复」两条定向测试。
 - 新增定向测试：跨批次失败计数只按同一内容身份累计（新内容从 0 起）；
   demand 写入失败时不推进消费水位，恢复写入能力后同一回执仍被补偿一次。
 - 未补：下载/归档同批公平的端到端断言（现有 budget=1 排序测试与失败计数测试覆盖其两半）。
+
+### 第六轮：CI 修复与剩余合同收口
+
+| 事项 | 状态 | 实际内容 |
+|---|---|---|
+| Remote Conversion Runtime `imported-pt-onnx` | 已修复（待 CI） | 四个 imported-PT fixture 补真实 `pretrained_sha256`/`pretrained_size_bytes`；未放宽安全条件、未跳过真实 ONNX 转换 |
+| PT 安全合同统一 | 已实现 | 新增 `pt_model_inspection.verify_checkpoint_bytes()`（纯字节校验，不加载 Torch）；训练 `_iteration_base()` 与转换 `_deploy_selected_algorithm_version()` 共用同一合同；列表浏览不重算 SHA |
+| 归档公平 | 已实现 | `uploads` 也按内容身份失败次数排序；`budget<=1` 且两条 lane 都有工作时按持久化 `lane_turn` 交替，档案不会被长期阻塞 |
+| Handler 恢复证据 | 已实现（收紧） | 新格式（含 `request_sha256` 或 `demand_revision`）必须精确绑定：请求摘要非空且相等、revision 必须存在且严格相等；仅**完全没有**这两个字段的旧结果走 legacy 兼容路径 |
+
+测试：`test_external_algorithm_platform` / `test_external_weight_tasks` / `test_training_label_contract` /
+`test_conversion_pretrained_source` / `test_conversion_pretrained_source_api` / `test_conversion_imported_pt_run` /
+`test_pt_model_inspection` 共 213 passed（新增 `test_budget_one_advances_both_the_download_and_archive_lanes`）。
+
+尚未验证：本轮的 GitHub Actions；真实新畅联、真实 OSS、GPU、生产均未验证。

@@ -14,7 +14,7 @@ def test_imported_pt_can_be_resolved_for_onnx_conversion(client):
         "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
         "current_version_id": "", "versions": [{
             "id": "v1", "version_name": "v1", "pretrained_eligible": True, "pretrained_ready": True,
-            "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics",
+            "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics", "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size,
             "artifact_verified": True, "label_schema": [{"code": "fire", "class_id": 0}],
             "model_input_contract": {},
         }],

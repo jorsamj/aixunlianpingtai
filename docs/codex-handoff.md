@@ -5724,3 +5724,12 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
   `open_annotation_repository`），仅改测试。
 - G2 `bf2a141f`：G2-1 同步证据保留与内容变化失效；G2-2 PT 准入绑定 SHA/size；
   G2-4 复用/补登记/重试统一远端身份 CAS。**G2-3、G2-5 未完成**。
+
+### 2026-12-01 第六轮收口
+
+- 修复 Remote Conversion Runtime `imported-pt-onnx`：fixture 补真实 `pretrained_sha256`/
+  `pretrained_size_bytes`，未跳过真实 ONNX 转换与资产登记断言。
+- `pt_model_inspection.verify_checkpoint_bytes()` 成为训练与转换共用的字节安全合同。
+- 归档 lane 失败排序 + `lane_turn` 交替，budget=1 时下载与归档都能推进。
+- 恢复证据：新格式必须严格绑定 request 摘要与 demand revision。
+- 专项文档第五轮自相矛盾已纠正；定向 213 passed；CI 与真实环境未验证。

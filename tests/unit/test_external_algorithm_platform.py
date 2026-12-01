@@ -3876,3 +3876,70 @@ def test_a_failed_demand_write_does_not_advance_the_consumed_watermark(tmp_path)
         assert service.read_download_demand("p") is not None
     finally:
         server.shutdown()
+
+
+def test_budget_one_advances_both_the_download_and_archive_lanes(tmp_path):
+    bad = b"bad-lane" * 10
+    good = b"good-lane" * 10
+    up = b"archived-lane" * 10
+    server, base, _state = _weight_bytes_server({"/bad.pt": bad, "/good.pt": good})
+    try:
+        data, _path, repository, algorithm_id = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-bad", "bad.pt", sha=hashlib.sha256(bad).hexdigest(),
+                            size=len(bad), url=base + "/bad.pt"),
+            _foreign_weight("w-good", "good.pt", sha=hashlib.sha256(good).hexdigest(),
+                            size=len(good), url=base + "/good.pt"),
+        ])
+        fake = _FakeModelService(upload_ok=True)
+        # A weight that is already downloaded but whose archive must be retried.
+        local = data / "external_weight_downloads" / "local" / "up.pt"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(up)
+        up_sha = hashlib.sha256(up).hexdigest()
+        info = local.stat()
+        fake.repository.rows["art-up"] = {
+            "artifact_id": "art-up", "project_id": "p", "algorithm_id": algorithm_id,
+            "version_id": "v1", "target": "original", "chip_code": "",
+            "sha256": up_sha, "size_bytes": info.st_size, "storage_status": "FAILED",
+            "storage_error": "oss refused", "storage_source_id": "oss-main",
+            "object_key": "artifacts/training/up.pt", "source_path": str(local),
+        }
+        weights = repository.read_one(algorithm_id)["versions"][0]["external_weights"]
+        weights.append({
+            "weight_id": "w-up", "file_name": "up.pt", "file_sha256": up_sha,
+            "file_size": info.st_size, "download_status": "DOWNLOADED",
+            "local_path": str(local), "local_sha256": up_sha,
+            "local_verified_size": info.st_size, "local_verified_mtime_ns": info.st_mtime_ns,
+            "artifact_id": "art-up", "storage_status": "FAILED",
+        })
+        repository.patch_version(algorithm_id, "v1", {"external_weights": weights},
+                                 now="2026-01-04T00:00:00+00:00")
+        service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+        service._model_service = lambda: fake
+        original = service.__class__.download_weight
+
+        def download(**kwargs):
+            if kwargs["weight_id"] == "w-bad":
+                raise RuntimeError("this object is permanently refused")
+            return original(service, **kwargs)
+
+        service.download_weight = download
+        seen = {"retried": 0, "downloaded": 0}
+        for _ in range(4):
+            outcome = service.download_pending_weights(project_id="p", limit=1, allow_private=True)
+            seen["retried"] += int(outcome.get("storage_retried") or 0)
+            seen["downloaded"] += int(outcome.get("downloaded") or 0)
+        # With one slot per batch, the archive lane and the download lane both ran:
+        # neither a permanently failing download nor a pending archive owns it.
+        assert seen["retried"] >= 1
+        assert seen["downloaded"] >= 1
+        assert fake.retry_calls
+        import json as _json
+        failures = _json.loads(
+            (data / "external_weight_downloads" / "p.json").read_text(encoding="utf-8")
+        )["failures"]
+        bad_identity = "|".join((service._weight_cache_scope(), algorithm_id, "v1", "w-bad",
+                                 hashlib.sha256(bad).hexdigest()))
+        assert failures[bad_identity] >= 1
+    finally:
+        server.shutdown()
