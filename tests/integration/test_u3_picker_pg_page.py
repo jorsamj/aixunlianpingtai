@@ -62,7 +62,7 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
         annotations.upsert("m2", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
 
         page = picker_page(
-            materials, annotations, limit=10, page=1, labels=["fire"],
+            materials, annotations, include_payload=True, limit=10, page=1, labels=["fire"],
             filters={"dataset_id": "d1", "split": "train"},
         )
         assert [item["id"] for item in page["items"]] == ["m1"]
@@ -70,13 +70,13 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
         assert page["annotation_revision"] >= 1
 
         page = picker_page(
-            materials, annotations, limit=10, page=1, labels=["fire"],
+            materials, annotations, include_payload=True, limit=10, page=1, labels=["fire"],
             filters={"usage_excluded_image_ids": ["m1"]},
         )
         assert [item["id"] for item in page["items"]] == ["m2"]
 
         page = picker_page(
-            materials, annotations, limit=1, page=1, labels=["fire"], filters={},
+            materials, annotations, include_payload=True, limit=1, page=1, labels=["fire"], filters={},
         )
         assert page["total"] == 2 and page["has_next"] is True and len(page["items"]) == 1
 
@@ -100,12 +100,12 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
         assert summary["annotation_revision"] == annotations.current_revision()
 
         first = picker_page(
-            materials, annotations, limit=1, labels=["fire"], filters={}, sort_order="oldest",
+            materials, annotations, include_payload=True, limit=1, labels=["fire"], filters={}, sort_order="oldest",
         )
         assert [item["id"] for item in first["items"]] == ["m1"]
         assert first["next_cursor"]
         second = picker_page(
-            materials, annotations, limit=1, labels=["fire"], filters={},
+            materials, annotations, include_payload=True, limit=1, labels=["fire"], filters={},
             sort_order="oldest", cursor=first["next_cursor"],
         )
         assert [item["id"] for item in second["items"]] == ["m2"]
@@ -117,7 +117,7 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
             lambda *_args, **_kwargs: {"excluded_image_ids": ["m1"]},
         )
         page = picker_page(
-            materials, annotations, limit=10, page=1,
+            materials, annotations, include_payload=True, limit=10, page=1,
             filters={"__usage_sql_exclusion": {
                 "path": str(tmp_path / "tasks.sqlite3"), "algorithm_id": "alg-1",
                 "revision": "1", "role": "train", "include_train_history": True,

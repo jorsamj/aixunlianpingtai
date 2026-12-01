@@ -98,5 +98,19 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         body = summary.json()
         assert body["requested_count"] == 2 and body["matched_count"] == 2
         assert body["eligible_count"] == 1
+
+        freeze = client.post(base + "/selection-reference", json={
+            "algorithm_asset_id": "alg-1",
+        })
+        assert freeze.status_code == 200, freeze.text
+        receipt = freeze.json()
+        assert receipt.get("selection_ref")
+        membership = client.post(base + "/selection-membership", json={
+            "selection_ref": receipt["selection_ref"],
+            "algorithm_asset_id": "alg-1",
+            "image_ids": ["m1", "m2"],
+        })
+        assert membership.status_code == 200, membership.text
+        assert set(membership.json()["items"]) == {"m1", "m2"}
     finally:
         _cleanup()

@@ -739,6 +739,7 @@ def _gt_material_filter_page(
             repository, annotations, limit=limit, page=page, cursor=cursor,
             query=query, labels=labels, require_ground_truth=require_ground_truth,
             sort_order=sort_order, filters=filters, count_mode=count_mode,
+            include_payload=include_payload,
         )
     descending = sort_order == "newest"
     if page is not None and cursor:

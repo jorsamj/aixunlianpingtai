@@ -30,6 +30,7 @@ def picker_page(
     sort_order: str = "newest",
     filters: Mapping[str, Any] | None = None,
     count_mode: str = "exact",
+    include_payload: bool = False,
 ) -> dict[str, Any]:
     from .material_repository import material_from_postgres
 
@@ -236,8 +237,12 @@ def picker_page(
 
         last = visible[-1]
         next_cursor = _encode_cursor(str(last["created_at"]), str(last["id"]))
+    items = (
+        [material_from_postgres(row) for row in visible]
+        if include_payload else [str(row["id"]) for row in visible]
+    )
     return {
-        "items": [material_from_postgres(row) for row in visible],
+        "items": items,
         "next_cursor": next_cursor,
         "total": total,
         "has_next": len(rows) > bounded,
@@ -347,6 +352,7 @@ def role_page(
         page_data = picker_page(
             repository, annotations, limit=500, cursor=cursor, query=query,
             labels=labels, sort_order="oldest", filters=body, count_mode="deferred",
+            include_payload=True,
         )
         items = page_data["items"]
         if not items:
