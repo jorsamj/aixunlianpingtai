@@ -1,0 +1,186 @@
+# 新畅联历史权重同步、下载、资产入库与恢复闭环（P0-A）专项
+
+> 状态：P0-A `CI_PENDING`（代码候选 `59d0613b62b872d3ed6eff06938e9cec48f84f49`）
+> 分支：`feature/external-algorithm-publishing`｜VERSION：`42.24.592`（未改动）
+> 未启动：P0-B（外部 PT 训练基座）、P0-C（外部转换产物进转换历史）、P0-D（外部版本退役 Saga）。
+> 当前外部版本回退/删除的 HTTP 409 保护保持不动。
+> 未验证：真实新畅联同步/下载、真实 OSS 上传与删除、生产数据、真实 GPU。
+
+## 1. 需求（用户明确要求）
+
+1. 新畅联历史算法同步完成后应自动处理需要下载的 Weight，不必逐个点击；自动下载范围只包括
+   合格通用/可训练 PT 与已识别的部署转换文件（ONNX、RKNN、BModel、OM、Engine）。
+   未知用途、未知格式、辅助文件、ZIP/TAR 不自动下载、不解包。
+2. 无法证明文件角色、芯片映射或身份的 Weight：保留元数据、明确待核验状态，不猜测分类。
+3. 本平台已拥有该模型（文件身份、内容、业务归属一致）时直接复用，不重复下载；特别是本平台
+   训练后发布到新畅联、又从新畅联同步回来的 Weight。
+4. 手动同步与自动同步都自动触发缺失资产下载，复用外部平台总开关与既有调度/恢复机制，
+   不新增产品设置页、配置中心或独立下载 Worker。
+5. 下载、SHA256/size 校验、ModelArtifact 登记、OSS 归档、PT 训练资格必须是彼此独立的事实；
+   `DOWNLOADED` 不等于资产已完成；OSS 失败优先只重试归档。
+6. 远端 Weight 内容变化时必须重新下载，且不得覆盖/删除仍被历史版本、冻结任务或已归档
+   资产引用的旧文件。
+7. 下载任务必须可通过现有 Scheduler 进入正确终态，支持取消、重试、断点续跑与幂等，
+   不得把部分失败或尚有剩余处理为整体成功。
+8. 外部 PT 不得在 Web 进程加载；缺少真实安全验证能力时不得自动标记为可训练基座。
+9. 本轮不实现 P0-B/C/D 的业务能力，但不得给它们埋下冲突。
+
+## 2. 产品规则与功能边界（本轮已落地）
+
+| 规则 | 落地语义 |
+|---|---|
+| 自动下载白名单 | `.pt .onnx .rknn .bmodel .om .engine`；其余格式不自动下载 |
+| 训练 PT 资格 | `.pt` + 远端 SHA 校验通过 + 子进程检查通过 + OSS 已归档 + 现有 mother-model 可信/沙箱验证通过，才 `pretrained_ready=true` |
+| 转换产物 | `.onnx→onnx`、`.rknn→rockchip`（必须有 chip）、`.bmodel→sophon`、`.om→ascend`；`.engine` 无正式 target → 只下载不登记 |
+| 未知角色 | `.zip/.tar/.gz/.pth/.pdparams/...` → 只保留元数据，`UNCLASSIFIED`，不下载 |
+| 缺芯片的 RKNN | 允许下载（在批准范围内），但 `registrable=false`、`reason=CHIP_UNKNOWN`，不登记资产、不猜芯片 |
+| 已存在资产 | 本地文件 + 远端摘要 + 已归档且 sha 一致的 Artifact → `DONE`，不再下载 |
+| 缓存被清理但 OSS 仍匹配远端摘要 | `LOCAL_MISSING`，不重新下载 |
+| 远端内容变化 | 新内容进入独立目录并单独登记；旧文件、旧 Artifact 保留审计 |
+| 未确认的产品规则 | 是否允许手动选择旧 PT（P0-B）、回退是否删除远端版本（P0-D） |
+
+## 3. 技术设计（以最终代码为准）
+
+### 3.1 数据 Owner
+
+| 数据 | Owner | 本轮变化 |
+|---|---|---|
+| 远端算法/版本/Weight 身份 | 新畅联；本地快照在算法 `payload_json.external_*` 与 `version.external_weights[]` | 新增 `weight_role/artifact_target/asset_status/cache_scope/content_key/pretrained_ready` 等只读证据字段 |
+| 本地算法版本 | `algorithm_sql_store`（`algorithms` / `algorithm_versions` / `payload_json.version_operations`） | 未改结构 |
+| 下载任务/终态 | `TaskRepository` + `Scheduler` | 未改核心；Handler 改为正式 `(status, result_ref[, error])` |
+| 模型资产 | `ModelArtifactService`/`model_artifacts` 表 | 未改；外部权重改用正式 `artifact_kind`/`target`/`chip_code` |
+| OSS 对象 | `StorageProvider` + `build_artifact_object_key` | 未改；缺 chip 的 RKNN 不再生成非法 key |
+| 本地下载缓存 | `external_weight_download`（本模块） | 目录改为 `external_weight_downloads/<连接范围>/<weight_id>/<内容身份>/` |
+| 下载需求（outbox） | `external_algorithm_platform._demands/<project>.json` | 新增小记录，提交同步回执后写入，Worker 心跳消费 |
+| 外部版本退役 | `version_operations` | 未改（P0-D 处理） |
+
+### 3.2 状态与证据（复用现有字段，不新建状态机）
+
+* `download_status`：`REMOTE_ONLY / DOWNLOADED / FAILED / REMOTE_CHANGED`，**只表达本地字节**。
+* `remote_sha256_verified / remote_sha256_missing`：远端摘要证据；本地自算 SHA 不冒充远端已核验。
+* `artifact_id / storage_status / storage_error`：ModelArtifact 与 OSS 事实，来自 Artifact 行本身。
+* `asset_status / asset_status_reason`：`UNVERIFIED_ROLE`（角色未证明）、`CHIP_UNKNOWN`、
+  `STORAGE_PENDING`、`STORAGE_FAILED`——只用于"为何没有资产"，不替代上述 Owner。
+* `pretrained_eligible`（结构资格）/ `pretrained_security_status`（`VERIFIED`/`SANDBOX_UNAVAILABLE`/
+  `INVALID`）/ `pretrained_ready`（可作训练基座，A6 的安全闸门）。
+* 计划层状态（只读投影，不落库）：`DONE / NEEDS_DOWNLOAD / NEEDS_UPLOAD / STORAGE_UNCONFIGURED /
+  UNCLASSIFIED / LOCAL_MISSING`。
+
+### 3.3 核心调用链
+
+```
+Worker 心跳 → ExternalAlgorithmAutoSyncReporter.report()
+   ├─ dispatch_cleanup_outboxes()                     （原有）
+   ├─ service.dispatch_weight_downloads()             （新增：消费下载需求，带退避/上限）
+   └─ auto_sync_due() → sync()                        （原有）
+        └─ 同步提交后：note_download_demand() → _enqueue_weight_download_after_sync()
+             └─ enqueue_weight_download()  ← 与手动接口共用唯一创建 Owner（跨进程锁 + 活动任务判重）
+                  └─ TaskRepository.create(EXTERNAL_WEIGHT_DOWNLOAD)
+
+Scheduler.run_once → 租约内 handler.run/handler.recover（WorkerContext）
+   └─ ExternalWeightDownloadHandler._execute(recovered=?)
+   └─ service.download_pending_weights(limit)
+        └─ weight_download_plan()  ← 现场证据（文件/摘要/Artifact/OSS），不信任旧 checkpoint
+             ├─ download_weight() → external_weight_download.download_weight(内容寻址)
+             │     └─ ModelArtifactService.ensure_uploaded(正式 kind/target/chip)
+             │           └─ 失败：storage_status=FAILED，asset_status=STORAGE_FAILED
+             └─ retry_weight_storage() → ModelArtifactService.retry()  ← 只重归档
+   └─ 写 result.json + checkpoint(committed) → 返回 (SUCCEEDED|PARTIAL_SUCCESS, result.json, 原因)
+```
+
+### 3.4 幂等 / 并发 / 恢复
+
+* **任务创建幂等**：同一项目 `.weight-download-<digest>.lock` 跨进程锁内重算计划并查活动任务；
+  已存在活动任务返回 `ALREADY_ACTIVE` 并复用该任务。
+* **批次续跑**：`remaining>0` 或失败 → `PARTIAL_SUCCESS` + 需求记录 `attempts/next_attempt_at`；
+  心跳按 `60 × 2^n`（上限 3600s）退避再派发，超过 6 次转 `exhausted`，只能人工重试。
+* **崩溃恢复**：同步回执已提交但任务未创建 → 需求记录仍在 → 心跳派发；任务执行中进程退出 →
+  `state=dispatched` 且无活动任务 → 退避后重新派发。
+* **恢复不重复写**：`recover()` 校验 checkpoint 的 `task_id/project_id`，若已 `committed` 直接
+  返回原终态，不重复下载/归档。
+* **同版本并发**：单个 Weight 的记录合并走 `model_delivery_version_fence`（跨进程 FileLock）内
+  重新读取 + 只替换该 Weight，不整体覆盖 `external_weights`。
+* **文件身份隔离**：同一 Weight ID 的不同内容进入不同目录；旧路径文件在摘要不匹配时**不删除**，
+  仅在内容寻址目录内对损坏副本做隔离重命名。
+
+### 3.5 兼容性
+
+* 旧单路径缓存 `external_weight_downloads/<weight_id>/weight.<ext>`：内容与远端身份一致时直接复用
+  （`cache_origin=legacy`），不一致时保留原文件并在新目录下载。
+* 旧 checkpoint（v1，无 `task_id/content_key`）：不再参与"是否需要下载"的判定，仅作历史证据。
+* 旧版本记录缺少 `external_weights_status`（`UNKNOWN` 才代表快照不可信）与 `remote_visibility`
+  （`UNOBSERVED` 权重不参与自动下载）时按兼容规则处理。
+* 手动接口 `POST .../external-weights/download-task` 保持"总是返回一个任务"的既有语义。
+
+### 3.6 已知技术限制
+
+1. `external_weights` 记录仍存放在算法聚合 `payload_json` 中；同版本并发写靠跨进程版本 fence
+   串行化，不是数据库级 CAS。SQLite/PostgreSQL 两种存储的行为一致（未新增存储方法）。
+2. `pretrained_security_status` 在缺少 Linux/bubblewrap 的宿主机上恒为 `SANDBOX_UNAVAILABLE`，
+   因此外部 PT 在这些环境不会自动成为训练基座（这是刻意的 fail-closed）。
+3. `.engine` 没有正式 target，本轮只下载不登记；是否新增 TensorRT target 属产品决策。
+4. 下载需求记录保存在 `data_dir` 文件系统（与现有 checkpoint/outbox 同级），不是新表。
+5. 历史错误分类的资产本轮只做识别（`asset_status`/计划投影），不做批量迁移或 OSS 重命名。
+
+## 4. 进度
+
+| 阶段 | 目标 | 状态 |
+|---|---|---|
+| P0-A1 | Handler 返回 Scheduler 契约 + `recover()` + 真实 result.json | 已完成（代码），CI_PENDING |
+| P0-A2 | 下载/校验/登记/归档/训练资格分离，OSS 失败只重归档 | 已完成（代码），CI_PENDING |
+| P0-A3 | 内容寻址缓存身份，旧文件不被覆盖/删除 | 已完成（代码），CI_PENDING |
+| P0-A4 | 按现有正式 target 合同分类资产 | 已完成（代码），CI_PENDING |
+| P0-A5 | 同步后自动入队 + 需求 outbox + 退避续跑 | 已完成（代码），CI_PENDING |
+| P0-A6 | PT 安全闸门 + 同版本并发保护 + 芯片缺失 fail-closed | 已完成（代码），CI_PENDING |
+| P0-B | 外部 PT 训练基座闭环（含归档 CAS 身份分离） | 未启动（数据已具备：`pretrained_ready`） |
+| P0-C | 外部转换产物进入转换历史 | 未启动（资产身份已正确，缺历史投影） |
+| P0-D | 外部版本退役 Saga + 缓存回收 | 未启动（409 保护保留） |
+
+依赖关系：P0-B 依赖 P0-A 的 `pretrained_ready` 与稳定文件路径；P0-C 依赖 P0-A4 的分类；
+P0-D 依赖 P0-A3 的内容身份（缓存回收需引用计数）。
+
+## 5. 测试与验收记录
+
+定向测试（本地，Windows，仅这些文件）：
+
+```text
+python -m pytest tests/unit/test_external_algorithm_platform.py \
+  tests/unit/test_external_weight_download.py tests/unit/test_external_weight_tasks.py \
+  tests/unit/test_external_algorithm_auto_sync.py tests/api/test_external_weight_tasks.py -q
+→ 169 passed
+
+python -m pytest tests/unit/test_model_artifacts.py tests/unit/test_external_algorithm_cleanup.py \
+  tests/api/test_algorithm_version_rollback.py -q
+→ 150 passed, 1 skipped
+```
+
+已证明的不变量（对应实现位置）：
+
+| 不变量 | 测试 |
+|---|---|
+| 真实 Scheduler 执行下载任务进入正确终态（SUCCEEDED / PARTIAL_SUCCESS + 原因） | `test_real_scheduler_finishes_the_download_task`、`test_real_scheduler_publishes_partial_success_with_reason` |
+| `recover()` 恢复且不重复已提交写入；跨任务/跨项目证据被拒绝 | `test_recover_*`（4 项） |
+| 下载成功但 OSS 失败不报告完整成功 | `test_storage_failure_is_reported_...`、`test_handler_never_calls_an_oss_failure_...` |
+| OSS 失败只重归档，不重新下载（HTTP 请求数不变） | `test_storage_failure_is_reported_...`（`state["requests"] == 1`） |
+| 已归档资产不重复下载 | `test_archived_asset_is_not_downloaded_again` |
+| 同 Weight 远端 SHA 变化后下载新内容且旧文件/旧 Artifact 保留 | `test_changed_remote_digest_...`、`test_changed_remote_digest_keeps_the_older_file_untouched` |
+| 旧 checkpoint 不阻止变化后的资产同步 | `test_stale_checkpoint_does_not_block_a_changed_content` |
+| PT/转换产物分类正确；缺芯片不猜；未知格式不下载 | `test_weight_role_classification_...`、`test_rknn_without_a_chip_is_never_guessed` |
+| 不可信 PT 不自动获得训练资格 | `test_pt_without_a_real_security_verification_is_never_training_ready` |
+| 同版本两个 PT 不能静默互相覆盖基座 | `test_second_pt_cannot_silently_replace_the_version_base` |
+| 重复同步不重复建任务；需求可被补偿派发且受次数上限约束 | `test_enqueue_is_idempotent_for_one_project`、`test_compensation_dispatches_...` |
+| 同版本并发写不覆盖其他 Weight 证据 | `test_patching_one_weight_keeps_the_other_weights_evidence` |
+| 取消任务被中断而不是报完成 | `test_cancelled_task_is_interrupted_not_reported_done` |
+
+GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HANDOFF.md` 的记录；
+文档提交后再次核验准确 SHA 的 CI。
+
+未验证：真实新畅联接口、真实 OSS 上传/删除、真实 PT 沙箱验证（Linux）、生产、GPU。
+
+## 6. 后续待确认
+
+1. P0-B：外部 PT 在"最新版本不可用"时的默认基座规则（不得静默降级）。
+2. P0-B：`reference_version_id` 与 `base_version_id` 分离后，空 `current_version_id` 的 CAS 语义。
+3. P0-C：外部转换产物的验证状态展示层级（文件/运行时/硬件）。
+4. P0-D：回退是否必须删除远端版本（合同为级联删除 Weight）。
+5. `.engine` 是否需要新增正式 target（当前只下载不登记）。

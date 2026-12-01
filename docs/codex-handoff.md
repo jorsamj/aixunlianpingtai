@@ -5689,3 +5689,18 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
 上一批增量已推送远端 `653a33cd`；新一批代码增加 Agent 授权目录的非阻塞/有界 `.pt` 发现、管理端原有扫描缓存模型的显式登记、节点清单单层 UI 与独立 5 项扫描测试。严禁将 Agent 心跳的 `DISCOVERED_UNVERIFIED` 解释成训练可用性；跨节点安装、Worker 首训、全量 CI/浏览器和真实性能未完成。详见 `PROGRESS_ZIP_RAW_PT_MOTHER_MODEL_2026_11_03.md`。
 
 唯一分支 `feature/external-algorithm-publishing`，起点 `5e708bc4`。本轮实现内容、缺口、回归命令见 `docs/PROGRESS_ZIP_RAW_PT_MOTHER_MODEL_2026_11_03.md`，需求和 UAT 见相邻文件。禁止误称已完成跨节点安装或 GPU 首训：本轮新增了控制端资产登记/可选 bubblewrap 校验和首次训练安全挡板，Agent `model-upload` 实际执行器仍缺；当前验证容器 `bwrap` 无 namespace 权限，Python API 依赖不齐，完整 Node 受 `@uppy/core` 缺失影响。先恢复环境依赖执行现有与新增测试，再补 Agent 受控模型发现/安装、持久任务恢复、真实 Ultralytics 8.4.127 兼容实测、浏览器/性能；仅长期分支提交，不部署生产。
+
+## 2026-12-01 P0-A 新畅联历史权重下载与资产闭环（当前最新接续点）
+
+- 分支 `feature/external-algorithm-publishing`，VERSION `42.24.592` 未改。
+- 本轮授权范围仅 P0-A；P0-B（外部 PT 训练基座）、P0-C（外部转换产物进转换历史）、
+  P0-D（外部版本退役 Saga）**未启动**；新畅联外部版本删除/回退 HTTP 409 保护保持不变。
+- 代码与设计/需求/验收记录见 [P0-A 专项](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)；
+  接续入口见 [AI_DEVELOPMENT_HANDOFF](architecture/AI_DEVELOPMENT_HANDOFF.md) 顶部条目。
+- 关键改动文件：`platform_core/external_algorithm_platform.py`（计划/分类/入队/补偿/内容身份）、
+  `platform_core/external_weight_download.py`（内容寻址缓存）、
+  `platform_core/external_weight_tasks.py`（Scheduler 契约与 recover）、
+  `platform_core/external_algorithm_auto_sync.py` + `task_worker.py`（心跳补偿注入）。
+- 尚未验证：真实新畅联同步/下载、真实 OSS 上传与删除、Linux PT 沙箱、生产与真实 GPU。
+- 下一步（需新授权）：P0-B 先解决训练归档 CAS 把 `base_version_id` 当作 `current_version_id`
+  期望值的问题，再改前端默认基座与排序；P0-D 需要先落持久化删除意图。

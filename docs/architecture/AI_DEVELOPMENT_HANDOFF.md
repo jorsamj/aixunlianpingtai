@@ -1,5 +1,19 @@
 # AI 开发接续入口
 
+> **2026-12-01 / P0-A 新畅联权重下载与资产闭环（本批，CI_PENDING）**：修复下载任务
+> 永不成功（Handler 返回 dict，Scheduler 解包 `(status, result_ref)`；且无 `recover()`），
+> 改为正式元组契约 + 真实 `result.json` + 身份校验恢复；下载/校验/Artifact/OSS/PT 资格
+> 五个事实分离，OSS 失败只重试归档（复用 `ModelArtifactService.retry`）；本地缓存改为
+> `(连接范围, weight_id, 内容摘要)` 内容寻址，远端 SHA 变化不再覆盖或删除旧文件，旧单路径
+> 缓存仅在内容一致时复用；按现有正式 target 分类（pt→original、onnx→onnx、rknn→rockchip
+> 且缺芯片不猜、bmodel→sophon、om→ascend，`.engine`/未知角色只留元数据）；同步提交回执后
+> 先落下载需求再入队，与手动接口、Worker 心跳补偿共用唯一创建 Owner（跨进程锁 + 活动任务
+> 判重 + 退避/6 次上限）；同版本并发写走既有 `model_delivery_version_fence`。外部 PT 仅在
+> 远端摘要、子进程检查、OSS 归档、既有 mother-model 可信/沙箱验证全部通过后
+> `pretrained_ready=true`。P0-B/C/D 未启动，外部版本回退 409 保留。定向测试 319 passed /
+> 1 skipped；真实新畅联、OSS、GPU、生产未验证。详见
+> [P0-A 专项](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)。
+>
 > **2026-11-30 / 最终交付第 1 轮（本批）**：修复最新 9 项 CI 的共同根因：
 > RKNN 传输合同（rk3566/rk3568/rk3576/rk3588，rk3588s→rk3588，未知芯片与
 > fp32/动态/batch 仍拒绝）、训练默认断言 250/800/12/yolo11n、OSS SDK 依赖与

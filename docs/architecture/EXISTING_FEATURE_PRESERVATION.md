@@ -562,3 +562,13 @@ A 1c5f6de6 / B 4492a17d，C/最终见本节所在提交及交付消息；开发 
 |运行期、生产和实机|尚未核实|本机仅必要静态检查；CI_PENDING 不等于验收，未进行生产、服务、GPU 或真实模型操作。|
 
 A dd8254b8 / B b3b419ee；C/最终见所在提交与交付消息。完整领域清单、43 个根职责及退役条件见[收尾记录](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)。
+
+## 2026-12-01 P0-A 新畅联权重下载与资产闭环
+
+|保护对象|结论|证据与边界|
+|---|---|---|
+|菜单、页面、布局、按钮、功能入口|保持一致|未修改任何前端文件；新增只读接口 `GET /projects/{id}/external-weights/status`，既有 `download-task` 仍返回 `task`，仅新增 `accepted/reason` 字段。|
+|外部权重下载操作链路|发现差异|按产品需求，同步成功后自动创建下载任务；手动入口保留并与自动路径共用同一创建 Owner。|
+|转换历史、模型转换、训练、部署|保持一致|未改动其代码/API/页面；外部权重只按正式 `artifact_kind`/`target` 登记资产。|
+|外部版本回退与删除|保持一致|`_safe_launch_reject_external_version_retirement` 的 HTTP 409 未解除。|
+|运行时、生产、真实硬件|尚未核实|以本地定向测试与 CI 为准；未访问真实新畅联、OSS、GPU 或生产数据。|
