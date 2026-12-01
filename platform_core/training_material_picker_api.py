@@ -722,6 +722,14 @@ def _gt_material_filter_page(
         raise ValueError("count_mode must be exact or deferred")
     if sort_order not in ("oldest", "newest"):
         raise ValueError("sort_order must be oldest or newest")
+    if repository.__class__.__name__ == "PostgresMaterialRepository":
+        from .training_material_picker_pg import picker_page
+
+        return picker_page(
+            repository, annotations, limit=limit, page=page, cursor=cursor,
+            query=query, labels=labels, require_ground_truth=require_ground_truth,
+            sort_order=sort_order, filters=filters, count_mode=count_mode,
+        )
     descending = sort_order == "newest"
     if page is not None and cursor:
         raise ValueError("page and cursor cannot be used together")

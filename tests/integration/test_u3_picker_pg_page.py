@@ -1,0 +1,98 @@
+﻿"""Picker page engine on PostgreSQL (isolated real PostgreSQL)."""
+from __future__ import annotations
+
+import importlib
+import os
+
+import pytest
+
+
+def _require_or_skip(module_name: str, reason: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {module_name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+psycopg = _require_or_skip("psycopg", "psycopg 3 is required for PostgreSQL contracts")
+DSN = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+if not DSN:
+    _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
+
+from platform_core.annotation_postgres_repository import PostgresAnnotationRepository  # noqa: E402
+from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
+from platform_core.training_material_picker_pg import picker_page  # noqa: E402
+from platform_core.u3_shadow import ensure_schema  # noqa: E402
+
+PROJECT_ID = "u3-picker-page"
+
+
+def _cleanup() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for table in ("annotation_label_reference", "annotation", "material_label",
+                          "material_annotation_scope", "material", "store_revision"):
+                cursor.execute(f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (PROJECT_ID,))
+        connection.commit()
+
+
+def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        rows = [
+            {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
+             "processing_status": "processed", "dataset_id": "d1", "split": "train"},
+            {"id": "m2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
+             "processing_status": "processed", "dataset_id": "d1", "split": "val"},
+            {"id": "m3", "original_name": "c.jpg", "object_key": "uploads/c.jpg",
+             "processing_status": "processed", "dataset_id": "d2", "split": "train"},
+        ]
+        materials.upsert_many(rows)
+        annotations = PostgresAnnotationRepository(project, DSN)
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        annotations.upsert("m1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
+        annotations.upsert("m2", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
+
+        page = picker_page(
+            materials, annotations, limit=10, page=1, labels=["fire"],
+            filters={"dataset_id": "d1", "split": "train"},
+        )
+        assert [item["id"] for item in page["items"]] == ["m1"]
+        assert page["total"] == 1
+        assert page["annotation_revision"] >= 1
+
+        page = picker_page(
+            materials, annotations, limit=10, page=1, labels=["fire"],
+            filters={"usage_excluded_image_ids": ["m1"]},
+        )
+        assert [item["id"] for item in page["items"]] == ["m2"]
+
+        page = picker_page(
+            materials, annotations, limit=1, page=1, labels=["fire"], filters={},
+        )
+        assert page["total"] == 2 and page["has_next"] is True and len(page["items"]) == 1
+
+        import platform_core.training_material_picker_api as picker_api
+
+        monkeypatch.setattr(
+            picker_api, "_cached_usage_pool",
+            lambda *_args, **_kwargs: {"excluded_image_ids": ["m1"]},
+        )
+        page = picker_page(
+            materials, annotations, limit=10, page=1,
+            filters={"__usage_sql_exclusion": {
+                "path": str(tmp_path / "tasks.sqlite3"), "algorithm_id": "alg-1",
+                "revision": "1", "role": "train", "include_train_history": True,
+            }},
+        )
+        assert {item["id"] for item in page["items"]} == {"m2", "m3"}
+    finally:
+        _cleanup()
