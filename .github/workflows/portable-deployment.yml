@@ -98,7 +98,7 @@ jobs:
       - name: Install portable transport dependencies
         run: >-
           python -m pip install --disable-pip-version-check
-          pytest requests fastapi httpx psutil filelock keyring pillow
+          pytest requests fastapi httpx psutil filelock keyring pillow "psycopg[binary]"
       - name: Linux Git worktree production upgrade safety
         if: runner.os == 'Linux'
         run: |

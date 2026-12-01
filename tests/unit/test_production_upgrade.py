@@ -932,6 +932,13 @@ def test_candidate_cutover_runs_both_stages_and_persists_phases(tmp_path, monkey
         yield worktree
 
     monkeypatch.setattr(upgrade_tool, "candidate_worktree", fake_worktree)
+    monkeypatch.setattr(upgrade_tool, "service_provider_report", lambda: {"ok": True, "units": {}})
+    monkeypatch.setattr(upgrade_tool, "run_authority_preflight", lambda _data: {"ready": True})
+
+    import platform_core.authority_cutover as cutover_module
+
+    monkeypatch.setattr(cutover_module, "business_capability_report",
+                        lambda: {"ready": True, "checks": {}})
     calls: list[list[str]] = []
 
     def fake_run(argv, **_kwargs):
@@ -972,6 +979,13 @@ def test_candidate_cutover_stops_after_a_failed_u1_u2_stage(tmp_path, monkeypatc
         yield worktree
 
     monkeypatch.setattr(upgrade_tool, "candidate_worktree", fake_worktree)
+    monkeypatch.setattr(upgrade_tool, "service_provider_report", lambda: {"ok": True, "units": {}})
+    monkeypatch.setattr(upgrade_tool, "run_authority_preflight", lambda _data: {"ready": True})
+
+    import platform_core.authority_cutover as cutover_module
+
+    monkeypatch.setattr(cutover_module, "business_capability_report",
+                        lambda: {"ready": True, "checks": {}})
     calls: list[list[str]] = []
 
     def fake_run(argv, **_kwargs):
@@ -993,3 +1007,34 @@ def test_candidate_cutover_stops_after_a_failed_u1_u2_stage(tmp_path, monkeypatc
     assert not state.get("u1_u2_switched")
     assert not state.get("u3_switched")
     assert any(phase["phase"] == "u1_u2_failed" for phase in state["phases"])
+
+def test_failure_recovery_is_fail_closed_on_unreadable_or_foreign_state(tmp_path, monkeypatch):
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        upgrade_tool.subprocess, "run",
+        lambda args, **_kwargs: calls.append(tuple(args)) or type("R", (), {"returncode": 0})(),
+    )
+    state_dir = tmp_path / "migration_center"
+    state_dir.mkdir()
+    (state_dir / "authority_cutover_state.json").write_text("{not json", encoding="utf-8")
+    outcome = upgrade_tool.handle_upgrade_failure(tmp_path, code_switched=False)
+    assert outcome == "stopped_for_manual_recovery"
+    assert not any("start" in call for call in calls)
+
+    calls.clear()
+    (state_dir / "authority_cutover_state.json").write_text(
+        '{"phases":[{"phase":"authority_cutover_started"}],"target_fingerprint":""}',
+        encoding="utf-8",
+    )
+    outcome = upgrade_tool.handle_upgrade_failure(tmp_path, code_switched=False)
+    assert outcome == "stopped_for_manual_recovery"
+    assert not any("start" in call for call in calls)
+
+    calls.clear()
+    monkeypatch.setenv("MC_AUTHORITY_POSTGRES_DSN", "postgresql://db/app")
+    (state_dir / "authority_cutover_state.json").write_text(
+        '{"target_fingerprint":"%s"}' % ("0" * 64), encoding="utf-8",
+    )
+    outcome = upgrade_tool.handle_upgrade_failure(tmp_path, code_switched=False)
+    assert outcome == "stopped_for_manual_recovery"
+    assert not any("start" in call for call in calls)

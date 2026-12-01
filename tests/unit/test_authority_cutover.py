@@ -246,13 +246,22 @@ def test_rollback_refuses_to_drop_newer_postgres_writes(tmp_path):
         )
     assert (project / "material_store_admission.json").is_file()
 
-    revoked = revoke_u3_admission(
-        data, ["p1"], acknowledge=True, reason="rollback",
-        current_revisions={"p1": {"materials": 5, "annotations": 2}},
-        acknowledge_newer_pg_writes=True,
-    )
-    assert revoked["revoked"] == ["p1"]
-    assert not (project / "material_store_admission.json").exists()
+    with pytest.raises(ValueError, match="LOSS_NOT_PERMITTED"):
+        revoke_u3_admission(
+            data, ["p1"], acknowledge=True, reason="rollback",
+            current_revisions={"p1": {"materials": 5, "annotations": 2}},
+            acknowledge_newer_pg_writes=True,
+        )
+    assert (project / "material_store_admission.json").is_file()
+
+    # A second admission must not refresh the baseline and hide the new writes.
+    with pytest.raises(ValueError, match="ALREADY_ADMITTED"):
+        apply_u3_admission(
+            data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="retry",
+            acknowledge=True, business_report={"ready": True, "checks": {}},
+            preflight_report={"ready": True},
+            revisions={"p1": {"materials": 5, "annotations": 2}},
+        )
 
 
 def test_rollback_allows_unchanged_revisions(tmp_path):

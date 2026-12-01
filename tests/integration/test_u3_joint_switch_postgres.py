@@ -34,7 +34,7 @@ from platform_core.material_repository import (  # noqa: E402
 )
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
-PROJECT_ID = "p1"
+PROJECT_ID = "joint-p1"
 
 
 def _cleanup() -> None:
@@ -112,6 +112,30 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
         annotations = PostgresAnnotationRepository(project, DSN)
         assert annotations.get("m1")["boxes"][0]["label"] == "fire"
 
+        # A clean rollback with no new PostgreSQL writes is allowed.
+        monkeypatch.delenv("MATERIAL_STORE_PROVIDER", raising=False)
+        monkeypatch.delenv("MC_MATERIAL_POSTGRES_DSN", raising=False)
+        clean = revoke_u3_admission(
+            data, [PROJECT_ID], acknowledge=True, reason="rollback",
+            current_revisions={PROJECT_ID: before},
+        )
+        assert clean["revoked"] == [PROJECT_ID]
+        assert material_store_admission(project) is None
+        rolled_back = open_material_repository(project)
+        assert isinstance(rolled_back, MaterialRepository)
+        assert {row["id"] for row in rolled_back.read().rows} == {"m1", "m2"}
+
+        # Re-admit, then write new PostgreSQL data.
+        apply_u3_admission(
+            data, [PROJECT_ID], dsn=DSN, operator="ops", reason="joint-again",
+            acknowledge=True, preflight_report={"ready": True},
+            business_report={"ready": True, "checks": {}}, revisions={PROJECT_ID: before},
+        )
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        admitted = open_material_repository(project)
+        assert isinstance(admitted, PostgresMaterialRepository)
+        annotations = PostgresAnnotationRepository(project, DSN)
         admitted.upsert({"id": "m3", "original_name": "c.jpg", "object_key": "uploads/c.jpg",
                          "processing_status": "processed"})
         annotations.upsert("m3", [], annotation_state="confirmed_empty",
@@ -123,17 +147,14 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
                 data, [PROJECT_ID], acknowledge=True, reason="rollback",
                 current_revisions={PROJECT_ID: after},
             )
-        revoke_u3_admission(
-            data, [PROJECT_ID], acknowledge=True, reason="rollback",
-            current_revisions={PROJECT_ID: after}, acknowledge_newer_pg_writes=True,
-        )
-        assert material_store_admission(project) is None
-        # With the admission revoked, the PostgreSQL provider env must be
-        # removed as well; selecting postgresql without an admission is refused.
-        monkeypatch.delenv("MATERIAL_STORE_PROVIDER", raising=False)
-        monkeypatch.delenv("MC_MATERIAL_POSTGRES_DSN", raising=False)
-        rolled_back = open_material_repository(project)
-        assert isinstance(rolled_back, MaterialRepository)
-        assert {row["id"] for row in rolled_back.read().rows} == {"m1", "m2"}
+        with pytest.raises(ValueError, match="LOSS_NOT_PERMITTED"):
+            revoke_u3_admission(
+                data, [PROJECT_ID], acknowledge=True, reason="rollback",
+                current_revisions={PROJECT_ID: after}, acknowledge_newer_pg_writes=True,
+            )
+        assert material_store_admission(project)["provider"] == "postgresql"
+        still_pg = open_material_repository(project)
+        assert "m3" in {row["id"] for row in still_pg.read().rows}
+        assert annotations.get("m3")["annotation_state"] == "confirmed_empty"
     finally:
         _cleanup()

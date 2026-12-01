@@ -153,7 +153,7 @@ def apply_u3_admission(
     """Publish the U3 PostgreSQL owner only with fresh, ready cutover evidence."""
     from datetime import datetime, timezone
 
-    from .material_repository import write_material_store_admission
+    from .material_repository import material_store_admission, write_material_store_admission
 
     if not acknowledge:
         raise ValueError("U3_CUTOVER_ACKNOWLEDGEMENT_REQUIRED")
@@ -170,6 +170,10 @@ def apply_u3_admission(
         raise ValueError("U3_CUTOVER_BUSINESS_CAPABILITY_NOT_READY: " + ", ".join(blocked))
     written: list[dict[str, str]] = []
     for project_id, project_dir in _u3_projects(data_dir, project_ids):
+        if material_store_admission(project_dir) is not None:
+            # Re-admitting would overwrite the original baseline and mask any
+            # PostgreSQL writes that happened since the first admission.
+            raise ValueError(f"U3_ALREADY_ADMITTED: {project_id}; revoke first")
         write_material_store_admission(
             project_dir, dsn=dsn, operator=operator, reason=reason,
         )
@@ -205,11 +209,13 @@ def revoke_u3_admission(
     current_revisions: Mapping[str, Mapping[str, int]] | None = None,
     acknowledge_newer_pg_writes: bool = False,
 ) -> dict[str, Any]:
-    """Remove the U3 PostgreSQL admission, refusing an unacknowledged rollback.
+    """Remove the U3 PostgreSQL admission, never discarding PostgreSQL writes.
 
-    Rolling back to SQLite after PostgreSQL already accepted new writes loses
-    those rows. A store whose revision advanced past the recorded admission
-    blocks the rollback unless the operator explicitly acknowledges the loss.
+    A normal production rollback may only return to SQLite while the recorded
+    admission baseline still equals the current PostgreSQL revisions. Missing
+    evidence, a changed database identity or any newer write keeps PostgreSQL
+    authoritative; there is deliberately no acknowledgement flag that permits
+    data loss.
     """
     from .material_repository import material_store_admission_path
 
@@ -217,18 +223,22 @@ def revoke_u3_admission(
         raise ValueError("U3_ROLLBACK_ACKNOWLEDGEMENT_REQUIRED")
     if not str(reason).strip():
         raise ValueError("U3_ROLLBACK_REASON_REQUIRED")
+    if acknowledge_newer_pg_writes:
+        raise ValueError(
+            "U3_ROLLBACK_LOSS_NOT_PERMITTED: PostgreSQL newer writes cannot be "
+            "discarded; keep PostgreSQL authoritative and recover forward"
+        )
     advanced: dict[str, list[str]] = {}
-    if not acknowledge_newer_pg_writes:
-        for project_id, _project_dir in _u3_projects(data_dir, project_ids):
-            baseline = latest_admission_baseline(data_dir, project_id)
-            current = (current_revisions or {}).get(project_id)
-            if not current:
-                raise ValueError(f"U3_ROLLBACK_REVISIONS_UNVERIFIED: {project_id}")
-            if baseline is None:
-                raise ValueError(f"U3_ROLLBACK_BASELINE_UNVERIFIED: {project_id}")
-            stores = newer_pg_writes(baseline, current)
-            if stores:
-                advanced[project_id] = stores
+    for project_id, _project_dir in _u3_projects(data_dir, project_ids):
+        baseline = latest_admission_baseline(data_dir, project_id)
+        current = (current_revisions or {}).get(project_id)
+        if not current:
+            raise ValueError(f"U3_ROLLBACK_REVISIONS_UNVERIFIED: {project_id}")
+        if baseline is None:
+            raise ValueError(f"U3_ROLLBACK_BASELINE_UNVERIFIED: {project_id}")
+        stores = newer_pg_writes(baseline, current)
+        if stores:
+            advanced[project_id] = stores
     if advanced:
         raise ValueError(
             "U3_ROLLBACK_WOULD_LOSE_PG_WRITES: "

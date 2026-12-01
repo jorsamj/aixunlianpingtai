@@ -93,6 +93,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+from typing import Any, Mapping
 import sys
 import tempfile
 import time
@@ -3441,6 +3442,11 @@ def _authority_state_path(data_dir: Path) -> Path:
     return Path(data_dir) / "migration_center" / AUTHORITY_STATE_NAME
 
 
+def target_database_fingerprint_from_env() -> str:
+    dsn = os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip()
+    return hashlib.sha256(dsn.encode("utf-8")).hexdigest() if dsn else ""
+
+
 def read_authority_cutover_state(data_dir: Path) -> dict:
     path = _authority_state_path(data_dir)
     if not path.is_file():
@@ -3459,6 +3465,15 @@ def mark_authority_cutover_phase(data_dir: Path, phase: str, **detail) -> None:
     state = read_authority_cutover_state(data_dir)
     if state.get("error"):
         state = {"error": state["error"], "phases": []}
+    fingerprint = target_database_fingerprint_from_env()
+    recorded_fingerprint = str(state.get("target_fingerprint") or "")
+    if recorded_fingerprint and fingerprint and recorded_fingerprint != fingerprint:
+        raise UpgradeRefused(
+            "AUTHORITY_STATE_TARGET_MISMATCH: the persisted cutover state belongs "
+            "to another target database; start a new upgrade state explicitly"
+        )
+    if fingerprint:
+        state["target_fingerprint"] = fingerprint
     phases = state.setdefault("phases", [])
     phases.append({
         "phase": str(phase),
@@ -3472,20 +3487,42 @@ def mark_authority_cutover_phase(data_dir: Path, phase: str, **detail) -> None:
     os.replace(temporary, path)
 
 
-def authority_switched(state: Mapping[str, Any] | None) -> bool:
-    payload = dict(state or {})
-    return bool(
+def authority_switched(
+    state: Mapping[str, Any] | None, *, target_fingerprint: str | None = None,
+) -> bool:
+    """Any potentially-switched or unverifiable state must not restart old services."""
+    if not state:
+        return False
+    payload = dict(state)
+    if payload.get("error"):
+        return True
+    if (
         payload.get("u1_u2_switched")
         or payload.get("u3_switched")
         or payload.get("code_switched")
         or payload.get("services_started")
-    )
+    ):
+        return True
+    phases = {
+        str(entry.get("phase") or "")
+        for entry in payload.get("phases") or []
+        if isinstance(entry, Mapping)
+    }
+    if "authority_cutover_started" in phases:
+        return True
+    if target_fingerprint is not None:
+        recorded = str(payload.get("target_fingerprint") or "")
+        if recorded and recorded != str(target_fingerprint):
+            return True
+    return False
 
 
 def handle_upgrade_failure(data_dir: Path, *, code_switched: bool) -> str:
     """Restore old services only when no authority (and no code) was switched."""
     state = read_authority_cutover_state(data_dir)
-    if not code_switched and not authority_switched(state):
+    if not code_switched and not authority_switched(
+        state, target_fingerprint=target_database_fingerprint_from_env(),
+    ):
         subprocess.run(["systemctl", "start", WEB_UNIT], check=False)
         subprocess.run(["systemctl", "start", WORKER_UNIT], check=False)
         return "old_services_restarted"
@@ -3641,6 +3678,29 @@ def run_authority_cutover_via_candidate(
     """Switch authority with the exact candidate implementation and persist phases."""
     if not str(operator or "").strip() or not str(reason or "").strip():
         raise UpgradeRefused("AUTHORITY_CUTOVER_AUDIT_REQUIRED: --authority-operator and --authority-reason")
+    services = service_provider_report()
+    if not services.get("ok"):
+        raise UpgradeRefused(
+            "AUTHORITY_SERVICE_PROVIDER_NOT_READY: "
+            + json.dumps(services, ensure_ascii=False, sort_keys=True)[:1500]
+        )
+    from platform_core.authority_cutover import business_capability_report
+
+    business = business_capability_report()
+    if not business.get("ready"):
+        blocked = [
+            name for name, item in (business.get("checks") or {}).items()
+            if not (item or {}).get("ok")
+        ]
+        raise UpgradeRefused(
+            "AUTHORITY_BUSINESS_CAPABILITY_NOT_READY: " + ", ".join(blocked)
+        )
+    preflight = run_authority_preflight(data_dir)
+    if not preflight.get("ready"):
+        raise UpgradeRefused(
+            "AUTHORITY_PREFLIGHT_NOT_READY: "
+            + json.dumps(preflight, ensure_ascii=False, sort_keys=True)[:2000]
+        )
     mark_authority_cutover_phase(data_dir, "authority_cutover_started", target=target)
     u1_u2 = _candidate_authority_cli(
         repo, target, data_dir,
