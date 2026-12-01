@@ -43,6 +43,20 @@ _LIVE = "json_extract(m.payload_json,'$._dataset_delete_claim') IS NULL AND json
 _REVIEW = "CASE WHEN COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0 THEN 'stale' ELSE COALESCE(json_extract(m.payload_json,'$.annotation_state'),json_extract(m.payload_json,'$.annotation_status'),CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
 
 
+def open_negative_pool(materials):
+    """Open the authoritative negative-pool owner for one project.
+
+    SQLite stays the default; an admitted PostgreSQL material owner is wrapped
+    by the PostgreSQL negative-pool implementation instead of mixing owners.
+    """
+    from .material_postgres_repository import PostgresMaterialRepository
+    from .negative_pool_postgres import PostgresNegativePool
+
+    if isinstance(materials, PostgresMaterialRepository):
+        return PostgresNegativePool(materials, dsn=materials.dsn, project_id=materials.project_id)
+    return NegativePool(materials)
+
+
 class NegativePool:
     def __init__(self, materials):
         self.materials = materials

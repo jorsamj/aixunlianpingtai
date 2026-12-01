@@ -28,7 +28,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.requests import Request
 
 from .annotation_repository import AnnotationRepository
-from .negative_pool import NegativePool
+from .negative_pool import NegativePool, open_negative_pool
 from .material_repository import (
     MaterialRepository,
     DATASET_DELETE_CLAIM_FIELD,
@@ -333,7 +333,7 @@ def _validate_explicit_selection(repository, annotations, image_ids, payload):
     usage_owner = TrainingMaterialUsage(repository.project_path.parent.parent/'task_runtime'/'tasks.sqlite3')
     def revisions():
         return dict(repository_revision=repository.current_revision(), annotation_revision=annotations.current_revision(),
-                    usage_revision=usage_owner.read_revision(), negative_pool_revision=NegativePool(repository).revision(),
+                    usage_revision=usage_owner.read_revision(), negative_pool_revision=open_negative_pool(repository).revision(),
                     negative_confirmation_revision=annotations.task_negative_confirmation_revision())
     before = revisions()
     filters, _ = _usage_filters(repository, {**body, 'browse_only':False})
@@ -364,8 +364,8 @@ def _pool_filters(repository, filters):
     body=dict(filters or {})
     categories=body.get('negative_category_ids') or []
     if body.get('negative_pool_only') or categories:
-        from .negative_pool import NegativePool
-        pool=NegativePool(repository)
+        from .negative_pool import NegativePool, open_negative_pool
+        pool=open_negative_pool(repository)
         revision=pool.revision()
         category_ids = pool._ids(categories)
         algorithm_id = str(body.get('algorithm_asset_id') or '').strip()
@@ -1355,7 +1355,7 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
     rows = {r["id"]:r for r in repository.get_many([r[0] for r in visible])} if include_payload else {i:{"id":i} for i,_ in visible}
     if (repository.current_revision(), annotations.current_revision()) != revisions:
         raise ValueError("素材或标注已更新，请重试")
-    negative_pool_revision = NegativePool(repository).revision()
+    negative_pool_revision = open_negative_pool(repository).revision()
     if ("negative_pool_revision" in selected
             and str(selected["negative_pool_revision"]) != negative_pool_revision):
         raise ValueError("负样本池已更新，请重试")
@@ -1554,7 +1554,7 @@ def training_material_picker_router(
         repository = materials(project_id)
         annotations = annotation_repository_for_path(str(repository.project_path))
         usage_revision = TrainingMaterialUsage(repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3").read_revision()
-        return {"repository_revision":repository.current_revision(), "annotation_revision":annotations.current_revision(), "usage_revision":usage_revision, "negative_confirmation_revision":annotations.task_negative_confirmation_revision(), "negative_pool_revision":NegativePool(repository).revision()}
+        return {"repository_revision":repository.current_revision(), "annotation_revision":annotations.current_revision(), "usage_revision":usage_revision, "negative_confirmation_revision":annotations.task_negative_confirmation_revision(), "negative_pool_revision":open_negative_pool(repository).revision()}
 
     @router.post("/page")
     def scoped_picker_page(project_id: str, payload: dict):
@@ -2171,7 +2171,7 @@ def training_material_picker_router(
             "repository_revision": repository_revision,
             "annotation_revision": annotation_revision,
             "negative_confirmation_revision": annotation_repository.task_negative_confirmation_revision(),
-            "negative_pool_revision": NegativePool(repository).revision(),
+            "negative_pool_revision": open_negative_pool(repository).revision(),
             "usage_revision": usage["revision"],
         }
         if numbered:
@@ -2240,7 +2240,7 @@ def training_material_picker_router(
             "repository_revision": repository_revision,
             "annotation_revision": annotation_revision,
             "negative_confirmation_revision": annotation_repository.task_negative_confirmation_revision(),
-            "negative_pool_revision": NegativePool(repository).revision(),
+            "negative_pool_revision": open_negative_pool(repository).revision(),
         }
 
     @router.post('/selection-membership')
@@ -2486,7 +2486,7 @@ def training_material_picker_router(
             # already participate in picker page revisions; never accept an
             # ID set assembled while either one changes.
             negative_confirmation_revision = annotations.task_negative_confirmation_revision()
-            negative_pool_revision = NegativePool(repository).revision()
+            negative_pool_revision = open_negative_pool(repository).revision()
             if body.get("sample_role"):
                 contract = task_contract(project_id, body, repository)
                 # The old exact role index decoded every candidate GT even
@@ -2502,7 +2502,7 @@ def training_material_picker_router(
                 if TrainingMaterialUsage(repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3").read_revision() != usage['revision']:
                     raise ValueError("训练历史已更新，请重试批量选择")
                 if (annotations.task_negative_confirmation_revision() != negative_confirmation_revision
-                        or NegativePool(repository).revision() != negative_pool_revision):
+                        or open_negative_pool(repository).revision() != negative_pool_revision):
                     raise ValueError("负样本池或确认记录已更新，请重新解析批量选择")
                 return {"items": selected_ids, "total": len(selected_ids),
                         "repository_revision": repository.current_revision(),
@@ -2522,7 +2522,7 @@ def training_material_picker_router(
             if TrainingMaterialUsage(repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3").read_revision() != usage['revision']:
                 raise ValueError("训练历史已更新，请重试批量选择")
             if (annotations.task_negative_confirmation_revision() != negative_confirmation_revision
-                    or NegativePool(repository).revision() != negative_pool_revision):
+                    or open_negative_pool(repository).revision() != negative_pool_revision):
                 raise ValueError("负样本池或确认记录已更新，请重新解析批量选择")
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

@@ -1,7 +1,7 @@
 """Routes use the host application's existing project/session authorization."""
 import sqlite3
 from fastapi import APIRouter, Body, HTTPException, Query
-from .negative_pool import NegativePool, MemberOperationConflict, MemberOperationScopeError
+from .negative_pool import NegativePool, open_negative_pool, MemberOperationConflict, MemberOperationScopeError
 from .algorithm_repository import open_algorithm_repository
 
 
@@ -10,7 +10,7 @@ def create_negative_pool_router(material_store, get_project, public_material, us
 
     def pool(project_id):
         get_project(project_id)
-        return NegativePool(material_store(project_id))
+        return open_negative_pool(material_store(project_id))
 
     def algorithm_scope(project_id, algorithm_id):
         if not algorithm_id:

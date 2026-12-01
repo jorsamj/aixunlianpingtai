@@ -1035,7 +1035,7 @@ class MaterialIngestionService:
         if (zip_folders.digest(plan) != rule_digest or plan['project_id'] != project_id or plan['job_id'] != job['id']):
             raise ValueError('冻结的文件夹归集身份已变化')
         materials = self.dependencies.material_store(project_id)
-        pool = NegativePool(materials)
+        pool = open_negative_pool(materials)
         applied, pending = 0, 0
         errors = {}
         examples = []
@@ -1163,7 +1163,7 @@ class MaterialIngestionService:
             categories = {cat for rule in frozen['rules'].values() for cat in rule['negative_category_ids']}
         else:
             active = {str(row['code']) for row in active_label_options(self.dependencies.project_label_items(self.dependencies.get_project(project_id)))}
-            categories = {str(row['id']) for row in NegativePool(self.dependencies.material_store(project_id)).categories() if row.get('enabled')}
+            categories = {str(row['id']) for row in open_negative_pool(self.dependencies.material_store(project_id)).categories() if row.get('enabled')}
         try:
             selected, rules = zip_folders.normalize_rules(images, payload.selected_paths, payload.folder_rules, active, categories)
         except (TypeError, ValueError) as error:
@@ -1297,7 +1297,7 @@ class MaterialIngestionService:
                 if not codes or any(code not in active for code in codes) or categories:
                     raise HTTPException(status_code=422, detail="正样本须选择至少一个有效目标标签，不能选择负样本分类")
             else:
-                valid = {str(row['id']) for row in NegativePool(self.dependencies.material_store(project_id)).categories() if row.get('enabled')}
+                valid = {str(row['id']) for row in open_negative_pool(self.dependencies.material_store(project_id)).categories() if row.get('enabled')}
                 if not categories or any(code not in valid for code in categories) or codes:
                     raise HTTPException(status_code=422, detail="负样本须选择至少一个有效分类，不能选择目标标签")
             if frozen_type and (codes != sorted(job.get("upload_intended_label_codes") or [])

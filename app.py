@@ -11394,7 +11394,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
             # must never roll back, re-import, or duplicate those materials.
             try:
                 from platform_core.negative_pool import NegativePool
-                pool = NegativePool(material_store(project_id))
+                pool = open_negative_pool(material_store(project_id))
                 if job.get('upload_algorithm_id') and not any(str(row.get('id')) == str(job['upload_algorithm_id']) for row in list_algorithms_internal(project_id)):
                     raise ValueError('目标算法已不存在，保留导入素材并等待修复池关联')
                 imported_ids = list(dict.fromkeys(str(v) for v in report.get('imported_image_ids') or [] if str(v)))

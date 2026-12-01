@@ -346,8 +346,16 @@ def business_capability_report() -> dict[str, Any]:
 
     checks["material_owner"] = methods(PostgresMaterialRepository, _MATERIAL_REQUIRED)
     checks["gt_owner"] = methods(PostgresAnnotationRepository, _GT_REQUIRED)
-    negative_pool = importlib.util.find_spec("platform_core.negative_pool_postgres")
-    checks["negative_pool_owner"] = {"ok": negative_pool is not None, "missing": [] if negative_pool else ["negative_pool_postgres"]}
+    try:
+        from .negative_pool_postgres import PostgresNegativePool
+    except ImportError:
+        checks["negative_pool_owner"] = {"ok": False, "missing": ["negative_pool_postgres"]}
+    else:
+        checks["negative_pool_owner"] = methods(
+            PostgresNegativePool,
+            ("category", "categories", "members", "candidate_ids", "member_snapshot",
+             "restore_members", "member_operation", "query"),
+        )
     checks["picker_authority"] = {
         "ok": False,
         "missing": ["training_material_picker_api still constructs MaterialRepository directly"],

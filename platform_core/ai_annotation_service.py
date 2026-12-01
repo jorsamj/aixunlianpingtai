@@ -954,7 +954,7 @@ class AiAnnotationService:
                 if payload.confirm_absent and not payload.algorithm_id:
                     raise HTTPException(422, detail='确认无目标必须指定算法范围')
                 receipt = {'identity':identity,'actor':actor,'request_id':payload.request_id,'image_ids':ids,
-                           'receipt_storage':'candidate_sqlite_v1','pool_revision_base':NegativePool(self.dependencies.material_store(project_id)).revision(),
+                           'receipt_storage':'candidate_sqlite_v1','pool_revision_base':open_negative_pool(self.dependencies.material_store(project_id)).revision(),
                            'body':body,'requested_revision':payload.review_revision,'status':'pending','created_at':self.dependencies.now_iso()}
                 artifacts.atomic_write_json(task_id, path, receipt)
             # At most 200 images per call. Reposting the same identity continues the
@@ -968,7 +968,7 @@ class AiAnnotationService:
                 pending = [value for value in receipt['image_ids']
                            if statuses.get(value) != 'transferred' and value not in permanent][:200]
             batch_receipts=store.read_transfer_receipts(payload.request_id,image_ids=pending)
-            pool = NegativePool(self.dependencies.material_store(project_id))
+            pool = open_negative_pool(self.dependencies.material_store(project_id))
             project_path = self.dependencies.project_dir(project_id)
             for image_id in pending:
                 try:
@@ -1149,7 +1149,7 @@ class AiAnnotationService:
             if receipt.get('status')=='undone':return {'ok':True,'status':'undone','idempotent':True}
             if task.status is not TaskStatus.AWAITING_CONFIRMATION or receipt.get('body',{}).get('confirm_absent'):
                 raise HTTPException(409,detail='任务已提交或已产生正式人工负样本证据，请走正式冲突处理流程')
-            pool=NegativePool(self.dependencies.material_store(project_id));undo=receipt.get('undo')
+            pool=open_negative_pool(self.dependencies.material_store(project_id));undo=receipt.get('undo')
             counts=store.transfer_receipt_counts(request_id)
             if not undo:
                 base=receipt.get('pool_revision_base')
