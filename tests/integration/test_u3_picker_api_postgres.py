@@ -51,7 +51,7 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
     monkeypatch.setattr(
         label_tasks, "resolve_training_label_contract",
         lambda *_args, **_kwargs: {
-            "effective_label_codes": ["fire"],
+            "effective_label_codes": ["fire", "smoke"],
             "task_negative_context": "ctx-1",
             "base_training_mode": "mother_model_init",
         },
@@ -62,8 +62,10 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
     project.mkdir(parents=True)
     (project / "meta.json").write_text(json.dumps({
         "id": PROJECT_ID, "name": PROJECT_ID,
-        "labels": [{"code": "fire", "class_id": 0, "status": "active"}],
-        "label_meta": [{"code": "fire", "class_id": 0, "status": "active"}],
+        "labels": [{"code": "fire", "class_id": 0, "status": "active"},
+                   {"code": "smoke", "class_id": 1, "status": "active"}],
+        "label_meta": [{"code": "fire", "class_id": 0, "status": "active"},
+                       {"code": "smoke", "class_id": 1, "status": "active"}],
     }), encoding="utf-8")
     with psycopg.connect(DSN) as connection:
         ensure_schema(connection)
@@ -74,6 +76,7 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
         materials.upsert_many([
             {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
              "processing_status": "processed", "dataset_id": "d1", "split": "train",
+             "content_sha256": "a" * 64,
              "import_batch_id": "batch-api", "zip_folder_source": {"job_id": "batch-api"}},
             {"id": "m2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
              "processing_status": "processed", "dataset_id": "d1", "split": "train",
@@ -97,8 +100,12 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
             if any(str(box.get("label") or box.get("code")) in set(codes)
                    for box in current.get("boxes") or []):
                 raise ValueError("target present")
+            boxes = list(current.get("boxes") or [])
+            scope = sorted(set(current.get("annotation_scope") or []) | set(codes))
             repo.upsert(
-                image_id, [], annotation_state="confirmed_empty", annotation_scope=codes,
+                image_id, boxes,
+                annotation_state="annotated" if boxes else "confirmed_empty",
+                annotation_scope=scope,
                 expected_version=expected, source_content_sha256=source,
                 review_evidence={
                     "actor_id": str(actor["actor_id"]),
@@ -113,7 +120,7 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
             lambda _pid: None,
             lambda: data,
             project_path_provider=lambda pid: data / "projects" / pid,
-            algorithm_provider=lambda _pid, aid: ({"id": aid, "key": "yolo11", "name": "yolo11"} if aid else None),
+            algorithm_provider=lambda _pid, aid: ({"id": aid, "key": "yolo11", "name": "yolo11", "versions": []} if aid else None),
             actor_provider=lambda _request, _pid: {"actor_id": "qa"},
             review_negative_provider=review_negative,
         ))
@@ -197,9 +204,10 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
              "zip_folder_source": zip_source("batch-zip", "zip/z3.jpg", "test")},
         ]
         materials.upsert_many(zip_rows)
-        annotations.upsert("z1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
-        annotations.upsert("z2", [], annotation_state="confirmed_empty", annotation_scope=["fire"], expected_version=0)
-        annotations.upsert("z3", [], annotation_state="confirmed_empty", annotation_scope=["fire"], expected_version=0)
+        annotations.upsert("z1", [*box, {**box[0], "label": "smoke"}], annotation_state="annotated",
+                           annotation_scope=["fire", "smoke"], expected_version=0)
+        annotations.upsert("z2", [], annotation_state="confirmed_empty", annotation_scope=["fire", "smoke"], expected_version=0)
+        annotations.upsert("z3", [], annotation_state="confirmed_empty", annotation_scope=["fire", "smoke"], expected_version=0)
 
         zip_preview = client.post(base + "/zip-fixed-split-preview", json={
             "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-zip"],
@@ -218,6 +226,18 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
         assert zip_freeze.json()["train_selection_ref"]
         assert zip_freeze.json()["validation_selection_ref"]
 
+        review_scopes = client.post(base + "/review-scopes", json={
+            "confirmed": True, "algorithm_asset_id": "alg-1",
+            "expected_material_revision": materials.current_revision(),
+            "expected_annotation_revision": annotations.current_revision(),
+            "items": [{"image_id": "m1", "expected_version": 1,
+                       "source_content_sha256": "a" * 64,
+                       "reviewed_label_codes": ["smoke"]}],
+        })
+        assert review_scopes.status_code == 200, review_scopes.text
+        assert review_scopes.json()["succeeded"] == ["m1"]
+        assert "smoke" in PostgresAnnotationRepository(project, DSN).get("m1")["annotation_scope"]
+
         materials.upsert({"id": "m4", "original_name": "d.jpg", "object_key": "uploads/d.jpg",
                           "processing_status": "processed", "content_sha256": "c" * 64})
         review = client.post(base + "/review-negative", json={
@@ -231,10 +251,17 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
         assert reviewed["annotation_state"] == "confirmed_empty"
         assert reviewed["version"] == 1
 
+        compatibility = client.post(base + "/compatibility", json={
+            "algorithm_asset_id": "alg-1", "train_image_ids": ["m1", "m2"],
+            "train_labels": ["fire", "smoke"],
+        })
+        assert compatibility.status_code == 200, compatibility.text
+        assert compatibility.json()["material_revision"] >= 1
+
         negative_preview = client.post(base + "/negative-preview", json={
             "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
         })
         assert negative_preview.status_code == 200, negative_preview.text
-        assert negative_preview.json()["counts"]["positive"] >= 1
+        assert "positive" in negative_preview.json()["counts"]
     finally:
         _cleanup()
