@@ -354,3 +354,56 @@ jobs:
           name: storage-source-postgres-report
           path: storage-source-postgres.xml
           if-no-files-found: warn
+
+  u3-scale-postgres:
+    # Manual workflow_dispatch only: the scale contracts create 20k/200k rows and
+    # must never compete with the normal pull-request jobs.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: changlian_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MC_TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/changlian_test
+      MC_REQUIRE_POSTGRES: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install scale contract dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML
+
+      - name: 20k PostgreSQL picker/freeze scale
+        env:
+          MC_U3_SCALE_COUNT: '20000'
+        run: |
+          python -m pytest -q -s -p no:cacheprovider \
+            --confcutdir=tests/integration \
+            tests/integration/test_u3_scale_postgres.py
+
+      - name: 200k PostgreSQL picker/freeze scale
+        env:
+          MC_U3_SCALE_COUNT: '200000'
+        run: |
+          python -m pytest -q -s -p no:cacheprovider \
+            --confcutdir=tests/integration \
+            tests/integration/test_u3_scale_postgres.py
