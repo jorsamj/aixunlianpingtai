@@ -455,6 +455,46 @@ class PostgresAnnotationRepository:
         if patches:
             materials.patch_annotation_projections(patches)
 
+    def task_negative_confirmation_revision(self) -> int:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*) AS total FROM {SCHEMA}.task_negative_confirmation WHERE project_id=%s",
+                (self.project_id,),
+            )
+            return int(cursor.fetchone()["total"] or 0)
+
+    def task_negative_receipts(self, context_key, image_ids=None) -> list[dict[str, Any]]:
+        ids = list(dict.fromkeys(str(value) for value in image_ids or []))
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            query = (
+                f"SELECT evidence FROM {SCHEMA}.task_negative_confirmation "
+                "WHERE project_id=%s AND context_key=%s"
+            )
+            params: list[Any] = [self.project_id, str(context_key)]
+            if ids:
+                query += " AND image_id = ANY(%s)"
+                params.append(ids)
+            cursor.execute(query + " ORDER BY receipt_id", params)
+            return [
+                dict(row["evidence"]) if isinstance(row["evidence"], Mapping) else json.loads(row["evidence"])
+                for row in cursor.fetchall()
+            ]
+
+    def negative_review_evidence(self, image_id, source_version, actor_id, labels, source_hash):
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.annotation_negative_review",))
+            exists = cursor.fetchone()
+            if not exists or (exists.get("to_regclass") if isinstance(exists, Mapping) else exists[0]) is None:
+                return None
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.annotation_negative_review WHERE project_id=%s AND image_id=%s "
+                "AND source_version=%s AND actor_id=%s AND reviewed_scope=%s::jsonb AND source_content_sha256=%s",
+                (self.project_id, self._id(image_id), int(source_version), str(actor_id),
+                 json.dumps(_normalize_scope(labels), ensure_ascii=False), str(source_hash)),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def remove(self, image_ids) -> None:
         ids = list(dict.fromkeys(self._id(value) for value in image_ids))
         if not ids:

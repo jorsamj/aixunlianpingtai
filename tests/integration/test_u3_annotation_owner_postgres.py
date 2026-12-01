@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import threading
 
@@ -39,6 +40,7 @@ def _cleanup() -> None:
             for statement in (
                 "DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s",
                 "DELETE FROM w3_material_gt.annotation WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.task_negative_confirmation WHERE project_id=%s",
                 "DELETE FROM w3_material_gt.material WHERE project_id=%s",
                 "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
             ):
@@ -118,6 +120,20 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
                 expected_version=0,
                 review_evidence={"reviewed_label_codes": ["fire"]},
             )
+
+        with psycopg.connect(DSN) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO w3_material_gt.task_negative_confirmation"
+                "(project_id,receipt_id,context_key,image_id,evidence) VALUES (%s,%s,%s,%s,%s::jsonb) "
+                "ON CONFLICT DO NOTHING",
+                (PROJECT_ID, "r1", "ctx", "m2", json.dumps({"image_id": "m2", "context_key": "ctx"})),
+            )
+            connection.commit()
+        assert repository.task_negative_confirmation_revision() >= 1
+        receipts = repository.task_negative_receipts("ctx", ["m2"])
+        assert receipts[0]["image_id"] == "m2"
+        review = repository.negative_review_evidence("m3", 0, "qa", ["fire"], "b" * 64)
+        assert review is not None and review["image_id"] == "m3"
 
         materials.upsert({"id": "m5", "original_name": "m5.jpg", "content_sha256": "a" * 64})
         written = repository.upsert(
