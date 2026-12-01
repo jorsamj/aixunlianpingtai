@@ -46,16 +46,22 @@ from platform_core.training_selection_reference import (  # noqa: E402
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
 PROJECT_ID = f"u3-scale-{COUNT}"
-OWNER_PREFIX = min(1000, COUNT)
+# The 20k/30k contracts require 16000/4000 and 24000/6000 plus an independent
+# Test set of two, so those runs seed COUNT + 2 rows.
+TOTAL = COUNT + 2 if COUNT in (20000, 30000) else COUNT
+OWNER_PREFIX = min(1000, TOTAL)
 GT_LABEL = "fire"
 SCALE_ALGORITHM = "scale-alg"
 
 
 def _split_plan(count: int) -> tuple[int, int]:
     """Train/Val sizes; Test is always the final two rows."""
-    if count >= 20000:
-        train = count * 4 // 5
-        return train, count - 2 - train
+    if COUNT == 20000:
+        return 16000, 4000
+    if COUNT == 30000:
+        return 24000, 6000
+    if count >= 200000:
+        return 160000, 40000
     train = max(1, int((count - 2) * 0.8))
     return train, max(1, count - 2 - train)
 
@@ -78,7 +84,7 @@ def _cleanup() -> None:
 
 
 def _seed(project: Path):
-    train, val = _split_plan(COUNT)
+    train, val = _split_plan(TOTAL)
     materials = PostgresMaterialRepository(project, DSN)
     annotations = PostgresAnnotationRepository(project, DSN)
     rows = [
@@ -98,7 +104,7 @@ def _seed(project: Path):
             "annotation_scope": [GT_LABEL], "expected_version": 0,
         } for row in chunk])
 
-    remaining = COUNT - OWNER_PREFIX
+    remaining = TOTAL - OWNER_PREFIX
     if remaining > 0:
         stamp = "2026-01-01T00:00:00+00:00"
         with psycopg.connect(DSN) as connection:
@@ -107,16 +113,16 @@ def _seed(project: Path):
                     "INSERT INTO w3_material_gt.store_revision(project_id, store, revision, recorded_at) "
                     "VALUES (%s,'materials',%s,now()) ON CONFLICT (project_id, store) "
                     "DO UPDATE SET revision=EXCLUDED.revision",
-                    (PROJECT_ID, COUNT),
+                    (PROJECT_ID, TOTAL),
                 )
                 cursor.execute(
                     "INSERT INTO w3_material_gt.store_revision(project_id, store, revision, recorded_at) "
                     "VALUES (%s,'annotations',%s,now()) ON CONFLICT (project_id, store) "
                     "DO UPDATE SET revision=EXCLUDED.revision",
-                    (PROJECT_ID, COUNT),
+                    (PROJECT_ID, TOTAL),
                 )
                 payloads = []
-                for index in range(OWNER_PREFIX, COUNT):
+                for index in range(OWNER_PREFIX, TOTAL):
                     payloads.append((
                         PROJECT_ID, f"m{index:07d}", f"m{index}.jpg", "", "",
                         f"uploads/m{index}.jpg", f"{index:064d}", None, "", "processed",
@@ -139,7 +145,7 @@ def _seed(project: Path):
                     "COPY w3_material_gt.annotation(project_id,image_id,annotation_state,version,"
                     "content_digest,boxes,scope,created_at,updated_at) FROM STDIN"
                 ) as copy:
-                    for index in range(OWNER_PREFIX, COUNT):
+                    for index in range(OWNER_PREFIX, TOTAL):
                         copy.write_row((
                             PROJECT_ID, f"m{index:07d}", "annotated", 1,
                             f"{index:064d}", json.dumps(box, ensure_ascii=False),
@@ -149,7 +155,7 @@ def _seed(project: Path):
                     "COPY w3_material_gt.annotation_label_reference(project_id,image_id,label_code,"
                     "box_count,scope_ref,annotation_state,source_kind) FROM STDIN"
                 ) as copy:
-                    for index in range(OWNER_PREFIX, COUNT):
+                    for index in range(OWNER_PREFIX, TOTAL):
                         copy.write_row((PROJECT_ID, f"m{index:07d}", GT_LABEL, 1, 1, "annotated", "postgresql"))
             connection.commit()
     return materials, annotations
@@ -194,10 +200,10 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
     _cleanup()
     try:
         materials, annotations = _seed(project)
-        train_n, val_n = _split_plan(COUNT)
-        expected_gt = COUNT
-        metrics = {"count": COUNT, "gt_expected": expected_gt,
-                   "train": train_n, "validation": val_n, "test": COUNT - train_n - val_n}
+        train_n, val_n = _split_plan(TOTAL)
+        expected_gt = TOTAL
+        metrics = {"count": TOTAL, "gt_expected": expected_gt,
+                   "train": train_n, "validation": val_n, "test": TOTAL - train_n - val_n}
 
         exact = picker_page(
             materials, annotations, limit=60, page=1, labels=[GT_LABEL],
@@ -230,7 +236,7 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
 
         with psycopg.connect(DSN) as connection:
             expected_roles = {
-                "train": train_n, "val": val_n, "test": COUNT - train_n - val_n,
+                "train": train_n, "val": val_n, "test": TOTAL - train_n - val_n,
             }
             for role, expected in expected_roles.items():
                 ids = _role_ids(connection, role)
@@ -247,7 +253,7 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
             for role_name, ids in (
                 ("train", [f"m{i:07d}" for i in range(train_n)]),
                 ("validation", [f"m{i:07d}" for i in range(train_n, train_n + val_n)]),
-                ("test", [f"m{i:07d}" for i in range(train_n + val_n, COUNT)]),
+                ("test", [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]),
             ):
                 context = selection_context(
                     tmp_path, PROJECT_ID,
@@ -268,7 +274,7 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
                 gt_rows = annotations.get_many(sample)
                 assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
 
-        selected = [f"m{index:07d}" for index in range(min(20000, COUNT))]
+        selected = [f"m{index:07d}" for index in range(min(20000, TOTAL))]
         summary = selection_summary(materials, annotations, selected)
         assert summary["requested_count"] == len(selected)
         metrics["summary_20000"] = _timings(
