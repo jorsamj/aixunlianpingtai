@@ -2957,22 +2957,32 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
             def ensure_uploaded(self, discovered):
                 row = {
                     "artifact_id": "ext-test",
+                    "project_id": discovered["project_id"],
+                    "algorithm_id": discovered["algorithm_id"],
+                    "version_id": discovered["version_id"],
                     "storage_status": "UPLOADED",
                     "storage_error": "",
                     "sha256": str(discovered.get("sha256") or ""),
                     "size_bytes": int(discovered.get("size_bytes") or 0),
+                    "target": str(discovered.get("target") or ""),
+                    "chip_code": str(discovered.get("chip_code") or ""),
+                    "storage_source_id": "oss-main",
+                    "object_key": f"artifacts/ext-test/{discovered.get('sha256') or ''}",
                 }
                 self.repository.rows[row["artifact_id"]] = row
                 return row
         fake_artifacts = FakeArtifacts()
         service._model_service = lambda: fake_artifacts
         import platform_core.external_algorithm_platform as platform_module
-        monkeypatch.setattr(platform_module, "inspect_pt_checkpoint", lambda _path: {
-            "class_count": 2,
-            "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
-            "task": "detect",
-            "yolo_version": "11",
-        })
+        monkeypatch.setattr(
+            ExternalAlgorithmPlatformService, "_pt_security_evidence",
+            staticmethod(lambda _path: {
+                "status": "VERIFIED", "source": "sandbox", "detail": "",
+                "trainable": True,
+                "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+                "class_count": 2, "task": "detect", "framework": "ultralytics",
+            }),
+        )
         result = service.download_weight(project_id="p", algorithm_id=algorithm["id"], version_id="v1", weight_id="w1", allow_private=True)
         assert result["weight"]["download_status"] == "DOWNLOADED"
         assert result["weight"]["remote_sha256_verified"] is True
@@ -3091,10 +3101,14 @@ import hashlib
 class _FakeArtifactRepository:
     def __init__(self, *, storage_configured: bool = True):
         self.rows: dict[str, dict] = {}
+        self.list_rows: list[dict] = []
         self.storage_configured = storage_configured
 
     def get(self, artifact_id):
         return self.rows.get(artifact_id)
+
+    def list(self, **_kwargs):
+        return list(self.list_rows)
 
     def config(self):
         return {"storage_source_id": "oss-main" if self.storage_configured else ""}
@@ -3120,11 +3134,17 @@ class _FakeModelService:
             status, error = "FAILED", "oss unavailable"
         row = {
             "artifact_id": discovered["artifact_id"],
+            "project_id": discovered["project_id"],
+            "algorithm_id": discovered["algorithm_id"],
+            "version_id": discovered["version_id"],
             "storage_status": status,
             "storage_error": error,
             "sha256": str(discovered.get("sha256") or ""),
             "size_bytes": int(discovered.get("size_bytes") or 0),
             "target": str(discovered.get("target") or ""),
+            "chip_code": str(discovered.get("chip_code") or ""),
+            "storage_source_id": "oss-main",
+            "object_key": f"artifacts/{discovered['artifact_id']}/{discovered.get('sha256') or ''}",
         }
         self.repository.rows[row["artifact_id"]] = row
         return row
@@ -3346,8 +3366,7 @@ def test_stale_checkpoint_does_not_block_a_changed_content(tmp_path):
     assert [item["weight_id"] for item in plan["needs"]] == ["w-cp"]
 
 
-def test_pt_without_a_real_security_verification_is_never_training_ready(tmp_path, monkeypatch):
-    import platform_core.external_algorithm_platform as platform_module
+def test_pt_without_a_real_security_verification_is_never_training_ready(tmp_path):
     payload = b"fake-pt" * 300
     digest = hashlib.sha256(payload).hexdigest()
     server, base, _state = _weight_bytes_server({"/m.pt": payload})
@@ -3358,11 +3377,6 @@ def test_pt_without_a_real_security_verification_is_never_training_ready(tmp_pat
         service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
         stable = _FakeModelService(upload_ok=True)
         service._model_service = lambda: stable
-        monkeypatch.setattr(platform_module, "inspect_pt_checkpoint", lambda _path: {
-            "class_count": 2,
-            "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
-            "task": "detect", "yolo_version": "11",
-        })
         result = service.download_weight(
             project_id="p", algorithm_id=algorithm_id, version_id="v1",
             weight_id="w-pt", allow_private=True,
@@ -3371,12 +3385,15 @@ def test_pt_without_a_real_security_verification_is_never_training_ready(tmp_pat
         server.shutdown()
     version = repository.read_one(algorithm_id)["versions"][0]
     weight = result["weight"]
-    assert weight["artifact_target"] == "original"
-    assert weight["pretrained_eligible"] is True
+    # Download/archive facts are preserved, training qualification is not granted.
+    assert weight["download_status"] == "DOWNLOADED"
+    assert weight["storage_status"] == "UPLOADED"
+    assert weight["pretrained_eligible"] is False
     assert weight["pretrained_ready"] is False
+    assert weight["pretrained_security_status"] in {"INVALID", "SANDBOX_UNAVAILABLE", "UNKNOWN"}
     assert version["pretrained_ready"] is False
-    assert version["pretrained_security_status"] in {"INVALID", "SANDBOX_UNAVAILABLE", "UNKNOWN"}
-    assert version["label_schema"][0]["code"] == "fire"
+    assert "label_schema" not in version
+    assert "pretrained_model_path" not in version
 
 
 def test_second_pt_cannot_silently_replace_the_version_base(tmp_path, monkeypatch):
@@ -3392,10 +3409,15 @@ def test_second_pt_cannot_silently_replace_the_version_base(tmp_path, monkeypatc
         service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
         stable = _FakeModelService(upload_ok=True)
         service._model_service = lambda: stable
-        monkeypatch.setattr(platform_module, "inspect_pt_checkpoint", lambda _path: {
-            "class_count": 1, "labels": [{"class_id": 0, "code": "fire"}],
-            "task": "detect", "yolo_version": "11",
-        })
+        monkeypatch.setattr(
+            ExternalAlgorithmPlatformService, "_pt_security_evidence",
+            staticmethod(lambda _path: {
+                "status": "VERIFIED", "source": "sandbox", "detail": "",
+                "trainable": True,
+                "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+                "class_count": 2, "task": "detect", "framework": "ultralytics",
+            }),
+        )
         service.download_weight(project_id="p", algorithm_id=algorithm_id, version_id="v1", weight_id="w1", allow_private=True)
         after_first = repository.read_one(algorithm_id)["versions"][0]
         service.download_weight(project_id="p", algorithm_id=algorithm_id, version_id="v1", weight_id="w2", allow_private=True)
@@ -3486,3 +3508,225 @@ def test_patching_one_weight_keeps_the_other_weights_evidence(tmp_path):
     weights = repository.read_one(algorithm_id)["versions"][0]["external_weights"]
     assert [row["download_status"] for row in weights] == ["DOWNLOADED", "DOWNLOADED"]
     assert [row["local_sha256"] for row in weights] == ["a" * 64, "b" * 64]
+
+
+def test_unverified_external_pt_cannot_become_a_training_base(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    checkpoint = tmp_path / "hist.pt"
+    checkpoint.write_bytes(b"not-a-real-checkpoint")
+    algorithm = {"id": "a", "current_version_id": "", "versions": [{
+        "id": "v1", "version_name": "imported", "pretrained_eligible": True,
+        "pretrained_model_path": str(checkpoint), "training_status": "IMPORTED",
+    }]}
+    with pytest.raises(ValueError, match="安全验证"):
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
+
+
+def test_verified_external_pt_can_be_a_training_base(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    checkpoint = tmp_path / "hist.pt"
+    checkpoint.write_bytes(b"verified-checkpoint")
+    algorithm = {"id": "a", "current_version_id": "", "versions": [{
+        "id": "v1", "version_name": "imported", "pretrained_eligible": True,
+        "pretrained_ready": True, "pretrained_model_path": str(checkpoint),
+        "training_status": "IMPORTED",
+    }]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
+    assert previous is not None
+    assert selection["base_version_id"] == "v1"
+    assert selection["base_model_kind"] == "pretrained_checkpoint"
+
+
+def test_batch_progress_never_consumes_the_failure_budget(tmp_path):
+    data, _path, _repository, _algorithm = _external_algorithm_project(tmp_path, [])
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    service.external_integration_enabled = lambda: True
+    service.note_download_demand("p", source="test")
+    total = 1200
+    batch = 20
+    for index in range(total // batch):
+        remaining = total - batch * (index + 1)
+        service.record_weight_download_result("p", {
+            "attempted": batch, "downloaded": batch, "failed": 0,
+            "storage_failed": 0, "storage_uploaded": 0, "remaining": remaining,
+        })
+        demand = service.read_download_demand("p")
+        if remaining:
+            assert demand is not None
+            assert demand["state"] == "pending"
+            assert demand["failure_attempts"] == 0
+    # 60 normal rounds are not retries: the demand is only cleared by completion.
+    assert service.read_download_demand("p") is None
+
+
+def test_real_failures_are_retried_with_a_bound_and_reset_by_progress(tmp_path):
+    data, _path, _repository, _algorithm = _external_algorithm_project(tmp_path, [])
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    service.note_download_demand("p", source="test")
+    for attempt in range(1, 7):
+        service.record_weight_download_result("p", {
+            "attempted": 1, "downloaded": 0, "failed": 1,
+            "storage_failed": 0, "remaining": 4,
+        })
+        demand = service.read_download_demand("p")
+        assert demand["failure_attempts"] == attempt
+        assert demand["state"] == "pending"
+    service.record_weight_download_result("p", {
+        "attempted": 1, "downloaded": 0, "failed": 1,
+        "storage_failed": 0, "remaining": 4,
+    })
+    assert service.read_download_demand("p")["state"] == "exhausted"
+    # A later sync reopens an exhausted demand instead of staying stuck.
+    assert service.note_download_demand("p", source="sync:manual") is True
+    reopened = service.read_download_demand("p")
+    assert reopened["state"] == "pending" and reopened["failure_attempts"] == 0
+
+
+def test_storage_retry_registers_a_missing_artifact_and_converges_ready(tmp_path):
+    payload = b"outside-cache" * 100
+    digest = hashlib.sha256(payload).hexdigest()
+    local = tmp_path / "owned" / "model.onnx"
+    local.parent.mkdir(parents=True)
+    local.write_bytes(payload)
+    data, _path, repository, algorithm_id = _external_algorithm_project(tmp_path, [
+        _foreign_weight("w-r", "m.onnx", sha=digest, size=len(payload), url=""),
+    ])
+    repository.patch_version(algorithm_id, "v1", {"external_weights": [{
+        "weight_id": "w-r", "file_name": "m.onnx", "file_sha256": digest,
+        "file_size": len(payload), "download_status": "DOWNLOADED",
+        "local_path": str(local), "local_sha256": digest,
+        "asset_status": "STORAGE_FAILED",
+    }]}, now="2026-01-02T00:00:00+00:00")
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    fake = _FakeModelService(upload_ok=True)
+    service._model_service = lambda: fake
+    outcome = service.retry_weight_storage(
+        project_id="p", algorithm_id=algorithm_id, version_id="v1", weight_id="w-r",
+    )
+    assert outcome["ok"] is True and outcome["reason"] == "STORAGE_RETRIED"
+    assert fake.ensure_calls and fake.ensure_calls[0]["target"] == "onnx"
+    stored = repository.read_one(algorithm_id)["versions"][0]["external_weights"][0]
+    assert stored["storage_status"] == "UPLOADED"
+    assert stored["artifact_uploaded"] is True
+
+
+def test_published_local_model_is_reused_without_downloading(tmp_path):
+    import sqlite3
+    payload = b"our-own-trained-model" * 50
+    digest = hashlib.sha256(payload).hexdigest()
+    server, base, state = _weight_bytes_server({"/m.pt": payload})
+    try:
+        data, _path, repository, algorithm_id = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-pub", "m.pt", sha=digest, size=len(payload), url=base + "/m.pt"),
+        ], version_extra={"external_version_id": "9001"})
+        database = data / "external_algorithm_publish" / "publications.sqlite3"
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "CREATE TABLE external_version_publications ("
+                "algorithm_id TEXT, version_id TEXT, external_algo_version_id TEXT, "
+                "provider TEXT, project_id TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO external_version_publications VALUES (?,?,?,?,?)",
+                ("local-alg", "local-v5", "9001", "CHANG_LIAN", "p"),
+            )
+            connection.commit()
+        service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+        fake = _FakeModelService(upload_ok=True)
+        fake.repository.rows["art-own"] = {
+            "artifact_id": "art-own", "project_id": "p", "algorithm_id": "local-alg",
+            "version_id": "local-v5", "target": "original", "chip_code": "",
+            "sha256": digest, "size_bytes": len(payload),
+            "storage_status": "UPLOADED", "storage_source_id": "oss-main",
+            "object_key": "artifacts/training/own.pt", "source_path": str(tmp_path / "own.pt"),
+        }
+        fake.repository.list_rows = [fake.repository.rows["art-own"]]
+        service._model_service = lambda: fake
+        result = service.download_weight(
+            project_id="p", algorithm_id=algorithm_id, version_id="v1",
+            weight_id="w-pub", allow_private=True,
+        )
+    finally:
+        server.shutdown()
+    assert result["reused"] is True
+    assert state["requests"] == 0
+    stored = repository.read_one(algorithm_id)["versions"][0]["external_weights"][0]
+    assert stored["artifact_id"] == "art-own"
+    assert stored["asset_status"] == "REUSED_LOCAL_ASSET"
+    assert fake.ensure_calls == []
+
+
+def test_remote_identity_change_during_download_is_not_overwritten(tmp_path):
+    import platform_core.external_algorithm_platform as platform_module
+    payload = b"downloaded-old-bytes" * 80
+    digest = hashlib.sha256(payload).hexdigest()
+    server, base, _state = _weight_bytes_server({"/m.pt": payload})
+    try:
+        data, _path, repository, algorithm_id = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-race", "m.pt", sha=digest, size=len(payload), url=base + "/m.pt"),
+        ])
+        service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+        service._model_service = lambda: _FakeModelService(upload_ok=True)
+        original = platform_module.download_weight
+
+        def racing(*args, **kwargs):
+            # The sync observes a newer remote digest while the old bytes download.
+            repository.patch_version(algorithm_id, "v1", {"external_weights": [{
+                "weight_id": "w-race", "file_name": "m.pt", "file_sha256": "b" * 64,
+                "file_size": 999, "download_status": "REMOTE_CHANGED", "file_path": base + "/m.pt",
+            }]}, now="2026-01-03T00:00:00+00:00")
+            return original(*args, **kwargs)
+
+        platform_module.download_weight = racing
+        try:
+            result = service.download_weight(
+                project_id="p", algorithm_id=algorithm_id, version_id="v1",
+                weight_id="w-race", allow_private=True,
+            )
+        finally:
+            platform_module.download_weight = original
+    finally:
+        server.shutdown()
+    assert result["superseded"] is True
+    stored = repository.read_one(algorithm_id)["versions"][0]["external_weights"][0]
+    # The newer remote snapshot survives; the finished older transfer is only an
+    # audit fact, never the current asset for the new content.
+    assert stored["file_sha256"] == "b" * 64
+    assert stored["download_status"] == "REMOTE_CHANGED"
+    assert stored["superseded_local_sha256"] == digest
+    assert "artifact_id" not in stored
+
+
+def test_dispatch_recovers_a_committed_sync_without_a_demand(tmp_path):
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRepository
+    payload = b"recover-me" * 100
+    server, base, _state = _weight_bytes_server({"/m.pt": payload})
+    try:
+        data, _path, _repository, _algorithm = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-rec", "m.pt", sha=hashlib.sha256(payload).hexdigest(),
+                            size=len(payload), url=base + "/m.pt"),
+        ])
+        (data / "projects.json").write_text('[{"id": "p"}]', encoding="utf-8")
+        (data / "projects" / "p" / "meta.json").write_text("{}", encoding="utf-8")
+        repository = TaskRepository(tmp_path / "tasks.sqlite3")
+        artifacts = ArtifactStore(tmp_path / "artifacts-host")
+        service = ExternalAlgorithmPlatformService(
+            data_dir=data, secret_store_factory=lambda: MemorySecretStore(),
+            task_repository_factory=lambda: repository,
+            task_artifacts_factory=lambda: artifacts,
+        )
+        service.external_integration_enabled = lambda: True
+        # A committed sync receipt exists, but the demand write never happened.
+        operation = service._new_sync_operation("p", "manual")
+        service.repository.claim_sync_operation("p", operation)
+        from platform_core.external_algorithm_platform import utc_now
+        service._update_sync_operation("p", operation["operation_id"], status="success", finished_at=utc_now())
+        assert service.read_download_demand("p") is None
+        outcome = service.dispatch_weight_downloads(now=__import__("time").time())
+        assert outcome["recovered"] == 1
+        assert service.read_download_demand("p") is not None
+        tasks = repository.list(project_id="p", kinds=[TaskKind.EXTERNAL_WEIGHT_DOWNLOAD], limit=10)
+        assert len(tasks.items) == 1
+    finally:
+        server.shutdown()

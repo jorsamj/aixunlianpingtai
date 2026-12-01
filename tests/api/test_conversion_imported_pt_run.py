@@ -13,7 +13,7 @@ def test_imported_pt_can_be_resolved_for_onnx_conversion(client):
     save_algorithms(app_module.algorithms_file(project_id), [{
         "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
         "current_version_id": "", "versions": [{
-            "id": "v1", "version_name": "v1", "pretrained_eligible": True,
+            "id": "v1", "version_name": "v1", "pretrained_eligible": True, "pretrained_ready": True,
             "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics",
             "artifact_verified": True, "label_schema": [{"code": "fire", "class_id": 0}],
             "model_input_contract": {},

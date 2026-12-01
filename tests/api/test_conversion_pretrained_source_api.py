@@ -12,7 +12,7 @@ def test_conversion_source_api_lists_verified_pretrained_pt(client):
     save_algorithms(app_module.algorithms_file(project["id"]), [{
         "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
         "current_version_id": "", "versions": [{
-            "id": "v1", "version_name": "v1", "pretrained_eligible": True,
+            "id": "v1", "version_name": "v1", "pretrained_eligible": True, "pretrained_ready": True,
             "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics",
         }],
     }])

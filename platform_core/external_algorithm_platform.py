@@ -3018,14 +3018,16 @@ class ExternalAlgorithmPlatformService:
         current = self.read_download_demand(project_id) or {}
         now = utc_now()
         demand = {
-            "schema_version": 1,
+            "schema_version": 2,
             "project_id": str(project_id),
             "created_at": current.get("created_at") or now,
-            "attempts": int(current.get("attempts") or 0),
-            "next_attempt_at": str(current.get("next_attempt_at") or ""),
+            "revision": int(current.get("revision") or 0),
             "state": str(current.get("state") or "pending"),
             "source": str(current.get("source") or ""),
             "last_task_id": str(current.get("last_task_id") or ""),
+            "progress_rounds": int(current.get("progress_rounds") or 0),
+            "failure_attempts": int(current.get("failure_attempts") or 0),
+            "next_attempt_at": str(current.get("next_attempt_at") or ""),
             "last_result": current.get("last_result") or {},
             **patch,
             "updated_at": now,
@@ -3043,20 +3045,27 @@ class ExternalAlgorithmPlatformService:
         except OSError:
             pass
 
-    def note_download_demand(self, project_id: str, *, source: str) -> None:
-        """Persist the intent to fetch missing assets *before* any task exists.
+    def note_download_demand(self, project_id: str, *, source: str) -> bool:
+        """Persist the intent to fetch missing assets; a new sync reopens old limits.
 
-        The demand record is the recovery evidence when the process exits between
-        a committed sync and the task creation; the Worker heartbeat dispatcher
-        consumes it exactly like the existing cleanup outbox.
+        The revision identifies this exact request, so a task that finishes later
+        cannot clear a demand raised by a newer sync.
         """
-        current = self.read_download_demand(project_id)
-        if current is None:
-            self._write_download_demand(project_id, source=source, state="pending")
-        elif str(current.get("state") or "") in {"", "done"}:
-            self._write_download_demand(project_id, source=source, state="pending")
+        current = self.read_download_demand(project_id) or {}
+        revision = int(current.get("revision") or 0) + 1
+        written = self._write_download_demand(
+            project_id,
+            source=str(source or ""),
+            state="pending",
+            revision=revision,
+            progress_rounds=0,
+            failure_attempts=0,
+            next_attempt_at="",
+        )
+        return written is not None
 
     @staticmethod
+
     def _demand_backoff_seconds(attempts: int) -> int:
         return int(min(3600, 60 * (2 ** max(0, min(int(attempts), 6)))))
 
@@ -3086,20 +3095,44 @@ class ExternalAlgorithmPlatformService:
         weight: Mapping[str, Any],
         model_service: Any,
         storage_configured: bool,
+        verify_object: bool = False,
     ) -> Dict[str, Any]:
-        """Read-only truth for one Weight: file, digest, artifact, OSS registration."""
+        """Read-only truth for one Weight: file, digest, artifact identity, OSS.
+
+        A completion claim needs an artifact that actually belongs to this
+        project/algorithm/version/target/chip and describes these exact bytes. A
+        bare ``storage_status`` string, a same-size replacement or a foreign
+        artifact never counts as done.
+        """
         classification = classify_external_weight(weight)
         local_path = str(weight.get("local_path") or "").strip()
         local_sha = str(weight.get("local_sha256") or "").strip().lower()
         remote_sha = str(weight.get("file_sha256") or "").strip().lower()
-        path = (self.data_dir / local_path) if local_path else None
+        path = None
+        if local_path:
+            candidate = Path(local_path).expanduser()
+            path = candidate if candidate.is_absolute() else self.data_dir / candidate
         local_exists = bool(path is not None and path.is_file())
         local_size = 0
+        local_mtime_ns = 0
         if local_exists:
             try:
-                local_size = int(path.stat().st_size)
+                info = path.stat()
+                local_size = int(info.st_size)
+                local_mtime_ns = int(info.st_mtime_ns)
             except OSError:
                 local_exists = False
+        # Size/mtime evidence recorded at verification time detects a replaced or
+        # corrupted file without re-hashing every model on every heartbeat.
+        recorded_size = int(weight.get("local_verified_size") or 0)
+        recorded_mtime = int(weight.get("local_verified_mtime_ns") or 0)
+        file_unchanged = bool(
+            local_exists
+            and (
+                not recorded_mtime
+                or (recorded_mtime == local_mtime_ns and (not recorded_size or recorded_size == local_size))
+            )
+        )
         artifact: Mapping[str, Any] | None = None
         artifact_id = str(weight.get("artifact_id") or "").strip()
         if artifact_id:
@@ -3107,20 +3140,40 @@ class ExternalAlgorithmPlatformService:
                 artifact = model_service.repository.get(artifact_id)
             except Exception:
                 artifact = None
-        artifact_uploaded = str((artifact or {}).get("storage_status") or "").upper() == "UPLOADED"
-        artifact_sha = str((artifact or {}).get("sha256") or "").strip().lower()
+        reused_version_id = str(weight.get("reused_from_version_id") or "").strip()
+        artifact_version_ids = {str(version.get("id") or "")}
+        if reused_version_id:
+            artifact_version_ids.add(reused_version_id)
+        artifact_identity_ok = bool(
+            artifact
+            and str(artifact.get("project_id") or "") == str(project_id)
+            and str(artifact.get("algorithm_id") or "") == str(algorithm_id)
+            and str(artifact.get("version_id") or "") in artifact_version_ids
+            and str(artifact.get("target") or "") == classification["target"]
+            and str(artifact.get("chip_code") or "").strip().lower() == classification["chip_code"]
+            and str(artifact.get("sha256") or "").strip().lower() == local_sha
+            and str(artifact.get("storage_source_id") or "").strip()
+            and str(artifact.get("object_key") or "").strip()
+        )
+        artifact_uploaded = bool(
+            artifact_identity_ok
+            and str(artifact.get("storage_status") or "").upper() == "UPLOADED"
+        )
+        if artifact_uploaded and verify_object:
+            artifact_uploaded = self._artifact_object_exists(
+                model_service, project_id, artifact,
+            )
         content_verified = bool(
             local_exists
             and local_sha
             and (not remote_sha or local_sha == remote_sha)
             and (not weight.get("file_size") or local_size == int(weight.get("file_size") or 0))
+            and file_unchanged
         )
-        # An archived row only proves this asset when it describes these bytes.
-        artifact_matches_content = bool(artifact_uploaded and artifact_sha and artifact_sha == local_sha)
         if content_verified:
             if not classification["registrable"]:
                 state = WEIGHT_STATE_UNCLASSIFIED
-            elif artifact_matches_content:
+            elif artifact_uploaded:
                 state = WEIGHT_STATE_DONE
             elif not storage_configured:
                 state = WEIGHT_STATE_STORAGE_UNCONFIGURED
@@ -3129,11 +3182,10 @@ class ExternalAlgorithmPlatformService:
         elif (
             artifact_uploaded
             and not local_exists
-            and bool(artifact_sha)
-            and (not remote_sha or artifact_sha == remote_sha)
+            and (not remote_sha or str(artifact.get("sha256") or "").strip().lower() == remote_sha)
         ):
-            # The archived object still represents the current remote content, so
-            # a purged local cache must not trigger another download.
+            # A verified archived object still represents the remote content, so a
+            # purged local cache must not trigger another download.
             state = WEIGHT_STATE_LOCAL_MISSING
         elif not classification["auto_download"]:
             state = WEIGHT_STATE_UNCLASSIFIED
@@ -3155,14 +3207,18 @@ class ExternalAlgorithmPlatformService:
             "local_sha256": local_sha,
             "remote_sha256": remote_sha,
             "local_exists": local_exists,
+            "local_size": local_size,
+            "file_unchanged": file_unchanged,
             "content_verified": content_verified,
             "remote_verified": bool(remote_sha) and bool(local_sha) and local_sha == remote_sha,
             "artifact_id": artifact_id,
+            "artifact_identity_ok": artifact_identity_ok,
             "storage_status": str((artifact or {}).get("storage_status") or weight.get("storage_status") or ""),
             "download_status": str(weight.get("download_status") or ""),
+            "reused_from_version_id": reused_version_id,
         }
 
-    def weight_download_plan(self, *, project_id: str, algorithm_id: str | None = None) -> Dict[str, Any]:
+    def weight_download_plan(self, *, project_id: str, algorithm_id: str | None = None, verify_object: bool = False) -> Dict[str, Any]:
         """One read-only classification of every remote Weight of a project."""
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         repository = open_algorithm_repository(algorithms_path)
@@ -3214,6 +3270,7 @@ class ExternalAlgorithmPlatformService:
                         weight=weight,
                         model_service=model_service,
                         storage_configured=storage_configured,
+                        verify_object=verify_object,
                     )
                     counts[entry["state"]] = counts.get(entry["state"], 0) + 1
                     items.append(entry)
@@ -3231,6 +3288,263 @@ class ExternalAlgorithmPlatformService:
             "skipped_weights": skipped_weights,
         }
 
+    def _reusable_local_weight_asset(
+        self,
+        *,
+        project_id: str,
+        version: Mapping[str, Any],
+        weight: Mapping[str, Any],
+    ) -> Dict[str, Any] | None:
+        """Reuse this platform's own model for a Weight it published earlier.
+
+        The link is proven by the publication mapping (external version -> local
+        version) plus a canonical ModelArtifact with the same digest, target and
+        chip. A file name or a bare digest shared across algorithms is never
+        enough to claim business ownership.
+        """
+        external_version_id = str(version.get("external_version_id") or "").strip()
+        digest = str(weight.get("file_sha256") or "").strip().lower()
+        if not external_version_id or not digest:
+            return None
+        try:
+            published = _published_local_versions(
+                self.data_dir, PROVIDER_CHANGLIAN, project_id,
+            )
+        except Exception:
+            return None
+        algorithm_id, _, version_id = str(published.get(external_version_id) or "").partition("::")
+        if not algorithm_id or not version_id:
+            return None
+        classification = classify_external_weight(weight)
+        if not classification["registrable"]:
+            return None
+        try:
+            rows = self._model_service().repository.list(
+                project_id=str(project_id), algorithm_id=algorithm_id,
+                version_id=version_id, limit=100,
+            )
+        except Exception:
+            return None
+        for row in rows:
+            if str(row.get("sha256") or "").strip().lower() != digest:
+                continue
+            if str(row.get("target") or "") != classification["target"]:
+                continue
+            if str(row.get("chip_code") or "").strip().lower() != classification["chip_code"]:
+                continue
+            if str(row.get("storage_status") or "").upper() != "UPLOADED":
+                continue
+            if not str(row.get("object_key") or "").strip():
+                continue
+            return {
+                "algorithm_id": algorithm_id,
+                "version_id": version_id,
+                "artifact": dict(row),
+            }
+        return None
+
+    @staticmethod
+    def _artifact_object_exists(model_service: Any, project_id: str, artifact: Mapping[str, Any]) -> bool:
+        """Reuse the storage-provider owner to check one archived object."""
+        try:
+            provider = model_service._provider(
+                str(project_id), str(artifact.get("storage_source_id") or ""),
+            )
+            return bool(provider.exists(str(artifact.get("object_key") or "")))
+        except Exception:
+            return False
+
+    def _weight_artifact_metadata(
+        self,
+        *,
+        project_id: str,
+        algorithm_id: str,
+        weight: Mapping[str, Any],
+        version: Mapping[str, Any],
+        classification: Mapping[str, Any],
+        result: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        return {
+            "downloaded_from": "changlian_external_weight",
+            "external_weight_id": str(weight.get("weight_id") or ""),
+            "external_product_id": str(version.get("external_product_id") or ""),
+            "external_version_id": str(version.get("external_version_id") or ""),
+            "external_file_sha256": str(weight.get("file_sha256") or ""),
+            "weight_role": classification["role"],
+            "weight_target": classification["target"],
+            "weight_chip_code": classification["chip_code"],
+            "remote_sha256_verified": bool(result.get("remote_sha256_verified")),
+            "cache_scope": str(result.get("cache_scope") or ""),
+            "content_key": str(result.get("content_key") or ""),
+            "cache_origin": str(result.get("cache_origin") or ""),
+            "imported_at": utc_now(),
+        }
+
+    def _register_weight_artifact(
+        self,
+        *,
+        project_id: str,
+        algorithm_id: str,
+        version_id: str,
+        version: Mapping[str, Any],
+        weight: Mapping[str, Any],
+        classification: Mapping[str, Any],
+        result: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Register (or re-register) one Weight as a canonical ModelArtifact."""
+        return self._model_service().ensure_uploaded({
+            "artifact_id": "ext_" + uuid.uuid4().hex,
+            "project_id": str(project_id),
+            "algorithm_id": str(algorithm_id),
+            "version_id": str(version_id),
+            "artifact_kind": classification["artifact_kind"],
+            "target": classification["target"],
+            "chip_code": classification["chip_code"],
+            "file_name": str(weight.get("file_name") or Path(result["path"]).name),
+            "source_path": result["path"],
+            "sha256": result["sha256"],
+            "size_bytes": result["size_bytes"],
+            "metadata": self._weight_artifact_metadata(
+                project_id=project_id, algorithm_id=algorithm_id,
+                weight=weight, version=version,
+                classification=classification, result=result,
+            ),
+        })
+
+    @staticmethod
+
+    def _will_be_superseded(
+        self,
+        *,
+        project_id: str,
+        version: Mapping[str, Any],
+        weight: Mapping[str, Any],
+        frozen_sha: str,
+        frozen_size: int,
+    ) -> bool:
+        """Cheap pre-check used only to drop a now-stale version patch.
+
+        The authoritative comparison still happens inside the fence; this only
+        avoids writing unrelated version fields when the snapshot already moved.
+        """
+        try:
+            algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
+            algorithm = open_algorithm_repository(algorithms_path).read_one(
+                str(version.get("algorithm_id") or ""),
+            ) if version.get("algorithm_id") else None
+        except Exception:
+            return False
+        if not isinstance(algorithm, dict):
+            return False
+        current_version = next(
+            (row for row in algorithm.get("versions") or []
+             if isinstance(row, Mapping) and str(row.get("id")) == str(version.get("id"))),
+            None,
+        )
+        if current_version is None:
+            return True
+        current_weight = next(
+            (row for row in current_version.get("external_weights") or []
+             if isinstance(row, Mapping) and str(row.get("weight_id")) == str(weight.get("weight_id"))),
+            None,
+        )
+        if current_weight is None:
+            return True
+        return (
+            str(current_weight.get("file_sha256") or "").strip().lower() != frozen_sha
+            or int(current_weight.get("file_size") or 0) != int(frozen_size)
+        )
+
+    def _converge_pretrained_ready(
+        self,
+        *,
+        version: Mapping[str, Any],
+        weight: Mapping[str, Any],
+        uploaded: bool,
+        remote_verified: bool,
+    ) -> Dict[str, Any]:
+        """Recompute training readiness from stored security evidence, not from OSS alone."""
+        security = str(weight.get("pretrained_security_status") or "").upper()
+        verified = bool(
+            security == "VERIFIED"
+            and weight.get("pretrained_eligible") is True
+            and remote_verified
+            and uploaded
+            and str(version.get("pretrained_source_weight_id") or "").strip()
+            in {"", str(weight.get("weight_id") or "")}
+        )
+        patch: Dict[str, Any] = {
+            "pretrained_ready": verified,
+            "pretrained_security_status": security or str(weight.get("pretrained_security_status") or ""),
+        }
+        if uploaded and weight.get("pretrained_eligible") is True and not verified:
+            patch["pretrained_inspection_error"] = str(
+                weight.get("pretrained_security_detail")
+                or weight.get("pretrained_inspection_error")
+                or "PT 未通过安全验证或远端摘要校验"
+            )[:500]
+        return patch
+
+    @staticmethod
+    def _demand_identity(demand: Mapping[str, Any]) -> tuple[str, int]:
+        return str(demand.get("last_task_id") or ""), int(demand.get("revision") or 0)
+
+    def _project_ids(self) -> list[str]:
+        path = self.data_dir / "projects.json"
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(rows, list):
+            return []
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            project_id = str(row.get("id") or "").strip()
+            if project_id and (self.data_dir / "projects" / project_id / "meta.json").is_file():
+                result.append(project_id)
+        return result
+
+    def _recover_demands_from_sync_receipts(self, now: datetime) -> int:
+        """Compensate a committed sync whose demand write never happened.
+
+        The sync receipt is the durable truth; when it says the master data was
+        committed but no demand file exists, the intent is rebuilt here instead of
+        being lost. Only recent receipts are considered, so the heartbeat does not
+        rescan ancient history.
+        """
+        recovered = 0
+        for project_id in self._project_ids():
+            if self.read_download_demand(project_id) is not None:
+                continue
+            try:
+                operation = self.repository.sync_operation(project_id)
+            except Exception:
+                continue
+            if not isinstance(operation, Mapping):
+                continue
+            if str(operation.get("status") or "") not in {"success", "partial"}:
+                continue
+            finished_raw = str(operation.get("finished_at") or "")
+            try:
+                finished = datetime.fromisoformat(finished_raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if finished.tzinfo is None:
+                finished = finished.replace(tzinfo=timezone.utc)
+            if (now - finished).total_seconds() > 2 * 60 * 60:
+                continue
+            try:
+                plan = self.weight_download_plan(project_id=project_id)
+            except Exception:
+                continue
+            if not plan["needs"]:
+                continue
+            if self.note_download_demand(project_id, source="sync_receipt_recovery"):
+                recovered += 1
+        return recovered
+
     def _patch_weight_record(
         self,
         *,
@@ -3240,12 +3554,14 @@ class ExternalAlgorithmPlatformService:
         weight_id: str,
         weight_fields: Mapping[str, Any],
         version_patch: Mapping[str, Any] | None = None,
+        expect_remote_sha: str | None = None,
+        expect_remote_size: int | None = None,
     ) -> Dict[str, Any]:
         """Merge one Weight record under the existing cross-process version fence.
 
-        Two concurrent Weight downloads of one version must never overwrite each
-        other's evidence, so the record is re-read inside the fence and only this
-        Weight's fields are replaced.
+        When the caller froze a remote identity before the download, the current
+        snapshot is compared inside the fence: a newer remote version must never
+        be overwritten by the finished older transfer.
         """
         from .model_artifacts import model_delivery_version_fence
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
@@ -3269,41 +3585,86 @@ class ExternalAlgorithmPlatformService:
             )
             if position is None:
                 raise PlatformError("EXTERNAL_WEIGHT_NOT_FOUND", "外部权重不存在", str(weight_id), "请重新同步历史版本。", 404)
-            weights[position] = {**weights[position], **dict(weight_fields)}
-            patch: Dict[str, Any] = {"external_weights": weights, **dict(version_patch or {})}
+            current = weights[position]
+            if expect_remote_sha is not None:
+                current_sha = str(current.get("file_sha256") or "").strip().lower()
+                current_size = int(current.get("file_size") or 0)
+                if current_sha != str(expect_remote_sha or "").strip().lower() or (
+                    expect_remote_size is not None and current_size != int(expect_remote_size)
+                ):
+                    superseded = {
+                        "download_status": "REMOTE_CHANGED",
+                        "superseded_local_sha256": str(weight_fields.get("local_sha256") or ""),
+                        "superseded_local_path": str(weight_fields.get("local_path") or ""),
+                        "remote_changed_at": utc_now(),
+                    }
+                    weights[position] = {**current, **superseded}
+                    patch: Dict[str, Any] = {"external_weights": weights}
+                    repository.patch_version(str(algorithm_id), str(version_id), patch, now=utc_now())
+                    return {"weight": weights[position], "version_patch": patch, "superseded": True}
+            weights[position] = {**current, **dict(weight_fields)}
+            patch = {"external_weights": weights, **dict(version_patch or {})}
             repository.patch_version(str(algorithm_id), str(version_id), patch, now=utc_now())
-            return {"weight": weights[position], "version_patch": patch}
+            return {"weight": weights[position], "version_patch": patch, "superseded": False}
 
     @staticmethod
     def _pt_security_evidence(path: Path) -> Dict[str, Any]:
-        """Reuse the existing mother-model trust/sandbox verification for an external PT."""
+        """Trusted-official bytes or a real OS-sandbox probe; nothing else.
+
+        Both accepted sources already return the class list, task and framework,
+        so the caller never needs a second, unsandboxed checkpoint load. Absence
+        of a sandbox is an explicit stop, never a fallback.
+        """
         from .mother_model_assets import (
             verify_checkpoint_in_sandbox,
             verify_trusted_official_checkpoint,
         )
+
+        def evidence(names, task, framework, source, detail, status):
+            labels = [
+                {"class_id": index, "code": str(name)}
+                for index, name in enumerate(list(names or []))
+                if str(name or "").strip()
+            ]
+            return {
+                "status": str(status or "UNKNOWN"),
+                "source": source,
+                "detail": str(detail or "")[:300],
+                "trainable": str(status or "") == "VERIFIED",
+                "labels": labels,
+                "class_count": len(labels),
+                "task": str(task or ""),
+                "framework": str(framework or ""),
+            }
+
+        trusted_error = ""
         try:
             trusted = verify_trusted_official_checkpoint(path)
-        except Exception:
+        except Exception as error:
             trusted = None
+            trusted_error = f"{type(error).__name__}: {error}"
         if isinstance(trusted, Mapping) and str(trusted.get("validation_status")) == "VERIFIED":
-            return {
-                "status": "VERIFIED", "source": "trusted_official",
-                "detail": "", "trainable": True,
-            }
+            return evidence(
+                trusted.get("names"), trusted.get("task"), trusted.get("framework"),
+                "trusted_official", "", "VERIFIED",
+            )
         try:
             probe = verify_checkpoint_in_sandbox(path) or {}
         except Exception as error:
-            return {
-                "status": "SANDBOX_UNAVAILABLE", "source": "sandbox",
-                "detail": str(error)[:300], "trainable": False,
-            }
+            return evidence(
+                (), "", "", "sandbox",
+                f"{type(error).__name__}: {error}", "SANDBOX_UNAVAILABLE",
+            )
         status = str(probe.get("validation_status") or "UNKNOWN").upper()
-        return {
-            "status": "VERIFIED" if status == "VERIFIED" and probe.get("trainable") is True else status,
-            "source": "sandbox",
-            "detail": str(probe.get("validation_error") or "")[:300],
-            "trainable": probe.get("trainable") is True,
-        }
+        if status != "VERIFIED" or probe.get("trainable") is not True:
+            return evidence(
+                (), probe.get("task"), probe.get("framework"), "sandbox",
+                probe.get("validation_error") or trusted_error, status,
+            )
+        return evidence(
+            probe.get("names"), probe.get("task"), probe.get("framework"), "sandbox",
+            probe.get("architecture"), "VERIFIED",
+        )
 
     def retry_weight_storage(
         self,
@@ -3313,7 +3674,7 @@ class ExternalAlgorithmPlatformService:
         version_id: str,
         weight_id: str,
     ) -> Dict[str, Any]:
-        """Retry only the OSS registration of an already verified local file."""
+        """Retry only the registration/OSS half of an already verified local file."""
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         repository = open_algorithm_repository(algorithms_path)
         algorithm = repository.read_one(str(algorithm_id))
@@ -3334,47 +3695,82 @@ class ExternalAlgorithmPlatformService:
         if weight is None:
             raise PlatformError("EXTERNAL_WEIGHT_NOT_FOUND", "外部权重不存在", str(weight_id), "请重新同步历史版本。", 404)
         model_service = self._model_service()
+        classification = classify_external_weight(weight)
         local_path = str(weight.get("local_path") or "").strip()
-        local_file = (self.data_dir / local_path) if local_path else None
+        local_file = None
+        if local_path:
+            candidate = Path(local_path).expanduser()
+            local_file = candidate if candidate.is_absolute() else self.data_dir / candidate
+        local_sha = str(weight.get("local_sha256") or "").strip().lower()
+        remote_sha = str(weight.get("file_sha256") or "").strip().lower()
         artifact_id = str(weight.get("artifact_id") or "").strip()
-        if not artifact_id:
-            return {"ok": False, "reason": "ARTIFACT_NOT_REGISTERED", "weight_id": str(weight_id)}
         if local_file is None or not local_file.is_file():
             row = None
-            try:
-                row = model_service.repository.get(artifact_id)
-            except Exception:
-                row = None
-            if str((row or {}).get("storage_status") or "").upper() == "UPLOADED":
+            if artifact_id:
+                try:
+                    row = model_service.repository.get(artifact_id)
+                except Exception:
+                    row = None
+            if row is not None and str(row.get("storage_status") or "").upper() == "UPLOADED":
                 return {"ok": True, "reason": "OSS_OBJECT_ALREADY_ARCHIVED", "weight_id": str(weight_id)}
             return {"ok": False, "reason": "LOCAL_FILE_MISSING", "weight_id": str(weight_id)}
+        if remote_sha and local_sha and local_sha != remote_sha:
+            return {"ok": False, "reason": "LOCAL_CONTENT_NOT_REMOTE_VERIFIED", "weight_id": str(weight_id)}
+        if not classification["registrable"]:
+            return {"ok": False, "reason": classification["reason"] or "ROLE_NOT_REGISTRABLE", "weight_id": str(weight_id)}
+        result = {
+            "path": str(local_file), "sha256": local_sha,
+            "size_bytes": int(local_file.stat().st_size),
+            "remote_sha256_verified": bool(remote_sha and local_sha == remote_sha),
+            "cache_scope": str(weight.get("cache_scope") or ""),
+            "content_key": str(weight.get("content_key") or ""),
+            "cache_origin": str(weight.get("cache_origin") or ""),
+        }
+        artifact = None
         try:
-            artifact = model_service.retry(artifact_id)
+            if artifact_id:
+                artifact = model_service.retry(artifact_id)
+            else:
+                # The local file is already trusted, so a missing registration is
+                # repaired instead of being reported as unrecoverable.
+                artifact = self._register_weight_artifact(
+                    project_id=project_id, algorithm_id=algorithm_id,
+                    version_id=version_id, version=version, weight=weight,
+                    classification=classification, result=result,
+                )
         except Exception as error:
             self._patch_weight_record(
                 project_id=project_id, algorithm_id=algorithm_id,
                 version_id=version_id, weight_id=weight_id,
-                weight_fields={
-                    "storage_status": "FAILED",
-                    "storage_error": str(error)[:500],
-                },
+                weight_fields={"storage_status": "FAILED", "storage_error": str(error)[:500]},
+                expect_remote_sha=None,
             )
             return {"ok": False, "reason": "STORAGE_RETRY_FAILED", "error": str(error)[:300], "weight_id": str(weight_id)}
         status = str(artifact.get("storage_status") or "")
+        uploaded = status.upper() == "UPLOADED"
+        version_patch: Dict[str, Any] = {}
+        if classification["role"] == WEIGHT_ROLE_PT:
+            version_patch = self._converge_pretrained_ready(
+                version=version, weight=weight, uploaded=uploaded,
+                remote_verified=bool(result["remote_sha256_verified"]),
+            )
         self._patch_weight_record(
             project_id=project_id, algorithm_id=algorithm_id,
             version_id=version_id, weight_id=weight_id,
             weight_fields={
                 "storage_status": status,
                 "storage_error": str(artifact.get("storage_error") or "")[:500],
-                "artifact_uploaded": status.upper() == "UPLOADED",
+                "artifact_uploaded": uploaded,
+                "artifact_id": str(artifact.get("artifact_id") or artifact_id),
+                "asset_status": "" if uploaded else "STORAGE_FAILED",
+                "asset_status_reason": "" if uploaded else str(artifact.get("storage_error") or "OSS_NOT_ARCHIVED")[:300],
             },
+            version_patch=version_patch,
+            expect_remote_sha=None,
         )
         return {
-            "ok": status.upper() == "UPLOADED",
-            "reason": "STORAGE_RETRIED",
-            "storage_status": status,
-            "weight_id": str(weight_id),
+            "ok": uploaded, "reason": "STORAGE_RETRIED", "storage_status": status,
+            "weight_id": str(weight_id), "version": version_patch,
         }
 
     def download_pending_weights(
@@ -3481,9 +3877,19 @@ class ExternalAlgorithmPlatformService:
             self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
             if on_progress is not None:
                 on_progress({**summary, "current_item": key})
-        summary["remaining"] = max(0, len(downloads) - processed_downloads) + max(
-            0, len(uploads) - processed_uploads
-        )
+        # The terminal summary must describe the real end state, not the plan this
+        # batch started from: a just-downloaded file whose OSS archive failed is
+        # not "unconfigured", and a repaired archive is not "failed".
+        final_plan = self.weight_download_plan(project_id=project_id)
+        final_counts = final_plan["counts"]
+        summary.update({
+            "remaining": len(final_plan["needs"]),
+            "done": int(final_counts.get(WEIGHT_STATE_DONE) or 0),
+            "storage_unconfigured": int(final_counts.get(WEIGHT_STATE_STORAGE_UNCONFIGURED) or 0),
+            "storage_failed": max(int(summary["storage_failed"]), int(final_counts.get(WEIGHT_STATE_NEEDS_UPLOAD) or 0)),
+            "unclassified": int(final_counts.get(WEIGHT_STATE_UNCLASSIFIED) or 0),
+            "local_missing": int(final_counts.get(WEIGHT_STATE_LOCAL_MISSING) or 0),
+        })
         checksum = self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
         return {
             "ok": True,
@@ -3654,11 +4060,13 @@ class ExternalAlgorithmPlatformService:
         url: str | None = None,
         allow_private: bool = False,
     ) -> Dict[str, Any]:
-        """Download one Weight and record file, artifact and OSS evidence separately.
+        """Download one Weight, or reuse this platform's own model for it.
 
         ``download_status`` only ever describes local bytes; the OSS registration
         is owned by the ModelArtifact row. A failed archive therefore never
-        reports a completed asset, and a later pass retries only the archive.
+        reports a completed asset. The remote identity frozen before the transfer
+        is re-checked inside the version fence, so a newer remote snapshot is
+        never overwritten by a finished older download.
         """
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         repository = open_algorithm_repository(algorithms_path)
@@ -3678,11 +4086,62 @@ class ExternalAlgorithmPlatformService:
             raise PlatformError("EXTERNAL_WEIGHT_NOT_FOUND", "外部权重不存在", str(weight_id), "请重新同步历史版本。", 404)
         weight = weights[position]
         classification = classify_external_weight(weight)
+
+        reused = self._reusable_local_weight_asset(
+            project_id=project_id, version=version, weight=weight,
+        )
+        if reused is not None:
+            artifact = reused["artifact"]
+            source_path = str(artifact.get("source_path") or "")
+            local_size = 0
+            local_mtime_ns = 0
+            if source_path:
+                try:
+                    info = Path(source_path).stat()
+                    local_size, local_mtime_ns = int(info.st_size), int(info.st_mtime_ns)
+                except OSError:
+                    local_size = local_mtime_ns = 0
+            patched = self._patch_weight_record(
+                project_id=project_id, algorithm_id=algorithm_id,
+                version_id=version_id, weight_id=weight_id,
+                weight_fields={
+                    "download_status": "DOWNLOADED",
+                    "local_path": source_path,
+                    "local_sha256": str(artifact.get("sha256") or "").strip().lower(),
+                    "file_size": int(artifact.get("size_bytes") or 0),
+                    "local_verified_size": local_size,
+                    "local_verified_mtime_ns": local_mtime_ns,
+                    "artifact_verified": True,
+                    "remote_sha256_verified": True,
+                    "remote_sha256_missing": False,
+                    "artifact_id": str(artifact.get("artifact_id") or ""),
+                    "artifact_uploaded": True,
+                    "storage_status": "UPLOADED",
+                    "storage_error": "",
+                    "weight_role": classification["role"],
+                    "artifact_target": classification["target"],
+                    "asset_status": "REUSED_LOCAL_ASSET",
+                    "asset_status_reason": "",
+                    "reused_from_algorithm_id": reused["algorithm_id"],
+                    "reused_from_version_id": reused["version_id"],
+                    "reused_artifact_id": str(artifact.get("artifact_id") or ""),
+                    "downloaded_at": weight.get("downloaded_at") or utc_now(),
+                    "reused_at": utc_now(),
+                },
+                expect_remote_sha=None,
+            )
+            return {
+                "ok": True, "weight": patched["weight"], "version": {},
+                "reused": True, "superseded": False,
+            }
+
         target_url = str(url or weight.get("file_path") or "").strip()
         if not target_url:
             raise PlatformError("EXTERNAL_WEIGHT_FILE_MISSING", "远端权重没有可下载文件地址", str(weight_id), "请在新畅联补充文件地址后重新同步。", 409)
         target_url, trusted_source = self._resolve_weight_url(target_url)
         cache_scope = self._weight_cache_scope()
+        frozen_sha = str(weight.get("file_sha256") or "").strip().lower()
+        frozen_size = int(weight.get("file_size") or 0)
         try:
             result = download_weight(
                 data_dir=self.data_dir, weight=weight, url=target_url,
@@ -3698,28 +4157,24 @@ class ExternalAlgorithmPlatformService:
                     "download_error": str(error)[:500],
                     "download_failed_at": utc_now(),
                 },
+                expect_remote_sha=frozen_sha, expect_remote_size=frozen_size,
             )
             raise PlatformError("EXTERNAL_WEIGHT_DOWNLOAD_FAILED", "权重文件下载失败", str(error), "请检查文件地址、网络和校验信息后重试。", 502) from error
-        metadata = {
-            "downloaded_from": "changlian_external_weight",
-            "external_weight_id": str(weight_id),
-            "external_product_id": str(algorithm.get("external_product_id") or ""),
-            "external_version_id": str(version.get("external_version_id") or ""),
-            "external_file_sha256": str(weight.get("file_sha256") or ""),
-            "weight_role": classification["role"],
-            "weight_target": classification["target"],
-            "weight_chip_code": classification["chip_code"],
-            "remote_sha256_verified": bool(result.get("remote_sha256_verified")),
-            "cache_scope": str(result.get("cache_scope") or cache_scope),
-            "content_key": str(result.get("content_key") or ""),
-            "cache_origin": str(result.get("cache_origin") or ""),
-            "imported_at": utc_now(),
-        }
+        local_file = Path(result["path"])
+        local_size = 0
+        local_mtime_ns = 0
+        try:
+            info = local_file.stat()
+            local_size, local_mtime_ns = int(info.st_size), int(info.st_mtime_ns)
+        except OSError:
+            local_size = local_mtime_ns = 0
         weight.update({
             "download_status": "DOWNLOADED",
-            "local_path": str(Path(result["path"]).relative_to(self.data_dir)),
+            "local_path": str(local_file.relative_to(self.data_dir)) if self.data_dir in local_file.parents else str(local_file),
             "local_sha256": result["sha256"],
             "file_size": result["size_bytes"],
+            "local_verified_size": local_size,
+            "local_verified_mtime_ns": local_mtime_ns,
             "artifact_verified": bool(result.get("remote_sha256_verified")),
             "remote_sha256_verified": bool(result.get("remote_sha256_verified")),
             "remote_sha256_missing": bool(result.get("remote_sha256_missing")),
@@ -3743,25 +4198,16 @@ class ExternalAlgorithmPlatformService:
             weight["asset_status_reason"] = classification["reason"]
         else:
             try:
-                artifact = self._model_service().ensure_uploaded({
-                    "artifact_id": "ext_" + uuid.uuid4().hex,
-                    "project_id": str(project_id),
-                    "algorithm_id": str(algorithm_id),
-                    "version_id": str(version_id),
-                    "artifact_kind": classification["artifact_kind"],
-                    "target": classification["target"],
-                    "chip_code": classification["chip_code"],
-                    "file_name": str(weight.get("file_name") or Path(result["path"]).name),
-                    "source_path": result["path"],
-                    "sha256": result["sha256"],
-                    "size_bytes": result["size_bytes"],
-                    "metadata": metadata,
-                })
+                artifact = self._register_weight_artifact(
+                    project_id=project_id, algorithm_id=algorithm_id,
+                    version_id=version_id, version=version, weight=weight,
+                    classification=classification, result=result,
+                )
                 weight["artifact_id"] = str(artifact.get("artifact_id") or "")
                 weight["storage_status"] = str(artifact.get("storage_status") or "")
                 weight["storage_error"] = str(artifact.get("storage_error") or "")
                 weight["artifact_uploaded"] = str(weight["storage_status"]).upper() == "UPLOADED"
-                if str(weight["storage_status"]).upper() not in {"UPLOADED"}:
+                if not weight["artifact_uploaded"]:
                     weight["asset_status"] = "STORAGE_PENDING"
                     weight["asset_status_reason"] = weight["storage_error"] or "OSS_NOT_ARCHIVED"
             except Exception as error:
@@ -3773,14 +4219,23 @@ class ExternalAlgorithmPlatformService:
         if classification["role"] == WEIGHT_ROLE_PT:
             self._apply_pretrained_evidence(
                 weight=weight, version=version, weight_id=str(weight_id),
-                path=Path(result["path"]), result=result, version_patch=version_patch,
+                path=local_file, result=result, version_patch=version_patch,
             )
         patched = self._patch_weight_record(
             project_id=project_id, algorithm_id=algorithm_id,
             version_id=version_id, weight_id=weight_id,
-            weight_fields=weight, version_patch=version_patch,
+            weight_fields=weight,
+            version_patch=version_patch,
+            expect_remote_sha=frozen_sha, expect_remote_size=frozen_size,
         )
-        return {"ok": True, "weight": patched["weight"], "version": version_patch}
+        superseded = bool(patched.get("superseded"))
+        return {
+            "ok": True,
+            "weight": patched["weight"],
+            "version": {} if superseded else version_patch,
+            "reused": False,
+            "superseded": superseded,
+        }
 
     def _apply_pretrained_evidence(
         self,
@@ -3792,68 +4247,61 @@ class ExternalAlgorithmPlatformService:
         result: Mapping[str, Any],
         version_patch: Dict[str, Any],
     ) -> None:
-        """Inspect and verify a downloaded PT without ever claiming unproven safety."""
+        """Security evidence first; an unverified PT never becomes a training base."""
         remote_verified = bool(result.get("remote_sha256_verified"))
-        inspection: Dict[str, Any] | None = None
-        error = ""
-        try:
-            inspection = inspect_pt_checkpoint(path)
-        except PTInspectionError as inspection_error:
-            error = str(inspection_error)[:500]
         security = self._pt_security_evidence(path)
+        verified = security.get("status") == "VERIFIED" and security.get("trainable") is True
         uploaded = str(weight.get("storage_status") or "").upper() == "UPLOADED"
         ready = bool(
-            inspection
-            and remote_verified
-            and uploaded
-            and security.get("status") == "VERIFIED"
-            and security.get("trainable") is True
+            verified and remote_verified and uploaded
+            and int(security.get("class_count") or 0) > 0
         )
         weight.update({
-            "pretrained_eligible": bool(inspection),
-            "pretrained_inspection_error": error,
-            "pretrained_inspected_at": utc_now(),
+            "pretrained_eligible": bool(verified),
+            "pretrained_ready": ready,
             "pretrained_security_status": str(security.get("status") or ""),
             "pretrained_security_source": str(security.get("source") or ""),
             "pretrained_security_detail": str(security.get("detail") or ""),
-            "pretrained_ready": ready,
             "pretrained_remote_verified": remote_verified,
+            "pretrained_inspected_at": utc_now(),
+            "pretrained_inspection_error": (
+                "" if verified else str(security.get("detail") or "")[:500]
+            ),
         })
-        if inspection is None:
+        if not verified:
+            # Keep the download/archive facts, remove any training qualification.
             version_patch.update({
                 "pretrained_eligible": False,
                 "pretrained_ready": False,
-                "pretrained_inspection_error": error,
                 "pretrained_security_status": str(security.get("status") or ""),
+                "pretrained_security_source": str(security.get("source") or ""),
+                "pretrained_inspection_error": str(security.get("detail") or "")[:500],
             })
             return
         existing_source = str(version.get("pretrained_source_weight_id") or "").strip()
         if existing_source and existing_source != str(weight_id):
-            # Two different PT files must never silently fight over the version's
-            # training base; keep both weight records and require an explicit rule.
-            candidates = sorted({existing_source, str(weight_id)})
             version_patch.update({
-                "pretrained_source_conflict": candidates,
+                "pretrained_source_conflict": sorted({existing_source, str(weight_id)}),
+                "pretrained_ready": False,
             })
             return
         version_patch.update({
             "pretrained_model_path": str(path.resolve()),
             "pretrained_sha256": str(result["sha256"]),
             "pretrained_size_bytes": int(result["size_bytes"]),
-            "pretrained_framework": "ultralytics",
+            "pretrained_framework": str(security.get("framework") or "ultralytics"),
             "pretrained_source_weight_id": str(weight_id),
             "pretrained_eligible": True,
             "pretrained_ready": ready,
-            "pretrained_inspection_error": "",
-            "pretrained_security_status": str(security.get("status") or ""),
+            "pretrained_security_status": "VERIFIED",
             "pretrained_security_source": str(security.get("source") or ""),
-            "label_schema": inspection["labels"],
-            "class_count": inspection["class_count"],
-            "pretrained_task": inspection["task"],
-            "pretrained_yolo_version": inspection["yolo_version"],
+            "pretrained_inspection_error": "",
+            "pretrained_yolo_version": "",
+            "label_schema": list(security.get("labels") or []),
+            "class_count": int(security.get("class_count") or 0),
+            "pretrained_task": str(security.get("task") or ""),
         })
 
-    # -- automatic download scheduling ----------------------------------------
     def enqueue_weight_download(
         self,
         *,
@@ -3920,11 +4368,17 @@ class ExternalAlgorithmPlatformService:
                 "reason": "ALREADY_ACTIVE", "counts": plan["counts"],
             }
         task_id = "extweights_" + uuid.uuid4().hex[:12]
+        demand = self.read_download_demand(project) or {}
+        if not demand:
+            self.note_download_demand(project, source=trigger)
+            demand = self.read_download_demand(project) or {}
+        demand_revision = int(demand.get("revision") or 0)
         artifacts = self.task_artifacts_factory()
         artifacts.atomic_write_json(task_id, "request.json", {
             "project_id": project,
             "limit": max(1, min(int(limit), 100)),
             "trigger": str(trigger or "manual"),
+            "demand_revision": demand_revision,
         })
         task = self.task_repository_factory().create(task_record.new(
             task_id, project, task_kind.EXTERNAL_WEIGHT_DOWNLOAD,
@@ -3933,7 +4387,7 @@ class ExternalAlgorithmPlatformService:
         ))
         self._write_download_demand(
             project, source=str(trigger or "manual"), state="dispatched",
-            last_task_id=task_id,
+            last_task_id=task_id, revision=demand_revision,
         )
         return {
             "ok": True, "accepted": True, "task": task, "task_id": task_id,
@@ -3941,35 +4395,61 @@ class ExternalAlgorithmPlatformService:
         }
 
     def record_weight_download_result(
-        self, project_id: str, result: Mapping[str, Any],
+        self,
+        project_id: str,
+        result: Mapping[str, Any],
+        *,
+        task_id: str = "",
+        revision: int | None = None,
     ) -> Dict[str, Any] | None:
-        """Turn one finished batch into demand backoff/continuation evidence."""
+        """Turn one finished batch into continuation or failure-retry evidence.
+
+        A batch that made progress never consumes the failure budget: batches are
+        bounded by size, so a large project legitimately needs many rounds. Only a
+        batch that ended with failures (and no progress) spends an attempt.
+        """
         project = str(project_id)
+        demand = self.read_download_demand(project)
+        if demand is None:
+            return None
+        recorded_task, recorded_revision = self._demand_identity(demand)
+        if task_id and recorded_task and recorded_task != str(task_id):
+            # A newer task owns this demand; an older receipt cannot rewrite it.
+            return None
+        if revision is not None and recorded_revision != int(revision):
+            return None
         remaining = int(result.get("remaining") or 0)
         failed = int(result.get("failed") or 0) + int(result.get("storage_failed") or 0)
-        demand = self.read_download_demand(project) or {}
-        if remaining <= 0 and failed <= 0:
-            self.clear_download_demand(project)
-            return None
-        attempts = int(demand.get("attempts") or 0) + 1
+        progressed = bool(
+            int(result.get("downloaded") or 0) or int(result.get("storage_uploaded") or 0)
+        )
         last_result = {
             "attempted": int(result.get("attempted") or 0),
             "downloaded": int(result.get("downloaded") or 0),
             "failed": int(result.get("failed") or 0),
             "storage_failed": int(result.get("storage_failed") or 0),
+            "storage_uploaded": int(result.get("storage_uploaded") or 0),
             "remaining": remaining,
         }
-        if attempts > WEIGHT_DOWNLOAD_MAX_AUTO_ATTEMPTS:
+        if remaining <= 0 and failed <= 0:
+            self.clear_download_demand(project)
+            return None
+        failure_attempts = 0 if progressed else int(demand.get("failure_attempts") or 0) + 1
+        progress_rounds = int(demand.get("progress_rounds") or 0) + (1 if progressed else 0)
+        if failure_attempts > WEIGHT_DOWNLOAD_MAX_AUTO_ATTEMPTS:
             return self._write_download_demand(
-                project, attempts=attempts, state="exhausted",
+                project, failure_attempts=failure_attempts,
+                progress_rounds=progress_rounds, state="exhausted",
                 next_attempt_at="", last_result=last_result,
             )
-        next_at = datetime.now(timezone.utc) + timedelta(
-            seconds=self._demand_backoff_seconds(attempts)
-        )
+        next_at = (
+            datetime.now(timezone.utc)
+            + timedelta(seconds=self._demand_backoff_seconds(failure_attempts))
+        ).isoformat() if failure_attempts else ""
         return self._write_download_demand(
-            project, attempts=attempts, state="pending",
-            next_attempt_at=next_at.isoformat(), last_result=last_result,
+            project, failure_attempts=failure_attempts,
+            progress_rounds=progress_rounds, state="pending",
+            next_attempt_at=next_at, last_result=last_result,
         )
 
     def _enqueue_weight_download_after_sync(
@@ -4005,19 +4485,21 @@ class ExternalAlgorithmPlatformService:
     def dispatch_weight_downloads(
         self, *, now: float | None = None, strict: bool = False,
     ) -> Dict[str, int]:
-        """Consume persisted download demands from the existing Worker heartbeat.
-
-        A committed sync whose task creation failed - or whose process exited -
-        leaves one small demand record behind; this dispatcher is the reservation
-        that turns it into a durable task. It never scans weights for projects
-        without a demand record, so the heartbeat stays cheap.
-        """
-        totals = {"evaluated": 0, "dispatched": 0, "deferred": 0, "cleared": 0, "failed": 0}
+        """Consume persisted download demands from the existing Worker heartbeat."""
+        totals = {
+            "evaluated": 0, "dispatched": 0, "deferred": 0, "cleared": 0,
+            "failed": 0, "recovered": 0,
+        }
         if self.task_repository_factory is None or self.task_artifacts_factory is None:
             return totals
         if not self.external_integration_enabled():
             return totals
         now_ts = time.time() if now is None else float(now)
+        now_dt = datetime.fromtimestamp(now_ts, tz=timezone.utc)
+        try:
+            totals["recovered"] = self._recover_demands_from_sync_receipts(now_dt)
+        except Exception:
+            totals["failed"] += 1
         root = self.data_dir / "external_weight_downloads" / "_demands"
         try:
             paths = sorted(root.glob("*.json"))
@@ -4041,20 +4523,24 @@ class ExternalAlgorithmPlatformService:
                 if self._active_weight_download_task(project) is not None:
                     totals["deferred"] += 1
                     continue
+                if str(demand.get("state") or "") == "exhausted":
+                    totals["deferred"] += 1
+                    continue
                 if str(demand.get("state") or "") == "dispatched":
-                    # The task that owned this demand is gone without recording a
-                    # result (crash/lease loss): back off, then dispatch again.
-                    attempts = int(demand.get("attempts") or 0) + 1
+                    # The task that owned this demand ended without recording a
+                    # result (crash/lease loss): count it as a failed attempt.
+                    attempts = int(demand.get("failure_attempts") or 0) + 1
                     if attempts > WEIGHT_DOWNLOAD_MAX_AUTO_ATTEMPTS:
                         self._write_download_demand(
-                            project, attempts=attempts, state="exhausted", next_attempt_at="",
+                            project, failure_attempts=attempts, state="exhausted",
+                            next_attempt_at="",
                         )
                         totals["deferred"] += 1
                         continue
                     self._write_download_demand(
-                        project, attempts=attempts, state="pending",
+                        project, failure_attempts=attempts, state="pending",
                         next_attempt_at=(
-                            datetime.now(timezone.utc)
+                            datetime.fromtimestamp(now_ts, tz=timezone.utc)
                             + timedelta(seconds=self._demand_backoff_seconds(attempts))
                         ).isoformat(),
                     )

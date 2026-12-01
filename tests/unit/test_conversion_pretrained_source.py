@@ -14,7 +14,7 @@ def test_conversion_sources_include_verified_pretrained_pt(tmp_path: Path):
             "id": "a1", "name": "Imported", "current_version_id": "",
             "versions": [{
                 "id": "v1", "version_name": "v1", "pretrained_model_path": str(checkpoint),
-                "pretrained_eligible": True, "model_name": "history.pt",
+                "pretrained_eligible": True, "pretrained_ready": True, "model_name": "history.pt",
             }],
         }],
     )

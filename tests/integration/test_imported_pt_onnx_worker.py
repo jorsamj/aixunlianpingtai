@@ -27,7 +27,7 @@ def test_imported_pt_onnx_worker_produces_a_real_artifact(client, tmp_path, monk
     save_algorithms(app_module.algorithms_file(project_id), [{
         "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
         "current_version_id": "", "versions": [{
-            "id": "v1", "version_name": "v1", "pretrained_eligible": True,
+            "id": "v1", "version_name": "v1", "pretrained_eligible": True, "pretrained_ready": True,
             "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics",
             "artifact_verified": True, "label_schema": labels, "class_count": 80,
             "model_input_contract": {},

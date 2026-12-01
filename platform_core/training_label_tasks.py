@@ -435,6 +435,14 @@ def _iteration_base(
             raise ValueError("指定训练基座版本不存在，请刷新算法列表后重试")
         pretrained = str(previous.get("pretrained_eligible")) in {"True", "true", "1"}
         if pretrained:
+            if previous.get("pretrained_ready") is not True:
+                # Structural eligibility alone is not a security decision: an
+                # imported PT without trusted-source or OS-sandbox verification
+                # must never become a training base.
+                raise ValueError(
+                    "该历史 PT 尚未通过平台安全验证（可信来源字节校验或操作系统沙箱），"
+                    "不能作为训练基座；请改用已验证的本地训练版本或母模型。"
+                )
             path = str(previous.get("pretrained_model_path") or "").strip()
             candidate = Path(path).expanduser() if path else None
             if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":

@@ -360,6 +360,11 @@ class ConversionManagementService:
                     is_current = str(v.get("id") or "") == current_version_id
                     current_suffix = "（当前）" if is_current else ""
                     historical_pt = bool(v.get("pretrained_eligible")) and p.suffix.lower() == ".pt"
+                    if historical_pt and v.get("pretrained_ready") is not True:
+                        # An imported PT that never passed trusted-source or OS
+                        # sandbox verification must not be offered as a source
+                        # that some node will load.
+                        continue
                     items.append({"id":f"version::{a.get('id')}::{v.get('id')}","kind":"algorithm_version","name":v.get("model_name") or p.name,"path":str(p),"type":p.suffix.lower().lstrip('.'),"framework":(v.get("report",{}) or {}).get("framework") or v.get("pretrained_framework") or ("ultralytics" if p.suffix.lower()==".pt" else ""),"job_id":v.get("job_id", ""),"config_path":"","size_mb":v.get("size_mb",0),"algorithm_id":a.get("id"),"algorithm_name":a.get("name"),"version_id":v.get("id"),"version_name":v.get("version_name"),"is_current_version":is_current,"source_origin":"changlian_pretrained" if historical_pt else "local_training","label":f"{a.get('name')} / {v.get('version_name')}{current_suffix} / {p.name}{' · 新畅联历史PT' if historical_pt else ''}"})
         return items
 
@@ -386,6 +391,17 @@ class ConversionManagementService:
                     version["report"] = report
             except Exception:
                 pass
+        if (
+            version
+            and str(version.get("pretrained_eligible")) in {"True", "true", "1"}
+            and version.get("pretrained_ready") is not True
+            and not (version.get("job_id") or version.get("stored_path"))
+        ):
+            # Only an imported PT candidate can be blocked here; a locally trained
+            # version always keeps its own model path and stays selectable.
+            raise ValueError(
+                "该外部 PT 尚未通过平台安全验证，不能作为转换源"
+            )
         return project_current_version(algorithm), version
 
     def v39_deploy_source_models(self, project_id: str):

@@ -1251,7 +1251,7 @@ def test_explicit_pretrained_base_requires_verified_pt(tmp_path: Path):
     checkpoint = tmp_path / "history.pt"
     checkpoint.write_bytes(b"pretrained-pt-bytes")
     algorithm = {"id": "a", "versions": [
-        {"id": "v1", "version_name": "imported", "pretrained_eligible": True,
+        {"id": "v1", "version_name": "imported", "pretrained_eligible": True, "pretrained_ready": True,
          "pretrained_model_path": str(checkpoint), "training_status": "IMPORTED"},
     ]}
     previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")

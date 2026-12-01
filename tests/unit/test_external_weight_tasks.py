@@ -60,7 +60,7 @@ class _FakeService:
         self.calls.append(_kwargs)
         return self.results.pop(0) if self.results else self._empty()
 
-    def record_weight_download_result(self, project_id, result):
+    def record_weight_download_result(self, project_id, result, **_kwargs):
         self.recorded.append((project_id, dict(result)))
 
     @staticmethod
@@ -210,3 +210,40 @@ def test_cancelled_task_is_interrupted_not_reported_done(tmp_path, monkeypatch):
     with pytest.raises(InterruptedError):
         handler.run(context)
     assert service.calls == []
+
+
+def test_recover_rejects_a_forged_or_corrupt_result(tmp_path, monkeypatch):
+    _install(monkeypatch, _FakeService([_batch()]))
+    handler = external_weight_tasks.ExternalWeightDownloadHandler(tmp_path)
+    context = _Context(tmp_path)
+    handler.run(context)
+    committed = context.artifacts.read_json("t1", external_weight_tasks.RESULT_REF)
+
+    forged = dict(committed, terminal_status="FAILED")
+    context.artifacts.atomic_write_json("t1", external_weight_tasks.RESULT_REF, forged)
+    with pytest.raises(ValueError, match="terminal status"):
+        handler.recover(context)
+
+    tampered = dict(committed)
+    tampered["counts"] = dict(committed["counts"], downloaded=99)
+    context.artifacts.atomic_write_json("t1", external_weight_tasks.RESULT_REF, tampered)
+    with pytest.raises(ValueError, match="digest"):
+        handler.recover(context)
+
+    foreign = dict(committed, project_id="another-project")
+    context.artifacts.atomic_write_json("t1", external_weight_tasks.RESULT_REF, foreign)
+    with pytest.raises(ValueError, match="another project"):
+        handler.recover(context)
+
+
+def test_recover_rejects_a_result_from_another_request_document(tmp_path, monkeypatch):
+    _install(monkeypatch, _FakeService([_batch()]))
+    handler = external_weight_tasks.ExternalWeightDownloadHandler(tmp_path)
+    context = _Context(tmp_path)
+    handler.run(context)
+    committed = context.artifacts.read_json("t1", external_weight_tasks.RESULT_REF)
+    context.artifacts.atomic_write_json(
+        "t1", external_weight_tasks.RESULT_REF, dict(committed, request_ref="other.json"),
+    )
+    with pytest.raises(ValueError, match="request document"):
+        handler.recover(context)

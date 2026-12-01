@@ -58,6 +58,10 @@ class ExternalWeightDownloadHandler:
             raise ValueError("project_id is required")
         limit = max(1, min(int(request.get("limit") or 20), 100))
         request_identity = str(request.get("request_identity") or request.get("trigger") or "")
+        try:
+            demand_revision = int(request.get("demand_revision") or 0)
+        except (TypeError, ValueError):
+            demand_revision = 0
 
         if recovered:
             checkpoint = context.load_checkpoint()
@@ -71,13 +75,18 @@ class ExternalWeightDownloadHandler:
             )
             if isinstance(previous, dict) and str(previous.get("stage") or "") == CHECKPOINT_STAGE_COMMITTED:
                 # The committed write already happened; only the task receipt was
-                # lost. Never repeat downloads or archive calls.
-                recorded = str(previous.get("terminal_status") or TaskStatus.SUCCEEDED.value)
-                try:
-                    terminal = TaskStatus(recorded)
-                except ValueError:
-                    terminal = TaskStatus.SUCCEEDED
-                return terminal, RESULT_REF, str(previous.get("error") or "") or None
+                # lost. A corrupted or foreign result must never default to success.
+                problem = self._result_identity_problem(
+                    previous, context=context, project_id=project_id,
+                    request_identity=request_identity,
+                )
+                if problem:
+                    raise ValueError(problem)
+                return (
+                    TaskStatus(str(previous["terminal_status"])),
+                    RESULT_REF,
+                    str(previous.get("error") or "") or None,
+                )
         if context.cancel_requested():
             raise InterruptedError("external weight download cancelled")
 
@@ -123,7 +132,10 @@ class ExternalWeightDownloadHandler:
             current_item=project_id,
         )
         try:
-            service.record_weight_download_result(project_id, result)
+            service.record_weight_download_result(
+                project_id, result,
+                task_id=context.task.task_id, revision=demand_revision,
+            )
         except Exception:
             # Continuation/backoff evidence is recovery metadata; a failure here
             # must not turn a completed batch into a failed task.
@@ -152,6 +164,40 @@ class ExternalWeightDownloadHandler:
                 "external weight recovery checkpoint belongs to another project: "
                 f"{recorded_project} != {project_id}"
             )
+        return ""
+
+    @staticmethod
+    @staticmethod
+    def _result_identity_problem(
+        result: Mapping[str, Any],
+        *,
+        context,
+        project_id: str,
+        request_identity: str,
+    ) -> str:
+        """A persisted result may only be trusted when it belongs to this exact task."""
+        if str(result.get("task_id") or "") != str(context.task.task_id):
+            return "external weight result belongs to another task"
+        if str(result.get("project_id") or "") != str(project_id):
+            return "external weight result belongs to another project"
+        recorded_request = str(result.get("request_identity") or "")
+        if request_identity and recorded_request and recorded_request != request_identity:
+            return "external weight result belongs to another request"
+        if str(result.get("request_ref") or "") != str(context.task.payload_ref):
+            return "external weight result was produced from another request document"
+        terminal = str(result.get("terminal_status") or "")
+        if terminal not in {TaskStatus.SUCCEEDED.value, TaskStatus.PARTIAL_SUCCESS.value}:
+            return f"external weight result has an invalid terminal status: {terminal or '<empty>'}"
+        counts = result.get("counts")
+        if not isinstance(counts, Mapping):
+            return "external weight result has no counters"
+        try:
+            canonical = json.dumps(dict(counts), sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return "external weight result counters are not serialisable"
+        recorded = str(result.get("result_sha256") or "")
+        if not recorded or hashlib.sha256(canonical.encode("utf-8")).hexdigest() != recorded:
+            return "external weight result digest does not match its counters"
         return ""
 
     @staticmethod
