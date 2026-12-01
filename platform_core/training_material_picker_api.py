@@ -27,10 +27,11 @@ from filelock import FileLock
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.requests import Request
 
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .negative_pool import NegativePool, open_negative_pool
 from .material_repository import (
     MaterialRepository,
+    open_material_repository,
     DATASET_DELETE_CLAIM_FIELD,
     MATERIAL_BATCH_DELETE_CLAIM_FIELD,
     _deferred_material_page_sql,
@@ -142,7 +143,7 @@ def _normalize_labels(values: object) -> tuple[str, ...]:
 @stage("usage_pool_build")
 def _cached_usage_pool(project_path, task_path, material_revision, algorithm_id, usage_revision, role, exclude_used):
     from .training_material_usage import TrainingMaterialUsage
-    repository = MaterialRepository(Path(project_path))
+    repository = open_material_repository(Path(project_path))
     usage = TrainingMaterialUsage(task_path)
     # Stream only relation identities. Never hydrate a second whole material pool.
     fields = ("group_id","video_task_id","source_group_id","near_duplicate_group_id","sequence_group_id",
@@ -423,7 +424,7 @@ def _algorithm_negative_receipt_image_ids(data_dir, repository, algorithm, body,
         # the caller keeps the existing pool rejection. This only happens on the
         # already-rejected branch, so it can never widen admission.
         return set()
-    receipts = AnnotationRepository(repository.project_path).task_negative_receipts(
+    receipts = open_annotation_repository(repository.project_path).task_negative_receipts(
         task_negative_context(contract), ids,
     )
     return {str(item.get("image_id") or "") for item in receipts}
@@ -936,7 +937,7 @@ def _cached_pool_training_totals(
 ) -> tuple[int, int, int]:
     """Cache full-pool GT counts by both durable repository revisions."""
     project = Path(project_path)
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     truth = annotations.training_ground_truth_summary()
     actual_revision = int(truth["revision"])
     if actual_revision != int(annotation_revision):
@@ -1486,11 +1487,11 @@ def training_material_picker_router(
         MaterialRepository opens short-lived SQLite connections per operation, so sharing the
         object is safe while avoiding schema/bootstrap/migration checks for every thumbnail.
         """
-        return MaterialRepository(Path(project_path))
+        return open_material_repository(Path(project_path))
 
     @lru_cache(maxsize=128)
     def annotation_repository_for_path(project_path: str) -> AnnotationRepository:
-        return AnnotationRepository(Path(project_path))
+        return open_annotation_repository(Path(project_path))
 
     def materials(project_id: str) -> MaterialRepository:
         get_project(project_id)
@@ -1655,7 +1656,7 @@ def training_material_picker_router(
         from .training_label_tasks import (task_negative_confirmable, task_partial_scope_confirmable, task_negative_identity,
             task_negative_context, training_material_role, _ORIGINAL_SELECTED_PROJECT_IMAGES)
         repository = materials(project_id)
-        annotations = AnnotationRepository(repository.project_path)
+        annotations = open_annotation_repository(repository.project_path)
         revisions = (repository.current_revision(), annotations.current_revision())
         contract = task_contract(project_id, payload, repository)
         ids = _normalize_selection_ids([*(payload.get("train_image_ids") or []),
@@ -1782,7 +1783,7 @@ def training_material_picker_router(
                     from .training_selection_reference import freeze_selection, read_selection, selection_context
                     before = selection_context(data_dir(), project_id, payload)
                     source_ids = read_selection(data_dir(), reference, before, required_scope={"sample_role": ""})
-                receipts = AnnotationRepository(repository.project_path).confirm_task_negatives(
+                receipts = open_annotation_repository(repository.project_path).confirm_task_negatives(
                     task_negative_context(contract), pending, actor)
                 if reference:
                     after = selection_context(data_dir(), project_id, payload)
