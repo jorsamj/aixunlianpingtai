@@ -7,6 +7,9 @@ the endpoint can keep its response contract.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
 from contextlib import closing
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -348,6 +351,38 @@ def selection_summary(repository, annotations, image_ids, *, include_pool_totals
     }
 
 
+_ROLE_INDEX_CACHE: dict[tuple, tuple] = {}
+_ROLE_INDEX_ORDER: list[tuple] = []
+_ROLE_INDEX_LOCK = threading.Lock()
+_ROLE_INDEX_LIMIT = 2
+
+
+def _role_cache_get(key: tuple):
+    with _ROLE_INDEX_LOCK:
+        entry = _ROLE_INDEX_CACHE.get(key)
+        if entry is None:
+            return None
+        try:
+            _ROLE_INDEX_ORDER.remove(key)
+        except ValueError:
+            pass
+        _ROLE_INDEX_ORDER.append(key)
+        return entry
+
+
+def _role_cache_put(key: tuple, value: tuple) -> None:
+    with _ROLE_INDEX_LOCK:
+        _ROLE_INDEX_CACHE[key] = value
+        try:
+            _ROLE_INDEX_ORDER.remove(key)
+        except ValueError:
+            pass
+        _ROLE_INDEX_ORDER.append(key)
+        while len(_ROLE_INDEX_ORDER) > _ROLE_INDEX_LIMIT:
+            stale = _ROLE_INDEX_ORDER.pop(0)
+            _ROLE_INDEX_CACHE.pop(stale, None)
+
+
 def role_page(
     repository, annotations, contract, *, query: str = "", labels: Sequence[str] = (),
     sample_role: str = "", page: int = 1, limit: int = 60, sort_order: str = "oldest",
@@ -361,41 +396,56 @@ def role_page(
 
     start = (repository.current_revision(), annotations.current_revision())
     body = dict(filters or {})
-    # Only identity/role/order tuples are retained for the whole candidate pool;
-    # payloads are hydrated for the visible window only, so 200k materials do not
-    # keep every payload and GT row in memory.
-    index: list[tuple[str, str, str]] = []
-    cursor = None
-    while True:
-        page_data = picker_page(
-            repository, annotations, limit=500, cursor=cursor, query=query,
-            labels=labels, sort_order="oldest", filters=body, count_mode="deferred",
-            include_payload=True,
-        )
-        items = page_data["items"]
-        if not items:
-            break
-        truth = annotations.get_many([item["id"] for item in items])
-        for row in items:
-            annotation = truth.get(row["id"], {})
-            candidate = {
-                **row,
-                "annotation_state": annotation.get("annotation_state", "unannotated"),
-                "boxes": annotation.get("boxes") or [],
-                "annotation_scope": annotation.get("annotation_scope") or [],
-                "annotation_version": int(annotation.get("version") or 0),
-                "annotation_hash": str(annotation.get("content_digest") or ""),
-            }
-            role = training_material_role(candidate, contract)["role"]
-            if role == "pending_review" and task_negative_confirmable(candidate, contract):
-                role = "pending_negative"
-            index.append((row["id"], role, str(row.get("created_at") or "")))
-        cursor = page_data["next_cursor"]
-        if not cursor:
-            break
-    counts = {name: 0 for name in ("positive", "confirmed_negative", "pending_negative", "pending_review")}
-    for _id, role, _created in index:
-        counts[role] = counts.get(role, 0) + 1
+    pool = open_negative_pool(repository)
+    pool_revision = int(pool.revision())
+    confirmation_revision = int(annotations.task_negative_confirmation_revision())
+    cache_key = (
+        str(repository.project_path),
+        hashlib.sha256(json.dumps(contract, sort_keys=True, default=str).encode("utf-8")).hexdigest(),
+        str(query or ""), tuple(str(value) for value in (labels or ())),
+        json.dumps(body, sort_keys=True, default=str),
+        int(start[0]), int(start[1]), pool_revision, confirmation_revision,
+    )
+    cached = _role_cache_get(cache_key)
+    if cached is not None:
+        index, counts = cached
+    else:
+        # Only identity/role/order tuples are retained; payloads are hydrated for
+        # the visible window only, so 200k materials do not keep every payload.
+        index: list[tuple[str, str, str]] = []
+        cursor = None
+        while True:
+            page_data = picker_page(
+                repository, annotations, limit=500, cursor=cursor, query=query,
+                labels=labels, sort_order="oldest", filters=body, count_mode="deferred",
+                include_payload=True,
+            )
+            items = page_data["items"]
+            if not items:
+                break
+            truth = annotations.get_many([item["id"] for item in items])
+            for row in items:
+                annotation = truth.get(row["id"], {})
+                candidate = {
+                    **row,
+                    "annotation_state": annotation.get("annotation_state", "unannotated"),
+                    "boxes": annotation.get("boxes") or [],
+                    "annotation_scope": annotation.get("annotation_scope") or [],
+                    "annotation_version": int(annotation.get("version") or 0),
+                    "annotation_hash": str(annotation.get("content_digest") or ""),
+                }
+                role = training_material_role(candidate, contract)["role"]
+                if role == "pending_review" and task_negative_confirmable(candidate, contract):
+                    role = "pending_negative"
+                index.append((row["id"], role, str(row.get("created_at") or "")))
+            cursor = page_data["next_cursor"]
+            if not cursor:
+                break
+        counts = {name: 0 for name in ("positive", "confirmed_negative", "pending_negative", "pending_review")}
+        for _id, role, _created in index:
+            counts[role] = counts.get(role, 0) + 1
+        _role_cache_put(cache_key, (index, counts))
+
     visible = [entry for entry in index if not sample_role or entry[1] == sample_role]
     total = len(visible)
     if str(sort_order) == "newest":
@@ -425,7 +475,9 @@ def role_page(
     elif not include_payload:
         items = [{"id": image_id} for image_id, _role, _created in window]
     revisions = (repository.current_revision(), annotations.current_revision())
-    if revisions != start:
+    if (revisions != start or int(pool.revision()) != pool_revision
+            or int(annotations.task_negative_confirmation_revision()) != confirmation_revision):
+        _role_cache_put(cache_key, (index, counts))
         raise ValueError("素材或标注已更新，请重试")
     return {
         "items": items,
@@ -442,5 +494,5 @@ def role_page(
         "repository_revision": revisions[0],
         "annotation_revision": revisions[1],
         "negative_confirmation_revision": annotations.task_negative_confirmation_revision(),
-        "negative_pool_revision": open_negative_pool(repository).revision(),
+        "negative_pool_revision": pool.revision(),
     }

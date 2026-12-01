@@ -182,6 +182,7 @@ def _timings(action, repeat: int) -> dict:
         "p50_ms": round(ordered[len(ordered) // 2], 2),
         "p95_ms": round(ordered[p95_index], 2),
         "samples": len(ordered),
+        "samples_ms": [round(value, 2) for value in samples],
     }
 
 
@@ -298,14 +299,14 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
         role = role_page(materials, annotations,
                          {"effective_label_codes": [GT_LABEL]}, limit=60)
         assert role["total"] == expected_gt
-        if COUNT >= 100000:
-            started = time.perf_counter()
-            role_page(materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60)
-            metrics["role_page_single_ms"] = round((time.perf_counter() - started) * 1000, 2)
-        else:
-            metrics["role_page"] = _timings(lambda: role_page(
-                materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
-            ), repeat=3)
+        started = time.perf_counter()
+        role_page(materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60)
+        metrics["role_page_cold"] = {
+            "ms": round((time.perf_counter() - started) * 1000, 2), "samples": 1,
+        }
+        metrics["role_page_warm"] = _timings(lambda: role_page(
+            materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
+        ), repeat=3)
 
         if COUNT <= 30000:
             monkeypatch_env = {

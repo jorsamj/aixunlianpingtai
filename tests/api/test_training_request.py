@@ -17,7 +17,6 @@ def _preinstalled_mother_model_for_existing_training_contracts():
     """The training API suite uses a preloaded fixture rather than the retired
     implicit GitHub download from an official model name."""
     import app as platform
-
     target = platform.DATA_DIR / "models" / "yolo11n.pt"
     target.parent.mkdir(parents=True, exist_ok=True)
     previous = target.read_bytes() if target.is_file() else None
@@ -2436,13 +2435,21 @@ def test_scale_image_index_is_unique_across_old_color_period():
     assert len({hashlib.sha256(payload).hexdigest() for payload in payloads}) == len(indexes)
 
 
-def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, use_pg):
+def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, use_pg, tmp_path):
     """Real handler.run path; SQLite and PostgreSQL share the same body."""
     if batch_size > 100 and os.environ.get('U3_SCALE_FULL_FREEZE') != '1':
         pytest.skip('20k/30k full freeze requires U3_SCALE_FULL_FREEZE=1 on GitHub CI')
     if use_pg and not os.environ.get('MC_TEST_POSTGRES_DSN', '').strip():
         pytest.skip('PostgreSQL freeze requires MC_TEST_POSTGRES_DSN')
     import app as platform
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+
+    # The full API suite shares one TaskRepository; a real Scheduler claim must
+    # never pick an unrelated queued preparation. Isolate this contract.
+    isolated_repository = TaskRepository(tmp_path / 'task_runtime' / 'tasks.sqlite3')
+    isolated_artifacts = ArtifactStore(tmp_path / 'task_runtime' / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: isolated_repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: isolated_artifacts)
     from platform_core.annotation_repository import open_annotation_repository
     from platform_core.material_repository import open_material_repository, write_material_store_admission
     from platform_core.negative_pool import open_negative_pool
@@ -2546,7 +2553,13 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     parent_id = started.json()['task']['id']
     repository = platform.shared_task_repository()
     prepare_id = started.json()['preparation_task_id']
-    from platform_core.task_runtime import Scheduler
+    from platform_core.task_runtime import Scheduler, TaskStatus
+    queued_prepare = repository.list(
+        kinds=[TaskKind.TRAINING_PREPARE], statuses=[TaskStatus.QUEUED], limit=100,
+    )
+    assert [task.task_id for task in queued_prepare.items] == [prepare_id], (
+        "isolated repository must contain only the target preparation"
+    )
 
     handler = TrainingPrepareHandler(platform.DATA_DIR)
     # Isolated test host: keep the real freeze/publish path, skip only base-model runtime loading.
@@ -2764,17 +2777,17 @@ def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
     }, sort_keys=True))
 
 
-def test_full_input_freeze_12_sqlite_handler_run(client, seeded_project, monkeypatch):
-    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=False)
+def test_full_input_freeze_12_sqlite_handler_run(client, seeded_project, monkeypatch, tmp_path):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=False, tmp_path=tmp_path)
 
 
-def test_full_input_freeze_12_pg_handler_run(client, seeded_project, monkeypatch):
-    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=True)
+def test_full_input_freeze_12_pg_handler_run(client, seeded_project, monkeypatch, tmp_path):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=True, tmp_path=tmp_path)
 
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
-def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size):
-    _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, use_pg=True)
+def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size, tmp_path):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, use_pg=True, tmp_path=tmp_path)
 
 
 def test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu(

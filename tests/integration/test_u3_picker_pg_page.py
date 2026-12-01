@@ -220,3 +220,36 @@ def test_zip_sources_page_reads_postgres_batches(tmp_path):
         assert page["next_offset"] is None
     finally:
         _cleanup()
+
+def test_role_page_cache_invalidates_on_annotation_change(tmp_path):
+    from platform_core.training_material_picker_pg import role_page
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        annotations = PostgresAnnotationRepository(project, DSN)
+        materials.upsert_many([
+            {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
+             "processing_status": "processed", "dataset_id": "d1"},
+            {"id": "m2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
+             "processing_status": "processed", "dataset_id": "d1"},
+        ])
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        annotations.upsert("m1", box, annotation_state="annotated",
+                           annotation_scope=["fire"], expected_version=0)
+        contract = {"effective_label_codes": ["fire"]}
+        first = role_page(materials, annotations, contract, limit=10)
+        assert first["sample_role_counts"]["positive"] == 1
+
+        annotations.upsert("m2", box, annotation_state="annotated",
+                           annotation_scope=["fire"], expected_version=0)
+        second = role_page(materials, annotations, contract, limit=10)
+        assert second["sample_role_counts"]["positive"] == 2
+        assert second["annotation_revision"] != first["annotation_revision"]
+    finally:
+        _cleanup()
