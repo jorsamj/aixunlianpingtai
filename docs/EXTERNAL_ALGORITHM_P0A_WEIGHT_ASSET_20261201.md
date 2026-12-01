@@ -524,3 +524,14 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 - 验证：`vue-tsc --noEmit` exit 0；重建 SPA 后 `npx playwright test tests/native-training.spec.ts`
   → 6 passed（含加载即调用解析、无阻断警告断言）。
 - 说明：真正显式选择仍由用户在基座下拉中主动操作，服务端在 TRAINING_PREPARE 再次校验。
+
+### 验收补缺第 4 轮：转换历史真正产品化（后端完成）
+
+- 新增 `ModelArtifactRepository.list_external_imports()`：导入标记、`artifact_kind='conversion'`、target、chip
+  全部在 **SQL** 过滤，`COUNT(*)` 给出权威 `total`，`LIMIT/OFFSET` 分页——不再是"取 500 条再内存分页"。
+- `external_conversion_imports()` 改用该查询，返回 `items/total/page/page_size/complete/has_more`；
+  投影异常时抛 `RuntimeError`，由 `_conversion_history_page()` 捕获并在 `external_imports.error` 中显式暴露，
+  本地历史照常返回（不再把失败显示成空列表）。
+- 定向：`tests/unit/test_external_conversion_imports.py` 7 passed（含跨页、超出单页、查询失败、错误暴露）；
+  `tests/unit/test_model_artifacts.py` 回归通过。
+- 未完成：前端 `ConversionHistory.vue` 尚未展示 `error/has_more`（下一轮）。

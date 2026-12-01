@@ -1568,23 +1568,23 @@ class ConversionManagementService:
         page = max(1, int(page))
         page_size = max(1, min(int(page_size), 100))
         service = self._delivery_model_artifact_service()
-        filters = {"project_id": str(project_id)}
-        if algorithm_id:
-            filters["algorithm_id"] = str(algorithm_id)
-        if version_id:
-            filters["version_id"] = str(version_id)
-        rows = service.repository.list(limit=500, offset=0, **filters)
+        offset = (page - 1) * page_size
+        try:
+            page_rows = service.repository.list_external_imports(
+                project_id=str(project_id),
+                algorithm_id=str(algorithm_id or ""),
+                version_id=str(version_id or ""),
+                target=str(target or ""),
+                chip_code=str(chip or ""),
+                marker=self.EXTERNAL_IMPORT_MARKER,
+                limit=page_size,
+                offset=offset,
+            )
+        except Exception as error:
+            raise RuntimeError(f"external import projection unavailable: {error}") from error
         items = []
-        for row in rows:
+        for row in page_rows["items"]:
             metadata = row.get("metadata") or {}
-            if str(metadata.get("downloaded_from") or "") != self.EXTERNAL_IMPORT_MARKER:
-                continue
-            if str(row.get("artifact_kind") or "") != "conversion":
-                continue
-            if target and str(row.get("target") or "") != str(target):
-                continue
-            if chip and str(row.get("chip_code") or "").lower() != str(chip).lower():
-                continue
             storage = str(row.get("storage_status") or "").upper()
             items.append({
                 "id": str(row.get("artifact_id") or ""),
@@ -1603,15 +1603,16 @@ class ConversionManagementService:
                 "external_weight_id": str(metadata.get("external_weight_id") or ""),
                 "created_at": str(row.get("created_at") or ""),
             })
-        items.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
-        total = len(items)
-        start = (page - 1) * page_size
+        total = int(page_rows["total"])
         return {
-            "items": items[start:start + page_size],
+            "items": items,
             "total": total,
             "page": page,
             "page_size": page_size,
-            "truncated": len(rows) >= 500,
+            # Pagination is authoritative in SQL: "complete" only means this page
+            # could be read, and the caller learns about more rows from ``total``.
+            "complete": True,
+            "has_more": offset + len(items) < total,
         }
 
     def _conversion_history_page(self, project_id, **query):
@@ -1629,10 +1630,17 @@ class ConversionManagementService:
                     page=int(query.get('page') or 1),
                     page_size=int(query.get('page_size') or 20),
                 )
-            except Exception:
-                # The imported partition is additive: a projection failure must not
-                # break the local conversion history it is shown beside.
-                page['external_imports'] = {"items": [], "total": 0, "page": 1, "page_size": 20, "truncated": False}
+            except Exception as error:
+                # Additive partition: the local history must still render, but the
+                # import area says the query failed instead of looking empty.
+                page['external_imports'] = {
+                    "items": [], "total": 0,
+                    "page": int(query.get('page') or 1),
+                    "page_size": int(query.get('page_size') or 20),
+                    "complete": False,
+                    "has_more": False,
+                    "error": str(error)[:300] or "external import projection failed",
+                }
             return page
         except ValueError as error:
             raise HTTPException(422,detail=str(error)) from error

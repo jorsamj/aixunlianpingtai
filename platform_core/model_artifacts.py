@@ -1060,6 +1060,57 @@ class ModelArtifactRepository:
             rows = database.execute(sql, args).fetchall()
         return [self._public(row) for row in rows]
 
+
+    def list_external_imports(
+        self,
+        *,
+        project_id: str,
+        algorithm_id: str = "",
+        version_id: str = "",
+        target: str = "",
+        chip_code: str = "",
+        marker: str = "changlian_external_weight",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Page imported external conversion artifacts with an authoritative total.
+
+        This is the ModelArtifact owner's own query: the import marker and the
+        conversion kind are filtered in SQL (not by truncating a fixed page in
+        memory), so a project with more rows than one page still reaches them all.
+        """
+        clauses = [
+            "project_id = ?",
+            "artifact_kind = 'conversion'",
+            "metadata_json LIKE ?",
+        ]
+        args: list[Any] = [str(project_id), f'%"downloaded_from": "{marker}"%']
+        if algorithm_id:
+            clauses.append("algorithm_id = ?")
+            args.append(str(algorithm_id))
+        if version_id:
+            clauses.append("version_id = ?")
+            args.append(str(version_id))
+        if target:
+            clauses.append("target = ?")
+            args.append(str(target))
+        if chip_code:
+            clauses.append("LOWER(chip_code) = ?")
+            args.append(str(chip_code).lower())
+        where = " AND ".join(clauses)
+        bounded = max(1, min(500, int(limit)))
+        offset = max(0, int(offset))
+        with closing(self._connect()) as database:
+            total = int(database.execute(
+                f"SELECT COUNT(*) FROM model_artifacts WHERE {where}", args,
+            ).fetchone()[0])
+            rows = database.execute(
+                f"SELECT * FROM model_artifacts WHERE {where} "
+                "ORDER BY created_at DESC, artifact_id DESC LIMIT ? OFFSET ?",
+                (*args, bounded, offset),
+            ).fetchall()
+        return {"items": [self._public(row) for row in rows], "total": total}
+
     def delete_version(
         self, project_id: str, algorithm_id: str, version_id: str,
     ) -> list[dict[str, Any]]:
