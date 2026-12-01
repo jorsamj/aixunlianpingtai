@@ -7,6 +7,7 @@ evidence is what the upgrade tooling requires before switching writers.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import sqlite3
 from pathlib import Path
@@ -129,8 +130,8 @@ def newer_pg_writes(
     baseline: Mapping[str, int] | None, current: Mapping[str, int] | None,
 ) -> list[str]:
     """Stores whose PostgreSQL revision advanced after the recorded admission."""
-    if not baseline or not current:
-        return []
+    if baseline is None or current is None:
+        return ["<unverified>"]
     return sorted(
         store for store, revision in current.items()
         if int(revision) > int(baseline.get(store) or 0)
@@ -146,6 +147,7 @@ def apply_u3_admission(
     reason: str,
     acknowledge: bool,
     preflight_report: Mapping[str, Any],
+    business_report: Mapping[str, Any] | None = None,
     revisions: Mapping[str, Mapping[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Publish the U3 PostgreSQL owner only with fresh, ready cutover evidence."""
@@ -159,6 +161,13 @@ def apply_u3_admission(
         raise ValueError("U3_CUTOVER_AUDIT_REQUIRED")
     if not preflight_report.get("ready"):
         raise ValueError("U3_CUTOVER_PREFLIGHT_NOT_READY")
+    report = dict(business_report) if business_report is not None else business_capability_report()
+    if not report.get("ready"):
+        blocked = [
+            name for name, item in (report.get("checks") or {}).items()
+            if not (item or {}).get("ok")
+        ]
+        raise ValueError("U3_CUTOVER_BUSINESS_CAPABILITY_NOT_READY: " + ", ".join(blocked))
     written: list[dict[str, str]] = []
     for project_id, project_dir in _u3_projects(data_dir, project_ids):
         write_material_store_admission(
@@ -175,6 +184,7 @@ def apply_u3_admission(
         "reason": str(reason),
         "projects": written,
         "preflight": dict(preflight_report),
+        "business_capabilities": report,
         "revisions": {str(k): {str(s): int(v) for s, v in dict(revs).items()}
                        for k, revs in (revisions or {}).items()},
         "recorded_at": stamp,
@@ -208,12 +218,15 @@ def revoke_u3_admission(
     if not str(reason).strip():
         raise ValueError("U3_ROLLBACK_REASON_REQUIRED")
     advanced: dict[str, list[str]] = {}
-    if current_revisions and not acknowledge_newer_pg_writes:
+    if not acknowledge_newer_pg_writes:
         for project_id, _project_dir in _u3_projects(data_dir, project_ids):
-            stores = newer_pg_writes(
-                latest_admission_baseline(data_dir, project_id),
-                (current_revisions or {}).get(project_id),
-            )
+            baseline = latest_admission_baseline(data_dir, project_id)
+            current = (current_revisions or {}).get(project_id)
+            if not current:
+                raise ValueError(f"U3_ROLLBACK_REVISIONS_UNVERIFIED: {project_id}")
+            if baseline is None:
+                raise ValueError(f"U3_ROLLBACK_BASELINE_UNVERIFIED: {project_id}")
+            stores = newer_pg_writes(baseline, current)
             if stores:
                 advanced[project_id] = stores
     if advanced:
@@ -301,6 +314,51 @@ def apply_u1_u2_admission(
     }
     evidence_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     return {"applied": steps, "failures": failures, "evidence": str(evidence_path)}
+
+
+_MATERIAL_REQUIRED = (
+    "read", "get", "get_many", "list_page", "count_filtered", "upsert", "upsert_many",
+    "patch", "remove", "patch_annotation_projections", "assert_formal_annotation_admission",
+    "processing_status_counts", "label_usage", "label_reference_usage", "annotation_index_counts",
+    "mutate_ids", "mutate_dataset",
+)
+_GT_REQUIRED = (
+    "get", "get_many", "upsert", "upsert_many", "remove",
+    "candidate_committed_ids", "candidate_commit_receipts", "repair_candidate_commit_projections",
+)
+
+
+def business_capability_report() -> dict[str, Any]:
+    """Prove the formal business providers exist before PostgreSQL becomes authoritative.
+
+    A clean data reconciliation does not prove that datasets, negative samples,
+    the picker and frozen training selection can run on PostgreSQL. Missing
+    owners are reported as not ready so --apply stays closed.
+    """
+    from .annotation_postgres_repository import PostgresAnnotationRepository
+    from .material_postgres_repository import PostgresMaterialRepository
+
+    checks: dict[str, dict[str, Any]] = {}
+
+    def methods(owner, names: tuple[str, ...]) -> dict[str, Any]:
+        missing = [name for name in names if not hasattr(owner, name)]
+        return {"ok": not missing, "missing": missing}
+
+    checks["material_owner"] = methods(PostgresMaterialRepository, _MATERIAL_REQUIRED)
+    checks["gt_owner"] = methods(PostgresAnnotationRepository, _GT_REQUIRED)
+    negative_pool = importlib.util.find_spec("platform_core.negative_pool_postgres")
+    checks["negative_pool_owner"] = {"ok": negative_pool is not None, "missing": [] if negative_pool else ["negative_pool_postgres"]}
+    checks["picker_authority"] = {
+        "ok": False,
+        "missing": ["training_material_picker_api still constructs MaterialRepository directly"],
+    }
+    checks["dataset_membership"] = methods(
+        PostgresMaterialRepository, ("mutate_ids", "mutate_dataset"),
+    )
+    return {
+        "ready": all(bool(item["ok"]) for item in checks.values()),
+        "checks": checks,
+    }
 
 
 def discover_projects(data_dir: str | Path) -> list[str]:
@@ -419,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.data_dir, selected, dsn=dsn, operator=args.operator,
                 reason=args.reason, acknowledge=args.acknowledge,
                 preflight_report=report,
+                business_report=report.get("business_capabilities"),
                 revisions={pid: _pg_revisions(pid) for pid in selected},
             )
         except ValueError as error:

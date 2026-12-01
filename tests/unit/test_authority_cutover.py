@@ -109,7 +109,7 @@ def test_apply_requires_acknowledgement_and_ready_evidence(tmp_path):
     with pytest.raises(ValueError, match="PREFLIGHT_NOT_READY"):
         apply_u3_admission(
             data, ["p1"], dsn="postgresql://db/app", operator="ops",
-            reason="migration", acknowledge=True, preflight_report={"ready": False},
+            reason="migration", acknowledge=True, business_report={"ready": True, "checks": {}}, preflight_report={"ready": False},
         )
 
 
@@ -124,8 +124,9 @@ def test_apply_writes_admission_and_evidence_then_revoke(tmp_path):
     (project / "materials.sqlite3").write_bytes(b"")
     result = apply_u3_admission(
         data, ["p1"], dsn="postgresql://db/app", operator="ops",
-        reason="migration", acknowledge=True,
+        reason="migration", acknowledge=True, business_report={"ready": True, "checks": {}},
         preflight_report={"ready": True, "blocked_projects": []},
+        revisions={"p1": {"materials": 0, "annotations": 0}},
     )
     assert [row["project_id"] for row in result["admitted"]] == ["p1"]
     record = material_store_admission(project)
@@ -134,8 +135,11 @@ def test_apply_writes_admission_and_evidence_then_revoke(tmp_path):
     assert Path(result["evidence"]).is_file()
 
     with pytest.raises(ValueError, match="ROLLBACK_ACKNOWLEDGEMENT_REQUIRED"):
-        revoke_u3_admission(data, ["p1"], acknowledge=False, reason="rollback")
-    revoked = revoke_u3_admission(data, ["p1"], acknowledge=True, reason="rollback")
+        revoke_u3_admission(data, ["p1"], acknowledge=False, reason="rollback", current_revisions={"p1": {"materials": 0}})
+    revoked = revoke_u3_admission(
+        data, ["p1"], acknowledge=True, reason="rollback",
+        current_revisions={"p1": {"materials": 0, "annotations": 0}},
+    )
     assert revoked["revoked"] == ["p1"]
     assert material_store_admission(project) is None
 
@@ -230,7 +234,7 @@ def test_rollback_refuses_to_drop_newer_postgres_writes(tmp_path):
     (project / "materials.sqlite3").write_bytes(b"")
     apply_u3_admission(
         data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
-        acknowledge=True, preflight_report={"ready": True},
+        acknowledge=True, business_report={'ready': True, 'checks': {}}, preflight_report={"ready": True},
         revisions={"p1": {"materials": 4, "annotations": 2}},
     )
     assert latest_admission_baseline(data, "p1") == {"materials": 4, "annotations": 2}
@@ -259,7 +263,7 @@ def test_rollback_allows_unchanged_revisions(tmp_path):
     (project / "materials.sqlite3").write_bytes(b"")
     apply_u3_admission(
         data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
-        acknowledge=True, preflight_report={"ready": True},
+        acknowledge=True, business_report={'ready': True, 'checks': {}}, preflight_report={"ready": True},
         revisions={"p1": {"materials": 4}},
     )
     revoked = revoke_u3_admission(
@@ -267,3 +271,71 @@ def test_rollback_allows_unchanged_revisions(tmp_path):
         current_revisions={"p1": {"materials": 4}},
     )
     assert revoked["revoked"] == ["p1"]
+
+def test_apply_is_blocked_until_every_business_provider_exists(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import apply_u3_admission
+
+    data = _data(tmp_path)
+    (data / "projects" / "p1" / "materials.sqlite3").write_bytes(b"")
+    with pytest.raises(ValueError, match="BUSINESS_CAPABILITY_NOT_READY"):
+        apply_u3_admission(
+            data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+            acknowledge=True, preflight_report={"ready": True},
+            business_report={"ready": False, "checks": {"picker_authority": {"ok": False}}},
+        )
+
+
+def test_rollback_refuses_unverified_or_missing_revision_evidence(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import apply_u3_admission, revoke_u3_admission
+
+    data = _data(tmp_path)
+    project = data / "projects" / "p1"
+    (project / "materials.sqlite3").write_bytes(b"")
+    apply_u3_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+        acknowledge=True, preflight_report={"ready": True},
+        business_report={"ready": True, "checks": {}},
+        revisions={"p1": {"materials": 2}},
+    )
+    with pytest.raises(ValueError, match="REVISIONS_UNVERIFIED"):
+        revoke_u3_admission(data, ["p1"], acknowledge=True, reason="rollback")
+    with pytest.raises(ValueError, match="REVISIONS_UNVERIFIED"):
+        revoke_u3_admission(
+            data, ["p1"], acknowledge=True, reason="rollback",
+            current_revisions={"p1": {}},
+        )
+
+
+def test_rollback_refuses_a_missing_baseline(tmp_path):
+    import pytest
+
+    from platform_core.authority_cutover import apply_u3_admission, revoke_u3_admission
+
+    data = _data(tmp_path)
+    (data / "projects" / "p1" / "materials.sqlite3").write_bytes(b"")
+    apply_u3_admission(
+        data, ["p1"], dsn="postgresql://db/app", operator="ops", reason="migration",
+        acknowledge=True, preflight_report={"ready": True},
+        business_report={"ready": True, "checks": {}},
+    )
+    with pytest.raises(ValueError, match="BASELINE_UNVERIFIED"):
+        revoke_u3_admission(
+            data, ["p1"], acknowledge=True, reason="rollback",
+            current_revisions={"p1": {"materials": 0}},
+        )
+
+
+def test_business_capability_report_stays_closed_until_picker_is_taken_over():
+    from platform_core.authority_cutover import business_capability_report
+
+    report = business_capability_report()
+    assert report["ready"] is False
+    assert report["checks"]["picker_authority"]["ok"] is False
+    assert report["checks"]["material_owner"]["ok"] is False
+    assert "mutate_ids" in report["checks"]["material_owner"]["missing"]
+    assert report["checks"]["dataset_membership"]["ok"] is False
+    assert report["checks"]["gt_owner"]["ok"] is True
