@@ -1170,3 +1170,9 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - 本地证据：训练请求 API **74 passed/2 skipped**；production upgrade **32 passed/1 skipped**；迁移 27 passed；PG 合同 10 passed（含 HTTP page/ids/labels/summary/freeze/membership）。
 - CI：`6c2a8b5e` 的 Storage Cache Governance 已由用户核验通过；本阶段新 SHA 的 CI 未查询（`CI_PENDING`）。
 - 未开放：`picker_authority=False`（审核范围计划/ZIP 固定切分尚未 HTTP 级 PG 验证）；20k/30k 与 200k 规模、U1/U2/U3 联合切换演练未执行。
+
+### 2026-12-01 规模合同与 CI 专项（0f3d59cd）
+
+- 新增 `tests/integration/test_u3_scale_postgres.py`：默认跳过，`MC_U3_SCALE_COUNT=20000|200000` 时运行；小前缀经正式 Owner 写入，其余 COPY 播种；测量 picker 首页/深页、20k 精确角色、20k 选择汇总与 RSS，并断言真实总数。
+- Storage Cache Governance 新增 `workflow_dispatch` 专用 job `u3-scale-postgres`（20k 与 200k 两次，真实 PG service，40 分钟超时），PR 流程不承担该成本。
+- 本地 1,200 行冒烟通过（总数、分页、角色、汇总、指标 JSON）；20k/200k 结果待手动 dispatch CI，状态 `CI_PENDING`。
