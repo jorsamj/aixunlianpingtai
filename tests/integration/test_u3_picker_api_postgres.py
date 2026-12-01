@@ -258,6 +258,28 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
         assert compatibility.status_code == 200, compatibility.text
         assert compatibility.json()["material_revision"] >= 1
 
+        materials.upsert({"id": "m5", "original_name": "e.jpg", "object_key": "uploads/e.jpg",
+                          "processing_status": "processed", "content_sha256": "b" * 64})
+        annotations.upsert("m5", box, annotation_state="annotated",
+                           annotation_scope=["fire"], expected_version=0)
+        plan = client.post(base + "/review-scope-plans", json={
+            "algorithm_asset_id": "alg-1", "train_labels": ["fire", "smoke"],
+            "train_image_ids": ["m5"], "test_image_ids": [],
+            "expected_material_revision": materials.current_revision(),
+            "expected_annotation_revision": annotations.current_revision(),
+            "selection": {"all_issues": True},
+        })
+        assert plan.status_code == 200, plan.text
+        plan_body = plan.json()
+        plan_id = plan_body.get("task_id") or plan_body.get("plan_id")
+        assert plan_id
+        executed = client.post(
+            base + "/review-scope-plans/" + str(plan_id) + "/execute",
+            json={"confirmed": True, "max_items": 10},
+        )
+        assert executed.status_code == 200, executed.text
+        assert "smoke" in PostgresAnnotationRepository(project, DSN).get("m5")["annotation_scope"]
+
         negative_preview = client.post(base + "/negative-preview", json={
             "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
         })
