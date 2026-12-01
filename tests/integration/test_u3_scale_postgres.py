@@ -176,6 +176,44 @@ def _timings(action, repeat: int) -> dict:
     }
 
 
+def _sql_diagnostics() -> dict | None:
+    """Explain the two hot read shapes once at 200k (diagnostics, not tuning)."""
+    if COUNT < 200000:
+        return None
+    where = (
+        "FROM w3_material_gt.material m "
+        "WHERE m.project_id=%s AND m.processing_status='processed' "
+        "AND EXISTS (SELECT 1 FROM w3_material_gt.annotation_label_reference r "
+        "WHERE r.project_id=m.project_id AND r.image_id=m.id AND r.label_code=%s)"
+    )
+
+    def summary(plan) -> dict:
+        entry = plan[0] if isinstance(plan, list) else plan
+        root = entry.get("Plan") or {}
+        return {
+            "planning_ms": entry.get("Planning Time"),
+            "execution_ms": entry.get("Execution Time"),
+            "shared_hit_blocks": root.get("Shared Hit Blocks"),
+            "shared_read_blocks": root.get("Shared Read Blocks"),
+            "rows": root.get("Actual Rows"),
+        }
+
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT count(*) " + where,
+                (PROJECT_ID, GT_LABEL),
+            )
+            count_plan = summary(cursor.fetchone()[0])
+            cursor.execute(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT m.id " + where
+                + " ORDER BY m.id LIMIT 60 OFFSET 120",
+                (PROJECT_ID, GT_LABEL),
+            )
+            page_plan = summary(cursor.fetchone()[0])
+    return {"count": count_plan, "page": page_plan}
+
+
 def _role_ids(connection, role: str) -> list[str]:
     with connection.cursor() as cursor:
         cursor.execute(
@@ -280,6 +318,7 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
         metrics["summary_20000"] = _timings(
             lambda: selection_summary(materials, annotations, selected), repeat=3,
         )
+        metrics["sql_diagnostics"] = _sql_diagnostics()
         metrics["maxrss_kb"] = (
             resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource else None
         )
