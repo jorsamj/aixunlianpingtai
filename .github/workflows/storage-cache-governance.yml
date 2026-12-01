@@ -442,6 +442,7 @@ jobs:
           U3_SCALE_FULL_FREEZE: ${{ matrix.kind == 'handler' && '1' || '' }}
         run: |
           set -o pipefail
+          echo "SCALE_SHA=${{ github.sha }} NAME=${{ matrix.name }} COUNT=${{ matrix.count }}"
           if [ "${{ matrix.kind }}" = "handler" ]; then
             TARGET="tests/api/test_training_request.py::test_full_input_freeze_scale_real_handler_run[${{ matrix.count }}]"
             python -m pytest -q -s -p no:cacheprovider --confcutdir=tests \
@@ -452,6 +453,11 @@ jobs:
               tests/integration/test_u3_scale_postgres.py \
               --junitxml=u3-scale-${{ matrix.name }}.xml \
               2>&1 | tee u3-scale-${{ matrix.name }}.log
+          fi
+          grep -Eq '[0-9]+ passed' "u3-scale-${{ matrix.name }}.log"
+          if grep -q 'skipped' "u3-scale-${{ matrix.name }}.log"; then
+            echo "unexpected skip in ${{ matrix.name }}"
+            exit 1
           fi
 
       - name: Upload ${{ matrix.name }} evidence
