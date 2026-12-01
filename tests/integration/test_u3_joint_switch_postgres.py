@@ -24,9 +24,13 @@ if not DSN:
 
 from platform_core.annotation_postgres_repository import PostgresAnnotationRepository  # noqa: E402
 from platform_core.annotation_repository import AnnotationRepository  # noqa: E402
+from platform_core.algorithm_cutover import admit_cutover as admit_u1, cutover_status as u1_status  # noqa: E402
+from platform_core.algorithm_sql_store import AlgorithmSqlStore  # noqa: E402
 from platform_core.authority_cutover import (  # noqa: E402
-    apply_u3_admission, revoke_u3_admission,
+    apply_u1_u2_admission, apply_u3_admission, revoke_u3_admission,
 )
+from platform_core.storage.source_repository import StorageSourceRepository  # noqa: E402
+from platform_core.storage_source_cutover import admit_cutover as admit_u2  # noqa: E402
 from platform_core.legacy_migration_center import migrate, project_pg_authority  # noqa: E402
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
 from platform_core.material_repository import (  # noqa: E402
@@ -79,6 +83,17 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
     box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
     sqlite_annotations.upsert("m1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
 
+    store = AlgorithmSqlStore(project / "algorithms.json")
+    store.ensure_ready()
+    store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
+    store.attach_version("a1", {"id": "v1", "version_name": "v1"})
+    storage_path = data / "storage" / "storage_sources.sqlite3"
+    storage_path.parent.mkdir(parents=True, exist_ok=True)
+    StorageSourceRepository(storage_path).create({
+        "id": "migration-local", "name": "迁移本地", "type": "local",
+        "config": {"root": str(tmp_path / "objects")}, "is_default": True,
+    })
+
     with psycopg.connect(DSN) as connection:
         ensure_schema(connection)
         connection.commit()
@@ -87,7 +102,34 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
         report = migrate(data, dsn=DSN, task_id="joint-1", project_ids=[PROJECT_ID])
         assert int(report.get("completed") or 0) >= 1, report
         assert not report.get("failed"), report
+        assert report["acceptance"]["u1_verified"] == 1, report["acceptance"]
+        assert report["acceptance"]["storage_verified"] is True, report["acceptance"]
         assert project_pg_authority(project) is False
+
+        with psycopg.connect(DSN) as connection:
+            joint = apply_u1_u2_admission(
+                data, [PROJECT_ID], dsn=DSN, operator="ops", reason="joint",
+                acknowledge=True, preflight_report={"ready": True},
+                admit_u1=lambda conn, db_path, project_id, **kwargs: admit_u1(
+                    conn, db_path=db_path, project_id=project_id,
+                    expected_generation=0, **kwargs,
+                ),
+                admit_u2=admit_u2,
+                connection_factory=psycopg.connect,
+            )
+            assert not joint["failures"], joint["failures"]
+            assert {step["stage"] for step in joint["applied"]} == {"U1", "U2"}, joint
+            assert u1_status(connection, PROJECT_ID)["authoritative_provider"] == "postgresql"
+            assert storage_path.exists()
+        failed = apply_u1_u2_admission(
+            data, [PROJECT_ID], dsn=DSN, operator="ops", reason="joint",
+            acknowledge=True, preflight_report={"ready": True},
+            admit_u1=lambda *args, **kwargs: pytest.fail("U1 must not run after U2 failure"),
+            admit_u2=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("U2 failed")),
+            connection_factory=psycopg.connect,
+        )
+        assert failed["failures"] and failed["failures"][0]["stage"] == "U2", failed
+        assert not any(step["stage"] == "U1" for step in failed["applied"]), failed
 
         with pytest.raises(ValueError, match="BUSINESS_CAPABILITY_NOT_READY"):
             apply_u3_admission(

@@ -168,19 +168,21 @@ def apply_u3_admission(
             if not (item or {}).get("ok")
         ]
         raise ValueError("U3_CUTOVER_BUSINESS_CAPABILITY_NOT_READY: " + ", ".join(blocked))
+    projects = list(_u3_projects(data_dir, project_ids))
     written: list[dict[str, str]] = []
-    for project_id, project_dir in _u3_projects(data_dir, project_ids):
+    for project_id, project_dir in projects:
         if material_store_admission(project_dir) is not None:
             # Re-admitting would overwrite the original baseline and mask any
             # PostgreSQL writes that happened since the first admission.
             raise ValueError(f"U3_ALREADY_ADMITTED: {project_id}; revoke first")
-        write_material_store_admission(
-            project_dir, dsn=dsn, operator=operator, reason=reason,
-        )
         written.append({"project_id": project_id, "admission": "postgresql"})
+    # Persist the rollback baseline *before* the admission becomes effective. A
+    # crash in between leaves only evidence (no authority change); a crash after
+    # the first admission leaves a baseline for every project, so rollback can
+    # never interpret a missing baseline as "no new writes".
     evidence_dir = Path(data_dir) / "migration_center" / "cutover_evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     evidence_path = evidence_dir / f"u3_admission_{stamp}.json"
     evidence = {
         "kind": "U3_MATERIAL_GT_ADMISSION",
@@ -197,6 +199,10 @@ def apply_u3_admission(
         json.dumps(evidence, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
+    for project_id, project_dir in projects:
+        write_material_store_admission(
+            project_dir, dsn=dsn, operator=operator, reason=reason,
+        )
     return {"admitted": written, "evidence": str(evidence_path)}
 
 

@@ -410,6 +410,14 @@ jobs:
             --confcutdir=tests/integration \
             tests/integration/test_u3_scale_postgres.py
 
+      - name: 30k PostgreSQL training-input freeze scale
+        env:
+          MC_U3_SCALE_COUNT: '30000'
+        run: |
+          python -m pytest -q -s -p no:cacheprovider \
+            --confcutdir=tests/integration \
+            tests/integration/test_u3_scale_postgres.py
+
       - name: 200k PostgreSQL picker/freeze scale
         env:
           MC_U3_SCALE_COUNT: '200000'

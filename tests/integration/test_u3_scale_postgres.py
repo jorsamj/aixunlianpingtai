@@ -1,15 +1,16 @@
-﻿"""Opt-in PostgreSQL scale contract for the picker/freeze owners.
+"""Opt-in PostgreSQL scale contract: paging, role counts and real input freezes.
 
-Runs only when MC_U3_SCALE_COUNT is set (20k/30k/200k). Seeding uses a bulk COPY
-for the large prefix plus the formal Owner for a small prefix; every read path
-under test uses the formal PostgreSQL owners, never SQLite.
+Run only with MC_U3_SCALE_COUNT=20000|30000|200000 in CI. Seeding uses COPY for
+speed but writes rows that satisfy the formal material/GT/label/dataset contract;
+every read and freeze uses the real PostgreSQL owners and the real freeze
+primitive (no selection-summary or ZIP preview substitutes).
 """
 from __future__ import annotations
 
 import importlib
 import json
+import math
 import os
-import statistics
 import time
 
 import pytest
@@ -39,11 +40,32 @@ from platform_core.material_postgres_repository import PostgresMaterialRepositor
 from platform_core.training_material_picker_pg import (  # noqa: E402
     picker_page, role_page, selection_summary,
 )
+from platform_core.training_selection_reference import (  # noqa: E402
+    freeze_selection, read_selection, selection_context,
+)
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
 PROJECT_ID = f"u3-scale-{COUNT}"
 OWNER_PREFIX = min(1000, COUNT)
 GT_LABEL = "fire"
+SCALE_ALGORITHM = "scale-alg"
+
+
+def _split_plan(count: int) -> tuple[int, int]:
+    """Train/Val sizes; Test is always the final two rows."""
+    if count >= 20000:
+        train = count * 4 // 5
+        return train, count - 2 - train
+    train = max(1, int((count - 2) * 0.8))
+    return train, max(1, count - 2 - train)
+
+
+def _split_for(index: int, train: int, val: int) -> str:
+    if index < train:
+        return "train"
+    if index < train + val:
+        return "val"
+    return "test"
 
 
 def _cleanup() -> None:
@@ -55,28 +77,30 @@ def _cleanup() -> None:
         connection.commit()
 
 
-def _seed(project: Path) -> tuple[PostgresMaterialRepository, PostgresAnnotationRepository]:
+def _seed(project: Path):
+    train, val = _split_plan(COUNT)
     materials = PostgresMaterialRepository(project, DSN)
     annotations = PostgresAnnotationRepository(project, DSN)
-    owner_rows = [
+    rows = [
         {"id": f"m{index:07d}", "original_name": f"m{index}.jpg",
          "object_key": f"uploads/m{index}.jpg", "processing_status": "processed",
-         "dataset_id": "d1", "split": "train" if index % 2 else "val"}
+         "dataset_id": "d1", "split": _split_for(index, train, val),
+         "content_sha256": f"{index:064d}"}
         for index in range(OWNER_PREFIX)
     ]
-    for offset in range(0, len(owner_rows), 500):
-        materials.upsert_many(owner_rows[offset:offset + 500])
-    for offset in range(0, len(owner_rows), 500):
-        chunk = owner_rows[offset:offset + 500]
+    for offset in range(0, len(rows), 500):
+        materials.upsert_many(rows[offset:offset + 500])
+    box = [{"label": GT_LABEL, "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+    for offset in range(0, len(rows), 500):
+        chunk = rows[offset:offset + 500]
         annotations.upsert_many([{
-            "image_id": row["id"],
-            "boxes": [{"label": GT_LABEL, "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}],
-            "annotation_state": "annotated", "annotation_scope": [GT_LABEL],
-            "expected_version": 0,
-        } for row in chunk], return_rows=True)
+            "image_id": row["id"], "boxes": box, "annotation_state": "annotated",
+            "annotation_scope": [GT_LABEL], "expected_version": 0,
+        } for row in chunk])
 
     remaining = COUNT - OWNER_PREFIX
     if remaining > 0:
+        stamp = "2026-01-01T00:00:00+00:00"
         with psycopg.connect(DSN) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -89,67 +113,77 @@ def _seed(project: Path) -> tuple[PostgresMaterialRepository, PostgresAnnotation
                     "INSERT INTO w3_material_gt.store_revision(project_id, store, revision, recorded_at) "
                     "VALUES (%s,'annotations',%s,now()) ON CONFLICT (project_id, store) "
                     "DO UPDATE SET revision=EXCLUDED.revision",
-                    (PROJECT_ID, COUNT // 2),
+                    (PROJECT_ID, COUNT),
                 )
+                payloads = []
+                for index in range(OWNER_PREFIX, COUNT):
+                    payloads.append((
+                        PROJECT_ID, f"m{index:07d}", f"m{index}.jpg", "", "",
+                        f"uploads/m{index}.jpg", f"{index:064d}", None, "", "processed",
+                        None, None, stamp, stamp,
+                        json.dumps({
+                            "id": f"m{index:07d}", "original_name": f"m{index}.jpg",
+                            "object_key": f"uploads/m{index}.jpg", "processing_status": "processed",
+                            "dataset_id": "d1", "split": _split_for(index, train, val),
+                            "content_sha256": f"{index:064d}",
+                        }, ensure_ascii=False),
+                    ))
                 with cursor.copy(
                     "COPY w3_material_gt.material(project_id,id,filename,storage_source_id,"
                     "storage_type,object_key,content_sha256,size_bytes,etag,processing_status,"
                     "box_count,annotated,created_at,updated_at,payload) FROM STDIN"
                 ) as copy:
-                    for index in range(OWNER_PREFIX, COUNT):
-                        material_id = f"m{index:07d}"
-                        payload = {
-                            "id": material_id, "original_name": f"m{index}.jpg",
-                            "object_key": f"uploads/m{index}.jpg", "processing_status": "processed",
-                            "dataset_id": "d1", "split": "train" if index % 2 else "val",
-                        }
-                        copy.write_row((
-                            PROJECT_ID, material_id, f"m{index}.jpg", "", "", f"uploads/m{index}.jpg",
-                            "", None, "", "processed", None, None,
-                            f"2026-01-01T00:{index % 60:02d}:00+00:00",
-                            f"2026-01-01T00:{index % 60:02d}:00+00:00",
-                            json.dumps(payload, ensure_ascii=False),
-                        ))
+                    for row in payloads:
+                        copy.write_row(row)
                 with cursor.copy(
                     "COPY w3_material_gt.annotation(project_id,image_id,annotation_state,version,"
                     "content_digest,boxes,scope,created_at,updated_at) FROM STDIN"
                 ) as copy:
-                    for index in range(OWNER_PREFIX, COUNT, 2):
-                        material_id = f"m{index:07d}"
-                        boxes = [{"label": GT_LABEL, "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+                    for index in range(OWNER_PREFIX, COUNT):
                         copy.write_row((
-                            PROJECT_ID, material_id, "annotated", 1,
-                            f"{index:064d}", json.dumps(boxes, ensure_ascii=False),
-                            json.dumps([GT_LABEL]), "2026-01-01T00:00:00+00:00",
-                            "2026-01-01T00:00:00+00:00",
+                            PROJECT_ID, f"m{index:07d}", "annotated", 1,
+                            f"{index:064d}", json.dumps(box, ensure_ascii=False),
+                            json.dumps([GT_LABEL]), stamp, stamp,
                         ))
                 with cursor.copy(
                     "COPY w3_material_gt.annotation_label_reference(project_id,image_id,label_code,"
                     "box_count,scope_ref,annotation_state,source_kind) FROM STDIN"
                 ) as copy:
-                    for index in range(OWNER_PREFIX, COUNT, 2):
+                    for index in range(OWNER_PREFIX, COUNT):
                         copy.write_row((PROJECT_ID, f"m{index:07d}", GT_LABEL, 1, 1, "annotated", "postgresql"))
             connection.commit()
     return materials, annotations
 
 
-def _timings(action, repeat: int = 5) -> dict:
+def _timings(action, repeat: int) -> dict:
     samples = []
     for _ in range(repeat):
         started = time.perf_counter()
         action()
         samples.append((time.perf_counter() - started) * 1000)
+    ordered = sorted(samples)
+    p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
     return {
-        "p50_ms": round(statistics.median(samples), 2),
-        "p95_ms": round(sorted(samples)[max(0, int(len(samples) * 0.95) - 1)], 2),
-        "samples": len(samples),
+        "p50_ms": round(ordered[len(ordered) // 2], 2),
+        "p95_ms": round(ordered[p95_index], 2),
+        "samples": len(ordered),
     }
 
 
-def test_postgres_picker_scale(tmp_path):
+def _role_ids(connection, role: str) -> list[str]:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT id FROM w3_material_gt.material WHERE project_id=%s "
+            "AND payload->>'split'=%s ORDER BY id",
+            (PROJECT_ID, role),
+        )
+        return [str(row[0]) for row in cursor.fetchall()]
+
+
+def test_postgres_picker_and_training_input_scale(tmp_path):
     try:
         import resource
-    except ImportError:  # Windows/CI-without-resource
+    except ImportError:
         resource = None
 
     project = tmp_path / PROJECT_ID
@@ -160,37 +194,85 @@ def test_postgres_picker_scale(tmp_path):
     _cleanup()
     try:
         materials, annotations = _seed(project)
-        expected_gt = OWNER_PREFIX + (COUNT - OWNER_PREFIX + 1) // 2
+        train_n, val_n = _split_plan(COUNT)
+        expected_gt = COUNT
+        metrics = {"count": COUNT, "gt_expected": expected_gt,
+                   "train": train_n, "validation": val_n, "test": COUNT - train_n - val_n}
 
-        first = picker_page(
+        exact = picker_page(
             materials, annotations, limit=60, page=1, labels=[GT_LABEL],
             filters={"dataset_id": "d1"}, count_mode="exact", include_payload=True,
         )
-        assert first["total"] == expected_gt
-        assert len(first["items"]) == min(60, expected_gt)
-        metrics = {
-            "count": COUNT,
-            "gt_expected": expected_gt,
-            "picker_page": _timings(lambda: picker_page(
-                materials, annotations, limit=60, page=1, labels=[GT_LABEL],
-                filters={"dataset_id": "d1"}, count_mode="deferred", include_payload=True,
-            )),
-            "picker_deep_page": _timings(lambda: picker_page(
-                materials, annotations, limit=60, page=max(1, expected_gt // 120),
-                labels=[GT_LABEL], filters={"dataset_id": "d1"},
-                count_mode="deferred", include_payload=True,
-            )),
-        }
+        assert exact["total"] == expected_gt
+        deferred = picker_page(
+            materials, annotations, limit=60, page=1, labels=[GT_LABEL],
+            filters={"dataset_id": "d1"}, count_mode="deferred", include_payload=True,
+        )
+        assert len(deferred["items"]) == 60
+        metrics["picker_exact"] = _timings(lambda: picker_page(
+            materials, annotations, limit=60, page=1, labels=[GT_LABEL],
+            filters={"dataset_id": "d1"}, count_mode="exact", include_payload=True,
+        ), repeat=5)
+        metrics["picker_deferred"] = _timings(lambda: picker_page(
+            materials, annotations, limit=60, page=1, labels=[GT_LABEL],
+            filters={"dataset_id": "d1"}, count_mode="deferred", include_payload=True,
+        ), repeat=5)
+        deep_page = max(1, expected_gt // 120)
+        deep = picker_page(
+            materials, annotations, limit=60, page=deep_page, labels=[GT_LABEL],
+            filters={"dataset_id": "d1"}, count_mode="deferred", include_payload=True,
+        )
+        assert len(deep["items"]) == 60
+        metrics["picker_deep"] = _timings(lambda: picker_page(
+            materials, annotations, limit=60, page=deep_page, labels=[GT_LABEL],
+            filters={"dataset_id": "d1"}, count_mode="deferred", include_payload=True,
+        ), repeat=3)
+
+        with psycopg.connect(DSN) as connection:
+            expected_roles = {
+                "train": train_n, "val": val_n, "test": COUNT - train_n - val_n,
+            }
+            for role, expected in expected_roles.items():
+                ids = _role_ids(connection, role)
+                assert len(ids) == expected, (role, len(ids), expected)
+
+        role = role_page(materials, annotations,
+                         {"effective_label_codes": [GT_LABEL]}, limit=60)
+        assert role["total"] == expected_gt
+        metrics["role_page"] = _timings(lambda: role_page(
+            materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
+        ), repeat=3 if COUNT < 100000 else 1)
+
         if COUNT <= 30000:
-            # Exact role counting scans every candidate; keep it to the 20k job.
-            metrics["role_page"] = _timings(lambda: role_page(
-                materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
-            ), repeat=2)
+            for role_name, ids in (
+                ("train", [f"m{i:07d}" for i in range(train_n)]),
+                ("validation", [f"m{i:07d}" for i in range(train_n, train_n + val_n)]),
+                ("test", [f"m{i:07d}" for i in range(train_n + val_n, COUNT)]),
+            ):
+                context = selection_context(
+                    tmp_path, PROJECT_ID,
+                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
+                    role=role_name,
+                )
+                started = time.perf_counter()
+                receipt = freeze_selection(tmp_path, context, ids)
+                elapsed = round((time.perf_counter() - started) * 1000, 2)
+                assert receipt["count"] == len(ids), (role_name, receipt["count"])
+                restored = read_selection(tmp_path, receipt["selection_ref"], context)
+                assert list(restored) == ids
+                metrics[f"freeze_{role_name}"] = {
+                    "count": len(ids), "ms": elapsed,
+                    "selection_ref": receipt["selection_ref"],
+                }
+                sample = ids[:200]
+                gt_rows = annotations.get_many(sample)
+                assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
+
         selected = [f"m{index:07d}" for index in range(min(20000, COUNT))]
         summary = selection_summary(materials, annotations, selected)
         assert summary["requested_count"] == len(selected)
         metrics["summary_20000"] = _timings(
-            lambda: selection_summary(materials, annotations, selected), repeat=2,
+            lambda: selection_summary(materials, annotations, selected), repeat=3,
         )
         metrics["maxrss_kb"] = (
             resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource else None
