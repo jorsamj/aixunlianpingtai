@@ -1261,3 +1261,35 @@ def test_explicit_pretrained_base_requires_verified_pt(tmp_path: Path):
     algorithm["versions"][0]["pretrained_eligible"] = False
     with pytest.raises(ValueError):
         _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
+
+
+def test_plain_iteration_is_blocked_when_the_newest_external_pt_is_not_ready(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    local_checkpoint = tmp_path / "v5.pt"
+    local_checkpoint.write_bytes(b"local-v5")
+    algorithm = {"id": "a", "current_version_id": "v5", "versions": [
+        {"id": "v5", "version_name": "v5", "version_no": "5.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True, "framework": "ultralytics",
+         "stored_path": str(local_checkpoint)},
+        {"id": "v6", "version_name": "v6", "version_no": "6.0.0",
+         "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+         "pretrained_eligible": False, "pretrained_ready": False},
+    ]}
+    with pytest.raises(ValueError, match="尚未就绪"):
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
+
+
+def test_plain_iteration_uses_the_ready_external_pt(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    checkpoint = tmp_path / "v6.pt"
+    checkpoint.write_bytes(b"external-v6")
+    algorithm = {"id": "a", "current_version_id": "", "versions": [
+        {"id": "v6", "version_name": "v6", "version_no": "6.0.0",
+         "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+         "pretrained_eligible": True, "pretrained_ready": True,
+         "pretrained_model_path": str(checkpoint),
+         "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+         "pretrained_size_bytes": checkpoint.stat().st_size},
+    ]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
+    assert selection["base_version_id"] == "v6"

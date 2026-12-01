@@ -20,6 +20,7 @@ from .annotation_repository import AnnotationRepository, open_annotation_reposit
 from .material_repository import open_material_repository
 from .errors import PlatformError
 from .task_runtime import ArtifactStore, TaskKind, TaskStatus
+from .pt_model_inspection import verify_checkpoint_bytes
 
 
 _LABEL_CONTRACT: ContextVar[dict[str, Any] | None] = ContextVar(
@@ -447,7 +448,6 @@ def _iteration_base(
             candidate = Path(path).expanduser() if path else None
             if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":
                 raise ValueError("历史 PT 文件不存在或格式不是 .pt")
-            from .pt_model_inspection import verify_checkpoint_bytes
             check = verify_checkpoint_bytes(
                 candidate,
                 expected_sha256=previous.get("pretrained_sha256"),
@@ -488,6 +488,47 @@ def _iteration_base(
             "base_model_kind": "train_checkpoint",
             "base_selection_reason": "explicit_verified_version",
         }
+    # P0-B: a newer external PT that is not ready must block the plain iteration
+    # instead of silently training from an older local version.
+    external_rows = [
+        row for row in versions
+        if str(row.get("model_origin") or "") == "external_import"
+        or str(row.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
+    ]
+    if external_rows and not requested:
+        from .algorithms import _version_sort_key
+
+        newest_external = max(external_rows, key=_version_sort_key)
+        local_rows = [row for row in versions if row not in external_rows]
+        newest_local = max(local_rows, key=_version_sort_key) if local_rows else None
+        newer_than_local = newest_local is None or (
+            _version_sort_key(newest_external) > _version_sort_key(newest_local)
+        )
+        if newer_than_local and newest_external.get("pretrained_ready") is not True:
+            raise ValueError(
+                "最新外部版本 "
+                f"{newest_external.get('version_name') or newest_external.get('id')} 的 PT 尚未就绪或未通过安全验证，"
+                "不能自动改用更旧的本地版本；请等待下载/验证完成或在新畅联修复该版本后重试。"
+            )
+        if newer_than_local and newest_external.get("pretrained_ready") is True:
+            path = str(newest_external.get("pretrained_model_path") or "").strip()
+            candidate = Path(path).expanduser() if path else None
+            if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":
+                raise ValueError("最新外部版本的 PT 文件不可用，不能作为训练基座")
+            check = verify_checkpoint_bytes(
+                candidate,
+                expected_sha256=newest_external.get("pretrained_sha256"),
+                expected_size_bytes=newest_external.get("pretrained_size_bytes"),
+            )
+            if not check["ok"]:
+                raise ValueError(check["error"])
+            return newest_external, {
+                "base_version_id": str(newest_external.get("id") or ""),
+                "base_version_name": str(newest_external.get("version_name") or ""),
+                "base_model_path": str(candidate.resolve()),
+                "base_model_kind": "pretrained_checkpoint",
+                "base_selection_reason": "latest_external_pretrained_version",
+            }
     selection = choose_algorithm_iteration_base(
         algorithm,
         mother_model,
