@@ -201,8 +201,7 @@ jobs:
           # fastapi/httpx are required only for the real selection-reference HTTP
           # contracts hosted on a minimal router app; the full app.py is not imported.
           python -m pip install --disable-pip-version-check \
-            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML fastapi httpx \
-            numpy orjson opencv-python-headless onnx
+            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML fastapi httpx
 
       - name: Prove the service container is the real server
         run: |
@@ -402,7 +401,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --disable-pip-version-check \
             pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML fastapi httpx \
-            numpy orjson opencv-python-headless onnx
+            numpy orjson opencv-python-headless onnx onnxruntime onnxslim \
+            python-multipart uvicorn keyring boto3 oss2 cryptography
 
       - name: 20k/30k real TrainingPrepare handler freeze (PostgreSQL owners)
         env:
