@@ -25,7 +25,7 @@ PICKER_PG_CAPABILITIES = {
     "negative_preview": True,
     "review_negative": True,
     "review_scopes": False,
-    "zip_freeze": False,
+    "zip_freeze": True,
     "compatibility": False,
 }
 

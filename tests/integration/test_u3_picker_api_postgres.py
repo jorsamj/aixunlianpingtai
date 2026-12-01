@@ -173,10 +173,50 @@ def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
         assert role_page.status_code == 200, role_page.text
         assert role_page.json()["total"] == 2
 
+        def zip_source(job, path, intent):
+            return {
+                "job_id": job, "source_path": path,
+                "folder_key": str(__import__("pathlib").PurePosixPath(path).parent),
+                "source_zip_sha256": "a" * 64, "source_scan_digest": "b" * 64,
+                "rule_digest": "c" * 64, "usage_intent": intent,
+                "classification_status": "applied",
+            }
+
+        zip_rows = [
+            {"id": "z1", "original_name": "z1.jpg", "object_key": "uploads/z1.jpg",
+             "processing_status": "processed", "content_sha256": "d" * 64,
+             "import_batch_id": "batch-zip", "source_task_id": "batch-zip",
+             "zip_folder_source": zip_source("batch-zip", "zip/z1.jpg", "train")},
+            {"id": "z2", "original_name": "z2.jpg", "object_key": "uploads/z2.jpg",
+             "processing_status": "processed", "content_sha256": "e" * 64,
+             "import_batch_id": "batch-zip", "source_task_id": "batch-zip",
+             "zip_folder_source": zip_source("batch-zip", "zip/z2.jpg", "val")},
+            {"id": "z3", "original_name": "z3.jpg", "object_key": "uploads/z3.jpg",
+             "processing_status": "processed", "content_sha256": "f" * 64,
+             "import_batch_id": "batch-zip", "source_task_id": "batch-zip",
+             "zip_folder_source": zip_source("batch-zip", "zip/z3.jpg", "test")},
+        ]
+        materials.upsert_many(zip_rows)
+        annotations.upsert("z1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
+        annotations.upsert("z2", [], annotation_state="confirmed_empty", annotation_scope=["fire"], expected_version=0)
+        annotations.upsert("z3", [], annotation_state="confirmed_empty", annotation_scope=["fire"], expected_version=0)
+
         zip_preview = client.post(base + "/zip-fixed-split-preview", json={
-            "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-api"],
+            "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-zip"],
         })
         assert zip_preview.status_code == 200, zip_preview.text
+        preview_body = zip_preview.json()
+        assert preview_body.get("preview_digest"), preview_body
+        import uuid
+
+        zip_freeze = client.post(base + "/zip-fixed-split-freeze", json={
+            "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-zip"],
+            "preview_digest": preview_body["preview_digest"],
+            "request_id": str(uuid.uuid4()),
+        })
+        assert zip_freeze.status_code == 200, zip_freeze.text
+        assert zip_freeze.json()["train_selection_ref"]
+        assert zip_freeze.json()["validation_selection_ref"]
 
         materials.upsert({"id": "m4", "original_name": "d.jpg", "object_key": "uploads/d.jpg",
                           "processing_status": "processed", "content_sha256": "c" * 64})
