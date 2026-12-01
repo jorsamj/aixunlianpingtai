@@ -4100,3 +4100,33 @@ def test_base_resolution_keeps_the_local_newest_version_when_it_is_ahead(tmp_pat
     result = service.resolve_training_base(project_id="p", algorithm_id=algorithm_id)
     assert result["latest_version"]["version_id"] == "v7"
     assert result["effective_base_version"]["version_id"] == "v7"
+
+
+def test_unobserved_weight_absence_on_a_truncated_pass_is_not_a_withdrawal():
+    from platform_core.external_algorithm_platform import (
+        _merge_remote_weight_state,
+        _version_qualification_invalidation,
+    )
+    version = {"pretrained_source_weight_id": "w1"}
+    existing = [{"weight_id": "w1", "file_sha256": "a" * 64,
+                 "download_status": "DOWNLOADED", "remote_visibility": "OBSERVED"}]
+    merged = _merge_remote_weight_state([], existing, snapshot_complete=False)
+    assert merged[0]["remote_visibility"] == "OBSERVED"
+    assert merged[0].get("remote_snapshot_incomplete") is True
+    assert _version_qualification_invalidation(version, merged) == {}
+
+
+def test_unobserved_weight_on_a_complete_pass_pauses_but_stays_recoverable():
+    from platform_core.external_algorithm_platform import (
+        _merge_remote_weight_state,
+        _version_qualification_invalidation,
+    )
+    version = {"pretrained_source_weight_id": "w1"}
+    existing = [{"weight_id": "w1", "file_sha256": "a" * 64,
+                 "download_status": "DOWNLOADED", "remote_visibility": "OBSERVED"}]
+    merged = _merge_remote_weight_state([], existing, snapshot_complete=True)
+    invalidation = _version_qualification_invalidation(version, merged)
+    assert invalidation["pretrained_ready"] is False
+    assert invalidation["qualification_invalidated_reason"] == "remote_weight_unobserved"
+    # Absence is not proven deletion: the evidence needed to re-admit survives.
+    assert invalidation["qualification_recoverable"] is True

@@ -1453,8 +1453,16 @@ def mirror_products_to_algorithms(
 def _merge_remote_weight_state(
     incoming: Iterable[Mapping[str, Any]],
     existing: Iterable[Mapping[str, Any]],
+    *,
+    snapshot_complete: bool = True,
 ) -> list[Dict[str, Any]]:
-    """Merge remote observations while preserving every local asset fact."""
+    """Merge remote observations while preserving every local asset fact.
+
+    ``snapshot_complete`` is the provider-level proof that the weight list for
+    this version was read in full. Only then may an absent Weight be treated as a
+    removal; a truncated or partially fetched pass keeps the previous visibility
+    so an incomplete sync can never be recorded as a remote withdrawal.
+    """
     local = {
         str(row.get("weight_id") or ""): dict(row)
         for row in existing if isinstance(row, Mapping)
@@ -1492,7 +1500,14 @@ def _merge_remote_weight_state(
     for weight_id, previous in local.items():
         if weight_id and weight_id not in seen:
             preserved = dict(previous)
-            preserved["remote_visibility"] = "UNOBSERVED"
+            if snapshot_complete:
+                preserved["remote_visibility"] = "UNOBSERVED"
+                preserved["remote_unobserved_at"] = utc_now()
+            else:
+                preserved["remote_visibility"] = str(
+                    previous.get("remote_visibility") or "OBSERVED"
+                )
+                preserved["remote_snapshot_incomplete"] = True
             merged.append(preserved)
     return merged
 
@@ -1649,12 +1664,16 @@ def _version_qualification_invalidation(
                 "qualification_invalidated_at": utc_now(),
             }
         if visibility == "UNOBSERVED":
+            # Absence blocks new use but is not proven physical deletion: the
+            # security evidence is kept so a later confirmed snapshot plus a fresh
+            # download verification can restore eligibility (never automatically).
             return {
                 "pretrained_eligible": False,
                 "pretrained_ready": False,
-                "pretrained_inspection_error": "远端 PT 已不在最新快照中，训练资格失效",
-                "qualification_invalidated_reason": "remote_weight_withdrawn",
+                "pretrained_inspection_error": "远端 PT 未出现在最新完整快照中，训练资格暂停，需重新确认远端与文件证据",
+                "qualification_invalidated_reason": "remote_weight_unobserved",
                 "qualification_invalidated_at": utc_now(),
+                "qualification_recoverable": True,
             }
         return {}
     return {}
@@ -1955,6 +1974,7 @@ def sync_external_history(
                 if not weights_failed:
                     merged_weights = _merge_remote_weight_state(
                         weights, current.get("external_weights") or [],
+                        snapshot_complete=not truncated,
                     )
                     remote_only["external_weights"] = merged_weights
                     remote_only["external_weight_count"] = len(merged_weights)
