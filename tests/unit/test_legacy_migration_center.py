@@ -231,3 +231,40 @@ def test_scan_reports_migration_and_takeover_state(tmp_path: Path):
     assert rows["protected"]["migration"]["state"] == "protected"
     assert rows["pending"]["migration"]["state"] == "pending"
     assert rows["done"]["migration"]["task_id"] == "m1"
+
+def test_authority_state_never_treats_a_broken_admission_as_sqlite(tmp_path: Path):
+    from platform_core.legacy_migration_center import (
+        project_authority_state, project_pg_authority,
+    )
+
+    project = tmp_path / "p1"
+    project.mkdir()
+    assert project_authority_state(project) == "sqlite"
+    (project / "material_store_admission.json").write_text("{not json", encoding="utf-8")
+    assert project_authority_state(project) == "corrupt"
+    assert project_pg_authority(project) is False
+
+
+def test_storage_and_algorithm_authority_checks(tmp_path: Path, monkeypatch):
+    import platform_core.algorithm_cutover as algorithm_cutover
+    import platform_core.storage_source_cutover as storage_cutover
+
+    from platform_core.legacy_migration_center import (
+        algorithm_pg_authority, storage_pg_authority,
+    )
+
+    monkeypatch.setattr(storage_cutover, "cutover_status", lambda _path: {"state": "POSTGRES"})
+    assert storage_pg_authority(tmp_path / "storage.sqlite3") is True
+    monkeypatch.setattr(storage_cutover, "cutover_status", lambda _path: {"state": "SQLITE"})
+    assert storage_pg_authority(tmp_path / "storage.sqlite3") is False
+
+    monkeypatch.setattr(
+        algorithm_cutover, "cutover_status",
+        lambda _connection, _project: {"authoritative_provider": "postgresql"},
+    )
+    assert algorithm_pg_authority(object(), "p1") is True
+    monkeypatch.setattr(
+        algorithm_cutover, "cutover_status",
+        lambda _connection, _project: {"authoritative_provider": "sqlite"},
+    )
+    assert algorithm_pg_authority(object(), "p1") is False

@@ -166,15 +166,46 @@ def seed_resume_checkpoint(
     return len(completed)
 
 
-def project_pg_authority(project_dir: str | Path) -> bool:
-    """True when this project already writes to the admitted PostgreSQL owner."""
-    from .material_repository import material_store_admission
+def project_authority_state(project_dir: str | Path) -> str:
+    """Classify the project's authority: sqlite / postgresql / corrupt / unknown.
 
+    A broken or unreadable admission record must never be read as "still
+    SQLite": importing the stale source could overwrite PostgreSQL rows.
+    """
+    from .material_repository import material_store_admission, material_store_admission_path
+
+    path = Path(material_store_admission_path(project_dir))
+    if not path.is_file():
+        return "sqlite"
     try:
         record = material_store_admission(project_dir)
-    except Exception:  # noqa: BLE001 - an unreadable admission is not an authority claim
-        return False
-    return bool(record and str(record.get("provider") or "") == "postgresql")
+    except OSError:
+        return "unknown"
+    except Exception:  # noqa: BLE001 - malformed admission is corrupt, never sqlite
+        return "corrupt"
+    if record is None:
+        return "corrupt"
+    return "postgresql" if str(record.get("provider") or "") == "postgresql" else "corrupt"
+
+
+def project_pg_authority(project_dir: str | Path) -> bool:
+    """True only for a readable, admitted PostgreSQL authority record."""
+    return project_authority_state(project_dir) == "postgresql"
+
+
+def algorithm_pg_authority(connection, project_id: str) -> bool:
+    """True when U1 already switched this project's algorithm owner to PostgreSQL."""
+    from .algorithm_cutover import cutover_status
+
+    state = cutover_status(connection, project_id)
+    return str(state.get("authoritative_provider") or "").lower() in {"postgresql", "postgres"}
+
+
+def storage_pg_authority(storage_path: str | Path) -> bool:
+    """True when the storage source owner is already PostgreSQL."""
+    from .storage_source_cutover import cutover_status
+
+    return str(cutover_status(storage_path).get("state") or "") == "POSTGRES"
 
 
 def migration_states(data_dir: str | Path) -> dict[str, dict[str, str]]:
@@ -333,20 +364,29 @@ def migrate(
         ensure_algorithm_schema(connection, allow_upgrade=True)
         storage_result = None
         if storage_path.is_file():
-            storage_backup = data / "migration_center" / "backups" / task_id / "storage_sources.sqlite3"
-            storage_backup.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(f"{storage_path.resolve().as_uri()}?mode=ro", uri=True) as src:
-                with sqlite3.connect(storage_backup) as dst:
-                    src.backup(dst)
-        if storage_path.is_file():
-            ensure_storage_schema(connection, allow_upgrade=True)
-            storage_snapshot = export_storage_snapshot(storage_path, STORAGE_SCOPE)
-            storage_result = import_storage_snapshot(connection, storage_snapshot)
-            storage_target = export_target_snapshot(connection, STORAGE_SCOPE)
-            storage_verification = reconcile_storage(storage_snapshot, storage_target)
-            if storage_verification.get("same") is not True:
-                raise ValueError("storage-source migration verification mismatch")
-            storage_result = {**storage_result, "verified": True}
+            try:
+                storage_switched = storage_pg_authority(storage_path)
+            except Exception as error:  # noqa: BLE001 - unknown authority blocks import
+                raise ValueError(
+                    "storage-source authority is unreadable; refusing to import "
+                    "over PostgreSQL"
+                ) from error
+            if storage_switched:
+                storage_result = {"skipped": "postgresql_authority"}
+            else:
+                storage_backup = data / "migration_center" / "backups" / task_id / "storage_sources.sqlite3"
+                storage_backup.parent.mkdir(parents=True, exist_ok=True)
+                with sqlite3.connect(f"{storage_path.resolve().as_uri()}?mode=ro", uri=True) as src:
+                    with sqlite3.connect(storage_backup) as dst:
+                        src.backup(dst)
+                ensure_storage_schema(connection, allow_upgrade=True)
+                storage_snapshot = export_storage_snapshot(storage_path, STORAGE_SCOPE)
+                storage_result = import_storage_snapshot(connection, storage_snapshot)
+                storage_target = export_target_snapshot(connection, STORAGE_SCOPE)
+                storage_verification = reconcile_storage(storage_snapshot, storage_target)
+                if storage_verification.get("same") is not True:
+                    raise ValueError("storage-source migration verification mismatch")
+                storage_result = {**storage_result, "verified": True}
         for project_id in selected:
             if should_cancel is not None and should_cancel():
                 raise InterruptedError("legacy migration cancelled")
@@ -362,7 +402,13 @@ def migrate(
                 # imported and verified again, never skipped on a stale mark.
                 state["completed"].pop(project_id, None)
             project_dir = data / "projects" / project_id
-            if project_pg_authority(project_dir):
+            authority = project_authority_state(project_dir)
+            if authority in {"corrupt", "unknown"}:
+                raise ValueError(
+                    f"project {project_id} authority is {authority}; refusing to import "
+                    "the stale SQLite source over PostgreSQL"
+                )
+            if authority == "postgresql" or algorithm_pg_authority(connection, project_id):
                 # PostgreSQL is already the authoritative writer for this project.
                 # Re-importing the stale SQLite source would overwrite newer PG rows.
                 state.setdefault("authority_protected", []).append(project_id)
