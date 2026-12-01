@@ -149,3 +149,22 @@ def test_concurrent_member_operations_cannot_share_one_revision(tmp_path):
         assert pool.revision() == str(int(revision) + 1)
     finally:
         _cleanup()
+
+def test_deleted_material_cannot_join_the_pool(tmp_path):
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "del1", "original_name": "d.jpg",
+                          "object_key": "uploads/d.jpg", "deleted": True})
+        pool = PostgresNegativePool(materials)
+        category = pool.category(name="deleted")
+        with pytest.raises(ValueError):
+            pool.members(["del1"], category_ids=[category["id"]])
+        assert pool.candidate_ids([category["id"]]) == []
+    finally:
+        _cleanup()
