@@ -178,3 +178,29 @@ def test_selected_project_images_merges_pg_gt(tmp_path, monkeypatch):
         assert rows[0]["annotated"] is True
     finally:
         _cleanup()
+
+def test_zip_sources_page_reads_postgres_batches(tmp_path):
+    from platform_core.zip_fixed_training import sources_page
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert_many([
+            {"id": "z1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
+             "import_batch_id": "batch-1", "zip_folder_source": {"job_id": "batch-1"}},
+            {"id": "z2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
+             "import_batch_id": "batch-1", "zip_folder_source": {"job_id": "batch-1"}},
+            {"id": "z3", "original_name": "c.jpg", "object_key": "uploads/c.jpg",
+             "import_batch_id": "batch-2", "zip_folder_source": {"job_id": "batch-2"}},
+        ])
+        page = sources_page(materials, 0, 10)
+        counts = {item["job_id"]: item["image_count"] for item in page["items"]}
+        assert counts == {"batch-1": 2, "batch-2": 1}
+        assert page["next_offset"] is None
+    finally:
+        _cleanup()

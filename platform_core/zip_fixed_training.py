@@ -64,6 +64,23 @@ def current_source_proof(materials, split):
 
 
 def sources_page(materials, offset, limit):
+    if materials.__class__.__name__ == "PostgresMaterialRepository":
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(materials.dsn, row_factory=dict_row) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT payload->>'import_batch_id' AS job, COUNT(*) AS count "
+                    "FROM w3_material_gt.material WHERE project_id=%s "
+                    "AND payload->>'import_batch_id' IS NOT NULL "
+                    "AND payload->'zip_folder_source'->>'job_id' = payload->>'import_batch_id' "
+                    "GROUP BY job ORDER BY MIN(created_at) DESC, job LIMIT %s OFFSET %s",
+                    (materials.project_id, limit + 1, offset),
+                )
+                rows = cursor.fetchall()
+        return {'items': [{'job_id': row['job'], 'image_count': row['count']} for row in rows[:limit]],
+                'next_offset': offset + limit if len(rows) > limit else None}
     with closing(materials._connect()) as db:
         rows = db.execute("""SELECT json_extract(payload_json,'$.import_batch_id') AS job, COUNT(*) AS count
             FROM materials WHERE json_extract(payload_json,'$.import_batch_id') IS NOT NULL
@@ -80,9 +97,22 @@ def preview(materials, payload, contract):
     from .training_selection_reference import MAX_FROZEN_SELECTION_IDS
 
     requested = job_ids(payload.get('zip_source_job_ids'))
-    with closing(materials._connect()) as db:
-        found = db.execute("""SELECT id FROM materials WHERE json_extract(payload_json,'$.import_batch_id')
-            IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?""", (json.dumps(requested), MAX_FROZEN_SELECTION_IDS+1)).fetchall()
+    if materials.__class__.__name__ == "PostgresMaterialRepository":
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(materials.dsn, row_factory=dict_row) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id FROM w3_material_gt.material WHERE project_id=%s "
+                    "AND payload->>'import_batch_id' = ANY(%s) ORDER BY id LIMIT %s",
+                    (materials.project_id, requested, MAX_FROZEN_SELECTION_IDS + 1),
+                )
+                found = [dict(row) for row in cursor.fetchall()]
+    else:
+        with closing(materials._connect()) as db:
+            found = db.execute("""SELECT id FROM materials WHERE json_extract(payload_json,'$.import_batch_id')
+                IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?""", (json.dumps(requested), MAX_FROZEN_SELECTION_IDS+1)).fetchall()
     if len(found) > MAX_FROZEN_SELECTION_IDS:
         raise ValueError('固定 ZIP 选择超过服务端引用上限')
     rows = _selected_project_images(materials, materials.project_path, [row['id'] for row in found]) if found else []
