@@ -204,6 +204,8 @@ def main(argv=None) -> int:
             secret_store_factory=lambda: KeyringSecretStore(
                 encrypted_path=data_dir / "secure" / "secrets.enc.json",
             ),
+            task_repository_factory=lambda: repository,
+            task_artifacts_factory=lambda: artifacts,
         )
         try:
             external_sync_reporter.report()

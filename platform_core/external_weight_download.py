@@ -2,6 +2,14 @@
 
 This module owns the transfer and local integrity evidence only. Registering the
 resulting file as a ModelArtifact remains the model-artifact owner's job.
+
+Local cache identity is ``(connection scope, weight id, content key)``: the same
+remote Weight ID may legitimately change content, and two providers may expose
+the same numeric Weight ID. A deterministic per-Weight-ID path therefore cannot
+describe both, and replacing bytes in place would break a historical version, a
+finished task manifest or a frozen training input that still points at the old
+file. Every distinct content identity gets its own directory; an older file is
+never deleted by a later download.
 """
 from __future__ import annotations
 
@@ -23,8 +31,9 @@ ALLOWED_SUFFIXES = {
     ".pdmodel", ".pdparams", ".paddle", ".zip", ".tar", ".gz",
 }
 CHUNK_SIZE = 1024 * 1024
-CHECKPOINT_SCHEMA = 1
+CHECKPOINT_SCHEMA = 2
 LOCK_STALE_SECONDS = 6 * 60 * 60
+CACHE_LAYOUT_VERSION = 2
 
 
 class WeightDownloadError(RuntimeError):
@@ -110,6 +119,64 @@ def _discard(path: Path) -> None:
         raise WeightDownloadError(f"cannot remove stale download state: {error}") from error
 
 
+def _segment(value: Any, fallback: str = "unknown") -> str:
+    """One directory-safe path segment; never lets a remote id escape its root."""
+    text = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "").strip()).strip("-._")
+    if not text:
+        return fallback
+    return text[:120]
+
+
+def content_identity(*, remote_sha256: Any, expected_size: Any) -> str:
+    """Directory key for one immutable content identity of a remote Weight.
+
+    A verified remote digest is the only identity that can prove two downloads
+    are the same bytes. Without one, size is the best available evidence and is
+    recorded as such, never presented as a digest match.
+    """
+    digest = str(remote_sha256 or "").strip().lower()
+    if digest:
+        return f"sha256-{digest}"
+    try:
+        size = int(expected_size or 0)
+    except (TypeError, ValueError):
+        size = 0
+    return f"size-{size}" if size > 0 else "unverified"
+
+
+def cache_root(
+    *,
+    data_dir: Path | str,
+    cache_scope: str,
+    weight_id: str,
+    content_key: str,
+) -> Path:
+    """``external_weight_downloads/<connection scope>/<weight id>/<content key>``."""
+    return (
+        Path(data_dir)
+        / "external_weight_downloads"
+        / _segment(cache_scope, "default")
+        / _segment(weight_id)
+        / _segment(content_key, "unverified")
+    )
+
+
+def legacy_cache_root(*, data_dir: Path | str, weight_id: str) -> Path:
+    """Pre-v42 layout owned by one Weight ID only; read for reuse, never deleted."""
+    return Path(data_dir) / "external_weight_downloads" / _segment(weight_id)
+
+
+def _quarantine(path: Path) -> Path:
+    """Move corrupt bytes aside; a content-addressed name is never reused by another identity."""
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    destination = path.with_name(f"{path.name}.replaced-{stamp}-{os.urandom(4).hex()}")
+    try:
+        os.replace(path, destination)
+    except OSError as error:
+        raise WeightDownloadError(f"cannot set aside stale local content: {error}") from error
+    return destination
+
+
 def _acquire_lock(path: Path) -> None:
     """One writer per weight; a stale lock from a dead process may be reclaimed."""
     for attempt in range(2):
@@ -146,13 +213,16 @@ def download_weight(
     allow_private: bool = False,
     max_bytes: int = 4 * 1024 * 1024 * 1024,
     timeout: tuple[float, float] = (10, 120),
+    cache_scope: str = "default",
 ) -> dict[str, Any]:
-    """Download one weight into a staging directory with resumable evidence.
+    """Download one weight into a content-addressed staging directory.
 
-    The destination is deterministic per weight id. A complete local file with a
-    matching remote SHA (when present) is reused. A partial file is resumed only
-    when the server proves the same object with a matching ``Content-Range`` and
-    an ``If-Range`` validator; otherwise the transfer restarts from zero.
+    The destination binds ``(connection scope, weight id, content identity)``, so
+    a changed remote digest never reuses - or destroys - the bytes of the older
+    identity. A complete local file of *this* identity is reused. A partial file
+    is resumed only when the server proves the same object with a matching
+    ``Content-Range`` and an ``If-Range`` validator; otherwise the transfer
+    restarts from zero.
     """
     weight_id = str(weight.get("weight_id") or "").strip()
     file_name = str(weight.get("file_name") or "").strip()
@@ -163,7 +233,11 @@ def download_weight(
     remote_sha = str(weight.get("file_sha256") or "").strip().lower()
     expected_size = int(weight.get("file_size") or 0)
 
-    root = Path(data_dir) / "external_weight_downloads" / weight_id
+    content_key = content_identity(remote_sha256=remote_sha, expected_size=expected_size)
+    root = cache_root(
+        data_dir=data_dir, cache_scope=cache_scope,
+        weight_id=weight_id, content_key=content_key,
+    )
     target = root / f"weight{suffix}"
     part = root / f"weight{suffix}.part"
     checkpoint_path = root / f"weight{suffix}.part.json"
@@ -171,23 +245,44 @@ def download_weight(
     lock_path = root / "download.lock"
     root.mkdir(parents=True, exist_ok=True)
 
+    def complete(path: Path, sha: str, size: int, origin: str) -> dict[str, Any]:
+        status = {
+            "weight_id": weight_id, "status": "DOWNLOADED", "file_name": file_name,
+            "path": str(path), "sha256": sha, "size_bytes": size,
+            "remote_sha256": remote_sha,
+            "remote_sha256_verified": bool(remote_sha) and sha == remote_sha,
+            "remote_sha256_missing": not remote_sha,
+            "source_host": urlparse(safe_url).hostname,
+            "cache_scope": _segment(cache_scope, "default"),
+            "content_key": content_key,
+            "cache_origin": origin,
+            "cache_layout": CACHE_LAYOUT_VERSION,
+        }
+        _write_status(status_path, status)
+        return status
+
     if target.is_file():
         local_sha, local_size = _sha256_file(target)
-        if remote_sha and local_sha != remote_sha:
-            target.unlink()
-        elif expected_size and local_size != expected_size:
-            target.unlink()
+        if (remote_sha and local_sha != remote_sha) or (
+            expected_size and local_size != expected_size
+        ):
+            # The path is derived from the expected digest, so a mismatch can only
+            # be local corruption. Set it aside instead of deleting evidence.
+            _quarantine(target)
+            _discard(checkpoint_path)
         else:
-            status = {
-                "weight_id": weight_id, "status": "DOWNLOADED", "file_name": file_name,
-                "path": str(target), "sha256": local_sha, "size_bytes": local_size,
-                "remote_sha256": remote_sha,
-                "remote_sha256_verified": bool(remote_sha) and local_sha == remote_sha,
-                "remote_sha256_missing": not remote_sha,
-                "source_host": urlparse(safe_url).hostname,
-            }
-            _write_status(status_path, status)
-            return status
+            return complete(target, local_sha, local_size, "content")
+
+    # Pre-v42 single-path cache: reuse it when it proves this exact identity, and
+    # never rewrite or delete it otherwise - a historical version or a frozen
+    # task may still reference those bytes.
+    legacy_target = legacy_cache_root(data_dir=data_dir, weight_id=weight_id) / f"weight{suffix}"
+    if legacy_target.is_file() and legacy_target != target:
+        legacy_sha, legacy_size = _sha256_file(legacy_target)
+        if (not remote_sha or legacy_sha == remote_sha) and (
+            not expected_size or legacy_size == expected_size
+        ):
+            return complete(legacy_target, legacy_sha, legacy_size, "legacy")
 
     url_id = _url_identity(safe_url)
     _acquire_lock(lock_path)
@@ -199,6 +294,7 @@ def download_weight(
             url_id=url_id,
             remote_sha=remote_sha,
             expected_size=expected_size,
+            content_key=content_key,
         ):
             checkpoint = None
             _discard(checkpoint_path)
@@ -307,7 +403,7 @@ def download_weight(
                 "file_name": file_name, "url_sha256": url_id, "etag": etag,
                 "last_modified": modified, "total_bytes": total_bytes,
                 "size_bytes": offset, "remote_sha256": remote_sha,
-                "expected_size": expected_size,
+                "expected_size": expected_size, "content_key": content_key,
             })
             written = offset
             digest = hashlib.sha256()
@@ -354,6 +450,10 @@ def download_weight(
             "remote_sha256_verified": bool(remote_sha),
             "remote_sha256_missing": not remote_sha,
             "source_host": urlparse(safe_url).hostname,
+            "cache_scope": _segment(cache_scope, "default"),
+            "content_key": content_key,
+            "cache_origin": "downloaded",
+            "cache_layout": CACHE_LAYOUT_VERSION,
         }
         _write_status(status_path, status)
         return status
@@ -368,13 +468,16 @@ def _checkpoint_matches(
     url_id: str,
     remote_sha: str,
     expected_size: int,
+    content_key: str,
 ) -> bool:
-    """A resume checkpoint must belong to this weight, URL and object identity."""
+    """A resume checkpoint must belong to this weight, URL and content identity."""
     if str(checkpoint.get("weight_id") or "") != weight_id:
         return False
     if str(checkpoint.get("url_sha256") or "") != url_id:
         return False
     if str(checkpoint.get("remote_sha256") or "") != remote_sha:
+        return False
+    if str(checkpoint.get("content_key") or content_key) != content_key:
         return False
     recorded_size = int(checkpoint.get("expected_size") or 0)
     return not (expected_size and recorded_size and recorded_size != expected_size)

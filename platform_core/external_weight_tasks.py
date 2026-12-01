@@ -1,20 +1,53 @@
+"""Durable, resumable download of the external weights of one project.
+
+This handler owns the task-level contract only:
+
+* it returns the documented ``(TaskStatus, result_ref)`` / ``(TaskStatus,
+  result_ref, error)`` tuple instead of a bare dict, so the Scheduler publishes
+  the real terminal state;
+* a clean batch is SUCCEEDED, a batch that still has pending weights or failed
+  items is PARTIAL_SUCCESS with an explicit reason, never a false success;
+* ``recover`` proves the persisted evidence belongs to this very task and
+  project before it trusts it, and it never repeats the committed write.
+
+Every business decision (what is missing, why it is missing, whether an archive
+already exists) belongs to ``ExternalAlgorithmPlatformService``; this module does
+not keep a second copy of the weight state machine.
+"""
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .external_algorithm_platform import ExternalAlgorithmPlatformService
 from .secrets import KeyringSecretStore
-from .task_runtime import TaskKind
+from .task_runtime import TaskKind, TaskStatus
 
 PROGRESS_REF = "progress.json"
+RESULT_REF = "result.json"
+CHECKPOINT_STAGE_COMMITTED = "committed"
 
 
 class ExternalWeightDownloadHandler:
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
 
+    def _service(self) -> ExternalAlgorithmPlatformService:
+        return ExternalAlgorithmPlatformService(
+            data_dir=self.data_dir,
+            secret_store_factory=lambda: KeyringSecretStore(),
+        )
+
+    # -- Scheduler contract ---------------------------------------------------
     def run(self, context):
+        return self._execute(context, recovered=False)
+
+    def recover(self, context):
+        return self._execute(context, recovered=True)
+
+    def _execute(self, context, *, recovered: bool):
         request = context.artifacts.read_json(
             context.task.task_id, context.task.payload_ref, default=None,
         )
@@ -24,12 +57,32 @@ class ExternalWeightDownloadHandler:
         if not project_id:
             raise ValueError("project_id is required")
         limit = max(1, min(int(request.get("limit") or 20), 100))
+        request_identity = str(request.get("request_identity") or request.get("trigger") or "")
+
+        if recovered:
+            checkpoint = context.load_checkpoint()
+            problem = self._recovery_identity_problem(
+                checkpoint, task_id=context.task.task_id, project_id=project_id,
+            )
+            if problem:
+                raise ValueError(problem)
+            previous = context.artifacts.read_json(
+                context.task.task_id, RESULT_REF, default=None,
+            )
+            if isinstance(previous, dict) and str(previous.get("stage") or "") == CHECKPOINT_STAGE_COMMITTED:
+                # The committed write already happened; only the task receipt was
+                # lost. Never repeat downloads or archive calls.
+                recorded = str(previous.get("terminal_status") or TaskStatus.SUCCEEDED.value)
+                try:
+                    terminal = TaskStatus(recorded)
+                except ValueError:
+                    terminal = TaskStatus.SUCCEEDED
+                return terminal, RESULT_REF, str(previous.get("error") or "") or None
         if context.cancel_requested():
             raise InterruptedError("external weight download cancelled")
-        service = ExternalAlgorithmPlatformService(
-            data_dir=self.data_dir,
-            secret_store_factory=lambda: KeyringSecretStore(),
-        )
+
+        service = self._service()
+
         def progress(state: dict[str, Any]) -> None:
             payload = {**state, "stage": "downloading"}
             context.artifacts.atomic_write_json(
@@ -43,30 +96,135 @@ class ExternalWeightDownloadHandler:
                 current_item=str(state.get("current_item") or ""),
             )
 
-        totals = {"attempted": 0, "downloaded": 0, "failed": 0, "skipped": 0, "remaining": 0}
-        for _batch in range(5):
-            result = service.download_pending_weights(
-                project_id=project_id, limit=limit,
-                on_progress=progress, should_cancel=context.cancel_requested,
-            )
-            for key in ("attempted", "downloaded", "failed", "skipped"):
-                totals[key] += int(result.get(key) or 0)
-            totals["remaining"] = int(result.get("remaining") or 0)
-            if totals["remaining"] <= 0:
-                break
-        result = {**totals, "checkpoint": result.get("checkpoint", "")}
-        context.artifacts.atomic_write_json(
-            context.task.task_id, PROGRESS_REF,
-            {**result, "stage": "completed"},
+        result = service.download_pending_weights(
+            project_id=project_id, limit=limit,
+            on_progress=progress, should_cancel=context.cancel_requested,
         )
-        context.save_checkpoint(result)
+        document = self._result_document(
+            context=context,
+            project_id=project_id,
+            request_identity=request_identity,
+            result=result,
+        )
+        context.artifacts.atomic_write_json(
+            context.task.task_id, RESULT_REF, document,
+        )
+        context.save_checkpoint({
+            "stage": CHECKPOINT_STAGE_COMMITTED,
+            "result_ref": RESULT_REF,
+            "result_sha256": document["result_sha256"],
+            "task_id": context.task.task_id,
+            "project_id": project_id,
+        })
         context.repository.heartbeat(
             context.task.task_id,
             context.lease.lease_token,
             stage="completed",
             current_item=project_id,
         )
-        return result
+        try:
+            service.record_weight_download_result(project_id, result)
+        except Exception:
+            # Continuation/backoff evidence is recovery metadata; a failure here
+            # must not turn a completed batch into a failed task.
+            pass
+        return TaskStatus(document["terminal_status"]), RESULT_REF, document["error"] or None
+
+    # -- evidence -------------------------------------------------------------
+    @staticmethod
+    def _recovery_identity_problem(
+        checkpoint: Mapping[str, Any] | None, *, task_id: str, project_id: str,
+    ) -> str:
+        """A recovered attempt may only trust evidence bound to its own identity."""
+        if checkpoint is None:
+            return ""
+        if not isinstance(checkpoint, Mapping):
+            return "external weight recovery checkpoint is not an object"
+        recorded_task = str(checkpoint.get("task_id") or "").strip()
+        if recorded_task and recorded_task != str(task_id):
+            return (
+                "external weight recovery checkpoint belongs to another task: "
+                f"{recorded_task} != {task_id}"
+            )
+        recorded_project = str(checkpoint.get("project_id") or "").strip()
+        if recorded_project and recorded_project != str(project_id):
+            return (
+                "external weight recovery checkpoint belongs to another project: "
+                f"{recorded_project} != {project_id}"
+            )
+        return ""
+
+    @staticmethod
+    def _terminal_decision(result: Mapping[str, Any]) -> tuple[TaskStatus, str]:
+        remaining = int(result.get("remaining") or 0)
+        failed = int(result.get("failed") or 0)
+        storage_failed = int(result.get("storage_failed") or 0)
+        storage_unconfigured = int(result.get("storage_unconfigured") or 0)
+        unclassified = int(result.get("unclassified") or 0)
+        reasons: list[str] = []
+        if failed:
+            reasons.append(f"{failed} 个权重下载失败")
+        if storage_failed:
+            reasons.append(f"{storage_failed} 个权重 OSS 归档失败")
+        if remaining:
+            reasons.append(f"仍有 {remaining} 个权重待处理")
+        if storage_unconfigured:
+            reasons.append(
+                f"{storage_unconfigured} 个权重已完成本地下载与校验，但尚未配置 OSS，"
+                "资产交付未完成"
+            )
+        if unclassified:
+            reasons.append(
+                f"{unclassified} 个权重文件角色或芯片映射未确认，仅保留元数据，未登记资产"
+            )
+        if remaining or failed or storage_failed or storage_unconfigured:
+            return TaskStatus.PARTIAL_SUCCESS, "；".join(reasons)
+        if unclassified:
+            return TaskStatus.PARTIAL_SUCCESS, "；".join(reasons)
+        return TaskStatus.SUCCEEDED, ""
+
+    def _result_document(
+        self,
+        *,
+        context,
+        project_id: str,
+        request_identity: str,
+        result: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        terminal, error = self._terminal_decision(result)
+        counts = {
+            key: result.get(key)
+            for key in (
+                "attempted", "downloaded", "failed", "skipped", "remaining",
+                "storage_retried", "storage_uploaded", "storage_failed",
+                "storage_unconfigured", "unclassified", "done", "local_missing",
+            )
+        }
+        canonical = json.dumps(counts, sort_keys=True, separators=(",", ":"))
+        document = {
+            "schema_version": 2,
+            "stage": CHECKPOINT_STAGE_COMMITTED,
+            "task_id": context.task.task_id,
+            "project_id": project_id,
+            "request_identity": request_identity,
+            "request_ref": context.task.payload_ref,
+            "cache_scope": str(result.get("cache_scope") or ""),
+            "storage_configured": bool(result.get("storage_configured")),
+            "counts": counts,
+            "checkpoint_ref": str(result.get("checkpoint") or ""),
+            "checkpoint_sha256": str(result.get("checkpoint_sha256") or ""),
+            "result_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "terminal_status": terminal.value,
+            "error": error,
+            "finished_at": _utc_now(),
+        }
+        return document
+
+
+def _utc_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
 
 
 def worker_registration(data_dir: Path):
@@ -76,4 +234,9 @@ def worker_registration(data_dir: Path):
     }
 
 
-__all__ = ["ExternalWeightDownloadHandler", "PROGRESS_REF", "worker_registration"]
+__all__ = [
+    "ExternalWeightDownloadHandler",
+    "PROGRESS_REF",
+    "RESULT_REF",
+    "worker_registration",
+]
