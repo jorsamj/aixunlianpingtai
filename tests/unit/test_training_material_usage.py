@@ -550,3 +550,34 @@ def test_new_format_parent_freeze_evidence_feeds_usage_inheritance(tmp_path):
     # Source-only freeze fields prove the payload-bound evidence was read; the
     # snapshot row alone carries no camera-session identity.
     assert ('camera_session', 'camera-session-1') in tokens
+
+def test_record_context_snapshot_requires_matching_frozen_evidence(tmp_path):
+    from types import SimpleNamespace
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+    from platform_core.training_material_usage import record_context_snapshot
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    context = SimpleNamespace(
+        repository=repository, artifacts=artifacts,
+        run_owned=lambda fn: fn(), lease=None,
+        task=SimpleNamespace(task_id='t', project_id='p'),
+    )
+    task = SimpleNamespace(task_id='t', project_id='p')
+    snapshot = {'snapshot_id': 's', 'images': [{'image_id': 'a'}]}
+    artifacts.atomic_write_json('t', 'freeze.json', {'snapshot_id': 'other', 'images': []})
+    with pytest.raises(ValueError, match='TRAINING_INPUT_FREEZE_EVIDENCE_MISMATCH'):
+        record_context_snapshot(
+            context, task,
+            {'input_freeze_ref': 'freeze.json', 'algorithm_asset_id': 'a'}, snapshot,
+        )
+    with pytest.raises(ValueError, match='TRAINING_INPUT_FREEZE_EVIDENCE_MISMATCH'):
+        record_context_snapshot(
+            context, task,
+            {'input_freeze_ref': 'missing.json', 'algorithm_asset_id': 'a'}, snapshot,
+        )
+    artifacts.atomic_write_json('t', 'freeze.json', {'snapshot_id': 's', 'images': [{'image_id': 'a'}]})
+    record_context_snapshot(
+        context, task,
+        {'input_freeze_ref': 'freeze.json', 'algorithm_asset_id': 'a'}, snapshot,
+    )

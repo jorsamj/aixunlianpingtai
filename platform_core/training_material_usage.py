@@ -499,8 +499,19 @@ class TrainingMaterialUsage:
 
 def record_context_snapshot(context, task, payload, snapshot):
     index = TrainingMaterialUsage(context.repository)
-    frozen = context.artifacts.read_json(task.task_id, payload.get('input_freeze_ref') or 'input-freeze.json', default={})
-    sources = frozen.get('images') or [] if frozen.get('snapshot_id') == snapshot.get('snapshot_id') else []
+    freeze_ref = str(payload.get('input_freeze_ref') or '').strip()
+    if freeze_ref:
+        frozen = context.artifacts.read_json(task.task_id, freeze_ref, default={})
+        if (not isinstance(frozen, dict) or not frozen
+                or frozen.get('snapshot_id') != snapshot.get('snapshot_id')):
+            # The explicit freeze reference is the current immutable evidence;
+            # missing/corrupted/mismatched evidence must not degrade to "unseen".
+            raise ValueError('TRAINING_INPUT_FREEZE_EVIDENCE_MISMATCH: frozen evidence does not match the usage snapshot')
+        sources = frozen.get('images') or []
+    else:
+        # Legacy callers may still bind the historical input-freeze.json.
+        frozen = context.artifacts.read_json(task.task_id, 'input-freeze.json', default={})
+        sources = frozen.get('images') or [] if frozen.get('snapshot_id') == snapshot.get('snapshot_id') else []
     parents = (payload.get('history_admission') or {}).get('parent_task_ids') or ()
     context.run_owned(lambda: index.record_selected(task.project_id,
         payload.get('algorithm_asset_id') or payload.get('asset_algorithm_id') or '', task.task_id, snapshot,
