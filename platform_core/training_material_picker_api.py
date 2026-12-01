@@ -2381,14 +2381,22 @@ def training_material_picker_router(
                 # used by the filtered picker pages. The second legal proof is an
                 # existing task negative receipt bound to this algorithm's label
                 # context; nothing is borrowed from other algorithms.
-                filters = _pool_filters(repository, {'negative_pool_only': True,
-                    'algorithm_asset_id': str(payload['algorithm_asset_id'])})
-                conditions, params = _picker_filter_sql(filters)
-                with closing(repository._connect()) as db:
-                    found = {str(row[0]) for row in db.execute(
-                        'SELECT m.id FROM materials m WHERE m.id IN (SELECT value FROM json_each(?)) AND '
-                        + ' AND '.join(conditions), [json.dumps(negatives), *params]
-                    ).fetchall()}
+                if repository.__class__.__name__ == "PostgresMaterialRepository":
+                    from .negative_pool import open_negative_pool
+
+                    allowed = set(open_negative_pool(repository).candidate_ids(
+                        algorithm_id=str(payload['algorithm_asset_id']),
+                    ))
+                    found = {image_id for image_id in negatives if image_id in allowed}
+                else:
+                    filters = _pool_filters(repository, {'negative_pool_only': True,
+                        'algorithm_asset_id': str(payload['algorithm_asset_id'])})
+                    conditions, params = _picker_filter_sql(filters)
+                    with closing(repository._connect()) as db:
+                        found = {str(row[0]) for row in db.execute(
+                            'SELECT m.id FROM materials m WHERE m.id IN (SELECT value FROM json_each(?)) AND '
+                            + ' AND '.join(conditions), [json.dumps(negatives), *params]
+                        ).fetchall()}
                 missing = [image_id for image_id in negatives if image_id not in found]
                 if missing:
                     receipt_ids = _algorithm_negative_receipt_image_ids(
