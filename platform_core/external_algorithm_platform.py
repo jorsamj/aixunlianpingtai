@@ -3532,18 +3532,37 @@ class ExternalAlgorithmPlatformService:
                 result.append(project_id)
         return result
 
+    def _sync_consumed_path(self, project_id: str) -> Path:
+        return (
+            self.data_dir / "external_weight_downloads" / "_sync_consumed"
+            / f"{str(project_id or 'unknown')}.json"
+        )
+
+    def _read_sync_consumed(self, project_id: str) -> str:
+        try:
+            value = json.loads(self._sync_consumed_path(project_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        return str((value or {}).get("operation_id") or "") if isinstance(value, Mapping) else ""
+
+    def _mark_sync_consumed(self, project_id: str, operation_id: str) -> None:
+        path = self._sync_consumed_path(project_id)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, {"operation_id": str(operation_id), "consumed_at": utc_now()})
+        except Exception:
+            pass
+
     def _recover_demands_from_sync_receipts(self, now: datetime) -> int:
         """Compensate a committed sync whose demand write never happened.
 
-        The sync receipt is the durable truth; when it says the master data was
-        committed but no demand file exists, the intent is rebuilt here instead of
-        being lost. Only recent receipts are considered, so the heartbeat does not
-        rescan ancient history.
+        Consumption is tracked by the persisted sync operation id rather than by a
+        time window, so a long service outage cannot lose the intent: the pending
+        receipt stays different from the consumed watermark and is recovered on the
+        next heartbeat, however late that is.
         """
         recovered = 0
         for project_id in self._project_ids():
-            if self.read_download_demand(project_id) is not None:
-                continue
             try:
                 operation = self.repository.sync_operation(project_id)
             except Exception:
@@ -3552,23 +3571,22 @@ class ExternalAlgorithmPlatformService:
                 continue
             if str(operation.get("status") or "") not in {"success", "partial"}:
                 continue
-            finished_raw = str(operation.get("finished_at") or "")
-            try:
-                finished = datetime.fromisoformat(finished_raw.replace("Z", "+00:00"))
-            except ValueError:
+            operation_id = str(operation.get("operation_id") or operation.get("id") or "")
+            if not operation_id or self._read_sync_consumed(project_id) == operation_id:
                 continue
-            if finished.tzinfo is None:
-                finished = finished.replace(tzinfo=timezone.utc)
-            if (now - finished).total_seconds() > 2 * 60 * 60:
+            if self.read_download_demand(project_id) is not None:
+                # A demand already exists for this project; the receipt is consumed.
+                self._mark_sync_consumed(project_id, operation_id)
                 continue
             try:
                 plan = self.weight_download_plan(project_id=project_id)
             except Exception:
                 continue
-            if not plan["needs"]:
-                continue
-            if self.note_download_demand(project_id, source="sync_receipt_recovery"):
+            if plan["needs"] and self.note_download_demand(
+                project_id, source="sync_receipt_recovery",
+            ):
                 recovered += 1
+            self._mark_sync_consumed(project_id, operation_id)
         return recovered
 
     def _patch_weight_record(
@@ -3801,6 +3819,27 @@ class ExternalAlgorithmPlatformService:
             "weight_id": str(weight_id), "version": version_patch,
         }
 
+
+    @staticmethod
+    def _weight_key(entry: Mapping[str, Any]) -> str:
+        return f"{entry.get('algorithm_id')}::{entry.get('version_id')}::{entry.get('weight_id')}"
+
+    @staticmethod
+    def _weight_failure_counts(checkpoint_path: Path, project_id: str) -> Dict[str, int]:
+        """Persisted per-content failure memory, used only to order retries."""
+        try:
+            document = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(document, Mapping):
+            return {}
+        counts: Dict[str, int] = {}
+        for key, value in (document.get("completed") or {}).items():
+            status = str(value or "")
+            if status.startswith("FAILED") or status.startswith("STORAGE_FAILED"):
+                counts[str(key)] = counts.get(str(key), 0) + 1
+        return counts
+
     def download_pending_weights(
         self,
         *,
@@ -3837,11 +3876,17 @@ class ExternalAlgorithmPlatformService:
         results: Dict[str, str] = {}
         downloads = [item for item in plan["needs"] if item["state"] == WEIGHT_STATE_NEEDS_DOWNLOAD]
         uploads = [item for item in plan["needs"] if item["state"] == WEIGHT_STATE_NEEDS_UPLOAD]
+        # Fairness: weights that keep failing go last so they cannot starve the
+        # healthy tail, and a slice of the budget is reserved for OSS archives so
+        # download work never starves registration for a whole run.
+        failures = self._weight_failure_counts(checkpoint_path, project_id)
+        downloads.sort(key=lambda item: failures.get(self._weight_key(item), 0))
+        download_budget = max(1, budget - min(len(uploads), max(1, budget // 2)))
         processed_downloads = 0
         for entry in downloads:
             if should_cancel is not None and should_cancel():
                 raise InterruptedError("external weight download cancelled")
-            if summary["attempted"] >= budget:
+            if summary["attempted"] >= download_budget:
                 break
             key = f"{entry['algorithm_id']}::{entry['version_id']}::{entry['weight_id']}"
             summary["attempted"] += 1
@@ -3861,6 +3906,14 @@ class ExternalAlgorithmPlatformService:
                 results[key] = f"FAILED: {str(error)[:300]}"
             else:
                 weight = (outcome or {}).get("weight") or {}
+                if (outcome or {}).get("superseded"):
+                    # A superseded transfer is not useful progress for this content.
+                    summary["superseded"] = int(summary.get("superseded") or 0) + 1
+                    results[key] = "SUPERSEDED_BY_REMOTE_CHANGE"
+                    self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
+                    if on_progress is not None:
+                        on_progress({**summary, "current_item": key})
+                    continue
                 storage = str(weight.get("storage_status") or "").upper()
                 if storage == "UPLOADED" or weight.get("asset_status") in {
                     "UNVERIFIED_ROLE", "CHIP_UNKNOWN",

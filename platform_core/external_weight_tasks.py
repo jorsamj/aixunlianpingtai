@@ -82,6 +82,9 @@ class ExternalWeightDownloadHandler:
                 )
                 if problem:
                     raise ValueError(problem)
+                recorded_digest = str((checkpoint or {}).get("result_sha256") or "")
+                if recorded_digest and recorded_digest != str(previous.get("result_sha256") or ""):
+                    raise ValueError("external weight checkpoint and result disagree on the result digest")
                 return (
                     TaskStatus(str(previous["terminal_status"])),
                     RESULT_REF,
@@ -198,6 +201,16 @@ class ExternalWeightDownloadHandler:
         recorded = str(result.get("result_sha256") or "")
         if not recorded or hashlib.sha256(canonical.encode("utf-8")).hexdigest() != recorded:
             return "external weight result digest does not match its counters"
+        # The terminal state must agree with the counters it was derived from.
+        numeric = {key: int(counts.get(key) or 0) for key in (
+            "remaining", "failed", "storage_failed", "storage_unconfigured", "unclassified",
+        )}
+        if terminal == TaskStatus.SUCCEEDED.value and any(numeric.values()):
+            return "external weight result claims success while counters report unfinished work"
+        if terminal == TaskStatus.PARTIAL_SUCCESS.value and not str(result.get("error") or "").strip():
+            return "external weight partial result has no reason"
+        if terminal == TaskStatus.PARTIAL_SUCCESS.value and not any(numeric.values()):
+            return "external weight result claims partial success without a reported gap"
         return ""
 
     @staticmethod

@@ -3730,3 +3730,78 @@ def test_dispatch_recovers_a_committed_sync_without_a_demand(tmp_path):
         assert len(tasks.items) == 1
     finally:
         server.shutdown()
+
+
+def test_a_failing_weight_does_not_block_the_healthy_tail(tmp_path):
+    data, _path, repository, algorithm_id = _external_algorithm_project(tmp_path, [
+        _foreign_weight("w-bad", "bad.pt", sha="a" * 64, size=10, url="http://127.0.0.1:1/bad.pt"),
+        _foreign_weight("w-good", "good.pt", sha="b" * 64, size=10, url="http://127.0.0.1:1/good.pt"),
+    ])
+    checkpoint = data / "external_weight_downloads" / "p.json"
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    import json as _json
+    checkpoint.write_text(_json.dumps({"schema_version": 2, "project_id": "p", "completed": {
+        f"{algorithm_id}::v1::w-bad": "FAILED: boom",
+    }}), encoding="utf-8")
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    order = []
+
+    def fake_download(**kwargs):
+        order.append(kwargs["weight_id"])
+        return {"ok": True, "weight": {"storage_status": "UPLOADED", "local_sha256": "b" * 64}, "version": {}}
+
+    service.download_weight = fake_download
+    result = service.download_pending_weights(project_id="p", limit=1, allow_private=True)
+    # Budget 1: the repeatedly failing Weight must not consume the only slot.
+    assert order == ["w-good"]
+    assert result["attempted"] == 1
+    assert result["remaining"] >= 1
+
+
+def test_a_superseded_transfer_is_not_counted_as_progress(tmp_path):
+    data, _path, _repository, _algorithm = _external_algorithm_project(tmp_path, [
+        _foreign_weight("w-s", "s.pt", sha="c" * 64, size=10, url="http://127.0.0.1:1/s.pt"),
+    ])
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    service.download_weight = lambda **_kwargs: {"ok": True, "weight": {}, "superseded": True}
+    result = service.download_pending_weights(project_id="p", limit=5, allow_private=True)
+    assert result["downloaded"] == 0
+    assert result["superseded"] == 1
+
+
+def test_sync_receipt_recovery_uses_a_watermark_not_a_time_window(tmp_path):
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRepository
+    payload = b"late-recovery" * 100
+    server, base, _state = _weight_bytes_server({"/m.pt": payload})
+    try:
+        data, _path, _repository, _algorithm = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-late", "m.pt", sha=hashlib.sha256(payload).hexdigest(),
+                            size=len(payload), url=base + "/m.pt"),
+        ])
+        (data / "projects.json").write_text('[{"id": "p"}]', encoding="utf-8")
+        (data / "projects" / "p" / "meta.json").write_text("{}", encoding="utf-8")
+        repository = TaskRepository(tmp_path / "tasks.sqlite3")
+        artifacts = ArtifactStore(tmp_path / "artifacts-host")
+        service = ExternalAlgorithmPlatformService(
+            data_dir=data, secret_store_factory=lambda: MemorySecretStore(),
+            task_repository_factory=lambda: repository,
+            task_artifacts_factory=lambda: artifacts,
+        )
+        service.external_integration_enabled = lambda: True
+        operation = service._new_sync_operation("p", "manual")
+        service.repository.claim_sync_operation("p", operation)
+        # A receipt older than any fixed window still has to be compensated.
+        service._update_sync_operation(
+            "p", operation["operation_id"], status="success",
+            finished_at="2026-11-01T00:00:00+00:00",
+        )
+        first = service.dispatch_weight_downloads(now=__import__("time").time())
+        assert first["recovered"] == 1
+        assert service.read_download_demand("p") is not None
+        tasks = repository.list(project_id="p", kinds=[TaskKind.EXTERNAL_WEIGHT_DOWNLOAD], limit=10)
+        assert len(tasks.items) == 1
+        # The consumed watermark stops a second recovery without a time window.
+        second = service.dispatch_weight_downloads(now=__import__("time").time())
+        assert second["recovered"] == 0
+    finally:
+        server.shutdown()

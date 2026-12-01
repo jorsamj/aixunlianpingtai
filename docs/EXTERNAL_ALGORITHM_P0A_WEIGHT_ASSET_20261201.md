@@ -233,3 +233,21 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 | G2-5 持久化恢复 | **未完成** | 已提交回执补建 demand 与 result 身份/摘要/终态校验已在；「超过两小时仍可补偿」的水位改造未做 |
 
 定向测试：`platform / weight handler / training label contract` 共 200 passed。
+
+### G2-3 / G2-5 收口（第四轮）
+
+- **G2-3 下载公平性**（`external_algorithm_platform.py`）：`_weight_failure_counts()` 从持久化
+  checkpoint 读取同一内容的失败次数，动作队列按失败次数升序处理（持续失败者排最后），
+  因此失败权重不会占用后续正常权重的预算；`download_budget` 为 OSS 归档预留至少一半预算，
+  下载与归档不再互相饿死；`superseded` 转移不再计入 `downloaded`，只记
+  `SUPERSEDED_BY_REMOTE_CHANGE` 与 `superseded` 计数，重复失败/被取代都不算有效推进。
+- **G2-5 持久化恢复**（`external_algorithm_platform.py` + `external_weight_tasks.py`）：
+  取消固定两小时窗口，改为按 `external_weight_downloads/_sync_consumed/<project>.json` 的
+  同步操作水位判断——回执 `operation_id` 未消费即补偿，无论停机多久；补偿后写水位避免重复。
+  Handler 侧新增「终态与计数一致」校验（SUCCEEDED 不得残留未完成计数；PARTIAL 必须有原因与
+  缺口）以及 checkpoint 与 result 的 `result_sha256` 交叉校验，矛盾证据 fail-closed。
+- 定向测试：`test_external_algorithm_platform` / `test_external_weight_tasks` /
+  `test_external_weight_download` 共 187 passed（另有一条 Windows 本地
+  `test_manual_workers_are_not_coupled_to_batch` 因本机 loader 上限失败，属环境限制、与本次改动无关）。
+- 新增测试：失败权重不阻塞健康尾部（budget=1 只处理健康项）、superseded 不计入推进、
+  三天前回执仍可凭水位补偿且不重复派发。
