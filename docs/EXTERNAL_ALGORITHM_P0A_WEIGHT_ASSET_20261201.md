@@ -350,3 +350,26 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 
 未完成：B3-2 前端消费 `base-resolution`、B3-3 历史 PT 标签继承验证、B4 版本编号与发布映射、
 B5 15 项验收矩阵、P0-C C1–C4、D0 只读设计。
+
+### B5 P0-B 验收矩阵（逐项状态）
+
+| # | 业务不变量 | 证据 | 状态 |
+|---|---|---|---|
+| 1 | 无历史版本时使用母模型 | `resolve_base_from_versions` → `NO_HISTORY`；`_iteration_base` 空版本走母模型 | PASS |
+| 2 | 仅有新畅联历史版本时，已验证 PT 可创建训练 | `test_plain_iteration_uses_the_ready_external_pt` | PASS |
+| 3 | 本地 V3 + 外部 V4 → 用 V4 | `test_base_resolution_prefers_the_newest_ready_external_pt` | PASS |
+| 4 | 本地 V5 + 外部 V4 → 用 V5 | `test_base_resolution_keeps_the_local_newest_version_when_it_is_ahead` | PASS |
+| 5 | 同一已发布本地版本不重复导入 | `test_published_local_model_is_reused_without_downloading`（P0-A） | PASS |
+| 6 | V6 未就绪不静默使用 V5 | `test_plain_iteration_is_blocked_when_the_newest_external_pt_is_not_ready`、`test_base_resolution_blocks_instead_of_downgrading...` | PASS |
+| 7 | 有历史版本时不静默使用母模型 | `test_existing_history_never_falls_back_to_the_mother_model` | PASS |
+| 8 | 外部内容变化后旧资格失效 | `test_version_qualification_dies_when_the_remote_pt_content_changes`、`_unobserved...` | PASS |
+| 9 | 不可信 PT 无法通过训练/转换准入 | `test_unverified_external_pt_cannot_become_a_training_base`、转换源测试 | PASS |
+| 10 | 历史素材缺失不阻断合法历史 PT 训练 | `test_historical_external_pt_inherits_its_verified_labels_without_history_materials` | PASS |
+| 11 | reference≠base 时正确 CAS | `finalization_cas_expectation` 3 条 + `test_payload_records_reference_effective_and_chosen_base_separately` | PASS |
+| 12 | 训练期间版本变化不被旧任务覆盖 | 既有 `attach_version_if_current` 冲突保护与其测试 | PASS（沿用） |
+| 13 | 本地与远程任务使用相同冻结合同 | 未在本批复核 | NOT_VERIFIED |
+| 14 | 新版本编号无冲突 | `unique_algorithm_version_name` + 2 条测试 | PASS |
+| 15 | 重同步已发布版本保持幂等 | `_ensure_external_version` 幂等（既有 publish 套件）；本批未重跑该套件 | PARTIAL（代码已具备，回归待 CI） |
+
+结论：P0-B 功能面可达阶段验收，但 #13 未复核、#15 未重跑，且全部提交仍 `PUSH_BLOCKED`、CI `CI_PENDING`，
+故 **P0-B = PARTIAL / 待独立验收**，不宣称完成。

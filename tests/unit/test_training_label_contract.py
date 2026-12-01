@@ -1321,3 +1321,25 @@ def test_historical_external_pt_inherits_its_verified_labels_without_history_mat
     assert contract["base_model_size_bytes"] == checkpoint.stat().st_size
     # Labels come from the verified model evidence, not from missing materials.
     assert [row["code"] for row in version["label_schema"]] == ["fire", "smoke"]
+
+
+def test_existing_history_never_falls_back_to_the_mother_model(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    algorithm = {"id": "a", "current_version_id": "v2", "versions": [
+        {"id": "v1", "version_name": "v1", "version_no": "1.0.0", "training_status": "FAILED"},
+        {"id": "v2", "version_name": "v2", "version_no": "2.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": False, "trainable": True, "framework": "ultralytics"},
+    ]}
+    with pytest.raises(Exception) as caught:
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
+    # It must refuse rather than hand back the mother model.
+    code = str(getattr(caught.value, "code", "") or "")
+    assert code in {"ALGORITHM_CURRENT_VERSION_UNAVAILABLE", "ITERATION_BASE_UNAVAILABLE"}
+
+
+def test_same_second_finishes_receive_distinct_business_version_names():
+    from platform_core.training_tasks import unique_algorithm_version_name
+    existing = ["20261201090000"]
+    first = unique_algorithm_version_name(existing, "20261201090000", task_id="aaaaaa11")
+    second = unique_algorithm_version_name(existing + [first], "20261201090000", task_id="bbbbbb22")
+    assert len({existing[0], first, second}) == 3
