@@ -535,3 +535,15 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 - 定向：`tests/unit/test_external_conversion_imports.py` 7 passed（含跨页、超出单页、查询失败、错误暴露）；
   `tests/unit/test_model_artifacts.py` 回归通过。
 - 未完成：前端 `ConversionHistory.vue` 尚未展示 `error/has_more`（下一轮）。
+
+### 验收补缺第 5 轮：转换历史前端完整性（已实现）
+
+- `ConversionHistory.vue` 的导入分区改为**始终存在即渲染**，并区分四种真实状态：查询失败（含"重试"）、
+  被本地状态筛选排除（说明导入记录不是本地转换任务）、空、有数据（显示 `total`、本页条数、
+  `has_more` 提示）。
+- 后端：`status` 筛选非 `imported` 时不再把导入分区当空历史，而是返回
+  `filtered_out_by_status`，避免"筛选后看起来没有导入记录"的误导。
+- 类型：`ConversionPage.external_imports` 补齐 `complete/has_more/error/filtered_out_by_status`。
+- 验证：`vue-tsc --noEmit` exit 0；`test_external_conversion_imports.py` 7 passed；
+  `test_model_artifacts.py` 回归通过。
+- 未完成（记录为技术债）：导入分区与本地分页共用 `page`，尚无独立翻页控件（`has_more` 已如实提示）。

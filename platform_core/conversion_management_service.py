@@ -1621,15 +1621,26 @@ class ConversionManagementService:
             page = self.dependencies._CONVERSION_HISTORY_PROJECTION().query(self.dependencies.deploy_root(project_id)/'jobs',
                 read_json=self.dependencies.read_json,overlay=self._overlay_durable_deploy_job,csc_value=self._conversion_history_csc,**query)
             try:
-                page['external_imports'] = self.external_conversion_imports(
-                    project_id,
-                    algorithm_id=str(query.get('algorithm_id') or ''),
-                    version_id=str(query.get('version_id') or ''),
-                    target=str(query.get('target') or ''),
-                    chip=str(query.get('chip') or ''),
-                    page=int(query.get('page') or 1),
-                    page_size=int(query.get('page_size') or 20),
-                )
+                status = str(query.get('status') or '').strip().lower()
+                if status and status != 'imported':
+                    # A local conversion status filter cannot match imported files;
+                    # saying so is honest, silently returning nothing is not.
+                    page['external_imports'] = {
+                        "items": [], "total": 0, "page": 1,
+                        "page_size": int(query.get('page_size') or 20),
+                        "complete": True, "has_more": False,
+                        "filtered_out_by_status": status,
+                    }
+                else:
+                    page['external_imports'] = self.external_conversion_imports(
+                        project_id,
+                        algorithm_id=str(query.get('algorithm_id') or ''),
+                        version_id=str(query.get('version_id') or ''),
+                        target=str(query.get('target') or ''),
+                        chip=str(query.get('chip') or ''),
+                        page=int(query.get('page') or 1),
+                        page_size=int(query.get('page_size') or 20),
+                    )
             except Exception as error:
                 # Additive partition: the local history must still render, but the
                 # import area says the query failed instead of looking empty.
