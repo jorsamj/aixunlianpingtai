@@ -127,5 +127,13 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         })
         assert membership.status_code == 200, membership.text
         assert set(membership.json()["items"]) == {"m1", "m2"}
+
+        frozen_summary = client.post(base + "/selection-summary", json={
+            "train_selection_ref": receipt["selection_ref"],
+            "algorithm_asset_id": "alg-1",
+        })
+        assert frozen_summary.status_code == 200, frozen_summary.text
+        assert frozen_summary.json()["requested_count"] == 2
+        assert frozen_summary.json()["selection_reference"] is True
     finally:
         _cleanup()
