@@ -2828,6 +2828,30 @@ def resolve_frozen_training_base(
 
 
 
+
+def unique_algorithm_version_name(
+    existing_names: Iterable[Any], base: str, *, task_id: str = "",
+) -> str:
+    """A business version name that is unique inside one algorithm.
+
+    The archive name is a UTC timestamp, which is unique in practice but not by
+    construction: two trainings of one algorithm can finish inside the same second.
+    Repeating a name would make the external publish mapping ambiguous, so a
+    deterministic suffix is added instead of silently reusing the name.
+    """
+    taken = {str(name or "").strip() for name in existing_names if str(name or "").strip()}
+    candidate = str(base or "").strip()
+    if candidate not in taken:
+        return candidate
+    suffix = str(task_id or "")[:6] or "r"
+    for attempt in range(1, 1000):
+        attempt_suffix = suffix if attempt == 1 else f"{suffix}{attempt}"
+        candidate = f"{base}-{attempt_suffix}"
+        if candidate not in taken:
+            return candidate
+    raise RuntimeError("cannot allocate a unique algorithm version name")
+
+
 def finalization_cas_expectation(payload: Mapping[str, Any], job: Mapping[str, Any]) -> str | None:
     """The version this task must still see as current when it archives.
 
@@ -3240,7 +3264,11 @@ class TrainingHandler:
             "iteration_decision": iteration_decision,
         })
         context.artifacts.atomic_write_json(context.task.task_id, "result.json", result)
-        version_name = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        version_name = unique_algorithm_version_name(
+            [row.get("version_name") for row in algorithm.get("versions") or []],
+            datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"),
+            task_id=context.task.task_id,
+        )
         committed_version_id = (
             str(existing_task_version.get("id") or "")
             if isinstance(existing_task_version, Mapping)

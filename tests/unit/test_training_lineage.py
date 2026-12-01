@@ -143,3 +143,13 @@ def test_finalization_cas_keeps_an_explicit_empty_reference_as_a_rule():
     # First training on an algorithm with no current version: the fence is
     # "current must still be empty", never "skip the check".
     assert finalization_cas_expectation({"reference_version_id": ""}, {"base_version_id": "v4"}) is None
+
+
+def test_algorithm_version_name_is_unique_inside_one_algorithm():
+    from platform_core.training_tasks import unique_algorithm_version_name
+    existing = ["20261201010101", "20261201010101-ab12cd"]
+    assert unique_algorithm_version_name(existing, "20261201010102") == "20261201010102"
+    first = unique_algorithm_version_name(existing, "20261201010101", task_id="ab12cd34")
+    assert first == "20261201010101-ab12cd2"
+    second = unique_algorithm_version_name(existing + [first], "20261201010101", task_id="ab12cd34")
+    assert second not in existing and second != first
