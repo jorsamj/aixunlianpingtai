@@ -280,3 +280,17 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 `test_pt_model_inspection` 共 213 passed（新增 `test_budget_one_advances_both_the_download_and_archive_lanes`）。
 
 尚未验证：本轮的 GitHub Actions；真实新畅联、真实 OSS、GPU、生产均未验证。
+## 9. P0-B / P0-C 多轮开发（进行中）
+
+### B0 安全准入收口（已完成，待 CI）
+
+- **版本级资格失效**：新增 `_version_qualification_invalidation()` 并在 `sync_external_history()`
+  合并分支调用；当 `pretrained_source_weight_id` 指向的 Weight 为 `REMOTE_CHANGED` 或 `UNOBSERVED`
+  时，同一次合并内把版本层 `pretrained_eligible/pretrained_ready` 置 False，并记录
+  `qualification_invalidated_reason`（remote_content_changed / remote_weight_withdrawn）与时间。
+  同一内容重复同步不失效；本地训练版本不受影响。
+- **来源身份与训练资格分离**：导入版本 payload 新增 `model_origin="external_import"`；转换源列表
+  识别外部 PT 改为 `model_origin` / `source_type` / `pretrained_eligible` 三者之一（展示层），
+  训练与转换准入仍要求 `pretrained_ready` 且 `verify_checkpoint_bytes()` 通过（安全层）。
+- 定向：新增 4 条测试；`test_external_algorithm_platform` + conversion 相关 201 passed。
+- 未验证：真实新畅联同步、真实 OSS、GPU、生产。

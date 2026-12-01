@@ -3943,3 +3943,71 @@ def test_budget_one_advances_both_the_download_and_archive_lanes(tmp_path):
         assert failures[bad_identity] >= 1
     finally:
         server.shutdown()
+
+
+def test_version_qualification_survives_an_unchanged_resync():
+    from platform_core.external_algorithm_platform import (
+        _merge_remote_weight_state,
+        _version_qualification_invalidation,
+    )
+    version = {"pretrained_source_weight_id": "w1"}
+    existing = [{"weight_id": "w1", "file_sha256": "a" * 64,
+                 "download_status": "DOWNLOADED", "pretrained_ready": True}]
+    incoming = [{"weight_id": "w1", "file_sha256": "a" * 64}]
+    merged = _merge_remote_weight_state(incoming, existing)
+    assert _version_qualification_invalidation(version, merged) == {}
+    assert merged[0]["pretrained_ready"] is True
+
+
+def test_version_qualification_dies_when_the_remote_pt_content_changes():
+    from platform_core.external_algorithm_platform import (
+        _merge_remote_weight_state,
+        _version_qualification_invalidation,
+    )
+    version = {"pretrained_source_weight_id": "w1", "pretrained_ready": True}
+    existing = [{"weight_id": "w1", "file_sha256": "a" * 64,
+                 "download_status": "DOWNLOADED", "pretrained_ready": True}]
+    incoming = [{"weight_id": "w1", "file_sha256": "b" * 64}]
+    merged = _merge_remote_weight_state(incoming, existing)
+    invalidation = _version_qualification_invalidation(version, merged)
+    assert invalidation["pretrained_ready"] is False
+    assert invalidation["pretrained_eligible"] is False
+    assert invalidation["qualification_invalidated_reason"] == "remote_content_changed"
+
+
+def test_version_qualification_dies_when_the_pt_is_withdrawn():
+    from platform_core.external_algorithm_platform import (
+        _merge_remote_weight_state,
+        _version_qualification_invalidation,
+    )
+    version = {"pretrained_source_weight_id": "w1"}
+    existing = [{"weight_id": "w1", "file_sha256": "a" * 64,
+                 "download_status": "DOWNLOADED", "pretrained_ready": True}]
+    merged = _merge_remote_weight_state([], existing)
+    invalidation = _version_qualification_invalidation(version, merged)
+    assert invalidation["qualification_invalidated_reason"] == "remote_weight_withdrawn"
+
+
+def test_an_invalidated_pt_cannot_be_chosen_as_a_conversion_source(tmp_path):
+    from platform_core.conversion_management_service import (
+        ConversionManagementService,
+    )
+    data, path, repository, algorithm_id = _external_algorithm_project(tmp_path, [], version_extra={
+        "pretrained_eligible": False,
+        "pretrained_ready": False,
+        "source_type": "EXTERNAL_IMPORT",
+        "training_status": "IMPORTED",
+        "qualification_invalidated_reason": "remote_content_changed",
+    })
+    version = next(row for row in repository.read_one(algorithm_id)["versions"] if row["id"] == "v1")
+    assert version["qualification_invalidated_reason"] == "remote_content_changed"
+    # The public source list must not offer an invalidated external PT.
+    service = ConversionManagementService.__new__(ConversionManagementService)
+    service.dependencies = type("D", (), {
+        "get_project": staticmethod(lambda _pid: None),
+        "algorithm_repository": staticmethod(lambda _pid: repository),
+        "list_models_internal": staticmethod(lambda _pid: []),
+        "list_algorithms_internal": staticmethod(lambda _pid: repository.read_all()),
+    })()
+    items = service._deploy_source_models("p")
+    assert not [row for row in items if "新畅联历史PT" in str(row.get("label") or "")]

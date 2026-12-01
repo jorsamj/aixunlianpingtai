@@ -359,7 +359,14 @@ class ConversionManagementService:
                 if p.exists():
                     is_current = str(v.get("id") or "") == current_version_id
                     current_suffix = "（当前）" if is_current else ""
-                    historical_pt = bool(v.get("pretrained_eligible")) and p.suffix.lower() == ".pt"
+                    historical_pt = (
+                        p.suffix.lower() == ".pt"
+                        and (
+                            str(v.get("model_origin") or "") == "external_import"
+                            or str(v.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
+                            or bool(v.get("pretrained_eligible"))
+                        )
+                    )
                     if historical_pt and (
                         v.get("pretrained_ready") is not True
                         or len(str(v.get("pretrained_sha256") or "")) != 64

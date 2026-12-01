@@ -1621,6 +1621,45 @@ def _weight_remote_observed(version: Mapping[str, Any]) -> bool:
     return status != "UNKNOWN"
 
 
+
+def _version_qualification_invalidation(
+    version: Mapping[str, Any], merged_weights: Iterable[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Version-level qualification dies with the bytes it was earned against.
+
+    Weight-level evidence is already invalidated by ``_merge_remote_weight_state``
+    (``REMOTE_CHANGED`` / ``UNOBSERVED``). The version-level training and
+    conversion qualification is consumed by the admission paths, so it has to be
+    invalidated in the same merge, or an old PT keeps admitting new content.
+    """
+    source = str(version.get("pretrained_source_weight_id") or "").strip()
+    if not source:
+        return {}
+    for row in merged_weights:
+        if str(row.get("weight_id") or "") != source:
+            continue
+        status = str(row.get("download_status") or "").upper()
+        visibility = str(row.get("remote_visibility") or "").upper()
+        if status == "REMOTE_CHANGED":
+            return {
+                "pretrained_eligible": False,
+                "pretrained_ready": False,
+                "pretrained_inspection_error": "远端 PT 内容已变化，原安全验证失效，需重新下载并验证",
+                "qualification_invalidated_reason": "remote_content_changed",
+                "qualification_invalidated_at": utc_now(),
+            }
+        if visibility == "UNOBSERVED":
+            return {
+                "pretrained_eligible": False,
+                "pretrained_ready": False,
+                "pretrained_inspection_error": "远端 PT 已不在最新快照中，训练资格失效",
+                "qualification_invalidated_reason": "remote_weight_withdrawn",
+                "qualification_invalidated_at": utc_now(),
+            }
+        return {}
+    return {}
+
+
 def _published_local_versions(
     data_dir: Path | None, provider: str, project_id: str | None,
 ) -> Dict[str, str]:
@@ -1895,6 +1934,9 @@ def sync_external_history(
                 "training_status": "IMPORTED",
                 "artifact_verified": False,
                 "training_eligible": False,
+                # Source identity is a separate fact from training eligibility:
+                # an imported version never degrades into a plain local model.
+                "model_origin": "external_import",
             }
             current = existing.get(external_version_id)
             if current:
@@ -1916,6 +1958,11 @@ def sync_external_history(
                     )
                     remote_only["external_weights"] = merged_weights
                     remote_only["external_weight_count"] = len(merged_weights)
+                    invalidation = _version_qualification_invalidation(
+                        current, merged_weights,
+                    )
+                    if invalidation:
+                        remote_only.update(invalidation)
                 repository.patch_version(
                     algorithm_id, str(current.get("id")), remote_only, now=synced_at,
                 )
