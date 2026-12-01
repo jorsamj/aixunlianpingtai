@@ -1544,11 +1544,96 @@ class ConversionManagementService:
         csc=params.get('csc') or {}
         return str(csc.get('preset') or 'legacy_unknown') if isinstance(csc,dict) else 'legacy_unknown'
 
+
+    EXTERNAL_IMPORT_MARKER = "changlian_external_weight"
+
+    def external_conversion_imports(
+        self,
+        project_id: str,
+        *,
+        algorithm_id: str = "",
+        version_id: str = "",
+        target: str = "",
+        chip: str = "",
+        page: int = 1,
+        page_size: int = 20,
+    ):
+        """Bounded read-only projection of imported external conversion artifacts.
+
+        These rows are owned by ModelArtifact, not by a local conversion job, so
+        they are projected beside the job history instead of being written into a
+        fake job record. ``source`` and ``status`` say what they really are: an
+        imported file, never a local conversion success and never a hardware check.
+        """
+        page = max(1, int(page))
+        page_size = max(1, min(int(page_size), 100))
+        service = self._delivery_model_artifact_service()
+        filters = {"project_id": str(project_id)}
+        if algorithm_id:
+            filters["algorithm_id"] = str(algorithm_id)
+        if version_id:
+            filters["version_id"] = str(version_id)
+        rows = service.repository.list(limit=500, offset=0, **filters)
+        items = []
+        for row in rows:
+            metadata = row.get("metadata") or {}
+            if str(metadata.get("downloaded_from") or "") != self.EXTERNAL_IMPORT_MARKER:
+                continue
+            if str(row.get("artifact_kind") or "") != "conversion":
+                continue
+            if target and str(row.get("target") or "") != str(target):
+                continue
+            if chip and str(row.get("chip_code") or "").lower() != str(chip).lower():
+                continue
+            storage = str(row.get("storage_status") or "").upper()
+            items.append({
+                "id": str(row.get("artifact_id") or ""),
+                "source": "changlian_import",
+                "status": "imported",
+                "algorithm_id": str(row.get("algorithm_id") or ""),
+                "version_id": str(row.get("version_id") or ""),
+                "target": str(row.get("target") or ""),
+                "chip_code": str(row.get("chip_code") or ""),
+                "file_name": str(row.get("file_name") or ""),
+                "sha256": str(row.get("sha256") or ""),
+                "size_bytes": int(row.get("size_bytes") or 0),
+                "storage_status": storage,
+                "available": storage == "UPLOADED",
+                "external_version_id": str(metadata.get("external_version_id") or ""),
+                "external_weight_id": str(metadata.get("external_weight_id") or ""),
+                "created_at": str(row.get("created_at") or ""),
+            })
+        items.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
+        total = len(items)
+        start = (page - 1) * page_size
+        return {
+            "items": items[start:start + page_size],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "truncated": len(rows) >= 500,
+        }
+
     def _conversion_history_page(self, project_id, **query):
         try:
             if query.get('csc')=='unknown': query['csc']='legacy_unknown'
-            return self.dependencies._CONVERSION_HISTORY_PROJECTION().query(self.dependencies.deploy_root(project_id)/'jobs',
+            page = self.dependencies._CONVERSION_HISTORY_PROJECTION().query(self.dependencies.deploy_root(project_id)/'jobs',
                 read_json=self.dependencies.read_json,overlay=self._overlay_durable_deploy_job,csc_value=self._conversion_history_csc,**query)
+            try:
+                page['external_imports'] = self.external_conversion_imports(
+                    project_id,
+                    algorithm_id=str(query.get('algorithm_id') or ''),
+                    version_id=str(query.get('version_id') or ''),
+                    target=str(query.get('target') or ''),
+                    chip=str(query.get('chip') or ''),
+                    page=int(query.get('page') or 1),
+                    page_size=int(query.get('page_size') or 20),
+                )
+            except Exception:
+                # The imported partition is additive: a projection failure must not
+                # break the local conversion history it is shown beside.
+                page['external_imports'] = {"items": [], "total": 0, "page": 1, "page_size": 20, "truncated": False}
+            return page
         except ValueError as error:
             raise HTTPException(422,detail=str(error)) from error
 
