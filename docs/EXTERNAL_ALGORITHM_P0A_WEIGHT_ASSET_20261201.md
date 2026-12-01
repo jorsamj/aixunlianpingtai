@@ -200,3 +200,36 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 | R07 | 下载期间远端身份可能变化，旧快照覆盖新快照 | 下载前冻结远端身份，版本 fence 内 CAS 比较，旧内容只保留 `superseded_*` 审计；缓存 scope 加入非密钥账号标识 |
 
 尚未完成：该 SHA 的 GitHub Actions 结果需独立核验（本文件状态行仍为 `CI_PENDING`）。
+
+## 8. G0/G1/G2 收口（第三轮）
+
+### G0 受保护文档误提交（已纠正）
+
+- 事件：`746253a4` 使用无边界 `git add docs`，把三份受保护文档作为新文件提交并推送；
+  文件字节从未改变（四份哈希仍与 AGENTS.md 一致），但跟踪状态违反 AGENTS.md §4。
+- 纠正：`git rm --cached` 三条精确路径 + `.gitignore` 固定四条精确规则（提交 `13685aaf`）。
+  复核：`git ls-files` 为空、`git check-ignore -v` 命中四条规则、远端树中已无这三个路径、
+  本地文件与哈希保持不变。
+- 限制：历史提交 `746253a4` 仍包含这三份文件；按授权不做历史重写，**不宣称历史已清除**。
+- 新增纪律：禁止 `git add -A/.`/目录级暂存；提交前核对 `git diff --cached --name-status`；
+  每次提交前后同时核对受保护文档的哈希与真实跟踪状态（哈希一致≠跟踪状态正确）。
+
+### G1 Training Final Validation Hardening 失败（已修复）
+
+- 根因：`_selected_project_images()` 已迁移为 `open_annotation_repository(project)`，测试仍
+  注入旧名 `training_tasks.AnnotationRepository`，假 Repository 从未被调用，批量计数为 0。
+- 修复：仅改测试注入目标；1,000/10,000/20,000 参数、500 行批量上限、调用次数公式、顺序与
+  标注状态断言全部保留，生产代码未改（提交 `7abf0eea`）。
+- 定向验证：该测试 3 组参数全部通过。
+
+### G2 业务不变量
+
+| 编号 | 状态 | 实际实现 |
+|---|---|---|
+| G2-1 同步证据保留 | 已完成（提交 `bf2a141f`） | `_PRESERVED_WEIGHT_EVIDENCE` 覆盖文件指纹、缓存身份、Artifact/OSS 状态、复用来源与安全证据；远端摘要变化时清空 `_CONTENT_BOUND_QUALIFICATION` 并置 `pretrained_ready/eligible=False` |
+| G2-2 PT 证据与字节绑定 | 已完成 | 训练准入在 `pretrained_ready` 之外重新核对 `pretrained_sha256`/`pretrained_size_bytes` 与实际文件一致，不一致 fail-closed；未新增沙箱、未声称沙箱等于任意 Pickle 安全 |
+| G2-3 下载公平性 | **未完成** | 现有 1,200 权重推进与失败额度分离已保留；「前 20 个持续失败不阻塞后续」的排序/公平性尚未实现 |
+| G2-4 统一身份保护 | 已完成 | 复用与补登记/OSS 重试路径与下载路径一样传入冻结的 `expect_remote_sha/size`；Artifact 归属/类型/芯片/摘要/对象身份校验沿用既有实现 |
+| G2-5 持久化恢复 | **未完成** | 已提交回执补建 demand 与 result 身份/摘要/终态校验已在；「超过两小时仍可补偿」的水位改造未做 |
+
+定向测试：`platform / weight handler / training label contract` 共 200 passed。

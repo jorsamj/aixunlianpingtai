@@ -5714,3 +5714,13 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
   已发布本地模型零下载复用、demand revision 与回执补建、`recover()` 拒绝伪造结果、
   下载期间远端身份 CAS。
 - 尚未核验：该 SHA 的 GitHub Actions；真实新畅联/OSS/GPU/生产未触碰。
+
+### 2026-12-01 G0/G1/G2 收口
+
+- G0 `13685aaf`：解除三份受保护文档的错误跟踪并加 `.gitignore` 精确规则；`746253a4`
+  历史保留（未重写），本地哈希未变。新增纪律：只暂存精确路径并核对
+  `git diff --cached --name-status`，同时核对哈希与跟踪状态。
+- G1 `7abf0eea`：CI 失败根因为测试注入过时（`AnnotationRepository` →
+  `open_annotation_repository`），仅改测试。
+- G2 `bf2a141f`：G2-1 同步证据保留与内容变化失效；G2-2 PT 准入绑定 SHA/size；
+  G2-4 复用/补登记/重试统一远端身份 CAS。**G2-3、G2-5 未完成**。
