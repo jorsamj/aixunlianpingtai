@@ -123,3 +123,23 @@ def test_training_lineage_carries_bounded_supplement_feedback_provenance():
     assert lineage["supplement_provenance"]["adopted_feedback_ids"] == ["feedback-1"]
     assert lineage["supplement_provenance"]["automatic_execution"] is False
     assert "private_note" not in str(lineage)
+
+
+def test_finalization_cas_uses_the_reference_not_the_training_base():
+    from platform_core.training_tasks import finalization_cas_expectation
+    payload = {"reference_version_id": "v3", "base_version_id": "v4"}
+    job = {"base_version_id": "v4"}
+    assert finalization_cas_expectation(payload, job) == "v3"
+
+
+def test_finalization_cas_falls_back_for_legacy_tasks_without_the_fence():
+    from platform_core.training_tasks import finalization_cas_expectation
+    assert finalization_cas_expectation({}, {"base_version_id": "v4"}) == "v4"
+    assert finalization_cas_expectation({"base_version_id": "v4"}, {}) == "v4"
+
+
+def test_finalization_cas_keeps_an_explicit_empty_reference_as_a_rule():
+    from platform_core.training_tasks import finalization_cas_expectation
+    # First training on an algorithm with no current version: the fence is
+    # "current must still be empty", never "skip the check".
+    assert finalization_cas_expectation({"reference_version_id": ""}, {"base_version_id": "v4"}) is None

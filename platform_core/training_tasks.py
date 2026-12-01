@@ -2827,6 +2827,26 @@ def resolve_frozen_training_base(
     }
 
 
+
+def finalization_cas_expectation(payload: Mapping[str, Any], job: Mapping[str, Any]) -> str | None:
+    """The version this task must still see as current when it archives.
+
+    ``reference_version_id`` is the creation-time observation of the algorithm's
+    current version; ``base_version_id`` is the model actually trained from. They
+    are different identities: an external base may be newer than the local current
+    pointer, and the archive must not demand that two different versions match.
+
+    Legacy tasks written before the reference fence existed fall back to the base
+    identity (their old behaviour). An explicit empty reference means "the
+    algorithm had no current version at creation", which keeps its own CAS rule
+    and is never treated as "no check".
+    """
+    reference = payload.get("reference_version_id")
+    if isinstance(reference, str):
+        return reference.strip() or None
+    return str(job.get("base_version_id") or payload.get("base_version_id") or "").strip() or None
+
+
 def _training_finalization_existing_version(
     algorithm: Mapping[str, Any],
     *,
@@ -2983,13 +3003,12 @@ class TrainingHandler:
         if algorithm is None:
             raise RuntimeError("completed training algorithm no longer exists")
         framework = str(payload.get("framework") or "ultralytics").strip().lower()
-        expected_base_version_id = str(
-            job.get("base_version_id") or payload.get("base_version_id") or ""
-        ).strip()
+        # CAS identity is the creation-time reference, not the training base.
+        cas_expectation = finalization_cas_expectation(payload, job)
         existing_task_version = _training_finalization_existing_version(
             algorithm,
             task_id=context.task.task_id,
-            expected_base_version_id=expected_base_version_id,
+            expected_base_version_id=cas_expectation,
             framework=framework,
         )
         if existing_task_version is not None:
@@ -3276,9 +3295,7 @@ class TrainingHandler:
                         "created_at": finished_at,
                         "finished_at": finished_at,
                     },
-                    expected_current_version_id=(
-                        expected_base_version_id or None
-                    ),
+                    expected_current_version_id=cas_expectation,
                 )
             except PlatformError as error:
                 if error.code == "ALGORITHM_VERSION_CONFLICT":

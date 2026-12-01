@@ -294,3 +294,15 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
   训练与转换准入仍要求 `pretrained_ready` 且 `verify_checkpoint_bytes()` 通过（安全层）。
 - 定向：新增 4 条测试；`test_external_algorithm_platform` + conversion 相关 201 passed。
 - 未验证：真实新畅联同步、真实 OSS、GPU、生产。
+
+### B1 训练基座与归档并发身份分离（已完成）
+
+- 新增 `finalization_cas_expectation(payload, job)`：归档 CAS 使用创建时观察到的
+  `reference_version_id`；`base_version_id` 仅表示实际训练基座，二者不再互相代替。
+  `payload` 无该字段的旧任务回退到基座身份（记录为历史兼容规则）；显式空串表示"创建时无当前版本"，
+  仍走"current 必须为空"的同一 CAS 规则，不解释为跳过校验。
+- `_finalize_completed_job` 中 `_training_finalization_existing_version()` 与
+  `attach_version_if_current()` 统一改用该期望值；训练血缘仍写 `base_version_id`。
+- 定向：新增 3 条 helper 合同测试；`test_training_lineage` + `test_algorithms` 31 passed；
+  `test_training_task_worker` + `test_training_completed_job_recovery` 8 passed。
+- 未验证：真实 GPU 训练、真实远程归档。
