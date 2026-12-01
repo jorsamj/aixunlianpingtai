@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import threading
 
 import pytest
 
@@ -179,3 +180,55 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
         assert repository.get("m1")["version"] == 0
     finally:
         _cleanup()
+
+
+def test_concurrent_first_gt_writes_cannot_both_win(tmp_path):
+    project_id = "u3-annotation-cas"
+    project = tmp_path / project_id
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+        with connection.cursor() as cursor:
+            for table in ("annotation_label_reference", "annotation", "candidate_commit",
+                          "negative_review", "material_label", "material", "store_revision"):
+                try:
+                    cursor.execute(
+                        f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (project_id,),
+                    )
+                except Exception:
+                    connection.rollback()
+            connection.commit()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "c1", "original_name": "c1.jpg"})
+        repository = PostgresAnnotationRepository(project, DSN)
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        results: list[str] = []
+
+        def write() -> None:
+            try:
+                repository.upsert(
+                    "c1", box, annotation_state="annotated",
+                    annotation_scope=["fire"], expected_version=0,
+                )
+                results.append("ok")
+            except AnnotationConflictError:
+                results.append("conflict")
+
+        threads = [threading.Thread(target=write) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(results) == ["conflict", "ok"]
+        assert repository.get("c1")["version"] == 1
+    finally:
+        with psycopg.connect(DSN) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.annotation WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.material_label WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.material WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.store_revision WHERE project_id=%s", (project_id,))
+            connection.commit()

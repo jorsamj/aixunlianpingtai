@@ -319,9 +319,17 @@ class PostgresAnnotationRepository:
                 self._bump(cursor)
                 persisted_rows.append(persisted)
                 written.append(persisted)
+            if project_material and persisted_rows:
+                from .material_postgres_repository import (
+                    _bump_store_revision, apply_annotation_projections,
+                )
+
+                changed = apply_annotation_projections(
+                    cursor, self.project_id, self._annotation_projections(persisted_rows),
+                )
+                if changed:
+                    _bump_store_revision(cursor, self.project_id, "materials")
             connection.commit()
-        if project_material and persisted_rows:
-            self._patch_material_projections(persisted_rows)
         return persisted_rows if return_rows else written
 
     def _admit_materials(self, cursor, expected: Mapping[str, str | None]) -> None:
@@ -329,7 +337,7 @@ class PostgresAnnotationRepository:
             raise ValueError("formal annotation admission is limited to 500 image ids")
         cursor.execute(
             f"SELECT id, content_sha256, payload FROM {SCHEMA}.material "
-            "WHERE project_id=%s AND id = ANY(%s) FOR SHARE",
+            "WHERE project_id=%s AND id = ANY(%s) FOR UPDATE",
             (self.project_id, list(expected)),
         )
         by_id = {str(row["id"]): row for row in cursor.fetchall()}
@@ -346,9 +354,8 @@ class PostgresAnnotationRepository:
             if expected_hash and expected_hash != current_hash:
                 raise AnnotationMaterialLifecycleError(f"material {image_id} content changed")
 
-    def _patch_material_projections(self, persisted_rows: Sequence[Mapping[str, Any]]) -> None:
-        from .material_postgres_repository import PostgresMaterialRepository
-
+    @staticmethod
+    def _annotation_projections(persisted_rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
         projections = {}
         for persisted in persisted_rows:
             counts: dict[str, int] = {}
@@ -369,12 +376,7 @@ class PostgresAnnotationRepository:
                     persisted["boxes"], persisted["annotation_state"],
                 )["annotation_preview"],
             }
-        if not projections:
-            return
-        materials = PostgresMaterialRepository(
-            self.project_path, self.dsn, project_id=self.project_id, admission=self.admission,
-        )
-        materials.patch_annotation_projections(projections)
+        return projections
 
     def _candidate_table_exists(self, cursor) -> bool:
         cursor.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.annotation_candidate_commit",))

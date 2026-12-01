@@ -405,6 +405,46 @@ class PostgresMaterialRepository:
 
     def patch_annotation_projections(self, projections: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         """Apply derived GT projections without allowing version regression."""
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            changed = apply_annotation_projections(cursor, self.project_id, projections)
+            if changed:
+                _bump_store_revision(cursor, self.project_id, "materials")
+            connection.commit()
+        return changed
+
+    def assert_formal_annotation_admission(
+        self, expected_content_sha256_by_id: Mapping[str, str | None],
+    ) -> dict[str, dict[str, Any]]:
+        """Return Material rows only when a formal GT commit is safe (SQLite contract)."""
+        expected = {
+            str(image_id): (str(value or "").strip().lower() or None)
+            for image_id, value in expected_content_sha256_by_id.items() if str(image_id)
+        }
+        if len(expected) > 500:
+            raise ValueError("formal annotation admission is limited to 500 image ids")
+        if not expected:
+            return {}
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s) FOR SHARE",
+                (self.project_id, list(expected)),
+            )
+            by_id = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
+        for image_id, expected_hash in expected.items():
+            row = by_id.get(image_id)
+            if row is None:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} does not exist")
+            if row.get(DATASET_DELETE_CLAIM_FIELD) or row.get(MATERIAL_BATCH_DELETE_CLAIM_FIELD):
+                raise AnnotationMaterialLifecycleError(f"material {image_id} is being deleted")
+            if row.get("source_available") is False:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} source is unavailable")
+            current_hash = str(row.get("content_sha256") or "").strip().lower()
+            if expected_hash is not None and expected_hash != current_hash:
+                raise AnnotationMaterialLifecycleError(f"material {image_id} content changed")
+        return by_id
+
+    def patch_annotation_projections(self, projections: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Apply derived GT projections without allowing version regression."""
         incoming = {str(key): dict(value) for key, value in (projections or {}).items() if str(key)}
         if len(incoming) > 500:
             raise ValueError("annotation projection batch is limited to 500 image ids")
@@ -477,3 +517,93 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return [by_id[value] for value in ids if value in by_id]
+
+
+def _bump_store_revision(cursor, project_id: str, store: str = "materials") -> None:
+    cursor.execute(
+        f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
+        "VALUES (%s,%s,1,now()) ON CONFLICT (project_id, store) DO UPDATE "
+        "SET revision=COALESCE(" + SCHEMA + ".store_revision.revision,0)+1, recorded_at=now()",
+        (project_id, store),
+    )
+
+
+def apply_annotation_projections(
+    cursor, project_id: str, projections: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Apply derived GT projections inside the caller's transaction."""
+    incoming = {str(key): dict(value) for key, value in (projections or {}).items() if str(key)}
+    if len(incoming) > 500:
+        raise ValueError("annotation projection batch is limited to 500 image ids")
+    if not incoming:
+        return []
+    changed: list[dict[str, Any]] = []
+    for image_id, projection in incoming.items():
+        incoming_version = int(projection.get("annotation_version") or 0)
+        incoming_digest = str(projection.get("annotation_hash") or "").strip()
+        if incoming_version <= 0 or not incoming_digest:
+            raise ValueError("annotation projection requires a positive version and digest")
+        cursor.execute(
+            f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id=%s FOR UPDATE",
+            (project_id, image_id),
+        )
+        existing = cursor.fetchone()
+        if existing is None:
+            continue
+        current = material_from_postgres(existing)
+        current_version = int(current.get("annotation_version") or 0)
+        current_digest = str(current.get("annotation_hash") or "").strip()
+        if incoming_version < current_version:
+            continue
+        if incoming_version == current_version:
+            if incoming_digest != current_digest:
+                raise AnnotationProjectionConflictError(
+                    f"material {image_id} annotation projection version "
+                    f"{incoming_version} has conflicting digests"
+                )
+            drifted = any(
+                field in projection and current.get(field) != projection[field]
+                for field in ("annotation_preview", "labels", "label_counts", "annotation_scope")
+            )
+            if not drifted:
+                continue
+        current.update(projection)
+        row = material_postgres_row(project_id, current)
+        cursor.execute(
+            f"UPDATE {SCHEMA}.material SET annotated=%s, box_count=%s, updated_at=%s, payload=%s::jsonb "
+            "WHERE project_id=%s AND id=%s",
+            (row["annotated"], row["box_count"], row["updated_at"],
+             json.dumps(row["payload"], ensure_ascii=False, default=str),
+             project_id, row["id"]),
+        )
+        _write_label_rows(cursor, project_id, row["id"], current)
+        changed.append(current)
+    return changed
+
+
+def _write_label_rows(cursor, project_id: str, material_id: str, row: Mapping[str, Any]) -> None:
+    cursor.execute(
+        f"DELETE FROM {SCHEMA}.material_label WHERE project_id=%s AND material_id=%s",
+        (project_id, material_id),
+    )
+    labels = row.get("labels")
+    items: list[tuple[str, int]] = []
+    if isinstance(labels, Mapping):
+        for code, value in labels.items():
+            if isinstance(value, Mapping):
+                count = int(value.get("count") or 0)
+            elif isinstance(value, int) and not isinstance(value, bool):
+                count = value
+            else:
+                count = 1
+            items.append((str(code), count))
+    elif isinstance(labels, (list, tuple)):
+        items = [(str(code), 1) for code in labels]
+    for code, count in items:
+        if code:
+            cursor.execute(
+                f"INSERT INTO {SCHEMA}.material_label(project_id, material_id, label_code, box_count) "
+                "VALUES (%s,%s,%s,%s) ON CONFLICT (project_id, material_id, label_code) "
+                "DO UPDATE SET box_count=EXCLUDED.box_count",
+                (project_id, material_id, code, count),
+            )
