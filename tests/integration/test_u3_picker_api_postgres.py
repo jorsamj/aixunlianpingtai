@@ -1,0 +1,102 @@
+﻿"""Picker HTTP contracts on an admitted PostgreSQL project (isolated PG)."""
+from __future__ import annotations
+
+import importlib
+import json
+import os
+
+import pytest
+
+
+def _require_or_skip(module_name: str, reason: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {module_name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+psycopg = _require_or_skip("psycopg", "psycopg 3 is required for PostgreSQL contracts")
+DSN = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+if not DSN:
+    _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from platform_core.annotation_postgres_repository import PostgresAnnotationRepository  # noqa: E402
+from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
+from platform_core.material_repository import write_material_store_admission  # noqa: E402
+from platform_core.training_material_picker_api import training_material_picker_router  # noqa: E402
+from platform_core.u3_shadow import ensure_schema  # noqa: E402
+
+PROJECT_ID = "u3-picker-api"
+
+
+def _cleanup() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for table in ("annotation_label_reference", "annotation", "material_label",
+                          "material_annotation_scope", "material", "store_revision"):
+                cursor.execute(f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (PROJECT_ID,))
+        connection.commit()
+
+
+def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    project = data / "projects" / PROJECT_ID
+    project.mkdir(parents=True)
+    (project / "meta.json").write_text(json.dumps({
+        "id": PROJECT_ID, "name": PROJECT_ID,
+        "labels": [{"code": "fire", "class_id": 0, "status": "active"}],
+        "label_meta": [{"code": "fire", "class_id": 0, "status": "active"}],
+    }), encoding="utf-8")
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert_many([
+            {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
+             "processing_status": "processed", "dataset_id": "d1", "split": "train"},
+            {"id": "m2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
+             "processing_status": "processed", "dataset_id": "d1", "split": "train"},
+        ])
+        annotations = PostgresAnnotationRepository(project, DSN)
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        annotations.upsert("m1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
+        write_material_store_admission(project, dsn=DSN, operator="ops", reason="test")
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+
+        app = FastAPI()
+        app.include_router(training_material_picker_router(
+            lambda _pid: None,
+            lambda: data,
+            project_path_provider=lambda pid: data / "projects" / pid,
+            algorithm_provider=lambda _pid, aid: ({"id": aid, "key": "yolo11", "name": "yolo11"} if aid else None),
+            actor_provider=lambda _request, _pid: {"actor_id": "qa"},
+        ))
+        client = TestClient(app)
+        base = f"/api/v62/projects/{PROJECT_ID}/training-materials"
+
+        page = client.post(base + "/page", json={"page_size": 10})
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == 2
+        assert {item["id"] for item in page.json()["items"]} == {"m1", "m2"}
+
+        ids = client.get(base + "/ids", params={"limit": 10})
+        assert ids.status_code == 200, ids.text
+        assert set(ids.json()["items"]) == {"m1", "m2"}
+
+        summary = client.post(base + "/selection-summary", json={"image_ids": ["m1", "m2"]})
+        assert summary.status_code == 200, summary.text
+        body = summary.json()
+        assert body["requested_count"] == 2 and body["matched_count"] == 2
+        assert body["eligible_count"] == 1
+    finally:
+        _cleanup()
