@@ -7,10 +7,16 @@ SQLite owner and are rejected explicitly here until ported.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import uuid
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
+
+from .material_repository import material_from_postgres
+from .negative_pool import MemberOperationConflict
 
 SCHEMA = "w3_material_gt"
 STORE = "negative_pool"
@@ -168,23 +174,89 @@ class PostgresNegativePool:
             )
             return [str(row["id"]) for row in cursor.fetchall()]
 
+    def _ensure_operation_table(self, cursor) -> None:
+        cursor.execute(
+            f"CREATE TABLE IF NOT EXISTS {SCHEMA}.negative_pool_operation ("
+            "project_id TEXT NOT NULL, operation_id TEXT NOT NULL, identity TEXT NOT NULL, "
+            "result JSONB NOT NULL, created_at TEXT NOT NULL, "
+            "PRIMARY KEY (project_id, operation_id))"
+        )
+
+    def _prior_operation(self, cursor, operation_id: str) -> dict[str, Any] | None:
+        cursor.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.negative_pool_operation",))
+        exists = cursor.fetchone()
+        if not exists or (exists.get("to_regclass") if isinstance(exists, Mapping) else exists[0]) is None:
+            return None
+        cursor.execute(
+            f"SELECT identity, result FROM {SCHEMA}.negative_pool_operation "
+            "WHERE project_id=%s AND operation_id=%s",
+            (self.project_id, str(operation_id)),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        stored = dict(row["result"]) if isinstance(row["result"], Mapping) else json.loads(row["result"])
+        return {"identity": str(row["identity"]), "result": stored}
+
+    @staticmethod
+    def _receipt_identity(receipt: Mapping[str, Any], ids: Sequence[str], categories: Sequence[str], categories_only: bool) -> str:
+        identity = {**receipt, "image_ids": sorted(ids)}
+        if receipt.get("algorithm_id") in ("", None):
+            identity.update(category_ids=sorted(categories), categories_only=categories_only)
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
+
     def members(
-        self, image_ids: Iterable[str], *, action: str = "add", category_ids: Sequence[str] = (),
-        categories_only: bool = False, algorithm_id: str = "", report_counts: bool = False,
-        require_empty_gt: bool = False, expected_revision: str | None = None,
-        operation_id: str | None = None, project_id: str | None = None,
-        operation_kind: str | None = None, zip_folder: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        if require_empty_gt or zip_folder or expected_revision is not None or operation_id is not None or operation_kind:
-            raise NegativePoolPostgresUnsupported(
-                "PostgreSQL negative pool does not implement operation receipts, ZIP association or empty-GT admission yet"
-            )
-        if type(report_counts) is not bool or type(categories_only) is not bool:
-            raise ValueError("report_counts/categories_only must be boolean")
+        self, image_ids, *, action="add", category_ids=(), categories_only=False,
+        algorithm_id="", report_counts=False, require_empty_gt=False,
+        expected_revision=None, operation_id=None, project_id=None,
+        operation_kind=None, zip_folder=None,
+    ):
+        if zip_folder:
+            raise NegativePoolPostgresUnsupported("PostgreSQL negative pool does not implement ZIP association yet")
+        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool:
+            raise ValueError("report_counts/require_empty_gt must be boolean")
         ids, categories = self._ids(image_ids), self._ids(category_ids)
+        if operation_kind and (expected_revision is None or operation_id is None):
+            raise ValueError("scoped member operations require a revision and operation ID")
+        receipt = None
+        if expected_revision is not None or operation_id is not None:
+            ai_transfer = operation_kind == "negative_pool.ai_transfer.v1"
+            if (
+                not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operation_id)
+                or not isinstance(expected_revision, str) or not re.fullmatch(r"0|[1-9][0-9]{0,18}", expected_revision)
+                or (ai_transfer and (action != "add" or categories_only or len(ids) != 1 or not categories))
+                or (not ai_transfer and not algorithm_id and operation_kind != "negative_pool.members.v2")
+                or (not ai_transfer and algorithm_id and operation_kind not in (None, "negative_pool.members.v1"))
+                or not ids or len(ids) > 200 or len(categories) > 200 or require_empty_gt
+                or (not ai_transfer and algorithm_id and (categories or categories_only or action not in ("add", "remove")))
+                or (not algorithm_id and action == "remove" and categories and not categories_only)
+            ):
+                raise ValueError("member operation requires paired revision/id and a valid range of 1-200 material identities")
+            report_counts = True
+            kind = operation_kind or ("negative_pool.members.v1" if algorithm_id else "negative_pool.members.v2")
+            receipt = dict(operation_kind=kind, operation_id=operation_id,
+                           project_id=str(project_id if project_id is not None else self.project_id),
+                           algorithm_id=str(algorithm_id), action=action, expected_revision=expected_revision)
+            receipt["identity"] = self._receipt_identity(receipt, ids, categories, categories_only)
         if action not in ("add", "remove", "set") or (action == "set" and not categories_only):
             raise ValueError("invalid action")
+        if require_empty_gt:
+            if action != "add" or categories_only or len(ids) > 200:
+                raise ValueError("require_empty_gt supports only member add with at most 200 images")
+            from .annotation_postgres_repository import PostgresAnnotationRepository
+
+            annotations = PostgresAnnotationRepository(self.materials.project_path, self.dsn, project_id=self.project_id)
+            records = annotations.get_many(ids)
+            conflicts = [identity for identity in ids if (records.get(identity) or {}).get("boxes")]
+            if conflicts:
+                raise ValueError("素材 " + "、".join(conflicts[:10]) + " 存在正式GT目标框；本批未更改，请先处理冲突")
         with closing(self._connect()) as connection, connection.cursor() as cursor:
+            if receipt:
+                prior = self._prior_operation(cursor, receipt["operation_id"])
+                if prior is not None:
+                    if prior["identity"] != receipt["identity"]:
+                        raise MemberOperationConflict("member operation identity mismatch")
+                    return prior["result"]
             cursor.execute(
                 f"SELECT id, payload FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s) FOR UPDATE",
                 (self.project_id, ids),
@@ -206,6 +278,9 @@ class PostgresNegativePool:
                 row = cursor.fetchone()
                 if row is None or (action != "remove" and not int(row["enabled"] or 0)):
                     raise ValueError("category missing or disabled")
+            revision = self._revision(cursor)
+            if receipt and revision != receipt["expected_revision"]:
+                raise MemberOperationConflict("negative pool revision changed; refresh before retry")
             if categories_only:
                 cursor.execute(
                     f"SELECT COUNT(*) AS total FROM {SCHEMA}.negative_pool_member "
@@ -214,6 +289,7 @@ class PostgresNegativePool:
                 )
                 if int(cursor.fetchone()["total"] or 0) != len(ids):
                     raise ValueError("material is not in negative pool")
+            result: dict[str, Any] | None = None
             if not categories_only:
                 if action == "remove" and algorithm_id:
                     cursor.execute(
@@ -222,10 +298,9 @@ class PostgresNegativePool:
                         (self.project_id, str(algorithm_id), ids),
                     )
                     removed = int(cursor.rowcount or 0)
-                    self._bump(cursor, self.project_id)
-                    connection.commit()
-                    return {"affected": removed, "already_absent": len(ids) - removed, "algorithm_id": str(algorithm_id), **({"removed": removed} if report_counts else {})}
-                if action == "remove":
+                    result = {"affected": removed, "already_absent": len(ids) - removed,
+                              "algorithm_id": str(algorithm_id), **({"removed": removed} if report_counts else {})}
+                elif action == "remove":
                     cursor.execute(
                         f"SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member "
                         "WHERE project_id=%s AND material_id = ANY(%s) LIMIT 1",
@@ -238,60 +313,272 @@ class PostgresNegativePool:
                         (self.project_id, ids),
                     )
                     removed = int(cursor.rowcount or 0)
-                    self._bump(cursor, self.project_id)
-                    connection.commit()
-                    return {"affected": len(ids), **({"removed": removed, "already_absent": len(ids) - removed} if report_counts else {})}
-                now = datetime.now(timezone.utc).isoformat()
-                existing = 0
-                if report_counts:
-                    if algorithm_id:
-                        cursor.execute(
-                            f"SELECT COUNT(*) AS total FROM {SCHEMA}.negative_pool_algorithm_member "
-                            "WHERE project_id=%s AND algorithm_id=%s AND material_id = ANY(%s)",
-                            (self.project_id, str(algorithm_id), ids),
-                        )
-                    else:
-                        cursor.execute(
-                            f"SELECT COUNT(*) AS total FROM {SCHEMA}.negative_pool_member "
-                            "WHERE project_id=%s AND material_id = ANY(%s)",
-                            (self.project_id, ids),
-                        )
-                    existing = int(cursor.fetchone()["total"] or 0)
-                for image_id in ids:
-                    cursor.execute(
-                        f"INSERT INTO {SCHEMA}.negative_pool_member(project_id, material_id, joined_at) "
-                        "VALUES (%s,%s,%s) ON CONFLICT (project_id, material_id) DO NOTHING",
-                        (self.project_id, image_id, now),
-                    )
-                if algorithm_id:
+                    result = {"affected": len(ids), **({"removed": removed, "already_absent": len(ids) - removed} if report_counts else {})}
+                else:
+                    existing = 0
+                    if report_counts:
+                        if algorithm_id:
+                            cursor.execute(
+                                f"SELECT COUNT(*) AS total FROM {SCHEMA}.negative_pool_algorithm_member "
+                                "WHERE project_id=%s AND algorithm_id=%s AND material_id = ANY(%s)",
+                                (self.project_id, str(algorithm_id), ids),
+                            )
+                        else:
+                            cursor.execute(
+                                f"SELECT COUNT(*) AS total FROM {SCHEMA}.negative_pool_member "
+                                "WHERE project_id=%s AND material_id = ANY(%s)",
+                                (self.project_id, ids),
+                            )
+                        existing = int(cursor.fetchone()["total"] or 0)
+                    now = datetime.now(timezone.utc).isoformat()
                     for image_id in ids:
                         cursor.execute(
-                            f"INSERT INTO {SCHEMA}.negative_pool_algorithm_member(project_id, algorithm_id, material_id, joined_at) "
-                            "VALUES (%s,%s,%s,%s) ON CONFLICT (project_id, algorithm_id, material_id) DO NOTHING",
-                            (self.project_id, str(algorithm_id), image_id, now),
+                            f"INSERT INTO {SCHEMA}.negative_pool_member(project_id, material_id, joined_at) "
+                            "VALUES (%s,%s,%s) ON CONFLICT (project_id, material_id) DO NOTHING",
+                            (self.project_id, image_id, now),
                         )
-            if action == "set":
+                    if algorithm_id:
+                        for image_id in ids:
+                            cursor.execute(
+                                f"INSERT INTO {SCHEMA}.negative_pool_algorithm_member(project_id, algorithm_id, material_id, joined_at) "
+                                "VALUES (%s,%s,%s,%s) ON CONFLICT (project_id, algorithm_id, material_id) DO NOTHING",
+                                (self.project_id, str(algorithm_id), image_id, now),
+                            )
+                    result = {"affected": len(ids),
+                              **({"added": len(ids) - existing, "already_present": existing}
+                                 if report_counts and not categories_only else {})}
+            if not (action == "remove" and not categories_only):
+                if action == "set":
+                    cursor.execute(
+                        f"DELETE FROM {SCHEMA}.negative_pool_link WHERE project_id=%s AND material_id = ANY(%s)",
+                        (self.project_id, ids),
+                    )
+                for image_id in ids:
+                    for category in categories:
+                        if action == "remove":
+                            cursor.execute(
+                                f"DELETE FROM {SCHEMA}.negative_pool_link "
+                                "WHERE project_id=%s AND material_id=%s AND category_id=%s",
+                                (self.project_id, image_id, category),
+                            )
+                        else:
+                            cursor.execute(
+                                f"INSERT INTO {SCHEMA}.negative_pool_link(project_id, material_id, category_id) "
+                                "VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                                (self.project_id, image_id, category),
+                            )
+            if result is None:
+                result = {"affected": len(ids)}
+            self._bump(cursor, self.project_id)
+            if receipt:
+                result.update({key: receipt[key] for key in ("operation_id", "operation_kind", "project_id", "algorithm_id", "action")})
+                result.update(previous_revision=revision, negative_pool_revision=str(int(revision) + 1))
+                self._ensure_operation_table(cursor)
                 cursor.execute(
-                    f"DELETE FROM {SCHEMA}.negative_pool_link WHERE project_id=%s AND material_id = ANY(%s)",
-                    (self.project_id, ids),
+                    f"INSERT INTO {SCHEMA}.negative_pool_operation(project_id,operation_id,identity,result,created_at) "
+                    "VALUES (%s,%s,%s,%s::jsonb,%s)",
+                    (self.project_id, receipt["operation_id"], receipt["identity"],
+                     json.dumps(result, ensure_ascii=False, sort_keys=True), datetime.now(timezone.utc).isoformat()),
                 )
-            for image_id in ids:
-                for category in categories:
-                    if action == "remove":
-                        cursor.execute(
-                            f"DELETE FROM {SCHEMA}.negative_pool_link "
-                            "WHERE project_id=%s AND material_id=%s AND category_id=%s",
-                            (self.project_id, image_id, category),
-                        )
-                    else:
+            connection.commit()
+        return result
+
+    def restore_members(self, snapshots, *, expected_revision, operation_id):
+        if not isinstance(snapshots, dict) or len(snapshots) > 200:
+            raise ValueError("rollback operation must contain at most 200 images")
+        if not isinstance(operation_id, str) or not operation_id:
+            raise ValueError("rollback operation requires an operation ID")
+        identity = hashlib.sha256(json.dumps(snapshots, sort_keys=True).encode("utf-8")).hexdigest()
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            prior = self._prior_operation(cursor, operation_id)
+            if prior is not None:
+                if prior["identity"] != identity:
+                    raise ValueError("rollback operation identity mismatch")
+                return prior["result"]
+            revision = self._revision(cursor)
+            if revision != str(expected_revision):
+                raise ValueError("negative pool revision changed; review conflicts before undo")
+            for image_id, snapshot in snapshots.items():
+                cursor.execute(
+                    f"DELETE FROM {SCHEMA}.negative_pool_link WHERE project_id=%s AND material_id=%s",
+                    (self.project_id, str(image_id)),
+                )
+                cursor.execute(
+                    f"DELETE FROM {SCHEMA}.negative_pool_algorithm_member WHERE project_id=%s AND material_id=%s",
+                    (self.project_id, str(image_id)),
+                )
+                cursor.execute(
+                    f"DELETE FROM {SCHEMA}.negative_pool_member WHERE project_id=%s AND material_id=%s",
+                    (self.project_id, str(image_id)),
+                )
+                if snapshot.get("member"):
+                    cursor.execute(
+                        f"INSERT INTO {SCHEMA}.negative_pool_member(project_id, material_id, joined_at) VALUES (%s,%s,%s)",
+                        (self.project_id, str(image_id), snapshot["member"]),
+                    )
+                    for category in snapshot.get("categories") or []:
                         cursor.execute(
                             f"INSERT INTO {SCHEMA}.negative_pool_link(project_id, material_id, category_id) "
                             "VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                            (self.project_id, image_id, category),
+                            (self.project_id, str(image_id), str(category)),
                         )
+                    for algorithm, joined_at in snapshot.get("algorithms") or []:
+                        cursor.execute(
+                            f"INSERT INTO {SCHEMA}.negative_pool_algorithm_member(project_id, algorithm_id, material_id, joined_at) "
+                            "VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                            (self.project_id, str(algorithm), str(image_id), str(joined_at)),
+                        )
+            result = {"restored": len(snapshots)}
             self._bump(cursor, self.project_id)
+            self._ensure_operation_table(cursor)
+            cursor.execute(
+                f"INSERT INTO {SCHEMA}.negative_pool_operation(project_id,operation_id,identity,result,created_at) "
+                "VALUES (%s,%s,%s,%s::jsonb,%s)",
+                (self.project_id, str(operation_id), identity,
+                 json.dumps(result, ensure_ascii=False, sort_keys=True), datetime.now(timezone.utc).isoformat()),
+            )
             connection.commit()
-        result = {"affected": len(ids)}
-        if report_counts and not categories_only:
-            result.update(added=len(ids) - existing, already_present=existing)
         return result
+
+    def member_operation(self, operation_id, *, algorithm_id, project_id=None, operation_kind=None):
+        if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operation_id):
+            raise ValueError("invalid member operation identity")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            prior = self._prior_operation(cursor, operation_id)
+        if prior is None:
+            return None
+        result = prior["result"]
+        kind = operation_kind or ("negative_pool.members.v1" if algorithm_id else "negative_pool.members.v2")
+        if (
+            result.get("operation_kind") != kind
+            or result.get("algorithm_id") != str(algorithm_id)
+            or result.get("project_id") != str(project_id if project_id is not None else self.project_id)
+        ):
+            raise MemberOperationConflict("member operation identity mismatch")
+        return result
+
+    def set_positive_upload_intent(self, image_ids, label_codes):
+        from .material_postgres_repository import _bump_store_revision
+
+        ids, codes = self._ids(image_ids), self._ids(label_codes)
+        if not ids or not codes:
+            raise ValueError("positive upload requires images and target labels")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s) FOR UPDATE",
+                (self.project_id, ids),
+            )
+            rows = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
+            for image_id in ids:
+                if image_id not in rows or rows[image_id].get("deleted"):
+                    raise ValueError("material missing or being deleted; no upload intent changed")
+            for image_id in ids:
+                record = dict(rows[image_id])
+                record["upload_intended_label_codes"] = list(codes)
+                self.materials._write_material_row(cursor, record)
+            _bump_store_revision(cursor, self.project_id, "materials")
+            connection.commit()
+        return {"affected": len(ids), "sample_type": "positive", "label_codes": codes}
+
+    def query(self, *, algorithm_id="", query="", category_ids=(), labels=(), joined_days=None,
+              joined_from=None, joined_to=None, review_status=None, page=1, page_size=50, ids_only=False):
+        if page < 1 or not 1 <= page_size <= 1000:
+            raise ValueError("invalid pagination")
+        clauses = [
+            "m.project_id=%s",
+            "COALESCE(m.payload->>'_dataset_delete_claim','')=''",
+            "COALESCE(m.payload->>'_material_batch_delete_claim','')=''",
+            "COALESCE((m.payload->>'deleted')::boolean,false)=false",
+            "COALESCE(m.payload->>'deleted_at','')=''",
+        ]
+        params: list[Any] = [self.project_id]
+        if query:
+            clauses.append("(m.filename ILIKE %s OR m.id ILIKE %s OR COALESCE(m.payload->>'name','') ILIKE %s)")
+            params.extend([f"%{query}%"] * 3)
+        categories = self._ids(category_ids)
+        if categories:
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_link l WHERE l.project_id=m.project_id "
+                "AND l.material_id=m.id AND l.category_id = ANY(%s))"
+            )
+            params.append(categories)
+        label_values = self._ids(labels)
+        if label_values:
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM {SCHEMA}.material_label ml WHERE ml.project_id=m.project_id "
+                "AND ml.material_id=m.id AND ml.label_code = ANY(%s))"
+            )
+            params.append(label_values)
+        if joined_days is not None:
+            if joined_days not in (7, 30):
+                raise ValueError("joined_days must be 7 or 30")
+            joined_from = (datetime.now(timezone.utc) - timedelta(days=joined_days)).isoformat()
+        for value, operator in ((joined_from, ">="), (joined_to, "<=")):
+            if value:
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                bound_operator = operator
+                if operator == "<=" and len(str(value)) == 10:
+                    parsed += timedelta(days=1)
+                    bound_operator = "<"
+                clauses.append("n.joined_at " + bound_operator + " %s")
+                params.append(parsed.astimezone(timezone.utc).isoformat())
+        review_sql = (
+            "CASE WHEN COALESCE((m.payload->>'annotation_needs_review')::int,0)<>0 "
+            "OR COALESCE((m.payload->>'external_annotation_needs_review')::int,0)<>0 "
+            "OR COALESCE((m.payload->>'needs_review')::int,0)<>0 THEN 'stale' "
+            "ELSE COALESCE(m.payload->>'annotation_state', m.payload->>'annotation_status', "
+            "CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
+        )
+        if review_status:
+            clauses.append(review_sql + " = %s")
+            params.append(review_status)
+        base = (
+            f" FROM {SCHEMA}.negative_pool_member n JOIN {SCHEMA}.material m "
+            "ON m.project_id=n.project_id AND m.id=n.material_id WHERE " + " AND ".join(clauses)
+        )
+        if algorithm_id:
+            base += (
+                f" AND EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
+                "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id=%s)"
+            )
+            params.append(str(algorithm_id))
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) AS total" + base, params)
+            total = int(cursor.fetchone()["total"] or 0)
+            if ids_only:
+                if total > 50000:
+                    raise ValueError("selection exceeds 50000; narrow filters")
+                cursor.execute("SELECT m.id" + base + " ORDER BY n.joined_at DESC, m.id", params)
+                return {"items": [str(row["id"]) for row in cursor.fetchall()], "total": total, "limit": 50000}
+            cursor.execute(
+                "SELECT m.*, n.joined_at, " + review_sql + " AS pool_review_status" + base
+                + " ORDER BY n.joined_at DESC, m.id LIMIT %s OFFSET %s",
+                [*params, page_size, (page - 1) * page_size],
+            )
+            page_rows = cursor.fetchall()
+            page_ids = [str(row["id"]) for row in page_rows]
+            links: dict[str, list[dict[str, Any]]] = {}
+            if page_ids:
+                cursor.execute(
+                    f"SELECT l.material_id, c.id, c.name, c.enabled FROM {SCHEMA}.negative_pool_link l "
+                    f"JOIN {SCHEMA}.negative_pool_category c ON c.project_id=l.project_id AND c.id=l.category_id "
+                    "WHERE l.project_id=%s AND l.material_id = ANY(%s)",
+                    (self.project_id, page_ids),
+                )
+                for row in cursor.fetchall():
+                    links.setdefault(str(row["material_id"]), []).append(
+                        {"id": row["id"], "name": row["name"], "enabled": row["enabled"]}
+                    )
+        items = []
+        for row in page_rows:
+            item = material_from_postgres(row)
+            item["negative_pool"] = {
+                "joined_at": row["joined_at"], "categories": links.get(str(row["id"]), []),
+                "review_status": row["pool_review_status"], "training_usage": "unknown",
+                "algorithm_id": str(algorithm_id), "qualification": "pending_confirmation",
+            }
+            items.append(item)
+        return {"items": items, "total": total, "page": page, "page_size": page_size,
+                "total_pages": max(1, (total + page_size - 1) // page_size)}

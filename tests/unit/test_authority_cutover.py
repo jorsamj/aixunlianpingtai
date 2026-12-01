@@ -338,5 +338,4 @@ def test_business_capability_report_stays_closed_until_picker_is_taken_over():
     assert report["checks"]["material_owner"]["ok"] is True
     assert report["checks"]["dataset_membership"]["ok"] is True
     assert report["checks"]["gt_owner"]["ok"] is True
-    assert report["checks"]["negative_pool_owner"]["ok"] is False
-    assert "restore_members" in report["checks"]["negative_pool_owner"]["missing"]
+    assert report["checks"]["negative_pool_owner"]["ok"] is True

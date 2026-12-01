@@ -80,7 +80,31 @@ def test_postgres_negative_pool_categories_members_and_candidates(tmp_path):
         pool.members(["n2"], action="set", category_ids=[second["id"]], categories_only=True)
         assert pool.candidate_ids([second["id"]]) == ["n2"]
 
-        with pytest.raises(NegativePoolPostgresUnsupported):
-            pool.members(["n1"], expected_revision="0", operation_id="op-1")
+        revision = pool.revision()
+        receipt = pool.members(
+            ["n3"], category_ids=[category["id"]], expected_revision=revision, operation_id="op-1",
+            operation_kind="negative_pool.members.v2",
+        )
+        assert receipt["operation_id"] == "op-1"
+        assert receipt["previous_revision"] == revision
+        again = pool.members(
+            ["n3"], category_ids=[category["id"]], expected_revision=revision, operation_id="op-1",
+            operation_kind="negative_pool.members.v2",
+        )
+        assert again == receipt
+        assert pool.member_operation("op-1", algorithm_id="")["operation_id"] == "op-1"
+
+        snapshot = pool.member_snapshot("n3")
+        current_revision = pool.revision()
+        restored = pool.restore_members({"n3": snapshot}, expected_revision=current_revision, operation_id="undo-1")
+        assert restored["restored"] == 1
+
+        intent = pool.set_positive_upload_intent(["n1"], ["fire"])
+        assert intent["sample_type"] == "positive"
+        assert materials.get("n1")["upload_intended_label_codes"] == ["fire"]
+
+        page = pool.query(category_ids=[category["id"]], page_size=10)
+        assert page["total"] >= 1
+        assert page["items"][0]["negative_pool"]["categories"]
     finally:
         _cleanup()
