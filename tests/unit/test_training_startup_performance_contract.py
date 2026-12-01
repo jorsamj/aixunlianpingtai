@@ -280,7 +280,7 @@ def test_selected_project_images_batches_annotation_repository_reads(monkeypatch
             pytest.fail("_selected_project_images must not issue per-image AnnotationRepository.get() calls")
 
     annotations = FakeAnnotations()
-    monkeypatch.setattr(training_tasks, "AnnotationRepository", lambda _project: annotations)
+    monkeypatch.setattr(training_tasks, "open_annotation_repository", lambda _project: annotations)
 
     rows = training_tasks._selected_project_images(FakeMaterials(), tmp_path, image_ids)
 
