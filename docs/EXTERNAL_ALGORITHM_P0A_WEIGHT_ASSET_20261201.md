@@ -502,3 +502,16 @@ D1 预检与快照 → D2 持久化意图 → D3 远端删除与读回 → D4 �
 
 P0-B 验收矩阵现为 **15/15 PASS（本地定向证据）**；仍受两项外部条件约束：
 GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（新畅联/OSS/GPU/生产）均为 NOT_VERIFIED。
+
+### 验收补缺第 1 轮：Frontend Runtime Stabilization 修复（已实现）
+
+- 根因（双重）：`frontend/tests/native-training.spec.ts` 的 `/api/**` 路由 Mock 没有 `base-resolution`，
+  命中尾部 catch-all 抛 `Unexpected API …/base-resolution`；本地复跑还需重建 `static/vue-app`
+  （CI 每次构建，故 CI 侧只需补 Mock）。
+- 修复：新增 `base-resolution` 夹具，返回**符合合同**的 `NO_HISTORY` 响应
+  （`latest_version/latest_trainable_version/effective_base_version = null`、`blocked_reason="NO_HISTORY"`、
+  `unorderable_version_ids=[]`、`version_count=0`），不忽略未知请求、不删除六个参数化场景、不降低断言。
+- 新增断言：每个变体都必须在页面加载时调用解析接口（`resolutionCalls > 0`），且 `NO_HISTORY`
+  不得出现阻断警告（`.el-alert--warning` 计数为 0）。
+- 验证：`npx playwright test tests/native-training.spec.ts` → **6 passed (21.7s)**；
+  `npx vue-tsc --noEmit` exit 0；重建后 `git status` 仅 1 个文件改动（构建产物未跟踪）。

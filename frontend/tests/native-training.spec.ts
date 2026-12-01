@@ -6,7 +6,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  const unions=new Map<string,string>();
  const unionIds:string[]=[];
  const freezeIds:string[]=[];let summaries=0;
- let posts=0;const paths:string[]=[];const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ let posts=0,resolutionCalls=0;const paths:string[]=[];const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  page.on('request',r=>paths.push(new URL(r.url()).pathname));
  await page.route('**/api/**',async route=>{
@@ -77,12 +77,24 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    const count=data.image_ids.length;
    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,positive_label_codes:count===1&&data.image_ids[0]==='background'?[]:['smoke'],label_counts:{smoke:2},selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}}});
   }
-  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/base-resolution')){
+   // The page must consume the server's authoritative resolution. This algorithm has
+   // no versions at all, so the resolver returns NO_HISTORY and the mother model stays.
+   resolutionCalls++;
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
+    latest_version:null,latest_trainable_version:null,effective_base_version:null,
+    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
+  }
+    if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
   if(path.endsWith('/train/start')){posts++;expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}})}
   throw new Error('Unexpected API '+path);
  });
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ // Every variant must consult the authoritative resolution exactly as the page loads,
+ // and a NO_HISTORY answer must not block the form with a warning.
+ await expect.poll(()=>resolutionCalls).toBeGreaterThan(0);
+ await expect(page.locator('.el-alert--warning')).toHaveCount(0);
  if(variant==='ordinary'){
   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
   await page.screenshot({path:'../test-results/vue-catalog/native-training-form.png',animations:'disabled'});
