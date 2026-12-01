@@ -15,6 +15,7 @@ from .material_repository import (
     DATASET_DELETE_CLAIM_FIELD,
     MATERIAL_BATCH_DELETE_CLAIM_FIELD,
     MaterialRepository,
+    open_material_repository,
 )
 from .training_label_tasks import (
     resolve_training_label_contract,

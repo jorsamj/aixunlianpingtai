@@ -35,7 +35,7 @@ from .algorithms import (
     list_algorithms,
     resolve_current_version_id,
 )
-from .material_repository import MaterialRepository
+from .material_repository import MaterialRepository, open_material_repository
 from .secrets import KeyringSecretStore, SecretCredentialStore
 from .snapshots import (
     build_snapshot,
@@ -1247,8 +1247,8 @@ def resolve_training_selection(
     converted into an empty YOLO label. Independent test material remains
     Ground-Truth-only because evaluation without labels is meaningless.
     """
-    materials = MaterialRepository(project)
-    annotations = AnnotationRepository(project)
+    materials = open_material_repository(project)
+    annotations = open_annotation_repository(project)
     material_revision = materials.current_revision()
     annotation_revision = annotations.current_revision()
     fixed = split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST
@@ -1965,12 +1965,12 @@ def _assert_negative_algorithm_attribution(
     ]
     if not negatives:
         return
-    from .negative_pool import NegativePool
+    from .negative_pool import NegativePool, open_negative_pool
     from .training_label_tasks import task_negative_context, task_negative_identity
 
     contract = dict(label_contract or {})
     negative_ids = [str(row.get("id") or "") for row in negatives]
-    receipts = AnnotationRepository(project).task_negative_receipts(
+    receipts = open_annotation_repository(project).task_negative_receipts(
         task_negative_context(contract), negative_ids,
     )
     receipt_ids = {str(item.get("receipt_id") or "") for item in receipts}
@@ -1981,7 +1981,7 @@ def _assert_negative_algorithm_attribution(
     if not unexplained:
         return
     algorithm_members = set(
-        NegativePool(MaterialRepository(project)).candidate_ids(
+        open_negative_pool(open_material_repository(project)).candidate_ids(
             algorithm_id=algorithm_id,
         )
     )
@@ -2014,7 +2014,7 @@ def freeze_training_inputs(
 ) -> dict[str, Any]:
     """Freeze formal DB truth at submit time without reading/copying source bytes."""
     if selection_resolution is None:
-        original_images = _selected_project_images(MaterialRepository(project), project,
+        original_images = _selected_project_images(open_material_repository(project), project,
             split_request.image_ids)
         assert_training_duplicate_safety(original_images,
             (*split_request.train_image_ids, *split_request.validation_image_ids), split_request.test_image_ids)
@@ -2022,9 +2022,9 @@ def freeze_training_inputs(
     if resolution.requested_split != split_request:
         raise ValueError("training selection resolution does not match the requested split")
     if ((resolution.material_revision is not None and
-            MaterialRepository(project).current_revision() != resolution.material_revision)
+            open_material_repository(project).current_revision() != resolution.material_revision)
             or (resolution.annotation_revision is not None and
-            AnnotationRepository(project).current_revision() != resolution.annotation_revision)):
+            open_annotation_repository(project).current_revision() != resolution.annotation_revision)):
         raise ValueError("training selection changed before input freeze; repeat preflight")
     if duplicate_review:
         from .training_compatibility import validate_duplicate_review
@@ -2034,7 +2034,7 @@ def freeze_training_inputs(
     derivative_parent_ids = {str(row[key]) for row in source_images
         for key in ('source_root_id', 'derived_from_image_id') if row.get(key)}
     if derivative_parent_ids:
-        existing_parent_ids = {str(row['id']) for row in MaterialRepository(project).get_many(derivative_parent_ids)}
+        existing_parent_ids = {str(row['id']) for row in open_material_repository(project).get_many(derivative_parent_ids)}
         if derivative_parent_ids - existing_parent_ids:
             raise ValueError('TRAINING_DERIVATIVE_PARENT_UNKNOWN: derivative parent is missing from this project; independent split cannot be certified')
     # Original formal GT must be checked before task-label projection can hide
@@ -2158,9 +2158,9 @@ def freeze_training_inputs(
     # Material index writers can advance a revision during split/snapshot work.
     # Validate the same original selection again at the freeze publication point.
     if ((resolution.material_revision is not None and
-            MaterialRepository(project).current_revision() != resolution.material_revision)
+            open_material_repository(project).current_revision() != resolution.material_revision)
             or (resolution.annotation_revision is not None and
-            AnnotationRepository(project).current_revision() != resolution.annotation_revision)):
+            open_annotation_repository(project).current_revision() != resolution.annotation_revision)):
         raise ValueError("training selection changed while building input freeze; repeat preflight")
     return value
 
@@ -3437,7 +3437,7 @@ class TrainingHandler:
         test_image_ids = tuple(payload.get("test_image_ids") or ())
         if payload.get("train_dataset_ids") or payload.get("test_dataset_ids"):
             raise ValueError("训练任务只接受 train_image_ids/test_image_ids，禁止数据集分组回退")
-        materials = MaterialRepository(project)
+        materials = open_material_repository(project)
         split_request = SplitRequest.from_payload(payload)
         seed = int(payload.get("seed") or 0)
         freeze_ref = str(payload.get("input_freeze_ref") or "").strip()

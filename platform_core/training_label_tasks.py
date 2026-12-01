@@ -16,7 +16,8 @@ from .algorithms import (
     list_algorithms,
     update_algorithm_version,
 )
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
+from .material_repository import open_material_repository
 from .errors import PlatformError
 from .task_runtime import ArtifactStore, TaskKind, TaskStatus
 
@@ -265,7 +266,7 @@ def selected_material_label_codes(
     selected_ids = _selected_material_ids(payload)
     if not selected_ids:
         return []
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     encountered: list[str] = []
     positive_encountered: list[str] = []
     seen: set[str] = set()
@@ -749,7 +750,7 @@ def resolve_training_label_contract(
 
     receipt_ids = _unique_codes([*(payload.get("train_image_ids") or []), *(payload.get("val_image_ids") or []),
         *(payload.get("selected_image_ids") or []), *(payload.get("image_ids") or []), *(payload.get("test_image_ids") or [])])
-    receipts = AnnotationRepository(project_path).task_negative_receipts(task_negative_context(contract), receipt_ids)
+    receipts = open_annotation_repository(project_path).task_negative_receipts(task_negative_context(contract), receipt_ids)
     if receipts:
         contract["task_negative_confirmations"] = receipts
         contract["training_projection_policy"] = base.TRAINING_PROJECTION_POLICY_V4
