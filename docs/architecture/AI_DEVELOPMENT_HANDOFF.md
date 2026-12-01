@@ -1129,3 +1129,26 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 1. 在 GitHub-hosted PostgreSQL 上取得本 SHA 的 U3-A/U3-B stage 结果并按真实日志修正。
 2. 负样本/数据集 PG Owner 与 Picker 读取接管。
 3. 真实 A800 前的隔离演练：迁移→预检→U1/U2/U3 准入→备份→回滚。
+
+## 2026-12-01 数据库业务接管阶段收口（预算 35+30）
+
+基线 `34c7e49e`（用户独立核验 24/24 SUCCESS）；本阶段上限 65 轮，`roundsStarted` 已到 55。VERSION 与四份保护文档未动。
+
+**已推送并本地验证**
+- GT/素材同事务：`apply_annotation_projections` 共享 cursor 级实现；GT 写入与素材投影同一事务；准入改为素材行 `FOR UPDATE`，双线程 `expected_version=0` 仅一成功。
+- PG 负样本 Owner：类别/成员/算法成员/候选/快照/回滚/回执/查询/上传意图；`open_negative_pool` 工厂接入 app、AI 标注、导入、Picker。
+- PG 数据集变更：`mutate_ids`/`mutate_dataset`（行锁、身份校验、标签/范围索引、修订）。
+- Picker PG：`/page` 页面引擎（标签/GT、dataset/split/quality/batch、历史排除、keyset 游标）、`/ids`、`/selection-summary`、`/selection-reference` 上下文、`/selection-union` 负样本校验、`/history`、`/bulk-selection`；Picker API 内素材/GT 全部走 Provider 工厂；任务负样本确认与证据代次已 PG 化。
+- 切换准入：`business_capability_report` 反射真实 Provider；Picker 未完成时 `--apply` 拒绝；升级流程 `--run-authority-cutover` 先校验业务能力与 Web/Worker 单元环境，再依次 U1/U2、U3，落证据。
+- 回滚 fail-closed：无当前修订/无基线拒绝；新 PG 写入阻断回滚。
+- 迁移中心：已切 PG 项目不得回灌；扫描区分 NO_OWNER/UNREADABLE 与迁移状态；续跑前源/目标重新对账。
+
+**仍未完成**
+- Picker 精确计数/索引路径（`_cached_role_index`）、审核范围计划、ZIP 固定切分仍 SQLite 专用；`picker_authority` 保持 False。
+- GitHub CI 对新 stage（U3-B/C）结果仍 `CI_PENDING`（run 46562101039 queued）；20k/200k 规模与联合切换演练未执行。
+- A800 真实升级/回滚只能现场验证。
+
+**接续点**
+1. 查询 `65135572` 的 Storage Cache Governance 真实结果并修正。
+2. 完成其余 Picker SQLite 专用路径后解除能力门禁。
+3. 在 CI 执行 20k/200k 规模与联合切换演练；A800 按 `production_upgrade.py --run-authority-preflight/--run-authority-cutover` 流程现场执行。
