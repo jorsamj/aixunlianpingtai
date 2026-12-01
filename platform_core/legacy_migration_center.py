@@ -187,16 +187,27 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
             if not project_dir.is_dir():
                 continue
             project_id = project_dir.name
-            try:
-                snapshot = export_project_snapshot(project_dir, project_id)
-            except Exception as error:  # noqa: BLE001 - an unreadable project is an anomaly
-                projects.append({
-                    "project_id": project_id, "status": "ERROR",
-                    "error": str(error)[:500], "counts": {},
-                    "pg_authority": project_pg_authority(project_dir),
-                })
-                continue
-            counts = {str(key): int(value) for key, value in (snapshot.get("counts") or {}).items()}
+            has_owner = (
+                (project_dir / "materials.sqlite3").is_file()
+                or (project_dir / "annotations.sqlite3").is_file()
+            )
+            counts: dict[str, int] = {}
+            owner_revision = None
+            status = "NO_OWNER"
+            error_text = ""
+            if has_owner:
+                try:
+                    snapshot = export_project_snapshot(project_dir, project_id)
+                except Exception as error:  # noqa: BLE001 - unreadable owner is an anomaly
+                    status = "UNREADABLE"
+                    error_text = str(error)[:500]
+                else:
+                    status = "READY"
+                    counts = {
+                        str(key): int(value)
+                        for key, value in (snapshot.get("counts") or {}).items()
+                    }
+                    owner_revision = snapshot.get("owner_revision")
             algorithms_db = project_dir / "algorithms.sqlite3"
             if algorithms_db.is_file():
                 try:
@@ -210,8 +221,10 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
             projects.append({
                 "project_id": project_id,
                 "pg_authority": project_pg_authority(project_dir),
-                "status": "READY",
-                "owner_revision": snapshot.get("owner_revision"),
+                "status": status,
+                "owner": has_owner,
+                "owner_revision": owner_revision,
+                "error": error_text,
                 "counts": counts,
                 "has_data": bool(counts),
             })

@@ -6,6 +6,8 @@ from platform_core import legacy_migration_center
 def test_scan_aggregates_project_counts_and_records_errors(tmp_path: Path, monkeypatch):
     (tmp_path / "projects" / "p1").mkdir(parents=True)
     (tmp_path / "projects" / "p2").mkdir(parents=True)
+    (tmp_path / "projects" / "p1" / "materials.sqlite3").write_bytes(b"")
+    (tmp_path / "projects" / "p2" / "materials.sqlite3").write_bytes(b"")
 
     def fake_export(project_dir, project_id):
         if project_id == "p2":
@@ -17,7 +19,7 @@ def test_scan_aggregates_project_counts_and_records_errors(tmp_path: Path, monke
     assert result["project_count"] == 2
     assert result["totals"]["materials.materials"] == 3
     assert result["totals"]["annotations.annotations"] == 2
-    assert next(row for row in result["projects"] if row["project_id"] == "p2")["status"] == "ERROR"
+    assert next(row for row in result["projects"] if row["project_id"] == "p2")["status"] == "UNREADABLE"
     assert result["storage"]["status"] == "ABSENT"
 
 
@@ -186,3 +188,22 @@ def test_pg_authority_projects_are_marked_and_never_reimported(tmp_path: Path):
     rows = {row["project_id"]: row for row in report["projects"]}
     assert rows["plain"]["pg_authority"] is False
     assert rows["switched"]["pg_authority"] is True
+
+def test_scan_distinguishes_missing_and_unreadable_owners(tmp_path: Path):
+    from platform_core.legacy_migration_center import scan
+
+    data = tmp_path / "data"
+    empty = data / "projects" / "empty"
+    broken = data / "projects" / "broken"
+    empty.mkdir(parents=True)
+    broken.mkdir(parents=True)
+    (broken / "materials.sqlite3").write_bytes(b"not a sqlite database")
+
+    report = scan(data)
+    rows = {row["project_id"]: row for row in report["projects"]}
+    assert rows["empty"]["status"] == "NO_OWNER"
+    assert rows["empty"]["owner"] is False
+    assert rows["empty"]["error"] == ""
+    assert rows["broken"]["status"] == "UNREADABLE"
+    assert rows["broken"]["owner"] is True
+    assert rows["broken"]["error"]
