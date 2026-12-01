@@ -873,3 +873,36 @@ def test_authority_cutover_switches_u1_u2_then_u3_with_evidence(tmp_path, monkey
     )
     assert calls == ["U1_U2", "U3"]
     assert result["U3"]["admitted"] == [{"project_id": "p1"}]
+    state = upgrade_tool.read_authority_cutover_state(tmp_path)
+    assert state["u1_u2_switched"] is True and state["u3_switched"] is True
+    phases = [entry["phase"] for entry in state["phases"]]
+    assert phases[0] == "authority_cutover_started"
+
+def test_failure_restarts_old_services_only_without_an_authority_switch(tmp_path, monkeypatch):
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        upgrade_tool.subprocess, "run",
+        lambda args, **_kwargs: calls.append(tuple(args)) or type("R", (), {"returncode": 0})(),
+    )
+    outcome = upgrade_tool.handle_upgrade_failure(tmp_path, code_switched=False)
+    assert outcome == "old_services_restarted"
+    assert ("systemctl", "start", upgrade_tool.WEB_UNIT) in calls
+    assert ("systemctl", "start", upgrade_tool.WORKER_UNIT) in calls
+
+
+def test_failure_does_not_restart_old_services_after_an_authority_switch(tmp_path, monkeypatch):
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        upgrade_tool.subprocess, "run",
+        lambda args, **_kwargs: calls.append(tuple(args)) or type("R", (), {"returncode": 0})(),
+    )
+    upgrade_tool.mark_authority_cutover_phase(tmp_path, "u1_u2_switched", applied=["U2"])
+    state = upgrade_tool.read_authority_cutover_state(tmp_path)
+    assert state["u1_u2_switched"] is True
+    assert upgrade_tool.authority_switched(state) is True
+
+    outcome = upgrade_tool.handle_upgrade_failure(tmp_path, code_switched=False)
+    assert outcome == "stopped_for_manual_recovery"
+    assert ("systemctl", "stop", upgrade_tool.WORKER_UNIT) in calls
+    assert ("systemctl", "stop", upgrade_tool.WEB_UNIT) in calls
+    assert not any("start" in call for call in calls)

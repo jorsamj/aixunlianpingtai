@@ -3407,6 +3407,72 @@ def run_authority_preflight(data_dir: Path) -> dict:
 AUTHORITY_PROVIDER_ENV = "MATERIAL_STORE_PROVIDER"
 
 
+AUTHORITY_STATE_NAME = "authority_cutover_state.json"
+
+
+def _authority_state_path(data_dir: Path) -> Path:
+    return Path(data_dir) / "migration_center" / AUTHORITY_STATE_NAME
+
+
+def read_authority_cutover_state(data_dir: Path) -> dict:
+    path = _authority_state_path(data_dir)
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"error": "unreadable"}
+    return payload if isinstance(payload, dict) else {"error": "invalid"}
+
+
+def mark_authority_cutover_phase(data_dir: Path, phase: str, **detail) -> None:
+    """Persist one joint-cutover phase so a failure cannot be judged by Git alone."""
+    path = _authority_state_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = read_authority_cutover_state(data_dir)
+    if state.get("error"):
+        state = {"error": state["error"], "phases": []}
+    phases = state.setdefault("phases", [])
+    phases.append({
+        "phase": str(phase),
+        "at": datetime.now(timezone.utc).isoformat(),
+        **detail,
+    })
+    if phase in {"u1_u2_switched", "u3_switched", "code_switched", "services_started"}:
+        state[phase] = True
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def authority_switched(state: Mapping[str, Any] | None) -> bool:
+    payload = dict(state or {})
+    return bool(
+        payload.get("u1_u2_switched")
+        or payload.get("u3_switched")
+        or payload.get("code_switched")
+        or payload.get("services_started")
+    )
+
+
+def handle_upgrade_failure(data_dir: Path, *, code_switched: bool) -> str:
+    """Restore old services only when no authority (and no code) was switched."""
+    state = read_authority_cutover_state(data_dir)
+    if not code_switched and not authority_switched(state):
+        subprocess.run(["systemctl", "start", WEB_UNIT], check=False)
+        subprocess.run(["systemctl", "start", WORKER_UNIT], check=False)
+        return "old_services_restarted"
+    subprocess.run(["systemctl", "stop", WORKER_UNIT], check=False)
+    subprocess.run(["systemctl", "stop", WEB_UNIT], check=False)
+    print(
+        "STOPPED: a joint authority/code switch was already applied; the old "
+        f"services were not restarted. State: {_authority_state_path(data_dir)} "
+        "and the recorded backup must be used for recovery.",
+        file=sys.stderr,
+    )
+    return "stopped_for_manual_recovery"
+
+
 def run_authority_cutover(data_dir: Path, *, operator: str, reason: str) -> dict:
     """Switch U2/U1/U3 authority after the preflight, as one recorded step.
 
@@ -3486,10 +3552,15 @@ def run_authority_cutover(data_dir: Path, *, operator: str, reason: str) -> dict
 
     with psycopg.connect(dsn) as connection:
         u3_revisions = {project_id: revisions(connection, project_id) for project_id in projects}
+    mark_authority_cutover_phase(data_dir, "authority_cutover_started")
     u1_u2 = apply_u1_u2_admission(
         data_dir, projects, dsn=dsn, operator=operator, reason=reason, acknowledge=True,
         preflight_report=preflight, admit_u1=admit_u1, admit_u2=admit_u2,
         connection_factory=psycopg.connect,
+    )
+    mark_authority_cutover_phase(
+        data_dir, "u1_u2_switched", applied=u1_u2.get("applied") or [],
+        failures=u1_u2.get("failures") or [],
     )
     if u1_u2.get("failures"):
         raise UpgradeRefused(
@@ -3501,6 +3572,7 @@ def run_authority_cutover(data_dir: Path, *, operator: str, reason: str) -> dict
         preflight_report=preflight, business_report=business,
         revisions=u3_revisions,
     )
+    mark_authority_cutover_phase(data_dir, "u3_switched", admitted=u3.get("admitted") or [])
     return {"U1_U2": u1_u2, "U3": u3}
 
 
@@ -3645,6 +3717,7 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                 f"task={migration['task_id']} "
                 f"report={migration['report_path']}"
             )
+        mark_authority_cutover_phase(data_dir, "backup_recorded")
         if authority_preflight:
             preflight = run_authority_preflight(data_dir)
             print(
@@ -3666,6 +3739,7 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                 + json.dumps({"stages": sorted(cutover)}, ensure_ascii=False, sort_keys=True)
             )
         command("git", "merge", "--ff-only", target, cwd=repo)
+        mark_authority_cutover_phase(data_dir, "code_switched", target=target)
         switched = True
         changed = restore_tracked_code_modes(repo)
         print(f"Code permissions normalized: {changed} tracked files.")
@@ -3681,6 +3755,7 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
         command("systemctl", "start", WEB_UNIT)
         health = wait_web_health()
         command("systemctl", "start", WORKER_UNIT)
+        mark_authority_cutover_phase(data_dir, "services_started", target=target)
         time.sleep(2)
         if command("systemctl", "is-active", WORKER_UNIT) != "active":
             raise UpgradeRefused("WORKER_NOT_ACTIVE_AFTER_UPGRADE")
@@ -3733,14 +3808,8 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                     )
             except Exception:  # noqa: BLE001 - never mask the original failure
                 pass
-        if not switched:
-            # No code was switched; restore the previous running services.
-            subprocess.run(["systemctl", "start", WEB_UNIT], check=False)
-            subprocess.run(["systemctl", "start", WORKER_UNIT], check=False)
-        else:
-            # Never silently revert code against potentially migrated business state.
-            subprocess.run(["systemctl", "stop", WORKER_UNIT], check=False)
-            subprocess.run(["systemctl", "stop", WEB_UNIT], check=False)
+        outcome = handle_upgrade_failure(data_dir, code_switched=switched)
+        if outcome == "stopped_for_manual_recovery":
             backup_note = (
                 f" Pre-upgrade backup: {backup['backup_dir']}"
                 if backup is not None else ""
