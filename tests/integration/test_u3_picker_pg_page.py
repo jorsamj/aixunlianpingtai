@@ -116,3 +116,28 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
         assert {item["id"] for item in page["items"]} == {"m2", "m3"}
     finally:
         _cleanup()
+
+def test_selection_context_reads_admitted_provider_revisions(tmp_path, monkeypatch):
+    from platform_core.material_repository import write_material_store_admission
+    from platform_core.training_selection_reference import selection_context
+
+    data = tmp_path / "data"
+    project = data / "projects" / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "ctx1", "original_name": "x.jpg", "object_key": "uploads/x.jpg"})
+        write_material_store_admission(project, dsn=DSN, operator="ops", reason="test")
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        context = selection_context(
+            data, PROJECT_ID, {"algorithm_asset_id": "alg-1"}, "train",
+        )
+        assert context["revisions"][0] == str(materials.current_revision())
+        assert context["revisions"][0] != "0"
+    finally:
+        _cleanup()

@@ -189,21 +189,22 @@ def read_selection(data_dir,reference,context,*,required_scope=None):
 
 
 def selection_context(data_dir,project_id,payload,role='train'):
-    from .material_repository import MaterialRepository
-    from .annotation_repository import AnnotationRepository
+    from .annotation_repository import open_annotation_repository
+    from .material_repository import open_material_repository
+    from .negative_pool import open_negative_pool
     from .training_material_usage import TrainingMaterialUsage
-    from .negative_pool import NegativePool
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',str(project_id)):raise ValueError('invalid project identity')
     if role not in {'train','validation','test'}:raise ValueError('invalid selection role')
-    materials=MaterialRepository(Path(data_dir)/'projects'/str(project_id))
-    annotations=AnnotationRepository(materials.project_path)
+    project_path = Path(data_dir)/'projects'/str(project_id)
+    materials=open_material_repository(project_path)
+    annotations=open_annotation_repository(project_path)
     contract={key:str(payload.get(key) or '') for key in ('base_version_id','framework')}
     legacy_contract={**contract,'train_labels':sorted(set(payload.get('train_labels') or []))}
     return {'project_id':str(project_id),'algorithm_id':str(payload.get('algorithm_asset_id') or ''),
         'role':role,'history_policy':str(payload.get('history_policy') or 'new_for_algorithm'),
         'revisions':[str(materials.current_revision()),str(annotations.current_revision()),
             str(TrainingMaterialUsage(Path(data_dir)/'task_runtime'/'tasks.sqlite3').read_revision()),
-            str(NegativePool(materials).revision()),str(annotations.task_negative_confirmation_revision())],
+            str(open_negative_pool(materials).revision()),str(annotations.task_negative_confirmation_revision())],
         'contract':hashlib.sha256(json.dumps(contract,sort_keys=True).encode()).hexdigest(),
         # v2: ordinary fixed-ID selections must survive choosing task labels
         # *after* the picker closes. Role-filtered selections remain label-bound.
