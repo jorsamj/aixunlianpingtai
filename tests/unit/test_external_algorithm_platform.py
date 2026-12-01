@@ -3985,7 +3985,8 @@ def test_version_qualification_dies_when_the_pt_is_withdrawn():
                  "download_status": "DOWNLOADED", "pretrained_ready": True}]
     merged = _merge_remote_weight_state([], existing)
     invalidation = _version_qualification_invalidation(version, merged)
-    assert invalidation["qualification_invalidated_reason"] == "remote_weight_withdrawn"
+    assert invalidation["qualification_invalidated_reason"] == "remote_weight_unobserved"
+    assert invalidation["qualification_recoverable"] is True
 
 
 def test_an_invalidated_pt_cannot_be_chosen_as_a_conversion_source(tmp_path):
