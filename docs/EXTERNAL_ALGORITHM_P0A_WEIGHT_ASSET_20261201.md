@@ -321,3 +321,32 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
   - `unorderable_version_ids`：无业务版本号的历史行只报告，不阻断已能确定的最新版本。
 - 定向：4 条测试（无历史、最新外部 PT 可用、最新 PT 未就绪则阻断且不回退、本地更新版本优先）全部通过。
 - 未验证：真实新畅联版本号格式；前端尚未消费该接口（B3 处理）。
+
+### B0 补充审计（UNOBSERVED 语义）—— 已修复
+
+- 根因：`_merge_remote_weight_state()` 把「本次快照未出现」一律标为 `UNOBSERVED`，B0 又把
+  `UNOBSERVED` 记为 `remote_weight_withdrawn`（永久撤销语义）。同步分页截断或部分读取时，
+  一次不完整快照就会被当成远端撤销。
+- 修复：新增 `snapshot_complete` 形参，由 `sync_external_history()` 用真实证据传入
+  （`snapshot_complete=not truncated`）。不完整快照不再改 `remote_visibility`，只记
+  `remote_snapshot_incomplete=True`；只有完整快照缺席才标 `UNOBSERVED` + `remote_unobserved_at`。
+- 语义调整：`UNOBSERVED` 的失效原因改为 `remote_weight_unobserved` 并带
+  `qualification_recoverable=True`——阻断新的使用，但保留安全证据，须重新下载/验证后才能恢复，
+  不会因一次缺席永久判死。
+- 事务一致性（B0-2）：Weight 数组与版本字段在同一次 `patch_version()` 的单一事务内提交，
+  SQLite/PostgreSQL 走同一 Repository 合同；训练准入读取提交后的版本快照。
+- 资格恢复（B0-3）：`pretrained_ready` 仍只由「远端摘要 + 文件校验 + OSS 归档 + `verify_checkpoint_bytes()`/
+  沙箱」共同赋予，同步成功本身不会恢复资格。
+- 历史兼容（B0-4）：缺 `model_origin` 的历史版本不会被隐藏；转换源识别回退到
+  `source_type`/`pretrained_eligible`，但准入仍要求 `pretrained_ready`，不放宽历史 PT。
+
+### B3-1 冻结载荷的三身份分离 —— 已完成
+
+- 抽出纯函数 `resolve_base_from_versions(versions)`，`resolve_training_base()` 与训练创建共用同一权威解析。
+- `build_training_create_payload()` 现在同时写入：`reference_version_id`（创建时 CAS 期望）、
+  `base_version_id`（请求实际选择）、`effective_base_version_id` 与 `base_resolution`
+  （latest / latest_trainable / blocked_reason / latest_block_detail）。三者互不覆盖。
+- 定向：`tests/unit/test_training_create_payload.py` 2 条；合并回归 282 passed / 3 skipped。
+
+未完成：B3-2 前端消费 `base-resolution`、B3-3 历史 PT 标签继承验证、B4 版本编号与发布映射、
+B5 15 项验收矩阵、P0-C C1–C4、D0 只读设计。
