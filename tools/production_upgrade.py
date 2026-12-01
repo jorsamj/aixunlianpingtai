@@ -3744,6 +3744,25 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                 f"task={migration['task_id']} "
                 f"report={migration['report_path']}"
             )
+        if authority_cutover and backup_dir is not None:
+            # The pre-stop backup can span several databases at different
+            # instants. Once Web/Worker are stopped and idleness was re-proven,
+            # take a final consistency-boundary snapshot for the cutover.
+            final_backup = create_data_backup(
+                data_dir, Path(backup_dir) / "post-stop",
+                previous_sha=previous, target_sha=target, repo=repo,
+                force_idle=force_idle,
+            )
+            mark_authority_cutover_phase(
+                data_dir, "final_backup_recorded",
+                backup_dir=final_backup["backup_dir"],
+                manifest_sha256=final_backup["manifest_sha256"],
+            )
+            print(
+                "FINAL BACKUP (services stopped): "
+                f"{final_backup['backup_dir']} "
+                f"manifest={final_backup['manifest_sha256'][:12]}"
+            )
         mark_authority_cutover_phase(data_dir, "backup_recorded")
         if authority_preflight:
             preflight = run_authority_preflight(data_dir)
