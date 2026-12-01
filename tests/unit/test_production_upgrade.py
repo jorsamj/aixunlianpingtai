@@ -918,3 +918,78 @@ def test_failure_does_not_restart_old_services_after_an_authority_switch(tmp_pat
     assert ("systemctl", "stop", upgrade_tool.WORKER_UNIT) in calls
     assert ("systemctl", "stop", upgrade_tool.WEB_UNIT) in calls
     assert not any("start" in call for call in calls)
+
+def test_candidate_cutover_runs_both_stages_and_persists_phases(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    worktree = tmp_path / "worktree"
+    (worktree / "tools").mkdir(parents=True)
+    (worktree / "tools" / "authority_cutover.py").write_text("", encoding="utf-8")
+
+    @contextmanager
+    def fake_worktree(_repo, _target):
+        yield worktree
+
+    monkeypatch.setattr(upgrade_tool, "candidate_worktree", fake_worktree)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        if "--admit-u1-u2" in argv:
+            return SimpleNamespace(
+                returncode=0,
+                stdout='{"admission":{"applied":[{"stage":"U2"}],"failures":[]}}',
+                stderr="",
+            )
+        return SimpleNamespace(
+            returncode=0, stdout='{"ready":true,"applied":[{"project_id":"p1"}]}', stderr="",
+        )
+
+    monkeypatch.setattr(upgrade_tool.subprocess, "run", fake_run)
+    data_dir = tmp_path / "data"
+    result = upgrade_tool.run_authority_cutover_via_candidate(
+        tmp_path, "a" * 40, data_dir, operator="ops", reason="migration",
+    )
+    assert len(calls) == 2
+    assert "--admit-u1-u2" in calls[0] and "--acknowledge" in calls[0]
+    assert "--apply" in calls[1]
+    assert result["U3"]["applied"] == [{"project_id": "p1"}]
+    state = upgrade_tool.read_authority_cutover_state(data_dir)
+    assert state["u1_u2_switched"] is True and state["u3_switched"] is True
+
+
+def test_candidate_cutover_stops_after_a_failed_u1_u2_stage(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    worktree = tmp_path / "worktree"
+    (worktree / "tools").mkdir(parents=True)
+    (worktree / "tools" / "authority_cutover.py").write_text("", encoding="utf-8")
+
+    @contextmanager
+    def fake_worktree(_repo, _target):
+        yield worktree
+
+    monkeypatch.setattr(upgrade_tool, "candidate_worktree", fake_worktree)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(
+            returncode=0,
+            stdout='{"admission":{"applied":[],"failures":[{"stage":"U2","error":"boom"}]}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(upgrade_tool.subprocess, "run", fake_run)
+    data_dir = tmp_path / "data"
+    with pytest.raises(UpgradeRefused, match="U1_U2_CUTOVER_FAILED"):
+        upgrade_tool.run_authority_cutover_via_candidate(
+            tmp_path, "a" * 40, data_dir, operator="ops", reason="migration",
+        )
+    assert len(calls) == 1
+    state = upgrade_tool.read_authority_cutover_state(data_dir)
+    assert not state.get("u1_u2_switched")
+    assert not state.get("u3_switched")
+    assert any(phase["phase"] == "u1_u2_failed" for phase in state["phases"])

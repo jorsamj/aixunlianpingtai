@@ -3603,6 +3603,71 @@ def run_authority_cutover(data_dir: Path, *, operator: str, reason: str) -> dict
     return {"U1_U2": u1_u2, "U3": u3}
 
 
+def _candidate_authority_cli(repo: Path, target: str, data_dir: Path, args: list[str], *, timeout: float = 1800.0) -> dict:
+    """Run the candidate's authority CLI so the switch uses target code, not the running one."""
+    with candidate_worktree(repo, target) as worktree:
+        script = Path(worktree) / "tools" / "authority_cutover.py"
+        if not script.is_file():
+            raise UpgradeRefused("CANDIDATE_AUTHORITY_CLI_MISSING: the candidate has no authority_cutover.py")
+        try:
+            completed = subprocess.run(
+                [sys.executable, str(script), "--data-dir", str(data_dir), *args],
+                cwd=str(worktree), env={**os.environ},
+                capture_output=True, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise UpgradeRefused("CANDIDATE_AUTHORITY_TIMEOUT") from error
+    payload = None
+    for line in reversed((completed.stdout or "").splitlines()):
+        candidate = line.strip()
+        if not candidate.startswith("{"):
+            continue
+        try:
+            payload = json.loads(candidate)
+        except ValueError:
+            continue
+        break
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()[-1200:]
+        raise UpgradeRefused("CANDIDATE_AUTHORITY_FAILED: " + detail)
+    if not isinstance(payload, dict):
+        raise UpgradeRefused("CANDIDATE_AUTHORITY_NO_REPORT: the candidate printed no JSON report")
+    return payload
+
+
+def run_authority_cutover_via_candidate(
+    repo: Path, target: str, data_dir: Path, *, operator: str, reason: str,
+) -> dict:
+    """Switch authority with the exact candidate implementation and persist phases."""
+    if not str(operator or "").strip() or not str(reason or "").strip():
+        raise UpgradeRefused("AUTHORITY_CUTOVER_AUDIT_REQUIRED: --authority-operator and --authority-reason")
+    mark_authority_cutover_phase(data_dir, "authority_cutover_started", target=target)
+    u1_u2 = _candidate_authority_cli(
+        repo, target, data_dir,
+        ["--admit-u1-u2", "--acknowledge", "--operator", operator, "--reason", reason],
+    )
+    admission = u1_u2.get("admission") or {}
+    if admission.get("failures"):
+        mark_authority_cutover_phase(data_dir, "u1_u2_failed", failures=admission.get("failures"))
+        raise UpgradeRefused(
+            "AUTHORITY_U1_U2_CUTOVER_FAILED: "
+            + json.dumps(admission.get("failures"), ensure_ascii=False, sort_keys=True)[:2000]
+        )
+    mark_authority_cutover_phase(data_dir, "u1_u2_switched", applied=admission.get("applied") or [])
+    u3 = _candidate_authority_cli(
+        repo, target, data_dir,
+        ["--apply", "--acknowledge", "--operator", operator, "--reason", reason],
+    )
+    if u3.get("apply_error") or not u3.get("applied"):
+        mark_authority_cutover_phase(data_dir, "u3_failed", report=u3)
+        raise UpgradeRefused(
+            "AUTHORITY_U3_CUTOVER_FAILED: "
+            + json.dumps(u3, ensure_ascii=False, sort_keys=True)[:2000]
+        )
+    mark_authority_cutover_phase(data_dir, "u3_switched", admitted=u3.get("applied") or [])
+    return {"U1_U2": u1_u2, "U3": u3}
+
+
 def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             acknowledge_no_backup: bool,
             backup_dir: Path | None = None,
@@ -3777,8 +3842,9 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                     + json.dumps(preflight, ensure_ascii=False, sort_keys=True)[:2000]
                 )
         if authority_cutover:
-            cutover = run_authority_cutover(
-                data_dir, operator=authority_operator, reason=authority_reason,
+            cutover = run_authority_cutover_via_candidate(
+                repo, target, data_dir,
+                operator=authority_operator, reason=authority_reason,
             )
             print(
                 "AUTHORITY CUTOVER: "
