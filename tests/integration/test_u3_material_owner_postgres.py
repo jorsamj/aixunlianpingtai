@@ -164,3 +164,47 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert repository.current_revision() >= 2
     finally:
         _cleanup()
+
+def test_task_input_admission_rejects_changed_and_deleting_material(tmp_path):
+    from platform_core.material_repository import (
+        DATASET_DELETE_CLAIM_FIELD, MATERIAL_BATCH_DELETE_CLAIM_FIELD,
+        MaterialTaskInputConflictError,
+    )
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        repository = PostgresMaterialRepository(project, DSN)
+        row = {
+            "id": "m1", "object_key": "uploads/m1.jpg", "original_name": "fire.jpg",
+            "processing_status": "processed", "storage_source_id": "src-1",
+            "size_bytes": 10, "content_sha256": "a" * 64, "split": "train",
+        }
+        repository.upsert_many([row])
+        expected = {
+            "image_id": "m1", "storage_source_id": "src-1",
+            "object_key": "uploads/m1.jpg", "size_bytes": 10,
+            "content_sha256": "a" * 64,
+        }
+        repository.assert_task_input_admission(["m1"], expected_inputs=[expected])
+
+        with pytest.raises(MaterialTaskInputConflictError) as changed:
+            repository.assert_task_input_admission(
+                ["m1"], expected_inputs=[{**expected, "content_sha256": "b" * 64}],
+            )
+        assert changed.value.code == "MATERIAL_INPUT_IDENTITY_CHANGED"
+
+        with pytest.raises(MaterialTaskInputConflictError) as missing:
+            repository.assert_task_input_admission(["absent"])
+        assert missing.value.code == "MATERIAL_INPUT_UNAVAILABLE"
+
+        repository.patch({"m1": {MATERIAL_BATCH_DELETE_CLAIM_FIELD: {"job": "delete-1"}}})
+        with pytest.raises(MaterialTaskInputConflictError) as deleting:
+            repository.assert_task_input_admission(["m1"])
+        assert deleting.value.code == "MATERIAL_DELETE_IN_PROGRESS"
+    finally:
+        _cleanup()
