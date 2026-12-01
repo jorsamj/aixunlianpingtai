@@ -1160,3 +1160,13 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - 本地证据：6 个真实 PG 合同文件 **10 passed**；关键单测/API **86 passed, 1 skipped**；SQLite 回归 **95 passed**。
 - GitHub CI：`65135572` 的 Storage Cache Governance 仍 `queued`；本 SHA（a1a1d37b）刚推送，状态 `CI_PENDING`，无通过证据。
 - 未完成：审核范围计划/部分审核端点的 PG HTTP 验证；`picker_authority=False`，正式 `--apply` 保持关闭；20k/200k 规模与联合切换演练、A800 现场升级/回滚为 `NOT_VERIFIED` / `HARDWARE_PENDING`。
+
+### 2026-12-01 PG 业务闭环整改（第二轮预算，起点 6c2a8b5e）
+
+已推送：`78839a1c`（训练兼容/负样本/迁移整改）、`7a0bbe7b`（联合切换阶段状态）、`b39e1ae6`（Provider 身份）、`a15c1179`（候选 SHA 执行 cutover）、`c01ef8a4`（训练准备/冻结/标签 Provider）。
+
+- 训练兼容性、训练标签、训练准备/冻结、Picker API 的素材/GT/负样本构造已全部走 Provider 工厂；负样本池成员变更按项目 revision 行串行化；迁移对 corrupt/unknown 权威 fail-closed 且检查 U1/U2；升级联合切换阶段持久化、失败不再仅凭 Git 重启旧服务、Web/Worker 校验同一目标库指纹、cutover 使用候选 worktree 实现、cutover 前补 post-stop 最终备份。
+- Picker PG：image_ids 与 usage_image_ids 为独立 AND（空集=无素材），role_page 仅保留 id/role/created_at 并按可见页水合。
+- 本地证据：训练请求 API **74 passed/2 skipped**；production upgrade **32 passed/1 skipped**；迁移 27 passed；PG 合同 10 passed（含 HTTP page/ids/labels/summary/freeze/membership）。
+- CI：`6c2a8b5e` 的 Storage Cache Governance 已由用户核验通过；本阶段新 SHA 的 CI 未查询（`CI_PENDING`）。
+- 未开放：`picker_authority=False`（审核范围计划/ZIP 固定切分尚未 HTTP 级 PG 验证）；20k/30k 与 200k 规模、U1/U2/U3 联合切换演练未执行。
