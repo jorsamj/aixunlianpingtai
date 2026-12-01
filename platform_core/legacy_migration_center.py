@@ -177,11 +177,34 @@ def project_pg_authority(project_dir: str | Path) -> bool:
     return bool(record and str(record.get("provider") or "") == "postgresql")
 
 
+def migration_states(data_dir: str | Path) -> dict[str, dict[str, str]]:
+    """Per-project migration/takeover state from the newest readable checkpoint."""
+    root = Path(data_dir) / "migration_center" / "checkpoints"
+    states: dict[str, dict[str, str]] = {}
+    if not root.is_dir():
+        return states
+    for path in sorted(root.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        task_id = str(payload.get("task_id") or path.stem)
+        protected = payload.get("authority_protected") or []
+        for project_id in protected:
+            states.setdefault(str(project_id), {"state": "protected", "task_id": task_id})
+        for project_id in (payload.get("failed") or {}):
+            states.setdefault(str(project_id), {"state": "failed", "task_id": task_id})
+        for project_id in (payload.get("completed") or {}):
+            states.setdefault(str(project_id), {"state": "completed", "task_id": task_id})
+    return states
+
+
 def scan(data_dir: str | Path) -> dict[str, Any]:
     data = Path(data_dir)
     projects_root = data / "projects"
     projects: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
+    states = migration_states(data)
     if projects_root.is_dir():
         for project_dir in sorted(projects_root.iterdir())[:MAX_PROJECTS]:
             if not project_dir.is_dir():
@@ -227,6 +250,7 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
                 "error": error_text,
                 "counts": counts,
                 "has_data": bool(counts),
+                "migration": states.get(project_id, {"state": "pending", "task_id": ""}),
             })
     storage = {"status": "ABSENT", "source_count": 0}
     storage_path = data / "storage" / "storage_sources.sqlite3"

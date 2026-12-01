@@ -207,3 +207,27 @@ def test_scan_distinguishes_missing_and_unreadable_owners(tmp_path: Path):
     assert rows["broken"]["status"] == "UNREADABLE"
     assert rows["broken"]["owner"] is True
     assert rows["broken"]["error"]
+
+def test_scan_reports_migration_and_takeover_state(tmp_path: Path):
+    import json as _json
+
+    from platform_core.legacy_migration_center import scan
+
+    data = tmp_path / "data"
+    for project in ("done", "failed", "protected", "pending"):
+        (data / "projects" / project).mkdir(parents=True)
+    checkpoints = data / "migration_center" / "checkpoints"
+    checkpoints.mkdir(parents=True)
+    (checkpoints / "m1.json").write_text(_json.dumps({
+        "task_id": "m1",
+        "completed": {"done": {"verified": True}},
+        "failed": {"failed": "boom"},
+        "authority_protected": ["protected"],
+    }), encoding="utf-8")
+
+    rows = {row["project_id"]: row for row in scan(data)["projects"]}
+    assert rows["done"]["migration"]["state"] == "completed"
+    assert rows["failed"]["migration"]["state"] == "failed"
+    assert rows["protected"]["migration"]["state"] == "protected"
+    assert rows["pending"]["migration"]["state"] == "pending"
+    assert rows["done"]["migration"]["task_id"] == "m1"
