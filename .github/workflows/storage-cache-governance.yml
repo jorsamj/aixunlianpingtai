@@ -400,7 +400,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --disable-pip-version-check \
-            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML
+            pytest "psycopg[binary]" filelock requests Pillow starlette psutil PyYAML fastapi httpx
+
+      - name: 20k/30k real TrainingPrepare handler freeze (PostgreSQL owners)
+        env:
+          U3_SCALE_FULL_FREEZE: '1'
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            --confcutdir=tests/api \
+            tests/api/test_training_request.py \
+            -k "full_input_freeze_scale_real_handler_run"
 
       - name: 20k PostgreSQL picker/freeze scale
         env:

@@ -2442,13 +2442,24 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     if batch_size > 100 and os.environ.get('U3_SCALE_FULL_FREEZE') != '1':
         pytest.skip('20k/30k full freeze requires U3_SCALE_FULL_FREEZE=1 on GitHub CI')
     import app as platform
-    from platform_core.annotation_repository import AnnotationRepository
-    from platform_core.material_repository import MaterialRepository
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.material_repository import open_material_repository, write_material_store_admission
+    from platform_core.negative_pool import open_negative_pool
     from platform_core.remote_training_tasks import TrainingPrepareHandler
     from platform_core.task_runtime import TaskKind, WorkerContext
 
     project_id, _seed = seeded_project
     project = platform.project_dir(project_id)
+    if batch_size > 100:
+        dsn = os.environ.get('MC_TEST_POSTGRES_DSN', '').strip()
+        assert dsn, 'the 20k/30k freeze requires MC_TEST_POSTGRES_DSN'
+        from platform_core.u3_shadow import ensure_schema
+        with __import__('psycopg').connect(dsn) as connection:
+            ensure_schema(connection)
+            connection.commit()
+        write_material_store_admission(project, dsn=dsn, operator='scale', reason='full-freeze')
+        monkeypatch.setenv('MATERIAL_STORE_PROVIDER', 'postgresql')
+        monkeypatch.setenv('MC_MATERIAL_POSTGRES_DSN', dsn)
     upload_root = project / 'uploads'
     upload_root.mkdir(parents=True, exist_ok=True)
     rows, images = [], []
@@ -2467,7 +2478,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
         })
         images.append(image_id)
     assert len({row['content_sha256'] for row in rows}) == batch_size + 2
-    MaterialRepository(project).upsert_many(rows)
+    open_material_repository(project).upsert_many(rows)
     negative_ids = set(images[-5:-3])
     annotation_rows = [
         {'image_id': image_id,
@@ -2476,7 +2487,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
          'boxes': [] if image_id in negative_ids else [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
         for image_id in images
     ]
-    annotation_repository = AnnotationRepository(project)
+    annotation_repository = open_annotation_repository(project)
     for offset in range(0, len(annotation_rows), 500):
         annotation_repository.upsert_many(annotation_rows[offset:offset + 500])
     duplicate_id = images[-1:]
@@ -2489,18 +2500,17 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     )
     assert algorithm.status_code == 200, algorithm.text
     algorithm_id = algorithm.json()['algorithm']['id']
-    from platform_core.negative_pool import NegativePool
     from platform_core.training_label_tasks import task_negative_context, task_negative_identity
     contract = {'algorithm_id': algorithm_id, 'effective_label_codes': ['fire'], 'task_negative_confirmations': []}
-    annotations = AnnotationRepository(project)
-    materials = MaterialRepository(project)
+    annotations = open_annotation_repository(project)
+    materials = open_material_repository(project)
     annotations.confirm_task_negatives(
         task_negative_context(contract),
         [task_negative_identity({**annotations.get(image_id), 'content_sha256': materials.get(image_id)['content_sha256'], 'id': image_id}, contract)
          for image_id in negative_ids],
         {'actor_id': 'scale-freeze'},
     )
-    NegativePool(materials).members(sorted(negative_ids), action='add', algorithm_id=algorithm_id, require_empty_gt=True)
+    open_negative_pool(materials).members(sorted(negative_ids), action='add', algorithm_id=algorithm_id, require_empty_gt=True)
     task_id = 'train_' + hashlib.sha256(f'full-freeze-{batch_size}'.encode()).hexdigest()[:24]
     request = {
         'task_id': task_id, 'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
@@ -2527,8 +2537,8 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
         'original_train_image_ids': [*pool_ids, *excluded_ids],
         'original_test_image_ids': list(test_ids),
         'excluded_image_ids': list(excluded_ids),
-        'material_revision': MaterialRepository(project).current_revision(),
-        'annotation_revision': AnnotationRepository(project).current_revision(),
+        'material_revision': open_material_repository(project).current_revision(),
+        'annotation_revision': open_annotation_repository(project).current_revision(),
     }
     started = client.post(f'/api/v12/projects/{project_id}/train/start', json=request)
     assert started.status_code == 202, started.text
