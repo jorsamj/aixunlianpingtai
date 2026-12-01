@@ -2852,23 +2852,23 @@ def unique_algorithm_version_name(
     raise RuntimeError("cannot allocate a unique algorithm version name")
 
 
-def finalization_cas_expectation(payload: Mapping[str, Any], job: Mapping[str, Any]) -> str | None:
-    """The version this task must still see as current when it archives.
+def finalization_cas_state(
+    payload: Mapping[str, Any], job: Mapping[str, Any],
+) -> tuple[str, str | None]:
+    """The CAS expectation of one archive, with its evidence state.
 
-    ``reference_version_id`` is the creation-time observation of the algorithm's
-    current version; ``base_version_id`` is the model actually trained from. They
-    are different identities: an external base may be newer than the local current
-    pointer, and the archive must not demand that two different versions match.
-
-    Legacy tasks written before the reference fence existed fall back to the base
-    identity (their old behaviour). An explicit empty reference means "the
-    algorithm had no current version at creation", which keeps its own CAS rule
-    and is never treated as "no check".
+    ``explicit`` means the creation-time fence really recorded
+    ``reference_version_id`` (``None`` = "the algorithm had no current version at
+    creation"). ``absent`` means the payload predates the fence: there is no
+    evidence of what the algorithm looked like, so the archive must fail closed
+    instead of guessing from ``base_version_id``.
     """
-    reference = payload.get("reference_version_id")
-    if isinstance(reference, str):
-        return reference.strip() or None
-    return str(job.get("base_version_id") or payload.get("base_version_id") or "").strip() or None
+    if "reference_version_id" in payload:
+        reference = payload.get("reference_version_id")
+        if isinstance(reference, str):
+            return "explicit", reference.strip() or None
+        return "absent", None
+    return "absent", None
 
 
 def _training_finalization_existing_version(
@@ -2877,6 +2877,7 @@ def _training_finalization_existing_version(
     task_id: str,
     expected_base_version_id: str | None,
     framework: str,
+    cas_evidence: str = "explicit",
 ) -> Mapping[str, Any] | None:
     """Fence stale local iteration commits and make post-attach recovery idempotent."""
     task_value = str(task_id or "").strip()
@@ -2891,6 +2892,13 @@ def _training_finalization_existing_version(
     if existing is not None:
         return existing
 
+    if cas_evidence != "explicit":
+        # A legacy task body may still be archived idempotently (handled above by
+        # the task-id short circuit), but a new commit must not guess a pointer.
+        raise RuntimeError(
+            "TRAINING_CAS_EVIDENCE_MISSING: task predates the reference fence; "
+            "the archive cannot prove which current version it was based on"
+        )
     expected = str(expected_base_version_id or "").strip()
     current = str(
         resolve_current_version_id(
@@ -3028,12 +3036,13 @@ class TrainingHandler:
             raise RuntimeError("completed training algorithm no longer exists")
         framework = str(payload.get("framework") or "ultralytics").strip().lower()
         # CAS identity is the creation-time reference, not the training base.
-        cas_expectation = finalization_cas_expectation(payload, job)
+        cas_evidence, cas_expectation = finalization_cas_state(payload, job)
         existing_task_version = _training_finalization_existing_version(
             algorithm,
             task_id=context.task.task_id,
             expected_base_version_id=cas_expectation,
             framework=framework,
+            cas_evidence=cas_evidence,
         )
         if existing_task_version is not None:
             existing_snapshot_id = str(existing_task_version.get("snapshot_id") or "").strip()

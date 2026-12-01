@@ -953,7 +953,7 @@ class AlgorithmSqlStore:
                     algorithm_row["current_version_id"] or ""
                 ).strip()
                 if expected:
-                    if persisted_current and persisted_current != expected:
+                    if expected != persisted_current:
                         raise PlatformError(
                             "ALGORITHM_VERSION_CONFLICT",
                             "算法当前版本已经发生变化",
@@ -981,7 +981,7 @@ class AlgorithmSqlStore:
                         "WHERE algorithm_id=? LIMIT 1",
                         (algorithm_id,),
                     ).fetchone()
-                    if persisted_current or any_version is not None:
+                    if persisted_current:
                         actual = persisted_current or "<legacy-inferred>"
                         raise PlatformError(
                             "ALGORITHM_VERSION_CONFLICT",

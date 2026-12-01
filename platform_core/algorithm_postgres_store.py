@@ -1945,7 +1945,7 @@ class PostgresAlgorithmRepository:
                     return _PROJECTION._version_from_row(dict(duplicate))
             persisted_current = str(algorithm_row["current_version_id"] or "").strip()
             if expected:
-                if persisted_current and persisted_current != expected:
+                if expected != persisted_current:
                     raise PlatformError(
                         "ALGORITHM_VERSION_CONFLICT", "算法当前版本已经发生变化",
                         f"训练任务基于 {expected}，当前实际版本为 {persisted_current}。",
@@ -1969,7 +1969,7 @@ class PostgresAlgorithmRepository:
                     "WHERE project_id=%s AND algorithm_id=%s LIMIT 1",
                     (self.project_id, algorithm_id),
                 )
-                if persisted_current or cursor.fetchone() is not None:
+                if persisted_current:
                     actual = persisted_current or "<legacy-inferred>"
                     raise PlatformError(
                         "ALGORITHM_VERSION_CONFLICT", "首训任务的算法版本状态已经变化",
