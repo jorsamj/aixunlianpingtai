@@ -803,3 +803,73 @@ def test_authority_cutover_refuses_when_services_do_not_select_postgres(tmp_path
     monkeypatch.setattr(cutover, "business_capability_report", lambda: {"ready": True, "checks": {}})
     with pytest.raises(UpgradeRefused, match="SERVICE_PROVIDER_NOT_READY"):
         upgrade_tool.run_authority_cutover(tmp_path, operator="ops", reason="migration")
+
+def test_authority_cutover_switches_u1_u2_then_u3_with_evidence(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("MC_AUTHORITY_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+    monkeypatch.setattr(upgrade_tool, "run_authority_preflight", lambda _data: {"ready": True})
+    monkeypatch.setattr(upgrade_tool, "service_provider_report", lambda: {"ok": True, "units": {}})
+
+    (tmp_path / "projects" / "p1").mkdir(parents=True)
+    (tmp_path / "projects" / "p1" / "algorithms.sqlite3").write_bytes(b"")
+
+    import platform_core.algorithm_cutover as algorithm_cutover
+    import platform_core.authority_cutover as cutover
+    import platform_core.legacy_migration_center as migration_center
+    import platform_core.storage_source_cutover as storage_cutover
+
+    monkeypatch.setattr(cutover, "business_capability_report", lambda: {"ready": True, "checks": {}})
+    monkeypatch.setattr(algorithm_cutover, "cutover_status", lambda *_a, **_k: {"writer_generation": 0})
+    monkeypatch.setattr(algorithm_cutover, "admit_cutover", lambda *_a, **_k: {"admitted": True})
+    monkeypatch.setattr(storage_cutover, "admit_cutover", lambda *_a, **_k: {"admitted": True})
+    monkeypatch.setattr(migration_center, "target_still_matches", lambda *_a, **_k: True)
+
+    calls: list[str] = []
+
+    def fake_u1_u2(*_args, **kwargs):
+        calls.append("U1_U2")
+        assert kwargs["acknowledge"] is True
+        return {"applied": [{"stage": "U2"}], "failures": []}
+
+    def fake_u3(*_args, **kwargs):
+        calls.append("U3")
+        assert kwargs["business_report"]["ready"] is True
+        return {"admitted": [{"project_id": "p1"}], "evidence": "u3.json"}
+
+    monkeypatch.setattr(cutover, "apply_u1_u2_admission", fake_u1_u2)
+    monkeypatch.setattr(cutover, "apply_u3_admission", fake_u3)
+
+    class _Cursor:
+        def execute(self, *_args, **_kwargs):
+            return None
+
+        def fetchall(self):
+            return [("materials", 0)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Connection:
+        def cursor(self, *_args, **_kwargs):
+            return _Cursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda *_a, **_k: _Connection()))
+
+    result = upgrade_tool.run_authority_cutover(
+        tmp_path, operator="ops", reason="A800 migration",
+    )
+    assert calls == ["U1_U2", "U3"]
+    assert result["U3"]["admitted"] == [{"project_id": "p1"}]
