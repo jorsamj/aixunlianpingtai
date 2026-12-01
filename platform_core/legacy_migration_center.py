@@ -362,6 +362,9 @@ def migrate(
     with psycopg.connect(dsn) as connection:
         ensure_schema(connection)
         ensure_algorithm_schema(connection, allow_upgrade=True)
+        # Schema DDL opens a transaction; the snapshot import requires an idle
+        # connection (no implicit transaction) before it starts.
+        connection.commit()
         storage_result = None
         if storage_path.is_file():
             try:
@@ -433,6 +436,10 @@ def migrate(
                 if u3_owner:
                     snapshot = export_project_snapshot(project_dir, project_id)
                     result = import_project_snapshot(connection, snapshot, mode="full")
+                    # The target snapshot/read guards require no open transaction;
+                    # the import commits its own writes, but a driver-level
+                    # transaction may still be pending here.
+                    connection.commit()
                     target = read_target_snapshot(connection, project_id)
                     comparison = reconcile(snapshot, target)
                     if comparison.get("same") is not True:

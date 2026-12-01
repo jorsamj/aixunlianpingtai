@@ -1,0 +1,139 @@
+﻿"""Joint U3 migration → admission → business read/write → rollback (isolated PG)."""
+from __future__ import annotations
+
+import importlib
+import json
+import os
+
+import pytest
+
+
+def _require_or_skip(module_name: str, reason: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {module_name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+psycopg = _require_or_skip("psycopg", "psycopg 3 is required for PostgreSQL contracts")
+DSN = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+if not DSN:
+    _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
+
+from platform_core.annotation_postgres_repository import PostgresAnnotationRepository  # noqa: E402
+from platform_core.annotation_repository import AnnotationRepository  # noqa: E402
+from platform_core.authority_cutover import (  # noqa: E402
+    apply_u3_admission, revoke_u3_admission,
+)
+from platform_core.legacy_migration_center import migrate, project_pg_authority  # noqa: E402
+from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
+from platform_core.material_repository import (  # noqa: E402
+    MaterialRepository, material_store_admission, open_material_repository,
+)
+from platform_core.u3_shadow import ensure_schema  # noqa: E402
+
+PROJECT_ID = "p1"
+
+
+def _cleanup() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for table in ("annotation_label_reference", "annotation", "material_label",
+                          "material_annotation_scope", "material", "store_revision"):
+                cursor.execute(f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (PROJECT_ID,))
+        connection.commit()
+
+
+def _revisions() -> dict[str, int]:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT store, revision FROM w3_material_gt.store_revision WHERE project_id=%s",
+                (PROJECT_ID,),
+            )
+            return {str(row[0]): int(row[1] or 0) for row in cursor.fetchall()}
+
+
+def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    project = data / "projects" / PROJECT_ID
+    project.mkdir(parents=True)
+    (project / "meta.json").write_text(json.dumps({
+        "id": PROJECT_ID, "name": PROJECT_ID,
+        "labels": [{"code": "fire", "class_id": 0, "status": "active"}],
+    }), encoding="utf-8")
+
+    sqlite_materials = MaterialRepository(project)
+    sqlite_materials.upsert_many([
+        {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
+         "processing_status": "processed", "dataset_id": "d1", "split": "train"},
+        {"id": "m2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
+         "processing_status": "processed", "dataset_id": "d1", "split": "val"},
+    ])
+    from platform_core.negative_pool import open_negative_pool
+
+    open_negative_pool(sqlite_materials).category(name="seed")
+    sqlite_annotations = AnnotationRepository(project)
+    box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+    sqlite_annotations.upsert("m1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
+
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        report = migrate(data, dsn=DSN, task_id="joint-1", project_ids=[PROJECT_ID])
+        assert int(report.get("completed") or 0) >= 1, report
+        assert not report.get("failed"), report
+        assert project_pg_authority(project) is False
+
+        with pytest.raises(ValueError, match="BUSINESS_CAPABILITY_NOT_READY"):
+            apply_u3_admission(
+                data, [PROJECT_ID], dsn=DSN, operator="ops", reason="joint",
+                acknowledge=True, preflight_report={"ready": True},
+                business_report={"ready": False, "checks": {"picker_authority": {"ok": False}}},
+            )
+        assert material_store_admission(project) is None
+
+        before = _revisions()
+        apply_u3_admission(
+            data, [PROJECT_ID], dsn=DSN, operator="ops", reason="joint",
+            acknowledge=True, preflight_report={"ready": True},
+            business_report={"ready": True, "checks": {}}, revisions={PROJECT_ID: before},
+        )
+        assert material_store_admission(project)["provider"] == "postgresql"
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        admitted = open_material_repository(project)
+        assert isinstance(admitted, PostgresMaterialRepository)
+        assert {row["id"] for row in admitted.read().rows} == {"m1", "m2"}
+        annotations = PostgresAnnotationRepository(project, DSN)
+        assert annotations.get("m1")["boxes"][0]["label"] == "fire"
+
+        admitted.upsert({"id": "m3", "original_name": "c.jpg", "object_key": "uploads/c.jpg",
+                         "processing_status": "processed"})
+        annotations.upsert("m3", [], annotation_state="confirmed_empty",
+                           annotation_scope=["fire"], expected_version=0, project_material=True)
+        after = _revisions()
+
+        with pytest.raises(ValueError, match="WOULD_LOSE_PG_WRITES"):
+            revoke_u3_admission(
+                data, [PROJECT_ID], acknowledge=True, reason="rollback",
+                current_revisions={PROJECT_ID: after},
+            )
+        revoke_u3_admission(
+            data, [PROJECT_ID], acknowledge=True, reason="rollback",
+            current_revisions={PROJECT_ID: after}, acknowledge_newer_pg_writes=True,
+        )
+        assert material_store_admission(project) is None
+        # With the admission revoked, the PostgreSQL provider env must be
+        # removed as well; selecting postgresql without an admission is refused.
+        monkeypatch.delenv("MATERIAL_STORE_PROVIDER", raising=False)
+        monkeypatch.delenv("MC_MATERIAL_POSTGRES_DSN", raising=False)
+        rolled_back = open_material_repository(project)
+        assert isinstance(rolled_back, MaterialRepository)
+        assert {row["id"] for row in rolled_back.read().rows} == {"m1", "m2"}
+    finally:
+        _cleanup()
