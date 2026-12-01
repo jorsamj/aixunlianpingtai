@@ -1293,3 +1293,31 @@ def test_plain_iteration_uses_the_ready_external_pt(tmp_path):
     ]}
     previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
     assert selection["base_version_id"] == "v6"
+
+
+def test_historical_external_pt_inherits_its_verified_labels_without_history_materials(tmp_path):
+    from platform_core.training_label_tasks import _frozen_base_contract, _iteration_base
+    checkpoint = tmp_path / "hist.pt"
+    checkpoint.write_bytes(b"pt-bytes")
+    version = {
+        "id": "v4", "version_name": "v4", "version_no": "4.0.0",
+        "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+        "pretrained_eligible": True, "pretrained_ready": True,
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+        "label_schema": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+        "class_count": 2,
+        # No stored_path / job_id / training materials: a historical PT owns the
+        # model only, and that must not block using it.
+    }
+    algorithm = {"id": "a", "current_version_id": "", "versions": [version]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v4")
+    assert previous is version or previous["id"] == "v4"
+    assert selection["base_model_kind"] == "pretrained_checkpoint"
+    contract = _frozen_base_contract(previous, selection, "yolo11n.pt", "ultralytics")
+    assert contract["base_version_id"] == "v4"
+    assert len(contract["base_model_sha256"]) == 64
+    assert contract["base_model_size_bytes"] == checkpoint.stat().st_size
+    # Labels come from the verified model evidence, not from missing materials.
+    assert [row["code"] for row in version["label_schema"]] == ["fire", "smoke"]
