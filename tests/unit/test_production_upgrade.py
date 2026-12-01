@@ -759,3 +759,47 @@ def test_authority_cutover_refuses_before_writes_when_capabilities_are_incomplet
     )
     with pytest.raises(UpgradeRefused, match="BUSINESS_CAPABILITY_NOT_READY"):
         upgrade_tool.run_authority_cutover(tmp_path, operator="ops", reason="migration")
+
+def test_service_provider_report_requires_both_units_on_postgresql(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(upgrade_tool.shutil, "which", lambda _name: "/usr/bin/systemctl")
+    monkeypatch.setattr(
+        upgrade_tool.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="MATERIAL_STORE_PROVIDER=postgresql MC_MATERIAL_POSTGRES_DSN=postgresql://db/app",
+            stderr="",
+        ),
+    )
+    report = upgrade_tool.service_provider_report()
+    assert report["ok"] is True
+    assert len(report["units"]) == 2
+
+    monkeypatch.setattr(
+        upgrade_tool.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="MATERIAL_STORE_PROVIDER=sqlite", stderr="",
+        ),
+    )
+    assert upgrade_tool.service_provider_report()["ok"] is False
+
+
+def test_service_provider_report_is_closed_without_systemctl(monkeypatch):
+    monkeypatch.setattr(upgrade_tool.shutil, "which", lambda _name: None)
+    report = upgrade_tool.service_provider_report()
+    assert report["ok"] is False and report["supported"] is False
+
+
+def test_authority_cutover_refuses_when_services_do_not_select_postgres(tmp_path, monkeypatch):
+    monkeypatch.setenv("MC_AUTHORITY_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+    monkeypatch.setattr(upgrade_tool, "run_authority_preflight", lambda _data: {"ready": True})
+    monkeypatch.setattr(upgrade_tool, "service_provider_report", lambda: {"ok": False, "units": {}})
+
+    import platform_core.authority_cutover as cutover
+
+    monkeypatch.setattr(cutover, "business_capability_report", lambda: {"ready": True, "checks": {}})
+    with pytest.raises(UpgradeRefused, match="SERVICE_PROVIDER_NOT_READY"):
+        upgrade_tool.run_authority_cutover(tmp_path, operator="ops", reason="migration")

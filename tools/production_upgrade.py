@@ -88,6 +88,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -3338,6 +3339,37 @@ def run_history_migration_step(
     return {**report, "report_path": str(destination)}
 
 
+def service_provider_report() -> dict:
+    """Check that the Web/Worker units themselves select the PostgreSQL provider."""
+    if not shutil.which("systemctl"):
+        return {"ok": False, "supported": False, "units": {},
+                "error": "systemctl is not available"}
+    units: dict[str, dict] = {}
+    for unit in (WEB_UNIT, WORKER_UNIT):
+        try:
+            completed = subprocess.run(
+                ["systemctl", "show", unit, "--property=Environment", "--value"],
+                capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            units[unit] = {"provider": "", "material_dsn": False, "error": str(error)[:200]}
+            continue
+        values: dict[str, str] = {}
+        for token in shlex.split(completed.stdout or ""):
+            if "=" in token:
+                key, value = token.split("=", 1)
+                values[key.strip()] = value
+        units[unit] = {
+            "provider": values.get("MATERIAL_STORE_PROVIDER", "").strip().lower(),
+            "material_dsn": bool(values.get("MC_MATERIAL_POSTGRES_DSN", "").strip()),
+            "error": "" if completed.returncode == 0 else (completed.stderr or "systemctl show failed")[:200],
+        }
+    ok = bool(units) and all(
+        row.get("provider") == "postgresql" and row.get("material_dsn") for row in units.values()
+    )
+    return {"ok": ok, "supported": True, "units": units, "error": "" if ok else "unit provider mismatch"}
+
+
 def run_authority_preflight(data_dir: Path) -> dict:
     """Recompute U1/U2/U3 cutover evidence before the code switch."""
     dsn = os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip()
@@ -3424,6 +3456,12 @@ def run_authority_cutover(data_dir: Path, *, operator: str, reason: str) -> dict
         ]
         raise UpgradeRefused(
             "AUTHORITY_BUSINESS_CAPABILITY_NOT_READY: " + ", ".join(blocked)
+        )
+    services = service_provider_report()
+    if not services.get("ok"):
+        raise UpgradeRefused(
+            "AUTHORITY_SERVICE_PROVIDER_NOT_READY: "
+            + json.dumps(services, ensure_ascii=False, sort_keys=True)[:1500]
         )
     projects = discover_projects(data_dir)
 
