@@ -365,6 +365,15 @@ def _pool_filters(repository, filters):
     categories=body.get('negative_category_ids') or []
     if body.get('negative_pool_only') or categories:
         from .negative_pool import NegativePool, open_negative_pool
+        if repository.__class__.__name__ == "PostgresMaterialRepository":
+            # The PostgreSQL page engine applies pool membership, category and
+            # algorithm predicates itself; only the revision snapshot is needed.
+            pool = open_negative_pool(repository)
+            revision = pool.revision()
+            body['negative_pool_revision'] = revision
+            if pool.revision() != revision:
+                raise ValueError('负样本池已更新，请重试')
+            return body
         pool=open_negative_pool(repository)
         revision=pool.revision()
         category_ids = pool._ids(categories)
