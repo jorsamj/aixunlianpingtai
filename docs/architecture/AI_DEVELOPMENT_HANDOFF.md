@@ -1184,3 +1184,10 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - 本地最终验证：7 个真实 PG 集成文件 **13 passed**；关键单测/API **83 passed, 1 skipped**。
 - CI：Storage Cache Governance 的 U3-B/C stage 现含 picker HTTP 与联合切换（下限 10）；规模 job `u3-scale-postgres` 需手动 dispatch；新 SHA 结果 `CI_PENDING`。
 - 未开放：`--apply` 仍关闭（compatibility 标志未开 + CI 未验证）；20k/200k 规模与 A800 现场升级/回滚未执行。
+
+### 2026-12-01 第三轮收口：Picker 全端点 HTTP 合同（a252a91e）
+
+- 新增/更新：`review-scope-plans` 创建+执行（PG 正式 GT 补审）、`review-scopes`、`review-negative`、`compatibility` 的 HTTP 合同；`PICKER_PG_CAPABILITIES` 除 `compatibility` 外全部 True（compatibility 本地合同通过，等待 CI 后开启）。
+- 本地最终回归：7 个真实 PG 集成文件 **13 passed**；cutover 17、升级 40、迁移 27、训练请求 74/2 等已分别通过。
+- CI：`a252a91e` 的 Storage Cache Governance（run 46579491571）仍 queued；20k/200k 规模 job 待手动 dispatch。
+- 正式准入：`--apply` 保持关闭（compatibility 标志 + CI 证据未完成），符合“CI_PENDING 时保持门禁关闭”。
