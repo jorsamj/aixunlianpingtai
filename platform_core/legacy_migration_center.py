@@ -166,6 +166,17 @@ def seed_resume_checkpoint(
     return len(completed)
 
 
+def project_pg_authority(project_dir: str | Path) -> bool:
+    """True when this project already writes to the admitted PostgreSQL owner."""
+    from .material_repository import material_store_admission
+
+    try:
+        record = material_store_admission(project_dir)
+    except Exception:  # noqa: BLE001 - an unreadable admission is not an authority claim
+        return False
+    return bool(record and str(record.get("provider") or "") == "postgresql")
+
+
 def scan(data_dir: str | Path) -> dict[str, Any]:
     data = Path(data_dir)
     projects_root = data / "projects"
@@ -182,6 +193,7 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
                 projects.append({
                     "project_id": project_id, "status": "ERROR",
                     "error": str(error)[:500], "counts": {},
+                    "pg_authority": project_pg_authority(project_dir),
                 })
                 continue
             counts = {str(key): int(value) for key, value in (snapshot.get("counts") or {}).items()}
@@ -197,6 +209,7 @@ def scan(data_dir: str | Path) -> dict[str, Any]:
                 totals[key] = totals.get(key, 0) + value
             projects.append({
                 "project_id": project_id,
+                "pg_authority": project_pg_authority(project_dir),
                 "status": "READY",
                 "owner_revision": snapshot.get("owner_revision"),
                 "counts": counts,
@@ -312,6 +325,12 @@ def migrate(
                 # imported and verified again, never skipped on a stale mark.
                 state["completed"].pop(project_id, None)
             project_dir = data / "projects" / project_id
+            if project_pg_authority(project_dir):
+                # PostgreSQL is already the authoritative writer for this project.
+                # Re-importing the stale SQLite source would overwrite newer PG rows.
+                state.setdefault("authority_protected", []).append(project_id)
+                _write_checkpoint(checkpoint, state)
+                continue
             try:
                 backup_dir = data / "migration_center" / "backups" / task_id / project_id
                 backup = backup_project(project_dir, backup_dir)

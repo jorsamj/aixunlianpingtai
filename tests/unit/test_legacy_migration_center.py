@@ -163,3 +163,26 @@ def test_resume_requires_the_target_to_still_match_the_source(tmp_path: Path):
         exporter=lambda _dir, _pid: {"counts": {"material": 3}},
         target_reader=missing_target,
     ) is False
+
+def test_pg_authority_projects_are_marked_and_never_reimported(tmp_path: Path):
+    from platform_core.legacy_migration_center import project_pg_authority, scan
+    from platform_core.material_repository import write_material_store_admission
+
+    data = tmp_path / "data"
+    plain = data / "projects" / "plain"
+    switched = data / "projects" / "switched"
+    plain.mkdir(parents=True)
+    switched.mkdir(parents=True)
+    (plain / "materials.sqlite3").write_bytes(b"")
+    (switched / "materials.sqlite3").write_bytes(b"")
+
+    assert project_pg_authority(plain) is False
+    write_material_store_admission(
+        switched, dsn="postgresql://db/app", operator="ops", reason="cutover",
+    )
+    assert project_pg_authority(switched) is True
+
+    report = scan(data)
+    rows = {row["project_id"]: row for row in report["projects"]}
+    assert rows["plain"]["pg_authority"] is False
+    assert rows["switched"]["pg_authority"] is True
