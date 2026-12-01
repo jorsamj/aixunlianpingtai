@@ -1275,6 +1275,14 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
         raise ValueError("invalid role page bounds")
     if sort_order not in {"oldest", "newest"}:
         raise ValueError("invalid sort_order")
+    if repository.__class__.__name__ == "PostgresMaterialRepository" and not defer_role_counts:
+        from .training_material_picker_pg import role_page as _pg_role_page
+
+        return _pg_role_page(
+            repository, annotations, contract, query=query, labels=labels,
+            sample_role=sample_role, page=page, limit=limit, sort_order=sort_order,
+            filters=filters, include_payload=include_payload,
+        )
     selected = {k:v for k,v in _pool_filters(repository, filters).items() if k in {"storage_source_ids","created_from","created_to","annotation_state","usage_image_ids","usage_excluded_image_ids","__usage_sql_exclusion","image_ids","negative_pool_image_ids","__negative_pool_sql","negative_pool_revision","label_mode","__role_target"}}
     selected.update(query=str(query or "").strip(), labels=sorted(set(labels)))
     if image_ids is not None: selected["image_ids"] = sorted(set(image_ids))

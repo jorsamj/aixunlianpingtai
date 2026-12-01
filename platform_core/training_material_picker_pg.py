@@ -326,3 +326,81 @@ def selection_summary(repository, annotations, image_ids, *, include_pool_totals
         ),
         "annotation_revision": max(int(truth["revision"]), int(start_annotation_revision)),
     }
+
+
+def role_page(
+    repository, annotations, contract, *, query: str = "", labels: Sequence[str] = (),
+    sample_role: str = "", page: int = 1, limit: int = 60, sort_order: str = "oldest",
+    filters: Mapping[str, Any] | None = None, include_payload: bool = True,
+) -> dict[str, Any]:
+    """Exact role page (counts + filtered page) over the PostgreSQL authority."""
+    import math
+
+    from .negative_pool import open_negative_pool
+    from .training_label_tasks import task_negative_confirmable, training_material_role
+
+    start = (repository.current_revision(), annotations.current_revision())
+    body = dict(filters or {})
+    index: list[tuple[str, str, str, dict[str, Any]]] = []
+    cursor = None
+    while True:
+        page_data = picker_page(
+            repository, annotations, limit=500, cursor=cursor, query=query,
+            labels=labels, sort_order="oldest", filters=body, count_mode="deferred",
+        )
+        items = page_data["items"]
+        if not items:
+            break
+        truth = annotations.get_many([item["id"] for item in items])
+        for row in items:
+            annotation = truth.get(row["id"], {})
+            candidate = {
+                **row,
+                "annotation_state": annotation.get("annotation_state", "unannotated"),
+                "boxes": annotation.get("boxes") or [],
+                "annotation_scope": annotation.get("annotation_scope") or [],
+                "annotation_version": int(annotation.get("version") or 0),
+                "annotation_hash": str(annotation.get("content_digest") or ""),
+            }
+            role = training_material_role(candidate, contract)["role"]
+            if role == "pending_review" and task_negative_confirmable(candidate, contract):
+                role = "pending_negative"
+            index.append((row["id"], role, str(row.get("created_at") or ""), candidate))
+        cursor = page_data["next_cursor"]
+        if not cursor:
+            break
+    counts = {name: 0 for name in ("positive", "confirmed_negative", "pending_negative", "pending_review")}
+    for _id, role, _created, _candidate in index:
+        counts[role] = counts.get(role, 0) + 1
+    visible = [entry for entry in index if not sample_role or entry[1] == sample_role]
+    total = len(visible)
+    if str(sort_order) == "newest":
+        visible = list(reversed(visible))
+    page = max(1, int(page))
+    limit = max(1, int(limit))
+    if total and page > max(1, math.ceil(total / limit)):
+        raise ValueError("page exceeds total_pages")
+    window = visible[(page - 1) * limit: page * limit]
+    items = []
+    for _id, role, _created, candidate in window:
+        items.append({**candidate, "sample_role": role} if include_payload else {"id": _id})
+    revisions = (repository.current_revision(), annotations.current_revision())
+    if revisions != start:
+        raise ValueError("素材或标注已更新，请重试")
+    return {
+        "items": items,
+        "total": total,
+        "sample_role_counts": counts,
+        "role_counts_complete": True,
+        "effective_label_codes": list(contract.get("effective_label_codes") or []),
+        "page": page,
+        "page_size": limit,
+        "limit": limit,
+        "next_cursor": None,
+        "has_next": page * limit < total,
+        "total_pages": max(1, math.ceil(total / limit)) if total else 1,
+        "repository_revision": revisions[0],
+        "annotation_revision": revisions[1],
+        "negative_confirmation_revision": annotations.task_negative_confirmation_revision(),
+        "negative_pool_revision": open_negative_pool(repository).revision(),
+    }

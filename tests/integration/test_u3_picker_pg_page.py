@@ -80,6 +80,16 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
         )
         assert page["total"] == 2 and page["has_next"] is True and len(page["items"]) == 1
 
+        from platform_core.training_material_picker_pg import role_page
+
+        contract = {"effective_label_codes": ["fire"]}
+        roles = role_page(materials, annotations, contract, limit=10)
+        assert roles["total"] == 3
+        assert sum(roles["sample_role_counts"].values()) == 3
+        positives = role_page(materials, annotations, contract, sample_role="positive", limit=10)
+        assert all(item["sample_role"] == "positive" for item in positives["items"])
+        assert positives["total"] == roles["sample_role_counts"]["positive"]
+
         summary = selection_summary(materials, annotations, ["m1", "m2", "absent"])
         assert summary["requested_count"] == 3
         assert summary["matched_count"] == 2
