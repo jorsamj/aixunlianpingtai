@@ -356,9 +356,14 @@ def business_capability_report() -> dict[str, Any]:
             ("category", "categories", "members", "candidate_ids", "member_snapshot",
              "restore_members", "member_operation", "query"),
         )
+    from .training_material_picker_pg import PICKER_PG_CAPABILITIES
+
+    missing_picker = sorted(
+        name for name, ready in PICKER_PG_CAPABILITIES.items() if not ready
+    )
     checks["picker_authority"] = {
-        "ok": False,
-        "missing": ["training_material_picker_api still constructs MaterialRepository directly"],
+        "ok": not missing_picker,
+        "missing": missing_picker,
     }
     checks["dataset_membership"] = methods(
         PostgresMaterialRepository, ("mutate_ids", "mutate_dataset"),

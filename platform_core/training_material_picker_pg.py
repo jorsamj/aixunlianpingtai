@@ -10,6 +10,25 @@ from __future__ import annotations
 from contextlib import closing
 from typing import Any, Iterable, Mapping, Sequence
 
+#: Endpoints verified end-to-end against a real admitted PostgreSQL project.
+#: An endpoint stays False until its HTTP contract exists; the cutover gate
+#: requires every value to be True.
+PICKER_PG_CAPABILITIES = {
+    "page": True,
+    "ids": True,
+    "role_page": True,
+    "selection_summary": True,
+    "selection_reference": True,
+    "selection_membership": True,
+    "zip_sources": True,
+    "zip_preview": True,
+    "negative_preview": True,
+    "review_negative": False,
+    "review_scopes": False,
+    "zip_freeze": False,
+    "compatibility": False,
+}
+
 SCHEMA = "w3_material_gt"
 
 
