@@ -75,6 +75,22 @@ def test_picker_page_reads_formal_gt_and_payload_filters(tmp_path, monkeypatch):
         )
         assert [item["id"] for item in page["items"]] == ["m2"]
 
+        intersection = picker_page(
+            materials, annotations, include_payload=True, limit=10, page=1,
+            filters={"image_ids": ["m1", "m2"], "usage_image_ids": ["m2"]},
+        )
+        assert [item["id"] for item in intersection["items"]] == ["m2"]
+        empty_usage = picker_page(
+            materials, annotations, include_payload=True, limit=10, page=1,
+            filters={"usage_image_ids": []},
+        )
+        assert empty_usage["items"] == [] and empty_usage["total"] == 0
+        empty_scope = picker_page(
+            materials, annotations, include_payload=True, limit=10, page=1,
+            filters={"image_ids": []},
+        )
+        assert empty_scope["items"] == [] and empty_scope["total"] == 0
+
         page = picker_page(
             materials, annotations, include_payload=True, limit=1, page=1, labels=["fire"], filters={},
         )

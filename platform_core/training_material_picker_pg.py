@@ -122,24 +122,19 @@ def picker_page(
         else:
             clauses.append("m.payload->>'import_batch_id'=%s")
             params.append(batch)
-    include_ids = _normalize(body.get("image_ids") or ())
-    usage_include = body.get("usage_image_ids")
-    if usage_include is not None:
-        include_ids = _normalize(list(include_ids) + list(usage_include))
-        if not include_ids:
-            return {
-                "items": [], "total": 0, "has_next": False,
-                "material_revision": repository.current_revision(),
-                "annotation_revision": annotations.current_revision(),
-                "negative_confirmation_revision": annotations.task_negative_confirmation_revision(),
-                "negative_pool_revision": "0",
-            }
-    if include_ids:
+    if body.get("image_ids") is not None:
+        # Caller-owned selection scope. An empty list means "no material", not
+        # "every material"; it stays an independent AND clause like SQLite.
         clauses.append("m.id = ANY(%s)")
-        params.append(include_ids)
+        params.append(_normalize(body.get("image_ids") or ()))
+    if body.get("usage_image_ids") is not None:
+        # Training-history eligibility is its own AND clause. It must never be
+        # unioned with the caller's image_ids (that would widen the selection).
+        clauses.append("m.id = ANY(%s)")
+        params.append(_normalize(body.get("usage_image_ids") or ()))
     excluded = _normalize(body.get("usage_excluded_image_ids") or ())
     exclusion = body.get("__usage_sql_exclusion")
-    if exclusion and usage_include is None:
+    if exclusion and body.get("usage_image_ids") is None:
         # The SQLite engine expresses training-history exclusion as an attached
         # token anti-join. PostgreSQL has no attachment: resolve the same pool
         # through the existing usage index and filter by identity.
@@ -346,7 +341,10 @@ def role_page(
 
     start = (repository.current_revision(), annotations.current_revision())
     body = dict(filters or {})
-    index: list[tuple[str, str, str, dict[str, Any]]] = []
+    # Only identity/role/order tuples are retained for the whole candidate pool;
+    # payloads are hydrated for the visible window only, so 200k materials do not
+    # keep every payload and GT row in memory.
+    index: list[tuple[str, str, str]] = []
     cursor = None
     while True:
         page_data = picker_page(
@@ -371,12 +369,12 @@ def role_page(
             role = training_material_role(candidate, contract)["role"]
             if role == "pending_review" and task_negative_confirmable(candidate, contract):
                 role = "pending_negative"
-            index.append((row["id"], role, str(row.get("created_at") or ""), candidate))
+            index.append((row["id"], role, str(row.get("created_at") or "")))
         cursor = page_data["next_cursor"]
         if not cursor:
             break
     counts = {name: 0 for name in ("positive", "confirmed_negative", "pending_negative", "pending_review")}
-    for _id, role, _created, _candidate in index:
+    for _id, role, _created in index:
         counts[role] = counts.get(role, 0) + 1
     visible = [entry for entry in index if not sample_role or entry[1] == sample_role]
     total = len(visible)
@@ -387,9 +385,25 @@ def role_page(
     if total and page > max(1, math.ceil(total / limit)):
         raise ValueError("page exceeds total_pages")
     window = visible[(page - 1) * limit: page * limit]
-    items = []
-    for _id, role, _created, candidate in window:
-        items.append({**candidate, "sample_role": role} if include_payload else {"id": _id})
+    window_ids = [entry[0] for entry in window]
+    items: list[dict[str, Any]] = []
+    if include_payload and window_ids:
+        material_by_id = {str(row["id"]): row for row in repository.get_many(window_ids)}
+        annotation_by_id = annotations.get_many(window_ids)
+        for image_id, role, _created in window:
+            material = dict(material_by_id.get(image_id) or {"id": image_id})
+            annotation = annotation_by_id.get(image_id, {})
+            material.update({
+                "annotation_state": annotation.get("annotation_state", "unannotated"),
+                "boxes": annotation.get("boxes") or [],
+                "annotation_scope": annotation.get("annotation_scope") or [],
+                "annotation_version": int(annotation.get("version") or 0),
+                "annotation_hash": str(annotation.get("content_digest") or ""),
+                "sample_role": role,
+            })
+            items.append(material)
+    elif not include_payload:
+        items = [{"id": image_id} for image_id, _role, _created in window]
     revisions = (repository.current_revision(), annotations.current_revision())
     if revisions != start:
         raise ValueError("素材或标注已更新，请重试")
