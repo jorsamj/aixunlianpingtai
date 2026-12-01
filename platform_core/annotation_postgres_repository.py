@@ -455,6 +455,21 @@ class PostgresAnnotationRepository:
         if patches:
             materials.patch_annotation_projections(patches)
 
+    def _evidence_generation(self, cursor) -> int:
+        cursor.execute(
+            f"SELECT revision FROM {SCHEMA}.store_revision WHERE project_id=%s AND store='evidence'",
+            (self.project_id,),
+        )
+        row = cursor.fetchone()
+        return int(row["revision"] or 0) if row else 0
+
+    def evidence_generation(self) -> int:
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            return self._evidence_generation(cursor)
+
+    def task_negative_confirmation_generation(self) -> int:
+        return self.evidence_generation()
+
     def confirm_task_negatives(self, context_key, evidences, actor) -> list[str]:
         """Record additive task-negative confirmations against current formal GT."""
         receipts = [dict(evidence) for evidence in evidences]
@@ -484,6 +499,12 @@ class PostgresAnnotationRepository:
                     (self.project_id, str(evidence["receipt_id"]), str(context_key), image_id,
                      json.dumps(value, ensure_ascii=False, sort_keys=True)),
                 )
+            cursor.execute(
+                f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
+                "VALUES (%s,'evidence',1,now()) ON CONFLICT (project_id, store) DO UPDATE "
+                "SET revision=COALESCE(" + SCHEMA + ".store_revision.revision,0)+1, recorded_at=now()",
+                (self.project_id,),
+            )
             connection.commit()
         return [str(evidence["receipt_id"]) for evidence in receipts]
 

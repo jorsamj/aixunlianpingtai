@@ -133,7 +133,10 @@ def test_postgres_annotation_owner_cas_digest_labels_and_remove(tmp_path):
             "annotation_version": current_m1["version"],
             "annotation_hash": current_m1["content_digest"],
         }
+        generation_before = repository.evidence_generation()
         assert repository.confirm_task_negatives("ctx-a", [receipt], "qa") == ["receipt-ctx"]
+        assert repository.evidence_generation() == generation_before + 1
+        assert repository.task_negative_confirmation_generation() == generation_before + 1
         assert repository.task_negative_receipts("ctx-a", ["m1"])[0]["receipt_id"] == "receipt-ctx"
         with pytest.raises(ValueError):
             repository.confirm_task_negatives(
