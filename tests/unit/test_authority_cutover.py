@@ -335,7 +335,7 @@ def test_business_capability_report_stays_closed_until_picker_is_taken_over():
     report = business_capability_report()
     assert report["ready"] is False
     assert report["checks"]["picker_authority"]["ok"] is False
-    assert report["checks"]["material_owner"]["ok"] is False
-    assert "mutate_ids" in report["checks"]["material_owner"]["missing"]
-    assert report["checks"]["dataset_membership"]["ok"] is False
+    assert report["checks"]["material_owner"]["ok"] is True
+    assert report["checks"]["dataset_membership"]["ok"] is True
     assert report["checks"]["gt_owner"]["ok"] is True
+    assert report["checks"]["negative_pool_owner"]["ok"] is False

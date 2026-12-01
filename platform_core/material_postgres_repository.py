@@ -19,8 +19,10 @@ from .material_repository import (
     AnnotationMaterialLifecycleError,
     AnnotationProjectionConflictError,
     MaterialStoreProviderError,
+    material_dataset_matches,
     material_from_postgres,
     material_postgres_row,
+    normalize_material,
 )
 from .material_selection import MaterialFilters
 from .material_store import MaterialSnapshot
@@ -329,6 +331,121 @@ class PostgresMaterialRepository:
             )
             row = cursor.fetchone()
         return int(row["pending"] or 0), int(row["total"] or 0)
+
+    def _write_material_row(self, cursor, row: Mapping[str, Any]) -> None:
+        normalized = normalize_material(dict(row))
+        stored = material_postgres_row(self.project_id, normalized)
+        cursor.execute(
+            f"UPDATE {SCHEMA}.material SET filename=%s, storage_source_id=%s, storage_type=%s, "
+            "object_key=%s, content_sha256=%s, size_bytes=%s, etag=%s, processing_status=%s, "
+            "box_count=%s, annotated=%s, created_at=%s, updated_at=%s, payload=%s::jsonb "
+            "WHERE project_id=%s AND id=%s",
+            (stored["filename"], stored["storage_source_id"], stored["storage_type"],
+             stored["object_key"], stored["content_sha256"], stored["size_bytes"],
+             stored["etag"], stored["processing_status"], stored["box_count"],
+             stored["annotated"], stored["created_at"], stored["updated_at"],
+             json.dumps(normalized, ensure_ascii=False, default=str),
+             self.project_id, stored["id"]),
+        )
+        label_counts = normalized.get("label_counts") if isinstance(normalized.get("label_counts"), Mapping) else {}
+        labels = normalized.get("labels") or []
+        cursor.execute(
+            f"DELETE FROM {SCHEMA}.material_label WHERE project_id=%s AND material_id=%s",
+            (self.project_id, stored["id"]),
+        )
+        for code in labels:
+            code = str(code).strip()
+            if code:
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.material_label(project_id, material_id, label_code, box_count) "
+                    "VALUES (%s,%s,%s,%s) ON CONFLICT (project_id, material_id, label_code) "
+                    "DO UPDATE SET box_count=EXCLUDED.box_count",
+                    (self.project_id, stored["id"], code, max(0, int(label_counts.get(code) or 0))),
+                )
+        scopes = sorted({
+            str(code).strip() for code in (normalized.get("annotation_scope") or [])
+            if str(code).strip()
+        })
+        cursor.execute(
+            f"DELETE FROM {SCHEMA}.material_annotation_scope WHERE project_id=%s AND material_id=%s",
+            (self.project_id, stored["id"]),
+        )
+        for code in scopes:
+            cursor.execute(
+                f"INSERT INTO {SCHEMA}.material_annotation_scope(project_id, material_id, label_code) "
+                "VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                (self.project_id, stored["id"], code),
+            )
+
+    def mutate_ids(self, image_ids: Iterable[str], fn):
+        """Atomically mutate existing rows by primary key without a full scan."""
+        ids = list(dict.fromkeys(str(value).strip() for value in image_ids if str(value).strip()))
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            stored: dict[str, dict[str, Any]] = {}
+            for offset in range(0, len(ids), 500):
+                chunk = ids[offset:offset + 500]
+                cursor.execute(
+                    f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s) FOR UPDATE",
+                    (self.project_id, chunk),
+                )
+                for row in cursor.fetchall():
+                    stored[str(row["id"])] = material_from_postgres(row)
+            before = {image_id: dict(value) for image_id, value in stored.items()}
+            rows = [stored[image_id] for image_id in ids if image_id in stored]
+            result = fn(rows)
+            if len(rows) != len(before):
+                raise ValueError("定点素材修改不能添加或删除记录")
+            after: dict[str, dict[str, Any]] = {}
+            for value in rows:
+                normalized = normalize_material(dict(value))
+                image_id = normalized["id"]
+                if image_id not in before or image_id in after:
+                    raise ValueError("定点素材修改不能更改素材身份或产生重复 ID")
+                after[image_id] = normalized
+            if set(after) != set(before):
+                raise ValueError("定点素材修改不能添加或删除记录")
+            changed = False
+            for image_id, normalized in after.items():
+                if normalized != before[image_id]:
+                    self._write_material_row(cursor, normalized)
+                    changed = True
+            if changed:
+                self._bump_revision(cursor)
+            connection.commit()
+        return result
+
+    def mutate_dataset(self, dataset_id: str | None, fn):
+        """Atomically mutate rows whose latest dataset membership matches."""
+        normalized_dataset = None if dataset_id is None else str(dataset_id)
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s ORDER BY created_at, id FOR UPDATE",
+                (self.project_id,),
+            )
+            rows = [
+                row for row in (material_from_postgres(value) for value in cursor.fetchall())
+                if material_dataset_matches(row, normalized_dataset)
+            ]
+            before = {str(row["id"]): dict(row) for row in rows}
+            result = fn(rows)
+            after: dict[str, dict[str, Any]] = {}
+            for value in rows:
+                normalized = normalize_material(dict(value))
+                image_id = normalized["id"]
+                if image_id in after:
+                    raise ValueError(f"素材 id 重复：{image_id}")
+                after[image_id] = normalized
+            if set(after) != set(before):
+                raise ValueError("按数据集修改不能添加、删除或更改素材身份")
+            changed = False
+            for image_id, normalized in after.items():
+                if normalized != before[image_id]:
+                    self._write_material_row(cursor, normalized)
+                    changed = True
+            if changed:
+                self._bump_revision(cursor)
+            connection.commit()
+        return result
 
     def processing_status_counts(self, storage_source_ids: Sequence[str] | None = None) -> dict[str, int]:
         """Revision-keyed material summary counters, filtered exactly like SQLite."""

@@ -47,13 +47,13 @@ def _cleanup() -> None:
 
 def _rows() -> list[dict]:
     return [
-        {"id": "m1", "original_name": "fire.jpg", "created_at": "2026-01-01T00:00:00+00:00",
+        {"id": "m1", "object_key": "uploads/m1.jpg", "original_name": "fire.jpg", "created_at": "2026-01-01T00:00:00+00:00",
          "split": "train", "processing_status": "processed", "labels": {"fire": 1},
          "annotated": 1, "box_count": 1, "size_bytes": 10, "content_sha256": "a" * 64},
-        {"id": "m2", "original_name": "smoke.jpg", "created_at": "2026-01-02T00:00:00+00:00",
+        {"id": "m2", "object_key": "uploads/m2.jpg", "original_name": "smoke.jpg", "created_at": "2026-01-02T00:00:00+00:00",
          "split": "val", "processing_status": "processed", "labels": {"smoke": 2},
          "annotated": 1, "box_count": 2},
-        {"id": "m3", "original_name": "other.jpg", "created_at": "2026-01-03T00:00:00+00:00",
+        {"id": "m3", "object_key": "uploads/m3.jpg", "original_name": "other.jpg", "created_at": "2026-01-03T00:00:00+00:00",
          "split": "test", "processing_status": "unprocessed"},
     ]
 
@@ -126,6 +126,28 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert counters["unprocessed"] == 1
         assert repository.label_usage()["fire"] == {"images": 1, "boxes": 1}
         assert repository.label_usage()["smoke"] == {"images": 1, "boxes": 2}
+
+        def assign_dataset(rows):
+            for row in rows:
+                row["dataset_id"] = "review"
+
+        repository.mutate_ids(["m1", "m2"], assign_dataset)
+        assert repository.get("m1")["dataset_id"] == "review"
+        assert repository.get("m2")["dataset_id"] == "review"
+
+        def move_dataset(rows):
+            for row in rows:
+                row["dataset_id"] = "moved"
+
+        repository.mutate_dataset("review", move_dataset)
+        assert repository.get("m1")["dataset_id"] == "moved"
+        assert repository.get("m3").get("dataset_id") != "moved"
+
+        def rename(rows):
+            rows[0]["id"] = "renamed"
+
+        with pytest.raises(ValueError):
+            repository.mutate_ids(["m1"], rename)
 
         removed = repository.remove(["m3"])
         assert [row["id"] for row in removed] == ["m3"]
