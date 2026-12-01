@@ -409,7 +409,7 @@ jobs:
           U3_SCALE_FULL_FREEZE: '1'
         run: |
           python -m pytest -q -p no:cacheprovider \
-            --confcutdir=tests/api \
+            --confcutdir=tests \
             tests/api/test_training_request.py \
             -k "full_input_freeze_scale_real_handler_run"
 
