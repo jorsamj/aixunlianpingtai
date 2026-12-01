@@ -3529,6 +3529,8 @@ def test_verified_external_pt_can_be_a_training_base(tmp_path):
     algorithm = {"id": "a", "current_version_id": "", "versions": [{
         "id": "v1", "version_name": "imported", "pretrained_eligible": True,
         "pretrained_ready": True, "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+        "pretrained_size_bytes": checkpoint.stat().st_size,
         "training_status": "IMPORTED",
     }]}
     previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
@@ -3740,10 +3742,10 @@ def test_a_failing_weight_does_not_block_the_healthy_tail(tmp_path):
     checkpoint = data / "external_weight_downloads" / "p.json"
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     import json as _json
-    checkpoint.write_text(_json.dumps({"schema_version": 2, "project_id": "p", "completed": {
-        f"{algorithm_id}::v1::w-bad": "FAILED: boom",
-    }}), encoding="utf-8")
     service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    checkpoint.write_text(_json.dumps({"schema_version": 2, "project_id": "p", "completed": {}, "failures": {
+        "|".join((service._weight_cache_scope(), algorithm_id, "v1", "w-bad", "a" * 64)): 3,
+    }}), encoding="utf-8")
     order = []
 
     def fake_download(**kwargs):

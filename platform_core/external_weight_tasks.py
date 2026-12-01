@@ -58,6 +58,9 @@ class ExternalWeightDownloadHandler:
             raise ValueError("project_id is required")
         limit = max(1, min(int(request.get("limit") or 20), 100))
         request_identity = str(request.get("request_identity") or request.get("trigger") or "")
+        request_digest = hashlib.sha256(
+            json.dumps(dict(request), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         try:
             demand_revision = int(request.get("demand_revision") or 0)
         except (TypeError, ValueError):
@@ -79,6 +82,8 @@ class ExternalWeightDownloadHandler:
                 problem = self._result_identity_problem(
                     previous, context=context, project_id=project_id,
                     request_identity=request_identity,
+                    request_digest=request_digest,
+                    demand_revision=demand_revision,
                 )
                 if problem:
                     raise ValueError(problem)
@@ -116,6 +121,8 @@ class ExternalWeightDownloadHandler:
             context=context,
             project_id=project_id,
             request_identity=request_identity,
+            request_digest=request_digest,
+            demand_revision=demand_revision,
             result=result,
         )
         context.artifacts.atomic_write_json(
@@ -177,6 +184,8 @@ class ExternalWeightDownloadHandler:
         context,
         project_id: str,
         request_identity: str,
+        request_digest: str = "",
+        demand_revision: int = 0,
     ) -> str:
         """A persisted result may only be trusted when it belongs to this exact task."""
         if str(result.get("task_id") or "") != str(context.task.task_id):
@@ -211,6 +220,17 @@ class ExternalWeightDownloadHandler:
             return "external weight partial result has no reason"
         if terminal == TaskStatus.PARTIAL_SUCCESS.value and not any(numeric.values()):
             return "external weight result claims partial success without a reported gap"
+        recorded_request_digest = str(result.get("request_sha256") or "")
+        if recorded_request_digest:
+            if request_digest and recorded_request_digest != request_digest:
+                return "external weight result was produced from a different request document"
+        elif int(result.get("demand_revision") or 0) or demand_revision:
+            # Only a legacy result (no request digest and no demand revision) may
+            # skip the request-content binding.
+            return "external weight result has no request document digest"
+        recorded_revision = int(result.get("demand_revision") or 0)
+        if demand_revision and recorded_revision and recorded_revision != demand_revision:
+            return "external weight result belongs to another demand revision"
         return ""
 
     @staticmethod
@@ -248,6 +268,8 @@ class ExternalWeightDownloadHandler:
         context,
         project_id: str,
         request_identity: str,
+        request_digest: str = "",
+        demand_revision: int = 0,
         result: Mapping[str, Any],
     ) -> dict[str, Any]:
         terminal, error = self._terminal_decision(result)
@@ -267,6 +289,8 @@ class ExternalWeightDownloadHandler:
             "project_id": project_id,
             "request_identity": request_identity,
             "request_ref": context.task.payload_ref,
+            "request_sha256": request_digest,
+            "demand_revision": int(demand_revision or 0),
             "cache_scope": str(result.get("cache_scope") or ""),
             "storage_configured": bool(result.get("storage_configured")),
             "counts": counts,

@@ -1252,7 +1252,7 @@ def test_explicit_pretrained_base_requires_verified_pt(tmp_path: Path):
     checkpoint.write_bytes(b"pretrained-pt-bytes")
     algorithm = {"id": "a", "versions": [
         {"id": "v1", "version_name": "imported", "pretrained_eligible": True, "pretrained_ready": True,
-         "pretrained_model_path": str(checkpoint), "training_status": "IMPORTED"},
+         "pretrained_model_path": str(checkpoint), "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size, "training_status": "IMPORTED"},
     ]}
     previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
     assert previous["id"] == "v1"

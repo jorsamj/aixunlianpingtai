@@ -450,9 +450,13 @@ def _iteration_base(
             expected_sha = str(previous.get("pretrained_sha256") or "").strip().lower()
             expected_size = int(previous.get("pretrained_size_bytes") or 0)
             actual_size = int(candidate.stat().st_size)
-            if expected_size and actual_size != expected_size:
+            if len(expected_sha) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha):
+                raise ValueError("历史 PT 缺少有效的完整 SHA256 证据，不能作为训练基座")
+            if expected_size <= 0:
+                raise ValueError("历史 PT 缺少有效文件大小证据，不能作为训练基座")
+            if actual_size != expected_size:
                 raise ValueError("历史 PT 文件大小与安全验证记录不一致，不能作为训练基座")
-            if len(expected_sha) == 64:
+            if True:
                 import hashlib
                 digest = hashlib.sha256()
                 with candidate.open("rb") as stream:

@@ -360,7 +360,11 @@ class ConversionManagementService:
                     is_current = str(v.get("id") or "") == current_version_id
                     current_suffix = "（当前）" if is_current else ""
                     historical_pt = bool(v.get("pretrained_eligible")) and p.suffix.lower() == ".pt"
-                    if historical_pt and v.get("pretrained_ready") is not True:
+                    if historical_pt and (
+                        v.get("pretrained_ready") is not True
+                        or len(str(v.get("pretrained_sha256") or "")) != 64
+                        or int(v.get("pretrained_size_bytes") or 0) <= 0
+                    ):
                         # An imported PT that never passed trusted-source or OS
                         # sandbox verification must not be offered as a source
                         # that some node will load.
@@ -394,7 +398,11 @@ class ConversionManagementService:
         if (
             version
             and str(version.get("pretrained_eligible")) in {"True", "true", "1"}
-            and version.get("pretrained_ready") is not True
+            and (
+                version.get("pretrained_ready") is not True
+                or len(str(version.get("pretrained_sha256") or "")) != 64
+                or int(version.get("pretrained_size_bytes") or 0) <= 0
+            )
             and not (version.get("job_id") or version.get("stored_path"))
         ):
             # Only an imported PT candidate can be blocked here; a locally trained

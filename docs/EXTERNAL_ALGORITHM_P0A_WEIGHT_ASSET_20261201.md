@@ -251,3 +251,14 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
   `test_manual_workers_are_not_coupled_to_batch` 因本机 loader 上限失败，属环境限制、与本次改动无关）。
 - 新增测试：失败权重不阻塞健康尾部（budget=1 只处理健康项）、superseded 不计入推进、
   三天前回执仍可凭水位补偿且不重复派发。
+
+### 最小收口（第五轮）：公平、水位、PT 证据、Handler 绑定
+
+- 失败计数改为**内容身份维度**（连接 scope+算法+版本+Weight+内容摘要）并写入 checkpoint 的 `failures` 映射，跨批次累计、新内容从 0 开始；`superseded` 只记计数不计推进。
+- 归档公平：`download_budget = max(0, budget - min(uploads, budget//2))`，budget=1 且有待归档时归档优先。
+- 消费水位：demand 记录 `sync_operation_id`；只有 demand 已证明对应当前回执、或重新写入成功后才 `_mark_sync_consumed`，写入失败不推进水位（下次心跳重试），长时间停机仍可补偿。
+- PT 准入：要求完整 64 位 SHA256 与正数 size，并校验实际文件 size/SHA256；转换源入口同合同。
+- Handler：result 增记 `request_sha256`（请求文档规范化摘要）与 `demand_revision`；恢复时校验请求文档摘要、revision 与 checkpoint/result 摘要一致性，缺失且非 legacy 形态即 fail-closed。
+
+定向：`test_external_weight_tasks` + `test_external_algorithm_platform` 165 passed；`test_training_label_contract` 38 passed。
+**未补**：跨批次失败累计与「demand 写入失败后仍可恢复」两条新增定向测试。

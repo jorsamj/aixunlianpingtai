@@ -3055,6 +3055,7 @@ class ExternalAlgorithmPlatformService:
             "failure_attempts": int(current.get("failure_attempts") or 0),
             "next_attempt_at": str(current.get("next_attempt_at") or ""),
             "last_result": current.get("last_result") or {},
+            "sync_operation_id": str(current.get("sync_operation_id") or ""),
             **patch,
             "updated_at": now,
         }
@@ -3071,7 +3072,9 @@ class ExternalAlgorithmPlatformService:
         except OSError:
             pass
 
-    def note_download_demand(self, project_id: str, *, source: str) -> bool:
+    def note_download_demand(
+        self, project_id: str, *, source: str, operation_id: str = "",
+    ) -> bool:
         """Persist the intent to fetch missing assets; a new sync reopens old limits.
 
         The revision identifies this exact request, so a task that finishes later
@@ -3081,6 +3084,7 @@ class ExternalAlgorithmPlatformService:
         revision = int(current.get("revision") or 0) + 1
         written = self._write_download_demand(
             project_id,
+            sync_operation_id=str(operation_id or current.get("sync_operation_id") or ""),
             source=str(source or ""),
             state="pending",
             revision=revision,
@@ -3574,19 +3578,30 @@ class ExternalAlgorithmPlatformService:
             operation_id = str(operation.get("operation_id") or operation.get("id") or "")
             if not operation_id or self._read_sync_consumed(project_id) == operation_id:
                 continue
-            if self.read_download_demand(project_id) is not None:
-                # A demand already exists for this project; the receipt is consumed.
-                self._mark_sync_consumed(project_id, operation_id)
+            demand = self.read_download_demand(project_id)
+            if demand is not None:
+                # An existing demand only covers this receipt when it proves it.
+                if str(demand.get("sync_operation_id") or "") == operation_id:
+                    self._mark_sync_consumed(project_id, operation_id)
+                elif self.note_download_demand(
+                    project_id, source="sync_receipt_recovery", operation_id=operation_id,
+                ):
+                    self._mark_sync_consumed(project_id, operation_id)
                 continue
             try:
                 plan = self.weight_download_plan(project_id=project_id)
             except Exception:
                 continue
-            if plan["needs"] and self.note_download_demand(
-                project_id, source="sync_receipt_recovery",
+            if not plan["needs"]:
+                self._mark_sync_consumed(project_id, operation_id)
+                continue
+            if self.note_download_demand(
+                project_id, source="sync_receipt_recovery", operation_id=operation_id,
             ):
                 recovered += 1
-            self._mark_sync_consumed(project_id, operation_id)
+                self._mark_sync_consumed(project_id, operation_id)
+            # Persisting the intent failed: the watermark must not advance, so the
+            # next heartbeat retries instead of silently losing the requirement.
         return recovered
 
     def _patch_weight_record(
@@ -3826,19 +3841,37 @@ class ExternalAlgorithmPlatformService:
 
     @staticmethod
     def _weight_failure_counts(checkpoint_path: Path, project_id: str) -> Dict[str, int]:
-        """Persisted per-content failure memory, used only to order retries."""
+        """Persisted per-content failure memory, used only to order retries.
+
+        The map is never rewritten from scratch, so failures accumulate across
+        batches; a new content identity starts at zero because the digest is part
+        of the key.
+        """
         try:
             document = json.loads(checkpoint_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         if not isinstance(document, Mapping):
             return {}
+        raw = document.get("failures")
         counts: Dict[str, int] = {}
-        for key, value in (document.get("completed") or {}).items():
-            status = str(value or "")
-            if status.startswith("FAILED") or status.startswith("STORAGE_FAILED"):
-                counts[str(key)] = counts.get(str(key), 0) + 1
+        if isinstance(raw, Mapping):
+            for key, value in raw.items():
+                try:
+                    counts[str(key)] = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
         return counts
+
+    def _weight_identity(self, entry: Mapping[str, Any]) -> str:
+        """Connection + algorithm + version + weight + content digest."""
+        return "|".join((
+            self._weight_cache_scope(),
+            str(entry.get("algorithm_id") or ""),
+            str(entry.get("version_id") or ""),
+            str(entry.get("weight_id") or ""),
+            str(entry.get("remote_sha256") or entry.get("local_sha256") or ""),
+        ))
 
     def download_pending_weights(
         self,
@@ -3880,8 +3913,8 @@ class ExternalAlgorithmPlatformService:
         # healthy tail, and a slice of the budget is reserved for OSS archives so
         # download work never starves registration for a whole run.
         failures = self._weight_failure_counts(checkpoint_path, project_id)
-        downloads.sort(key=lambda item: failures.get(self._weight_key(item), 0))
-        download_budget = max(1, budget - min(len(uploads), max(1, budget // 2)))
+        downloads.sort(key=lambda item: failures.get(self._weight_identity(item), 0))
+        download_budget = max(0, budget - min(len(uploads), max(1, budget // 2)))
         processed_downloads = 0
         for entry in downloads:
             if should_cancel is not None and should_cancel():
@@ -3904,12 +3937,16 @@ class ExternalAlgorithmPlatformService:
             except Exception as error:
                 summary["failed"] += 1
                 results[key] = f"FAILED: {str(error)[:300]}"
+                failures[self._weight_identity(entry)] = (
+                    int(failures.get(self._weight_identity(entry), 0)) + 1
+                )
             else:
                 weight = (outcome or {}).get("weight") or {}
                 if (outcome or {}).get("superseded"):
                     # A superseded transfer is not useful progress for this content.
                     summary["superseded"] = int(summary.get("superseded") or 0) + 1
                     results[key] = "SUPERSEDED_BY_REMOTE_CHANGE"
+                    summary["_failures"] = failures
                     self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
                     if on_progress is not None:
                         on_progress({**summary, "current_item": key})
@@ -3925,6 +3962,7 @@ class ExternalAlgorithmPlatformService:
                 else:
                     summary["downloaded"] += 1
                 results[key] = f"DOWNLOADED:{weight.get('local_sha256') or ''}"
+            summary["_failures"] = failures
             self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
             if on_progress is not None:
                 on_progress({**summary, "current_item": key})
@@ -3948,6 +3986,8 @@ class ExternalAlgorithmPlatformService:
             except Exception as error:
                 summary["storage_failed"] += 1
                 results[key] = f"STORAGE_FAILED: {str(error)[:300]}"
+                identity = self._weight_identity(entry)
+                failures[identity] = int(failures.get(identity, 0)) + 1
             else:
                 if outcome.get("ok"):
                     summary["storage_uploaded"] += 1
@@ -3955,6 +3995,9 @@ class ExternalAlgorithmPlatformService:
                 else:
                     summary["storage_failed"] += 1
                     results[key] = f"STORAGE_FAILED: {outcome.get('reason') or ''}"
+                    identity = self._weight_identity(entry)
+                    failures[identity] = int(failures.get(identity, 0)) + 1
+            summary["_failures"] = failures
             self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
             if on_progress is not None:
                 on_progress({**summary, "current_item": key})
@@ -3971,6 +4014,7 @@ class ExternalAlgorithmPlatformService:
             "unclassified": int(final_counts.get(WEIGHT_STATE_UNCLASSIFIED) or 0),
             "local_missing": int(final_counts.get(WEIGHT_STATE_LOCAL_MISSING) or 0),
         })
+        summary["_failures"] = failures
         checksum = self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
         return {
             "ok": True,
@@ -3993,6 +4037,7 @@ class ExternalAlgorithmPlatformService:
             "schema_version": 2,
             "project_id": str(project_id),
             "updated_at": utc_now(),
+            "failures": dict(summary.get("_failures") or {}),
             "summary": {key: summary[key] for key in (
                 "attempted", "downloaded", "failed", "storage_retried",
                 "storage_uploaded", "storage_failed", "remaining",
