@@ -564,5 +564,36 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 | 8 | 发布超时恢复是否存在身份歧义 | 存在；`_recover_external_version()` 合并两路快照 → 唯一匹配才恢复，多条候选或查询失败即
   `EXTERNAL_VERSION_RECOVERY_UNAVAILABLE`/409，不盲目新建 |
 
-结论：本地不发明编号规则，`versionEleName` 为稳定幂等身份、`versionNo` 可选、歧义 fail-closed 与文档一致；
+结论：本地不发明编号规则，`versionName` 为稳定幂等身份、`versionNo` 可选、歧义 fail-closed 与文档一致；
 无需修正代码。未声明的项（类型/格式/唯一性）明确列为 **NOT_CONFIRMED**，后续若官方补充再调整。
+
+### 验收补缺第 7 轮：D0 并发退役安全补充（设计，仍不解 409）
+
+**新增风险（用户指出）**：远端 V5 删除成功后，本地 CAS 可能因并发训练归档/发布/另一回退把
+`current_version_id` 改成 V6 而失败 → 远端已无 V5、本地已指向 V6，状态分叉。
+
+设计补充：
+
+1. **算法级退役 mutation fence（跨进程、可恢复）**：退役操作在 `version_operations` 写入
+   `fence_token`（随机 128bit）+ `expected_current_version_id` + `external_algo_version_id`；
+   以 `model_delivery_version_fence(data_dir, project, algorithm, retired_version)` 之外再加
+   算法级锁文件 `version-retire-<algorithm_id>.lock`（跨进程，不是 Python Lock）。
+2. **epoch 语义**：训练归档、发布、同步在读取算法聚合时携带 `algorithm_revision`
+   （既有 `AlgorithmSqlStore.revision()`）作为 epoch；退役提交时要求 revision 未变，否则
+   `RETIRE_EPOCH_STALE` 并**不执行后续步骤**。
+3. **远端删除前的二次确认**：删除前在 fence 内重新读取 `current_version_id`、revision、
+   publication 映射与活动引用；任一变化即中止（此时尚未破坏远端）。
+4. **远端删除后的 CAS 失败处理**：状态置 `REMOTE_RETIRED_LOCAL_CONFLICT`，保留
+   `retired_external_version_id` 与 `expected_current_version_id`，**禁止自动重试删除**；
+   由恢复流程要求人工/上层确认新的 current 后再推进本地切换，或走补偿（不可重建远端版本）。
+5. **接管与超时**：`fence_token` + `lease_expires_at`（持久化）；进程退出后由既有 Worker
+   恢复扫描接管过期操作，接管前必须重新执行步骤 3 的二次确认；旧 Worker 的写入以
+   `fence_token` 不匹配拒绝（fencing）。
+6. **并发策略**：训练归档与退役互斥（同算法）；同步只允许读取与写外部快照字段，
+   不得改 `current_version_id`；发布不得改本地版本指针；两个回退操作以算法级锁串行。
+7. **`version_operations` 承载能力**：现有数组可容纳上述字段（JSON），无需新表；若后续要求
+   按 revision 索引查询，再评估独立索引表。SQLite 与 PostgreSQL 同为聚合 JSON，合同一致。
+8. **安全底线**：无法证明"删除后仍能收敛"时不先删远端；顺序保持
+   `PREPARED(fence+epoch) → 二次确认 → REMOTE_RETIRE → 读回 → LOCAL_SWITCH(CAS) → 清理`。
+
+状态：仅设计。**HTTP 409 保持**，未实现任何删除/退役代码。
