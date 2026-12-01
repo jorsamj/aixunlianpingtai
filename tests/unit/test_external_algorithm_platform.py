@@ -4011,3 +4011,92 @@ def test_an_invalidated_pt_cannot_be_chosen_as_a_conversion_source(tmp_path):
     })()
     items = service._deploy_source_models("p")
     assert not [row for row in items if "新畅联历史PT" in str(row.get("label") or "")]
+
+
+def _two_versions(tmp_path, extras, weights=None):
+    data, path, repository, algorithm_id = _external_algorithm_project(tmp_path, weights or [])
+    rows = [
+        {"id": "v5", "version_name": "v5", "version_no": "5.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True, "framework": "ultralytics",
+         "stored_path": str(tmp_path / "v5.pt")},
+        {**{"id": "v6", "version_name": "v6", "version_no": "6.0.0"}, **extras},
+    ]
+    repository.patch_version(algorithm_id, "v1", {"version_name": "v1"}, now="2026-01-05T00:00:00+00:00")
+    import pathlib
+    (pathlib.Path(rows[0]["stored_path"])).write_bytes(b"v5-weights")
+    for row in rows:
+        try:
+            repository.attach_version(algorithm_id, row, make_current=False)
+        except Exception:
+            repository.patch_version(algorithm_id, row["id"], row, now="2026-01-05T00:00:00+00:00")
+    return data, repository, algorithm_id
+
+
+def test_base_resolution_without_history_asks_for_the_mother_model(tmp_path):
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    from platform_core.algorithm_repository import open_algorithm_repository
+    data = tmp_path / "empty"
+    path = data / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    mirror_products_to_algorithms(
+        algorithms_path=path, products=[{"productId": "p1", "productName": "p"}],
+        categories=[], analyses_by_product={"p1": [{"analysisId": "a1"}]},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+    algorithm_id = next(
+        row["id"] for row in open_algorithm_repository(path).read_all()
+        if row.get("external_product_id") == "p1"
+    )
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    result = service.resolve_training_base(project_id="p", algorithm_id=algorithm_id)
+    assert result["latest_version"] is None
+    assert result["blocked_reason"] == "NO_HISTORY"
+
+
+def test_base_resolution_prefers_the_newest_ready_external_pt(tmp_path):
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    data, repository, algorithm_id = _two_versions(tmp_path, {
+        "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+        "pretrained_eligible": True, "pretrained_ready": True,
+    })
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    result = service.resolve_training_base(project_id="p", algorithm_id=algorithm_id)
+    assert result["latest_version"]["version_id"] == "v6"
+    assert result["effective_base_version"]["version_id"] == "v6"
+    assert result["blocked_reason"] == ""
+
+
+def test_base_resolution_blocks_instead_of_downgrading_to_the_older_version(tmp_path):
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    data, repository, algorithm_id = _two_versions(tmp_path, {
+        "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+        "pretrained_eligible": False, "pretrained_ready": False,
+        "external_weights": [{"weight_id": "w9", "download_status": "REMOTE_ONLY"}],
+    })
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    result = service.resolve_training_base(project_id="p", algorithm_id=algorithm_id)
+    assert result["latest_version"]["version_id"] == "v6"
+    assert result["latest_trainable_version"]["version_id"] == "v5"
+    assert result["effective_base_version"] is None
+    assert result["blocked_reason"] == "LATEST_NOT_TRAINABLE"
+    assert "PT_NOT_READY" in result["latest_block_detail"]
+
+
+def test_base_resolution_keeps_the_local_newest_version_when_it_is_ahead(tmp_path):
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    data, repository, algorithm_id = _two_versions(tmp_path, {
+        "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+        "pretrained_ready": True, "pretrained_eligible": True,
+    })
+    # Local v7 is newer than the imported v6.
+    repository.attach_version(algorithm_id, {
+        "id": "v7", "version_name": "v7", "version_no": "7.0.0",
+        "training_status": "SUCCEEDED", "artifact_verified": True, "trainable": True,
+        "framework": "ultralytics", "stored_path": str(tmp_path / "v7.pt"),
+    }, make_current=False)
+    (tmp_path / "v7.pt").write_bytes(b"v7-weights")
+    service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+    result = service.resolve_training_base(project_id="p", algorithm_id=algorithm_id)
+    assert result["latest_version"]["version_id"] == "v7"
+    assert result["effective_base_version"]["version_id"] == "v7"

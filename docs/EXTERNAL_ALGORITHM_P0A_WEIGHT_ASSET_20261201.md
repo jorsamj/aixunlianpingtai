@@ -306,3 +306,18 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 - 定向：新增 3 条 helper 合同测试；`test_training_lineage` + `test_algorithms` 31 passed；
   `test_training_task_worker` + `test_training_completed_job_recovery` 8 passed。
 - 未验证：真实 GPU 训练、真实远程归档。
+
+### B2 服务端统一版本/基座解析（已完成）
+
+- 新增 `resolve_training_base(project_id, algorithm_id)` 与只读接口
+  `GET /projects/{id}/algorithms/{aid}/base-resolution`，作为唯一权威解析：
+  - `latest_version`：按 `_version_sort_key` 的数字段排序（避免 V9>V10 的字符串排序错误）；
+  - `latest_trainable_version`：按同一顺序的「可作基座」集合（本地已校验训练版本，或
+    `model_origin=external_import` 且 `pretrained_ready=true` 的外部 PT）；
+  - `effective_base_version`：**仅当最新版本本身可用**时才返回；最新版本不可用时返回 null 并给出
+    `blocked_reason`（`LATEST_NOT_TRAINABLE` / `NO_TRAINABLE_VERSION` / `NO_HISTORY` /
+    `VERSION_ORDER_UNKNOWN`）与 `latest_block_detail`（含 `PT_NOT_READY:<状态>`、
+    `QUALIFICATION_INVALIDATED`），从而不静默降级到旧版本、不静默回退母模型；
+  - `unorderable_version_ids`：无业务版本号的历史行只报告，不阻断已能确定的最新版本。
+- 定向：4 条测试（无历史、最新外部 PT 可用、最新 PT 未就绪则阻断且不回退、本地更新版本优先）全部通过。
+- 未验证：真实新畅联版本号格式；前端尚未消费该接口（B3 处理）。
