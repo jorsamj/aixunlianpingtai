@@ -373,3 +373,48 @@ B5 15 项验收矩阵、P0-C C1–C4、D0 只读设计。
 
 结论：P0-B 功能面可达阶段验收，但 #13 未复核、#15 未重跑，且全部提交仍 `PUSH_BLOCKED`、CI `CI_PENDING`，
 故 **P0-B = PARTIAL / 待独立验收**，不宣称完成。
+
+## 10. P0-C 设计准备（只读审计，未改代码）
+
+**闸门状态**：P0-B 为 PARTIAL（验收矩阵 #13 未复核、#15 未重跑），且 8 个提交 `PUSH_BLOCKED`、CI `CI_PENDING`。
+按指令「P0-B 达标才可开发 P0-C」，本轮只做只读审计与设计，未修改转换相关代码。
+
+### 10.1 现状（真实代码）
+
+| 事实 | 位置 | 含义 |
+|---|---|---|
+| 外部 Weight 下载后按正式合同登记资产 | `external_algorithm_platform._register_weight_artifact()` → `ModelArtifactService.ensure_uploaded()`；`artifact_kind=conversion`，`target ∈ {onnx, rockchip, sophon, ascend}`，`metadata.downloaded_from="changlian_external_weight"`、`external_weight_id`、`external_version_id` | 资产身份已正确，C1 基本具备 |
+| 转换历史只读投影只读本地 job | `conversion_history.ConversionHistoryProjection.query()` 输入 `deploy_root/jobs/*/job.json`；`conversion_management_service._conversion_history_page()` 是唯一读取入口 | 外部产物**不出现在转换历史**，C2 是真实缺口 |
+| 资产详情可见外部产物 | 版本详情经 `ModelArtifactRepository.list()` 返回 | 只能看到资产行，缺历史语义 |
+| 外部导入不会自动发布 | 自动发布触发在 `conversion_management_service:597`（本地转换完成路径）与 `remote_execution_transport:3874`（远程转换完成）；外部导入无 job，不进入该路径 | C3「导入↔发布循环」当前无触发点，但需在 C2/C3 保留来源标记以防将来误接 |
+
+### 10.2 C1 资产身份合同（设计，复用 ModelArtifact）
+
+必须字段（全部已存在于 ModelArtifact 或 metadata）：`artifact_id / project_id / algorithm_id / version_id / artifact_kind=conversion / target / chip_code / file_name / sha256 / size_bytes / storage_status / storage_source_id / object_key`，加 metadata：`downloaded_from / external_weight_id / external_version_id / external_product_id / weight_role / weight_chip_code / remote_sha256_verified / imported_at`。
+规则：`target` 只用现有正式枚举；`.rknn` 缺 chip 时不登记（`CHIP_UNKNOWN`）；`.engine` 不登记（无正式 target）；**禁止**伪造 `conversion_job_id`；外部来源身份必须能从 metadata 还原。
+
+### 10.3 C2 统一转换历史查询（设计）
+
+在 `_conversion_history_page()` 内做**有界合并**，不改 job 语义、不写 job：
+
+1. 本地页：沿用投影（已带 overlay/facets）。
+2. 外部页：`ModelArtifactRepository.list(project_id, algorithm_id?, version_id?)` 过滤 `artifact_kind='conversion'` 且 `metadata.downloaded_from='changlian_external_weight'`，按 `created_at desc, artifact_id desc` 做**keyset 分页**（`WHERE (created_at, artifact_id) < (:c,:a)`），与本地投影同序合并。
+3. 展平条目形状：`{id: artifact_id, source: 'changlian_import', status: 'imported', target, chip, file_name, sha256, size_bytes, created_at, storage_status, external_version_id, external_weight_id, available}`；**不产生 success/硬件验证字段**。
+4. 过滤与排序：`algorithm_id/version_id/target/chip/status/created_from/created_to` 两路同样应用；本地 `status` 过滤不得把外部条目误判。
+5. 分页：两路各取 `offset+page_size` 条后合并排序再切片，单页成本 ≤ 2×(offset+page_size)；禁止全表扫描 job。
+
+### 10.4 C3 前端与资产恢复（设计）
+
+- 既有转换记录页增量展示「来源」列（本平台转换 / 新畅联导入）与可用性状态；详情只显示真实字段，不伪造日志/精度/硬件验证。
+- 下载/恢复复用现有资产恢复：本地文件 → OSS 对象 → `ModelArtifactService.retry()`；不做新文件服务。
+- 权限与项目隔离沿用既有路由合同；禁止通过任意路径或 Object Key 绕过归属校验。
+- 外部导入条目不得触发自动外部发布（保留 `source` 标记，发布入口只接受本地转换产物）。
+
+### 10.5 C4 验收矩阵（待实现后逐项证明）
+
+多版本外部转换文件可见 / 本地与外部记录共存 / 筛选准确 / 分页无重无漏 / 重复同步不重复 / 已存在资产不重下 / 导入不触发发布 / 未知芯片不冒充 / 文件缺失有状态 / 校验失败不可用 / 旧记录兼容 / 无虚假成功任务 / 不伪造硬件验证 / 权限隔离。
+
+### 10.6 待确认（不擅自决定）
+
+- 外部导入条目在历史中的 `status` 取值集合（`imported` 是否与既有状态筛选兼容，或需要独立 facet）。
+- 是否允许把外部导入条目计入既有「转换成功率」类统计（默认：不纳入，避免污染本地转换质量证据）。
