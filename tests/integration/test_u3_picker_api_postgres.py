@@ -62,9 +62,11 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         materials = PostgresMaterialRepository(project, DSN)
         materials.upsert_many([
             {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
-             "processing_status": "processed", "dataset_id": "d1", "split": "train"},
+             "processing_status": "processed", "dataset_id": "d1", "split": "train",
+             "import_batch_id": "batch-api", "zip_folder_source": {"job_id": "batch-api"}},
             {"id": "m2", "original_name": "b.jpg", "object_key": "uploads/b.jpg",
-             "processing_status": "processed", "dataset_id": "d1", "split": "train"},
+             "processing_status": "processed", "dataset_id": "d1", "split": "train",
+             "import_batch_id": "batch-api", "zip_folder_source": {"job_id": "batch-api"}},
         ])
         annotations = PostgresAnnotationRepository(project, DSN)
         box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
@@ -106,6 +108,11 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         body = summary.json()
         assert body["requested_count"] == 2 and body["matched_count"] == 2
         assert body["eligible_count"] == 1
+
+        zip_sources = client.get(base + "/zip-fixed-sources", params={"offset": 0, "limit": 10})
+        assert zip_sources.status_code == 200, zip_sources.text
+        assert zip_sources.json()["items"][0]["job_id"] == "batch-api"
+        assert zip_sources.json()["items"][0]["image_count"] == 2
 
         freeze = client.post(base + "/selection-reference", json={
             "algorithm_asset_id": "alg-1",
