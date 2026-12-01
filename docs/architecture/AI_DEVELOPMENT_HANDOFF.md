@@ -1176,3 +1176,11 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - 新增 `tests/integration/test_u3_scale_postgres.py`：默认跳过，`MC_U3_SCALE_COUNT=20000|200000` 时运行；小前缀经正式 Owner 写入，其余 COPY 播种；测量 picker 首页/深页、20k 精确角色、20k 选择汇总与 RSS，并断言真实总数。
 - Storage Cache Governance 新增 `workflow_dispatch` 专用 job `u3-scale-postgres`（20k 与 200k 两次，真实 PG service，40 分钟超时），PR 流程不承担该成本。
 - 本地 1,200 行冒烟通过（总数、分页、角色、汇总、指标 JSON）；20k/200k 结果待手动 dispatch CI，状态 `CI_PENDING`。
+
+### 2026-12-01 第二轮收口：Picker HTTP/联合切换/规模合同（ee7d05f7）
+
+- 推送：`e754028e`（联合合同+迁移事务修复）、`2fbbcb16`/`a2b84885`/`e8aee0b3`/`310325e7`/`0d1304f0`/`ee7d05f7`（Picker HTTP 合同：page/ids/role/summary/freeze/membership/ZIP sources+preview+freeze、negative-preview、review-negative、review-scopes、compatibility）。
+- 能力标志 `PICKER_PG_CAPABILITIES`：除 compatibility 外均已在本地真实 PG HTTP 合同中验证；compatibility 合同本地通过但标记保持 False，待 CI 验证后开启。
+- 本地最终验证：7 个真实 PG 集成文件 **13 passed**；关键单测/API **83 passed, 1 skipped**。
+- CI：Storage Cache Governance 的 U3-B/C stage 现含 picker HTTP 与联合切换（下限 10）；规模 job `u3-scale-postgres` 需手动 dispatch；新 SHA 结果 `CI_PENDING`。
+- 未开放：`--apply` 仍关闭（compatibility 标志未开 + CI 未验证）；20k/200k 规模与 A800 现场升级/回滚未执行。
