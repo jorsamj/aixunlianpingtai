@@ -3372,13 +3372,110 @@ def run_authority_preflight(data_dir: Path) -> dict:
         )
 
 
+AUTHORITY_PROVIDER_ENV = "MATERIAL_STORE_PROVIDER"
+
+
+def run_authority_cutover(data_dir: Path, *, operator: str, reason: str) -> dict:
+    """Switch U2/U1/U3 authority after the preflight, as one recorded step.
+
+    Business capability is checked before any writer is switched, so an
+    incomplete provider (the picker today) refuses the whole handover instead of
+    leaving a half-switched system.
+    """
+    import psycopg
+
+    from platform_core.authority_cutover import (
+        apply_u1_u2_admission,
+        apply_u3_admission,
+        business_capability_report,
+        discover_projects,
+    )
+    from platform_core.algorithm_cutover import (
+        admit_cutover as admit_algorithm,
+        cutover_status as algorithm_status,
+    )
+    from platform_core.legacy_migration_center import target_still_matches
+    from platform_core.storage_source_cutover import admit_cutover as admit_storage
+
+    if not str(operator or "").strip() or not str(reason or "").strip():
+        raise UpgradeRefused("AUTHORITY_CUTOVER_AUDIT_REQUIRED: --authority-operator and --authority-reason")
+    dsn = os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip()
+    material_dsn = os.environ.get("MC_MATERIAL_POSTGRES_DSN", "").strip()
+    provider = os.environ.get(AUTHORITY_PROVIDER_ENV, "").strip().lower()
+    if not dsn:
+        raise UpgradeRefused("AUTHORITY_PREFLIGHT_DSN_REQUIRED: set MC_AUTHORITY_POSTGRES_DSN")
+    if provider != "postgresql":
+        raise UpgradeRefused(
+            "AUTHORITY_PROVIDER_ENV_MISMATCH: MATERIAL_STORE_PROVIDER must be postgresql"
+        )
+    if not material_dsn:
+        raise UpgradeRefused("AUTHORITY_MATERIAL_DSN_REQUIRED: set MC_MATERIAL_POSTGRES_DSN")
+    preflight = run_authority_preflight(data_dir)
+    if not preflight.get("ready"):
+        raise UpgradeRefused(
+            "AUTHORITY_PREFLIGHT_NOT_READY: "
+            + json.dumps(preflight, ensure_ascii=False, sort_keys=True)[:2000]
+        )
+    business = business_capability_report()
+    if not business.get("ready"):
+        blocked = [
+            name for name, item in (business.get("checks") or {}).items()
+            if not (item or {}).get("ok")
+        ]
+        raise UpgradeRefused(
+            "AUTHORITY_BUSINESS_CAPABILITY_NOT_READY: " + ", ".join(blocked)
+        )
+    projects = discover_projects(data_dir)
+
+    def admit_u1(connection, *, db_path, project_id, operator, reason):
+        current = algorithm_status(connection, project_id)
+        return admit_algorithm(
+            connection, db_path=db_path, project_id=project_id,
+            expected_generation=int(current.get("writer_generation") or 0),
+            operator=operator, reason=reason,
+        )
+
+    def admit_u2(connection, path, *, operator, reason):
+        return admit_storage(connection, path, operator=operator, reason=reason)
+
+    def revisions(connection, project_id):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT store, revision FROM w3_material_gt.store_revision WHERE project_id=%s",
+                (str(project_id),),
+            )
+            return {str(row[0]): int(row[1] or 0) for row in cursor.fetchall()}
+
+    with psycopg.connect(dsn) as connection:
+        u3_revisions = {project_id: revisions(connection, project_id) for project_id in projects}
+    u1_u2 = apply_u1_u2_admission(
+        data_dir, projects, dsn=dsn, operator=operator, reason=reason, acknowledge=True,
+        preflight_report=preflight, admit_u1=admit_u1, admit_u2=admit_u2,
+        connection_factory=psycopg.connect,
+    )
+    if u1_u2.get("failures"):
+        raise UpgradeRefused(
+            "AUTHORITY_U1_U2_CUTOVER_FAILED: "
+            + json.dumps(u1_u2.get("failures"), ensure_ascii=False, sort_keys=True)[:2000]
+        )
+    u3 = apply_u3_admission(
+        data_dir, projects, dsn=dsn, operator=operator, reason=reason, acknowledge=True,
+        preflight_report=preflight, business_report=business,
+        revisions=u3_revisions,
+    )
+    return {"U1_U2": u1_u2, "U3": u3}
+
+
 def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             acknowledge_no_backup: bool,
             backup_dir: Path | None = None,
             force_idle: bool = False,
             migrate_history: bool = False,
             build_frontend: bool = False,
-            authority_preflight: bool = False) -> None:
+            authority_preflight: bool = False,
+            authority_cutover: bool = False,
+            authority_operator: str = "",
+            authority_reason: str = "") -> None:
     repo = repo.resolve()
     os.umask(0o022)
     if not re.fullmatch(r"[0-9a-f]{40}", target):
@@ -3431,6 +3528,19 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
             print(
                 "DRY RUN: --apply would run the history migration through the "
                 "migration center after the backup and before switching code."
+            )
+        if authority_cutover:
+            if not os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip():
+                raise UpgradeRefused(
+                    "AUTHORITY_PREFLIGHT_DSN_REQUIRED: set MC_AUTHORITY_POSTGRES_DSN"
+                )
+            if not authority_operator.strip() or not authority_reason.strip():
+                raise UpgradeRefused(
+                    "AUTHORITY_CUTOVER_AUDIT_REQUIRED: --authority-operator and --authority-reason"
+                )
+            print(
+                "DRY RUN: --apply would switch U2/U1/U3 authority after a ready "
+                "preflight and a ready business-capability report."
             )
         if authority_preflight:
             if not os.environ.get("MC_AUTHORITY_POSTGRES_DSN", "").strip():
@@ -3509,6 +3619,14 @@ def upgrade(repo: Path, data_dir: Path, target: str, apply: bool,
                     "AUTHORITY_PREFLIGHT_NOT_READY: "
                     + json.dumps(preflight, ensure_ascii=False, sort_keys=True)[:2000]
                 )
+        if authority_cutover:
+            cutover = run_authority_cutover(
+                data_dir, operator=authority_operator, reason=authority_reason,
+            )
+            print(
+                "AUTHORITY CUTOVER: "
+                + json.dumps({"stages": sorted(cutover)}, ensure_ascii=False, sort_keys=True)
+            )
         command("git", "merge", "--ff-only", target, cwd=repo)
         switched = True
         changed = restore_tracked_code_modes(repo)
@@ -3725,6 +3843,10 @@ def main() -> int:
                              "verified backup and before switching code (requires "
                              f"{MIGRATION_DSN_ENV}); a failure refuses the upgrade while the "
                              "previous code keeps running")
+    parser.add_argument("--run-authority-cutover", action="store_true",
+                        help="after a ready preflight and business capability report, switch U2/U1/U3 authority")
+    parser.add_argument("--authority-operator", default="")
+    parser.add_argument("--authority-reason", default="")
     parser.add_argument("--run-authority-preflight", action="store_true",
                         help="recompute U1/U2/U3 cutover evidence after migration before switching")
     parser.add_argument("--build-frontend", action="store_true",
@@ -3795,7 +3917,10 @@ def main() -> int:
                 force_idle=args.force_idle,
                 migrate_history=args.run_history_migration,
                 build_frontend=args.build_frontend,
-                authority_preflight=args.run_authority_preflight)
+                authority_preflight=args.run_authority_preflight,
+                authority_cutover=args.run_authority_cutover,
+                authority_operator=args.authority_operator,
+                authority_reason=args.authority_reason)
         return 0
     except PartialRestoreFailed as exc:
         print(json.dumps(

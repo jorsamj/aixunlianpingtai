@@ -733,3 +733,29 @@ def test_authority_preflight_requires_an_explicit_dsn(tmp_path, monkeypatch):
     monkeypatch.delenv("MC_AUTHORITY_POSTGRES_DSN", raising=False)
     with pytest.raises(UpgradeRefused, match="AUTHORITY_PREFLIGHT_DSN_REQUIRED"):
         upgrade_tool.run_authority_preflight(tmp_path)
+
+def test_authority_cutover_requires_audit_and_provider_environment(tmp_path, monkeypatch):
+    with pytest.raises(UpgradeRefused, match="AUTHORITY_CUTOVER_AUDIT_REQUIRED"):
+        upgrade_tool.run_authority_cutover(tmp_path, operator="", reason="migration")
+
+    monkeypatch.setenv("MC_AUTHORITY_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.delenv("MATERIAL_STORE_PROVIDER", raising=False)
+    with pytest.raises(UpgradeRefused, match="PROVIDER_ENV_MISMATCH"):
+        upgrade_tool.run_authority_cutover(tmp_path, operator="ops", reason="migration")
+
+
+def test_authority_cutover_refuses_before_writes_when_capabilities_are_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setenv("MC_AUTHORITY_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", "postgresql://db/app")
+    monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+    monkeypatch.setattr(upgrade_tool, "run_authority_preflight", lambda _data: {"ready": True})
+
+    import platform_core.authority_cutover as cutover
+
+    monkeypatch.setattr(
+        cutover, "business_capability_report",
+        lambda: {"ready": False, "checks": {"picker_authority": {"ok": False}}},
+    )
+    with pytest.raises(UpgradeRefused, match="BUSINESS_CAPABILITY_NOT_READY"):
+        upgrade_tool.run_authority_cutover(tmp_path, operator="ops", reason="migration")
