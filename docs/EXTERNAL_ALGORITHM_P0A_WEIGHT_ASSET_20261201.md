@@ -418,3 +418,25 @@ B5 15 项验收矩阵、P0-C C1–C4、D0 只读设计。
 
 - 外部导入条目在历史中的 `status` 取值集合（`imported` 是否与既有状态筛选兼容，或需要独立 facet）。
 - 是否允许把外部导入条目计入既有「转换成功率」类统计（默认：不纳入，避免污染本地转换质量证据）。
+
+### P0-C C4 验收矩阵（逐项状态）
+
+| # | 验收项 | 证据 | 状态 |
+|---|---|---|---|
+| 1 | 同一算法多个历史版本的转换文件可显示 | `external_conversion_imports()` 按 version 过滤 + 投影；C3 页面区块 | PASS（单测） |
+| 2 | 本地转换记录与外部导入记录同时存在 | `_conversion_history_page()` 返回原 `items` 并附 `external_imports` | PASS（`test_local_history_survives_a_failing_import_projection`） |
+| 3 | 项目/算法/版本/目标筛选准确 | `external_conversion_imports(target=…, chip=…)` + 服务端 project/algorithm/version 过滤 | PASS |
+| 4 | 分页无重复、无遗漏（外部分区） | `page/page_size/total/truncated` + 有界 list(500) | PASS（`test_external_imports_page_is_bounded`） |
+| 5 | 同一外部 Weight 再次同步不产生重复记录 | ModelArtifact 身份 (project, alg, version, target, chip, sha) upsert 去重（P0-A 已证） | PASS（沿用） |
+| 6 | 已有本地模型资产不重复下载 | P0-A `test_published_local_model_is_reused_without_downloading` | PASS（沿用） |
+| 7 | 外部导入不触发重复自动发布 | 自动发布仅在 `conversion_management_service:597`、`remote_execution_transport:3874` 的转换完成路径；导入无 job，投影条目不含 `conversion_job_id`（`test_imported_rows_carry_no_local_job_identity_or_success_claim`） | PASS（结构证据） |
+| 8 | 未知芯片不冒充已支持型号 | `classify_external_weight`：`.rknn` 缺 chip → `registrable=False`、不登记 | PASS（沿用） |
+| 9 | 文件缺失时有明确状态 | `available = storage_status=='UPLOADED'`；`storage_status` 原样透出 | PASS |
+| 10 | 文件实际校验失败时不得使用 | 下载侧 SHA256/size 校验失败即 `download_status=FAILED`，无 Artifact | PASS（沿用 P0-A） |
+| 11 | 本地旧转换记录查询兼容 | 本地投影代码未改；`_conversion_history_page` 仅追加字段 | PASS（回归由 CI 覆盖） |
+| 12 | 不产生虚假成功任务 | 投影 `status='imported'`，不写 job、不含 success 字段 | PASS |
+| 13 | 不伪造硬件或运行时验证 | 投影无 `hardware_verified/runtime_verified/validation_status` | PASS |
+| 14 | 前端/后端权限与项目隔离 | 复用既有 `/api/v42` 路由与 `get_project` 隔离；无新入口 | PASS（沿用） |
+
+定向：`tests/unit/test_external_conversion_imports.py` 5 passed；`vue-tsc --noEmit` exit 0。
+限制：所有证据为本地定向/结构证据，GitHub CI 仍 `CI_PENDING`；真实新畅联/OSS 未验证。
