@@ -40,8 +40,14 @@ from platform_core.material_postgres_repository import PostgresMaterialRepositor
 from platform_core.training_material_picker_pg import (  # noqa: E402
     picker_page, role_page, selection_summary,
 )
+from platform_core.material_repository import write_material_store_admission  # noqa: E402
+from platform_core.negative_pool import open_negative_pool  # noqa: E402
 from platform_core.training_selection_reference import (  # noqa: E402
     freeze_selection, read_selection, selection_context,
+)
+from platform_core.training_splits import SplitMode, SplitRequest  # noqa: E402
+from platform_core.training_tasks import (  # noqa: E402
+    freeze_training_inputs, resolve_training_input_freeze,
 )
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
@@ -91,7 +97,8 @@ def _seed(project: Path):
         {"id": f"m{index:07d}", "original_name": f"m{index}.jpg",
          "object_key": f"uploads/m{index}.jpg", "processing_status": "processed",
          "dataset_id": "d1", "split": _split_for(index, train, val),
-         "content_sha256": f"{index:064d}"}
+         "content_sha256": f"{index:064d}", "size_bytes": 1024,
+         "width": 128, "height": 128}
         for index in range(OWNER_PREFIX)
     ]
     for offset in range(0, len(rows), 500):
@@ -125,13 +132,14 @@ def _seed(project: Path):
                 for index in range(OWNER_PREFIX, TOTAL):
                     payloads.append((
                         PROJECT_ID, f"m{index:07d}", f"m{index}.jpg", "", "",
-                        f"uploads/m{index}.jpg", f"{index:064d}", None, "", "processed",
+                        f"uploads/m{index}.jpg", f"{index:064d}", 1024, "", "processed",
                         None, None, stamp, stamp,
                         json.dumps({
                             "id": f"m{index:07d}", "original_name": f"m{index}.jpg",
                             "object_key": f"uploads/m{index}.jpg", "processing_status": "processed",
                             "dataset_id": "d1", "split": _split_for(index, train, val),
-                            "content_sha256": f"{index:064d}",
+                            "content_sha256": f"{index:064d}", "size_bytes": 1024,
+                            "width": 128, "height": 128,
                         }, ensure_ascii=False),
                     ))
                 with cursor.copy(
@@ -230,8 +238,13 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
     except ImportError:
         resource = None
 
-    project = tmp_path / PROJECT_ID
+    project = tmp_path / "projects" / PROJECT_ID
     project.mkdir(parents=True)
+    (project / "meta.json").write_text(json.dumps({
+        "id": PROJECT_ID, "name": PROJECT_ID,
+        "labels": [{"code": GT_LABEL, "class_id": 0, "status": "active"}],
+        "label_meta": [{"code": GT_LABEL, "class_id": 0, "status": "active"}],
+    }), encoding="utf-8")
     with psycopg.connect(DSN) as connection:
         ensure_schema(connection)
         connection.commit()
@@ -311,6 +324,78 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
                 sample = ids[:200]
                 gt_rows = annotations.get_many(sample)
                 assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
+
+        if COUNT <= 30000:
+            monkeypatch_env = {
+                "MATERIAL_STORE_PROVIDER": "postgresql",
+                "MC_MATERIAL_POSTGRES_DSN": DSN,
+            }
+            previous_env = {key: os.environ.get(key) for key in monkeypatch_env}
+            os.environ.update(monkeypatch_env)
+            try:
+                write_material_store_admission(
+                    project, dsn=DSN, operator="scale", reason="scale-freeze",
+                )
+                from platform_core.annotation_repository import open_annotation_repository
+                from platform_core.material_repository import open_material_repository
+
+                assert isinstance(open_material_repository(project), PostgresMaterialRepository)
+                assert isinstance(open_annotation_repository(project), PostgresAnnotationRepository)
+                assert open_negative_pool(open_material_repository(project)) is not None
+                revision_context = selection_context(
+                    tmp_path, PROJECT_ID,
+                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
+                    role="train",
+                )
+                assert len(revision_context["revisions"]) == 5
+                assert all(str(part) != "" for part in revision_context["revisions"])
+                pool = [f"m{i:07d}" for i in range(train_n + val_n)]
+                test_ids = [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]
+                split = SplitRequest(
+                    mode=SplitMode.INDEPENDENT_TEST_SET,
+                    train_image_ids=tuple(pool), test_image_ids=tuple(test_ids),
+                    validation_percent=20,
+                )
+                started = time.perf_counter()
+                frozen = freeze_training_inputs(project, split, seed=7)
+                freeze_ms = round((time.perf_counter() - started) * 1000, 2)
+                assert frozen.get("input_freeze_id"), frozen.keys()
+                _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
+                    frozen, split, seed=7,
+                )
+                if COUNT in (20000, 30000):
+                    assert len(manifest.ids["train"]) == (16000 if COUNT == 20000 else 24000)
+                    assert len(manifest.ids["validation"]) == (4000 if COUNT == 20000 else 6000)
+                else:
+                    assert manifest.ids["train"] and manifest.ids["validation"]
+                assert set(manifest.ids["test"]) == set(test_ids)
+                assert not (set(manifest.ids["train"]) & set(manifest.ids["test"]))
+                assert not (set(manifest.ids["validation"]) & set(manifest.ids["test"]))
+                role_samples = {
+                    "train": manifest.ids["train"][:200],
+                    "validation": manifest.ids["validation"][:200],
+                    "test": test_ids,
+                }
+                annotations_pg = PostgresAnnotationRepository(project, DSN)
+                for role_name, sample in role_samples.items():
+                    gt = annotations_pg.get_many(list(sample))
+                    assert set(gt) == {*sample}, (role_name, len(gt), len(sample))
+                    assert all(row.get("annotation_state") == "annotated" for row in gt.values())
+                    assert all(box.get("label") == GT_LABEL for row in gt.values() for box in row.get("boxes") or [])
+                metrics["training_input_freeze"] = {
+                    "input_freeze_id": frozen["input_freeze_id"],
+                    "train": len(manifest.ids["train"]),
+                    "validation": len(manifest.ids["validation"]),
+                    "test": len(manifest.ids["test"]),
+                    "ms": freeze_ms,
+                    "schema_version": frozen.get("schema_version"),
+                }
+            finally:
+                for key, value in previous_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
 
         selected = [f"m{index:07d}" for index in range(min(20000, TOTAL))]
         summary = selection_summary(materials, annotations, selected)

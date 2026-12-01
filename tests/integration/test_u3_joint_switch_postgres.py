@@ -162,7 +162,7 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
         monkeypatch.delenv("MC_MATERIAL_POSTGRES_DSN", raising=False)
         clean = revoke_u3_admission(
             data, [PROJECT_ID], acknowledge=True, reason="rollback",
-            current_revisions={PROJECT_ID: before},
+            current_revisions={PROJECT_ID: before}, dsn=DSN,
         )
         assert clean["revoked"] == [PROJECT_ID]
         assert material_store_admission(project) is None
@@ -190,7 +190,7 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="WOULD_LOSE_PG_WRITES"):
             revoke_u3_admission(
                 data, [PROJECT_ID], acknowledge=True, reason="rollback",
-                current_revisions={PROJECT_ID: after},
+                current_revisions={PROJECT_ID: after}, dsn=DSN,
             )
         with pytest.raises(ValueError, match="LOSS_NOT_PERMITTED"):
             revoke_u3_admission(

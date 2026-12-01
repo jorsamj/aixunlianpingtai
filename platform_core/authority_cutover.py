@@ -7,8 +7,10 @@ evidence is what the upgrade tooling requires before switching writers.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -118,8 +120,12 @@ def latest_admission_baseline(data_dir: str | Path, project_id: str) -> dict[str
     for path in sorted(evidence_dir.glob("u3_admission_*.json"), reverse=True):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+        except (OSError, ValueError) as error:
+            # A corrupt newer baseline must never silently fall back to older
+            # evidence that may predate PostgreSQL writes.
+            raise ValueError(f"U3_ROLLBACK_EVIDENCE_CORRUPT: {path.name}") from error
+        if not isinstance(payload, dict):
+            raise ValueError(f"U3_ROLLBACK_EVIDENCE_CORRUPT: {path.name}")
         revisions = (payload.get("revisions") or {}).get(str(project_id))
         if revisions:
             return {str(key): int(value) for key, value in dict(revisions).items()}
@@ -130,12 +136,22 @@ def newer_pg_writes(
     baseline: Mapping[str, int] | None, current: Mapping[str, int] | None,
 ) -> list[str]:
     """Stores whose PostgreSQL revision advanced after the recorded admission."""
-    if baseline is None or current is None:
+    if not baseline or not current:
         return ["<unverified>"]
-    return sorted(
-        store for store, revision in current.items()
-        if int(revision) > int(baseline.get(store) or 0)
-    )
+    findings: set[str] = set()
+    for store, raw_baseline in baseline.items():
+        if store not in current:
+            findings.add(f"<missing:{store}>")
+            continue
+        base, now = int(raw_baseline), int(current[store])
+        if now < base:
+            findings.add(f"<regressed:{store}>")
+        elif now > base:
+            findings.add(store)
+    for store in current:
+        if store not in baseline:
+            findings.add(f"<unrecorded:{store}>")
+    return sorted(findings)
 
 
 def apply_u3_admission(
@@ -214,6 +230,7 @@ def revoke_u3_admission(
     reason: str,
     current_revisions: Mapping[str, Mapping[str, int]] | None = None,
     acknowledge_newer_pg_writes: bool = False,
+    dsn: str | None = None,
 ) -> dict[str, Any]:
     """Remove the U3 PostgreSQL admission, never discarding PostgreSQL writes.
 
@@ -234,8 +251,24 @@ def revoke_u3_admission(
             "U3_ROLLBACK_LOSS_NOT_PERMITTED: PostgreSQL newer writes cannot be "
             "discarded; keep PostgreSQL authoritative and recover forward"
         )
+    from .material_repository import material_store_admission
+
+    effective_dsn = str(
+        dsn or os.environ.get("MC_MATERIAL_POSTGRES_DSN")
+        or os.environ.get("MC_AUTHORITY_POSTGRES_DSN") or ""
+    ).strip()
     advanced: dict[str, list[str]] = {}
-    for project_id, _project_dir in _u3_projects(data_dir, project_ids):
+    for project_id, project_dir in _u3_projects(data_dir, project_ids):
+        try:
+            admitted = material_store_admission(project_dir)
+        except Exception as error:  # noqa: BLE001 - unreadable admission is unsafe
+            raise ValueError(f"U3_ROLLBACK_ADMISSION_UNVERIFIED: {project_id}") from error
+        if admitted is None:
+            raise ValueError(f"U3_ROLLBACK_ADMISSION_UNVERIFIED: {project_id}")
+        expected_identity = str(admitted.get("dsn_sha256") or "")
+        actual_identity = hashlib.sha256(effective_dsn.encode("utf-8")).hexdigest() if effective_dsn else ""
+        if not expected_identity or not actual_identity or expected_identity != actual_identity:
+            raise ValueError(f"U3_ROLLBACK_DATABASE_IDENTITY_MISMATCH: {project_id}")
         baseline = latest_admission_baseline(data_dir, project_id)
         current = (current_revisions or {}).get(project_id)
         if not current:
@@ -415,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--acknowledge", action="store_true",
                         help="acknowledge the admission/rollback consequence")
     parser.add_argument("--acknowledge-newer-pg-writes", action="store_true",
-                        help="allow rollback even though PostgreSQL has newer writes")
+                        help="deprecated and refused: PostgreSQL newer writes cannot be discarded")
     parser.add_argument("--operator", default="")
     parser.add_argument("--reason", default="")
     args = parser.parse_args(argv)
@@ -495,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.data_dir, selected,
                 acknowledge=args.acknowledge, reason=args.reason,
                 current_revisions={pid: _pg_revisions(pid) for pid in selected},
-                acknowledge_newer_pg_writes=args.acknowledge_newer_pg_writes,
+                acknowledge_newer_pg_writes=args.acknowledge_newer_pg_writes, dsn=dsn,
             )
         except ValueError as error:
             report["rollback_error"] = str(error)
