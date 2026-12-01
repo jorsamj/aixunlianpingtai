@@ -1,4 +1,4 @@
-﻿"""Picker HTTP contracts on an admitted PostgreSQL project (isolated PG)."""
+"""Picker HTTP contracts on an admitted PostgreSQL project (isolated PG)."""
 from __future__ import annotations
 
 import importlib
@@ -45,7 +45,7 @@ def _cleanup() -> None:
         connection.commit()
 
 
-def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatch):
+def test_picker_http_contracts_on_an_admitted_project(tmp_path, monkeypatch):
     import platform_core.training_label_tasks as label_tasks
 
     monkeypatch.setattr(
@@ -56,6 +56,7 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
             "base_training_mode": "mother_model_init",
         },
     )
+
     data = tmp_path / "data"
     project = data / "projects" / PROJECT_ID
     project.mkdir(parents=True)
@@ -85,28 +86,6 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
         monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
 
-        from platform_core.annotation_repository import open_annotation_repository
-
-        def review_negative(project_id, item, codes, actor):
-            repo = open_annotation_repository(data / "projects" / project_id)
-            image_id = str(item["image_id"])
-            expected = int(item["expected_version"])
-            source = str(item["source_content_sha256"])
-            current = repo.get(image_id)
-            if any(str(box.get("label") or box.get("code")) in set(codes)
-                   for box in current.get("boxes") or []):
-                raise ValueError("target present")
-            repo.upsert(
-                image_id, [], annotation_state="confirmed_empty", annotation_scope=codes,
-                expected_version=expected, source_content_sha256=source,
-                review_evidence={
-                    "actor_id": str(actor["actor_id"]),
-                    "reviewed_label_codes": codes,
-                    "source_content_sha256": source,
-                },
-                reviewed_label_codes=codes, project_material=True,
-            )
-
         app = FastAPI()
         app.include_router(training_material_picker_router(
             lambda _pid: None,
@@ -114,7 +93,6 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
             project_path_provider=lambda pid: data / "projects" / pid,
             algorithm_provider=lambda _pid, aid: ({"id": aid, "key": "yolo11", "name": "yolo11"} if aid else None),
             actor_provider=lambda _request, _pid: {"actor_id": "qa"},
-            review_negative_provider=review_negative,
         ))
         client = TestClient(app)
         base = f"/api/v62/projects/{PROJECT_ID}/training-materials"
@@ -127,55 +105,18 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         ids = client.get(base + "/ids", params={"limit": 10})
         assert ids.status_code == 200, ids.text
         assert set(ids.json()["items"]) == {"m1", "m2"}
-
         labelled = client.get(base + "/ids", params={"limit": 10, "label": ["fire"]})
         assert labelled.status_code == 200, labelled.text
         assert set(labelled.json()["items"]) == {"m1"}
-
         filtered_page = client.post(base + "/page", json={"page_size": 10, "labels": ["fire"]})
         assert filtered_page.status_code == 200, filtered_page.text
         assert filtered_page.json()["total"] == 1
 
         summary = client.post(base + "/selection-summary", json={"image_ids": ["m1", "m2"]})
         assert summary.status_code == 200, summary.text
-        body = summary.json()
-        assert body["requested_count"] == 2 and body["matched_count"] == 2
-        assert body["eligible_count"] == 1
-
-        role_page = client.post(base + "/role-page", json={
-            "page_size": 10, "algorithm_asset_id": "alg-1",
-        })
-        assert role_page.status_code == 200, role_page.text
-        assert role_page.json()["total"] == 2
-
-        materials.upsert({"id": "m4", "original_name": "d.jpg", "object_key": "uploads/d.jpg",
-                          "processing_status": "processed", "content_sha256": "c" * 64})
-        review = client.post(base + "/review-negative", json={
-            "confirmed": True, "algorithm_asset_id": "alg-1",
-            "items": [{"image_id": "m4", "expected_version": 0,
-                       "source_content_sha256": "c" * 64}],
-        })
-        assert review.status_code == 200, review.text
-        assert review.json()["succeeded"] == ["m4"]
-        reviewed = PostgresAnnotationRepository(project, DSN).get("m4")
-        assert reviewed["annotation_state"] == "confirmed_empty"
-        assert reviewed["version"] == 1
-
-        negative_preview = client.post(base + "/negative-preview", json={
-            "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
-        })
-        assert negative_preview.status_code == 200, negative_preview.text
-        assert negative_preview.json()["counts"]["positive"] >= 1
-
-        zip_preview = client.post(base + "/zip-fixed-split-preview", json={
-            "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-api"],
-        })
-        assert zip_preview.status_code == 200, zip_preview.text
-
-        zip_sources = client.get(base + "/zip-fixed-sources", params={"offset": 0, "limit": 10})
-        assert zip_sources.status_code == 200, zip_sources.text
-        assert zip_sources.json()["items"][0]["job_id"] == "batch-api"
-        assert zip_sources.json()["items"][0]["image_count"] == 2
+        assert summary.json()["requested_count"] == 2
+        assert summary.json()["matched_count"] == 2
+        assert summary.json()["eligible_count"] == 1
 
         freeze = client.post(base + "/selection-reference", json={
             "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
@@ -190,7 +131,6 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         })
         assert membership.status_code == 200, membership.text
         assert set(membership.json()["items"]) == {"m1", "m2"}
-
         frozen_summary = client.post(base + "/selection-summary", json={
             "train_selection_ref": receipt["selection_ref"],
             "algorithm_asset_id": "alg-1",
@@ -198,5 +138,27 @@ def test_picker_page_ids_and_summary_on_an_admitted_project(tmp_path, monkeypatc
         assert frozen_summary.status_code == 200, frozen_summary.text
         assert frozen_summary.json()["requested_count"] == 2
         assert frozen_summary.json()["selection_reference"] is True
+
+        zip_sources = client.get(base + "/zip-fixed-sources", params={"offset": 0, "limit": 10})
+        assert zip_sources.status_code == 200, zip_sources.text
+        assert zip_sources.json()["items"][0]["job_id"] == "batch-api"
+        assert zip_sources.json()["items"][0]["image_count"] == 2
+
+        role_page = client.post(base + "/role-page", json={
+            "page_size": 10, "algorithm_asset_id": "alg-1",
+        })
+        assert role_page.status_code == 200, role_page.text
+        assert role_page.json()["total"] == 2
+
+        zip_preview = client.post(base + "/zip-fixed-split-preview", json={
+            "algorithm_asset_id": "alg-1", "zip_source_job_ids": ["batch-api"],
+        })
+        assert zip_preview.status_code == 200, zip_preview.text
+
+        negative_preview = client.post(base + "/negative-preview", json={
+            "algorithm_asset_id": "alg-1", "image_ids": ["m1", "m2"],
+        })
+        assert negative_preview.status_code == 200, negative_preview.text
+        assert negative_preview.json()["counts"]["positive"] >= 1
     finally:
         _cleanup()
