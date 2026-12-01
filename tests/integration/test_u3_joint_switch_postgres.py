@@ -30,7 +30,9 @@ from platform_core.authority_cutover import (  # noqa: E402
     apply_u1_u2_admission, apply_u3_admission, revoke_u3_admission,
 )
 from platform_core.storage.source_repository import StorageSourceRepository  # noqa: E402
-from platform_core.storage_source_cutover import admit_cutover as admit_u2  # noqa: E402
+from platform_core.storage_source_cutover import (  # noqa: E402
+    admit_cutover as admit_u2, cutover_status as u2_status,
+)
 from platform_core.legacy_migration_center import migrate, project_pg_authority  # noqa: E402
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
 from platform_core.material_repository import (  # noqa: E402
@@ -120,7 +122,8 @@ def test_joint_migration_admission_business_and_rollback(tmp_path, monkeypatch):
             assert not joint["failures"], joint["failures"]
             assert {step["stage"] for step in joint["applied"]} == {"U1", "U2"}, joint
             assert u1_status(connection, PROJECT_ID)["authoritative_provider"] == "postgresql"
-            assert storage_path.exists()
+            storage_state = u2_status(storage_path)
+            assert storage_state.get("admission_record"), storage_state
         failed = apply_u1_u2_admission(
             data, [PROJECT_ID], dsn=DSN, operator="ops", reason="joint",
             acknowledge=True, preflight_report={"ready": True},

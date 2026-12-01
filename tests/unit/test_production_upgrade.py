@@ -1038,3 +1038,23 @@ def test_failure_recovery_is_fail_closed_on_unreadable_or_foreign_state(tmp_path
     outcome = upgrade_tool.handle_upgrade_failure(tmp_path, code_switched=False)
     assert outcome == "stopped_for_manual_recovery"
     assert not any("start" in call for call in calls)
+
+def test_candidate_cutover_refuses_before_cli_when_business_gate_is_closed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(upgrade_tool, "service_provider_report", lambda: {"ok": True, "units": {}})
+    monkeypatch.setattr(upgrade_tool, "run_authority_preflight", lambda _data: {"ready": True})
+    import platform_core.authority_cutover as cutover_module
+
+    monkeypatch.setattr(
+        cutover_module, "business_capability_report",
+        lambda: {"ready": False, "checks": {"picker_authority": {"ok": False}}},
+    )
+    monkeypatch.setattr(
+        upgrade_tool, "candidate_worktree",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("CLI must not run")),
+    )
+    with pytest.raises(UpgradeRefused, match="BUSINESS_CAPABILITY_NOT_READY"):
+        upgrade_tool.run_authority_cutover_via_candidate(
+            tmp_path, "a" * 40, tmp_path / "data", operator="ops", reason="migration",
+        )
