@@ -914,7 +914,7 @@ class AiAnnotationService:
         return receipt
 
     def transfer_annotation_candidates(self, project_id: str, task_id: str, payload: AnnotationTransferReq, request: Request):
-        from platform_core.negative_pool import MemberOperationConflict, NegativePool
+        from platform_core.negative_pool import MemberOperationConflict, NegativePool, open_negative_pool
         task = self._require_annotation_review_task(project_id, task_id)
         actor = self.dependencies._material_governance_actor(request, project_id)['actor_id']
         artifacts = self.dependencies.shared_task_artifacts()
@@ -1136,7 +1136,7 @@ class AiAnnotationService:
                 'next_cursor':str(offset+len(items)) if offset+len(items)<total else None}
 
     def undo_annotation_transfer(self, project_id: str, task_id: str, request_id: str, request: Request, *, own: bool = False):
-        from platform_core.negative_pool import NegativePool
+        from platform_core.negative_pool import NegativePool, open_negative_pool
         actor=self.dependencies._material_governance_actor(request,project_id)['actor_id']
         task=self._require_annotation_review_task(project_id,task_id);artifacts=self.dependencies.shared_task_artifacts()
         path=self._annotation_review_operation_path(request_id).replace('review/operations/','review/transfers/')

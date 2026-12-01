@@ -141,3 +141,30 @@ def test_selection_context_reads_admitted_provider_revisions(tmp_path, monkeypat
         assert context["revisions"][0] != "0"
     finally:
         _cleanup()
+
+def test_selected_project_images_merges_pg_gt(tmp_path, monkeypatch):
+    from platform_core.training_tasks import _selected_project_images
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg"})
+        annotations = PostgresAnnotationRepository(project, DSN)
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        annotations.upsert("m1", box, annotation_state="annotated", annotation_scope=["fire"], expected_version=0)
+        from platform_core.material_repository import write_material_store_admission
+        write_material_store_admission(project, dsn=DSN, operator="ops", reason="test")
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        rows = _selected_project_images(materials, project, ["m1"])
+        assert rows[0]["id"] == "m1"
+        assert rows[0]["annotation_state"] == "annotated"
+        assert rows[0]["boxes"][0]["label"] == "fire"
+        assert rows[0]["annotated"] is True
+    finally:
+        _cleanup()

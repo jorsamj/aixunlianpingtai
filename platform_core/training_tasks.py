@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFile, ImageOps, ImageStat, UnidentifiedIm
 
 from .annotations import atomic_write_json
 from .errors import PlatformError
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .algorithms import (
     attach_version,
     attach_version_if_current,
@@ -1164,7 +1164,7 @@ def _selected_project_images(
         raise ValueError(f"所选素材不存在: {', '.join(missing[:5])}")
     by_id = {str(row.get("id")): row for row in rows}
     result = []
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     annotation_by_id: dict[str, dict[str, Any]] = {}
     for offset in range(0, len(wanted), 500):
         annotation_by_id.update(annotations.get_many(wanted[offset:offset + 500]))

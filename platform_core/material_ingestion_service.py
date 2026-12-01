@@ -1028,7 +1028,7 @@ class MaterialIngestionService:
             )
 
     def _v19_apply_folder_classification(self, project_id, job, report):
-        from platform_core.negative_pool import NegativePool
+        from platform_core.negative_pool import NegativePool, open_negative_pool
 
         plan = job['folder_confirmation']
         rule_digest = job['folder_confirmation_digest']
@@ -1143,7 +1143,7 @@ class MaterialIngestionService:
         return self.v19_public_job(project_id, self.dependencies.v19_read_job(project_id, job_id))
 
     def _v19_confirm_folder_rules(self, project_id, job_id, job, payload):
-        from platform_core.negative_pool import NegativePool
+        from platform_core.negative_pool import NegativePool, open_negative_pool
 
         frozen = job.get('folder_confirmation')
         if (not payload.source_scan_digest or payload.source_scan_digest != job.get('source_scan_digest')
@@ -1274,7 +1274,7 @@ class MaterialIngestionService:
         # The classification is never formal GT, even for empty sidecar files.
         if folder_plan is None and (job.get("sample_classification_required") or str(payload.sample_type or "").strip()
                                     or payload.intended_label_codes or payload.negative_category_ids):
-            from platform_core.negative_pool import NegativePool
+            from platform_core.negative_pool import NegativePool, open_negative_pool
             chosen_type = str(
                 payload.sample_type
                 or job.get("upload_sample_type")

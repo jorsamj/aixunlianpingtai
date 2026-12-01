@@ -35,11 +35,12 @@ def training_background_selection_fingerprint(project: Path, image_ids: Sequence
     Both callers hold the existing material/annotation lifecycle fence. A
     change to an unrelated row must not invalidate an otherwise safe task.
     """
-    from .material_repository import MaterialRepository
+    from .annotation_repository import open_annotation_repository
+    from .material_repository import open_material_repository
 
     selected = sorted({str(value).strip() for value in image_ids if str(value).strip()})
-    materials = MaterialRepository(project)
-    annotations = AnnotationRepository(project)
+    materials = open_material_repository(project)
+    annotations = open_annotation_repository(project)
     fingerprint = hashlib.sha256(b"training-background-selection-v2\n")
     for offset in range(0, len(selected), 500):
         chunk = selected[offset:offset + 500]
@@ -910,8 +911,8 @@ def apply_background_training_scope_confirmation(
     ):
         raise ValueError("TRAINING_BACKGROUND_CONFIRMATION_INVALID: 本次训练人工确认凭据不匹配")
 
-    materials = MaterialRepository(project)
-    annotations = AnnotationRepository(project)
+    materials = open_material_repository(project)
+    annotations = open_annotation_repository(project)
     if attestation.get("schema_version") == 2:
         original_ids = [*original_train_ids, *original_test_ids]
         expected = str(attestation.get("selected_input_fingerprint") or "")
