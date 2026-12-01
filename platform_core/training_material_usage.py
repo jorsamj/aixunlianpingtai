@@ -672,7 +672,7 @@ def assert_frozen_formal_test(project_dir, task_id, snapshot_id, *, execution_at
 
 def admit_history_selection(context, task, project, algorithm, payload, split, *, base_version_id=None, verified_benchmark_reuse=False):
     """Recheck original indexed facts before freeze, using the original GT fence."""
-    from .material_repository import MaterialRepository
+    from .material_repository import open_material_repository
     from .training_splits import SplitRequest, SplitMode
     policy = str(payload.get('history_policy') or 'new_for_algorithm')
     if policy not in {'new_for_algorithm', 'include_history'}:
@@ -786,9 +786,11 @@ def admit_history_selection(context, task, project, algorithm, payload, split, *
                                    (str(task.project_id), str(task.task_id))).fetchone()
         if not has_tasks:
             context.run_owned(lambda: index.mark_coverage(task.project_id, algorithm['id'], complete=True))
-    materials = MaterialRepository(project)
+    materials = open_material_repository(project)
     ids = split.image_ids
     rows = [row for offset in range(0, len(ids), 500) for row in materials.get_many(ids[offset:offset + 500])]
+    if {str(row.get('id') or '') for row in rows} != {str(value) for value in ids}:
+        raise ValueError('TRAINING_HISTORY_MATERIAL_MISMATCH: selected materials do not match the authoritative store')
     try:
         train = index.query_filter(task.project_id, algorithm['id'], rows,
                                    parent_task_ids=parent_ids, exclude_used=policy == 'new_for_algorithm',

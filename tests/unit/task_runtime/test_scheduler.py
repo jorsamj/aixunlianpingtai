@@ -1,4 +1,5 @@
 import logging
+import time
 import sqlite3
 from types import SimpleNamespace
 
@@ -450,3 +451,36 @@ def test_scheduler_legacy_repository_keeps_outer_recovery(tmp_path):
                           {TaskKind.VIDEO_FRAMES: RecordingHandler()}, set())
     assert scheduler.run_once() is False
     assert calls == ['reap', 'release', 'claim']
+
+class SlowRenewingHandler:
+    def __init__(self, delay: float):
+        self.delay = delay
+
+    def run(self, context):
+        time.sleep(self.delay)
+        context.artifacts.atomic_write_json(
+            context.task.task_id, "result.json", {"slept": self.delay},
+        )
+        return TaskStatus.SUCCEEDED, "result.json"
+
+    def recover(self, context):
+        return TaskStatus.SUCCEEDED, "result.json"
+
+
+def test_scheduler_renews_lease_across_the_initial_window(tmp_path):
+    repository = TaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    repository.create(TaskRecord.new(
+        "slow-1", "project-1", TaskKind.VIDEO_FRAMES, "payload.json",
+        "cpu:video", 4, ("opencv",),
+    ))
+    artifacts.atomic_write_json("slow-1", "payload.json", {"video": "inputs/a.mp4"})
+    scheduler = Scheduler(
+        repository, artifacts, "worker-1",
+        {TaskKind.VIDEO_FRAMES: SlowRenewingHandler(4.0)}, {"opencv"},
+        lease_seconds=3,
+    )
+    started = time.monotonic()
+    assert scheduler.run_once() is True
+    assert repository.get("slow-1").status is TaskStatus.SUCCEEDED
+    assert time.monotonic() - started >= 3.5

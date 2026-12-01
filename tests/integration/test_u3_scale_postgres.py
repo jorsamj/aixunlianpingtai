@@ -45,6 +45,7 @@ from platform_core.negative_pool import open_negative_pool  # noqa: E402
 from platform_core.training_selection_reference import (  # noqa: E402
     freeze_selection, read_selection, selection_context,
 )
+from platform_core.training_material_usage import TrainingMaterialUsage  # noqa: E402
 from platform_core.training_splits import SplitMode, SplitRequest  # noqa: E402
 from platform_core.training_tasks import (  # noqa: E402
     freeze_training_inputs, resolve_training_input_freeze,
@@ -184,7 +185,7 @@ def _timings(action, repeat: int) -> dict:
     }
 
 
-def _sql_diagnostics() -> dict | None:
+def _sql_diagnostics(deep_offset: int) -> dict | None:
     """Explain the two hot read shapes once at 200k (diagnostics, not tuning)."""
     if COUNT < 200000:
         return None
@@ -215,8 +216,8 @@ def _sql_diagnostics() -> dict | None:
             count_plan = summary(cursor.fetchone()[0])
             cursor.execute(
                 "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT m.id " + where
-                + " ORDER BY m.id LIMIT 60 OFFSET 120",
-                (PROJECT_ID, GT_LABEL),
+                + " ORDER BY m.id LIMIT 60 OFFSET %s",
+                (PROJECT_ID, GT_LABEL, int(deep_offset)),
             )
             page_plan = summary(cursor.fetchone()[0])
     return {"count": count_plan, "page": page_plan}
@@ -296,9 +297,39 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
         role = role_page(materials, annotations,
                          {"effective_label_codes": [GT_LABEL]}, limit=60)
         assert role["total"] == expected_gt
-        metrics["role_page"] = _timings(lambda: role_page(
-            materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
-        ), repeat=3 if COUNT < 100000 else 1)
+        if COUNT >= 100000:
+            started = time.perf_counter()
+            role_page(materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60)
+            metrics["role_page_single_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        else:
+            metrics["role_page"] = _timings(lambda: role_page(
+                materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
+            ), repeat=3)
+
+        if COUNT <= 30000:
+            for role_name, ids in (
+                ("train", [f"m{i:07d}" for i in range(train_n)]),
+                ("validation", [f"m{i:07d}" for i in range(train_n, train_n + val_n)]),
+                ("test", [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]),
+            ):
+                context = selection_context(
+                    tmp_path, PROJECT_ID,
+                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
+                    role=role_name,
+                )
+                started = time.perf_counter()
+                receipt = freeze_selection(tmp_path, context, ids)
+                elapsed = round((time.perf_counter() - started) * 1000, 2)
+                assert receipt["count"] == len(ids), (role_name, receipt["count"])
+                restored = read_selection(tmp_path, receipt["selection_ref"], context)
+                assert list(restored) == ids
+                metrics[f"freeze_{role_name}"] = {
+                    "count": len(ids), "ms": elapsed,
+                    "selection_ref": receipt["selection_ref"],
+                }
+                sample = ids[:200]
+                gt_rows = annotations.get_many(sample)
+                assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
 
         if COUNT <= 30000:
             for role_name, ids in (
@@ -332,70 +363,69 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
             }
             previous_env = {key: os.environ.get(key) for key in monkeypatch_env}
             os.environ.update(monkeypatch_env)
-            try:
-                write_material_store_admission(
-                    project, dsn=DSN, operator="scale", reason="scale-freeze",
-                )
-                from platform_core.annotation_repository import open_annotation_repository
-                from platform_core.material_repository import open_material_repository
+            write_material_store_admission(
+                project, dsn=DSN, operator="scale", reason="scale-freeze",
+            )
+            from platform_core.annotation_repository import open_annotation_repository
+            from platform_core.material_repository import open_material_repository
 
-                assert isinstance(open_material_repository(project), PostgresMaterialRepository)
-                assert isinstance(open_annotation_repository(project), PostgresAnnotationRepository)
-                assert open_negative_pool(open_material_repository(project)) is not None
-                revision_context = selection_context(
-                    tmp_path, PROJECT_ID,
-                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
-                    role="train",
-                )
-                assert len(revision_context["revisions"]) == 5
-                assert all(str(part) != "" for part in revision_context["revisions"])
-                pool = [f"m{i:07d}" for i in range(train_n + val_n)]
-                test_ids = [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]
-                split = SplitRequest(
-                    mode=SplitMode.INDEPENDENT_TEST_SET,
-                    train_image_ids=tuple(pool), test_image_ids=tuple(test_ids),
-                    validation_percent=20,
-                )
-                started = time.perf_counter()
-                frozen = freeze_training_inputs(project, split, seed=7)
-                freeze_ms = round((time.perf_counter() - started) * 1000, 2)
-                assert frozen.get("input_freeze_id"), frozen.keys()
-                _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
-                    frozen, split, seed=7,
-                )
-                if COUNT in (20000, 30000):
-                    assert len(manifest.ids["train"]) == (16000 if COUNT == 20000 else 24000)
-                    assert len(manifest.ids["validation"]) == (4000 if COUNT == 20000 else 6000)
-                else:
-                    assert manifest.ids["train"] and manifest.ids["validation"]
-                assert set(manifest.ids["test"]) == set(test_ids)
-                assert not (set(manifest.ids["train"]) & set(manifest.ids["test"]))
-                assert not (set(manifest.ids["validation"]) & set(manifest.ids["test"]))
-                role_samples = {
-                    "train": manifest.ids["train"][:200],
-                    "validation": manifest.ids["validation"][:200],
-                    "test": test_ids,
-                }
-                annotations_pg = PostgresAnnotationRepository(project, DSN)
-                for role_name, sample in role_samples.items():
-                    gt = annotations_pg.get_many(list(sample))
-                    assert set(gt) == {*sample}, (role_name, len(gt), len(sample))
-                    assert all(row.get("annotation_state") == "annotated" for row in gt.values())
-                    assert all(box.get("label") == GT_LABEL for row in gt.values() for box in row.get("boxes") or [])
-                metrics["training_input_freeze"] = {
-                    "input_freeze_id": frozen["input_freeze_id"],
-                    "train": len(manifest.ids["train"]),
-                    "validation": len(manifest.ids["validation"]),
-                    "test": len(manifest.ids["test"]),
-                    "ms": freeze_ms,
-                    "schema_version": frozen.get("schema_version"),
-                }
-            finally:
-                for key, value in previous_env.items():
-                    if value is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = value
+            assert isinstance(open_material_repository(project), PostgresMaterialRepository)
+            assert isinstance(open_annotation_repository(project), PostgresAnnotationRepository)
+            assert open_negative_pool(open_material_repository(project)) is not None
+            revision_context = selection_context(
+                tmp_path, PROJECT_ID,
+                {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
+                role="train",
+            )
+            expected_revisions = [
+                str(materials.current_revision()), str(annotations.current_revision()),
+                str(TrainingMaterialUsage(tmp_path / "task_runtime" / "tasks.sqlite3").read_revision()),
+                str(open_negative_pool(materials).revision()),
+                str(annotations.task_negative_confirmation_revision()),
+            ]
+            assert len(revision_context["revisions"]) == 5
+            assert list(revision_context["revisions"]) == expected_revisions
+            pool = [f"m{i:07d}" for i in range(train_n + val_n)]
+            test_ids = [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]
+            split = SplitRequest(
+                mode=SplitMode.INDEPENDENT_TEST_SET,
+                train_image_ids=tuple(pool), test_image_ids=tuple(test_ids),
+                validation_percent=20,
+            )
+            started = time.perf_counter()
+            frozen = freeze_training_inputs(project, split, seed=7)
+            freeze_ms = round((time.perf_counter() - started) * 1000, 2)
+            assert frozen.get("input_freeze_id"), frozen.keys()
+            _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
+                frozen, split, seed=7,
+            )
+            if COUNT in (20000, 30000):
+                assert len(manifest.ids["train"]) == (16000 if COUNT == 20000 else 24000)
+                assert len(manifest.ids["validation"]) == (4000 if COUNT == 20000 else 6000)
+            else:
+                assert manifest.ids["train"] and manifest.ids["validation"]
+            assert set(manifest.ids["test"]) == set(test_ids)
+            assert not (set(manifest.ids["train"]) & set(manifest.ids["test"]))
+            assert not (set(manifest.ids["validation"]) & set(manifest.ids["test"]))
+            role_samples = {
+                "train": manifest.ids["train"][:200],
+                "validation": manifest.ids["validation"][:200],
+                "test": test_ids,
+            }
+            annotations_pg = PostgresAnnotationRepository(project, DSN)
+            for role_name, sample in role_samples.items():
+                gt = annotations_pg.get_many(list(sample))
+                assert set(gt) == {*sample}, (role_name, len(gt), len(sample))
+                assert all(row.get("annotation_state") == "annotated" for row in gt.values())
+                assert all(box.get("label") == GT_LABEL for row in gt.values() for box in row.get("boxes") or [])
+            metrics["training_input_freeze"] = {
+                "input_freeze_id": frozen["input_freeze_id"],
+                "train": len(manifest.ids["train"]),
+                "validation": len(manifest.ids["validation"]),
+                "test": len(manifest.ids["test"]),
+                "ms": freeze_ms,
+                "schema_version": frozen.get("schema_version"),
+            }
 
         selected = [f"m{index:07d}" for index in range(min(20000, TOTAL))]
         summary = selection_summary(materials, annotations, selected)
@@ -403,10 +433,12 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
         metrics["summary_20000"] = _timings(
             lambda: selection_summary(materials, annotations, selected), repeat=3,
         )
-        metrics["sql_diagnostics"] = _sql_diagnostics()
+        metrics["sql_diagnostics"] = _sql_diagnostics((deep_page - 1) * 60)
         metrics["maxrss_kb"] = (
             resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource else None
         )
         print("U3_SCALE_METRICS " + json.dumps(metrics, sort_keys=True))
     finally:
+        os.environ.pop("MATERIAL_STORE_PROVIDER", None)
+        os.environ.pop("MC_MATERIAL_POSTGRES_DSN", None)
         _cleanup()

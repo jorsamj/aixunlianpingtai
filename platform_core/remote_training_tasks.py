@@ -823,7 +823,7 @@ class TrainingPrepareHandler:
             from .training_material_usage import record_context_snapshot
             _rows, _schema, _manifest, usage_snapshot = resolve_training_input_freeze(
                 frozen, split, seed=int(payload.get('seed') or 0), supplement_candidate_set=supplement)
-            record_context_snapshot(context, target, {**payload, 'history_admission': history_admission}, usage_snapshot)
+            record_context_snapshot(context, target, {**payload, 'history_admission': history_admission, 'input_freeze_ref': frozen_ref}, usage_snapshot)
             truth = selection.truth()
             updated = {
                 **payload,

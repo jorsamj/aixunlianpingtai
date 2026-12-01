@@ -281,6 +281,11 @@ jobs:
           python -m pytest -q -p no:cacheprovider --confcutdir=tests \
             tests/api/test_training_request.py::test_full_input_freeze_12_pg_handler_run
 
+      - name: U3 PostgreSQL history isolation contract
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            tests/integration/test_u3_pg_history_isolation.py
+
       - name: U3 P1 picker read provider contracts
         run: |
           python -m pytest -q -p no:cacheprovider -rs \
@@ -372,11 +377,32 @@ jobs:
           if-no-files-found: warn
 
   u3-scale-postgres:
-    # Manual workflow_dispatch only: the scale contracts create 20k/200k rows and
-    # must never compete with the normal pull-request jobs.
+    # Manual dispatch only. Five independent jobs so one failure cannot skip the
+    # remaining scale evidence.
     if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - name: handler-20000
+            kind: handler
+            count: '20000'
+          - name: handler-30000
+            kind: handler
+            count: '30000'
+          - name: picker-20000
+            kind: picker
+            count: '20000'
+          - name: picker-30000
+            kind: picker
+            count: '30000'
+          - name: picker-200000
+            kind: picker
+            count: '200000'
+    name: u3-scale-postgres (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:16
@@ -410,35 +436,30 @@ jobs:
             numpy orjson opencv-python-headless onnx onnxruntime onnxslim \
             python-multipart uvicorn keyring boto3 oss2 cryptography
 
-      - name: 20k/30k real TrainingPrepare handler freeze (PostgreSQL owners)
+      - name: Run ${{ matrix.name }}
         env:
-          U3_SCALE_FULL_FREEZE: '1'
+          MC_U3_SCALE_COUNT: ${{ matrix.count }}
+          U3_SCALE_FULL_FREEZE: ${{ matrix.kind == 'handler' && '1' || '' }}
         run: |
-          python -m pytest -q -p no:cacheprovider \
-            --confcutdir=tests \
-            tests/api/test_training_request.py \
-            -k "full_input_freeze_scale_real_handler_run"
+          set -o pipefail
+          if [ "${{ matrix.kind }}" = "handler" ]; then
+            TARGET="tests/api/test_training_request.py::test_full_input_freeze_scale_real_handler_run[${{ matrix.count }}]"
+            python -m pytest -q -s -p no:cacheprovider --confcutdir=tests \
+              "$TARGET" --junitxml=u3-scale-${{ matrix.name }}.xml \
+              2>&1 | tee u3-scale-${{ matrix.name }}.log
+          else
+            python -m pytest -q -s -p no:cacheprovider --confcutdir=tests \
+              tests/integration/test_u3_scale_postgres.py \
+              --junitxml=u3-scale-${{ matrix.name }}.xml \
+              2>&1 | tee u3-scale-${{ matrix.name }}.log
+          fi
 
-      - name: 20k PostgreSQL picker/freeze scale
-        env:
-          MC_U3_SCALE_COUNT: '20000'
-        run: |
-          python -m pytest -q -s -p no:cacheprovider \
-            --confcutdir=tests/integration \
-            tests/integration/test_u3_scale_postgres.py
-
-      - name: 30k PostgreSQL training-input freeze scale
-        env:
-          MC_U3_SCALE_COUNT: '30000'
-        run: |
-          python -m pytest -q -s -p no:cacheprovider \
-            --confcutdir=tests/integration \
-            tests/integration/test_u3_scale_postgres.py
-
-      - name: 200k PostgreSQL picker/freeze scale
-        env:
-          MC_U3_SCALE_COUNT: '200000'
-        run: |
-          python -m pytest -q -s -p no:cacheprovider \
-            --confcutdir=tests/integration \
-            tests/integration/test_u3_scale_postgres.py
+      - name: Upload ${{ matrix.name }} evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: u3-scale-${{ matrix.name }}
+          path: |
+            u3-scale-${{ matrix.name }}.xml
+            u3-scale-${{ matrix.name }}.log
+          if-no-files-found: warn

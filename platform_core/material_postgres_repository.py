@@ -7,6 +7,7 @@ PostgreSQL implementation behind ``open_material_repository``.
 from __future__ import annotations
 
 import json
+from functools import wraps
 import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
@@ -31,6 +32,15 @@ from .material_store import MaterialSnapshot
 
 SCHEMA = "w3_material_gt"
 MAX_PAGE_SIZE = 200
+
+
+def _lifecycle_fenced(method):
+    """Serialize PG Material lifecycle writes with the shared project fence."""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with material_annotation_lifecycle_fence(self.project_path):
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 class PostgresMaterialRepository:
@@ -230,6 +240,7 @@ class PostgresMaterialRepository:
     def upsert(self, record: Mapping[str, Any]) -> dict[str, Any]:
         return self.upsert_many([record])[0]
 
+    @_lifecycle_fenced
     def upsert_many(self, records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         rows = [material_postgres_row(self.project_id, row) for row in records if isinstance(row, Mapping)]
         if not rows:
@@ -270,6 +281,7 @@ class PostgresMaterialRepository:
             connection.commit()
         return persisted
 
+    @_lifecycle_fenced
     def patch(self, patches: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         if not patches:
             return []
@@ -379,6 +391,7 @@ class PostgresMaterialRepository:
                 (self.project_id, stored["id"], code),
             )
 
+    @_lifecycle_fenced
     def mutate_ids(self, image_ids: Iterable[str], fn):
         """Atomically mutate existing rows by primary key without a full scan."""
         ids = list(dict.fromkeys(str(value).strip() for value in image_ids if str(value).strip()))
@@ -416,6 +429,7 @@ class PostgresMaterialRepository:
             connection.commit()
         return result
 
+    @_lifecycle_fenced
     def mutate_dataset(self, dataset_id: str | None, fn):
         """Atomically mutate rows whose latest dataset membership matches."""
         normalized_dataset = None if dataset_id is None else str(dataset_id)
@@ -616,6 +630,7 @@ class PostgresMaterialRepository:
                             f"material {image_id} changed after its task input was frozen",
                         )
 
+    @_lifecycle_fenced
     def patch_annotation_projections(self, projections: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         """Apply derived GT projections without allowing version regression."""
         with closing(self._connect()) as connection, connection.cursor() as cursor:
@@ -710,6 +725,7 @@ class PostgresMaterialRepository:
             connection.commit()
         return changed
 
+    @_lifecycle_fenced
     def remove(self, image_ids: Iterable[str]) -> list[dict[str, Any]]:
         """Delete materials and return their removed payloads (SQLite contract)."""
         ids = list(dict.fromkeys(str(value) for value in image_ids if str(value or "").strip()))

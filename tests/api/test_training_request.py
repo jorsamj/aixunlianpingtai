@@ -2546,21 +2546,18 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     parent_id = started.json()['task']['id']
     repository = platform.shared_task_repository()
     prepare_id = started.json()['preparation_task_id']
-    lease = None
-    for _ in range(10):
-        lease = repository.claim_next(
-            'full-freeze-worker', [TaskKind.TRAINING_PREPARE], {'training.prepare'},
-            admission=lambda database, candidate, *args: (candidate['task_id'] == prepare_id, 'full freeze target'),
-        )
-        if lease is not None:
-            break
-    assert lease is not None and lease.task.task_id == prepare_id
+    from platform_core.task_runtime import Scheduler
+
     handler = TrainingPrepareHandler(platform.DATA_DIR)
     # Isolated test host: keep the real freeze/publish path, skip only base-model runtime loading.
     monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
-    context = WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts())
-    status, _result_ref = handler.run(context)
-    assert status.value == 'SUCCEEDED'
+    scheduler = Scheduler(
+        repository, platform.shared_task_artifacts(), 'full-freeze-worker',
+        {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'},
+    )
+    assert scheduler.run_once() is True
+    prepare_task = repository.get(prepare_id)
+    assert prepare_task is not None and prepare_task.status.value == 'SUCCEEDED'
     parent = repository.get(parent_id)
     assert parent is not None
     payload = platform.shared_task_artifacts().read_json(parent_id, parent.payload_ref)
@@ -2599,7 +2596,7 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
         'excluded_count': len(review['excluded_image_ids']), 'excluded_digest': digest(review['excluded_image_ids']),
         'selected_train_count': len(train) + len(validation),
         'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
-        'handler_run_status': status.value,
+        'handler_run_status': prepare_task.status.value,
         'train_digest': digest(train), 'validation_digest': digest(validation), 'test_digest': digest(test),
         'input_freeze_ref': ref, 'input_freeze_id': frozen.get('input_freeze_id'),
         'frozen_digest': hashlib.sha256(json.dumps(frozen, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
