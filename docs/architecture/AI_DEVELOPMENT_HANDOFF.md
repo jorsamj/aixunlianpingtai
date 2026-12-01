@@ -1,5 +1,14 @@
 # AI 开发接续入口
 
+
+> **2026-12-01 / P0-A 整改 R01–R07（本批，代码 `1d1b6ed3`）**：外部 PT 改为安全优先
+> （可信官方字节或 OS 沙箱，沙箱结果直接提供类别，不再普通加载），训练与转换准入要求
+> `pretrained_ready`；批次推进与失败重试额度分离（1,200 权重 60 轮不耗尽）；完成判定
+> 绑定 Artifact 全身份与文件 mtime/size 指纹；缺登记可补登记且 OSS 成功后收敛
+> `pretrained_ready`；新增「已发布本地模型零下载复用」；demand 带 revision 并可从同步回执
+> 补建，`recover()` 拒绝伪造/窜改结果；下载期间远端身份变化不再被旧快照覆盖。定向测试
+> 173 + 43 passed。文档已按整改修正；真实新畅联/OSS/GPU/生产未验证，P0-B/C/D 未启动。
+> 详见 [P0-A 专项 §7](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)。
 > **2026-12-01 / P0-A 新畅联权重下载与资产闭环（本批，CI_PENDING）**：修复下载任务
 > 永不成功（Handler 返回 dict，Scheduler 解包 `(status, result_ref)`；且无 `recover()`），
 > 改为正式元组契约 + 真实 `result.json` + 身份校验恢复；下载/校验/Artifact/OSS/PT 资格

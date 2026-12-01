@@ -5704,3 +5704,13 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
 - 尚未验证：真实新畅联同步/下载、真实 OSS 上传与删除、Linux PT 沙箱、生产与真实 GPU。
 - 下一步（需新授权）：P0-B 先解决训练归档 CAS 把 `base_version_id` 当作 `current_version_id`
   期望值的问题，再改前端默认基座与排序；P0-D 需要先落持久化删除意图。
+
+### 2026-12-01 P0-A 验收整改（R01–R07）
+
+- 代码 SHA `1d1b6ed30f15536367b739b01d89cb59f3a4dd5e`，分支未变，VERSION 未改。
+- 整改内容见 [P0-A 专项 §7](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)：
+  PT 安全优先闸门（不再普通加载未验证 PT）+ 训练/转换准入要求 `pretrained_ready`、
+  批次推进与失败额度分离、Artifact 全身份与文件指纹、缺登记补登记与 OSS 成功收敛、
+  已发布本地模型零下载复用、demand revision 与回执补建、`recover()` 拒绝伪造结果、
+  下载期间远端身份 CAS。
+- 尚未核验：该 SHA 的 GitHub Actions；真实新畅联/OSS/GPU/生产未触碰。

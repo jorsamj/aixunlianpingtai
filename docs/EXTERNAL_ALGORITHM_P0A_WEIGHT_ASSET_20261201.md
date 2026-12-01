@@ -184,3 +184,19 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 3. P0-C：外部转换产物的验证状态展示层级（文件/运行时/硬件）。
 4. P0-D：回退是否必须删除远端版本（合同为级联删除 Weight）。
 5. `.engine` 是否需要新增正式 target（当前只下载不登记）。
+
+## 7. P0-A 整改（R01–R07，第二轮，代码 SHA `1d1b6ed3`）
+
+> 本节**修正**上文偏乐观的描述：第 3.2/3.3/5 节关于「PT 安全闸门」「批次续跑」的早期表述以本节为准。
+
+| 编号 | 原缺陷 | 实际整改（以代码为准） |
+|---|---|---|
+| R01 | 先 `inspect_pt_checkpoint()`（普通 YOLO 加载）再安全校验，且训练准入只看 `pretrained_eligible` | 改为**安全优先**：`_pt_security_evidence()` 先取可信官方字节校验或 `verify_checkpoint_in_sandbox()`，沙箱结果本身携带类别/任务，因此不再调用普通加载；未验证 PT 保留下载/归档事实但 `pretrained_eligible=pretrained_ready=False`；`training_label_tasks._iteration_base()` 与 `conversion_management_service` 转换源准入均要求 `pretrained_ready is True`，历史缺该字段的 PT 一律不合格 |
+| R02 | 每批 `remaining>0` 也累计 attempts，6 次后 exhausted，大项目被提前停 | 分离「推进轮次」与「失败额度」：有进展不消耗额度、失败才退避计数、新同步可重开 exhausted；1,200 权重 60 轮正常推进不耗尽 |
+| R03 | 只看本地文件存在/大小/自存 SHA/UPLOADED | 要求 Artifact 的 project/algorithm/version(含复用来源)/target/chip/sha/storage 绑定齐全，并记录 `local_verified_size/mtime_ns` 指纹；对象存在性仅在重试或显式校验时复查（心跳不全量打 OSS） |
+| R04 | 缺 `artifact_id` 时只返回 `ARTIFACT_NOT_REGISTERED`；`storage_unconfigured` 用批次前统计 | 本地可信文件可**补登记**并重试归档；OSS 成功后按已存安全证据收敛 `pretrained_ready`；批次终态用真实计划重算 |
+| R05 | 只复用外部 Weight 自身的 local_path/artifact | 新增发布映射 + canonical Artifact（同 sha/target/chip）复用；已验证定向测试中 HTTP 请求数为 0 且不产生重复 Artifact |
+| R06 | 同步回执与 demand 之间有崩溃窗口；`recover()` 对非法终态默认成功 | demand 带 `revision` 并可由心跳从「已提交同步回执」补建；`recover()` 校验 task/project/request_ref/terminal_status/counts 摘要，非法证据拒绝 |
+| R07 | 下载期间远端身份可能变化，旧快照覆盖新快照 | 下载前冻结远端身份，版本 fence 内 CAS 比较，旧内容只保留 `superseded_*` 审计；缓存 scope 加入非密钥账号标识 |
+
+尚未完成：该 SHA 的 GitHub Actions 结果需独立核验（本文件状态行仍为 `CI_PENDING`）。
