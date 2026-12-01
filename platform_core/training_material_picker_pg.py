@@ -399,8 +399,14 @@ def role_page(
     pool = open_negative_pool(repository)
     pool_revision = int(pool.revision())
     confirmation_revision = int(annotations.task_negative_confirmation_revision())
+    authority_dsn = str(getattr(repository, "dsn", "") or "")
+    authority_identity = (
+        hashlib.sha256(authority_dsn.encode("utf-8")).hexdigest()
+        if authority_dsn else str((getattr(repository, "admission", {}) or {}).get("dsn_sha256") or "")
+    )
     cache_key = (
         str(repository.project_path),
+        authority_identity,
         hashlib.sha256(json.dumps(contract, sort_keys=True, default=str).encode("utf-8")).hexdigest(),
         str(query or ""), tuple(str(value) for value in (labels or ())),
         json.dumps(body, sort_keys=True, default=str),
@@ -444,7 +450,6 @@ def role_page(
         counts = {name: 0 for name in ("positive", "confirmed_negative", "pending_negative", "pending_review")}
         for _id, role, _created in index:
             counts[role] = counts.get(role, 0) + 1
-        _role_cache_put(cache_key, (index, counts))
 
     visible = [entry for entry in index if not sample_role or entry[1] == sample_role]
     total = len(visible)
@@ -475,10 +480,14 @@ def role_page(
     elif not include_payload:
         items = [{"id": image_id} for image_id, _role, _created in window]
     revisions = (repository.current_revision(), annotations.current_revision())
-    if (revisions != start or int(pool.revision()) != pool_revision
-            or int(annotations.task_negative_confirmation_revision()) != confirmation_revision):
-        _role_cache_put(cache_key, (index, counts))
+    current_pool_revision = int(pool.revision())
+    current_confirmation_revision = int(annotations.task_negative_confirmation_revision())
+    if (revisions != start or current_pool_revision != pool_revision
+            or current_confirmation_revision != confirmation_revision):
+        # Never publish an index whose evidence changed while it was built.
         raise ValueError("素材或标注已更新，请重试")
+    if cached is None:
+        _role_cache_put(cache_key, (index, counts))
     return {
         "items": items,
         "total": total,
@@ -491,8 +500,8 @@ def role_page(
         "next_cursor": None,
         "has_next": page * limit < total,
         "total_pages": max(1, math.ceil(total / limit)) if total else 1,
-        "repository_revision": revisions[0],
-        "annotation_revision": revisions[1],
-        "negative_confirmation_revision": annotations.task_negative_confirmation_revision(),
-        "negative_pool_revision": pool.revision(),
+        "repository_revision": int(start[0]),
+        "annotation_revision": int(start[1]),
+        "negative_confirmation_revision": confirmation_revision,
+        "negative_pool_revision": pool_revision,
     }

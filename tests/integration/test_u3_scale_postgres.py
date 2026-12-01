@@ -296,14 +296,20 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
                 ids = _role_ids(connection, role)
                 assert len(ids) == expected, (role, len(ids), expected)
 
+        from platform_core import training_material_picker_pg as picker_pg
+
+        # Guarantee the first measured call is a real cache miss.
+        with picker_pg._ROLE_INDEX_LOCK:
+            picker_pg._ROLE_INDEX_CACHE.clear()
+            picker_pg._ROLE_INDEX_ORDER.clear()
+        started = time.perf_counter()
         role = role_page(materials, annotations,
                          {"effective_label_codes": [GT_LABEL]}, limit=60)
-        assert role["total"] == expected_gt
-        started = time.perf_counter()
-        role_page(materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60)
         metrics["role_page_cold"] = {
-            "ms": round((time.perf_counter() - started) * 1000, 2), "samples": 1,
+            "ms": round((time.perf_counter() - started) * 1000, 2),
+            "samples": 1, "cache_miss": True,
         }
+        assert role["total"] == expected_gt
         metrics["role_page_warm"] = _timings(lambda: role_page(
             materials, annotations, {"effective_label_codes": [GT_LABEL]}, limit=60,
         ), repeat=3)

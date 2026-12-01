@@ -253,3 +253,48 @@ def test_role_page_cache_invalidates_on_annotation_change(tmp_path):
         assert second["annotation_revision"] != first["annotation_revision"]
     finally:
         _cleanup()
+
+def test_role_cache_key_binds_authority_and_never_publishes_stale(tmp_path, monkeypatch):
+    from platform_core import training_material_picker_pg as picker_pg
+    from platform_core.training_material_picker_pg import role_page
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        annotations = PostgresAnnotationRepository(project, DSN)
+        materials.upsert_many([
+            {"id": "m1", "original_name": "a.jpg", "object_key": "uploads/a.jpg",
+             "processing_status": "processed", "dataset_id": "d1"},
+        ])
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        annotations.upsert("m1", box, annotation_state="annotated",
+                           annotation_scope=["fire"], expected_version=0)
+        contract = {"effective_label_codes": ["fire"]}
+        with picker_pg._ROLE_INDEX_LOCK:
+            picker_pg._ROLE_INDEX_CACHE.clear()
+            picker_pg._ROLE_INDEX_ORDER.clear()
+
+        keys = []
+        monkeypatch.setattr(picker_pg, "_role_cache_get", lambda key: keys.append(key) or None)
+        role_page(materials, annotations, contract, limit=10)
+        materials.dsn = DSN + ("&" if "?" in DSN else "?") + "application_name=scale-identity"
+        role_page(materials, annotations, contract, limit=10)
+        assert keys[0] != keys[1], "different PG authorities must not share the role index"
+
+        with picker_pg._ROLE_INDEX_LOCK:
+            picker_pg._ROLE_INDEX_CACHE.clear()
+            picker_pg._ROLE_INDEX_ORDER.clear()
+        puts = []
+        monkeypatch.setattr(picker_pg, "_role_cache_put", lambda key, value: puts.append(key))
+        revisions = iter([int(annotations.current_revision()), int(annotations.current_revision()) + 1])
+        monkeypatch.setattr(annotations, "current_revision", lambda: next(revisions))
+        with pytest.raises(ValueError, match="素材或标注已更新"):
+            role_page(materials, annotations, contract, limit=10)
+        assert puts == [], "a stale index must never be published"
+    finally:
+        _cleanup()
