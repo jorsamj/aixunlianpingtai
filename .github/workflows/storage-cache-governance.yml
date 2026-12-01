@@ -267,6 +267,14 @@ jobs:
             tests/integration/test_u3_picker_api_postgres.py \
             tests/integration/test_u3_joint_switch_postgres.py
 
+      - name: U3 scale contract smoke (2k rows)
+        env:
+          MC_U3_SCALE_COUNT: '2000'
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            --confcutdir=tests/integration \
+            tests/integration/test_u3_scale_postgres.py
+
       - name: U3 P1 picker read provider contracts
         run: |
           python -m pytest -q -p no:cacheprovider -rs \
