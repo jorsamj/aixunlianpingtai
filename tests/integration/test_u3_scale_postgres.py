@@ -249,6 +249,7 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
     with psycopg.connect(DSN) as connection:
         ensure_schema(connection)
         connection.commit()
+    previous_env = {key: os.environ.get(key) for key in ("MATERIAL_STORE_PROVIDER", "MC_MATERIAL_POSTGRES_DSN")}
     _cleanup()
     try:
         materials, annotations = _seed(project)
@@ -307,61 +308,10 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
             ), repeat=3)
 
         if COUNT <= 30000:
-            for role_name, ids in (
-                ("train", [f"m{i:07d}" for i in range(train_n)]),
-                ("validation", [f"m{i:07d}" for i in range(train_n, train_n + val_n)]),
-                ("test", [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]),
-            ):
-                context = selection_context(
-                    tmp_path, PROJECT_ID,
-                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
-                    role=role_name,
-                )
-                started = time.perf_counter()
-                receipt = freeze_selection(tmp_path, context, ids)
-                elapsed = round((time.perf_counter() - started) * 1000, 2)
-                assert receipt["count"] == len(ids), (role_name, receipt["count"])
-                restored = read_selection(tmp_path, receipt["selection_ref"], context)
-                assert list(restored) == ids
-                metrics[f"freeze_{role_name}"] = {
-                    "count": len(ids), "ms": elapsed,
-                    "selection_ref": receipt["selection_ref"],
-                }
-                sample = ids[:200]
-                gt_rows = annotations.get_many(sample)
-                assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
-
-        if COUNT <= 30000:
-            for role_name, ids in (
-                ("train", [f"m{i:07d}" for i in range(train_n)]),
-                ("validation", [f"m{i:07d}" for i in range(train_n, train_n + val_n)]),
-                ("test", [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]),
-            ):
-                context = selection_context(
-                    tmp_path, PROJECT_ID,
-                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
-                    role=role_name,
-                )
-                started = time.perf_counter()
-                receipt = freeze_selection(tmp_path, context, ids)
-                elapsed = round((time.perf_counter() - started) * 1000, 2)
-                assert receipt["count"] == len(ids), (role_name, receipt["count"])
-                restored = read_selection(tmp_path, receipt["selection_ref"], context)
-                assert list(restored) == ids
-                metrics[f"freeze_{role_name}"] = {
-                    "count": len(ids), "ms": elapsed,
-                    "selection_ref": receipt["selection_ref"],
-                }
-                sample = ids[:200]
-                gt_rows = annotations.get_many(sample)
-                assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
-
-        if COUNT <= 30000:
             monkeypatch_env = {
                 "MATERIAL_STORE_PROVIDER": "postgresql",
                 "MC_MATERIAL_POSTGRES_DSN": DSN,
             }
-            previous_env = {key: os.environ.get(key) for key in monkeypatch_env}
             os.environ.update(monkeypatch_env)
             write_material_store_admission(
                 project, dsn=DSN, operator="scale", reason="scale-freeze",
@@ -427,6 +377,32 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
                 "schema_version": frozen.get("schema_version"),
             }
 
+        if COUNT <= 30000:
+            for role_name, ids in (
+                ("train", [f"m{i:07d}" for i in range(train_n)]),
+                ("validation", [f"m{i:07d}" for i in range(train_n, train_n + val_n)]),
+                ("test", [f"m{i:07d}" for i in range(train_n + val_n, TOTAL)]),
+            ):
+                context = selection_context(
+                    tmp_path, PROJECT_ID,
+                    {"algorithm_asset_id": SCALE_ALGORITHM, "train_labels": [GT_LABEL]},
+                    role=role_name,
+                )
+                started = time.perf_counter()
+                receipt = freeze_selection(tmp_path, context, ids)
+                elapsed = round((time.perf_counter() - started) * 1000, 2)
+                assert receipt["count"] == len(ids), (role_name, receipt["count"])
+                restored = read_selection(tmp_path, receipt["selection_ref"], context)
+                assert list(restored) == ids
+                metrics[f"freeze_{role_name}"] = {
+                    "count": len(ids), "ms": elapsed,
+                    "selection_ref": receipt["selection_ref"],
+                }
+                sample = ids[:200]
+                gt_rows = annotations.get_many(sample)
+                assert set(gt_rows) == {*sample}
+                assert all(row.get("annotation_state") == "annotated" for row in gt_rows.values())
+
         selected = [f"m{index:07d}" for index in range(min(20000, TOTAL))]
         summary = selection_summary(materials, annotations, selected)
         assert summary["requested_count"] == len(selected)
@@ -439,6 +415,9 @@ def test_postgres_picker_and_training_input_scale(tmp_path):
         )
         print("U3_SCALE_METRICS " + json.dumps(metrics, sort_keys=True))
     finally:
-        os.environ.pop("MATERIAL_STORE_PROVIDER", None)
-        os.environ.pop("MC_MATERIAL_POSTGRES_DSN", None)
+        for key, value in previous_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         _cleanup()

@@ -2574,6 +2574,10 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     test = set(manifest.ids['test'])
     assert train and validation and test
     assert train | validation == set(pool_ids)
+    if batch_size > 100:
+        assert len(train) == (16000 if batch_size == 20000 else 24000)
+        assert len(validation) == (4000 if batch_size == 20000 else 6000)
+        assert len(test) == 2
     assert not (set(excluded_ids) & (train | validation | test))
     assert negative_ids <= (train | validation)
     assert test == set(test_ids)

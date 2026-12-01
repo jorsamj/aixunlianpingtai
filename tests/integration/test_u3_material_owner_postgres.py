@@ -238,5 +238,22 @@ def test_pg_lifecycle_fence_serializes_concurrent_writes(tmp_path):
         thread.join(5)
         assert done.is_set()
         assert repository.get("fence-1") is not None
+
+        patched = threading.Event()
+
+        def projection_writer():
+            repository.patch_annotation_projections({
+                "fence-1": {"annotation_version": 1, "annotation_hash": "a" * 64},
+            })
+            patched.set()
+
+        with material_annotation_lifecycle_fence(project):
+            thread = threading.Thread(target=projection_writer, daemon=True)
+            thread.start()
+            time.sleep(0.3)
+            assert not patched.is_set(), "GT projection must wait for the lifecycle fence"
+        thread.join(5)
+        assert patched.is_set()
+        assert repository.get("fence-1")["annotation_version"] == 1
     finally:
         _cleanup()
