@@ -1152,3 +1152,11 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 1. 查询 `65135572` 的 Storage Cache Governance 真实结果并修正。
 2. 完成其余 Picker SQLite 专用路径后解除能力门禁。
 3. 在 CI 执行 20k/200k 规模与联合切换演练；A800 按 `production_upgrade.py --run-authority-preflight/--run-authority-cutover` 流程现场执行。
+
+### 2026-12-01 本阶段最终状态（SHA a1a1d37b）
+
+- 代码/合同：素材/GT/负样本/数据集 PG Owner；Picker 页面、ID、角色、汇总、冻结、成员、选择合并、ZIP 来源的 PG 路径；Picker API 素材/GT 全部经 Provider；任务负样本确认与证据代次。
+- 安全边界：GT/素材同事务；素材行 `FOR UPDATE` 并发 CAS；切换预检 + 业务能力门禁 + Web/Worker Provider 校验 + U1/U2→U3 编排 + fail-closed 回滚；迁移中心禁止已切 PG 回灌。
+- 本地证据：6 个真实 PG 合同文件 **10 passed**；关键单测/API **86 passed, 1 skipped**；SQLite 回归 **95 passed**。
+- GitHub CI：`65135572` 的 Storage Cache Governance 仍 `queued`；本 SHA（a1a1d37b）刚推送，状态 `CI_PENDING`，无通过证据。
+- 未完成：审核范围计划/部分审核端点的 PG HTTP 验证；`picker_authority=False`，正式 `--apply` 保持关闭；20k/200k 规模与联合切换演练、A800 现场升级/回滚为 `NOT_VERIFIED` / `HARDWARE_PENDING`。
