@@ -124,6 +124,11 @@ class PickerFilter:
     negative_pool_only: bool = False
     negative_category_ids: tuple[str, ...] = ()
     algorithm_asset_id: str = ""
+    dataset_id: str = ""
+    split: str = ""
+    quality_status: str = ""
+    source_batch_id: str = ""
+    source_batch_image_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1575,6 +1580,35 @@ class PostgresPickerReadProvider(PickerReadProvider):
                 "AND a.image_id=m.id),'unannotated') = %s"
             )
             params.append(state)
+        dataset = str(filters.dataset_id or "").strip()
+        if dataset:
+            if dataset == "default":
+                clauses.append(
+                    "COALESCE(m.payload->>'dataset_id','default') IN ('default','','0','0.0')"
+                )
+            else:
+                clauses.append("COALESCE(m.payload->>'dataset_id','default') = %s")
+                params.append(dataset)
+        split = str(filters.split or "").strip()
+        if split:
+            clauses.append("COALESCE(m.payload->>'split','unassigned') = %s")
+            params.append(split)
+        quality = str(filters.quality_status or "").strip()
+        if quality == "pending_decision":
+            clauses.append("m.processing_status IN ('unprocessed','pending_decision')")
+        elif quality == "processed":
+            clauses.append("m.processing_status = 'processed'")
+        elif quality == "issue":
+            clauses.append("m.payload->>'quality_status' = 'issue'")
+        batch = str(filters.source_batch_id or "").strip()
+        if batch:
+            batch_ids = _normalize_ids(filters.source_batch_image_ids) or []
+            if batch_ids:
+                clauses.append("(m.payload->>'import_batch_id' = %s OR m.id = ANY(%s))")
+                params.extend([batch, batch_ids])
+            else:
+                clauses.append("m.payload->>'import_batch_id' = %s")
+                params.append(batch)
         ids = _normalize_ids(filters.image_ids)
         if ids is not None:
             clauses.append("m.id = ANY(%s)")
