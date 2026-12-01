@@ -515,3 +515,12 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
   不得出现阻断警告（`.el-alert--warning` 计数为 0）。
 - 验证：`npx playwright test tests/native-training.spec.ts` → **6 passed (21.7s)**；
   `npx vue-tsc --noEmit` exit 0；重建后 `git status` 仅 1 个文件改动（构建产物未跟踪）。
+
+### 验收补缺第 3 轮：草稿恢复不得覆盖权威基座（已实现）
+
+- `TrainingCreate.vue` 的 `load()` 在恢复本地草稿后立即重新断言权威基座：若解析为阻断则清空
+  `draft.baseVersionId`；否则若草稿里的基座与 `effective_base_version` 不同，改回服务端结果。
+  旧草稿因此不能变成"隐式显式选择"绕过最新版本资格。
+- 验证：`vue-tsc --noEmit` exit 0；重建 SPA 后 `npx playwright test tests/native-training.spec.ts`
+  → 6 passed（含加载即调用解析、无阻断警告断言）。
+- 说明：真正显式选择仍由用户在基座下拉中主动操作，服务端在 TRAINING_PREPARE 再次校验。
