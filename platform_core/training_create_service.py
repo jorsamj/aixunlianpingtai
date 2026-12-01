@@ -27,6 +27,7 @@ from .material_batches import BatchRequestError as MaterialBatchRequestError
 from .material_batches import assert_material_input_admission
 from .performance_diagnostics import measure as performance_measure
 from .training_tasks import TrainingAdmissionError
+from .external_algorithm_platform import resolve_base_from_versions
 
 
 @dataclass(frozen=True)
@@ -303,11 +304,21 @@ def build_training_create_payload(
 ) -> dict[str, Any]:
     """Assemble the frozen creation payload once, before any task exists.
 
+    The payload keeps three identities apart: ``reference_version_id`` (the CAS
+    expectation captured at creation), ``base_version_id`` (what the request
+    actually chose, if anything) and ``effective_base_version_id`` (the version the
+    authoritative resolver would grant right now). A recorded base never becomes
+    the CAS expectation.
+
     Every identity field the durable worker will re-check (algorithm, version,
     split/selection projection, resource target, prepare child) is bound here,
     so the request identity, the replay check and TRAINING_PREPARE all see the
     same frozen document.
     """
+    resolution = resolve_base_from_versions(asset_algorithm.get("versions") or [])
+    effective_base = (resolution.get("effective_base_version") or {})
+    latest = (resolution.get("latest_version") or {})
+    latest_trainable = (resolution.get("latest_trainable_version") or {})
     return {
     **raw_request,
     **frozen_robustness,
@@ -332,6 +343,14 @@ def build_training_create_payload(
     # a different base if the algorithm current pointer moves while queued.
     # Historical payloads without this field keep the previous behavior.
     "reference_version_id": reference_version_id,
+    # Read-only creation-time evidence; it never overrides base_version_id.
+    "effective_base_version_id": str(effective_base.get("version_id") or ""),
+    "base_resolution": {
+        "latest_version_id": str(latest.get("version_id") or ""),
+        "latest_trainable_version_id": str(latest_trainable.get("version_id") or ""),
+        "blocked_reason": str(resolution.get("blocked_reason") or ""),
+        "latest_block_detail": str(resolution.get("latest_block_detail") or ""),
+    },
     "algorithm_identity": {
         "id": str(asset_algorithm.get("id") or ""),
         "name": str(asset_algorithm.get("name") or "已删除算法"),

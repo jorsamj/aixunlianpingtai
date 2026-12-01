@@ -2197,6 +2197,73 @@ def assert_local_algorithm_create_allowed(data_dir: Path) -> None:
     return None
 
 
+def resolve_base_from_versions(versions_source: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Pure version/base resolution shared by the read API and task creation."""
+    versions = [dict(row) for row in versions_source if isinstance(row, Mapping)]
+    ordered = sorted(versions, key=_version_sort_key, reverse=True)
+    unorderable = [
+        str(row.get("id") or "") for row in versions if _version_sort_key(row)[0] == 0
+    ]
+
+    def brief(row):
+        if row is None:
+            return None
+        return {
+            "version_id": str(row.get("id") or ""),
+            "version_name": str(row.get("version_name") or ""),
+            "version_no": str(row.get("version_no") or row.get("external_version_no") or ""),
+            "source_type": str(row.get("source_type") or ""),
+            "model_origin": str(row.get("model_origin") or ""),
+            "training_status": str(row.get("training_status") or ""),
+            "pretrained_ready": row.get("pretrained_ready") is True,
+        }
+
+    def base_readiness(row):
+        if is_trainable_version(row, "ultralytics"):
+            return True, ""
+        origin = str(row.get("model_origin") or "").upper()
+        source = str(row.get("source_type") or "").upper()
+        if origin == "EXTERNAL_IMPORT" or source in {"EXTERNAL_IMPORT", "EXTERNAL"}:
+            if row.get("pretrained_ready") is True:
+                return True, ""
+            states = sorted({
+                str(weight.get("download_status") or "")
+                for weight in row.get("external_weights") or []
+                if isinstance(weight, Mapping)
+            } - {""})
+            detail = "PT_NOT_READY" + ((":" + ",".join(states)) if states else "")
+            if str(row.get("qualification_invalidated_reason") or ""):
+                detail += ":QUALIFICATION_INVALIDATED"
+            return False, detail
+        return False, "VERSION_NOT_TRAINABLE"
+
+    latest = ordered[0] if ordered else None
+    latest_failure = base_readiness(latest)[1] if latest is not None else ""
+    ready_rows = [row for row in ordered if base_readiness(row)[0]]
+    latest_ready = ready_rows[0] if ready_rows else None
+    effective = None
+    blocked_reason = ""
+    if latest is None:
+        blocked_reason = "NO_HISTORY"
+    elif latest_ready is not None and latest_ready is latest:
+        effective = latest
+    elif latest_ready is not None:
+        blocked_reason = "LATEST_NOT_TRAINABLE"
+    else:
+        blocked_reason = "NO_TRAINABLE_VERSION"
+    if latest is not None and _version_sort_key(latest)[0] == 0:
+        blocked_reason = "VERSION_ORDER_UNKNOWN"
+    return {
+        "latest_version": brief(latest),
+        "latest_trainable_version": brief(latest_ready),
+        "effective_base_version": brief(effective),
+        "blocked_reason": blocked_reason,
+        "latest_block_detail": "" if effective is not None else latest_failure,
+        "unorderable_version_ids": unorderable,
+        "version_count": len(versions),
+    }
+
+
 class ExternalAlgorithmPlatformService:
     def __init__(
         self,
@@ -4194,94 +4261,17 @@ class ExternalAlgorithmPlatformService:
 
 
     def resolve_training_base(self, *, project_id: str, algorithm_id: str) -> Dict[str, Any]:
-        """The single authoritative answer for a plain iteration's base version.
-
-        ``latest_version`` is the newest business version; ``latest_trainable_version``
-        is the newest version that may actually be used as a base; they legitimately
-        differ while a newer PT is still downloading or failed. The effective base is
-        only granted when the newest version itself is usable, so a newer-but-unready
-        version is reported as blocked instead of silently falling back.
-        """
+        """The single authoritative answer for a plain iteration's base version."""
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         algorithm = open_algorithm_repository(algorithms_path).read_one(str(algorithm_id))
         if not isinstance(algorithm, dict):
             raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id), "请刷新算法列表。", 404)
-        versions = [dict(row) for row in algorithm.get("versions") or [] if isinstance(row, Mapping)]
-        ordered = sorted(versions, key=_version_sort_key, reverse=True)
-        unorderable = [
-            str(row.get("id") or "") for row in versions
-            if _version_sort_key(row)[0] == 0
-        ]
-
-        def brief(row: Mapping[str, Any] | None) -> Dict[str, Any] | None:
-            if row is None:
-                return None
-            return {
-                "version_id": str(row.get("id") or ""),
-                "version_name": str(row.get("version_name") or ""),
-                "version_no": str(row.get("version_no") or row.get("external_version_no") or ""),
-                "source_type": str(row.get("source_type") or ""),
-                "model_origin": str(row.get("model_origin") or ""),
-                "training_status": str(row.get("training_status") or ""),
-                "pretrained_ready": row.get("pretrained_ready") is True,
-                "version_state": str(row.get("version_state") or ""),
-            }
-
-        def base_readiness(row: Mapping[str, Any]) -> tuple[bool, str]:
-            if is_trainable_version(row, "ultralytics"):
-                return True, ""
-            origin = str(row.get("model_origin") or "").upper()
-            source = str(row.get("source_type") or "").upper()
-            if origin == "EXTERNAL_IMPORT" or source in {"EXTERNAL_IMPORT", "EXTERNAL"}:
-                if row.get("pretrained_ready") is True:
-                    return True, ""
-                weight_states = sorted({
-                    str(weight.get("download_status") or "")
-                    for weight in row.get("external_weights") or []
-                    if isinstance(weight, Mapping)
-                } - {""})
-                detail = "PT_NOT_READY" + ((":" + ",".join(weight_states)) if weight_states else "")
-                if str(row.get("qualification_invalidated_reason") or ""):
-                    detail += ":QUALIFICATION_INVALIDATED"
-                return False, detail
-            return False, "VERSION_NOT_TRAINABLE"
-
-        latest = ordered[0] if ordered else None
-        latest_failure = ""
-        if latest is not None:
-            _, latest_failure = base_readiness(latest)
-        ready_rows = [row for row in ordered if base_readiness(row)[0]]
-        latest_ready = ready_rows[0] if ready_rows else None
-
-        effective: Mapping[str, Any] | None = None
-        blocked_reason = ""
-        if latest is None:
-            blocked_reason = "NO_HISTORY"
-        elif latest_ready is not None and latest_ready is latest:
-            effective = latest
-        elif latest_ready is not None:
-            # A newer version exists but is not usable: never downgrade silently.
-            blocked_reason = "LATEST_NOT_TRAINABLE"
-        else:
-            blocked_reason = "NO_TRAINABLE_VERSION"
-        if latest is not None and _version_sort_key(latest)[0] == 0:
-            # Only an unorderable *newest* row makes the answer ambiguous; older
-            # legacy rows without a business number must not block a clear newest.
-            blocked_reason = "VERSION_ORDER_UNKNOWN"
-
         return {
             "ok": True,
             "project_id": str(project_id),
             "algorithm_id": str(algorithm_id),
-            "latest_version": brief(latest),
-            "latest_trainable_version": brief(latest_ready),
-            "effective_base_version": brief(effective),
-            "blocked_reason": blocked_reason,
-            "latest_block_detail": "" if effective is not None else latest_failure,
-            "unorderable_version_ids": unorderable,
-            "version_count": len(versions),
+            **resolve_base_from_versions(algorithm.get("versions") or []),
         }
-
     def version_states(self, *, project_id: str, algorithm_id: str) -> Dict[str, Any]:
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         algorithm = open_algorithm_repository(algorithms_path).read_one(str(algorithm_id))
