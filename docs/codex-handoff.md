@@ -5733,3 +5733,14 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
 - 归档 lane 失败排序 + `lane_turn` 交替，budget=1 时下载与归档都能推进。
 - 恢复证据：新格式必须严格绑定 request 摘要与 demand revision。
 - 专项文档第五轮自相矛盾已纠正；定向 213 passed；CI 与真实环境未验证。
+
+### 2026-12-02 P0-B/P0-C 验收补缺
+
+- CAS：`algorithm_sql_store` / `algorithm_postgres_store` 只比较 `expected != persisted_current`；
+  `training_tasks.finalization_cas_state()` 三态，缺失字段 fail-closed。
+- 前端：`native-training.spec.ts` 补 `base-resolution` 夹具（NO_HISTORY）+ 消费断言；
+  `TrainingCreate.vue` 恢复草稿后重新断言权威基座。
+- 转换历史：`ModelArtifactRepository.list_external_imports()` SQL 分页 + COUNT；前端四态（失败/被状态筛选/
+  空/有数据 + has_more）。
+- 文档：专项文档顶部加权威状态摘要；versionNo 合同核实与 D0 并发设计已记录。
+- 未完成：CI 按准确 SHA 核验；P0-D D1–D12 未启动；409 保持。

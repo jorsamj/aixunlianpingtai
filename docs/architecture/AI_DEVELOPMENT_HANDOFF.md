@@ -1,6 +1,14 @@
 # AI 开发接续入口
 
 
+> **2026-12-02 / P0-B/P0-C 验收补缺（本批）**：B1 归档 CAS 改为**只比较指针**（三态：有值/空/缺失），
+> 缺失 `reference_version_id` 的历史任务 fail-closed（不再用 `base_version_id` 猜测），SQLite 与
+> PostgreSQL 同合同；`native-training` Playwright 夹具补 `base-resolution`（NO_HISTORY）并断言页面消费；
+> 训练页恢复旧草稿后重新断言权威基座；转换历史外部导入改为 **SQL 分页 + 权威 total + 错误/完整性四态**；
+> 核实 versionNo 合同（可选字段，歧义 fail-closed，不发明规则）；D0 补并发 fence/epoch 设计。
+> P0-B 矩阵 15/15（本地）、P0-C 14/14；**P0-D 仍未开始，HTTP 409 保持**；CI 待按准确 SHA 核验；
+> 真实新畅联/OSS/GPU/生产 NOT_VERIFIED。
+
 > **2026-12-01 / P0-A 第六轮收口**：修复 Remote Conversion Runtime 的 imported-PT fixture（补真实
 > SHA/size）；新增 `verify_checkpoint_bytes()` 并让训练与转换共用同一字节安全合同；归档 lane 也按
 > 内容身份失败次数排序，budget=1 时按持久化 `lane_turn` 在下载/归档间交替；Handler 恢复证据对
