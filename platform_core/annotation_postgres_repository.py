@@ -455,6 +455,38 @@ class PostgresAnnotationRepository:
         if patches:
             materials.patch_annotation_projections(patches)
 
+    def confirm_task_negatives(self, context_key, evidences, actor) -> list[str]:
+        """Record additive task-negative confirmations against current formal GT."""
+        receipts = [dict(evidence) for evidence in evidences]
+        if not receipts:
+            return []
+        ids = [self._id(evidence["image_id"]) for evidence in receipts]
+        now = datetime.now(timezone.utc).isoformat()
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.annotation WHERE project_id=%s AND image_id = ANY(%s) FOR UPDATE",
+                (self.project_id, ids),
+            )
+            by_id = {str(row["image_id"]): self._decode(row) for row in cursor.fetchall()}
+            for evidence in receipts:
+                image_id = self._id(evidence["image_id"])
+                current = by_id.get(image_id) or self._empty(image_id)
+                if (
+                    int(current.get("version") or 0) != int(evidence["annotation_version"])
+                    or str(current.get("content_digest") or "") != str(evidence["annotation_hash"])
+                ):
+                    raise ValueError("标注已变化，请重新检查并确认")
+                value = dict(evidence, actor=actor, confirmed_at=now)
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.task_negative_confirmation"
+                    "(project_id, receipt_id, context_key, image_id, evidence) "
+                    "VALUES (%s,%s,%s,%s,%s::jsonb) ON CONFLICT (project_id, receipt_id) DO NOTHING",
+                    (self.project_id, str(evidence["receipt_id"]), str(context_key), image_id,
+                     json.dumps(value, ensure_ascii=False, sort_keys=True)),
+                )
+            connection.commit()
+        return [str(evidence["receipt_id"]) for evidence in receipts]
+
     def task_negative_confirmation_revision(self) -> int:
         with closing(self._connect()) as connection, connection.cursor() as cursor:
             cursor.execute(
