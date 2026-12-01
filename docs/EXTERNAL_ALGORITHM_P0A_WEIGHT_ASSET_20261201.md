@@ -547,3 +547,22 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 - 验证：`vue-tsc --noEmit` exit 0；`test_external_conversion_imports.py` 7 passed；
   `test_model_artifacts.py` 回归通过。
 - 未完成（记录为技术债）：导入分区与本地分页共用 `page`，尚无独立翻页控件（`has_more` 已如实提示）。
+
+### 验收补缺第 6 轮：B4 versionNo 合同核实（结论：实现与文档一致，无需改代码）
+
+依据：`docs/CHANGLIAN_APIFOX_API_CATALOG.md`（含 2026-10-21 正式 OpenAPI 说明）与 `external_algorithm_publish.py` 实现。
+
+| # | 问题 | 文档/代码结论 |
+|---|---|---|
+| 1 | 新增版本 versionNo 是否必填 | **否**：合同 L151「可选；有值则发送，无值不阻断创建」 |
+| 2 | versionNo 数据类型 | 文档未声明强类型；平台按字符串持久化（`str(...)`），不假设数值语义 |
+| 3 | versionNo 格式规则 | 文档未给格式；平台**不生成、不解析、不回填**，只透传与记录 |
+| 4 | versionName 与 versionNo 是否分别唯一 | 文档未声明唯一；平台以 `versionName(+versionNo)+analysisId` 作为恢复身份 |
+| 5 | 同一 product 下是否允许相同 versionNo | 文档未声明；平台不依赖其唯一性，冲突按多条候选 fail-closed |
+| 6 | 不同 analysisId 是否允许重复 | 文档未声明；平台把 analysisId 纳入身份（L149「二选一」） |
+| 7 | 查询接口能否读回 versionNo | 合同模型含 `versionNo`（L19），`listByProduct/listByAnalysis/listAll/getInfo` 已接入；解析为可选 |
+| 8 | 发布超时恢复是否存在身份歧义 | 存在；`_recover_external_version()` 合并两路快照 → 唯一匹配才恢复，多条候选或查询失败即
+  `EXTERNAL_VERSION_RECOVERY_UNAVAILABLE`/409，不盲目新建 |
+
+结论：本地不发明编号规则，`versionEleName` 为稳定幂等身份、`versionNo` 可选、歧义 fail-closed 与文档一致；
+无需修正代码。未声明的项（类型/格式/唯一性）明确列为 **NOT_CONFIRMED**，后续若官方补充再调整。
