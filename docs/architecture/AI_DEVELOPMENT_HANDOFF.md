@@ -1191,3 +1191,12 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - 本地最终回归：7 个真实 PG 集成文件 **13 passed**；cutover 17、升级 40、迁移 27、训练请求 74/2 等已分别通过。
 - CI：`a252a91e` 的 Storage Cache Governance（run 46579491571）仍 queued；20k/200k 规模 job 待手动 dispatch。
 - 正式准入：`--apply` 保持关闭（compatibility 标志 + CI 证据未完成），符合“CI_PENDING 时保持门禁关闭”。
+
+### 2026-12-01 真实 CI 失败整改与联合/规模合同（ff7a23cc）
+
+- CI 根因：联合 U3 合同复用 p1 与同容器 P0 shadow 冲突（改为 joint-p1）；Portable Deployment 未装 psycopg（补 psycopg[binary]）。
+- P0-B：`authority_cutover_started`、损坏/异目标状态一律不重启旧服务；状态记录目标库指纹；候选 cutover 先过服务身份/业务门禁/预检。
+- P0-C：删除 `acknowledge_newer_pg_writes` 绕过；证据先于准入落盘；重复准入拒绝；联合合同覆盖“无新写入可回滚、有新写入拒绝回滚且 PG 权威保持”。
+- P0-D：联合合同真实创建算法/存储源，迁移断言 u1_verified/storage_verified，经真实 Owner 完成 U1/U2 准入与 U2 失败不执行 U1。
+- P0-E：规模合同覆盖正式标签/GT/切分、exact/deferred 分页、深页、role_page、20k/30k Train/Val/Test 真实冻结与身份回读、200k 指标、最近秩 P95；dispatch 增加 30k。
+- 本地：upgrade+cutover 50 passed/1 skipped；joint+picker+negative 5 passed；2k scale smoke（含冻结）通过。CI for ff7a23cc：CI_PENDING。
