@@ -368,6 +368,7 @@ def apply_u1_u2_admission(
 _MATERIAL_REQUIRED = (
     "read", "get", "get_many", "list_page", "count_filtered", "upsert", "upsert_many",
     "patch", "remove", "patch_annotation_projections", "assert_formal_annotation_admission",
+    "assert_task_input_admission",
     "processing_status_counts", "label_usage", "label_reference_usage", "annotation_index_counts",
     "mutate_ids", "mutate_dataset",
 )

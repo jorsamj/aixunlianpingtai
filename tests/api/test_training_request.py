@@ -2436,11 +2436,12 @@ def test_scale_image_index_is_unique_across_old_color_period():
     assert len({hashlib.sha256(payload).hexdigest() for payload in payloads}) == len(indexes)
 
 
-@pytest.mark.parametrize('batch_size', [12, 20_000, 30_000])
-def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size):
-    """Same real handler.run path at 12 local and 20k/30k in opt-in CI."""
+def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, use_pg):
+    """Real handler.run path; SQLite and PostgreSQL share the same body."""
     if batch_size > 100 and os.environ.get('U3_SCALE_FULL_FREEZE') != '1':
         pytest.skip('20k/30k full freeze requires U3_SCALE_FULL_FREEZE=1 on GitHub CI')
+    if use_pg and not os.environ.get('MC_TEST_POSTGRES_DSN', '').strip():
+        pytest.skip('PostgreSQL freeze requires MC_TEST_POSTGRES_DSN')
     import app as platform
     from platform_core.annotation_repository import open_annotation_repository
     from platform_core.material_repository import open_material_repository, write_material_store_admission
@@ -2450,7 +2451,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
 
     project_id, _seed = seeded_project
     project = platform.project_dir(project_id)
-    if batch_size > 100:
+    if use_pg:
         dsn = os.environ.get('MC_TEST_POSTGRES_DSN', '').strip()
         assert dsn, 'the 20k/30k freeze requires MC_TEST_POSTGRES_DSN'
         from platform_core.u3_shadow import ensure_schema
@@ -2760,6 +2761,19 @@ def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
         "worker_checked_ids": len(received),
         "preparation_stage": "reference guard only; GT/image I/O intentionally not executed",
     }, sort_keys=True))
+
+
+def test_full_input_freeze_12_sqlite_handler_run(client, seeded_project, monkeypatch):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=False)
+
+
+def test_full_input_freeze_12_pg_handler_run(client, seeded_project, monkeypatch):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=True)
+
+
+@pytest.mark.parametrize('batch_size', [20_000, 30_000])
+def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, use_pg=True)
 
 
 def test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu(

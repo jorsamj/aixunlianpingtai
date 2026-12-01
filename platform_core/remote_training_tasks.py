@@ -14,14 +14,14 @@ from .task_runtime.payload_publications import VERSION_REF, PayloadPublicationEr
 
 from .algorithms import choose_algorithm_iteration_base, list_algorithms, resolve_current_version_id
 from .annotations import atomic_write_json
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .external_algorithm_platform import (
     ExternalAlgorithmPlatformService,
     assert_external_algorithm_master_data_current,
     resolve_external_training_analysis,
 )
 from .errors import PlatformError
-from .material_repository import MaterialRepository, material_annotation_lifecycle_fence
+from .material_repository import MaterialRepository, open_material_repository, material_annotation_lifecycle_fence
 from .model_artifacts import ModelArtifactService
 from .remote_training_transport import (
     create_training_bundle_archive,
@@ -481,14 +481,14 @@ class TrainingPrepareHandler:
                 "评测基准试验素材清单不完整",
                 target_status=TaskStatus.FAILED,
             )
-        materials = MaterialRepository(project)
+        materials = open_material_repository(project)
         material_rows = materials.get_many(test_ids)
         rows_by_id = {str(row.get("id") or ""): row for row in material_rows}
         frozen_by_id = {
             str(row.get("image_id") or ""): row
             for row in (snapshot.get("images") or []) if isinstance(row, Mapping)
         }
-        annotations = AnnotationRepository(project).get_many(test_ids)
+        annotations = open_annotation_repository(project).get_many(test_ids)
         for image_id in test_ids:
             material = rows_by_id.get(image_id)
             frozen = frozen_by_id.get(image_id)
@@ -577,9 +577,9 @@ class TrainingPrepareHandler:
                 "训练请求缺少或使用了过期的 Candidate Set",
                 target_status=TaskStatus.FAILED,
             )
-        materials = MaterialRepository(project)
+        materials = open_material_repository(project)
         by_id = {str(row.get("id") or ""): row for row in materials.get_many(adopted_ids)}
-        annotations = AnnotationRepository(project).get_many(adopted_ids)
+        annotations = open_annotation_repository(project).get_many(adopted_ids)
         truth_rows = []
         for image_id in adopted_ids:
             material = by_id.get(image_id)
@@ -660,7 +660,7 @@ class TrainingPrepareHandler:
                 from .training_selection_reference import validate_payload_references
                 from .zip_fixed_training import current_source_proof
                 validate_payload_references(self.data_dir, target.project_id, payload)
-                proof = current_source_proof(MaterialRepository(project), split)
+                proof = current_source_proof(open_material_repository(project), split)
                 if proof['source_digest'] != payload.get('zip_selection_digest'):
                     raise ValueError('固定 ZIP 来源证据在排队后发生变化')
             request_selection = {
@@ -679,7 +679,7 @@ class TrainingPrepareHandler:
                     "原始训练选择证据不一致，请核验任务后重新创建", target_status=TaskStatus.FAILED)
             split, benchmark_reuse = self._resolve_benchmark_reuse(project, algorithm, payload, split)
             try:
-                split, selection_recheck = revalidate_queued_training_selection(MaterialRepository(project), split)
+                split, selection_recheck = revalidate_queued_training_selection(open_material_repository(project), split)
             except ValueError as error:
                 raise RemoteTrainingPreparationError(str(error).split(":", 1)[0], str(error),
                     target_status=TaskStatus.FAILED) from error
@@ -689,8 +689,8 @@ class TrainingPrepareHandler:
                 # Old human review evidence remains in the original request audit;
                 # it never grants admission to a changed selection or GT revision.
                 payload = {**payload,
-                    "expected_material_revision": MaterialRepository(project).current_revision(),
-                    "expected_annotation_revision": AnnotationRepository(project).current_revision(),
+                    "expected_material_revision": open_material_repository(project).current_revision(),
+                    "expected_annotation_revision": open_annotation_repository(project).current_revision(),
                     "duplicate_review": None}
             duplicate_review = (
                 normalize_benchmark_duplicate_review(project, payload, split)
@@ -1118,7 +1118,7 @@ class TrainingPrepareHandler:
                 target_status=TaskStatus.FAILED,
             )
 
-        materials = MaterialRepository(project)
+        materials = open_material_repository(project)
         split_request = SplitRequest.from_payload(payload)
         seed = int(payload.get("seed") or 0)
         freeze_ref = str(payload.get("input_freeze_ref") or "").strip()
