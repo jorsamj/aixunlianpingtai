@@ -1467,10 +1467,7 @@ def _merge_remote_weight_state(
         previous = local.get(weight_id)
         if previous:
             seen.add(weight_id)
-            for key in (
-                "download_status", "artifact_verified", "artifact_id",
-                "local_path", "local_sha256", "downloaded_at",
-            ):
+            for key in _PRESERVED_WEIGHT_EVIDENCE:
                 if key in previous:
                     row[key] = previous[key]
             for key in (
@@ -1484,6 +1481,12 @@ def _merge_remote_weight_state(
             new_sha = str(row.get("file_sha256") or "")
             if old_sha and new_sha and old_sha != new_sha:
                 row["download_status"] = "REMOTE_CHANGED"
+                # New bytes are not covered by the old verification: drop every
+                # qualification that was earned against the previous digest.
+                for key in _CONTENT_BOUND_QUALIFICATION:
+                    row.pop(key, None)
+                row["pretrained_ready"] = False
+                row["pretrained_eligible"] = False
             row["remote_visibility"] = "OBSERVED"
         merged.append(row)
     for weight_id, previous in local.items():
@@ -1527,6 +1530,29 @@ WEIGHT_STATE_UNCLASSIFIED = "UNCLASSIFIED"
 WEIGHT_STATE_LOCAL_MISSING = "LOCAL_MISSING"
 
 WEIGHT_STATE_NEEDS = (WEIGHT_STATE_NEEDS_DOWNLOAD, WEIGHT_STATE_NEEDS_UPLOAD)
+
+# Local asset evidence that a remote observation must never overwrite: the
+# provider owns the metadata, this platform owns what it actually downloaded,
+# verified, archived, reused and qualified.
+_PRESERVED_WEIGHT_EVIDENCE = (
+    "download_status", "artifact_verified", "artifact_id",
+    "local_path", "local_sha256", "downloaded_at",
+    "local_verified_size", "local_verified_mtime_ns",
+    "storage_status", "storage_error", "artifact_uploaded",
+    "weight_role", "artifact_target", "asset_status", "asset_status_reason",
+    "cache_scope", "content_key", "cache_origin",
+    "reused_from_algorithm_id", "reused_from_version_id", "reused_artifact_id",
+    "superseded_local_sha256", "superseded_local_path", "remote_changed_at",
+    "pretrained_inspected_at", "pretrained_remote_verified",
+    "pretrained_security_source", "pretrained_security_detail",
+    "pretrained_security_status", "pretrained_eligible", "pretrained_ready",
+)
+# Evidence that only holds for the exact bytes it was produced from.
+_CONTENT_BOUND_QUALIFICATION = (
+    "pretrained_inspected_at", "pretrained_remote_verified",
+    "pretrained_security_source", "pretrained_security_detail",
+    "pretrained_security_status",
+)
 
 # Automatic continuation of one project's weight downloads. The demand record is
 # the durable intent; the Worker heartbeat dispatcher consumes it with backoff
@@ -3743,7 +3769,8 @@ class ExternalAlgorithmPlatformService:
                 project_id=project_id, algorithm_id=algorithm_id,
                 version_id=version_id, weight_id=weight_id,
                 weight_fields={"storage_status": "FAILED", "storage_error": str(error)[:500]},
-                expect_remote_sha=None,
+                expect_remote_sha=str(weight.get("file_sha256") or "").strip().lower(),
+                expect_remote_size=int(weight.get("file_size") or 0),
             )
             return {"ok": False, "reason": "STORAGE_RETRY_FAILED", "error": str(error)[:300], "weight_id": str(weight_id)}
         status = str(artifact.get("storage_status") or "")
@@ -3766,7 +3793,8 @@ class ExternalAlgorithmPlatformService:
                 "asset_status_reason": "" if uploaded else str(artifact.get("storage_error") or "OSS_NOT_ARCHIVED")[:300],
             },
             version_patch=version_patch,
-            expect_remote_sha=None,
+            expect_remote_sha=str(weight.get("file_sha256") or "").strip().lower(),
+            expect_remote_size=int(weight.get("file_size") or 0),
         )
         return {
             "ok": uploaded, "reason": "STORAGE_RETRIED", "storage_status": status,
@@ -4128,11 +4156,12 @@ class ExternalAlgorithmPlatformService:
                     "downloaded_at": weight.get("downloaded_at") or utc_now(),
                     "reused_at": utc_now(),
                 },
-                expect_remote_sha=None,
+                expect_remote_sha=str(weight.get("file_sha256") or "").strip().lower(),
+                expect_remote_size=int(weight.get("file_size") or 0),
             )
             return {
                 "ok": True, "weight": patched["weight"], "version": {},
-                "reused": True, "superseded": False,
+                "reused": True, "superseded": bool(patched.get("superseded")),
             }
 
         target_url = str(url or weight.get("file_path") or "").strip()

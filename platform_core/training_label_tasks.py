@@ -447,6 +447,19 @@ def _iteration_base(
             candidate = Path(path).expanduser() if path else None
             if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":
                 raise ValueError("历史 PT 文件不存在或格式不是 .pt")
+            expected_sha = str(previous.get("pretrained_sha256") or "").strip().lower()
+            expected_size = int(previous.get("pretrained_size_bytes") or 0)
+            actual_size = int(candidate.stat().st_size)
+            if expected_size and actual_size != expected_size:
+                raise ValueError("历史 PT 文件大小与安全验证记录不一致，不能作为训练基座")
+            if len(expected_sha) == 64:
+                import hashlib
+                digest = hashlib.sha256()
+                with candidate.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                if digest.hexdigest() != expected_sha:
+                    raise ValueError("历史 PT 文件摘要与安全验证记录不一致，不能作为训练基座")
             return previous, {
                 "base_version_id": requested,
                 "base_version_name": str(previous.get("version_name") or requested),
