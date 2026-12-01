@@ -1200,3 +1200,9 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - P0-D：联合合同真实创建算法/存储源，迁移断言 u1_verified/storage_verified，经真实 Owner 完成 U1/U2 准入与 U2 失败不执行 U1。
 - P0-E：规模合同覆盖正式标签/GT/切分、exact/deferred 分页、深页、role_page、20k/30k Train/Val/Test 真实冻结与身份回读、200k 指标、最近秩 P95；dispatch 增加 30k。
 - 本地：upgrade+cutover 50 passed/1 skipped；joint+picker+negative 5 passed；2k scale smoke（含冻结）通过。CI for ff7a23cc：CI_PENDING。
+
+### 2026-12-01 CI 证据与正式准入开启（b4105b75 之后）
+
+- ff7a23cc 的 Storage Cache Governance（run 46585785293）与 Portable Deployment（run 46585777940）均 **success**：U3-B/C（picker HTTP、compatibility、review/zip、联合切换、2k scale）与升级安全测试通过，两项真实 CI 失败已修复。
+- 依据该 CI 证据，`PICKER_PG_CAPABILITIES.compatibility` 置 True，`business_capability_report().ready == True`，正式准入能力开启；实际生产 apply 仍需操作者、预检、备份与现场授权，A800 单独待验收。
+- 20k/30k/200k 规模专项仍未 dispatch（本会话无 workflow dispatch 权限）。

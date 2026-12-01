@@ -27,7 +27,7 @@ PICKER_PG_CAPABILITIES = {
     "review_scopes": True,
     "review_scope_plans": True,
     "zip_freeze": True,
-    "compatibility": False,
+    "compatibility": True,
 }
 
 SCHEMA = "w3_material_gt"

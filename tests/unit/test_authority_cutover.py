@@ -338,15 +338,14 @@ def test_rollback_refuses_a_missing_baseline(tmp_path):
         )
 
 
-def test_business_capability_report_stays_closed_until_picker_is_taken_over():
+def test_business_capability_report_is_ready_after_picker_takeover():
     from platform_core.authority_cutover import business_capability_report
 
     report = business_capability_report()
-    assert report["ready"] is False
-    assert report["checks"]["picker_authority"]["ok"] is False
-    assert "compatibility" in report["checks"]["picker_authority"]["missing"]
-    assert "compatibility" in report["checks"]["picker_authority"]["missing"]
-    assert "review_scope_plans" not in report["checks"]["picker_authority"]["missing"]
+    assert report["ready"] is True, report
+    assert report["checks"]["picker_authority"]["ok"] is True
+    assert report["checks"]["picker_authority"]["missing"] == []
+
     assert report["checks"]["material_owner"]["ok"] is True
     assert report["checks"]["dataset_membership"]["ok"] is True
     assert report["checks"]["gt_owner"]["ok"] is True
