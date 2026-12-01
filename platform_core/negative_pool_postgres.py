@@ -61,6 +61,21 @@ class PostgresNegativePool:
             (project_id, STORE),
         )
 
+    def _lock_revision(self, cursor) -> str:
+        """Lock the project pool revision row for a mutating transaction."""
+        cursor.execute(
+            f"INSERT INTO {SCHEMA}.store_revision(project_id, store, revision, recorded_at) "
+            "VALUES (%s,%s,0,now()) ON CONFLICT (project_id, store) DO NOTHING",
+            (self.project_id, STORE),
+        )
+        cursor.execute(
+            f"SELECT revision FROM {SCHEMA}.store_revision "
+            "WHERE project_id=%s AND store=%s FOR UPDATE",
+            (self.project_id, STORE),
+        )
+        row = cursor.fetchone()
+        return str(int(row["revision"] or 0)) if row else "0"
+
     def revision(self) -> str:
         with closing(self._connect()) as connection, connection.cursor() as cursor:
             return self._revision(cursor)
@@ -278,7 +293,7 @@ class PostgresNegativePool:
                 row = cursor.fetchone()
                 if row is None or (action != "remove" and not int(row["enabled"] or 0)):
                     raise ValueError("category missing or disabled")
-            revision = self._revision(cursor)
+            revision = self._lock_revision(cursor)
             if receipt and revision != receipt["expected_revision"]:
                 raise MemberOperationConflict("negative pool revision changed; refresh before retry")
             if categories_only:
@@ -395,7 +410,7 @@ class PostgresNegativePool:
                 if prior["identity"] != identity:
                     raise ValueError("rollback operation identity mismatch")
                 return prior["result"]
-            revision = self._revision(cursor)
+            revision = self._lock_revision(cursor)
             if revision != str(expected_revision):
                 raise ValueError("negative pool revision changed; review conflicts before undo")
             for image_id, snapshot in snapshots.items():

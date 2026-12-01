@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import threading
 
 import pytest
 
@@ -22,6 +23,7 @@ if not DSN:
     _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
 
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
+from platform_core.negative_pool import MemberOperationConflict  # noqa: E402
 from platform_core.negative_pool_postgres import (  # noqa: E402
     NegativePoolPostgresUnsupported, PostgresNegativePool,
 )
@@ -106,5 +108,44 @@ def test_postgres_negative_pool_categories_members_and_candidates(tmp_path):
         page = pool.query(category_ids=[category["id"]], page_size=10)
         assert page["total"] >= 1
         assert page["items"][0]["negative_pool"]["categories"]
+    finally:
+        _cleanup()
+
+
+def test_concurrent_member_operations_cannot_share_one_revision(tmp_path):
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        for material_id in ("c1", "c2"):
+            materials.upsert({"id": material_id, "original_name": f"{material_id}.jpg",
+                              "object_key": f"uploads/{material_id}.jpg"})
+        pool = PostgresNegativePool(materials)
+        category = pool.category(name="concurrent")
+        revision = pool.revision()
+
+        results: list[str] = []
+
+        def add(material_id: str) -> None:
+            try:
+                pool.members(
+                    [material_id], category_ids=[category["id"]], expected_revision=revision,
+                    operation_id=f"op-{material_id}", operation_kind="negative_pool.members.v2",
+                )
+                results.append("ok")
+            except (MemberOperationConflict, ValueError):
+                results.append("conflict")
+
+        threads = [threading.Thread(target=add, args=(material_id,)) for material_id in ("c1", "c2")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(results) == ["conflict", "ok"]
+        assert pool.revision() == str(int(revision) + 1)
     finally:
         _cleanup()
