@@ -262,3 +262,6 @@ GitHub Actions：见本文件状态行与 `docs/architecture/AI_DEVELOPMENT_HAND
 
 定向：`test_external_weight_tasks` + `test_external_algorithm_platform` 165 passed；`test_training_label_contract` 38 passed。
 **未补**：跨批次失败累计与「demand 写入失败后仍可恢复」两条新增定向测试。
+- 新增定向测试：跨批次失败计数只按同一内容身份累计（新内容从 0 起）；
+  demand 写入失败时不推进消费水位，恢复写入能力后同一回执仍被补偿一次。
+- 未补：下载/归档同批公平的端到端断言（现有 budget=1 排序测试与失败计数测试覆盖其两半）。

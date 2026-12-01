@@ -3807,3 +3807,72 @@ def test_sync_receipt_recovery_uses_a_watermark_not_a_time_window(tmp_path):
         assert second["recovered"] == 0
     finally:
         server.shutdown()
+
+
+def test_failures_accumulate_across_batches_for_the_same_content_only(tmp_path):
+    bad = b"bad" * 10
+    up = b"up" * 10
+    server, base, _state = _weight_bytes_server({"/bad.pt": bad, "/up.pt": up})
+    try:
+        data, _path, repository, algorithm_id = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-bad", "bad.pt", sha=hashlib.sha256(bad).hexdigest(),
+                            size=len(bad), url=base + "/bad.pt"),
+            _foreign_weight("w-up", "up.pt", sha=hashlib.sha256(up).hexdigest(),
+                            size=len(up), url=base + "/up.pt"),
+        ])
+        service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
+        failing = _FakeModelService(upload_ok=False)
+
+        def download(**kwargs):
+            if kwargs["weight_id"] == "w-bad":
+                raise RuntimeError("weight endpoint refuses this object")
+            return service.__class__.download_weight(service, **kwargs)
+
+        service._model_service = lambda: failing
+        service.download_weight = download
+        for _ in range(3):
+            service.download_pending_weights(project_id="p", limit=2, allow_private=True)
+        checkpoint = data / "external_weight_downloads" / "p.json"
+        import json as _json
+        document = _json.loads(checkpoint.read_text(encoding="utf-8"))
+        identity = "|".join((service._weight_cache_scope(), algorithm_id, "v1", "w-bad",
+                             hashlib.sha256(bad).hexdigest()))
+        assert document["failures"][identity] >= 2
+    finally:
+        server.shutdown()
+
+
+def test_a_failed_demand_write_does_not_advance_the_consumed_watermark(tmp_path):
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+    payload = b"watermark" * 100
+    server, base, _state = _weight_bytes_server({"/m.pt": payload})
+    try:
+        data, _path, _repository, _algorithm = _external_algorithm_project(tmp_path, [
+            _foreign_weight("w-wm", "m.pt", sha=hashlib.sha256(payload).hexdigest(),
+                            size=len(payload), url=base + "/m.pt"),
+        ])
+        (data / "projects.json").write_text('[{"id": "p"}]', encoding="utf-8")
+        (data / "projects" / "p" / "meta.json").write_text("{}", encoding="utf-8")
+        repository = TaskRepository(tmp_path / "tasks.sqlite3")
+        artifacts = ArtifactStore(tmp_path / "artifacts-host")
+        service = ExternalAlgorithmPlatformService(
+            data_dir=data, secret_store_factory=lambda: MemorySecretStore(),
+            task_repository_factory=lambda: repository,
+            task_artifacts_factory=lambda: artifacts,
+        )
+        service.external_integration_enabled = lambda: True
+        operation = service._new_sync_operation("p", "manual")
+        service.repository.claim_sync_operation("p", operation)
+        from platform_core.external_algorithm_platform import utc_now
+        service._update_sync_operation("p", operation["operation_id"], status="success", finished_at=utc_now())
+        original = service._write_download_demand
+        service._write_download_demand = lambda *_a, **_k: None
+        blocked = service.dispatch_weight_downloads(now=__import__("time").time())
+        assert blocked["recovered"] == 0
+        assert not service._sync_consumed_path("p").exists()
+        service._write_download_demand = original
+        resumed = service.dispatch_weight_downloads(now=__import__("time").time())
+        assert resumed["recovered"] == 1
+        assert service.read_download_demand("p") is not None
+    finally:
+        server.shutdown()
