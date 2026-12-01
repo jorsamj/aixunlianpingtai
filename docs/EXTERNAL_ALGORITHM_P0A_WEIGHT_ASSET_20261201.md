@@ -488,3 +488,17 @@ D1 预检与快照 → D2 持久化意图 → D3 远端删除与读回 → D4 �
 每阶段独立验收；**在本轮与后续 P0-B/P0-C 未验收前，409 保持，不得实现删除**。
 
 状态：仅设计，未修改任何删除路径、未调用真实接口、未解除 409。
+
+### B5 补充收口（第 16 轮）
+
+- **#13 本地与远程任务使用相同冻结合同 → PASS**：远程准备路径 `remote_training_tasks._admission_checked_label_contract()`
+  （L104-113）直接调用同一个 `resolve_training_label_contract()`，并以 `label_contract["base_version_id"]`
+  作为远程冻结基座（L768），与本地 `_frozen_base_contract` 是同一合同的同一字段；对应既有远程
+  prepare/transport 测试覆盖 `base_version_id` 与 `base_training_mode`。
+- **#15 重同步已发布版本幂等 → PASS**：`_ensure_external_version()` 已有 external id 短路、创建前
+  `versionName+versionNo+analysisId` 反查恢复、歧义置 UNKNOWN 并 409；本地定向运行
+  `tests/unit/test_external_algorithm_publish.py -k "idempot or recover or duplicate or ensure_external_version"`
+  → **35 passed**。
+
+P0-B 验收矩阵现为 **15/15 PASS（本地定向证据）**；仍受两项外部条件约束：
+GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（新畅联/OSS/GPU/生产）均为 NOT_VERIFIED。
