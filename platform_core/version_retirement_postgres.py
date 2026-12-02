@@ -229,17 +229,11 @@ class PostgresRetirementStore:
         fence_token: str,
         ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
-        """PREPARED + gate + RETIRING tombstone in one admitted transaction."""
-        with self._write() as cursor:
-            return self._prepare_locked(
-                cursor,
-                algorithm_id=algorithm_id,
-                operation_id=operation_id,
-                lease_owner=lease_owner,
-                fence_token=fence_token,
-                ttl_seconds=ttl_seconds,
-                now=self._now(),
-            )
+        """Refuse the former unissued project admission entry."""
+        raise _conflict(
+            "RETIREMENT_CONFIRMED_PREFLIGHT_REQUIRED", "项目退役必须使用已签发的预检",
+            str(operation_id),
+        )
 
     def _prepare_locked(
         self,

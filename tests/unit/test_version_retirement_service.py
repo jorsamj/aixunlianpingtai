@@ -155,17 +155,16 @@ def test_stale_preflight_is_refused_after_the_current_version_moves(tmp_path: Pa
     assert operations == 0 and retired is False
 
 
-def test_cross_version_target_is_refused_even_if_the_evidence_claims_it(tmp_path: Path):
+def test_tampering_with_target_does_not_grant_prepared(tmp_path: Path):
     store = _store(tmp_path)
     preflight = _preflight(store)
-    tampered = dict(preflight)
-    tampered["requested_target_version_id"] = "v3"
+    preflight["requested_target_version_id"] = "v3"
     with pytest.raises(PlatformError) as failure:
         prepare_from_confirmed_preflight(
-            store, preflight=tampered, operator="ops", lease_owner="worker-1",
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
             now="2026-12-02T00:00:10+00:00",
         )
-    assert failure.value.code == "CROSS_VERSION_ROLLBACK_FORBIDDEN"
+    assert failure.value.code == "RETIREMENT_PREFLIGHT_UNISSUED"
     assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None
 
 
@@ -272,6 +271,29 @@ def test_expired_preflight_cannot_create_an_operation(tmp_path: Path):
         )
     assert expired.value.code == "RETIREMENT_PREFLIGHT_EXPIRED"
     assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None
+
+
+def test_plain_mapping_cannot_replay_confirmed_evidence(tmp_path: Path):
+    store = _store(tmp_path)
+    unissued = dict(_preflight(store))
+    with pytest.raises(PlatformError) as rejected:
+        prepare_from_confirmed_preflight(
+            store, preflight=unissued, operator="ops", lease_owner="worker-1",
+            now="2026-12-02T00:00:10+00:00",
+        )
+    assert rejected.value.code == "RETIREMENT_PREFLIGHT_UNISSUED"
+    assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None
+
+
+def test_catalog_cannot_use_legacy_store_to_prepare(tmp_path: Path):
+    catalog = _store(tmp_path)
+    store = RetirementStore(catalog.db_path)
+    with pytest.raises(PlatformError) as unissued:
+        store.prepare(
+            project_id=catalog.project_id, operation_id="unissued",
+            lease_owner="worker-1", fence_token="token",
+        )
+    assert unissued.value.code == "RETIREMENT_CONFIRMED_PREFLIGHT_REQUIRED"
 
 
 def test_non_current_deletion_does_not_require_a_previous_version(tmp_path: Path):

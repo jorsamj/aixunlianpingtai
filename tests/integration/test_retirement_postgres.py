@@ -83,6 +83,13 @@ def _preflight(store: PostgresRetirementStore, operation: dict) -> dict:
     )
 
 
+def _prepare_store_fixture(store, **parameters):
+    # These storage tests exercise the private admitted transaction directly.
+    # The public service contract has a separate issued-preflight test below.
+    with store._write() as cursor:
+        return store._prepare_locked(cursor, **parameters, ttl_seconds=60, now=store._now())
+
+
 def test_prepare_commits_gate_and_retiring_tombstone(pg):
     repository = _repository(pg, "retire-prepare")
     with _connect(pg) as connection:
@@ -90,7 +97,15 @@ def test_prepare_commits_gate_and_retiring_tombstone(pg):
     store = PostgresRetirementStore(repository)
     operation = _preflight(store, _request(store))
 
-    prepared = store.prepare(
+    with pytest.raises(PlatformError) as unissued:
+        store.prepare(
+            algorithm_id="a1", operation_id=operation["operation_id"],
+            lease_owner="worker-1", fence_token="token-1",
+        )
+    assert unissued.value.code == "RETIREMENT_CONFIRMED_PREFLIGHT_REQUIRED"
+    assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
+
+    prepared = _prepare_store_fixture(store,
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
@@ -128,7 +143,7 @@ def test_active_reservation_blocks_prepare(pg):
         steps=["versions"], owner="worker-1",
     )
     with pytest.raises(PlatformError) as failure:
-        store.prepare(
+        _prepare_store_fixture(store,
             algorithm_id="a1", operation_id=operation["operation_id"],
             lease_owner="worker-1", fence_token="token-1",
         )
@@ -178,7 +193,7 @@ def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
     repository = _repository(pg, "retire-advance")
     store = PostgresRetirementStore(repository)
     operation = _preflight(store, _request(store))
-    store.prepare(
+    _prepare_store_fixture(store,
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
@@ -229,7 +244,7 @@ def test_tombstone_survives_the_terminal_state(pg):
     stale = repository.read_all()
     store = PostgresRetirementStore(repository)
     operation = _preflight(store, _request(store))
-    store.prepare(
+    _prepare_store_fixture(store,
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
@@ -313,7 +328,7 @@ def test_retirement_guard_uses_postgres_despite_conflicting_sqlite_state(pg, tmp
     refuse_retired_version_mutation(legacy.json_path, "a1", "v1")
 
     operation = _preflight(retirement, _request(retirement))
-    retirement.prepare(
+    _prepare_store_fixture(retirement,
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
@@ -337,7 +352,7 @@ def test_advance_rejects_unprepared_admission_and_send_rearm(pg):
         )
     assert preflighted.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
 
-    store.prepare(
+    _prepare_store_fixture(store,
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
@@ -370,7 +385,7 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
     store = PostgresRetirementStore(_repository(pg, "retire-cross-version"))
     operation = _preflight(store, _request(store, target_version_id="v1"))
     with pytest.raises(PlatformError) as target:
-        store.prepare(
+        _prepare_store_fixture(store,
             algorithm_id="a1", operation_id=operation["operation_id"],
             lease_owner="worker-1", fence_token="token-1",
         )

@@ -88,24 +88,11 @@ def test_publication_takes_and_releases_a_trusted_reservation(tmp_path: Path):
 
 
 def test_publish_is_refused_while_a_retirement_gate_is_active(tmp_path: Path):
-    from platform_core.version_retirement_store import RetirementStore
+    from tests.unit.test_algorithm_retirement_guard import _prepare, _store
 
-    store = _authority(tmp_path)
-    retirement = RetirementStore(store.db_path)
-    operation = retirement.request_operation(
-        project_id="p", algorithm_id="a", action="rollback",
-        retirement_version_id="v5", target_version_id="v4",
-        expected_current_version_id="v5", request_fingerprint="fp-1",
-        plan={"preflight_digest": "d" * 64}, operation_id="op-1",
-    )
-    retirement.advance(
-        owner="w1", project_id="p", operation_id="op-1",
-        expected_stage="REQUESTED", next_stage="PREFLIGHTED",
-        fence_token=operation["fence_token"],
-    )
-    retirement.prepare(
-        project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1",
-    )
+    project = tmp_path / "projects" / "p"
+    project.mkdir(parents=True)
+    _prepare(_store(project))
     repository = ExternalPublicationRepository(tmp_path)
     with pytest.raises(PlatformError) as gate:
         repository.ensure_publication(

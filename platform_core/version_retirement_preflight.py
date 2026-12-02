@@ -16,6 +16,7 @@ never used to claim "there is no reference".
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -34,6 +35,27 @@ _LOCAL_MODEL_SUFFIXES = {".pt", ".pth"}
 EXCLUSIVE = "EXCLUSIVE"
 SHARED = "SHARED"
 UNKNOWN = "UNKNOWN"
+
+
+class _IssuedRetirementPreflight(dict):
+    """In-process evidence issued after the server adapters finish collecting facts."""
+
+    def __init__(self, result):
+        super().__init__(result)
+        self._server_snapshot = self._encode(result)
+
+    @staticmethod
+    def _encode(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def issued_preflight_snapshot(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Reject both unissued JSON and mutations of issued data, including nested facts."""
+    if not isinstance(value, _IssuedRetirementPreflight):
+        return None
+    if value._server_snapshot != _IssuedRetirementPreflight._encode(value):
+        return None
+    return json.loads(value._server_snapshot)
 
 
 @dataclass(frozen=True)
@@ -622,7 +644,7 @@ def retirement_preflight(
     passed = bool(
         confirmed and retirement_row is not None and evidence_complete and not blockers
     )
-    return {
+    result = {
         "ok": True,
         "mode": mode,
         "execution_enabled": EXECUTION_DISABLED,
@@ -708,3 +730,4 @@ def retirement_preflight(
             "note": "只读计划；execution_enabled=false，不执行任何删除",
         },
     }
+    return _IssuedRetirementPreflight(result) if passed and read_revision is not None else result

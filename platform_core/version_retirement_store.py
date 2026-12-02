@@ -412,11 +412,25 @@ class RetirementStore:
         self, *, project_id: str, operation_id: str, lease_owner: str, fence_token: str,
         ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
-        """PREPARED: gate + RETIRING tombstone + live lease in one transaction."""
+        """Prepare isolated retirement stores that have no algorithm authority."""
+        from .algorithm_sql_store import DB_FILENAME
+
+        if self.db_path.resolve().name == DB_FILENAME:
+            raise self._conflict(
+                "RETIREMENT_CONFIRMED_PREFLIGHT_REQUIRED", "项目退役必须使用已签发的预检",
+                str(operation_id),
+            )
         expiry = self._expiry(ttl_seconds)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                if connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='algorithms'"
+                ).fetchone() is not None:
+                    raise self._conflict(
+                        "RETIREMENT_CONFIRMED_PREFLIGHT_REQUIRED", "项目退役必须使用已签发的预检",
+                        str(operation_id),
+                    )
                 row = connection.execute(
                     "SELECT * FROM version_retirements WHERE project_id=? AND operation_id=?",
                     (str(project_id), str(operation_id)),

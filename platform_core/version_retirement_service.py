@@ -34,6 +34,7 @@ from .algorithm_retirement_bridge import (
 )
 from .algorithm_sql_store import AlgorithmSqlStore
 from .errors import PlatformError
+from .version_retirement_preflight import issued_preflight_snapshot
 from .version_retirement_store import _normalize, _parse_ts, utc_now
 
 CONTRACT = "algorithm-retirement-prepare-v1"
@@ -81,6 +82,12 @@ def _require_fresh_preflight(preflight: Mapping[str, Any], stamp: str) -> None:
             "RETIREMENT_PREFLIGHT_EXPIRED", "退役预检已过期或检查时间无效",
             checked_at.isoformat(),
         )
+
+
+def _require_issued_preflight(snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    if snapshot is None:
+        raise _conflict("RETIREMENT_PREFLIGHT_UNISSUED", "退役预检缺少服务端签发事实")
+    return snapshot
 
 
 def _require_confirmed(preflight: Mapping[str, Any], store: AlgorithmSqlStore):
@@ -136,6 +143,9 @@ def prepare_from_confirmed_preflight(
 ) -> dict[str, Any]:
     """Confirmed preflight -> durable operation -> authoritative PREPARED."""
     store.ensure_ready()
+    issued_snapshot = issued_preflight_snapshot(preflight)
+    if issued_snapshot is not None:
+        preflight = issued_snapshot
     identity, action = _require_confirmed(preflight, store)
     algorithm_id = str(identity["algorithm_id"])
     if not str(lease_owner or "").strip():
@@ -212,6 +222,7 @@ def prepare_from_confirmed_preflight(
                         "RETIREMENT_IDEMPOTENCY_CONFLICT",
                         "同一操作 ID 对应了不同的退役请求", wanted,
                     )
+                _require_issued_preflight(issued_snapshot)
                 connection.commit()
                 return {
                     "operation": dict(existing),
@@ -224,7 +235,7 @@ def prepare_from_confirmed_preflight(
                     "idempotent": True,
                 }
 
-            _require_fresh_preflight(preflight, stamp)
+            _require_fresh_preflight(_require_issued_preflight(issued_snapshot), stamp)
             active = connection.execute(
                 "SELECT operation_id, stage FROM version_retirements"
                 " WHERE project_id=? AND algorithm_id=? AND stage NOT IN ('COMPLETED','CANCELLED')",
@@ -298,6 +309,9 @@ def prepare_from_confirmed_preflight_postgres(
     from .version_retirement_store import _normalize, _parse_ts, utc_now
 
     project_id = str(retirement_store.project_id)
+    issued_snapshot = issued_preflight_snapshot(preflight)
+    if issued_snapshot is not None:
+        preflight = issued_snapshot
     if not isinstance(preflight, Mapping) or preflight.get("ok") is not True:
         raise _conflict("RETIREMENT_PREFLIGHT_INVALID", "退役预检结果无效", "")
     if (
@@ -384,6 +398,7 @@ def prepare_from_confirmed_preflight_postgres(
                 raise _conflict(
                     "RETIREMENT_IDEMPOTENCY_CONFLICT", "同一操作 ID 对应了不同的退役请求", wanted,
                 )
+            _require_issued_preflight(issued_snapshot)
             cursor.execute(
                 "SELECT * FROM w5_algorithm.version_retirement_tombstones"
                 " WHERE project_id=%s AND algorithm_id=%s AND version_id=%s",
@@ -395,7 +410,7 @@ def prepare_from_confirmed_preflight_postgres(
                 "tombstone": retirement_store._public(tombstone) if tombstone else None,
                 "request_fingerprint": fingerprint, "plan": plan, "idempotent": True,
             }
-        _require_fresh_preflight(preflight, stamp)
+        _require_fresh_preflight(_require_issued_preflight(issued_snapshot), stamp)
         cursor.execute(
             "SELECT operation_id,stage FROM w5_algorithm.version_retirements"
             " WHERE project_id=%s AND algorithm_id=%s "
