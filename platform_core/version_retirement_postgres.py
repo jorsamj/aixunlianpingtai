@@ -659,6 +659,11 @@ class PostgresRetirementStore:
                     "RETIREMENT_LEASE_HELD", "退役操作仍有有效租约，必须先到期",
                     f"{current_owner} until {_timestamp(row['lease_expires_at'])}",
                 )
+            if not str(owner or "").strip() or not str(fence_token or "").strip() or fence_token == row["fence_token"]:
+                raise _conflict(
+                    "RETIREMENT_FENCE_ROTATION_REQUIRED", "接管必须绑定 Worker 并更换令牌",
+                    str(operation_id),
+                )
             cursor.execute(
                 "UPDATE w5_algorithm.version_retirements "
                 "SET lease_owner=%s,fence_token=%s,lease_expires_at=%s,updated_at=%s "

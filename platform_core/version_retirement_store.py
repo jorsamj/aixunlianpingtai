@@ -40,7 +40,7 @@ TERMINAL_STAGES = ("COMPLETED", "CANCELLED")
 #: Stages whose *name* is not proof. Reaching them requires durable evidence
 #: written in the same transaction (remote receipt, local switch proof, cleanup).
 EVIDENCE_STAGES = frozenset({"REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED"})
-_EVIDENCE_VERDICTS = frozenset({"applied", "done", "not_applied"})
+_EVIDENCE_VERDICTS = frozenset({"applied", "done"})
 
 
 def plan_has_preflight_evidence(plan: Mapping[str, Any]) -> bool:
@@ -759,6 +759,11 @@ class RetirementStore:
                     raise self._conflict(
                         "RETIREMENT_LEASE_HELD", "退役操作仍有有效租约，必须先到期",
                         f"{current_owner} until {row['lease_expires_at']}",
+                    )
+                if not str(owner or "").strip() or not str(fence_token or "").strip() or fence_token == row["fence_token"]:
+                    raise self._conflict(
+                        "RETIREMENT_FENCE_ROTATION_REQUIRED", "接管必须绑定 Worker 并更换令牌",
+                        str(operation_id),
                     )
                 connection.execute(
                     "UPDATE version_retirements SET lease_owner=?, fence_token=?,"

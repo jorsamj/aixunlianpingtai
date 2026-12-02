@@ -138,6 +138,19 @@ def test_send_authorization_cannot_be_rearmed_after_failure(store, clock):
     assert unknown["gate_state"] == "RETIRING"
 
 
+def test_not_applied_is_not_evidence_of_remote_retirement(store, clock):
+    _prepared(store, clock)
+    identity = {"owner": "w1", "project_id": "p", "operation_id": "op-1", "fence_token": "tok-1"}
+    store.advance(**identity, expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED")
+    with pytest.raises(PlatformError) as receipt:
+        store.advance(
+            **identity, expected_stage="REMOTE_SEND_AUTHORIZED", next_stage="REMOTE_RETIRED",
+            evidence={"verdict": "not_applied", "natural_key": "version:v5"},
+        )
+    assert receipt.value.code == "RETIREMENT_EVIDENCE_MISSING"
+    assert store.get_operation(project_id="p", operation_id="op-1")["stage"] == "REMOTE_SEND_AUTHORIZED"
+
+
 def test_gate_state_is_derived_and_a_prepared_operation_cannot_cancel(store, clock):
     _prepared(store, clock)
     identity = {"owner": "w1", "project_id": "p", "operation_id": "op-1", "fence_token": "tok-1"}
@@ -201,6 +214,11 @@ def test_takeover_requires_an_expired_lease(store, clock):
                             fence_token="tok-2", ttl_seconds=60)
     assert held.value.code == "RETIREMENT_LEASE_HELD"
     clock.advance(600)
+    with pytest.raises(PlatformError) as reused:
+        store.acquire_lease(
+            project_id="p", operation_id="op-1", owner="w1", fence_token="tok-1",
+        )
+    assert reused.value.code == "RETIREMENT_FENCE_ROTATION_REQUIRED"
     taken = store.acquire_lease(project_id="p", operation_id="op-1", owner="w2",
                                 fence_token="tok-2", ttl_seconds=60)
     assert taken["lease_owner"] == "w2" and taken["fence_token"] == "tok-2"
