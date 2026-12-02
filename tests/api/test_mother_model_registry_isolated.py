@@ -1,6 +1,7 @@
 """Standard-library-only proof that PT registration never runs untrusted code."""
 
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -142,7 +143,7 @@ class MotherModelRegistryTests(unittest.TestCase):
             self.assertIn("--unshare-all", command)
             self.assertIn("--clearenv", command)
             self.assertIn("-I", command)
-            self.assertIn("/opt/changlian-model-verifier-v1/bin/python", command)  # Preserve venv prefix.
+            self.assertIn(os.path.abspath("/opt/changlian-model-verifier-v1/bin/python"), command)  # Preserve venv prefix.
 
 
 if __name__ == "__main__":

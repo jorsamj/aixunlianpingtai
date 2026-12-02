@@ -22,6 +22,7 @@ from platform_core.annotations import atomic_write_json
 from platform_core.conversion import sha256_file
 from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, get_asset as _get_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_checkpoint_in_sandbox as _verify_mother_model_checkpoint, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models
+from platform_core.mother_model_assets import local_asset_status, local_training_runtime_status
 from platform_core.resource_discovery.request_scope import resolve_discovery_request_roots
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
@@ -250,7 +251,7 @@ class RuntimeCatalogService:
                     "asset_id": asset["asset_id"], "name": filename,
                     "path": str(path.resolve()), "size_bytes": size,
                     "node_locations": [{"node_id": "controller", "state": "PRESENT", "sha256": digest.hexdigest()}],
-                    **official, "verified_at": time.time(),
+                    **official, "verified_at": time.time(), "verified_mtime_ns": path.stat().st_mtime_ns,
                 })
             return {"ok": True, "reused": reused, "name": filename, "path": str(path.resolve()),
                     "asset_id": asset["asset_id"], "validation_status": asset["validation_status"],
@@ -263,7 +264,10 @@ class RuntimeCatalogService:
 
     def list_mother_model_assets(self, ):
         """Cached evidence only. GET must never import torch or scan Agent disks."""
-        return {"items": [_public_mother_model_asset_status(item) for item in _list_mother_model_assets(self.dependencies.DATA_DIR())],
+        runtime = local_training_runtime_status(self.dependencies.get_active_ultralytics_env(), self.dependencies.DATA_DIR())
+        return {"items": [{**_public_mother_model_asset_status(item), "local_usage": local_asset_status(item, runtime)}
+                          for item in _list_mother_model_assets(self.dependencies.DATA_DIR())],
+                "local_training_runtime_status": runtime,
                 "verification_environment": _mother_model_verifier_environment()}
 
     def list_mother_model_node_inventory(self, ):
@@ -287,9 +291,12 @@ class RuntimeCatalogService:
             if getattr(error, "status_code", 0) == 404:
                 raise HTTPException(404, detail="目标服务节点不存在") from error
             raise
-        if (not node.get("online") or node.get("connection_mode") != "agent"
-                or "model-upload" not in (node.get("effective_capabilities") or [])):
-            raise HTTPException(409, detail="目标节点离线或未启用模型安装能力；请在节点配置和 Agent 中启用 model-upload")
+        if node.get("connection_mode") != "agent":
+            raise HTTPException(409, detail="目标节点不支持远程分发；本机可用模型可直接用于训练")
+        if not node.get("online"):
+            raise HTTPException(409, detail="目标远程 Agent 当前不在线")
+        if "model-upload" not in (node.get("effective_capabilities") or []):
+            raise HTTPException(409, detail="目标 Agent 未启用模型安装能力 model-upload")
         repository = self.dependencies.shared_task_repository()
         for candidate in repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,), limit=100).items:
             if candidate.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED}:
@@ -397,6 +404,12 @@ class RuntimeCatalogService:
                     os.replace(temp, destination)
                     reused = False
             asset = _register_mother_model_asset(self.dependencies.DATA_DIR(), destination, digest.hexdigest(), source="controller_discovery")
+            official = _verify_official_mother_model_checkpoint(destination, release_name=source.name)
+            if official and Path(asset["path"]) == destination.resolve():
+                asset = _update_mother_model_asset(self.dependencies.DATA_DIR(), {
+                    "asset_id": asset["asset_id"], "name": source.name, **official,
+                    "verified_at": time.time(), "verified_mtime_ns": destination.stat().st_mtime_ns,
+                })
             return {"ok": True, "reused": reused, "asset_id": asset["asset_id"],
                     "validation_status": asset["validation_status"], "sha256": digest.hexdigest()}
         except Timeout as error:
@@ -424,9 +437,10 @@ class RuntimeCatalogService:
 
         def run_probe():
             try:
-                result = _verify_official_mother_model_checkpoint(path) or _verify_mother_model_checkpoint(path)
+                result = _verify_official_mother_model_checkpoint(path, release_name=str(asset.get("name") or "")) or _verify_mother_model_checkpoint(path)
                 if path.is_file() and sha256_file(path) == asset["sha256"]:
-                    _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, **result, "verified_at": time.time()})
+                    _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, **result, "verified_at": time.time(),
+                                                                            "verified_mtime_ns": path.stat().st_mtime_ns})
                 else:
                     _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, "validation_status": "INVALID", "trainable": False, "validation_error": "PT_SHA256_CHANGED"})
             except Exception:

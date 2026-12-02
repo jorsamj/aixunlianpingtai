@@ -616,6 +616,16 @@ class TrainingPrepareHandler:
         except PayloadPublicationError as missing:
             if missing.code != 'PUBLICATION_RECEIPT_MISSING':
                 raise
+        if "mother_model_asset" in payload:
+            from .mother_model_assets import asset_selection
+
+            identity = payload["mother_model_asset"] or {}
+            asset = asset_selection(self.data_dir, str(identity.get("asset_id") or ""))
+            if not asset or asset["sha256"] != identity.get("sha256") or asset["path"] != payload.get("model"):
+                raise RemoteTrainingPreparationError(
+                    "TRAINING_MOTHER_MODEL_NOT_VERIFIED", "母模型文件或安全资格在训练准备前已变化",
+                    target_status=TaskStatus.FAILED,
+                )
         project = self.data_dir / "projects" / target.project_id
         algorithms = list_algorithms(project / "algorithms.json")
         algorithm = next(

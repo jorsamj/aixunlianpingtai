@@ -117,6 +117,8 @@ from platform_core.mother_model_assets import (
     verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint,
     verifier_environment_status as _mother_model_verifier_environment,
     public_asset_status as _public_mother_model_asset_status,
+    local_asset_status,
+    local_training_runtime_status,
 )
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models
 from platform_core.material_repository import (
@@ -5566,12 +5568,15 @@ def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
     if not root.is_dir():
         return []
     result: List[Dict[str, Any]] = []
+    runtime = local_training_runtime_status(get_active_ultralytics_env(), DATA_DIR)
     indexed = {str(Path(str(row.get("path") or "")).resolve()): row for row in _list_mother_model_assets(DATA_DIR)}
     for path in sorted(root.iterdir(), key=lambda item: item.name.lower()):
         if not path.is_file() or path.suffix.lower() != ".pt" or path.stat().st_size < 1024:
             continue
         model = indexed.get(str(path.resolve()))
         status = str(model.get("validation_status") or "UNVERIFIED") if model else "LEGACY_UNVERIFIED"
+        usage = local_asset_status(model, runtime) if model else None
+        valid_file = not usage or usage["status"] not in {"FILE_MISSING", "FILE_UNREADABLE", "FILE_CHANGED"}
         result.append({
             "label": f"{path.name}（已预置）", "name": path.name,
             "value": f"asset:{model['asset_id']}" if model else str(path.resolve()),
@@ -5585,7 +5590,8 @@ def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
             "framework": model.get("framework") if model else "ultralytics",
             "train_framework": "ultralytics", "source": "preinstalled",
             "model_status": "FOUND", "found": True, "downloadable": False,
-            "size_bytes": path.stat().st_size, "trainable": bool(model.get("trainable")) if model else True,
+            "size_bytes": path.stat().st_size, "trainable": valid_file and (bool(model.get("trainable")) if model else True),
+            **({"local_usage": usage} if usage else {}),
             "note": ("官方发布权重 SHA256 已核对" if model.get("verification_method") == "official_release_sha256" else "已完成隔离验证") if status == "VERIFIED" else "待安全校验，暂不可用于首次训练" if model else "历史预置权重；尚无结构化验证记录",
         })
     return result
@@ -6120,16 +6126,20 @@ def training_options(project_id: Optional[str] = None):
             has_iteration_base = False
     # 本机 Ultralytics
     ultra = get_active_ultralytics_env()
-    if ultra:
+    prepared_models = _prepared_mother_model_rows()
+    if ultra or prepared_models:
         algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("framework") == "ultralytics"]
         models = []
+        managed_paths = {Path(row["path"]).resolve() for row in _list_mother_model_assets(DATA_DIR) if row.get("path")}
         for m in ultra.get("models", []) if isinstance(ultra.get("models", []), list) else []:
             candidate = Path(str(m.get("path") or ""))
-            if candidate.suffix.lower() == ".pt" and candidate.is_file() and candidate.stat().st_size >= 1024:
+            if (candidate.suffix.lower() == ".pt" and candidate.is_file() and candidate.stat().st_size >= 1024
+                    and candidate.resolve() not in managed_paths):
                 models.append({"label": m.get("name") or candidate.name, "value": str(candidate.resolve()), "framework":"ultralytics", "source":"env", "model_status":"FOUND", "downloadable":False, "environment_status":str(ultra.get("status") or "AVAILABLE").upper()})
         # Shared MODEL directory is already searched by canonical ModelResolver.
         # Never advertise a missing official name as a training-ready weight.
-        models.extend(_prepared_mother_model_rows())
+        models.extend(prepared_models)
+        runtime_status = local_training_runtime_status(ultra, DATA_DIR)
         # Iteration weights belong to the verified version resolver, not the
         # first-training mother-model catalog. Do not scan all historical job
         # JSONs (list_models_internal/ModelResolver) on this read-only GET.
@@ -6147,11 +6157,11 @@ def training_options(project_id: Optional[str] = None):
             "name": ultra.get("name") or "本机 Ultralytics",
             "type":"local",
             "framework":"ultralytics",
-            "status":"ready" if any(model.get("trainable") is not False for model in models) or has_iteration_base else "warning",
+            "status":"ready" if runtime_status == "AVAILABLE" and (any(model.get("trainable") is not False for model in models) or has_iteration_base) else "warning",
             "python_path": ultra.get("python_path"),
             "root": ultra.get("root"),
             "version": ultra.get("version"),
-            "environment_status": str(ultra.get("status") or "AVAILABLE").upper(),
+            "environment_status": runtime_status,
             "algorithms": algs,
             "base_models": models,
         })
@@ -7145,11 +7155,26 @@ def _enqueue_explicit_training_locked(
             raise HTTPException(status_code=409, detail="训练任务 ID 已被占用")
     # Idempotent replays are resolved above without doing new filesystem IO.
     # On first creation, freeze the local path before persisting any task.
+    mother_reference = str(payload.model or "")
+    mother_asset = None
     frozen_mother_model = freeze_training_mother_model(
         project_id=project_id, payload=payload, asset_algorithm=asset_algorithm,
         dependencies=_TRAINING_IDENTITY,
     )
     if frozen_mother_model:
+        if mother_reference.startswith("asset:"):
+            mother_asset = _get_mother_model_asset(DATA_DIR, mother_reference[6:])
+        else:
+            mother_asset = next((row for row in _list_mother_model_assets(DATA_DIR)
+                                 if Path(str(row.get("path") or "")).resolve() == Path(frozen_mother_model)), None)
+        if mother_asset is not None and target == "local":
+            from platform_core.training_devices import training_python
+
+            try:
+                check_ultralytics_train_runtime(training_python(DATA_DIR))
+            except (HTTPException, OSError, ValueError) as error:
+                raise HTTPException(409, detail={"code": "TRAINING_LOCAL_RUNTIME_UNAVAILABLE",
+                                                "message": "本机训练环境未通过 Ultralytics/Torch 核验，请到训练环境重新检测"}) from error
         payload.model = frozen_mother_model
         raw_request["model"] = frozen_mother_model
     prepare_task_id = f"trainprep_{task_id}"
@@ -7171,6 +7196,8 @@ def _enqueue_explicit_training_locked(
         prepare_task_id=prepare_task_id, frozen_robustness=frozen_robustness,
         framework=framework, target=target, resource_key=resource_key,
     )
+    if mother_asset is not None:
+        request_payload["mother_model_asset"] = {"asset_id": mother_asset["asset_id"], "sha256": mother_asset["sha256"]}
     version_reservations = []
     with _storage_source_fence(), _algorithm_version_reference_fence(
         project_id,

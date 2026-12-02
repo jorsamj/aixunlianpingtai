@@ -89,6 +89,7 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
       - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
@@ -183,6 +184,7 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
       - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
@@ -362,6 +364,9 @@ jobs:
         run: >-
           python -m pytest -q tests/api/test_training_negative_review.py
           -k algorithm_pool_review_to_real_yolo_background
+      - name: Verify local mother model admission with the CPU runtime
+        run: >-
+          python -m pytest -q tests/integration/test_uat_local_mother_model.py
 
   api:
     runs-on: ubuntu-24.04

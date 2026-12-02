@@ -86,6 +86,47 @@ def public_asset_status(row: dict, *, now: float | None = None) -> dict:
     return result
 
 
+def local_asset_status(row: dict, runtime_status: str) -> dict:
+    """Display the cached qualification and current file facts without hashing on GET."""
+    row = public_asset_status(row)
+    path = Path(str(row.get("path") or ""))
+    try:
+        if path.is_symlink() or not path.is_file():
+            return {"status": "FILE_MISSING", "message": "本机模型文件不存在或路径已变化"}
+        info = path.stat()
+        if not os.access(path, os.R_OK):
+            return {"status": "FILE_UNREADABLE", "message": "本机模型文件不可读取"}
+    except OSError:
+        return {"status": "FILE_UNREADABLE", "message": "无法读取本机模型文件状态"}
+    stamp = row.get("verified_mtime_ns")
+    if info.st_size != row.get("size_bytes") or (stamp is not None and stamp != info.st_mtime_ns):
+        return {"status": "FILE_CHANGED", "message": "本机模型文件已变化，请重新安全校验"}
+    if row.get("validation_status") != "VERIFIED" or row.get("trainable") is not True:
+        return {"status": "QUALIFICATION_REQUIRED", "message": "模型尚未通过安全校验"}
+    if runtime_status != "AVAILABLE":
+        message = "本机训练环境不可用" if runtime_status == "UNAVAILABLE" else "本机训练环境尚未核验"
+        return {"status": f"RUNTIME_{runtime_status}", "message": message}
+    return {"status": "AVAILABLE", "message": "本机可用，可直接选择训练"}
+
+
+def local_training_runtime_status(environment: dict, data_dir: Path) -> str:
+    from .training_devices import training_python
+
+    try:
+        python = Path(training_python(data_dir))
+        if not python.is_file():
+            return "UNAVAILABLE"
+        observed_python = str(environment.get("python_path") or "")
+        if not observed_python or Path(observed_python).resolve() != python.resolve():
+            return "UNVERIFIED"
+    except (OSError, ValueError):
+        return "UNAVAILABLE"
+    status = str(environment.get("status") or "").upper()
+    if status == "AVAILABLE" or (not status and environment.get("ok") is True):
+        return "AVAILABLE"
+    return "UNAVAILABLE" if status and status not in {"UNKNOWN", "UNVERIFIED"} else "UNVERIFIED"
+
+
 def _run_bounded_probe(command: list[str], *, timeout: int = _VERIFY_TIMEOUT_SECONDS) -> tuple[int, str, str]:
     """Drain child output without unbounded memory and terminate its process group."""
     streams: dict[object, bytearray] = {}
@@ -207,13 +248,13 @@ def _check_torch_container(path: Path) -> tuple[bool, str]:
     return True, ""
 
 
-def verify_trusted_official_checkpoint(path: Path) -> dict | None:
+def verify_trusted_official_checkpoint(path: Path, *, release_name: str = "") -> dict | None:
     """Verify a pinned official release by bytes, without importing Torch.
 
     Unknown or modified weights return None and must retain the existing
     sandbox-only route. Never infer trust from a YOLO-looking filename.
     """
-    expected = _OFFICIAL_YOLO11_DETECT.get(path.name.lower())
+    expected = _OFFICIAL_YOLO11_DETECT.get((release_name or path.name).lower())
     if not expected or path.is_symlink() or not path.is_file():
         return None
     expected_size, expected_sha = expected
@@ -315,10 +356,13 @@ def asset_selection(data_dir: Path, asset_id: str) -> dict | None:
     if not row or row.get("validation_status") != "VERIFIED" or row.get("trainable") is not True:
         return None
     path = Path(str(row.get("path") or ""))
-    if not path.is_file() or path.stat().st_size != row.get("size_bytes"):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != row.get("size_bytes"):
+            return None
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+                digest.update(chunk)
+        return row if digest.hexdigest() == row.get("sha256") else None
+    except OSError:
         return None
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return row if digest.hexdigest() == row.get("sha256") else None
