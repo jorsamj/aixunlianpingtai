@@ -2039,6 +2039,7 @@ def test_iteration_training_admission_hands_off_to_real_task_reference(client, s
     version = next(row for row in algorithm["versions"] if row["id"] == "base-v1")
     refs = platform._algorithm_catalog_service()._algorithm_version_active_references(project_id, algorithm, version)
     assert any(ref["kind"] == "TRAINING" and ref["id"] == payload["task_id"] for ref in refs)
+    assert any(ref["kind"] == "TRAINING_PREPARE" and ref["id"] == f"trainprep_{payload['task_id']}" for ref in refs)
     replay = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
     assert replay.status_code == 202 and replay.json()["idempotent"] is True, replay.text
 

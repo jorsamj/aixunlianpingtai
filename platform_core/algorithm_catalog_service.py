@@ -129,7 +129,8 @@ class AlgorithmCatalogService:
         while True:
             page = repository.list(
                 project_id=project_id,
-                kinds=(TaskKind.TRAINING, TaskKind.MODEL_CONVERSION, TaskKind.DEPLOYMENT_TEST, TaskKind.DEPLOYMENT_PREPARE),
+                kinds=(TaskKind.TRAINING, TaskKind.TRAINING_PREPARE, TaskKind.MODEL_CONVERSION,
+                       TaskKind.DEPLOYMENT_TEST, TaskKind.DEPLOYMENT_PREPARE),
                 statuses=_ACTIVE_VERSION_REFERENCE_STATUSES,
                 limit=100,
                 cursor=cursor,
@@ -399,8 +400,16 @@ class AlgorithmCatalogService:
 
         for task in self._iter_active_project_tasks(project_id):
             request = self.dependencies.task_artifacts().read_json(task.task_id, task.payload_ref, default={})
-            if task.kind is TaskKind.TRAINING:
-                task_job = self.dependencies.read_json(self.dependencies.project_dir(project_id) / "jobs" / task.task_id / "job.json", {})
+            if task.kind in {TaskKind.TRAINING, TaskKind.TRAINING_PREPARE}:
+                training_task = task
+                if task.kind is TaskKind.TRAINING_PREPARE:
+                    parent_id = str((request or {}).get("training_task_id") or "")
+                    training_task = self.dependencies.task_repository().get(parent_id) if parent_id else None
+                    if training_task is None or training_task.project_id != project_id or training_task.kind is not TaskKind.TRAINING:
+                        add("TRAINING_PREPARE", task.task_id, f"无法核对活动训练准备任务 {task.task_id} 的父任务")
+                        continue
+                    request = self.dependencies.task_artifacts().read_json(training_task.task_id, training_task.payload_ref, default={})
+                task_job = self.dependencies.read_json(self.dependencies.project_dir(project_id) / "jobs" / training_task.task_id / "job.json", {})
                 task_algorithm_id = str(
                     task_job.get("asset_algorithm_id")
                     or task_job.get("algorithm_asset_id")
@@ -413,7 +422,9 @@ class AlgorithmCatalogService:
                     if source.get(field)
                 }
                 if task_algorithm_id == algorithm_id and (not referenced_versions or version_id in referenced_versions):
-                    add("TRAINING", task.task_id, f"算法仍有活动训练任务 {task.task_id}")
+                    add(task.kind.value, task.task_id, f"算法仍有活动训练任务 {task.task_id}")
+                elif not task_algorithm_id and task.kind is TaskKind.TRAINING_PREPARE:
+                    add("TRAINING_PREPARE", task.task_id, f"活动训练准备任务 {task.task_id} 缺少算法身份")
             elif task.kind is TaskKind.MODEL_CONVERSION:
                 request = request or {}
                 source_algorithm = str(request.get("algorithm_id") or "")
