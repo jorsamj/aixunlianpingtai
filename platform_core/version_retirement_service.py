@@ -481,7 +481,7 @@ def prepare_from_confirmed_preflight_postgres(
 
 
 def execute_prepared_retirement(store, scope, *, operation_id, owner, token, send, read):
-    """Drive one authoritative retirement. A replay of a send authorization is read-only."""
+    """Drive an isolated retirement. The send adapter must recheck before its side effect."""
     operation = store.get_operation(**scope, operation_id=operation_id)
     plan = operation.get("plan") or operation.get("plan_json") or {}
     if plan.get("contract") != CONTRACT or "remote_version_id" not in plan:
@@ -501,18 +501,25 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
             owner=owner, fence_token=token, evidence=retirement_step_evidence(operation, stage, receipt),
         )
 
+    def assert_send_authorized():
+        latest = store.get_operation(**scope, operation_id=operation_id)
+        assert_live(latest)
+        if latest["stage"] != "REMOTE_SEND_AUTHORIZED":
+            raise _conflict("RETIREMENT_STAGE_CONFLICT", "发送前退役阶段已变化", operation_id)
+
     remote_id = plan["remote_version_id"]
     receipt = None
     if operation["stage"] == "PREPARED":
         advance("REMOTE_SEND_AUTHORIZED")
         if remote_id:
-            latest = store.get_operation(**scope, operation_id=operation_id)
-            assert_live(latest)
-            if latest["stage"] != "REMOTE_SEND_AUTHORIZED":
-                raise _conflict("RETIREMENT_STAGE_CONFLICT", "发送前退役阶段已变化", operation_id)
+            assert_send_authorized()
             try:
-                send(operation_id, remote_id)
-            except (OSError, RuntimeError, PlatformError):
+                send(operation_id, remote_id, assert_send_authorized)
+            except (OSError, RuntimeError, PlatformError) as error:
+                if isinstance(error, PlatformError) and error.code in {
+                    "RETIREMENT_FENCED", "RETIREMENT_LEASE_EXPIRED", "RETIREMENT_STAGE_CONFLICT",
+                }:
+                    raise
                 advance("REMOTE_RETIRE_UNKNOWN")
                 return operation
     if operation["stage"] == "REMOTE_SEND_AUTHORIZED" and not remote_id:

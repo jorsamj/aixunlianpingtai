@@ -410,8 +410,8 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
     assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
 
 
-@pytest.mark.parametrize("cas_conflict", [False, True], ids=["cleanup", "local-cas-conflict"])
-def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, cas_conflict):
+@pytest.mark.parametrize("scenario", ["cleanup", "local-cas-conflict", "adapter-takeover"])
+def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, scenario):
     from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,
@@ -474,7 +474,14 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     token = result["operation"]["fence_token"]
     receipts = []
 
-    def send(operation_id, external_id):
+    def send(operation_id, external_id, assert_authorized):
+        nonlocal clock
+        if scenario == "adapter-takeover":
+            clock = "2026-12-02T00:02:00+00:00"
+            assert recover_isolated_retirements(retirement, {}, owner="successor", send=send, read=lambda *_:None) == {
+                "svc-op":{"stage":"REMOTE_RETIRE_UNKNOWN"},
+            }
+        assert_authorized()
         receipts.append({"operation_id": operation_id, "external_version_id": external_id, "retired": True})
         raise TimeoutError("isolated remote commit acknowledgement lost")
 
@@ -482,9 +489,18 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
         return execute_prepared_retirement(retirement, {}, operation_id="svc-op", owner=owner, token=fence_token,
                                            send=send, read=lambda *_: receipts[0] if receipts else None)
 
+    if scenario == "adapter-takeover":
+        with pytest.raises(PlatformError) as fenced:
+            drive("worker-1", token)
+        assert fenced.value.code == "RETIREMENT_FENCED"
+        assert retirement.get_operation(operation_id="svc-op")["stage"] == "REMOTE_RETIRE_UNKNOWN"
+        assert repository.read_one("a1")["current_version_id"] == "v3"
+        assert not receipts and not assets.calls
+        return
+
     assert drive("worker-1", token)["stage"] == "REMOTE_RETIRE_UNKNOWN"
     assert repository.read_one("a1")["current_version_id"] == "v3"
-    if cas_conflict:
+    if scenario == "local-cas-conflict":
         # Fault injection in the disposable PostgreSQL: emulate catalog drift
         # after the remote receipt, without advancing any retirement state.
         with _connect(pg) as connection, connection.cursor() as cursor:
@@ -500,7 +516,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     assert fenced.value.code == "RETIREMENT_FENCED"
     persisted = retirement.get_operation(operation_id="svc-op")
     next_token = persisted["fence_token"]
-    if cas_conflict:
+    if scenario == "local-cas-conflict":
         assert recovered == {"svc-op":{"error":"RETIREMENT_LOCAL_CAS_CONFLICT"}}
         assert persisted["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT"
         receipt = persisted["remote_receipts"][-1]

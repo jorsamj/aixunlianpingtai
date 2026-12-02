@@ -180,7 +180,8 @@ def test_isolated_cleanup_reconciles_durable_receipts_and_keeps_shared_assets(tm
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
 
 
-def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pause_point", ["before_adapter", "inside_adapter"])
+def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch, pause_point):
     from platform_core.version_retirement_service import execute_prepared_retirement, recover_isolated_retirements
 
     catalog = _store(tmp_path)
@@ -193,20 +194,29 @@ def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch)
     scope = {"project_id":catalog.project_id}
     sent = []
 
-    def pause(**kwargs):
+    def take_over():
         nonlocal clock
+        clock = "2099-01-01T00:00:00+00:00"
+        resumed = recover_isolated_retirements(store, scope, owner="successor", send=lambda *args:sent.append(args),
+                                              read=lambda *_:None)
+        assert resumed == {prepared["operation_id"]:{"stage":"REMOTE_RETIRE_UNKNOWN"}}
+
+    def pause(**kwargs):
         result = advance(**kwargs)
-        if kwargs["next_stage"] == "REMOTE_SEND_AUTHORIZED":
-            clock = "2099-01-01T00:00:00+00:00"
-            resumed = recover_isolated_retirements(store, scope, owner="successor", send=lambda *args:sent.append(args),
-                                                  read=lambda *_:None)
-            assert resumed == {prepared["operation_id"]:{"stage":"REMOTE_RETIRE_UNKNOWN"}}
+        if pause_point == "before_adapter" and kwargs["next_stage"] == "REMOTE_SEND_AUTHORIZED":
+            take_over()
         return result
+
+    def send(operation_id, remote_id, assert_authorized):
+        assert pause_point == "inside_adapter"
+        take_over()
+        assert_authorized()
+        sent.append((operation_id, remote_id))
 
     monkeypatch.setattr(store, "advance", pause)
     with pytest.raises(PlatformError) as fenced:
         execute_prepared_retirement(store, scope, operation_id=prepared["operation_id"], owner="worker-1",
-                                    token=prepared["fence_token"], send=lambda *args:sent.append(args), read=lambda *_:None)
+                                    token=prepared["fence_token"], send=send, read=lambda *_:None)
     assert fenced.value.code == "RETIREMENT_FENCED"
     assert sent == [] and catalog.read_one("a")["current_version_id"] == "v5"
 
@@ -265,8 +275,9 @@ def test_isolated_cleanup_needs_exact_readback_or_explicit_non_execution(tmp_pat
         assert assets.calls == ["isolated-oss-object"]
 
 
-def _prepare(store: AlgorithmSqlStore) -> dict:
-    preflight = _preflight(store)
+def _prepare(store: AlgorithmSqlStore, *, with_cleanup: bool = False) -> dict:
+    inventory = (lambda *_: {"oss":[], "download_cache":[], "conversion":[]}) if with_cleanup else None
+    preflight = _preflight(store, cleanup_inventory=inventory)
     assert preflight["preflight_passed"] is True, preflight["blockers"]
     return prepare_from_confirmed_preflight(
         store, preflight=preflight, operator="ops", lease_owner="worker-1",
@@ -275,6 +286,7 @@ def _prepare(store: AlgorithmSqlStore) -> dict:
 
 
 def _complete(store: AlgorithmSqlStore, prepared: dict) -> dict:
+    from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
     from platform_core.version_retirement_service import execute_prepared_retirement
 
     operation = prepared["operation"]
@@ -282,7 +294,8 @@ def _complete(store: AlgorithmSqlStore, prepared: dict) -> dict:
     scope = {"project_id": store.project_id}
     remote_receipts = {}
 
-    def send(operation_id, external_id):
+    def send(operation_id, external_id, assert_authorized):
+        assert_authorized()
         remote_receipts[operation_id] = {"operation_id": operation_id, "external_version_id": external_id, "retired": True}
 
     result = execute_prepared_retirement(
@@ -290,12 +303,12 @@ def _complete(store: AlgorithmSqlStore, prepared: dict) -> dict:
         token=operation["fence_token"], send=send, read=lambda operation_id, _: remote_receipts.get(operation_id),
     )
     assert result["stage"] == "ASSET_CLEANUP_PENDING"
-    # These guard fixtures need a past operation whose gate has cleared. D5-D7
-    # are outside the production driver tested above.
-    with sqlite3.connect(store.db_path) as connection:
-        connection.execute("UPDATE version_retirements SET stage='COMPLETED', gate_state='' WHERE operation_id=?",
-                           (operation["operation_id"],))
-    return retirement.get_operation(**scope, operation_id=operation["operation_id"])
+    completed = execute_isolated_retirement_cleanup(
+        retirement, scope, operation_id=operation["operation_id"], owner="worker-1",
+        token=operation["fence_token"], asset_owner=None,
+    )
+    assert completed["stage"] == "COMPLETED"
+    return completed
 
 
 def test_an_active_gate_refuses_a_new_archive(tmp_path: Path):
@@ -330,7 +343,8 @@ def test_isolated_retirement_reaches_asset_pending_through_fenced_evidence(tmp_p
     calls = []
     receipts = {}
 
-    def send(operation_id, external_id):
+    def send(operation_id, external_id, assert_authorized):
+        assert_authorized()
         calls.append((operation_id, external_id))
         assert store.get_operation(**scope, operation_id=op_id)["stage"] == "REMOTE_SEND_AUTHORIZED"
         if interruption == "after_authorization":
@@ -438,7 +452,7 @@ def test_isolated_history_delete_preserves_current_and_rejects_generic_switch(tm
 
 def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(tmp_path: Path):
     store = _store(tmp_path)
-    finished = _complete(store, _prepare(store))
+    finished = _complete(store, _prepare(store, with_cleanup=True))
     assert finished["stage"] == "COMPLETED" and finished["gate_state"] == ""
 
     # The gate is gone, the tombstone is not: the retired version stays retired.
@@ -452,7 +466,7 @@ def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(t
 
 def test_training_archive_rejects_retired_training_base_even_when_current_cas_matches(tmp_path):
     store = _store(tmp_path)
-    _complete(store, _prepare(store))
+    _complete(store, _prepare(store, with_cleanup=True))
     with pytest.raises(PlatformError) as retired:
         store.attach_version_if_current(
             "a", {**_version(tmp_path, "late", "6.0.0"), "base_version_id": "v5", "job_id": "late-training"},
@@ -465,7 +479,7 @@ def test_training_archive_rejects_retired_training_base_even_when_current_cas_ma
 def test_bulk_replace_preserves_surviving_versions_and_retirement_guard(tmp_path: Path):
     store = _store(tmp_path)
     stale = store.read_all()
-    prepared = _prepare(store)
+    prepared = _prepare(store, with_cleanup=True)
 
     for mutation in (
         lambda: store.replace_all(stale),
@@ -538,7 +552,7 @@ def test_a_retired_algorithm_identity_cannot_be_recreated(tmp_path: Path):
     import sqlite3
 
     store = _store(tmp_path)
-    _complete(store, _prepare(store))
+    _complete(store, _prepare(store, with_cleanup=True))
     # The delete retirement removes the catalog row; the tombstone stays.
     with sqlite3.connect(store.db_path) as connection:
         connection.execute("DELETE FROM algorithm_versions WHERE algorithm_id='a'")
@@ -581,7 +595,7 @@ def test_patch_version_is_refused_while_the_gate_is_active(tmp_path: Path):
 
 def test_patch_version_is_refused_after_retirement(tmp_path: Path):
     store = _store(tmp_path)
-    _complete(store, _prepare(store))
+    _complete(store, _prepare(store, with_cleanup=True))
     with pytest.raises(PlatformError) as retired:
         store.patch_version("a", "v5", {"map50": 0.5}, now="2026-12-02T00:10:00+00:00")
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
@@ -636,7 +650,7 @@ def test_attach_if_current_is_refused_under_a_gate(tmp_path: Path):
 
 def test_attach_if_current_works_again_after_the_operation_completes(tmp_path: Path):
     store = _store(tmp_path)
-    _complete(store, _prepare(store))
+    _complete(store, _prepare(store, with_cleanup=True))
     stored = store.attach_version_if_current(
         "a", {"id": "v6", "version_name": "M6", "version_no": "6.0.0"},
         expected_current_version_id="v4",
