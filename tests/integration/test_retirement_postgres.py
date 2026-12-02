@@ -275,6 +275,40 @@ def test_tombstone_survives_the_terminal_state(pg):
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
     assert repository.read_all() == surviving
 
+
+def test_advance_rejects_unprepared_admission_and_send_rearm(pg):
+    store = PostgresRetirementStore(_repository(pg, "retire-advance-boundary"))
+    operation = _preflight(store, _request(store))
+    with pytest.raises(PlatformError) as preflighted:
+        store.advance(
+            owner="worker-1", operation_id=operation["operation_id"],
+            expected_stage="PREFLIGHTED", next_stage="PREPARED",
+            fence_token=operation["fence_token"],
+        )
+    assert preflighted.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+
+    store.prepare(
+        algorithm_id="a1", operation_id=operation["operation_id"],
+        lease_owner="worker-1", fence_token="token-1",
+    )
+    store.advance(
+        owner="worker-1", operation_id=operation["operation_id"],
+        expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED", fence_token="token-1",
+    )
+    with pytest.raises(PlatformError) as sent:
+        store.advance(
+            owner="worker-1", operation_id=operation["operation_id"],
+            expected_stage="REMOTE_SEND_AUTHORIZED", next_stage="FAILED_RETRYABLE",
+            fence_token="token-1",
+        )
+    assert sent.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+    unknown = store.advance(
+        owner="worker-1", operation_id=operation["operation_id"],
+        expected_stage="REMOTE_SEND_AUTHORIZED", next_stage="REMOTE_RETIRE_UNKNOWN",
+        fence_token="token-1",
+    )
+    assert unknown["gate_state"] == "RETIRING"
+
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,

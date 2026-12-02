@@ -60,10 +60,10 @@ def valid_stage_evidence(evidence: Any) -> bool:
 # Cancellation is only legal before the first irreversible side effect.
 TRANSITIONS: dict[str, set[str]] = {
     "REQUESTED": {"PREFLIGHTED", "BLOCKED", "CANCELLED"},
-    "PREFLIGHTED": {"PREPARED", "BLOCKED", "CANCELLED"},
+    "PREFLIGHTED": {"BLOCKED", "CANCELLED"},
     "PREPARED": {"REMOTE_SEND_AUTHORIZED", "BLOCKED", "FAILED_RETRYABLE"},
     "REMOTE_SEND_AUTHORIZED": {
-        "REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED", "FAILED_RETRYABLE",
+        "REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED",
     },
     "REMOTE_RETIRE_UNKNOWN": {
         "REMOTE_RETIRED", "MANUAL_INTERVENTION_REQUIRED", "REMOTE_RETIRED_LOCAL_CONFLICT",
@@ -80,6 +80,14 @@ TRANSITIONS: dict[str, set[str]] = {
     "BLOCKED": {"MANUAL_INTERVENTION_REQUIRED", "PREFLIGHTED"},
     "MANUAL_INTERVENTION_REQUIRED": set(),
 }
+
+
+def valid_retry_recovery(recorded_stage: str, next_stage: str) -> bool:
+    """Legacy failures after send authorization require reconciliation."""
+    if recorded_stage == "REMOTE_SEND_AUTHORIZED":
+        return next_stage == "REMOTE_RETIRE_UNKNOWN"
+    return bool(recorded_stage) and next_stage == recorded_stage
+
 
 _SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS retirement_meta (
@@ -822,14 +830,11 @@ class RetirementStore:
                 except ValueError:
                     plan = {}
                 if expected_stage == "FAILED_RETRYABLE":
-                    # Recovery is not "pick any active stage": it must return to
-                    # the exact stage that failed. An UNKNOWN or possibly-sent
-                    # operation can therefore never regain a send permission.
                     recorded = str(plan.get("failed_at_stage") or "")
-                    if not recorded or next_stage != recorded:
+                    if not valid_retry_recovery(recorded, next_stage):
                         raise self._conflict(
                             "RETIREMENT_RECOVERY_STAGE_FORBIDDEN",
-                            "失败恢复只能回到失败发生的阶段",
+                            "退役恢复阶段与已记录的失败不匹配",
                             f"recorded={recorded or '<none>'}; requested={next_stage}",
                         )
                     plan.pop("failed_at_stage", None)

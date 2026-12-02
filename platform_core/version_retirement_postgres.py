@@ -34,6 +34,7 @@ from .version_retirement_store import (
     _normalize,
     _parse_ts,
     plan_has_preflight_evidence,
+    valid_retry_recovery,
     valid_stage_evidence,
 )
 
@@ -746,13 +747,11 @@ class PostgresRetirementStore:
             receipts = list(row.get("remote_receipts") or [])
             plan = dict(row.get("plan") or {})
             if expected_stage == "FAILED_RETRYABLE":
-                # Recovery returns to the exact stage that failed; an UNKNOWN or
-                # possibly-sent operation can never regain a send permission.
                 recorded = str(plan.get("failed_at_stage") or "")
-                if not recorded or next_stage != recorded:
+                if not valid_retry_recovery(recorded, next_stage):
                     raise _conflict(
                         "RETIREMENT_RECOVERY_STAGE_FORBIDDEN",
-                        "失败恢复只能回到失败发生的阶段",
+                        "退役恢复阶段与已记录的失败不匹配",
                         f"recorded={recorded or '<none>'}; requested={next_stage}",
                     )
                 plan.pop("failed_at_stage", None)

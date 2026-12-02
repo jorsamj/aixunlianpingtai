@@ -106,6 +106,38 @@ def test_prepare_establishes_gate_tombstone_and_live_lease(store, clock):
     assert prepared["lease_owner"] == "w1"
 
 
+def test_advance_cannot_establish_prepared(store, clock):
+    preflighted = _preflight(store, clock)
+    with pytest.raises(PlatformError) as forbidden:
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-1", expected_stage="PREFLIGHTED",
+            next_stage="PREPARED", fence_token=preflighted["fence_token"],
+        )
+    assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+    assert store.get_operation(project_id="p", operation_id="op-1")["stage"] == "PREFLIGHTED"
+
+
+def test_send_authorization_cannot_be_rearmed_after_failure(store, clock):
+    _prepared(store, clock)
+    store.advance(
+        owner="w1", project_id="p", operation_id="op-1", expected_stage="PREPARED",
+        next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1",
+    )
+    with pytest.raises(PlatformError) as forbidden:
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-1",
+            expected_stage="REMOTE_SEND_AUTHORIZED",
+            next_stage="FAILED_RETRYABLE", fence_token="tok-1",
+        )
+    assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+    unknown = store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="REMOTE_SEND_AUTHORIZED",
+        next_stage="REMOTE_RETIRE_UNKNOWN", fence_token="tok-1",
+    )
+    assert unknown["gate_state"] == "RETIRING"
+
+
 def test_illegal_stage_jumps_are_refused(store, clock):
     _prepared(store, clock)
     with pytest.raises(PlatformError) as captured:
