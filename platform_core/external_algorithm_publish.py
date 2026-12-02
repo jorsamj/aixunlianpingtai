@@ -770,11 +770,12 @@ class ExternalPublicationRepository:
 
     def _apply_publication_writeback(self, publication_key, write):
         scope = self._publication_scope(publication_key)
-        if scope is not None:
-            if model_delivery_is_reserved(self.root.parent, *scope):
-                return apply_model_delivery_writeback(self.root.parent, *scope, write)
-            self._refuse_retired_version(*scope)
-        return write()
+        if scope is None:
+            return write()
+        if model_delivery_is_reserved(self.root.parent, *scope):
+            return apply_model_delivery_writeback(self.root.parent, *scope, write)
+        with self.publication_reconciliation(*scope):
+            return apply_model_delivery_writeback(self.root.parent, *scope, write)
 
     def ensure_publication(
         self,
@@ -1201,8 +1202,15 @@ class ExternalPublicationRepository:
         source = self.artifact_publication(old_id, provider=provider_id)
         if source is None:
             return self.artifact_publication(new_id, provider=provider_id)
-        self._refuse_retired_publication_key(source["publication_key"])
+        return self._apply_publication_writeback(
+            source["publication_key"], lambda: self._rebind_artifact_publication(source, old_id, new_id, provider_id),
+        )
+
+    def _rebind_artifact_publication(self, source, old_id, new_id, provider_id):
         target = self.artifact_publication(new_id, provider=provider_id)
+        if target is not None and target["publication_key"] != source["publication_key"]:
+            raise PlatformError("EXTERNAL_WEIGHT_OWNER_CONFLICT", "权重映射不能跨版本重绑", new_id,
+                                "请核对原权重与目标制品的版本身份。", 409)
         stamp = utc_now()
         with closing(self._connect()) as database:
             if target is None:

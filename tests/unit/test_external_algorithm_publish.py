@@ -1378,6 +1378,15 @@ def test_late_remote_create_response_cannot_advance_publication_after_takeover(t
 
     FakePublishingClient.versions[:] = remote_versions
     stamp = "2026-12-02T02:04:00+00:00"
+    with monkeypatch.context() as scoped:
+        def lose_release(*_args, **_kwargs):
+            raise RuntimeError("isolated recovery worker stopped before release")
+        scoped.setattr(retirement.RetirementStore, "release_reservation", lose_release)
+        with pytest.raises(RuntimeError, match="isolated recovery worker stopped before release"):
+            service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+        assert service.repository.publication("p1", "a1", "v1")["external_algo_version_id"] == "av-1"
+        assert store.reservation_list(project_id="p1", algorithm_id="a1", unresolved_only=True)[0]["state"] == "RECONCILING"
+    stamp = "2026-12-02T02:06:00+00:00"
     recovered = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
     assert recovered["publication"]["status"] == "PUBLISHED"
     assert FakePublishingClient.version_creates == 1
