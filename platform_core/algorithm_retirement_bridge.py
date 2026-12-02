@@ -309,7 +309,8 @@ def prepare_retirement(
          str(project_id), str(operation_id)),
     )
     external = connection.execute(
-        "SELECT external_algo_version_id FROM algorithm_versions"
+        "SELECT COALESCE(NULLIF(TRIM(json_extract(payload_json, '$.external_version_id')), ''),"
+        " external_algo_version_id) FROM algorithm_versions"
         " WHERE algorithm_id=? AND id=?",
         (str(algorithm_id), str(operation["retirement_version_id"])),
     ).fetchone()

@@ -162,6 +162,29 @@ def test_bulk_replace_preserves_surviving_versions_and_retirement_guard(tmp_path
     assert store.read_all() == surviving
 
 
+def test_external_version_tombstone_blocks_rebinding_under_a_new_local_id(tmp_path: Path):
+    import sqlite3
+
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    store = _store(tmp_path)
+    with sqlite3.connect(store.db_path) as connection:
+        upsert_tombstone(
+            connection, project_id=store.project_id, algorithm_id="a", version_id="retired-v",
+            external_algo_version_id="external-retired", state="RETIRED",
+            operation_id="retired", now="2026-12-02T00:00:00+00:00",
+        )
+    changed = {**_version(tmp_path, "late", "6.0.0"), "external_version_id": "external-retired"}
+    for mutate in (
+        lambda: store.attach_version("a", changed),
+        lambda: store.patch_version("a", "v4", {"external_version_id": "external-retired"}, now="2026-12-02T00:00:00+00:00"),
+    ):
+        with pytest.raises(PlatformError) as retired:
+            mutate()
+        assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+    assert "late" not in {row["id"] for row in store.read_one("a")["versions"]}
+
+
 def test_a_retired_algorithm_identity_cannot_be_recreated(tmp_path: Path):
     import sqlite3
 

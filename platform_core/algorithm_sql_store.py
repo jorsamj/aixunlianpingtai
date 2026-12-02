@@ -1760,6 +1760,16 @@ class AlgorithmSqlStore:
         version = self._canonical_training_version(version)
         if not allow_legacy_remote_fields:
             self._reject_legacy_remote_field_mutation(version)
+        external_id = str(version.get("external_version_id") or "").strip()
+        if external_id and conn.execute(
+            "SELECT 1 FROM version_retirement_tombstones"
+            " WHERE project_id=? AND external_algo_version_id=? LIMIT 1",
+            (self.project_id, external_id),
+        ).fetchone() is not None:
+            raise PlatformError(
+                "ALGORITHM_VERSION_RETIRED", "外部算法版本已退役", external_id,
+                "请同步当前存续版本。", 409,
+            )
         conn.execute(
             """INSERT INTO algorithm_versions (id,algorithm_id,version_name,version_no,training_job_id,framework,training_status,stored_path,model_name,artifact_verified,trainable,external_analysis_id,external_algo_version_id,external_publish_status,created_at,finished_at,sort_index,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(version.get("id")), algorithm_id, self._nullable_text(version.get("version_name")), self._nullable_text(version.get("version_no")), self._nullable_text(version.get("task_id") or version.get("job_id") or version.get("training_job_id")), self._nullable_text(version.get("framework")), self._nullable_text(version.get("training_status") or version.get("status")), self._nullable_text(version.get("stored_path")), self._nullable_text(version.get("model_name")), self._nullable_bool(version.get("artifact_verified")), self._nullable_bool(version.get("trainable")), self._nullable_text(version.get("external_analysis_id")), self._nullable_text(version.get("external_algo_version_id")), self._nullable_text(version.get("external_publish_status")), self._nullable_text(version.get("created_at")), self._nullable_text(version.get("finished_at")), int(sort_index), self._dumps(dict(version))),

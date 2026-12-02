@@ -222,6 +222,10 @@ def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
 
 def test_tombstone_survives_the_terminal_state(pg):
     repository = _repository(pg, "retire-tombstone")
+    repository.patch_version(
+        "a1", "v3", {"external_version_id": "external-v3"},
+        now="2026-12-02T00:00:00+00:00",
+    )
     stale = repository.read_all()
     store = PostgresRetirementStore(repository)
     operation = _preflight(store, _request(store))
@@ -261,6 +265,7 @@ def test_tombstone_survives_the_terminal_state(pg):
     # The gate is released, the tombstone is permanent.
     tombstone = store.tombstone_for(algorithm_id="a1", version_id="v3")
     assert tombstone["state"] == "RETIRED"
+    assert tombstone["external_algo_version_id"] == "external-v3"
     assert store.is_tombstoned(algorithm_id="a1", version_id="v3") is True
     assert store.active_operation(algorithm_id="a1") is None
     repository.rollback_version(
@@ -275,6 +280,11 @@ def test_tombstone_survives_the_terminal_state(pg):
         repository.replace_all(stale)
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
     assert repository.read_all() == surviving
+    with pytest.raises(PlatformError) as rebound:
+        repository.attach_version("a1", {
+            "id": "new-local-id", "version_no": "4.0.0", "external_version_id": "external-v3",
+        })
+    assert rebound.value.code == "ALGORITHM_VERSION_RETIRED"
 
 
 def test_retirement_guard_uses_postgres_despite_conflicting_sqlite_state(pg, tmp_path, monkeypatch):

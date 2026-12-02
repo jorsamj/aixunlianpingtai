@@ -1640,10 +1640,23 @@ class PostgresAlgorithmRepository:
         sort_index: int,
         *,
         allow_legacy_remote_fields: bool = False,
+        retirement_validated: bool = False,
     ) -> None:
         version = _canonical_training_version(version)
         if not allow_legacy_remote_fields:
             AlgorithmSqlStore._reject_legacy_remote_field_mutation(version)
+        external_id = str(version.get("external_version_id") or "").strip()
+        if external_id and not retirement_validated:
+            cursor.execute(
+                "SELECT 1 FROM w5_algorithm.version_retirement_tombstones"
+                " WHERE project_id=%s AND external_algo_version_id=%s LIMIT 1",
+                (self.project_id, external_id),
+            )
+            if cursor.fetchone() is not None:
+                raise PlatformError(
+                    "ALGORITHM_VERSION_RETIRED", "外部算法版本已退役", external_id,
+                    "请同步当前存续版本。", 409,
+                )
         cursor.execute(
             "INSERT INTO w5_algorithm.algorithm_version (project_id,id,algorithm_id,"
             "version_name,version_no,training_job_id,framework,training_status,stored_path,"
@@ -1839,6 +1852,7 @@ class PostgresAlgorithmRepository:
                     self._insert_version(
                         cursor, algorithm_id, version, version_index,
                         allow_legacy_remote_fields=True,
+                        retirement_validated=True,
                     )
                 self._replace_analyses(
                     cursor, algorithm_id, {**item, "external_analyses": analyses}
