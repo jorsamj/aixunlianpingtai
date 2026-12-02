@@ -511,6 +511,8 @@ def test_version_scoped_postgres_completion_checks_issued_evidence(pg):
 
 
 def test_admitted_postgres_effect_rechecks_live_lease_and_refuses_duplicate_send(pg):
+    from platform_core.version_retirement_store import issue_delivery_evidence
+
     stamp = "2026-12-02T00:00:00+00:00"
     store = PostgresRetirementStore(_repository(pg, "retire-pg-effect-fence"), clock=lambda: stamp)
     def reserve(owner):
@@ -538,6 +540,41 @@ def test_admitted_postgres_effect_rechecks_live_lease_and_refuses_duplicate_send
     stamp = "2026-12-02T00:00:04+00:00"
     second_recovery = store.reconcile_reservation(reservation_id=original["reservation_id"], owner="recovery-next")
     assert first_recovery["token"] != second_recovery["token"]
+    observation = {"external_weight_id": "w1", "source": "remote_readback"}
+    applied = []
+
+    def observe(reservation, **identity):
+        store.observe_recovered_delivery_effect(
+            reservation={**reservation, "version_id": "v1"}, effect_id="one",
+            observation=observation, apply_local=lambda: applied.append("w1"), **identity,
+        )
+
+    with pytest.raises(PlatformError) as stale:
+        observe(first_recovery, **request)
+    assert stale.value.code == "RESERVATION_TOKEN_MISMATCH"
+    with pytest.raises(PlatformError) as wrong_digest:
+        observe(second_recovery, **{**request, "request_digest": "different"})
+    assert wrong_digest.value.code == "RESERVATION_EFFECT_MISMATCH"
+    with pytest.raises(PlatformError) as regular_path:
+        store.record_delivery_effect(
+            reservation={**second_recovery, "version_id": "v1"}, effect_id="one",
+            observation=observation, **request,
+        )
+    assert regular_path.value.code == "RESERVATION_NOT_ACTIVE"
+    assert applied == []
+    observe(second_recovery, **request)
+    row = next(row for row in store.reservation_list(algorithm_id="a1", unresolved_only=True)
+               if row["reservation_id"] == original["reservation_id"])
+    assert row["evidence"]["delivery_effects"]["one"]["observation"] == observation
+    assert applied == ["w1"]
+    released = store.release_reservation(
+        reservation_id=original["reservation_id"], owner=second_recovery["owner"], token=second_recovery["token"],
+        evidence=issue_delivery_evidence(second_recovery, {"publication": {
+            **observation, "verdict": "done", "natural_key": request["natural_key"],
+            "project_id": second_recovery["project_id"], "algorithm_id": "a1", "version_id": "v1",
+        }}),
+    )
+    assert released["state"] == "RELEASED"
 
 
 def test_cutover_admission_refuses_retirement_state(pg):

@@ -1361,6 +1361,32 @@ def test_late_remote_create_response_cannot_advance_publication_after_takeover(t
     assert any(effect["kind"] == "external_version_create" and effect["state"] == "AUTHORIZED"
                for effect in pending["evidence_json"]["delivery_effects"].values())
 
+    # An empty response cannot prove that the original creation failed.
+    remote_versions = FakePublishingClient.versions[:]
+    FakePublishingClient.versions.clear()
+    stamp = "2026-12-02T02:02:00+00:00"
+    with pytest.raises(PlatformError) as unknown:
+        service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert unknown.value.code == "EXTERNAL_VERSION_CREATE_UNKNOWN"
+    assert FakePublishingClient.version_creates == 1
+    assert store.reservation_list(project_id="p1", algorithm_id="a1")[0]["state"] == "RECONCILING"
+
+    FakePublishingClient.versions[:] = remote_versions
+    stamp = "2026-12-02T02:04:00+00:00"
+    recovered = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert recovered["publication"]["status"] == "PUBLISHED"
+    assert FakePublishingClient.version_creates == 1
+    assert FakePublishingClient.weight_creates == 1
+    original = next(
+        row for row in store.reservation_list(project_id="p1", algorithm_id="a1")
+        if row["reservation_id"] == pending["reservation_id"]
+    )
+    assert original["state"] == "RELEASED"
+    assert any(
+        effect["kind"] == "external_version_create" and effect["observation"].get("source") == "remote_readback"
+        for effect in original["evidence_json"]["delivery_effects"].values()
+    )
+
 
 def test_expired_publication_worker_cannot_begin_weight_request(tmp_path: Path, monkeypatch):
     from platform_core import version_retirement_store as retirement

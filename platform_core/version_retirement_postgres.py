@@ -397,8 +397,8 @@ class PostgresRetirementStore:
         with self._repository._read() as cursor:
             cursor.execute(
                 "SELECT * FROM w5_algorithm.version_retirement_tombstones "
-                "WHERE project_id=%s AND algorithm_id=%s ORDER BY created_at",
-                (self.project_id, str(algorithm_id)),
+                "WHERE project_id=%s AND algorithm_id=%s AND (NOT %s OR state<>'RELEASED') ORDER BY created_at",
+                (self.project_id, str(algorithm_id), unresolved_only),
             )
             return [self._public(row) for row in cursor.fetchall()]
 
@@ -463,7 +463,7 @@ class PostgresRetirementStore:
             )
             return self._public(cursor.fetchone())
 
-    def reservation_list(self, *, algorithm_id: str) -> list[dict[str, Any]]:
+    def reservation_list(self, *, algorithm_id: str, unresolved_only: bool = False) -> list[dict[str, Any]]:
         with self._repository._read() as cursor:
             cursor.execute(
                 "SELECT * FROM w5_algorithm.mutation_reservations "
@@ -488,6 +488,16 @@ class PostgresRetirementStore:
             return self.reservation_watermark_in_transaction(cursor, algorithm_id)
 
     def record_delivery_effect(self, *, reservation, effect_id, kind, natural_key, request_digest="", observation=None):
+        return self._record_delivery_effect(reservation, effect_id, kind, natural_key, request_digest, observation)
+
+    def observe_recovered_delivery_effect(self, *, reservation, effect_id, kind, natural_key,
+                                          request_digest, observation, apply_local):
+        return self._record_delivery_effect(
+            reservation, effect_id, kind, natural_key, request_digest, observation, apply_local=apply_local,
+        )
+
+    def _record_delivery_effect(self, reservation, effect_id, kind, natural_key, request_digest,
+                                observation, *, apply_local=None):
         reservation_id = reservation["reservation_id"]
         with self._write() as cursor:
             cursor.execute(
@@ -499,6 +509,7 @@ class PostgresRetirementStore:
             now = self._now()
             value = transition_delivery_effect(
                 row, row["steps"] if row else [], reservation, now, effect_id, kind, natural_key, request_digest, observation,
+                recovery=apply_local is not None,
             )
             if observation is None and kind in IRREVERSIBLE_DELIVERY_EFFECTS:
                 cursor.execute(
@@ -511,6 +522,8 @@ class PostgresRetirementStore:
                 )
                 if cursor.fetchone() is not None:
                     raise unresolved_delivery_effect(natural_key)
+            if apply_local is not None:
+                apply_local()
             cursor.execute(
                 "UPDATE w5_algorithm.mutation_reservations SET evidence=%s::jsonb, updated_at=%s "
                 "WHERE project_id=%s AND reservation_id=%s",

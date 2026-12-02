@@ -188,7 +188,7 @@ def unresolved_delivery_effect(natural_key):
     )
 
 
-def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation):
+def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation, *, recovery=False):
     def refuse(code, message):
         raise PlatformError(code, message, reservation["reservation_id"], "请核对原预约。", 409)
 
@@ -196,7 +196,10 @@ def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, na
         refuse("RESERVATION_NOT_FOUND", "写入预约不存在")
     if row["token"] != reservation["token"] or row["owner"] != reservation["owner"]:
         refuse("RESERVATION_TOKEN_MISMATCH", "预约已被其他 Worker 接管")
-    if row["state"] != "ACTIVE":
+    if recovery:
+        if row["state"] != "RECONCILING" or observation is None:
+            refuse("RESERVATION_NOT_RECONCILING", "核对只能确认已有发送授权")
+    elif row["state"] != "ACTIVE":
         refuse("RESERVATION_NOT_ACTIVE", "预约当前不可发起副作用")
     if _parse_ts(str(row["expires_at"]), field="expires_at") <= _parse_ts(now, field="clock"):
         refuse("RESERVATION_EXPIRED", "预约已过期，须核对原请求")
@@ -212,7 +215,8 @@ def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, na
         }
     else:
         effect = effects.get(effect_id)
-        if not effect or effect["state"] != "AUTHORIZED" or (
+        observed_replay = recovery and effect and effect["state"] == "OBSERVED" and effect.get("observation") == observation
+        if not effect or (effect["state"] != "AUTHORIZED" and not observed_replay) or (
             effect["kind"], effect["natural_key"], effect["request_digest"],
         ) != (kind, natural_key, request_digest):
             refuse("RESERVATION_EFFECT_MISMATCH", "副作用回执与发送授权不一致")
@@ -652,6 +656,19 @@ class RetirementStore:
                 raise
 
     def record_delivery_effect(self, *, project_id, reservation, effect_id, kind, natural_key, request_digest="", observation=None):
+        return self._record_delivery_effect(
+            project_id, reservation, effect_id, kind, natural_key, request_digest, observation,
+        )
+
+    def observe_recovered_delivery_effect(self, *, project_id, reservation, effect_id, kind, natural_key,
+                                          request_digest, observation, apply_local):
+        return self._record_delivery_effect(
+            project_id, reservation, effect_id, kind, natural_key, request_digest, observation,
+            apply_local=apply_local,
+        )
+
+    def _record_delivery_effect(self, project_id, reservation, effect_id, kind, natural_key,
+                                request_digest, observation, *, apply_local=None):
         reservation_id = reservation["reservation_id"]
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -664,6 +681,7 @@ class RetirementStore:
                 now = self._now()
                 value = transition_delivery_effect(
                     row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation,
+                    recovery=apply_local is not None,
                 )
                 if observation is None and kind in IRREVERSIBLE_DELIVERY_EFFECTS and connection.execute(
                     "SELECT 1 FROM mutation_reservations r, json_each(r.evidence_json, '$.delivery_effects') e"
@@ -673,6 +691,8 @@ class RetirementStore:
                     (project_id, row["algorithm_id"], kind, natural_key),
                 ).fetchone() is not None:
                     raise unresolved_delivery_effect(natural_key)
+                if apply_local is not None:
+                    apply_local()
                 connection.execute(
                     "UPDATE mutation_reservations SET evidence_json=?, updated_at=? WHERE project_id=? AND reservation_id=?",
                     (value, now, project_id, reservation_id),
@@ -887,12 +907,13 @@ class RetirementStore:
                 connection.execute("ROLLBACK")
                 raise
 
-    def reservation_list(self, *, project_id: str, algorithm_id: str) -> list[dict[str, Any]]:
+    def reservation_list(self, *, project_id: str, algorithm_id: str, unresolved_only: bool = False) -> list[dict[str, Any]]:
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT * FROM mutation_reservations WHERE project_id=? AND algorithm_id=?"
+                " AND (?=0 OR state!='RELEASED')"
                 " ORDER BY created_at",
-                (str(project_id), str(algorithm_id)),
+                (str(project_id), str(algorithm_id), int(unresolved_only)),
             ).fetchall()
         return [self._public(row, include_internal=False) for row in rows]
 

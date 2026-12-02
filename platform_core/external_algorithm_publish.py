@@ -8,6 +8,7 @@ import mimetypes
 import re
 import sqlite3
 import threading
+import uuid
 import requests
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -950,6 +951,25 @@ class ExternalPublicationRepository:
         with closing(self._connect()) as database:
             row = database.execute("SELECT * FROM external_model_artifacts WHERE artifact_id = ?", (str(artifact_id),)).fetchone()
         return dict(row) if row else None
+
+    def _bind_recovered_version(self, publication_key: str, external_id: str) -> None:
+        """Bind the confirmed identity idempotently while the recovery fence is held."""
+        with closing(self._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                "SELECT external_algo_version_id FROM external_version_publications WHERE publication_key=?",
+                (publication_key,),
+            ).fetchone()
+            if row is None or row["external_algo_version_id"] not in ("", external_id):
+                raise PlatformError("EXTERNAL_VERSION_RECOVERY_IDENTITY_CHANGED", "发布映射身份已变化", publication_key,
+                                    "请核对原发布请求。", 409)
+            if not row["external_algo_version_id"]:
+                database.execute(
+                    "UPDATE external_version_publications SET external_algo_version_id=?, status='VERSION_READY',"
+                    " last_error='', updated_at=? WHERE publication_key=?",
+                    (external_id, utc_now(), publication_key),
+                )
+            database.commit()
 
     def legacy_artifacts(self, publication_key: str = "") -> list[Dict[str, Any]]:
         with closing(self._connect()) as database:
@@ -2352,6 +2372,7 @@ class ExternalAlgorithmPublishService:
         version_no: str,
         *,
         analysis_id: str = "",
+        require_complete: bool = False,
     ) -> str:
         query_errors: list[str] = []
         combined: list[Dict[str, Any]] = []
@@ -2372,7 +2393,7 @@ class ExternalAlgorithmPublishService:
             analysis_id=analysis_id,
             product_id=product_id,
         )
-        if recovered:
+        if recovered and (not require_complete or not query_errors):
             return recovered
         if query_errors:
             raise PlatformError(
@@ -2383,6 +2404,78 @@ class ExternalAlgorithmPublishService:
                 502,
             )
         return ""
+
+    def _reconcile_version_create(self, publication, algorithm, version):
+        """Settle a previously authorized create using only positive remote readback."""
+        from .version_retirement_store import issue_delivery_evidence
+
+        project_id, algorithm_id, version_id = (
+            str(publication[key]) for key in ("project_id", "algorithm_id", "version_id")
+        )
+        key = str(publication["publication_key"])
+        store, scope = self.repository._retirement_store(project_id)
+        for prior in store.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True):
+            steps = prior.get("steps") or prior.get("steps_json") or []
+            if prior["kind"] != "publication_delivery" or f"version:{version_id}" not in steps:
+                continue
+            effects = (prior.get("evidence") or prior.get("evidence_json") or {}).get("delivery_effects", {})
+            candidates = [
+                (effect_id, effect) for effect_id, effect in effects.items()
+                if effect["kind"] == "external_version_create" and effect["natural_key"] == key
+                and (effect["state"] == "AUTHORIZED" or effect.get("observation", {}).get("source") == "remote_readback")
+            ]
+            if len(candidates) != 1:
+                continue
+            effect_id, effect = candidates[0]
+            if any(other_id != effect_id and other["state"] != "OBSERVED" for other_id, other in effects.items()):
+                continue
+
+            analysis = str(version.get("external_analysis_id") or "").strip()
+            name = str(version.get("version_name") or version_id).strip()
+            number = str(version.get("version_no") or "").strip()
+            payload = {"versionName": name, "analysisId": analysis}
+            if number:
+                payload["versionNo"] = number
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if not analysis or digest != effect["request_digest"]:
+                raise PlatformError("EXTERNAL_VERSION_RECOVERY_IDENTITY_CHANGED", "原发布请求身份已变化", key,
+                                    "请核对原请求及远端版本。", 409)
+
+            reservation_id = str(prior["reservation_id"])
+            try:
+                if prior["state"] == "ACTIVE":
+                    store.expire_reservation(**scope, reservation_id=reservation_id)
+                recovery = store.reconcile_reservation(
+                    **scope, reservation_id=reservation_id, owner=f"publisher-recovery:{uuid.uuid4().hex}",
+                )
+            except PlatformError as error:
+                if error.code == "RESERVATION_NOT_EXPIRED":
+                    raise PlatformError("EXTERNAL_VERSION_CREATE_UNKNOWN", "原发布请求仍在等待核对", key,
+                                        "请等待现有执行或核对租约结束。", 409) from error
+                raise
+
+            recovered_id = self._recover_external_version(
+                self._external_client(), str(algorithm.get("external_product_id") or ""),
+                name, number, analysis_id=analysis, require_complete=True,
+            )
+            if not recovered_id:
+                raise PlatformError("EXTERNAL_VERSION_CREATE_UNKNOWN", "无法确认原新增版本请求", key,
+                                    "保留原请求，仅查询实际远端版本。", 409)
+
+            observation = {"external_algo_version_id": recovered_id, "publication_key": key, "source": "remote_readback"}
+            store.observe_recovered_delivery_effect(
+                **scope, reservation={**recovery, "version_id": version_id}, effect_id=effect_id,
+                kind="external_version_create", natural_key=key, request_digest=digest, observation=observation,
+                apply_local=lambda: self.repository._bind_recovered_version(key, recovered_id),
+            )
+            proof = {
+                **observation, "verdict": "done", "natural_key": key,
+                "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+            }
+            store.release_reservation(
+                **scope, reservation_id=reservation_id, owner=recovery["owner"], token=recovery["token"],
+                evidence=issue_delivery_evidence(recovery, {"publication": proof}),
+            )
 
     def _ensure_external_version(self, publication: Mapping[str, Any], algorithm: Mapping[str, Any], version: Mapping[str, Any], client: PublishingChangLianClient) -> str:
         existing = str(publication.get("external_algo_version_id") or "")
@@ -3424,6 +3517,9 @@ class ExternalAlgorithmPublishService:
 
         self._assert_publish_transport_ready()
         existing = self.repository.publication(project_id, algorithm_id, version_id)
+        if existing:
+            self._reconcile_version_create(existing, algorithm, version)
+            existing = self.repository.publication(project_id, algorithm_id, version_id)
         if automatic and existing:
             self._assert_publication_reconciled(existing)
             if existing.get("status") != "PUBLISHED" and not self.repository.auto_retry_due(existing):
