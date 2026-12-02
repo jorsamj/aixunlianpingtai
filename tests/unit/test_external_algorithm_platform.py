@@ -753,10 +753,10 @@ def test_external_migration_worker_scopes_and_recovers_real_downloads(tmp_path, 
             base_url = 'https://isolated.example'
 
             def products(self, **filters):
-                return {'data': [*super().products(**filters)['data'], {
-                    'productId': 'out-of-scope', 'productName': '同名算法', 'categoryId': 'c1',
-                    'status': 1, 'productType': 3,
-                }]}
+                return {'data': [*super().products(**filters)['data'], *[
+                    {'productId':product_id, 'productName':'同名算法', 'categoryId':'c1', 'status':1, 'productType':3}
+                    for product_id in ('p2', 'out-of-scope')
+                ]]}
 
             def product_info(self, product_id):
                 return {'data': next(row for row in self.products()['data'] if row['productId'] == product_id)}
@@ -765,11 +765,15 @@ def test_external_migration_worker_scopes_and_recovers_real_downloads(tmp_path, 
                 return super().analyses(product_id) if product_id == 'p1' else {'data': []}
 
             def version_list_by_product(self, product_id):
-                assert product_id == 'p1'
-                return {'data': [{'algoVersionId': version, 'productId': 'p1', 'weightCount': 1}
+                assert product_id in {'p1','p2'}
+                if product_id == 'p2':
+                    return {'data':[{'algoVersionId':'p2-first','productId':'p2','weightCount':0}]}
+                return {'data': [{'algoVersionId': version, 'productId':product_id, 'weightCount':1}
                                  for version in ('first', 'second')]}
 
             def weight_list_by_version(self, version):
+                if version == 'p2-first':
+                    return {'data':[]}
                 name = f'{version}.onnx'
                 payload = files[f'/{name}']
                 return {'data': [{'weightId': f'w-{version}', 'algoVersionId': version, 'fileName': name,
@@ -812,7 +816,7 @@ def test_external_migration_worker_scopes_and_recovers_real_downloads(tmp_path, 
             mirror_products_to_algorithms(algorithms_path=path, products=[{'productId':'unselected','productName':'保留'}],
                                           categories=[], analyses_by_product={}, synced_at='2026-01-01T00:00:00+00:00')
             before = next(row for row in store.read_all() if row['external_product_id'] == 'unselected')
-            assert len(http.get(prefix + '/products', params=query).json()['items']) == 2
+            assert len(http.get(prefix + '/products', params=query).json()['items']) == 3
             plan = http.post(prefix + '/preflight', params=query, json={'product_ids':['p1']}).json()
             response = http.post(prefix + '/tasks', params=query, json={'product_ids':['p1'], 'revision':plan['revision']})
             assert response.status_code == 202
@@ -850,6 +854,15 @@ def test_external_migration_worker_scopes_and_recovers_real_downloads(tmp_path, 
             assert scheduler.run_once() is True
             assert requests.count('/first.onnx') == 2
             assert len(store.read_one(algorithm['id'])['versions']) == 2
+
+            combined = service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p2','p1'])
+            assert combined['counts']['algorithms_new'] == combined['counts']['versions_new'] == 1
+            receipt_all = service.enqueue_migration(project, ['p1','p2'], combined['revision'])
+            assert receipt_all['task_id'] == combined['task_id']
+            assert scheduler.run_once() is True
+            assert sorted(row['external_product_id'] for row in store.read_all()) == ['p1','p2','unselected']
+            second_algorithm = next(row for row in store.read_all() if row['external_product_id'] == 'p2')
+            assert [row['external_version_id'] for row in second_algorithm['versions']] == ['p2-first']
 
             retired_id = next(row['id'] for row in algorithm['versions'] if row['external_version_id'] == 'second')
             with closing(sqlite3.connect(AlgorithmSqlStore(path).db_path)) as connection:
