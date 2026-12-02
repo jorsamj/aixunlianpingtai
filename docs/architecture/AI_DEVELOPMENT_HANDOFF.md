@@ -1,6 +1,11 @@
 # AI 开发接续入口
 
 
+> **2026-12-02 / 第四轮最小补缺**：旧版 `job.json` 归档入口补齐 CAS 三态 fail-closed（缺失/非法拒绝、
+> 显式空串走 NULL CAS、幂等短路保留，且在建目录/复制前判断）；publish 工作流补 `pyyaml` 并把三个
+> 新增测试纳入触发与执行清单；转换历史 `search()` 重置导入分页，520 条 SQL 测试改为全页遍历。
+> **P0-D 未启动、HTTP 409 保持**；CI 待按准确 SHA 核验。
+
 > **2026-12-02 / P0-B/P0-C 第三轮精确整改（本批）**：B1 CAS 身份统一到**持久化** `current_version_id`
 > （创建 reference 与归档前检查都不再用 `resolve_current_version_id()` 推断；旧版 fixed-version 归档
 > 改用 `reference_version_id`）；修复 `test_scenario_model_eligibility` 夹具（补 `reference_version_id`）；

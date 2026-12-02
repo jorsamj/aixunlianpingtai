@@ -20,7 +20,7 @@ function openNativeDetail(){const id=record.value?.id;if(!id)return;close();prop
 function manage(){close();if(selection)props.context.openLegacy(selection)}
 function close(){record.value=null}
 function load(force=false){if(!selection?.algorithmId||!selection.versionId)return;close();props.context.memory.history={...filters};return reads.run('history',signal=>api.history(selection.algorithmId,selection.versionId,{...filters,import_page:importPage.value,import_page_size:20,...(force?{force:'true'}:{})},signal),value=>{history.value=value})}
-function search(){filters.page=1;void load()}
+function search(){filters.page=1;importPage.value=1;void load()}
 function changePage(value:number){filters.page=value;void load()}
 const evidence=(value:boolean|undefined)=>value===true?'已有通过字段':value===false?'未记录通过':'未提供证据';
 onMounted(()=>void load());

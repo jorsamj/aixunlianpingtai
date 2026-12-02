@@ -6822,6 +6822,12 @@ def _ensure_training_create_job(
             "algorithm_asset_id": str(asset_algorithm.get("id") or ""),
             "asset_algorithm_name": str(asset_algorithm.get("name") or "已删除算法"),
             "asset_algorithm_source_type": (asset_algorithm or {}).get("source_type", "LOCAL"),
+            # Freeze the creation-time CAS expectation with the job, so a later
+            # legacy-style archive has real evidence instead of an inferred guess.
+            **(
+                {"reference_version_id": request_payload["reference_version_id"]}
+                if "reference_version_id" in request_payload else {}
+            ),
             "external_provider": (asset_algorithm or {}).get("provider_type", ""),
             "external_product_id": (asset_algorithm or {}).get("external_product_id", ""),
             "external_analysis_id": str(payload.external_analysis_id or ""),
@@ -9030,6 +9036,20 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
         try:_write_job_json(project_dir(project_id)/"jobs"/str(job.get("id"))/"job.json",job)
         except Exception:pass
         return existing
+    # Legacy archiving is a CAS commit too: it must carry the creation-time fence.
+    # An explicit "" means "no current pointer at creation"; a missing or
+    # non-string value is missing evidence and must fail closed before any file is
+    # copied or a version directory is created.
+    if "reference_version_id" not in job:
+        raise RuntimeError(
+            "TRAINING_CAS_EVIDENCE_MISSING: legacy job predates the reference fence; "
+            "refusing to archive without a current-version expectation"
+        )
+    reference_value = job.get("reference_version_id")
+    if not isinstance(reference_value, str):
+        raise RuntimeError(
+            "TRAINING_CAS_EVIDENCE_INVALID: reference_version_id must be a string"
+        )
     model_path=_v48_find_job_model(project_id,job)
     if not (
         bool(job.get("artifact_verified"))
@@ -9194,7 +9214,7 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
     try:
         committed = attach_algorithm_version_if_current(
             algorithms_file(project_id), algorithm_id, version,
-            expected_current_version_id=str(job.get("reference_version_id") or "").strip() or None,
+            expected_current_version_id=str(reference_value).strip() or None,
         )
     except Exception:
         shutil.rmtree(vd, ignore_errors=True)

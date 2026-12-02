@@ -65,3 +65,20 @@ def test_filters_and_exclusions_are_applied_in_sql(tmp_path):
 
     target = repository.list_external_imports(project_id="p", target="onnx")
     assert [row["artifact_id"] for row in target["items"]] == ["ext0001"]
+
+
+def test_every_page_is_reachable_and_complete(tmp_path):
+    repository = _repo(tmp_path)
+    for index in range(1, 521):
+        _add(repository, index)
+    seen = []
+    chunk = {"total": 0}
+    for page in range(26):
+        chunk = repository.list_external_imports(project_id="p", limit=20, offset=page * 20)
+        seen.extend(row["artifact_id"] for row in chunk["items"])
+    assert len(seen) == 520
+    assert len(set(seen)) == 520
+    assert chunk["total"] == 520
+    first = repository.list_external_imports(project_id="p", limit=20, offset=0)["items"]
+    assert seen[:20] == [row["artifact_id"] for row in first]
+

@@ -5752,3 +5752,10 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
 - B3：`baseMode` 三态重置草稿基座 + NO_HISTORY Playwright 用例。
 - C4：`import_page/import_page_size` 独立分页、`imported` 选项、520 条真实 SQLite 验证。
 - 文档：`versionNo=string`；D0 `revision()` = Store 级，需先设计算法级 fence。
+
+### 2026-12-02 第四轮最小补缺
+
+- 旧版归档入口 CAS fail-closed（缺失/非法/空串三态，建目录前判断，幂等保留）：`tests/api/test_legacy_archive_cas.py`。
+- publish 工作流补 `pyyaml`；三个新测试加入 path 触发与 pytest 清单。
+- C4：`search()` 重置 `importPage`；520 条记录全页遍历断言。
+- 文档：权威摘要与历史快照边界、versionNo=string（格式/唯一性仍 NOT_CONFIRMED）。

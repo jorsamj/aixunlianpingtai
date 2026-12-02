@@ -36,6 +36,9 @@ on:
       - tests/integration/test_training_task_worker.py
       - tests/unit/test_algorithms.py
       - tests/unit/test_model_artifacts.py
+      - tests/unit/test_model_artifact_external_imports.py
+      - tests/unit/test_external_conversion_imports.py
+      - tests/api/test_legacy_archive_cas.py
       - tests/api/test_algorithm_version_rollback.py
       - tests/unit/test_integration_audit.py
       - tests/frontend/external-algorithm-publish.test.mjs
@@ -78,6 +81,9 @@ on:
       - tests/integration/test_training_task_worker.py
       - tests/unit/test_algorithms.py
       - tests/unit/test_model_artifacts.py
+      - tests/unit/test_model_artifact_external_imports.py
+      - tests/unit/test_external_conversion_imports.py
+      - tests/api/test_legacy_archive_cas.py
       - tests/api/test_algorithm_version_rollback.py
       - tests/unit/test_integration_audit.py
       - tests/frontend/external-algorithm-publish.test.mjs
@@ -97,15 +103,17 @@ jobs:
         with:
           node-version: '22'
       - name: Install focused Python dependencies
-        run: python -m pip install --disable-pip-version-check pytest fastapi httpx2 requests filelock keyring psutil
+        run: python -m pip install --disable-pip-version-check pytest fastapi httpx2 requests filelock keyring psutil pyyaml
       - name: Backend external-publish and model-asset contracts
         run: |
           PYTHONPATH=. pytest -q --confcutdir=tests/unit \
             tests/unit/test_external_algorithm_publish.py \
             tests/unit/test_algorithms.py \
             tests/unit/test_model_artifacts.py \
+            tests/unit/test_model_artifact_external_imports.py \
+            tests/unit/test_external_conversion_imports.py \
             tests/unit/test_integration_audit.py \
-            tests/unit/test_algorithms.py
+            tests/api/test_legacy_archive_cas.py
       - name: Frontend external-publish contracts
         run: |
           node --test \

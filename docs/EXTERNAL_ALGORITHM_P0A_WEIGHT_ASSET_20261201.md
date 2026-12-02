@@ -1,6 +1,6 @@
 # 畅联云算法训练平台｜新畅联历史算法同步、PT 训练基座、外部转换资产及版本回退
 
-> **权威状态摘要（2026-12-02，覆盖下文第 1–8 节历史阶段的旧状态描述）**
+> **本节为唯一权威状态（2026-12-02）。紧随其后的旧状态段落（含 `P0-A CI_PENDING`、`P0-B/P0-C/P0-D 未启动`）整块属于**历史快照**，仅用于追溯，不得作为当前状态引用。**
 >
 > - **P0-A**：已交付（远端 `42ba042a` 33/33 SUCCESS），后续微调记录见本文件。
 > - **P0-B**：B0–B5 已实现；验收矩阵 15/15（本地定向证据），阶段判定仍待独立复核。
@@ -568,8 +568,8 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 |---|---|---|
 | 1 | 新增版本 versionNo 是否必填 | **否**：合同 L151「可选；有值则发送，无值不阻断创建」 |
 | 2 | versionNo 数据类型 | 原始 OpenAPI DTO 为 **string**；平台按字符串持久化（`str(...)`），不假设数值语义 |
-| 3 | versionNo 格式规则 | 文档未给格式；平台**不生成、不解析、不回填**，只透传与记录 |
-| 4 | versionName 与 versionNo 是否分别唯一 | 文档未声明唯一；平台以 `versionName(+versionNo)+analysisId` 作为恢复身份 |
+| 3 | versionNo 格式规则 | **NOT_CONFIRMED**（OpenAPI 未声明格式）；平台**不生成、不解析、不回填**，只透传与记录 |
+| 4 | versionName 与 versionNo 是否分别唯一 | **NOT_CONFIRMED**（未声明唯一性）；平台以 `versionName(+versionNo)+analysisId` 作为恢复身份 |
 | 5 | 同一 product 下是否允许相同 versionNo | 文档未声明；平台不依赖其唯一性，冲突按多条候选 fail-closed |
 | 6 | 不同 analysisId 是否允许重复 | 文档未声明；平台把 analysisId 纳入身份（L149「二选一」） |
 | 7 | 查询接口能否读回 versionNo | 合同模型含 `versionNo`（L19），`listByProduct/listByAnalysis/listAll/getInfo` 已接入；解析为可选 |
@@ -577,7 +577,7 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
   `EXTERNAL_VERSION_RECOVERY_UNAVAILABLE`/409，不盲目新建 |
 
 结论：本地不发明编号规则，`versionName` 为稳定幂等身份、`versionNo` 可选、歧义 fail-closed 与文档一致；
-无需修正代码。未声明的项（类型/格式/唯一性）明确列为 **NOT_CONFIRMED**，后续若官方补充再调整。
+无需修正代码。类型已由 DTO 确认为 **string**；仅**格式与唯一性**仍为 **NOT_CONFIRMED**，后续若官方补充再调整。
 
 ### 验收补缺第 7 轮：D0 并发退役安全补充（设计，仍不解 409）
 
@@ -643,3 +643,15 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
   断言 `COUNT=520`、`LIMIT/OFFSET` 跨页不重不漏、越界页为空、`algorithm/version/target/chip` 过滤在 SQL 生效、
   非导入/非 conversion/其他项目行被排除；`test_external_conversion_imports.py` 9 passed。
 - 未做：把导入条目并入本地单表混排（保持两类身份分离，符合既定产品规则）。
+
+### 第四轮最小补缺（2026-12-02）
+
+- `app.py` 旧版 `job.json` 归档入口（`_v48_archive_training_version_locked`）在**复制模型前**校验
+  `reference_version_id`：字段缺失 → `TRAINING_CAS_EVIDENCE_MISSING`；非字符串 →
+  `TRAINING_CAS_EVIDENCE_INVALID`；显式空串 → 走 NULL 指针 CAS；已归档的 task_id 仍幂等短路。
+  新建任务投影（`_ensure_training_create_job`）在存在该字段时一并冻结。
+  定向：`tests/api/test_legacy_archive_cas.py` 5 passed（A/B/C/D + 幂等恢复）。
+- CI 依赖：`.github/workflows/external-algorithm-publish.yml` 增加 `pyyaml`，并把
+  `test_model_artifact_external_imports.py`、`test_external_conversion_imports.py`、
+  `tests/api/test_legacy_archive_cas.py` 加入 path 触发与 pytest 清单（YAML 已校验）。
+- C4：`search()` 同时重置 `importPage`；520 条记录改为**逐页遍历**断言（26 页、520 唯一 ID、与首页顺序一致）。
