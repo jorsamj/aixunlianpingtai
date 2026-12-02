@@ -10,7 +10,6 @@ import sqlite3
 import threading
 import requests
 from contextlib import closing, contextmanager
-from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Literal, Mapping, Optional
@@ -45,6 +44,8 @@ from .model_artifacts import (
     DELIVERY_QUALITY_SCHEMA,
     delivery_artifact_quality_preflight,
     model_delivery_version_fence,
+    model_delivery_is_reserved,
+    model_delivery_reservation,
     conversion_completion_rank,
 )
 from .external_algorithm_platform import (
@@ -342,7 +343,6 @@ class ExternalPublicationRepository:
         self.config_path = self.root / "config.json"
         self.db_path = self.root / "publications.sqlite3"
         self.lock = FileLock(str(self.root / ".config.lock"), timeout=30)
-        self._active_delivery = ContextVar("active_external_publication_delivery", default=None)
         with closing(self._connect()) as database:
             database.executescript(_SCHEMA)
             self._migrate_schema(database)
@@ -676,19 +676,11 @@ class ExternalPublicationRepository:
         json_path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
         refuse_retired_version_mutation(json_path, str(algorithm_id), str(version_id))
 
-    def _retirement_store(self, project_id: str):
-        from .algorithm_repository import SqliteAlgorithmRepository, open_algorithm_repository
-        from .version_retirement_store import RetirementStore
+    def _retirement_store(self, project_id: str, *, required: bool = True):
+        from .algorithm_repository import open_retirement_mutation_store
 
         path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
-        repository = open_algorithm_repository(path)
-        if isinstance(repository, SqliteAlgorithmRepository):
-            if not repository.db_path.is_file():
-                return None, {}
-            return RetirementStore(repository.db_path), {"project_id": repository.project_id}
-        from .version_retirement_postgres import PostgresRetirementStore
-
-        return PostgresRetirementStore(repository), {}
+        return open_retirement_mutation_store(path, required=required)
 
     def _reserve_publication(
         self, project_id: str, algorithm_id: str, version_id: str, *, delivery: bool = False,
@@ -700,13 +692,8 @@ class ExternalPublicationRepository:
         ``reserve`` raise RETIREMENT_IN_PROGRESS, so the publish never writes
         beside an in-flight retirement.
         """
-        store, scope = self._retirement_store(project_id)
+        store, scope = self._retirement_store(project_id, required=delivery)
         if store is None:
-            if delivery:
-                raise PlatformError(
-                    "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法建立发布预约",
-                    project_id, "请恢复算法目录后重试。", 503,
-                )
             return None
         return store.reserve(
             **scope, algorithm_id=str(algorithm_id), version_id=str(version_id),
@@ -719,12 +706,8 @@ class ExternalPublicationRepository:
     def publication_delivery(self, project_id: str, algorithm_id: str, version_id: str):
         self._refuse_retired_version(project_id, algorithm_id, version_id)
         reservation = self._reserve_publication(project_id, algorithm_id, version_id, delivery=True)
-        marker = self._active_delivery.set((project_id, algorithm_id, version_id) if reservation else None)
-        try:
+        with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
             yield reservation
-        finally:
-            # The reservation is durable. An exception cannot clear the block.
-            self._active_delivery.reset(marker)
 
     def _complete_publication_reservation(
         self, project_id: str, algorithm_id: str, version_id: str, reservation, provider: str,
@@ -735,11 +718,6 @@ class ExternalPublicationRepository:
         if not publication or reservation["algorithm_id"] != algorithm_id:
             return
         store, scope = self._retirement_store(project_id)
-        if store is None:
-            raise PlatformError(
-                "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
-                str(project_id), "请恢复算法目录后核对预约。", 503,
-            )
         proof = {
             "verdict": "done", "natural_key": str(publication["publication_key"]),
             "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
@@ -784,7 +762,7 @@ class ExternalPublicationRepository:
         )
         # The trusted reservation is taken before the write, so an in-flight
         # retirement (PREPARED gate) refuses the publish instead of racing it.
-        delivery = self._active_delivery.get() == (project_id, algorithm_id, version_id)
+        delivery = model_delivery_is_reserved(self.root.parent, project_id, algorithm_id, version_id)
         reservation = None if delivery else self._reserve_publication(project_id, algorithm_id, version_id)
         stamp = utc_now()
         legacy_remote_id = (

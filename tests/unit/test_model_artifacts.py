@@ -695,8 +695,13 @@ def test_public_url_joins_storage_source_base_with_final_object_key_exactly_once
 
 
 def test_auto_upload_uses_transport_safe_metadata_header_names(tmp_path: Path, monkeypatch):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.version_retirement_store import RetirementStore
+
     _seed(tmp_path)
     service = _service(tmp_path)
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    retirement = RetirementStore(catalog.db_path)
 
     class CaptureProvider:
         def __init__(self):
@@ -706,6 +711,8 @@ def test_auto_upload_uses_transport_safe_metadata_header_names(tmp_path: Path, m
             return False
 
         def upload(self, key, source, *, content_type="application/octet-stream", metadata=None):
+            reservations = retirement.reservation_list(project_id="p1", algorithm_id="local-a1")
+            assert len([item for item in reservations if item["state"] == "ACTIVE"]) == 1
             payload = Path(source).read_bytes()
             meta = dict(metadata or {})
             self.calls.append((key, meta))
@@ -722,6 +729,9 @@ def test_auto_upload_uses_transport_safe_metadata_header_names(tmp_path: Path, m
     result = service.run_auto_upload_once()
 
     assert result["uploaded"] == 2
+    assert [row["state"] for row in retirement.reservation_list(project_id="p1", algorithm_id="local-a1")] == [
+        "RELEASED", "RELEASED",
+    ]
     original = next(meta for key, meta in provider.calls if "/training/" in key)
     rockchip = next(meta for key, meta in provider.calls if "/rknn/rk3568/" in key)
     assert "chip_code" not in original
