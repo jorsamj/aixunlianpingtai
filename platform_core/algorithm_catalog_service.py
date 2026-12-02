@@ -582,6 +582,28 @@ class AlgorithmCatalogService:
                 return None
             return target if cache_root in target.parents else None
 
+        active_freeze_statuses = (*_ACTIVE_VERSION_REFERENCE_STATUSES, TaskStatus.BLOCKED_BY_ENVIRONMENT,
+                                  TaskStatus.BLOCKED_BY_HARDWARE, TaskStatus.AWAITING_CONFIRMATION)
+
+        def verified_frozen_cache(task_artifacts, task_id, payload, target_paths, *, evidence_limit=None):
+            if not target_paths or cache_path(payload.get("base_model_reference")) not in target_paths:
+                return False
+            ref = str(payload.get("input_freeze_ref") or "")
+            size = payload.get("base_model_size_bytes")
+            if (not EVIDENCE_REF.fullmatch(ref) or type(size) is not int or size <= 0
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(payload.get("base_model_sha256") or ""))):
+                return False
+            try:
+                contract = (task_artifacts.read_json(task_id, ref) if evidence_limit is None else
+                            task_artifacts.payload_reader.read_evidence_json(task_id, ref, max_bytes=evidence_limit))
+                labels = contract.get("label_contract") if isinstance(contract, Mapping) else None
+                return (isinstance(labels, Mapping)
+                        and _training_input_freeze_digest(contract) == contract.get("input_freeze_id") == payload.get("input_freeze_id")
+                        and all(labels.get(field) == payload.get(field) for field in
+                                ("base_version_id", "base_model_reference", "base_model_sha256", "base_model_size_bytes")))
+            except (OSError, ValueError):
+                return False
+
         def frozen_scan(pid, version):
             task_artifacts = self.dependencies.task_artifacts()
             repository = self.dependencies.task_repository()
@@ -590,10 +612,8 @@ class AlgorithmCatalogService:
             target_paths = {cache_path(weight.get("local_path")) for weight in version.get("external_weights") or []}
             target_paths.discard(None)
             cursor = None
-            statuses = (*_ACTIVE_VERSION_REFERENCE_STATUSES, TaskStatus.BLOCKED_BY_ENVIRONMENT,
-                        TaskStatus.BLOCKED_BY_HARDWARE, TaskStatus.AWAITING_CONFIRMATION)
             while True:
-                page = repository.list(project_id=pid, kinds=(TaskKind.TRAINING,), statuses=statuses,
+                page = repository.list(project_id=pid, kinds=(TaskKind.TRAINING,), statuses=active_freeze_statuses,
                                        limit=100, cursor=cursor)
                 for task in page.items:
                     immutable = VERSION_REF.fullmatch(str(task.payload_ref)) is not None
@@ -613,22 +633,8 @@ class AlgorithmCatalogService:
                         references.append({"id":task.task_id, "kind":"FROZEN_TRAINING" if immutable else "LEGACY_TRAINING"})
                     elif not immutable or not source or (source == algorithm_id and not versions):
                         unknown.append(task.task_id)
-                    if immutable and target_paths and cache_path(payload.get("base_model_reference")) in target_paths:
-                        ref = str(payload.get("input_freeze_ref") or "")
-                        try:
-                            contract = task_artifacts.read_json(task.task_id, ref) if EVIDENCE_REF.fullmatch(ref) else None
-                            labels = contract.get("label_contract") if isinstance(contract, Mapping) else None
-                            size = payload.get("base_model_size_bytes")
-                            if (isinstance(labels, Mapping)
-                                    and _training_input_freeze_digest(contract) == contract.get("input_freeze_id") == payload.get("input_freeze_id")
-                                    and re.fullmatch(r"[0-9a-f]{64}", str(payload.get("base_model_sha256") or ""))
-                                    and type(size) is int and size > 0
-                                    and all(labels.get(field) == payload.get(field) for field in
-                                            ("base_version_id", "base_model_reference", "base_model_sha256", "base_model_size_bytes"))):
-                                frozen_cache_count += 1
-                        except (OSError, ValueError):
-                            # No positive cache claim from unreadable or corrupt evidence.
-                            pass
+                    if immutable and verified_frozen_cache(task_artifacts, task.task_id, payload, target_paths):
+                        frozen_cache_count += 1
                 cursor = page.next_cursor
                 if not cursor:
                     break
@@ -645,6 +651,31 @@ class AlgorithmCatalogService:
                 frozen_evidence[key] = frozen_scan(pid, version)
             return frozen_evidence[key]
 
+        def additional_frozen_cache(pid, target_paths):
+            if not target_paths:
+                return []
+            # This HTTP diagnostic obtains bounded positive evidence. A full
+            # absence proof needs an authoritative cache reference index.
+            tasks = self.dependencies.task_repository().list(kinds=(TaskKind.TRAINING,), limit=50)
+            task_artifacts = self.dependencies.task_artifacts()
+            counts = dict.fromkeys(("HISTORICAL_FROZEN_TRAINING_CACHE", "CROSS_PROJECT_FROZEN_TRAINING_CACHE"), 0)
+            for task in tasks.items:
+                local = task.project_id == pid
+                if (local and task.status in active_freeze_statuses) or not VERSION_REF.fullmatch(task.payload_ref):
+                    continue
+                try:
+                    payload = task_artifacts.payload_reader.read_payload_version(
+                        task.task_id, task.payload_ref, max_bytes=1024 * 1024,
+                    ).data
+                except (OSError, ValueError):
+                    continue
+                if isinstance(payload, Mapping) and verified_frozen_cache(
+                    task_artifacts, task.task_id, payload, target_paths, evidence_limit=4 * 1024 * 1024,
+                ):
+                    kind = "HISTORICAL_FROZEN_TRAINING_CACHE" if local else "CROSS_PROJECT_FROZEN_TRAINING_CACHE"
+                    counts[kind] += 1
+            return [{"kind": kind, "count": count} for kind, count in counts.items() if count]
+
         def objects(artifact):
             key = str(artifact.get("object_key") or "")
             artifact_id = str(artifact.get("artifact_id") or "")
@@ -658,11 +689,12 @@ class AlgorithmCatalogService:
             return PartialReferences(observations, "制品仓库无法证明跨存储别名、发布和线上部署的完整对象引用")
 
         def cache(pid, version):
-            paths, locks = set(), set()
+            paths, locks, targets = set(), set(), set()
             for weight in version.get("external_weights") or []:
                 raw = weight.get("local_path")
                 target = cache_path(raw)
                 if target is not None:
+                    targets.add(target)
                     relative = target.relative_to(data_dir)
                     paths.update((raw, str(target), target.as_posix(), str(relative), relative.as_posix()))
                     lock = download_lock_location(data_dir=data_dir, weight=weight, downloaded_path=target)
@@ -702,7 +734,8 @@ class AlgorithmCatalogService:
             _, frozen_cache_count = training_references(pid, version)
             if frozen_cache_count:
                 observations.append({"kind":"FROZEN_TRAINING_CACHE", "count":frozen_cache_count})
-            reason = "下载缓存仍缺路径别名、跨项目及历史冻结快照和传输的完整引用证明"
+            observations.extend(additional_frozen_cache(pid, targets))
+            reason = "下载缓存仍缺路径别名、冻结快照和传输的完整引用证明。跨项目及历史快照核对最近 50 条训练记录"
             if incomplete_catalog:
                 reason += "，部分已登记项目的 Weight 目录无法核对"
             return PartialReferences(observations, reason)

@@ -3098,16 +3098,42 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         assert frozen["base_model_reference"] == ready["version"]["pretrained_model_path"]
         assert frozen["base_selection_reason"] == "latest_external_pretrained_version"
         if not after_retirement:
-            cache_report = client.get(
-                f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight",
-                params={"action":"delete_version", "mode":"confirmed", "retirement_version_id":"imported-latest",
-                        "expected_current_version_id":"published-older"},
-            )
+            preflight_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight"
+            selection = {"action":"delete_version", "mode":"confirmed", "retirement_version_id":"imported-latest",
+                         "expected_current_version_id":"published-older"}
+            local_preflight = client.get(preflight_url, params=selection)
+            assert local_preflight.status_code == 200, local_preflight.text
+            local_report = local_preflight.json()
+            assert {"kind":"FROZEN_TRAINING_CACHE", "count":1} in local_report["cache_references"]
+            assert local_report["cache_reference_state"] == "UNKNOWN"
+            assert "VERSION_FROZEN_BY_TASK" in {item["code"] for item in local_report["blockers"]}
+            foreign = client.post("/api/projects", json={
+                "name":"isolated shared cache", "labels":[{"code":"fire", "display_name":"明火"}],
+            })
+            assert foreign.status_code in (200, 201), foreign.text
+            foreign_pid = foreign.json()["id"]
+            foreign_image = _upload_training_ready(client, foreign_pid, "cache-seed.jpg", (70, 110, 35))
+            _, foreign_payload = _training_create_replay_fixture(client, (foreign_pid, foreign_image))
+            foreign_aid = foreign_payload["algorithm_asset_id"]
+            foreign_repo = open_algorithm_repository(platform.algorithms_file(foreign_pid))
+            foreign_repo.attach_version(foreign_aid, {"id":"foreign-current", "version_no":"2.9"}, make_current=True)
+            imported = next(row for row in repo.read_one(algorithm_id)["versions"] if row["id"] == "imported-latest")
+            foreign_repo.attach_version(foreign_aid, {**imported, "id":"foreign-import"}, make_current=False)
+            foreign_training = client.post(f"/api/v12/projects/{foreign_pid}/train/start", json=foreign_payload)
+            assert foreign_training.status_code == 202, foreign_training.text
+            foreign_frozen = _freeze_admitted_training(platform, foreign_payload["task_id"])
+            assert foreign_frozen["base_model_reference"] == frozen["base_model_reference"]
+            # Keep local historical evidence while the other project still has a live reference.
+            cancelled = platform.shared_task_repository().request_cancel(payload["task_id"])
+            assert cancelled.status.value == "CANCELLED"
+            cache_report = client.get(preflight_url, params=selection)
             assert cache_report.status_code == 200, cache_report.text
             retirement = cache_report.json()
-            assert {"kind":"FROZEN_TRAINING_CACHE", "count":1} in retirement["cache_references"]
+            assert {"kind":"HISTORICAL_FROZEN_TRAINING_CACHE", "count":1} in retirement["cache_references"]
+            assert {"kind":"CROSS_PROJECT_FROZEN_TRAINING_CACHE", "count":1} in retirement["cache_references"]
+            assert not any(row.get("kind") == "FROZEN_TRAINING_CACHE" for row in retirement["cache_references"])
+            assert foreign_pid not in cache_report.text and foreign_payload["task_id"] not in cache_report.text
             assert retirement["cache_reference_state"] == "UNKNOWN"
-            assert "VERSION_FROZEN_BY_TASK" in {item["code"] for item in retirement["blockers"]}
         history = frozen["history_admission"]
         assert not history["parent_task_ids"]
         assert history["historical_independence"] == "assumed_unseen"
