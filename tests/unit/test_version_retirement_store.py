@@ -482,3 +482,29 @@ def test_manual_intervention_keeps_the_gate_open(store, clock):
             fence_token="tok-1", evidence={"verdict": "done", "natural_key": "x"},
         )
     assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+
+def test_normal_completion_requires_token_and_per_step_proof(store):
+    reservation = store.reserve(
+        project_id="p", algorithm_id="a", writer="durable",
+        kind="training_archive", steps=["artifact"], owner="w1",
+    )
+    with pytest.raises(PlatformError) as unproven:
+        store.complete_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"],
+            token=reservation["token"], evidence={},
+        )
+    assert unproven.value.code == "RESERVATION_EVIDENCE_INCOMPLETE"
+    with pytest.raises(PlatformError) as stale:
+        store.complete_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"],
+            token="wrong-token",
+            evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
+        )
+    assert stale.value.code == "RESERVATION_TOKEN_MISMATCH"
+    completed = store.complete_reservation(
+        project_id="p", reservation_id=reservation["reservation_id"],
+        token=reservation["token"],
+        evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
+    )
+    assert completed["state"] == "RELEASED"
+    assert completed["evidence_json"]["artifact"]["natural_key"] == "artifact:1"

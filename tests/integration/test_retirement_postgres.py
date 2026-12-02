@@ -303,3 +303,28 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
             operation_id="svc-op-2", now="2026-12-02T00:00:20+00:00",
         )
     assert failure.value.code == "RETIREMENT_ALREADY_IN_PROGRESS"
+
+def test_normal_reservation_completion_requires_token_and_proof(pg):
+    repository = _repository(pg, "retire-complete")
+    store = PostgresRetirementStore(repository)
+    reservation = store.reserve(
+        algorithm_id="a1", writer="training", kind="archive",
+        steps=["versions"], owner="worker-1",
+    )
+    with pytest.raises(PlatformError) as unproven:
+        store.complete_reservation(
+            reservation_id=reservation["reservation_id"],
+            token=reservation["token"], evidence={},
+        )
+    assert unproven.value.code == "RESERVATION_EVIDENCE_INCOMPLETE"
+    with pytest.raises(PlatformError) as stale:
+        store.complete_reservation(
+            reservation_id=reservation["reservation_id"], token="wrong-token",
+            evidence={"versions": {"verdict": "done", "natural_key": "a1:v1"}},
+        )
+    assert stale.value.code == "RESERVATION_TOKEN_MISMATCH"
+    completed = store.complete_reservation(
+        reservation_id=reservation["reservation_id"], token=reservation["token"],
+        evidence={"versions": {"verdict": "done", "natural_key": "a1:v1"}},
+    )
+    assert completed["state"] == "RELEASED"

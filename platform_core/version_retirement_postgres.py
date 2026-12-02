@@ -514,6 +514,52 @@ class PostgresRetirementStore:
             )
             return self._public(cursor.fetchone())
 
+    def complete_reservation(
+        self, *, reservation_id: str, token: str, evidence: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Normal completion: ACTIVE -> RELEASED with the worker's token + proof."""
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND reservation_id=%s FOR UPDATE",
+                (self.project_id, str(reservation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
+            if str(row["state"]) != "ACTIVE":
+                raise _conflict(
+                    "RESERVATION_NOT_ACTIVE", "只有活动预约可以完成", str(row["state"]),
+                )
+            if not str(token or "") or str(row["token"]) != str(token):
+                raise _conflict("RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token))
+            steps = list(row["steps"] or [])
+            proofs = dict(evidence or {})
+            missing = [
+                step for step in steps
+                if not isinstance(proofs.get(step), Mapping)
+                or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
+                or not str(proofs.get(step, {}).get("natural_key") or "").strip()
+            ]
+            if missing:
+                raise _conflict(
+                    "RESERVATION_EVIDENCE_INCOMPLETE", "仍有步骤未提供可核验证据",
+                    ",".join(missing[:5]),
+                )
+            cursor.execute(
+                "UPDATE w5_algorithm.mutation_reservations "
+                "SET state='RELEASED',evidence=%s::jsonb,updated_at=%s "
+                "WHERE project_id=%s AND reservation_id=%s",
+                (json.dumps(proofs, ensure_ascii=False), now, self.project_id,
+                 str(reservation_id)),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations WHERE reservation_id=%s",
+                (str(reservation_id),),
+            )
+            return self._public(cursor.fetchone())
+
     def release_reservation(
         self,
         *,
