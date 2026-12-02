@@ -655,3 +655,18 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
   `test_model_artifact_external_imports.py`、`test_external_conversion_imports.py`、
   `tests/api/test_legacy_archive_cas.py` 加入 path 触发与 pytest 清单（YAML 已校验）。
 - C4：`search()` 同时重置 `importPage`；520 条记录改为**逐页遍历**断言（26 页、520 唯一 ID、与首页顺序一致）。
+
+### 第四轮 CI 修复（2026-12-02）
+
+- **A 旧版归档顺序回归**：`_v48_archive_training_version_locked` 改为**先**校验可归档产物（`artifact_verified` +
+  模型文件存在且非空），无产物仍返回 None；**之后**才校验 CAS 证据，且仍在建目录/复制前。证据规则：
+  缺失 → `TRAINING_CAS_EVIDENCE_MISSING`；非字符串或**纯空白** → `TRAINING_CAS_EVIDENCE_INVALID`；
+  显式 `""` → NULL 指针 CAS；非空 ID **原样传递**（不 trim 成 NULL）。新增 whitespace-only 回归测试。
+  定向：`test_legacy_archive_cas.py` 6 passed + `test_success_without_verified_model_is_not_archived_as_algorithm_version` passed。
+- **B 依赖**：publish 工作流 focused 依赖补 `pillow`（保留 `pyyaml`），修复 `No module named 'PIL'`。
+- **C 工作流归属**：`tests/api/test_legacy_archive_cas.py` 从 publish 工作流移除（其 `--confcutdir=tests/unit`
+  会排除 `tests/conftest.py`），改由 `remote-training-runtime.yml` 的「Remote training creation API」执行，
+  并加入该工作流两处 `paths`。
+- **D 未完成**：`ConversionHistory.vue` 的 `search()` 已重置 `importPage`，但新增的 Playwright 用例在本地未通过
+  （页面上下文/夹具与既有 `historyPage` 不一致，section 未渲染），为避免向 CI 提交红色测试，已回退该 spec 文件。
+  该项记为 **NOT_VERIFIED / 未交付**，待下一轮按真实夹具重写。

@@ -120,3 +120,14 @@ def test_an_existing_task_version_is_recovered_without_the_fence(client):
     job = _job(project_id, algorithm_id, id=task_id)
     recovered = api._v48_archive_training_version_locked(project_id, job)
     assert recovered["id"] == "archived"
+
+
+def test_whitespace_only_fence_is_rejected(client, monkeypatch):
+    project_id = _project(client)
+    algorithm_id = _algorithm(client, project_id)
+    model = _model(project_id)
+    monkeypatch.setattr(api, "_v48_find_job_model", lambda _pid, _job: model)
+    job = _job(project_id, algorithm_id, reference_version_id="   ")
+    with pytest.raises(RuntimeError, match="TRAINING_CAS_EVIDENCE_INVALID"):
+        api._v48_archive_training_version_locked(project_id, job)
+

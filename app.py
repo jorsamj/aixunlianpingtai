@@ -9036,10 +9036,16 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
         try:_write_job_json(project_dir(project_id)/"jobs"/str(job.get("id"))/"job.json",job)
         except Exception:pass
         return existing
-    # Legacy archiving is a CAS commit too: it must carry the creation-time fence.
-    # An explicit "" means "no current pointer at creation"; a missing or
-    # non-string value is missing evidence and must fail closed before any file is
-    # copied or a version directory is created.
+    model_path=_v48_find_job_model(project_id,job)
+    if not (
+        bool(job.get("artifact_verified"))
+        and model_path
+        and model_path.is_file()
+        and model_path.stat().st_size > 0
+    ):
+        return None
+    # Only a job that really has an archivable artifact needs CAS evidence; a job
+    # with no verified model keeps returning None exactly as before.
     if "reference_version_id" not in job:
         raise RuntimeError(
             "TRAINING_CAS_EVIDENCE_MISSING: legacy job predates the reference fence; "
@@ -9050,14 +9056,12 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
         raise RuntimeError(
             "TRAINING_CAS_EVIDENCE_INVALID: reference_version_id must be a string"
         )
-    model_path=_v48_find_job_model(project_id,job)
-    if not (
-        bool(job.get("artifact_verified"))
-        and model_path
-        and model_path.is_file()
-        and model_path.stat().st_size > 0
-    ):
-        return None
+    if reference_value and not reference_value.strip():
+        # Whitespace is not an explicit "no current version"; it is bad evidence.
+        raise RuntimeError(
+            "TRAINING_CAS_EVIDENCE_INVALID: reference_version_id must not be whitespace"
+        )
+    expected_reference = reference_value or None
     version_id=uuid.uuid4().hex[:12]; stored_path=""; model_name=""; size_mb=0.0; model_type=""
     vd=project_dir(project_id)/"algorithm_versions"/algorithm_id/version_id;vd.mkdir(parents=True,exist_ok=True)
     dst=vd/model_path.name;shutil.copy2(model_path,dst);stored_path=str(dst);model_name=dst.name;size_mb=round(dst.stat().st_size/1024/1024,2);model_type=dst.suffix.lower().lstrip('.')
@@ -9214,7 +9218,7 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
     try:
         committed = attach_algorithm_version_if_current(
             algorithms_file(project_id), algorithm_id, version,
-            expected_current_version_id=str(reference_value).strip() or None,
+            expected_current_version_id=expected_reference,
         )
     except Exception:
         shutil.rmtree(vd, ignore_errors=True)

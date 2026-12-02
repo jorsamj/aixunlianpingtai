@@ -90,6 +90,7 @@ on:
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
       - 'tests/api/test_mother_model_registry_isolated.py'
@@ -183,6 +184,7 @@ on:
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
       - 'tests/api/test_mother_model_registry_isolated.py'
@@ -391,6 +393,7 @@ jobs:
         run: >-
           python -m pytest -q
           tests/api/test_training_request.py
+          tests/api/test_legacy_archive_cas.py
           tests/api/test_evaluation_diagnostic_image.py
           tests/api/test_hard_sample_mining_api.py
           tests/api/test_mother_model_preinstall.py
