@@ -546,7 +546,9 @@ class AlgorithmCatalogService:
         from .external_weight_download import download_lock_location
         from .task_runtime.payload_publications import EVIDENCE_REF, VERSION_REF
         from .training_tasks import _training_input_freeze_digest
-        from .version_retirement_preflight import PartialReferences, PreflightDependencies, retirement_preflight
+        from .version_retirement_preflight import (
+            PartialReferences, PreflightDependencies, retirement_preflight, weight_download_references,
+        )
         from .version_retirement_store import utc_now
 
         self.dependencies.authorize_business_file_project(project_id)
@@ -690,7 +692,8 @@ class AlgorithmCatalogService:
 
         def cache(pid, version):
             paths, locks, targets = set(), set(), set()
-            for weight in version.get("external_weights") or []:
+            weights = version.get("external_weights") or []
+            for weight in weights:
                 raw = weight.get("local_path")
                 target = cache_path(raw)
                 if target is not None:
@@ -702,6 +705,12 @@ class AlgorithmCatalogService:
                         locks.add(lock)
             normalized_paths = sorted(paths)
             observations = artifacts.retirement_cache_candidates(pid, normalized_paths)
+            weight_ids = [str(weight.get("weight_id") or "") for weight in weights]
+            if any(weight_ids):
+                reservations = store.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+                observations.extend(weight_download_references(
+                    reservations, version_id=str(version["id"]), weight_ids=weight_ids, now=utc_now(),
+                ))
             incomplete_catalog = False
             if paths:
                 projects = self.dependencies.registered_projects()

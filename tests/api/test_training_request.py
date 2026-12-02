@@ -3016,8 +3016,23 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
                                   "file_path": f"http://127.0.0.1:{server.server_port}/best.pt",
                                   "file_size": weight.stat().st_size, "file_sha256": digest}],
         }, make_current=False)
+        preflight_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight"
+        selection = {"action":"delete_version", "mode":"confirmed", "retirement_version_id":"imported-latest",
+                     "expected_current_version_id":"published-older"}
+        observed_download = []
+
+        def observe_download():
+            response = client.get(preflight_url, params=selection)
+            assert response.status_code == 200, response.text
+            observed_download.append(response.json())
+
         ready = service.download_weight(project_id=project_id, algorithm_id=algorithm_id,
-                                        version_id="imported-latest", weight_id="weight-latest", allow_private=True)
+                                        version_id="imported-latest", weight_id="weight-latest", allow_private=True,
+                                        on_checking=observe_download if not after_retirement else None)
+        if not after_retirement:
+            assert len(observed_download) == 1
+            assert {"kind":"WEIGHT_DOWNLOAD_AUTHORIZED", "count":1} in observed_download[0]["cache_references"]
+            assert "MUTATION_RESERVATION_ACTIVE" in {row["code"] for row in observed_download[0]["blockers"]}
         assert ready["version"]["pretrained_ready"] is True
         assert ready["weight"]["pretrained_security_source"] == "trusted_official"
         expected_reference = "published-older"
@@ -3098,13 +3113,11 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         assert frozen["base_model_reference"] == ready["version"]["pretrained_model_path"]
         assert frozen["base_selection_reason"] == "latest_external_pretrained_version"
         if not after_retirement:
-            preflight_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight"
-            selection = {"action":"delete_version", "mode":"confirmed", "retirement_version_id":"imported-latest",
-                         "expected_current_version_id":"published-older"}
             local_preflight = client.get(preflight_url, params=selection)
             assert local_preflight.status_code == 200, local_preflight.text
             local_report = local_preflight.json()
             assert {"kind":"FROZEN_TRAINING_CACHE", "count":1} in local_report["cache_references"]
+            assert not any(row.get("kind") == "WEIGHT_DOWNLOAD_AUTHORIZED" for row in local_report["cache_references"])
             assert local_report["cache_reference_state"] == "UNKNOWN"
             assert "VERSION_FROZEN_BY_TASK" in {item["code"] for item in local_report["blockers"]}
             foreign = client.post("/api/projects", json={

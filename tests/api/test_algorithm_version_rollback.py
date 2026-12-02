@@ -243,6 +243,7 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     assert {"kind":"VERSION_WEIGHT_CACHE", "count":1} in references
     assert {"kind":"CROSS_PROJECT_WEIGHT_CACHE", "count":1} in references
     assert {"kind":"DOWNLOAD_LOCK_PRESENT", "count":1} in references
+    assert not any(row.get("kind") in {"WEIGHT_DOWNLOAD_AUTHORIZED", "WEIGHT_DOWNLOAD_UNRESOLVED"} for row in references)
     assert not any(row.get("kind") == "FROZEN_TRAINING_CACHE" for row in references)
     assert all(identity not in preflight.text for identity in (
         other_project, "other-cache-artifact", "other-version", "foreign-matching-weight",

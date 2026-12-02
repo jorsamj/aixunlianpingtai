@@ -593,6 +593,32 @@ def test_retirement_cache_weight_query_counts_only_matching_other_versions(pg, t
     assert foreign.retirement_weight_cache_count(paths) == 0
 
 
+def test_retirement_preflight_distinguishes_postgres_download_authorization_from_expiry(pg):
+    from platform_core.version_retirement_preflight import weight_download_references
+
+    clock = "2026-12-02T00:00:00+00:00"
+    store = PostgresRetirementStore(_repository(pg, "retire-weight-download"), clock=lambda: clock)
+    reservation = store.reserve(
+        algorithm_id="a1", version_id="v3", writer="external_weight", kind="external_weight_download",
+        steps=["download"], owner="weight-download:v3:shared", ttl_seconds=30,
+    )
+    assert reservation["state"] == "ACTIVE"
+
+    def read(version_id, weight_id):
+        rows = store.reservation_list(algorithm_id="a1", unresolved_only=True)
+        return weight_download_references(rows, version_id=version_id, weight_ids=[weight_id], now=clock)
+
+    assert read("v3", "shared") == []
+    store.record_delivery_effect(
+        reservation={**reservation, "version_id":"v3"}, effect_id="download",
+        kind="weight_cache_download", natural_key="v3:shared", request_digest="a" * 64,
+    )
+    assert read("v3", "shared") == [{"kind":"WEIGHT_DOWNLOAD_AUTHORIZED", "count":1}]
+    assert read("v2", "shared") == [] and read("v3", "unrelated") == []
+    clock = "2026-12-02T00:00:30+00:00"
+    assert read("v3", "shared") == [{"kind":"WEIGHT_DOWNLOAD_UNRESOLVED", "count":1}]
+
+
 def test_normal_reservation_completion_requires_token_and_proof(pg):
     repository = _repository(pg, "retire-complete")
     store = PostgresRetirementStore(repository)

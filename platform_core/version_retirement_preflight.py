@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .algorithms import is_trainable_version, resolve_current_version_id
 from .pt_model_inspection import verify_checkpoint_bytes
+from .version_retirement_store import _delivery_effect_log, _parse_ts
 
 EXECUTION_DISABLED = False
 HTTP_409_PROTECTION_ACTIVE = True
@@ -64,6 +65,28 @@ class PartialReferences:
 
     references: Sequence[Mapping[str, Any]]
     reason: str
+
+
+def weight_download_references(reservations, *, version_id: str, weight_ids: Sequence[str], now: str):
+    """Project only durable download authorizations without disclosing request identity."""
+    keys = {f"{version_id}:{weight_id}" for weight_id in weight_ids if weight_id}
+    if not keys:
+        return []
+    instant = _parse_ts(now, field="clock")
+    counts = {"WEIGHT_DOWNLOAD_AUTHORIZED": 0, "WEIGHT_DOWNLOAD_UNRESOLVED": 0}
+    for reservation in reservations:
+        steps = reservation.get("steps") or reservation.get("steps_json") or ()
+        if (reservation["state"] == "RELEASED" or reservation["writer"] != "external_weight"
+                or reservation["kind"] != "external_weight_download" or f"version:{version_id}" not in steps):
+            continue
+        for effect in _delivery_effect_log(reservation).values():
+            if (effect["kind"] != "weight_cache_download" or effect["state"] != "AUTHORIZED"
+                    or effect["natural_key"] not in keys):
+                continue
+            live = (reservation["state"] == "ACTIVE"
+                    and _parse_ts(reservation["expires_at"], field="expires_at") > instant)
+            counts["WEIGHT_DOWNLOAD_AUTHORIZED" if live else "WEIGHT_DOWNLOAD_UNRESOLVED"] += 1
+    return [{"kind": kind, "count": count} for kind, count in counts.items() if count]
 
 
 @dataclass(frozen=True)
