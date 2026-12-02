@@ -1228,18 +1228,27 @@ class ModelArtifactRepository:
         return int(row[0])
 
     def retirement_cache_candidates(self, project_id: str, file_paths: Sequence[str]) -> list[dict[str, Any]]:
-        """Read exact known file references without turning catalog absence into proof."""
+        """Read exact catalog references while keeping other project identities private."""
         paths = tuple(dict.fromkeys(file_paths))
         if not project_id or not paths:
             return []
         with closing(self._connect()) as database:
             rows = database.execute(
-                """SELECT artifact_id, algorithm_id, version_id
-                     FROM model_artifacts
-                    WHERE project_id = ? AND source_path IN (SELECT value FROM json_each(?))
-                    ORDER BY artifact_id""", (project_id, json.dumps(paths)),
+                """WITH matches AS (
+                       SELECT artifact_id, algorithm_id, version_id, project_id
+                         FROM model_artifacts WHERE source_path IN (SELECT value FROM json_each(?))
+                   )
+                   SELECT artifact_id, algorithm_id, version_id, NULL AS other_count
+                     FROM matches WHERE project_id = ?
+                   UNION ALL
+                   SELECT NULL, NULL, NULL, COUNT(*) FROM matches WHERE project_id <> ? HAVING COUNT(*) > 0
+                   ORDER BY artifact_id""", (json.dumps(paths), project_id, project_id),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [
+            {"kind":"CROSS_PROJECT_ARTIFACT", "count":row["other_count"]} if row["other_count"] is not None else
+            {field: row[field] for field in ("artifact_id", "algorithm_id", "version_id")}
+            for row in rows
+        ]
 
 
     def list_external_imports(

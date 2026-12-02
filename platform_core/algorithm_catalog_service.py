@@ -592,17 +592,26 @@ class AlgorithmCatalogService:
             return PartialReferences(observations, "制品仓库无法证明跨存储别名、发布和线上部署的完整对象引用")
 
         def cache(pid, version):
-            root = self.dependencies.data_dir().resolve() / "external_weight_downloads"
-            paths = set()
+            from .external_weight_download import download_lock_location
+
+            data_dir = self.dependencies.data_dir().resolve()
+            root = data_dir / "external_weight_downloads"
+            paths, locks = set(), set()
             for weight in version.get("external_weights") or []:
                 raw = str(weight.get("local_path") or "")
                 if not raw:
                     continue
-                target = (self.dependencies.data_dir() / raw).resolve()
+                target = (data_dir / raw).resolve()
                 if target.is_relative_to(root):
-                    paths.update((raw, str(target)))
+                    relative = target.relative_to(data_dir)
+                    paths.update((raw, str(target), target.as_posix(), str(relative), relative.as_posix()))
+                    lock = download_lock_location(data_dir=data_dir, weight=weight, downloaded_path=target)
+                    if lock is not None and lock.is_file():
+                        locks.add(lock)
             observations = artifacts.retirement_cache_candidates(pid, sorted(paths))
-            return PartialReferences(observations, "下载缓存缺少活跃传输、跨项目 Weight 和冻结快照的完整引用证明")
+            if locks:
+                observations.append({"kind":"DOWNLOAD_LOCK_PRESENT", "count":len(locks)})
+            return PartialReferences(observations, "下载缓存仍缺跨项目 Weight、冻结快照及传输的完整引用证明")
 
         sources = PreflightDependencies(
             read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=artifacts.retirement_version_artifacts,

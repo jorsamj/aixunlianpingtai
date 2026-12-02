@@ -16,6 +16,7 @@ type Blocker = {code:string; message:string; detail?:string};
 type Preflight = {identity:Identity; execution_enabled:false; retirement_version_id:string;
   persisted_current_version_id:string; authoritative_previous_version_id:string;
   artifact_count:number; cache_reference_state:string; preflight_passed:boolean;
+  cache_references?: {kind?:string; count?:number}[];
   active_references:{kind:string; id:string; reason?:string}[];
   shared_object_evidence:unknown[]; exclusive_object_evidence:unknown[]; unknown_object_evidence:unknown[];
   blockers:Blocker[]; warnings:Blocker[];
@@ -78,6 +79,12 @@ onMounted(() => { void refreshPlan(); void refreshStatus(); });
         <p>待退役 {{ plan.retirement_version_id || '待确定' }} · 已查制品 {{ plan.artifact_count }}</p>
         <p>对象引用 · 共享 {{ plan.shared_object_evidence.length }} · 独占 {{ plan.exclusive_object_evidence.length }} · 未知 {{ plan.unknown_object_evidence.length }}</p>
         <p>下载缓存引用 {{ ({UNKNOWN:'未知',NONE:'无',REFERENCED:'有引用'})[plan.cache_reference_state] || '未知' }}</p>
+        <ul v-if="plan.cache_references?.some(item => item.kind)">
+          <template v-for="item in plan.cache_references" :key="item.kind">
+            <li v-if="item.kind === 'CROSS_PROJECT_ARTIFACT'">跨项目制品引用 {{ item.count }}</li>
+            <li v-else-if="item.kind === 'DOWNLOAD_LOCK_PRESENT'">已发现下载锁 {{ item.count }}</li>
+          </template>
+        </ul>
         <p v-if="plan.preflight_passed">预检已通过</p>
         <ul v-if="plan.blockers.length || plan.warnings.length">
           <li v-for="item in [...plan.blockers, ...plan.warnings]" :key="item.code">{{ item.message }} <small>{{ item.code }}</small></li>

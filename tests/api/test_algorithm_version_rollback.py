@@ -148,7 +148,8 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
 
 
 def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_blocked(client, seeded_project):
-    from platform_core.algorithm_repository import open_retirement_mutation_store
+    from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
+    from platform_core.external_weight_download import cache_root, content_identity
     from platform_core.model_artifacts import ModelArtifactRepository
 
     project_id, _ = seeded_project
@@ -158,12 +159,20 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     rows = app_module.list_algorithm_assets(path)
     algorithm = next(row for row in rows if row["id"] == algorithm_id)
     algorithm.update(source_type="EXTERNAL", provider_type="CHANG_LIAN")
-    cache_file = app_module.DATA_DIR / "external_weight_downloads" / "test-cache.bin"
-    cache_file.parent.mkdir(exist_ok=True)
-    cache_file.write_bytes(b"cache-fixture")
+    cache_bytes = b"cache-fixture"
+    digest = hashlib.sha256(cache_bytes).hexdigest()
+    content_key = content_identity(remote_sha256=digest, expected_size=len(cache_bytes))
+    directory = cache_root(data_dir=app_module.DATA_DIR, cache_scope="fixture-connection",
+                           weight_id="cache-weight", content_key=content_key)
+    directory.mkdir(parents=True)
+    cache_file = directory / "weight.onnx"
+    cache_file.write_bytes(cache_bytes)
+    lock = directory / "download.lock"
+    lock.write_text("fixture-held-lock", encoding="utf-8")
     for version in algorithm["versions"]:
         if version["id"] == "v3":
-            version["external_weights"] = [{"weight_id":"cache-weight","local_path":str(cache_file)}]
+            version["external_weights"] = [{"weight_id":"cache-weight", "local_path":str(cache_file),
+                                            "cache_scope":"fixture-connection", "content_key":content_key}]
     save_algorithms(path, rows)
     artifacts = ModelArtifactRepository(app_module.DATA_DIR)
     for version_id in ("v5", "v3"):
@@ -174,6 +183,15 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
             "size_bytes":cache_file.stat().st_size,
         })
         artifacts.patch(f"artifact-{version_id}", storage_source_id="source-fixture", object_key="shared-key")
+    other_project = "independent-" + uuid.uuid4().hex[:8]
+    other_catalog = open_algorithm_repository(app_module.algorithms_file(other_project))
+    other_catalog.create_algorithm({"id":"other-algorithm", "name":"Other project"})
+    other_catalog.attach_version("other-algorithm", {"id":"other-version", "version_no":"1"})
+    artifacts.upsert({
+        "artifact_id":"other-cache-artifact", "project_id":other_project, "algorithm_id":"other-algorithm",
+        "version_id":"other-version", "artifact_kind":"original", "target":"original", "file_name":"weight.onnx",
+        "source_path":cache_file.relative_to(app_module.DATA_DIR).as_posix(), "sha256":digest, "size_bytes":len(cache_bytes),
+    })
 
     base = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}"
     preflight = client.get(base + "/version-retirement/preflight", params={"action":"delete_version", "mode":"confirmed",
@@ -184,7 +202,12 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     assert report["artifact_ids"] == ["artifact-v3"]
     assert report["unknown_object_evidence"][0]["catalog_candidates"] == 1
     assert report["cache_reference_state"] == "UNKNOWN"
-    assert {row["version_id"] for row in report["cache_references"]} == {"v3","v5"}
+    references = report["cache_references"]
+    assert {row["version_id"] for row in references if "version_id" in row} == {"v3","v5"}
+    assert {"kind":"CROSS_PROJECT_ARTIFACT", "count":1} in references
+    assert {"kind":"DOWNLOAD_LOCK_PRESENT", "count":1} in references
+    assert other_project not in preflight.text and "other-cache-artifact" not in preflight.text
+    assert cache_file.read_bytes() == cache_bytes and lock.read_text(encoding="utf-8") == "fixture-held-lock"
     assert client.delete(base + "/versions/v3").status_code == 409
     assert client.post(base + "/versions/v3/rollback", json={"delete_current_version":True,
                                                              "expected_current_version_id":"v5"}).status_code == 409

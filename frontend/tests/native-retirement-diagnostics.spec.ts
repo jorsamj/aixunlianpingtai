@@ -28,6 +28,7 @@ test('external retirement previews both operations and shows original CAS confli
       return route.fulfill({json:{identity:{project_id,algorithm_id},execution_enabled:false,
         retirement_version_id:action === 'rollback' ? 'v5' : 'v4',persisted_current_version_id:'v5',
         authoritative_previous_version_id:'v4',artifact_count:1,cache_reference_state:'UNKNOWN',
+        cache_references:[{kind:'CROSS_PROJECT_ARTIFACT',count:2},{kind:'DOWNLOAD_LOCK_PRESENT',count:1}],
         preflight_passed:false,active_references:[],shared_object_evidence:[],exclusive_object_evidence:[],
         unknown_object_evidence:[{}],blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
     }
@@ -42,6 +43,9 @@ test('external retirement previews both operations and shows original CAS confli
   const dialog = page.getByRole('dialog',{name:'外部版本退役预检'});
   await expect(dialog.getByText('待退役 v4 · 已查制品 1',{exact:true})).toBeVisible();
   await expect(dialog.getByText('部署引用查询失败',{exact:false})).toBeVisible();
+  await expect(dialog.getByText('跨项目制品引用 2',{exact:true})).toBeVisible();
+  await expect(dialog.getByText('已发现下载锁 1',{exact:true})).toBeVisible();
+  await expect(dialog.getByText('下载缓存引用 未知',{exact:true})).toBeVisible();
   await expect(dialog.getByText('远端已退役，本地版本冲突',{exact:false})).toBeVisible();
   await dialog.getByText('相邻版本回退',{exact:true}).click();
   await expect(dialog.getByText('待退役 v5 · 已查制品 1',{exact:true})).toBeVisible();

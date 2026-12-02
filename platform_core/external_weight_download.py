@@ -34,6 +34,7 @@ CHUNK_SIZE = 1024 * 1024
 CHECKPOINT_SCHEMA = 2
 LOCK_STALE_SECONDS = 6 * 60 * 60
 CACHE_LAYOUT_VERSION = 2
+DOWNLOAD_LOCK_NAME = "download.lock"
 
 
 class WeightDownloadError(RuntimeError):
@@ -166,6 +167,18 @@ def legacy_cache_root(*, data_dir: Path | str, weight_id: str) -> Path:
     return Path(data_dir) / "external_weight_downloads" / _segment(weight_id)
 
 
+def download_lock_location(*, data_dir: Path, weight: Mapping[str, Any], downloaded_path: Path) -> Path | None:
+    """Identify the existing transfer lock for a proven current-layout cache path."""
+    scope, weight_id, key = (str(weight.get(field) or "") for field in ("cache_scope", "weight_id", "content_key"))
+    if not (scope and weight_id and key):
+        return None
+    root = cache_root(data_dir=data_dir, cache_scope=scope, weight_id=weight_id, content_key=key)
+    suffix = downloaded_path.suffix
+    if downloaded_path.parent != root or suffix not in ALLOWED_SUFFIXES or downloaded_path.name != f"weight{suffix}":
+        return None
+    return root / DOWNLOAD_LOCK_NAME
+
+
 def _quarantine(path: Path) -> Path:
     """Move corrupt bytes aside; a content-addressed name is never reused by another identity."""
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
@@ -246,7 +259,7 @@ def download_weight(
     part = root / f"weight{suffix}.part"
     checkpoint_path = root / f"weight{suffix}.part.json"
     status_path = root / "status.json"
-    lock_path = root / "download.lock"
+    lock_path = root / DOWNLOAD_LOCK_NAME
     root.mkdir(parents=True, exist_ok=True)
 
     def complete(path: Path, sha: str, size: int, origin: str) -> dict[str, Any]:
