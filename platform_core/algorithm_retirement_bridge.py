@@ -27,7 +27,14 @@ def _conflict(code: str, message: str, detail: str = "") -> PlatformError:
 
 
 def ensure_authority_schema(connection: sqlite3.Connection, *, now: str) -> None:
-    """Add the retirement tables and the per-algorithm revision column."""
+    """Add the retirement tables and the per-algorithm revision column.
+
+    The caller owns the transaction (the authority store opens one so the base
+    schema, the retirement schema and the version marker commit together);
+    ``ensure_schema`` joins it. Nothing is marked complete here - the caller
+    writes the readiness marker only after this returns and the structures are
+    verified.
+    """
     ensure_schema(connection, now=now)
     columns = {
         str(row[1])
@@ -36,6 +43,18 @@ def ensure_authority_schema(connection: sqlite3.Connection, *, now: str) -> None
     if "algorithm_revision" not in columns:
         connection.execute(
             "ALTER TABLE algorithms ADD COLUMN algorithm_revision INTEGER NOT NULL DEFAULT 0"
+        )
+        columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(algorithms)").fetchall()
+        }
+    if "algorithm_revision" not in columns:
+        raise PlatformError(
+            "ALGORITHM_AUTHORITY_SCHEMA_INCOMPLETE",
+            "算法权威库缺少算法级 revision 列",
+            "algorithms.algorithm_revision",
+            "请先完成数据库升级，未完成前不允许退役执行。",
+            409,
         )
 
 

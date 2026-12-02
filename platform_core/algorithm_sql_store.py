@@ -15,7 +15,7 @@ from .errors import PlatformError
 from .performance_diagnostics import connect_sqlite
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 DB_FILENAME = "algorithms.sqlite3"
 BACKUP_FILENAME = "algorithms.json.pre-sql-migration-backup"
 #: Ledger of confirmed external-product deletions plus the durable outbox
@@ -27,6 +27,18 @@ CLEANUP_SCHEMA = """CREATE TABLE IF NOT EXISTS external_algorithm_cleanup (
 ); CREATE UNIQUE INDEX IF NOT EXISTS external_algorithm_cleanup_identity
 ON external_algorithm_cleanup(algorithm_id,product_id) WHERE state<>'CLEANUP_COMPLETED';"""
 _INIT_LOCK_TIMEOUT = 30
+
+
+def _ddl_statements(script: str) -> tuple[str, ...]:
+    """Split one DDL script into the statements that must run transactionally.
+
+    The scripts here contain no semicolons inside literals, so a split on ``;`` is
+    the exact statement list. It exists because ``executescript`` implicitly
+    commits any open transaction, which defeats an all-or-nothing schema upgrade.
+    """
+    return tuple(part.strip() for part in script.split(";") if part.strip())
+
+
 _LEGACY_REMOTE_VERSION_FIELDS = frozenset({
     "external_algo_version_id",
     "external_publish_status",
@@ -77,14 +89,67 @@ class AlgorithmSqlStore:
 
     def _initialization_complete(self, conn: sqlite3.Connection) -> bool:
         try:
-            return (
-                self._meta(conn, "schema_version") == str(SCHEMA_VERSION)
-                and self._meta(conn, "legacy_json_migrated") == "1"
-            )
+            meta = {
+                str(row[0]): str(row[1])
+                for row in conn.execute(
+                    "SELECT key,value FROM algorithm_store_meta "
+                    "WHERE key IN ('schema_version','legacy_json_migrated')"
+                ).fetchall()
+            }
         except sqlite3.OperationalError as error:
             if "no such table" in str(error).lower():
                 return False
             raise
+        version = str(meta.get("schema_version") or "")
+        if version.isdigit() and int(version) > SCHEMA_VERSION:
+            raise PlatformError(
+                "ALGORITHM_STORE_SCHEMA_NEWER_THAN_BUILD",
+                "算法库 schema 版本高于当前构建，已拒绝读写",
+                f"database={version} build={SCHEMA_VERSION}",
+                "请升级本平台后再操作；不支持降级或静默忽略。",
+                409,
+            )
+        if version != str(SCHEMA_VERSION) or meta.get("legacy_json_migrated") != "1":
+            return False
+        # A version string is a claim; the structures are the fact. A schema-4
+        # database written before the retirement domain existed still carried
+        # "schema 4", so readiness must prove the tables, indexes and the
+        # per-algorithm revision column really exist.
+        return not self._missing_structures(conn)
+
+    #: Structures that must exist before a store may be called ready.
+    READY_TABLES = (
+        "algorithm_store_meta", "algorithms", "algorithm_versions",
+        "algorithm_external_analyses", "retirement_meta", "version_retirements",
+        "mutation_reservations",
+    )
+    READY_INDEXES = ("ux_retirement_active_algorithm", "ix_reservation_scope")
+
+    def _missing_structures(self, conn: sqlite3.Connection) -> list[str]:
+        try:
+            names = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type IN ('table','index')"
+                ).fetchall()
+            }
+        except sqlite3.OperationalError:
+            return ["<schema unreadable>"]
+        missing = [name for name in self.READY_TABLES if name not in names]
+        missing.extend(
+            f"index:{name}" for name in self.READY_INDEXES if name not in names
+        )
+        if "algorithms" in names:
+            try:
+                columns = {
+                    str(row[1])
+                    for row in conn.execute("PRAGMA table_info(algorithms)").fetchall()
+                }
+            except sqlite3.OperationalError:
+                columns = set()
+            if "algorithm_revision" not in columns:
+                missing.append("algorithms.algorithm_revision")
+        return missing
 
     def _ready_without_init_lock(self) -> bool:
         """Return ready-state using a short, read-only probe.
@@ -223,44 +288,71 @@ class AlgorithmSqlStore:
                             f"algorithm store requires WAL mode, got {mode}"
                         )
 
-                    self._ensure_schema(conn)
-                    from datetime import datetime, timezone
+                    # One explicit transaction owns every structural change and
+                    # the readiness marker. ``executescript`` is deliberately not
+                    # used: it commits whatever is pending, which is how a failed
+                    # upgrade could leave a database announcing schema N while
+                    # missing the structures the marker promised.
+                    self._begin_initialization(conn)
+                    try:
+                        self._ensure_schema(conn)
+                        from datetime import datetime, timezone
 
-                    from .algorithm_retirement_bridge import ensure_authority_schema
+                        from .algorithm_retirement_bridge import ensure_authority_schema
 
-                    # A5: retirement tables and the per-algorithm revision
-                    # column live in this same database.
-                    ensure_authority_schema(
-                        conn,
-                        now=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                    )
-                    migrated = self._meta(conn, "legacy_json_migrated") == "1"
-                    count = int(
-                        conn.execute("SELECT COUNT(*) FROM algorithms").fetchone()[0]
-                    )
-                    if not migrated and count == 0 and self.json_path.exists():
-                        legacy = self._read_legacy_json()
-                        self._backup_legacy_json()
-                        self._replace_all(
+                        # A5: retirement tables and the per-algorithm revision
+                        # column live in this same database.
+                        ensure_authority_schema(
                             conn,
-                            legacy,
-                            allow_legacy_remote_fields=True,
+                            now=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
                         )
-                        self._set_meta(conn, "legacy_json_migrated", "1")
-                        self._set_meta(
-                            conn,
-                            "legacy_json_sha256",
-                            self._sha256_file(self.json_path),
+                        migrated = self._meta(conn, "legacy_json_migrated") == "1"
+                        count = int(
+                            conn.execute("SELECT COUNT(*) FROM algorithms").fetchone()[0]
                         )
+                        if not migrated and count == 0 and self.json_path.exists():
+                            legacy = self._read_legacy_json()
+                            self._backup_legacy_json()
+                            self._replace_all(
+                                conn,
+                                legacy,
+                                allow_legacy_remote_fields=True,
+                            )
+                            self._set_meta(conn, "legacy_json_migrated", "1")
+                            self._set_meta(
+                                conn,
+                                "legacy_json_sha256",
+                                self._sha256_file(self.json_path),
+                            )
+                        elif not migrated:
+                            self._set_meta(conn, "legacy_json_migrated", "1")
+                        # Prove the structures before claiming the version. A
+                        # failure here rolls the whole initialization back, so a
+                        # restart re-runs it instead of trusting a false marker.
+                        missing = self._missing_structures(conn)
+                        if missing:
+                            raise PlatformError(
+                                "ALGORITHM_STORE_SCHEMA_INCOMPLETE",
+                                "算法库 schema 结构不完整，升级未完成",
+                                ",".join(missing),
+                                "请重新启动服务以完成数据库升级；未完成前不允许算法写入。",
+                                409,
+                            )
                         self._set_meta(conn, "schema_version", str(SCHEMA_VERSION))
-                    elif not migrated:
-                        self._set_meta(conn, "legacy_json_migrated", "1")
-                        self._set_meta(conn, "schema_version", str(SCHEMA_VERSION))
-                    conn.commit()
+                        conn.commit()
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.rollback()
+                        raise
                 except Exception:
                     if conn.in_transaction:
                         conn.rollback()
                     raise
+
+    @staticmethod
+    def _begin_initialization(conn: sqlite3.Connection) -> None:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
 
     def has_verified_training_version_readonly(self, task_id: str, snapshot_id: str, models) -> bool:
         """Attest an already initialized version without migrating legacy data."""
@@ -1738,8 +1830,7 @@ class AlgorithmSqlStore:
         return {"outcome": "updated", "operation": op}
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.executescript(
-            """
+        script = """
             CREATE TABLE IF NOT EXISTS algorithm_store_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -1818,11 +1909,13 @@ class AlgorithmSqlStore:
                     algorithm_id, sort_index, external_analysis_id
                 );
             """
-        )
+        # Statement by statement: ``executescript`` commits the transaction this
+        # initialization opened, which would break the all-or-nothing upgrade.
+        for statement in _ddl_statements(script):
+            conn.execute(statement)
         if self._meta(conn, "algorithm_revision") is None:
             self._set_meta(conn, "algorithm_revision", "0")
         self._repair_missing_training_version_numbers(conn)
-        self._set_meta(conn, "schema_version", str(SCHEMA_VERSION))
 
     def _repair_missing_training_version_numbers(self, conn: sqlite3.Connection) -> None:
         rows = conn.execute(

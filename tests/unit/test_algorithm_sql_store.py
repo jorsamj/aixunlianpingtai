@@ -280,7 +280,7 @@ def test_schema_v1_store_upgrades_indexes_without_rewriting_data(tmp_path: Path)
             ).fetchall()
         }
 
-    assert schema_version == "4"
+    assert schema_version == str(algorithm_sql_store_module.SCHEMA_VERSION)
     assert "idx_algorithms_project_sort" in indexes
     assert "idx_analyses_algorithm_sort" in indexes
     assert reopened.read_one("algorithm-preserved")["name"] == "保留算法"
@@ -342,7 +342,7 @@ def test_schema_v2_backfills_only_durable_timestamp_training_version_numbers(tmp
         schema_version = connection.execute(
             "SELECT value FROM algorithm_store_meta WHERE key='schema_version'"
         ).fetchone()[0]
-    assert schema_version == "4"
+    assert schema_version == str(algorithm_sql_store_module.SCHEMA_VERSION)
 
 
 def test_concurrent_attach_version_keeps_both_versions_after_store_initialization(tmp_path: Path):
