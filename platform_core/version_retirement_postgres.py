@@ -257,6 +257,18 @@ class PostgresRetirementStore:
             )
             return [str(row["operation_id"]) for row in cursor.fetchall()]
 
+    def expired_task_admissions(self, *, after: str, limit: int):
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT operation_id FROM w5_algorithm.version_retirements WHERE project_id=%s AND operation_id>%s"
+                " AND stage='PREPARED' AND gate_state='RETIRING' AND plan->>'contract'=%s"
+                " AND lease_expires_at<=%s::timestamptz AND lease_owner LIKE %s"
+                " ORDER BY operation_id LIMIT %s",
+                (self.project_id, after, PREPARE_CONTRACT, self._now(),
+                 ISOLATED_TASK_OWNER_PREFIX + "%:attempt-1", limit),
+            )
+            return [str(row["operation_id"]) for row in cursor.fetchall()]
+
     # -- gate -------------------------------------------------------------
     def prepare(
         self,

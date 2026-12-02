@@ -70,15 +70,58 @@ class IsolatedVersionRetirementHandler:
                 if existing.project_id != project_id or self._request(existing, artifacts) != request:
                     raise ValueError("existing isolated retirement Task has a different request")
                 return existing
-            if operation["stage"] != "PREPARED" or operation["lease_owner"] != self.lease_owner(task_id, 1):
+            if not self._owns_prepared_admission(operation, task_id):
                 raise ValueError("isolated PREPARED operation is not assigned to this Task")
-            identity = PayloadPublicationIdentity(
-                task_id=task_id, project_id=project_id, kind=TaskKind.EXTERNAL_ALGORITHM_CLEANUP.value,
-                phase="create", expected_ref="", expected_parent_attempt=0, intent=request,
-            )
-            payload = artifacts.prepare_payload_publication(identity, request)
-            return repository.create(TaskRecord.new(task_id, project_id, TaskKind.EXTERNAL_ALGORITHM_CLEANUP,
-                                                    payload.version.payload_ref, self.resource_key), artifacts=artifacts)
+            return self._create_task(repository, artifacts, task_id, project_id, request)
+
+    def _owns_prepared_admission(self, operation, task_id: str) -> bool:
+        return (operation["stage"] == "PREPARED" and operation["gate_state"] == "RETIRING"
+                and operation["lease_owner"] == self.lease_owner(task_id, 1))
+
+    def _create_task(self, repository, artifacts, task_id, project_id, request):
+        identity = PayloadPublicationIdentity(
+            task_id=task_id, project_id=project_id, kind=TaskKind.EXTERNAL_ALGORITHM_CLEANUP.value,
+            phase="create", expected_ref="", expected_parent_attempt=0, intent=request,
+        )
+        payload = artifacts.prepare_payload_publication(identity, request)
+        return repository.create(TaskRecord.new(task_id, project_id, TaskKind.EXTERNAL_ALGORITHM_CLEANUP,
+                                                payload.version.payload_ref, self.resource_key), artifacts=artifacts)
+
+    def recover_pending_admissions(self, repository, artifacts, *, project_id: str, limit: int = 20) -> list[str]:
+        """Restore missing isolated Tasks from expired, first-attempt PREPARED operations."""
+        scoped_project = self.scope.get("project_id") or self.store.project_id
+        if project_id != scoped_project:
+            return []
+        limit = max(1, min(int(limit), 50))
+        recovered = []
+        after = ""
+        while len(recovered) < limit:
+            page = self.store.expired_task_admissions(**self.scope, after=after, limit=limit)
+            if not page:
+                break
+            for operation_id in page:
+                task_id = self.task_id(project_id, operation_id)
+                if repository.get(task_id) is not None:
+                    continue
+                with self._admission_lock(artifacts, task_id):
+                    if repository.get(task_id) is not None or repository.is_deleted(task_id):
+                        continue
+                    try:
+                        operation, _ = self._bound_operation(project_id, operation_id)
+                        if not self._owns_prepared_admission(operation, task_id):
+                            continue
+                        expires = _parse_ts(operation["lease_expires_at"], field="lease_expires_at")
+                        if expires > _parse_ts(self.store._now(), field="clock"):
+                            continue
+                    except (PlatformError, ValueError):
+                        continue
+                    request = {"operation_id": operation_id, "request_fingerprint": operation["request_fingerprint"]}
+                    self._create_task(repository, artifacts, task_id, project_id, request)
+                    recovered.append(task_id)
+                    if len(recovered) == limit:
+                        break
+            after = page[-1]
+        return recovered
 
     def requeue_expired(self, repository, artifacts, *, project_id: str, limit: int = 20) -> list[str]:
         """Requeue partially completed isolated Tasks after their operation lease expires."""

@@ -221,7 +221,10 @@ def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch,
     assert sent == [] and catalog.read_one("a")["current_version_id"] == "v5"
 
 
-@pytest.mark.parametrize("scenario", ["original-operation", "cleanup-readback-unknown", "wrong-fingerprint", "wrong-lease-owner"])
+@pytest.mark.parametrize("scenario", [
+    "original-operation", "cleanup-readback-unknown", "wrong-fingerprint", "wrong-lease-owner", "missing-admission",
+    "deleted-task",
+])
 def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_path, monkeypatch, scenario):
     from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRecord, TaskRepository, TaskStatus
     from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
@@ -264,10 +267,38 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
         tasks.create(TaskRecord.new(task_id, catalog.project_id, TaskKind.EXTERNAL_ALGORITHM_CLEANUP, request.version.payload_ref,
                                     handler.resource_key), artifacts=artifacts)
     else:
+        if scenario == "missing-admission":
+            sealed_refs = []
+
+            def lose_admission(task, **_):
+                sealed_refs.append(task.payload_ref)
+                raise OSError("Task DB write interrupted")
+
+            with monkeypatch.context() as isolated:
+                isolated.setattr(tasks, "create", lose_admission)
+                with pytest.raises(OSError, match="Task DB write interrupted"):
+                    handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id)
+            assert tasks.get(task_id) is None
+            assert handler.recover_pending_admissions(tasks, artifacts, project_id=catalog.project_id) == []
+            clock = "2098-01-01T00:00:00+00:00"
+            assert recover_isolated_retirements(store, scope, owner="scanner", send=send, read=lambda *_:None) == {}
+            assert handler.recover_pending_admissions(tasks, artifacts, project_id=catalog.project_id) == [task_id]
+            assert handler.recover_pending_admissions(tasks, artifacts, project_id=catalog.project_id) == []
+            assert tasks.get(task_id).payload_ref == sealed_refs[0]
+            assert not receipts and not assets.calls
         first = handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id)
         assert handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id) == first
         assert len(tasks.list(project_id=catalog.project_id).items) == 1 and first.task_id == task_id
         assert artifacts.read_payload_version(task_id, first.payload_ref).data["request_fingerprint"] == prepared["request_fingerprint"]
+        if scenario == "deleted-task":
+            assert tasks.request_cancel(task_id).status is TaskStatus.CANCELLED
+            assert tasks.delete_terminal(task_id, project_id=catalog.project_id, kind=TaskKind.EXTERNAL_ALGORITHM_CLEANUP)
+            clock = "2098-01-01T00:00:00+00:00"
+            assert handler.recover_pending_admissions(tasks, artifacts, project_id=catalog.project_id) == []
+            assert tasks.is_deleted(task_id) and tasks.get(task_id) is None
+            assert store.get_operation(**scope, operation_id=operation_id)["stage"] == "PREPARED"
+            assert not receipts and not assets.calls
+            return
     scheduler = Scheduler(tasks, artifacts, "isolated-worker", {TaskKind.EXTERNAL_ALGORITHM_CLEANUP:handler}, set())
     assert scheduler.run_once()
     first = tasks.get(task_id)

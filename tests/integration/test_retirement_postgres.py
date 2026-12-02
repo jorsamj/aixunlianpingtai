@@ -410,7 +410,7 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
     assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
 
 
-@pytest.mark.parametrize("scenario", ["cleanup", "local-cas-conflict", "adapter-takeover", "scheduler"])
+@pytest.mark.parametrize("scenario", ["cleanup", "local-cas-conflict", "adapter-takeover", "scheduler", "missing-admission"])
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, scenario):
     from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
@@ -456,7 +456,8 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     assert preflight["preflight_passed"] is True, preflight["blockers"]
 
     task_id = IsolatedVersionRetirementHandler.task_id(repository.project_id, "svc-op")
-    initial_owner = IsolatedVersionRetirementHandler.lease_owner(task_id, 1) if scenario == "scheduler" else "worker-1"
+    scheduled = scenario in {"scheduler", "missing-admission"}
+    initial_owner = IsolatedVersionRetirementHandler.lease_owner(task_id, 1) if scheduled else "worker-1"
     result = prepare_from_confirmed_preflight_postgres(
         retirement, preflight=preflight, operator="ops", lease_owner=initial_owner,
         operation_id="svc-op", now="2026-12-02T00:00:10+00:00",
@@ -492,18 +493,26 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
         return execute_prepared_retirement(retirement, {}, operation_id="svc-op", owner=owner, token=fence_token,
                                            send=send, read=lambda *_: receipts[0] if receipts else None)
 
-    if scenario == "scheduler":
+    if scheduled:
         from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository, TaskStatus
 
         tasks = TaskRepository(tmp_path / "tasks.sqlite3")
         task_artifacts = ArtifactStore(tmp_path / "task-artifacts")
         handler = IsolatedVersionRetirementHandler(retirement, {}, send=send, read=lambda *_: receipts[0], asset_owner=assets)
+        if scenario == "missing-admission":
+            assert handler.recover_pending_admissions(tasks, task_artifacts, project_id=repository.project_id) == []
+            clock = "2026-12-02T00:02:00+00:00"
+            assert handler.recover_pending_admissions(tasks, task_artifacts, project_id="other") == []
+            assert tasks.get(task_id) is None
+            assert handler.recover_pending_admissions(tasks, task_artifacts, project_id=repository.project_id) == [task_id]
+            assert handler.recover_pending_admissions(tasks, task_artifacts, project_id=repository.project_id) == []
+            assert not receipts and not assets.calls
         admitted = handler.enqueue(tasks, task_artifacts, project_id=repository.project_id, operation_id="svc-op")
         assert admitted.task_id == task_id and admitted.status is TaskStatus.QUEUED
         scheduler = Scheduler(tasks, task_artifacts, "isolated-worker", {TaskKind.EXTERNAL_ALGORITHM_CLEANUP:handler}, set())
         assert scheduler.run_once() and tasks.get(task_id).status is TaskStatus.PARTIAL_SUCCESS
         assert retirement.get_operation(operation_id="svc-op")["stage"] == "REMOTE_RETIRE_UNKNOWN"
-        clock = "2026-12-02T00:02:00+00:00"
+        clock = "2026-12-02T00:04:00+00:00"
         assert recover_isolated_retirements(retirement, {}, owner="scanner", send=send,
                                             read=lambda *_:receipts[0], asset_owner=assets) == {}
         assert handler.requeue_expired(tasks, task_artifacts, project_id=repository.project_id) == [task_id]

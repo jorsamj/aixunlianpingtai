@@ -1381,6 +1381,18 @@ class RetirementStore:
             ).fetchall()
         return [str(row["operation_id"]) for row in rows]
 
+    def expired_task_admissions(self, *, project_id: str, after: str, limit: int):
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT operation_id FROM version_retirements WHERE project_id=? AND operation_id>?"
+                " AND stage='PREPARED' AND gate_state='RETIRING' AND json_extract(plan_json,'$.contract')=?"
+                " AND julianday(lease_expires_at)<=julianday(?) AND lease_owner LIKE ?"
+                " ORDER BY operation_id LIMIT ?",
+                (str(project_id), after, PREPARE_CONTRACT, self._now(),
+                 ISOLATED_TASK_OWNER_PREFIX + "%:attempt-1", limit),
+            ).fetchall()
+        return [str(row["operation_id"]) for row in rows]
+
     @staticmethod
     def _public(row: sqlite3.Row, *, include_internal: bool = True) -> dict[str, Any]:
         value = dict(row)
