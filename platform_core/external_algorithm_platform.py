@@ -1957,44 +1957,57 @@ def sync_external_history(
                 # an imported version never degrades into a plain local model.
                 "model_origin": "external_import",
             }
-            current = existing.get(external_version_id)
-            if current:
-                remote_only = {
-                    key: value for key, value in payload.items()
-                    if key not in {
-                        "training_status", "artifact_verified", "training_eligible",
-                        "external_weights", "external_weight_count",
+            try:
+                current = existing.get(external_version_id)
+                if current:
+                    remote_only = {
+                        key: value for key, value in payload.items()
+                        if key not in {
+                            "training_status", "artifact_verified", "training_eligible",
+                            "external_weights", "external_weight_count",
+                        }
                     }
-                }
-                if str(current.get("source_type") or "").upper() not in {
-                    "EXTERNAL_IMPORT", "EXTERNAL",
-                }:
-                    for key in ("source_type", "name", "version_name", "version_no"):
-                        remote_only.pop(key, None)
-                if not weights_failed:
-                    merged_weights = _merge_remote_weight_state(
-                        weights, current.get("external_weights") or [],
-                        snapshot_complete=not truncated,
+                    if str(current.get("source_type") or "").upper() not in {
+                        "EXTERNAL_IMPORT", "EXTERNAL",
+                    }:
+                        for key in ("source_type", "name", "version_name", "version_no"):
+                            remote_only.pop(key, None)
+                    if not weights_failed:
+                        merged_weights = _merge_remote_weight_state(
+                            weights, current.get("external_weights") or [],
+                            snapshot_complete=not truncated,
+                        )
+                        remote_only["external_weights"] = merged_weights
+                        remote_only["external_weight_count"] = len(merged_weights)
+                        invalidation = _version_qualification_invalidation(
+                            current, merged_weights,
+                        )
+                        if invalidation:
+                            remote_only.update(invalidation)
+                    repository.patch_version(
+                        algorithm_id, str(current.get("id")), remote_only, now=synced_at,
                     )
-                    remote_only["external_weights"] = merged_weights
-                    remote_only["external_weight_count"] = len(merged_weights)
-                    invalidation = _version_qualification_invalidation(
-                        current, merged_weights,
-                    )
-                    if invalidation:
-                        remote_only.update(invalidation)
-                repository.patch_version(
-                    algorithm_id, str(current.get("id")), remote_only, now=synced_at,
-                )
-            else:
-                payload["id"] = _stable_external_id(provider, f"version:{external_version_id}")
-                try:
-                    repository.attach_version(algorithm_id, payload, make_current=False)
-                except PlatformError as error:
-                    if error.code != "ALGORITHM_VERSION_ID_DUPLICATED":
-                        raise
-                    repository.patch_version(algorithm_id, payload["id"], payload, now=synced_at)
-                existing[external_version_id] = {"id": payload["id"]}
+                else:
+                    payload["id"] = _stable_external_id(provider, f"version:{external_version_id}")
+                    try:
+                        repository.attach_version(algorithm_id, payload, make_current=False)
+                    except PlatformError as error:
+                        if error.code != "ALGORITHM_VERSION_ID_DUPLICATED":
+                            raise
+                        repository.patch_version(algorithm_id, payload["id"], payload, now=synced_at)
+                    existing[external_version_id] = {"id": payload["id"]}
+            except PlatformError as error:
+                if error.code not in {"ALGORITHM_VERSION_RETIRED", "RETIREMENT_IN_PROGRESS"}:
+                    raise
+                if error.code == "RETIREMENT_IN_PROGRESS":
+                    counts["history_errors"] += 1
+                # The authority refused this version. Advance the observation
+                # cursor without counting it as an imported version.
+                last_product, last_version = pid, external_version_id
+                if seen_weights >= max_weights:
+                    truncated = True
+                    break
+                continue
             counts["versions"] += 1
             counts["versions_imported"] += 1
             counts["weights_imported"] += len(weights)

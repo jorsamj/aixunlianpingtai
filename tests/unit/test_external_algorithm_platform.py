@@ -2543,6 +2543,60 @@ def test_real_product_http_errors_never_become_empty_success(status, body):
         client.products(status="")
 
 
+def test_history_sync_preserves_surviving_versions_when_retired_version_is_still_listed(tmp_path: Path):
+    import sqlite3
+
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.external_algorithm_platform import mirror_products_to_algorithms, sync_external_history
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    path = tmp_path / "history" / "algorithms.json"
+    products = [{"productId": "p1", "productName": "History product"}]
+    mirror_products_to_algorithms(
+        algorithms_path=path, products=products, categories=[], analyses_by_product={},
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+
+    class HistoryClient:
+        def version_list_by_product(self, product_id):
+            return [{"algoVersionId": f"v{n}", "versionName": f"Version {n}", "versionNo": f"{n}.0.0"}
+                    for n in range(5, 0, -1)]
+
+        def weight_list_by_version(self, version_id):
+            return [{"weightId": f"w-{version_id}", "algoVersionId": version_id}]
+
+    client = HistoryClient()
+    assert sync_external_history(algorithms_path=path, client=client, products=products)["versions_imported"] == 5
+    repository = open_algorithm_repository(path)
+    algorithm = repository.read_all()[0]
+    algorithm_id = algorithm["id"]
+    versions = {row["external_version_id"]: row["id"] for row in algorithm["versions"]}
+    repository.patch_algorithm(algorithm_id, {"current_version_id": versions["v5"]})
+    repository.rollback_version(
+        algorithm_id, versions["v4"], expected_current_version_id=versions["v5"], operation={},
+        now="2026-12-02T00:00:00+00:00", delete_current_version=True,
+    )
+    with sqlite3.connect(repository.db_path) as connection:
+        upsert_tombstone(
+            connection, project_id=repository.project_id, algorithm_id=algorithm_id,
+            version_id=versions["v5"], external_algo_version_id="v5", state="RETIRED",
+            operation_id="test-retirement", now="2026-12-02T00:00:00+00:00",
+        )
+
+    synced = sync_external_history(algorithms_path=path, client=client, products=products)
+    assert synced["versions_imported"] == 4
+    surviving = repository.read_one(algorithm_id)
+    assert surviving["current_version_id"] == versions["v4"]
+    assert {row["external_version_id"] for row in surviving["versions"]} == {"v1", "v2", "v3", "v4"}
+    archived = repository.attach_version_if_current(
+        algorithm_id,
+        {"id": "local-v6", "version_name": "Next local version", "version_no": "6.0.0"},
+        expected_current_version_id=versions["v4"],
+    )
+    assert archived["id"] == "local-v6"
+    assert repository.read_one(algorithm_id)["current_version_id"] == "local-v6"
+
+
 def test_history_sync_imports_versions_and_weights_idempotently(tmp_path: Path):
     from platform_core.external_algorithm_platform import (
         _stable_external_id, mirror_products_to_algorithms, sync_external_history,
