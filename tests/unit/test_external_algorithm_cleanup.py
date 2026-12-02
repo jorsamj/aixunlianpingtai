@@ -190,10 +190,16 @@ def test_recreated_product_has_new_cleanup_cycle_and_old_worker_is_fenced(tmp_pa
 
 def model_fixture(tmp_path, monkeypatch):
     import hashlib
+    from platform_core.algorithm_repository import open_algorithm_repository
     from platform_core.model_artifacts import ModelArtifactService, build_artifact_object_key
     from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
 
-    seed_artifact_owner(tmp_path, "p", "a", "v")
+    catalog = open_algorithm_repository(tmp_path / "projects" / "p" / "algorithms.json")
+    existing = catalog.read_one("a")
+    if existing is None:
+        seed_artifact_owner(tmp_path, "p", "a", "v")
+    else:
+        assert "v" in {version["id"] for version in existing["versions"]}
     service = ModelArtifactService(data_dir=tmp_path, project_dir=lambda p: tmp_path/'projects'/p,
         algorithms_file=lambda p: tmp_path/'projects'/p/'algorithms.json',
         storage_sources_factory=lambda: None, storage_credentials_factory=lambda: None)
