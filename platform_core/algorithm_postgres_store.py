@@ -250,6 +250,23 @@ class PostgresAlgorithmRepository:
             row = cursor.fetchone()
         return bool(row["present"]) if row else False
 
+    def retirement_weight_cache_count(self, paths: Sequence[str], *, excluding: tuple[str, str] | None = None) -> int:
+        """Count exact Weight path bindings from the admitted project catalog."""
+        self._require_configured_admission()
+        self.ensure_ready()
+        with self._read_snapshot() as cursor:
+            cursor.execute(
+                """SELECT COUNT(*) AS total FROM w5_algorithm.algorithm_version v
+                   CROSS JOIN LATERAL jsonb_array_elements(
+                       CASE WHEN jsonb_typeof(v.payload->'external_weights')='array'
+                            THEN v.payload->'external_weights' ELSE '[]'::jsonb END
+                   ) AS w(weight)
+                   WHERE v.project_id=%s AND NOT (v.algorithm_id=%s AND v.id=%s)
+                     AND (w.weight->>'local_path')=ANY(%s)""",
+                (self.project_id, *(excluding or ("", "")), list(paths)),
+            )
+            return int(cursor.fetchone()["total"])
+
     def history_algorithm_payloads(
         self, *, after: str | None = None, limit: int = 200
     ) -> list[tuple[str, dict]]:

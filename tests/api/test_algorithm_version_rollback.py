@@ -147,7 +147,7 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     assert client.get(url + "/status", params={"operation_id":"nonexistent"}).status_code == 404
 
 
-def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_blocked(client, seeded_project):
+def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_blocked(client, seeded_project, monkeypatch):
     from contextlib import closing
     from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
     from platform_core.external_algorithm_publish import ExternalPublicationRepository
@@ -176,6 +176,8 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
         if version["id"] == "v3":
             version["external_weights"] = [{"weight_id":"cache-weight", "local_path":str(cache_file),
                                             "cache_scope":"fixture-connection", "content_key":content_key}]
+        if version["id"] == "v5":
+            version["external_weights"] = [{"weight_id":"same-project-weight", "local_path":str(cache_file)}]
     save_algorithms(path, rows)
     artifacts = ModelArtifactRepository(app_module.DATA_DIR)
     for version_id in ("v5", "v3"):
@@ -189,7 +191,11 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     other_project = "independent-" + uuid.uuid4().hex[:8]
     other_catalog = open_algorithm_repository(app_module.algorithms_file(other_project))
     other_catalog.create_algorithm({"id":"other-algorithm", "name":"Other project"})
-    other_catalog.attach_version("other-algorithm", {"id":"other-version", "version_no":"1"})
+    other_catalog.attach_version("other-algorithm", {"id":"other-version", "version_no":"1", "external_weights":[
+        {"weight_id":"foreign-matching-weight", "local_path":cache_file.relative_to(app_module.DATA_DIR).as_posix()},
+        {"weight_id":"foreign-unrelated-weight", "local_path":str(cache_file.with_name("another.onnx"))},
+    ]})
+    app_module.save_project({"id":other_project, "name":"Independent cache reference"})
     artifacts.upsert({
         "artifact_id":"other-cache-artifact", "project_id":other_project, "algorithm_id":"other-algorithm",
         "version_id":"other-version", "artifact_kind":"original", "target":"original", "file_name":"weight.onnx",
@@ -220,8 +226,9 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     )
 
     base = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}"
-    preflight = client.get(base + "/version-retirement/preflight", params={"action":"delete_version", "mode":"confirmed",
-                                                                             "retirement_version_id":"v3", "expected_current_version_id":"v5"})
+    selection = {"action":"delete_version", "mode":"confirmed", "retirement_version_id":"v3",
+                 "expected_current_version_id":"v5"}
+    preflight = client.get(base + "/version-retirement/preflight", params=selection)
     assert preflight.status_code == 200, preflight.text
     report = preflight.json()
     assert report["retirement_version_id"] == "v3" and report["execution_enabled"] is False
@@ -233,9 +240,30 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     references = report["cache_references"]
     assert {row["version_id"] for row in references if "version_id" in row} == {"v3","v5"}
     assert {"kind":"CROSS_PROJECT_ARTIFACT", "count":1} in references
+    assert {"kind":"VERSION_WEIGHT_CACHE", "count":1} in references
+    assert {"kind":"CROSS_PROJECT_WEIGHT_CACHE", "count":1} in references
     assert {"kind":"DOWNLOAD_LOCK_PRESENT", "count":1} in references
     assert not any(row.get("kind") == "FROZEN_TRAINING_CACHE" for row in references)
-    assert other_project not in preflight.text and "other-cache-artifact" not in preflight.text
+    assert all(identity not in preflight.text for identity in (
+        other_project, "other-cache-artifact", "other-version", "foreign-matching-weight",
+    ))
+    open_catalog = app_module.algorithm_repository
+
+    def unavailable_catalog(pid):
+        if pid == other_project:
+            raise OSError(f"Cannot read catalog {other_project}")
+        return open_catalog(pid)
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(app_module, "algorithm_repository", unavailable_catalog)
+        partial = client.get(base + "/version-retirement/preflight", params=selection)
+    assert partial.status_code == 200 and other_project not in partial.text
+    partial_report = partial.json()
+    assert partial_report["cache_reference_state"] == "UNKNOWN"
+    assert {"kind":"VERSION_WEIGHT_CACHE", "count":1} in partial_report["cache_references"]
+    assert not any(row.get("kind") == "CROSS_PROJECT_WEIGHT_CACHE" for row in partial_report["cache_references"])
+    assert any(item["code"] == "CACHE_EVIDENCE_UNAVAILABLE" and "目录无法核对" in item["detail"]
+               for item in partial_report["blockers"])
     assert cache_file.read_bytes() == cache_bytes and lock.read_text(encoding="utf-8") == "fixture-held-lock"
     assert client.delete(base + "/versions/v3").status_code == 409
     assert client.post(base + "/versions/v3/rollback", json={"delete_current_version":True,

@@ -900,6 +900,23 @@ class AlgorithmSqlStore:
                 return None
         return None if row is None else str(row[0])
 
+    def retirement_weight_cache_count(self, paths: Sequence[str], *, excluding: tuple[str, str] | None = None) -> int | None:
+        """Count exact Weight path bindings without creating or migrating a catalog."""
+        connection = self._readonly_history_connection()
+        if connection is None:
+            return None
+        with closing(connection) as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) FROM algorithm_versions v JOIN algorithms a ON a.id=v.algorithm_id
+                   JOIN json_each(CASE WHEN json_type(v.payload_json, '$.external_weights')='array'
+                                       THEN json_extract(v.payload_json, '$.external_weights') ELSE '[]' END) w
+                   WHERE a.project_id=? AND NOT (v.algorithm_id=? AND v.id=?)
+                     AND CASE WHEN w.type='object' THEN json_extract(w.value, '$.local_path') END
+                         IN (SELECT value FROM json_each(?))""",
+                (self.project_id, *(excluding or ("", "")), json.dumps(paths)),
+            ).fetchone()
+            return int(row[0])
+
     def history_has_versions(self) -> bool | None:
         """True/False when the catalog can be read; None when it proves nothing."""
         connection = self._readonly_history_connection()

@@ -579,6 +579,20 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     assert (assets.root / "historical-evidence").is_file()
     assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
 
+def test_retirement_cache_weight_query_counts_only_matching_other_versions(pg, tmp_path):
+    repository = _repository(pg, "retire-weight-cache", root=tmp_path)
+    paths = ["external_weight_downloads/source/weight/sha/weight.onnx"]
+    for version_id in ("v2", "v3"):
+        repository.patch_version("a1", version_id, {"external_weights":[
+            {"weight_id":"shared", "local_path":paths[0]},
+            {"weight_id":"unrelated", "local_path":paths[0] + ".other"},
+        ]}, now="2026-12-02T00:00:00+00:00")
+    foreign = _repository(pg, "retire-weight-foreign", root=tmp_path)
+    assert repository.retirement_weight_cache_count(paths) == 2
+    assert repository.retirement_weight_cache_count(paths, excluding=("a1", "v3")) == 1
+    assert foreign.retirement_weight_cache_count(paths) == 0
+
+
 def test_normal_reservation_completion_requires_token_and_proof(pg):
     repository = _repository(pg, "retire-complete")
     store = PostgresRetirementStore(repository)

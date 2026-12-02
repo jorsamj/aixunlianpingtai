@@ -51,6 +51,7 @@ class AlgorithmCatalogDependencies:
     now_iso: Callable[..., Any]
     presentation_store: Callable[..., Any]
     project_dir: Callable[..., Any]
+    registered_projects: Callable[..., Any]
     publish_bootstrap_snapshot: Callable[..., Any]
     read_json: Callable[..., Any]
     repository: Callable[..., Any]
@@ -667,13 +668,44 @@ class AlgorithmCatalogService:
                     lock = download_lock_location(data_dir=data_dir, weight=weight, downloaded_path=target)
                     if lock is not None and lock.is_file():
                         locks.add(lock)
-            observations = artifacts.retirement_cache_candidates(pid, sorted(paths))
+            normalized_paths = sorted(paths)
+            observations = artifacts.retirement_cache_candidates(pid, normalized_paths)
+            incomplete_catalog = False
+            if paths:
+                projects = self.dependencies.registered_projects()
+                project_ids = {pid}
+                incomplete_catalog = not isinstance(projects, list)
+                for project in projects if isinstance(projects, list) else ():
+                    registered_id = project.get("id") if isinstance(project, Mapping) else None
+                    if isinstance(registered_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", registered_id):
+                        project_ids.add(registered_id)
+                    else:
+                        incomplete_catalog = True
+                counts = {"VERSION_WEIGHT_CACHE": 0, "CROSS_PROJECT_WEIGHT_CACHE": 0}
+                for catalog_pid in sorted(project_ids):
+                    local = catalog_pid == pid
+                    try:
+                        count = (catalog if local else self.dependencies.repository(catalog_pid)).retirement_weight_cache_count(
+                            normalized_paths, excluding=(algorithm_id, str(version["id"])) if local else None,
+                        )
+                    except Exception:
+                        # Provider errors may include another project's identity.
+                        incomplete_catalog = True
+                        continue
+                    if count is None:
+                        incomplete_catalog = True
+                    else:
+                        counts["VERSION_WEIGHT_CACHE" if local else "CROSS_PROJECT_WEIGHT_CACHE"] += count
+                observations.extend({"kind": kind, "count": count} for kind, count in counts.items() if count)
             if locks:
                 observations.append({"kind":"DOWNLOAD_LOCK_PRESENT", "count":len(locks)})
             _, frozen_cache_count = training_references(pid, version)
             if frozen_cache_count:
                 observations.append({"kind":"FROZEN_TRAINING_CACHE", "count":frozen_cache_count})
-            return PartialReferences(observations, "下载缓存仍缺跨项目 Weight、跨项目及历史冻结快照和传输的完整引用证明")
+            reason = "下载缓存仍缺路径别名、跨项目及历史冻结快照和传输的完整引用证明"
+            if incomplete_catalog:
+                reason += "，部分已登记项目的 Weight 目录无法核对"
+            return PartialReferences(observations, reason)
 
         sources = PreflightDependencies(
             read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=version_artifacts,

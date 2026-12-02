@@ -7864,6 +7864,7 @@ def _algorithm_catalog_service() -> AlgorithmCatalogService:
         now_iso=lambda *args, **kwargs: now_iso(*args, **kwargs),
         presentation_store=lambda *args, **kwargs: algorithm_presentation_store(*args, **kwargs),
         project_dir=lambda *args, **kwargs: project_dir(*args, **kwargs),
+        registered_projects=lambda: read_json(PROJECTS_FILE, None),
         read_json=lambda *args, **kwargs: read_json(*args, **kwargs),
         repository=lambda *args, **kwargs: algorithm_repository(*args, **kwargs),
         secret_store=lambda *args, **kwargs: _v35_secret_store(*args, **kwargs),
