@@ -98,6 +98,10 @@ def checked_retirement_step(row, plan, next_stage, evidence, *, receipts=()):
             or evidence.identity != tuple(row[key] for key in _EXECUTION_IDENTITY)):
         raise PlatformError("RETIREMENT_EXECUTION_EVIDENCE_REQUIRED", "退役阶段需要权威执行证据", next_stage, status_code=409)
     receipt = json.loads(evidence.receipt_json)
+    if next_stage == "REMOTE_SEND_AUTHORIZED" and "isolated_cleanup_inventory" in plan:
+        from .version_retirement_cleanup import require_unique_cleanup_assets
+
+        require_unique_cleanup_assets(plan["isolated_cleanup_inventory"].values())
     if cleanup_step:
         from .version_retirement_cleanup import validate_cleanup_step
 

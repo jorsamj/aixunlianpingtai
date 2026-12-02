@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Mapping, Protocol
+from typing import Iterable, Mapping, Protocol
 
 from .errors import PlatformError
 
@@ -26,6 +26,18 @@ class IsolatedCleanupOwner(Protocol):
 
 def _conflict(code: str, detail: str) -> PlatformError:
     return PlatformError(code, "隔离退役资产证据不足", detail, status_code=409)
+
+
+def require_unique_cleanup_assets(assets: Iterable[Mapping]) -> None:
+    seen = set()
+    for asset in assets:
+        # Local paths have a single live generation across cache and conversion.
+        # OSS can hold several independently addressable versions at one key.
+        identity = (("oss", asset["identity"], asset["generation"]) if asset["kind"] == "oss"
+                    else ("local", asset["identity"]))
+        if identity in seen:
+            raise _conflict("RETIREMENT_ASSET_IDENTITY_DUPLICATE", asset["kind"])
+        seen.add(identity)
 
 
 def cleanup_inventory(value):
@@ -58,6 +70,7 @@ def cleanup_inventory(value):
             if key in assets:
                 raise _conflict("RETIREMENT_ASSET_IDENTITY_DUPLICATE", kind)
             assets[key] = asset
+    require_unique_cleanup_assets(assets.values())
     return dict(sorted(assets.items()))
 
 
@@ -176,6 +189,7 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
     if operation["stage"] == "COMPLETED":
         return operation
     assert_current()
+    require_unique_cleanup_assets(inventory.values())
     if any(asset["kind"] == "oss" and not all(asset.get(field) for field in OSS_LOCATION)
            for asset in inventory.values()):
         raise _conflict("RETIREMENT_CLEANUP_IDENTITY_UNKNOWN", operation_id)

@@ -459,6 +459,39 @@ def test_isolated_conversion_cleanup_rechecks_exact_request_before_sending(tmp_p
     assert cleanup_progress(operation)["authorized_pending"] == int(change != "unknown-before-authorization")
 
 
+@pytest.mark.parametrize("stage", ["PREPARED", "ASSET_CLEANUP_PENDING"])
+def test_isolated_execution_rejects_older_duplicate_cleanup_inventory(tmp_path, monkeypatch, stage):
+    from platform_core import version_retirement_cleanup as cleanup
+    from platform_core.version_retirement_service import execute_prepared_retirement
+
+    catalog = _store(tmp_path)
+    assets = IsolatedAssetFixture(tmp_path / "older-inventory")
+    original = assets.inventory["conversion"][0]
+    assets.inventory["download_cache"].append({**original, "decision":"KEEP_HISTORY"})
+    store = RetirementStore(catalog.db_path)
+    scope = {"project_id":catalog.project_id}
+    sent = []
+    with monkeypatch.context() as older_release:
+        older_release.setattr(cleanup, "require_unique_cleanup_assets", lambda _:None)
+        if stage == "PREPARED":
+            catalog.patch_version("a", "v5", {"external_version_id":"isolated-v5",
+                "external_weights":[{"weight_id":"isolated-w5", "external_version_id":"isolated-v5"}]}, now=utc_now())
+        preflight = _preflight(catalog, cleanup_inventory=lambda *_:assets.inventory)
+        assert preflight["preflight_passed"], preflight["blockers"]
+        prepared = prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="worker")["operation"]
+        drive = {"operation_id":prepared["operation_id"], "owner":"worker", "token":prepared["fence_token"]}
+        if stage == "ASSET_CLEANUP_PENDING":
+            assert execute_prepared_retirement(store, scope, **drive, send=None, read=None)["stage"] == stage
+    with pytest.raises(PlatformError) as blocked:
+        if stage == "PREPARED":
+            execute_prepared_retirement(store, scope, **drive, send=lambda *args:sent.append(args), read=None)
+        else:
+            cleanup.execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+    assert blocked.value.code == "RETIREMENT_ASSET_IDENTITY_DUPLICATE"
+    assert store.get_operation(**scope, operation_id=prepared["operation_id"])["stage"] == stage
+    assert not sent and not assets.calls and (assets.root / "conversion-output").is_file()
+
+
 def _prepare(store: AlgorithmSqlStore, *, with_cleanup: bool = False) -> dict:
     inventory = (lambda *_: {"oss":[], "download_cache":[], "conversion":[]}) if with_cleanup else None
     preflight = _preflight(store, cleanup_inventory=inventory)

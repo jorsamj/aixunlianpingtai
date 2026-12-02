@@ -324,6 +324,38 @@ def test_isolated_cleanup_inventory_agrees_with_catalog_object_evidence(tmp_path
         assert not result["preflight_passed"] and "isolated_cleanup_inventory" not in result
 
 
+@pytest.mark.parametrize("scenario", [
+    "local-across-domains", "local-across-generations", "oss-source-alias", "distinct-oss-generations",
+])
+def test_isolated_preflight_binds_one_decision_per_physical_asset(tmp_path, scenario):
+    item = {"identity":"shared-physical-asset", "generation":"g1", "sha256":"a" * 64,
+            "size_bytes":12, "decision":"KEEP_HISTORY"}
+    other = {**item, "decision":"DELETE_EXCLUSIVE"}
+    inventory = {"oss":[], "download_cache":[], "conversion":[]}
+    if scenario == "local-across-domains":
+        inventory["download_cache"].append(item)
+        inventory["conversion"].append(other)
+    elif scenario == "local-across-generations":
+        inventory["conversion"].extend((item, {**other, "generation":"g2"}))
+    else:
+        address = {"storage_source_id":"s1", "bucket":"bucket", "object_key":"output.rknn"}
+        inventory["oss"].append({**item, **address})
+        if scenario == "oss-source-alias":
+            inventory["oss"].append({**other, **address, "storage_source_id":"s2"})
+        else:
+            inventory["oss"].append({**other, **address, "generation":"g2"})
+
+    repo, _ = _seed(tmp_path, [_version(tmp_path, "v4", "4.0.0"), _version(tmp_path, "v5", "5.0.0")], "v5")
+    result = _run(repo, dep_kwargs={"isolated_cleanup_inventory":lambda *_:inventory})
+    if scenario == "distinct-oss-generations":
+        assert result["preflight_passed"], result["blockers"]
+        assert len(result["isolated_cleanup_inventory"]) == 2
+    else:
+        assert not result["preflight_passed"] and "isolated_cleanup_inventory" not in result
+        assert any(row["code"] == "CLEANUP_INVENTORY_UNAVAILABLE"
+                   and "RETIREMENT_ASSET_IDENTITY_DUPLICATE" in row["detail"] for row in result["blockers"])
+
+
 def test_object_reference_probe_failure_is_unknown(tmp_path):
     artifact = {"artifact_id": "a1", "storage_source_id": "s1", "bucket": "b1",
                 "object_key": "models/onnx"}
