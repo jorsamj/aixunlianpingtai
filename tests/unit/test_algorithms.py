@@ -691,3 +691,28 @@ def test_catalog_index_version_no_never_orders_legacy_versions(tmp_path):
     projected = algorithms_module.project_current_version({"versions": versions})
     assert projected["current_version_id"] == "v5"
     assert projected["current_version_inferred"] is True
+
+
+def test_persisted_pointer_never_infers_from_history():
+    from platform_core.algorithms import persisted_current_version_id, resolve_current_version_id
+    algorithm = {"current_version_id": None, "versions": [
+        {"id": "v4", "version_no": "4.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True, "framework": "ultralytics"},
+    ]}
+    # The projection may infer v4; the CAS identity must stay "no pointer".
+    assert resolve_current_version_id(algorithm) == "v4"
+    assert persisted_current_version_id(algorithm) == ""
+
+
+def test_legacy_task_without_reference_fails_closed_before_archiving():
+    from platform_core.training_tasks import _training_finalization_existing_version
+    algorithm = {"current_version_id": None, "versions": [
+        {"id": "v4", "training_status": "SUCCEEDED", "artifact_verified": True,
+         "trainable": True, "framework": "ultralytics"},
+    ]}
+    import pytest
+    with pytest.raises(RuntimeError, match="TRAINING_CAS_EVIDENCE_MISSING"):
+        _training_finalization_existing_version(
+            algorithm, task_id="new-task", expected_base_version_id="v4",
+            framework="ultralytics", cas_evidence="absent",
+        )

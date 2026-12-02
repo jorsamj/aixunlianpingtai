@@ -77,6 +77,17 @@ def _version_sort_key(version: Mapping[str, Any]) -> tuple:
     return (0, (), raw, str(version.get("finished_at") or version.get("created_at") or ""))
 
 
+def persisted_current_version_id(algorithm: Mapping[str, Any]) -> str:
+    """The stored pointer only. Never inferred from history.
+
+    Concurrent-control identity must be the value the database actually holds:
+    an inferred "latest trainable" version is a read projection, not a commit
+    fence, so using it as the CAS expectation would let a NULL-pointer archive
+    pass for a version that was never the current one.
+    """
+    return str(algorithm.get("current_version_id") or "").strip()
+
+
 def resolve_current_version_id(
     algorithm: Mapping[str, Any],
     *,

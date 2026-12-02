@@ -2900,13 +2900,10 @@ def _training_finalization_existing_version(
             "the archive cannot prove which current version it was based on"
         )
     expected = str(expected_base_version_id or "").strip()
-    current = str(
-        resolve_current_version_id(
-            algorithm,
-            framework=str(framework or "ultralytics").strip().lower(),
-        )
-        or ""
-    )
+    from .algorithms import persisted_current_version_id
+    # The precheck mirrors the authoritative Repository CAS, so it must read the
+    # same fact: the stored pointer, never an inferred latest trainable version.
+    current = persisted_current_version_id(algorithm)
     if expected:
         if current != expected:
             raise RuntimeError(

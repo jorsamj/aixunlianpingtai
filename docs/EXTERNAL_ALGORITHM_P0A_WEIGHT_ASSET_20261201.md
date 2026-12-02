@@ -609,3 +609,15 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
    `PREPARED(fence+epoch) → 二次确认 → REMOTE_RETIRE → 读回 → LOCAL_SWITCH(CAS) → 清理`。
 
 状态：仅设计。**HTTP 409 保持**，未实现任何删除/退役代码。
+
+### 第三轮精确整改（1）：CAS 身份统一到持久化指针（已实现）
+
+- 新增 `algorithms.persisted_current_version_id()`：只读 `algorithm["current_version_id"]`，**不推断**。
+- 创建期：`app.py` 注入的 `current_version_id` 依赖改为 `persisted_current_version_id`，因此
+  `reference_version_id` 记录的是数据库真实指针（NULL 就是 NULL），不再把推断出的 V4 写成 CAS 期望。
+- 归档前检查：`_training_finalization_existing_version()` 改用持久化指针与冻结 reference 比较；
+  最终原子 Repository CAS 仍是权威保护，本检查只是前置一致化。
+- 另一处历史归档入口（`app.py` 旧版 fixed-version 归档）的 `expected_current_version_id` 由
+  `base_version_id` 改为 `reference_version_id`，不再用基座冒充 CAS。
+- 定向：`test_persisted_pointer_never_infers_from_history`、`test_legacy_task_without_reference_fails_closed_before_archiving`；
+  PG 矩阵补 `current=NULL + 历史行存在 + expected=NULL → 成功` 分支；SQLite/相关 **66 passed, 1 skipped**。

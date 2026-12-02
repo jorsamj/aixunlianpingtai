@@ -64,6 +64,7 @@ from platform_core.algorithms import (
     project_current_version,
     resolve_current_version_id,
     rollback_algorithm_version,
+    persisted_current_version_id,
     retry_algorithm_version_cleanup,
     create_algorithm as create_algorithm_asset,
     delete_algorithm as delete_algorithm_asset,
@@ -6931,7 +6932,7 @@ def _explicit_training_split(
 # with the existing owners and are resolved at use time.
 _TRAINING_IDENTITY = TrainingIdentityDependencies(
     list_algorithms=lambda project_id: list_algorithms_internal(project_id),
-    current_version_id=lambda asset_algorithm: resolve_current_version_id(asset_algorithm),
+    current_version_id=lambda asset_algorithm: persisted_current_version_id(asset_algorithm),
     confirmed_iteration_action=lambda asset_algorithm, payload: (
         _validated_training_iteration_action(asset_algorithm, payload)
     ),
@@ -9193,7 +9194,7 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
     try:
         committed = attach_algorithm_version_if_current(
             algorithms_file(project_id), algorithm_id, version,
-            expected_current_version_id=str(job.get("base_version_id") or "").strip() or None,
+            expected_current_version_id=str(job.get("reference_version_id") or "").strip() or None,
         )
     except Exception:
         shutil.rmtree(vd, ignore_errors=True)

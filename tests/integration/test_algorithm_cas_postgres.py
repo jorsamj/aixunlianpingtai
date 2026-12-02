@@ -57,6 +57,12 @@ def test_postgres_pointer_cas_matrix():
     version = {"training_status": "SUCCEEDED", "artifact_verified": True,
                "trainable": True, "framework": "ultralytics"}
 
+    # current=NULL with historical rows present and expected=NULL must succeed:
+    # the pointer, not the rows, is the CAS subject.
+    store.attach_version_if_current("a", {"id": "n0", "task_id": "t0", **version},
+                                    expected_current_version_id=None)
+    assert store.read_one("a")["current_version_id"] == "n0"
+    store.patch_algorithm("a", {"current_version_id": None})
     with pytest.raises(PlatformError):
         store.attach_version_if_current("a", {"id": "n1", "task_id": "t1", **version},
                                         expected_current_version_id="v3")
