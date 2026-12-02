@@ -25,6 +25,13 @@ from .integration_audit import IntegrationAuditRepository, redact
 from .performance_diagnostics import measure
 from .secrets import SecretCredentialStore, secret_ref
 from .algorithm_repository import open_algorithm_repository
+from .external_weight_identity import (
+    WEIGHT_ROLE_CONVERSION,
+    WEIGHT_ROLE_PT,
+    classify_external_weight,
+    visible_pt_weight_ids as _visible_pt_weight_ids,
+    weight_file_suffix,
+)
 from .external_weight_download import (
     WeightDownloadError,
     _sha256_file,
@@ -1539,18 +1546,6 @@ def _merge_remote_weight_state(
 # Role of one remote Weight. The role is decided from the formal file extension
 # contract plus the provider's own compute-platform/chip facts, never from "it
 # looks like a model".
-WEIGHT_ROLE_PT = "pt"
-WEIGHT_ROLE_CONVERSION = "conversion"
-WEIGHT_ROLE_UNPROVEN = "unproven"
-
-# Formats whose delivery target already exists in this platform's conversion /
-# ModelArtifact contract. rockchip additionally requires a proven chip identity.
-WEIGHT_TARGET_BY_SUFFIX: dict[str, tuple[str, str]] = {
-    ".onnx": (WEIGHT_ROLE_CONVERSION, "onnx"),
-    ".rknn": (WEIGHT_ROLE_CONVERSION, "rockchip"),
-    ".bmodel": (WEIGHT_ROLE_CONVERSION, "sophon"),
-    ".om": (WEIGHT_ROLE_CONVERSION, "ascend"),
-}
 # The user-approved automatic download scope. Anything else (pth/pdparams/zip/
 # tar/gz/paddle, unknown suffixes) keeps its metadata and is never fetched by a
 # background pass.
@@ -1598,52 +1593,6 @@ _CONTENT_BOUND_QUALIFICATION = (
 # operator action may retry.
 WEIGHT_DOWNLOAD_MAX_AUTO_ATTEMPTS = 6
 WEIGHT_DOWNLOAD_TASK_LIMIT = 20
-
-
-def weight_file_suffix(weight: Mapping[str, Any]) -> str:
-    return Path(str(weight.get("file_name") or "")).suffix.lower()
-
-
-def classify_external_weight(weight: Mapping[str, Any]) -> Dict[str, Any]:
-    """Return the delivery role/target of one remote Weight, or an explicit gap.
-
-    ``registrable`` means a ModelArtifact can be created with an existing
-    canonical target. A missing chip for an RKNN file, or a format without a
-    canonical target, stays unregistered with an explicit reason instead of a
-    guessed classification.
-    """
-    suffix = weight_file_suffix(weight)
-    chip_code = str(weight.get("chip_code") or "").strip().lower()
-    if suffix == ".pt":
-        return {
-            "role": WEIGHT_ROLE_PT, "suffix": suffix, "artifact_kind": "original",
-            "target": "original", "chip_code": chip_code, "registrable": True,
-            "auto_download": True, "reason": "",
-        }
-    if suffix in WEIGHT_TARGET_BY_SUFFIX:
-        role, target = WEIGHT_TARGET_BY_SUFFIX[suffix]
-        needs_chip = target == "rockchip"
-        registrable = bool(chip_code) or not needs_chip
-        return {
-            "role": role, "suffix": suffix, "artifact_kind": "conversion",
-            "target": target, "chip_code": chip_code, "registrable": registrable,
-            "auto_download": True,
-            "reason": "" if registrable else "CHIP_UNKNOWN",
-        }
-    if suffix == ".engine":
-        # Engine is in the approved download scope but this platform has no
-        # canonical Engine delivery target; keep the bytes and the metadata,
-        # never invent a target or a chip.
-        return {
-            "role": WEIGHT_ROLE_CONVERSION, "suffix": suffix, "artifact_kind": "conversion",
-            "target": "", "chip_code": chip_code, "registrable": False,
-            "auto_download": True, "reason": "TARGET_NOT_IN_CANONICAL_CATALOG",
-        }
-    return {
-        "role": WEIGHT_ROLE_UNPROVEN, "suffix": suffix, "artifact_kind": "",
-        "target": "", "chip_code": chip_code, "registrable": False,
-        "auto_download": False, "reason": "ROLE_NOT_PROVEN",
-    }
 
 
 def external_weight_processing(version: Mapping[str, Any], weight: Mapping[str, Any]) -> tuple[str, str]:
@@ -1747,12 +1696,6 @@ def _version_qualification_invalidation(
             }
         return {}
     return {}
-
-
-def _visible_pt_weight_ids(weights: Iterable[Mapping[str, Any]]) -> list[str]:
-    return sorted({str(row["weight_id"]) for row in weights if isinstance(row, Mapping) and row.get("weight_id")
-                   and str(row.get("remote_visibility") or "").upper() != "UNOBSERVED"
-                   and classify_external_weight(row)["role"] == WEIGHT_ROLE_PT})
 
 
 def _published_local_versions(
@@ -4235,7 +4178,7 @@ class ExternalAlgorithmPlatformService:
                     summary["_failures"] = failures
                     self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
                     if on_progress is not None:
-                        on_progress({**summary, "current_item": key})
+                        on_progress({**summary, "current_item": key, "stage": "weight_checkpointed"})
                     continue
                 storage = str(weight.get("storage_status") or "").upper()
                 if storage == "UPLOADED" or weight.get("asset_status") in {
@@ -4251,7 +4194,7 @@ class ExternalAlgorithmPlatformService:
             summary["_failures"] = failures
             self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
             if on_progress is not None:
-                on_progress({**summary, "current_item": key})
+                on_progress({**summary, "current_item": key, "stage": "weight_checkpointed"})
         processed_uploads = 0
         for entry in uploads:
             if summary["attempted"] >= budget:
@@ -4286,7 +4229,7 @@ class ExternalAlgorithmPlatformService:
             summary["_failures"] = failures
             self._write_weight_checkpoint(checkpoint_path, project_id, results, summary)
             if on_progress is not None:
-                on_progress({**summary, "current_item": key})
+                on_progress({**summary, "current_item": key, "stage": "weight_checkpointed"})
         # The terminal summary must describe the real end state, not the plan this
         # batch started from: a just-downloaded file whose OSS archive failed is
         # not "unconfigured", and a repaired archive is not "failed".

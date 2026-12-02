@@ -1,3 +1,4 @@
+import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -66,7 +67,26 @@ test('unverified uploaded weights remain visible but disabled in first-training 
   assert.match(app, /window\.visibleTrainingTargets429=visibleTargets429/);
   assert.match(app, /m\.source==='preinstalled'/);
   assert.match(app, /id="tr429MotherModelHint"/);
-  assert.match(app, /pending\.map\(m=>`<option[^`]*disabled>/);
-  assert.match(app, /motherModelReason429\(pending\[0\]\)/);
+  const select = {}, hint = {}, config = {};
+  const target = {type:'local',environment_status:'AVAILABLE',base_models:[
+    {value:'pending.pt',model_status:'FOUND',validation_status:'UNVERIFIED',trainable:false},
+    {value:'official.pt',model_status:'FOUND',validation_status:'VERIFIED',trainable:true},
+  ]};
+  const context = {
+    document:{getElementById:id=>id==='tr429MotherModel'?select:hint},
+    window:{TrainingDraftRuntime:{update:({config:next})=>Object.assign(config,next)}},
+    state:{},selectedTarget429:()=>target,cfg429:()=>config,esc:String,
+  };
+  const start = app.indexOf('  function preparedModels429(');
+  const end = app.indexOf('  window.syncTrainingMotherModel429=',start);
+  runInNewContext(app.slice(start,end)+'\nsyncMotherModel429();',context);
+  assert.match(select.innerHTML, /value="pending.pt" disabled>.*等待安全校验/);
+  assert.match(select.innerHTML, /value="official.pt"\s*>.*已就绪/);
+  assert.equal(config.model,'official.pt');
+  target.environment_status='UNAVAILABLE';
+  runInNewContext('syncMotherModel429();',context);
+  assert.match(select.innerHTML, /value="official.pt" disabled>.*本机训练环境尚不可用/);
+  assert.match(hint.textContent, /本机训练环境尚不可用/);
+  assert.equal(config.model,'');
   assert.match(resources, /官方可信 YOLO11n\/s\/m 权重按发布 SHA256 自动校验/);
 });

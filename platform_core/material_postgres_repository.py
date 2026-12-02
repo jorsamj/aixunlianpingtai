@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from functools import wraps
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -27,7 +27,7 @@ from .material_repository import (
     material_postgres_row,
     normalize_material,
 )
-from .material_selection import MaterialFilters
+from .material_selection import MaterialFilters, MaterialSelectionSpec
 from .material_store import MaterialSnapshot
 
 SCHEMA = "w3_material_gt"
@@ -41,6 +41,12 @@ def _lifecycle_fenced(method):
         with material_annotation_lifecycle_fence(self.project_path):
             return method(self, *args, **kwargs)
     return wrapper
+
+
+_ANNOTATION_STATE_SQL = (
+    "COALESCE(NULLIF(m.payload->>'annotation_state', ''), NULLIF(m.payload->>'annotation_status', ''), "
+    "CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END)"
+)
 
 
 class PostgresMaterialRepository:
@@ -143,6 +149,9 @@ class PostgresMaterialRepository:
         if selected.annotated is not None:
             clauses.append("m.annotated=%s")
             params.append(int(selected.annotated))
+        if selected.dataset_id:
+            clauses.append("COALESCE(NULLIF(m.payload->>'dataset_id',''),'default') = %s")
+            params.append(selected.dataset_id)
         if selected.source_batch_id:
             if selected.source_batch_image_ids:
                 clauses.append("(m.payload->>'import_batch_id'=%s OR m.id = ANY(%s))")
@@ -171,18 +180,103 @@ class PostgresMaterialRepository:
                 clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_annotation_scope s WHERE s.project_id=m.project_id AND s.material_id=m.id AND s.label_code = ANY(%s))")
                 params.append(list(selected.partial_labels))
         elif selected.annotation_state:
-            clauses.append("COALESCE(m.payload->>'annotation_state', m.payload->>'annotation_status', CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END)=%s")
+            clauses.append(f"{_ANNOTATION_STATE_SQL}=%s")
             params.append(selected.annotation_state)
         if selected.labels:
             clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_label ml WHERE ml.project_id=m.project_id AND ml.material_id=m.id AND ml.label_code = ANY(%s))")
             params.append(list(selected.labels))
         return clauses, params
 
+    def annotation_counts(self, filters: MaterialFilters) -> dict[str, int]:
+        clauses, params = self._filters(filters)
+        states = ("annotated", "unannotated", "confirmed_empty")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) AS total, "
+                + ", ".join(f"COUNT(CASE WHEN state = '{state}' THEN 1 END) AS {state}" for state in states)
+                + f" FROM (SELECT {_ANNOTATION_STATE_SQL} AS state FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)}) annotated_rows",
+                params,
+            )
+            row = cursor.fetchone()
+        return {**dict(row), "unknown": row["total"] - sum(row[state] for state in states)}
+
     def count_filtered(self, filters: MaterialFilters | Mapping[str, Any] | None = None) -> int:
         clauses, params = self._filters(filters)
         with closing(self._connect()) as connection, connection.cursor() as cursor:
             cursor.execute(f"SELECT COUNT(*) AS total FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)}", params)
             return int(cursor.fetchone()["total"])
+
+    def read_catalog_page(self, filters, *, cursor=None, page=None, limit=100):
+        from .material_repository import MaterialPage, _decode_cursor, _encode_cursor
+
+        if page is not None and cursor:
+            raise ValueError("page and cursor cannot be used together")
+        clauses, params = self._filters(filters)
+        with closing(self._connect()) as connection, connection.cursor() as reader:
+            reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            reader.execute(f"SELECT COUNT(*) AS total FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)}", params)
+            total = int(reader.fetchone()["total"])
+            pages = max(1, (total + limit - 1) // limit)
+            if page is not None and not 1 <= page <= pages:
+                raise ValueError(f"page {page} exceeds total_pages {pages}")
+            if cursor:
+                timestamp, image_id = _decode_cursor(cursor)
+                clauses.append("(m.created_at, m.id) > (%s, %s)")
+                params.extend([timestamp, image_id])
+            reader.execute(
+                f"SELECT m.* FROM {SCHEMA}.material m WHERE {' AND '.join(clauses)} "
+                "ORDER BY m.created_at, m.id LIMIT %s OFFSET %s",
+                [*params, limit + 1, ((page or 1) - 1) * limit],
+            )
+            rows = reader.fetchall()
+        visible = rows[:limit]
+        next_cursor = _encode_cursor(str(visible[-1]["created_at"]), str(visible[-1]["id"])) if len(rows) > limit else None
+        return MaterialPage([material_from_postgres(row) for row in visible], next_cursor, total)
+
+    @contextmanager
+    def _clean_selection_snapshot(self, selection: MaterialSelectionSpec):
+        clauses, params = self._filters(selection.filters)
+        if selection.image_ids:
+            clauses.append("m.id = ANY(%s)")
+            params.append(list(selection.image_ids))
+        if selection.excluded_image_ids:
+            clauses.append("NOT (m.id = ANY(%s))")
+            params.append(list(selection.excluded_image_ids))
+        with closing(self._connect()) as connection, connection.cursor() as reader:
+            reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            reader.execute(
+                f"SELECT revision FROM {SCHEMA}.store_revision WHERE project_id=%s AND store='materials'",
+                (self.project_id,),
+            )
+            revision = int((reader.fetchone() or {}).get("revision") or 0)
+            existing_selected = 0
+            if selection.image_ids:
+                reader.execute(
+                    f"SELECT COUNT(*) AS total FROM {SCHEMA}.material WHERE project_id=%s AND id = ANY(%s)",
+                    (self.project_id, list(selection.image_ids)),
+                )
+                existing_selected = int(reader.fetchone()["total"])
+            yield connection, revision, existing_selected, " AND ".join(clauses), params
+
+    def clean_selection_summary(self, selection: MaterialSelectionSpec):
+        with self._clean_selection_snapshot(selection) as (connection, revision, existing, where, params):
+            with connection.cursor() as reader:
+                reader.execute(
+                    f"SELECT storage_source_id, storage_type, COUNT(*) AS total, "
+                    "COUNT(CASE WHEN trim(object_key)='' OR length(trim(COALESCE(content_sha256,'')))<>64 "
+                    "OR size_bytes<=0 OR size_bytes IS NULL THEN 1 END) AS incomplete "
+                    f"FROM {SCHEMA}.material m WHERE {where} GROUP BY storage_source_id, storage_type",
+                    params,
+                )
+                sources = reader.fetchall()
+        return revision, existing, sum(row["total"] for row in sources), sum(row["incomplete"] for row in sources), sources
+
+    @contextmanager
+    def clean_selection_members(self, selection: MaterialSelectionSpec):
+        with self._clean_selection_snapshot(selection) as (connection, revision, existing, where, params):
+            with connection.cursor(name="clean_selection_members") as reader:
+                reader.execute(f"SELECT m.id FROM {SCHEMA}.material m WHERE {where} ORDER BY m.id", params)
+                yield revision, existing, ((str(row["id"]),) for row in reader)
 
     def list_page(self, filters: MaterialFilters | Mapping[str, Any] | None = None, *, offset: int = 0, limit: int = 60, **legacy: Any) -> list[dict[str, Any]]:
         clauses, params = self._filters(filters, **legacy)
@@ -280,6 +374,12 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return persisted
+
+    def patch_many(self, image_ids, patch, *, batch_size=500):
+        ids = tuple(dict.fromkeys(str(image_id) for image_id in image_ids))
+        bounded = min(max(int(batch_size), 1), 500)
+        for offset in range(0, len(ids), bounded):
+            self.patch({image_id: patch for image_id in ids[offset:offset + bounded]})
 
     @_lifecycle_fenced
     def patch(self, patches: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:

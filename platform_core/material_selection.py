@@ -39,6 +39,7 @@ class MaterialFilters:
     annotated: bool | None = None
     annotation_state: str | None = None
     partial_labels: tuple[str, ...] = ()
+    dataset_id: str | None = None
     source_batch_id: str | None = None
     source_batch_image_ids: tuple[str, ...] = ()
     quality_status: str | None = None
@@ -61,6 +62,9 @@ class MaterialFilters:
         for field_name in ("processing_status", "split", "annotation_state"):
             value = getattr(self, field_name)
             object.__setattr__(self, field_name, str(value).strip().lower() if value is not None and str(value).strip() else None)
+        if self.annotation_state == "all":
+            object.__setattr__(self, "annotation_state", None)
+        object.__setattr__(self, 'dataset_id', str(self.dataset_id or '').strip() or None)
         object.__setattr__(self, 'source_batch_id', str(self.source_batch_id).strip() if self.source_batch_id else None)
         if self.quality_status not in (None, '', 'pending_decision', 'processed', 'issue'):
             raise ValueError('invalid quality_status')
@@ -94,7 +98,7 @@ class MaterialFilters:
             "annotated": self.annotated,
             "annotation_state": self.annotation_state,
             **({"partial_labels": list(self.partial_labels)} if self.partial_labels else {}),
-            **{key:getattr(self,key) for key in ('source_batch_id','quality_status','created_from','created_to') if getattr(self,key)},
+            **{key:getattr(self,key) for key in ('dataset_id','source_batch_id','quality_status','created_from','created_to') if getattr(self,key)},
         }
 
 

@@ -29,6 +29,7 @@ from .material_repository import (
     MaterialTaskInputConflictError,
     MaterialRepository,
     material_annotation_lifecycle_fence,
+    open_material_repository,
 )
 from .material_repository_batch import _transform_many
 from .online_feedback import OnlineFeedbackRepository
@@ -372,17 +373,23 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
 
 def estimate_batch(project_id, materials, payload, *, repository=None, artifacts=None, actor=None, project=None):
     operation, selection, options = parse_request(payload)
-    with closing(materials._connect()) as database:
-        database.execute("BEGIN")
-        revision = materials._revision(database)
-        if selection.scope is SelectionScope.FILTERED:
-            clauses, params = _predicate(materials, selection)
-            where = " WHERE " + " AND ".join(clauses) if clauses else ""
-            count = int(database.execute("SELECT COUNT(*) FROM materials m" + where, params).fetchone()[0])
-        else:
-            count = _explicit_selection_count(
-                database, selection.image_ids, materials, selection.filters,
-            )
+    clean_summary = getattr(materials, "clean_selection_summary", None) if operation is BatchOperation.CLEAN else None
+    if clean_summary is not None:
+        revision, existing, count, _, _ = clean_summary(selection)
+        if selection.image_ids and existing != len(selection.image_ids):
+            raise BatchRequestError("MATERIAL_SELECTION_CHANGED", "selected materials are missing; re-estimate before confirming", 409)
+    else:
+        with closing(materials._connect()) as database:
+            database.execute("BEGIN")
+            revision = materials._revision(database)
+            if selection.scope is SelectionScope.FILTERED:
+                clauses, params = _predicate(materials, selection)
+                where = " WHERE " + " AND ".join(clauses) if clauses else ""
+                count = int(database.execute("SELECT COUNT(*) FROM materials m" + where, params).fetchone()[0])
+            else:
+                count = _explicit_selection_count(
+                    database, selection.image_ids, materials, selection.filters,
+                )
     confirmed_selection = replace(selection, repository_revision=revision)
     result = {"operation": operation.value, "count": count, "total": count,
               "repository_revision": revision, "revision": revision,
@@ -538,61 +545,83 @@ def prepare_batch(project_id, materials, artifacts, payload, *, task_id=None, as
                 artifacts.atomic_write_json(task_id, CHECKPOINT_REF, manifest.summary())
                 return TaskRecord.new(task_id, project_id, TaskKind.MATERIAL_BATCH, "request.json",
                     f"materials:{project_id}", required_capabilities=required_capabilities)
-        with closing(materials._connect()) as database:
-            database.execute("ATTACH DATABASE ? AS batch_selection", (str(selection_path),))
-            database.execute("PRAGMA batch_selection.synchronous=FULL")
-            database.execute("BEGIN IMMEDIATE")
-            if materials._revision(database) != selection.repository_revision:
-                raise BatchRequestError("MATERIAL_REVISION_CHANGED", "material repository changed; re-estimate before confirming", 409)
-            if selection.scope is SelectionScope.FILTERED:
-                clauses, params = _predicate(materials, selection)
-                where = " WHERE " + " AND ".join(clauses) if clauses else ""
-                inserted = database.execute(
-                    "INSERT INTO batch_selection.selection(image_id) SELECT m.id FROM main.materials m" + where,
-                    params,
-                ).rowcount
-                if selection.excluded_image_ids and inserted == 0:
-                    raise BatchRequestError("MATERIAL_SELECTION_EMPTY", "当前范围没有可处理素材", 409)
-            else:
-                database.executemany(
-                    "INSERT INTO batch_selection.selection(image_id) VALUES (?)",
-                    ((str(image_id),) for image_id in selection.image_ids),
-                )
-                inserted = int(database.execute(
-                    "SELECT COUNT(*) FROM batch_selection.selection s "
-                    "JOIN main.materials m ON m.id=s.image_id"
-                ).fetchone()[0])
-                if inserted != len(selection.image_ids):
-                    raise BatchRequestError("MATERIAL_SELECTION_CHANGED", "selected materials are missing; re-estimate before confirming", 409)
-                clauses, params = materials._filters(selection.filters)
-                if clauses:
-                    database.execute(
-                        "DELETE FROM batch_selection.selection WHERE image_id NOT IN ("
-                        "SELECT m.id FROM main.materials m WHERE " + " AND ".join(clauses) + ")",
+        clean_members = getattr(materials, "clean_selection_members", None) if operation is BatchOperation.CLEAN else None
+        if clean_members is not None:
+            with clean_members(selection) as (revision, existing, member_rows), closing(BatchSelection(selection_path)) as manifest:
+                if revision != selection.repository_revision or (selection.image_ids and existing != len(selection.image_ids)):
+                    raise BatchRequestError("MATERIAL_REVISION_CHANGED", "material repository changed; re-estimate before confirming", 409)
+                database = manifest.database
+                database.execute("BEGIN IMMEDIATE")
+                # A previous writer may have committed the manifest before publishing its request.
+                if manifest.frozen():
+                    stored = database.execute("SELECT value FROM meta WHERE key='clean_request_digest'").fetchone()
+                    if not stored or stored[0] != _request_digest(request_payload):
+                        raise BatchRequestError("BATCH_TASK_ID_CONFLICT", "清洗请求与冻结范围不一致", 409)
+                else:
+                    inserted = database.executemany("INSERT INTO selection(image_id) VALUES (?)", member_rows).rowcount
+                    if not inserted:
+                        raise BatchRequestError("MATERIAL_SELECTION_EMPTY", "当前范围没有可处理素材", 409)
+                    database.executemany("INSERT INTO meta(key,value) VALUES (?,?)", (
+                        ("frozen", utc_now()), ("repository_revision", str(revision)),
+                        ("clean_request_digest", _request_digest(request_payload)),
+                    ))
+                database.commit()
+        else:
+            with closing(materials._connect()) as database:
+                database.execute("ATTACH DATABASE ? AS batch_selection", (str(selection_path),))
+                database.execute("PRAGMA batch_selection.synchronous=FULL")
+                database.execute("BEGIN IMMEDIATE")
+                if materials._revision(database) != selection.repository_revision:
+                    raise BatchRequestError("MATERIAL_REVISION_CHANGED", "material repository changed; re-estimate before confirming", 409)
+                if selection.scope is SelectionScope.FILTERED:
+                    clauses, params = _predicate(materials, selection)
+                    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+                    inserted = database.execute(
+                        "INSERT INTO batch_selection.selection(image_id) SELECT m.id FROM main.materials m" + where,
                         params,
+                    ).rowcount
+                    if selection.excluded_image_ids and inserted == 0:
+                        raise BatchRequestError("MATERIAL_SELECTION_EMPTY", "当前范围没有可处理素材", 409)
+                else:
+                    database.executemany(
+                        "INSERT INTO batch_selection.selection(image_id) VALUES (?)",
+                        ((str(image_id),) for image_id in selection.image_ids),
                     )
                     inserted = int(database.execute(
-                        "SELECT COUNT(*) FROM batch_selection.selection"
+                        "SELECT COUNT(*) FROM batch_selection.selection s "
+                        "JOIN main.materials m ON m.id=s.image_id"
                     ).fetchone()[0])
-            if operation in ASSIGNMENT_OPERATIONS:
-                if not inserted:
-                    raise BatchRequestError("MATERIAL_SELECTION_EMPTY", "当前范围没有可处理素材", 409)
-                field, default = ("dataset_id", "default") if operation is BatchOperation.MOVE_DATASET else ("split", "unassigned")
-                database.execute(
-                    "INSERT INTO batch_selection.assignment_evidence "
-                    "SELECT m.id,m.storage_source_id,m.object_key,m.content_sha256,m.size_bytes,m.etag,m.created_at,"
-                    "COALESCE(NULLIF(json_extract(m.payload_json,'$.dataset_id'),''),'default'),"
-                    "COALESCE(NULLIF(json_extract(m.payload_json,?),''),?) "
-                    "FROM batch_selection.selection s JOIN main.materials m ON m.id=s.image_id",
-                    (f"$.{field}", default),
+                    if inserted != len(selection.image_ids):
+                        raise BatchRequestError("MATERIAL_SELECTION_CHANGED", "selected materials are missing; re-estimate before confirming", 409)
+                    clauses, params = materials._filters(selection.filters)
+                    if clauses:
+                        database.execute(
+                            "DELETE FROM batch_selection.selection WHERE image_id NOT IN ("
+                            "SELECT m.id FROM main.materials m WHERE " + " AND ".join(clauses) + ")",
+                            params,
+                        )
+                        inserted = int(database.execute(
+                            "SELECT COUNT(*) FROM batch_selection.selection"
+                        ).fetchone()[0])
+                if operation in ASSIGNMENT_OPERATIONS:
+                    if not inserted:
+                        raise BatchRequestError("MATERIAL_SELECTION_EMPTY", "当前范围没有可处理素材", 409)
+                    field, default = ("dataset_id", "default") if operation is BatchOperation.MOVE_DATASET else ("split", "unassigned")
+                    database.execute(
+                        "INSERT INTO batch_selection.assignment_evidence "
+                        "SELECT m.id,m.storage_source_id,m.object_key,m.content_sha256,m.size_bytes,m.etag,m.created_at,"
+                        "COALESCE(NULLIF(json_extract(m.payload_json,'$.dataset_id'),''),'default'),"
+                        "COALESCE(NULLIF(json_extract(m.payload_json,?),''),?) "
+                        "FROM batch_selection.selection s JOIN main.materials m ON m.id=s.image_id",
+                        (f"$.{field}", default),
+                    )
+                    database.execute("INSERT INTO batch_selection.meta VALUES ('assignment_request_digest',?)",
+                        (_request_digest(request_payload),))
+                database.executemany(
+                    "INSERT INTO batch_selection.meta(key,value) VALUES (?,?)",
+                    (("frozen", utc_now()), ("repository_revision", str(selection.repository_revision))),
                 )
-                database.execute("INSERT INTO batch_selection.meta VALUES ('assignment_request_digest',?)",
-                    (_request_digest(request_payload),))
-            database.executemany(
-                "INSERT INTO batch_selection.meta(key,value) VALUES (?,?)",
-                (("frozen", utc_now()), ("repository_revision", str(selection.repository_revision))),
-            )
-            database.commit()
+                database.commit()
         artifacts.atomic_write_json(task_id, "request.json", request_payload)
         with closing(BatchSelection(selection_path)) as manifest:
             artifacts.atomic_write_json(task_id, CHECKPOINT_REF, manifest.summary())
@@ -2840,7 +2869,7 @@ class MaterialBatchHandler:
         project_path = (projects_root / project).resolve()
         if project_path.parent != projects_root:
             raise ValueError('project id escaped projects root')
-        materials = MaterialRepository(project_path)
+        materials = open_material_repository(project_path) if operation is BatchOperation.CLEAN else MaterialRepository(project_path)
         confirmed_revision = manifest.database.execute("SELECT value FROM meta WHERE key='repository_revision'").fetchone()
         if not manifest.frozen() or confirmed_revision is None or confirmed_revision[0] != str(selection.repository_revision):
             raise BatchRequestError("BATCH_SELECTION_NOT_FROZEN", "batch has no confirmed immutable selection; create and confirm a new batch", 409)

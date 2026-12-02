@@ -76,7 +76,7 @@ jobs:
           # conversion-catalog reference projection reaches through its provider
           # boundary; the focused job must not need the whole application stack.
           python -m pip install --disable-pip-version-check \
-            pytest "psycopg[binary]" filelock psutil
+            pytest "psycopg[binary]" filelock psutil requests fastapi
       - name: Prove the service container is the real server
         run: |
           python - <<'PY'

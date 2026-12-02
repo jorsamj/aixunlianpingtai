@@ -451,6 +451,13 @@ def controlled_material_write_fence(function):
     return fenced
 
 
+_ANNOTATION_STATE_SQL = (
+    "COALESCE(NULLIF(json_extract(m.payload_json, '$.annotation_state'), ''), "
+    "NULLIF(json_extract(m.payload_json, '$.annotation_status'), ''), "
+    "CASE WHEN m.annotated <> 0 THEN 'annotated' ELSE 'unannotated' END)"
+)
+
+
 class MaterialRepository:
     @classmethod
     def open_readonly(cls, project_path: str | Path):
@@ -1424,6 +1431,9 @@ class MaterialRepository:
         if selected.annotated is not None:
             clauses.append("m.annotated = ?")
             params.append(int(selected.annotated))
+        if selected.dataset_id:
+            clauses.append("COALESCE(NULLIF(json_extract(m.payload_json,'$.dataset_id'),''),'default') = ?")
+            params.append(selected.dataset_id)
         if selected.source_batch_id:
             if selected.source_batch_image_ids:
                 clauses.append("(json_extract(m.payload_json,'$.import_batch_id') = ? OR m.id IN (SELECT value FROM json_each(?)))")
@@ -1455,11 +1465,7 @@ class MaterialRepository:
             else:
                 clauses.append("0")
         elif selected.annotation_state:
-            clauses.append(
-                "COALESCE(json_extract(m.payload_json, '$.annotation_state'), "
-                "json_extract(m.payload_json, '$.annotation_status'), "
-                "CASE WHEN m.annotated <> 0 THEN 'annotated' ELSE 'unannotated' END) = ?"
-            )
+            clauses.append(f"{_ANNOTATION_STATE_SQL} = ?")
             params.append(selected.annotation_state)
         if selected.labels:
             placeholders = ",".join("?" for _ in selected.labels)
@@ -1487,6 +1493,19 @@ class MaterialRepository:
         """Reuse the revision-keyed material counters for F5/bootstrap summaries."""
         counts = self.processing_status_counts()
         return {key: counts[key] for key in ("total", "annotated", "boxes", "revision")}
+
+    def annotation_counts(self, filters: MaterialFilters) -> dict[str, int]:
+        clauses, params = self._filters(filters)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        states = ("annotated", "unannotated", "confirmed_empty")
+        with closing(self._connect()) as database:
+            row = database.execute(
+                "SELECT COUNT(*) AS total, "
+                + ", ".join(f"COUNT(CASE WHEN state = '{state}' THEN 1 END) AS {state}" for state in states)
+                + f" FROM (SELECT {_ANNOTATION_STATE_SQL} AS state FROM materials m{where}) annotated_rows",
+                params,
+            ).fetchone()
+        return {**dict(row), "unknown": row["total"] - sum(row[state] for state in states)}
 
     def count_filtered(self, filters: MaterialFilters | Mapping[str, Any] | None = None) -> int:
         clauses, params = self._filters(filters)
@@ -1618,7 +1637,7 @@ class MaterialRepository:
         split: str | None = None, annotation_state: str | None = None, partial_labels: Sequence[str] = (),
         sort_order: str = "oldest",
         source_batch_id: str | None = None, source_batch_image_ids: Sequence[str] = (), quality_status: str | None = None,
-        created_from: str | None = None, created_to: str | None = None,
+        created_from: str | None = None, created_to: str | None = None, dataset_id: str | None = None,
     ) -> MaterialPage:
         if sort_order not in ("oldest", "newest"):
             raise ValueError("sort_order must be oldest or newest")
@@ -1627,7 +1646,7 @@ class MaterialRepository:
         if page is not None and cursor:
             raise ValueError("page and cursor cannot be used together")
         filter_values = MaterialFilters(
-            query=query, storage_source_ids=tuple(storage_source_ids or ()),
+            query=query, dataset_id=dataset_id, storage_source_ids=tuple(storage_source_ids or ()),
             processing_status=processing_status, split=split, labels=tuple(labels or ()),
             annotated=annotated, annotation_state=annotation_state, partial_labels=partial_labels,
             source_batch_id=source_batch_id,source_batch_image_ids=tuple(source_batch_image_ids),quality_status=quality_status,created_from=created_from,created_to=created_to,

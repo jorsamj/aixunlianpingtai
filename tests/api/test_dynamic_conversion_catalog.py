@@ -661,8 +661,9 @@ def test_version_history_paginates_its_full_legacy_scope_without_global_truncati
         (root/'job.json').write_text(json.dumps({'id':str(index),'status':'done','source_meta':{'algorithm_id':'a','version_id':'old'},
             'target':'onnx','created_at':'2026-10-28T10:00:00Z','params':{'csc':{'preset':'bt709_full'}} if index<5 else {},
             'execution_evidence':{'csc':{'applied':False,'device_observed':'unknown'}},'outputs':[]}))
-    result=api.v423_version_deployments('p','a','old',page=2,page_size=2,csc='bt709_full')
+    result=api.v423_version_deployments('p','a','old',page=2,page_size=2,csc='bt709_full',import_page=3,import_page_size=1)
     assert result['total']==5 and result['total_pages']==3 and len(result['items'])==2
+    assert result['external_imports']['page']==3 and result['external_imports']['page_size']==1
     assert calls==[('p','a',True)]
     assert result['version']['stored_path']=='/safe/source.onnx'
     assert result['version']['size_mb']==2.5

@@ -157,12 +157,14 @@ function cleanFilters(filters = {}, annotationState = 'all') {
   if (sources.length) result.storage_source_ids = sources;
   if (processing) result.processing_status = processing;
   if (split) result.split = split;
+  const datasetId = String(filters.dataset_id || '').trim();
+  if (datasetId) result.dataset_id = datasetId;
   if (annotationState && annotationState !== 'all') result.annotation_state = annotationState;
   return result;
 }
 
 export function cleanScopeRequest(value = 'all', selectedIds = [], {
-  forcedSelected = false, labels = [], annotationState = 'all', filters = {}, selectionMode = 'explicit',
+  forcedSelected = false, labels = [], annotationState = 'all', filters = {}, selectionMode = 'explicit', excludedIds = [],
 } = {}) {
   const scope = normalizeCleanScope(value);
   const ids = uniqueCleanIds(selectedIds);
@@ -172,18 +174,20 @@ export function cleanScopeRequest(value = 'all', selectedIds = [], {
   if (scope === 'selected') {
     if (selectionMode === 'filtered') {
       const normalizedFilters = cleanFilters(filters, annotationState);
+      const exclusions = uniqueCleanIds(excludedIds);
       return {
         selection_mode: 'selected',
         clean_scope: annotationState === 'all' ? 'all' : annotationState,
         image_ids: [],
-        selection_spec: {scope: 'FILTERED', filters: normalizedFilters},
+        selection_spec: {scope: 'FILTERED', filters: normalizedFilters,
+          ...(exclusions.length ? {excluded_image_ids: exclusions} : {})},
       };
     }
     if (!ids.length) throw new Error('当前没有选中的图片');
     const selectedFilters = cleanFilters(filters, annotationState);
     const selectionSpec = {scope: 'SELECTED', image_ids: ids};
     if (Object.keys(selectedFilters).length) selectionSpec.filters = selectedFilters;
-    return {selection_mode: 'selected', clean_scope: annotationState === 'all' ? 'selected' : annotationState, image_ids: ids, selection_spec: selectionSpec};
+    return {selection_mode: 'selected', clean_scope: annotationState === 'all' ? 'all' : annotationState, image_ids: ids, selection_spec: selectionSpec};
   }
   const normalizedLabels = uniqueCleanIds(labels);
   if (scope === 'labels' && !normalizedLabels.length) throw new Error('请至少选择一个标签');

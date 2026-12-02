@@ -53,6 +53,7 @@ const runtime=ref<CleaningRuntime|null>(null);
 let timer:ReturnType<typeof setTimeout>|undefined, checkGeneration=0, resultGeneration=0, auditGeneration=0, pickerGeneration=0;
 const scope=ref<'all'|'selected'|'labels'>('all'), annotation=ref('all'), labelCodes=ref<string[]>([]);
 const imageIds=ref<string[]>([]), pickerQuery=ref(''), appliedQuery=ref(''), pickerPage=ref(1), pickerTotal=ref(1);
+const datasetId=ref(''),datasets=ref<{id:string;name:string}[]>([]);
 const pickerRows=ref<{id:string;filename:string}[]>([]);
 const labelChoices=ref<NonNullable<CleaningRuntime['label_counts']>>({});
 const filtered=ref(false);
@@ -93,12 +94,10 @@ const reportError=(cause:unknown)=>{if(!lifetime.signal.aborted)error.value=brow
 
 function selection(repositoryRevision?:number){
   const result=cleanScopeRequest(scope.value,imageIds.value,{labels:labelCodes.value,annotationState:annotation.value,
-    filters:scope.value==='selected'&&filtered.value?{query:appliedQuery.value}:{},selectionMode:filtered.value?'filtered':'explicit'});
-  // The canonical selection_spec carries SELECTED. The v47 adapter accepts only annotation states in clean_scope.
-  const exclusions=scope.value==='selected'&&filtered.value&&excludedIds.value.length
-    ?{excluded_image_ids:excludedIds.value,...(repositoryRevision!==undefined?{repository_revision:repositoryRevision}:{})}:{};
-  return {...result,clean_scope:result.clean_scope==='selected'?'all':result.clean_scope,
-    selection_spec:{...result.selection_spec,...exclusions}};
+    filters:{...(scope.value==='selected'&&filtered.value?{query:appliedQuery.value}:{}),...(scope.value==='selected'&&datasetId.value?{dataset_id:datasetId.value}:{})},
+    selectionMode:filtered.value?'filtered':'explicit',excludedIds:excludedIds.value});
+  return {...result, selection_spec:{...result.selection_spec,
+    ...(repositoryRevision!==undefined?{repository_revision:repositoryRevision}:{})}};
 }
 async function preflight(){
   const generation=++checkGeneration;
@@ -124,13 +123,26 @@ async function loadPicker(page=1){
   const generation=++pickerGeneration;
   try{
     const result=await materials.list({query:appliedQuery.value,label:'',annotation_state:annotation.value==='all'?'':annotation.value,
-      quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''},page,lifetime.signal);
+      dataset_id:datasetId.value,quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''},page,lifetime.signal);
     if(generation===pickerGeneration){
       pickerRows.value=result.items;
       pickerPage.value=result.page;
       pickerTotal.value=result.total_pages;
     }
   }catch(cause){if(generation===pickerGeneration)reportError(cause)}
+}
+async function loadDatasets(){
+  if(datasets.value.length)return;
+  try{
+    const directory=await request<{project_id:string;items:{id:string;name:string}[]}>(
+      `/api/projects/${encodeURIComponent(projectId)}/datasets?directory_only=true`,{signal:lifetime.signal});
+    if(directory.project_id===projectId)datasets.value=directory.items;
+  }catch(cause){reportError(cause)}
+}
+function changeDataset(){
+  imageIds.value=[];
+  clearFilteredSelection();
+  void loadPicker();
 }
 function searchPicker(){
   clearFilteredSelection();
@@ -152,6 +164,14 @@ function selectPage(){
     return;
   }
   imageIds.value=[...new Set([...imageIds.value,...pickerRows.value.map(row=>row.id)])];
+}
+function invertPage(){
+  const ids=new Set(filtered.value?excludedIds.value:imageIds.value);
+  for(const {id} of pickerRows.value)if(ids.has(id))ids.delete(id);else ids.add(id);
+  if(filtered.value){
+    if(ids.size>maximumExclusions){error.value='最多排除 500 张素材';return;}
+    excludedIds.value=[...ids];
+  }else imageIds.value=[...ids];
 }
 function clearFilteredSelection(){
   filtered.value=false;
@@ -353,8 +373,8 @@ function resolveCreate(){
   try{sessionStorage.removeItem(createKey);uncertain.value=false}
   catch(cause){reportError(cause)}
 }
-watch([scope,annotation],()=>{clearFilteredSelection();if(scope.value==='selected')void loadPicker()});
-watch([form,scope,annotation,labelCodes,imageIds,filtered,excludedIds],()=>void preflight());
+watch([scope,annotation],()=>{clearFilteredSelection();if(scope.value==='selected'){void loadDatasets();void loadPicker()}});
+watch([form,scope,annotation,labelCodes,imageIds,filtered,excludedIds,datasetId],()=>void preflight());
 watch([resultFilter,issueFilter],()=>{if(task.value&&detail.value?.task.id===task.value.id)void loadResult(task.value,1)});
 watch(resultTab,value=>{if(value==='annotation'&&!audit.value)void loadAudit(1)});
 onMounted(()=>{void refresh();void deletion.recover()});
@@ -491,8 +511,8 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <legend>主要范围</legend>
         <el-radio-group v-model="scope"><el-radio value="all">全部图片</el-radio><el-radio value="selected">选定图片</el-radio><el-radio value="labels">选定标签</el-radio></el-radio-group>
         <div v-if="scope==='selected'">
-          <div class="cleaning-controls"><el-input v-model="pickerQuery" aria-label="图片名称" placeholder="搜索图片名称" @keyup.enter="searchPicker" /><el-button @click="searchPicker">查询</el-button></div>
-          <el-button @click="selectPage">全选当前页</el-button><el-button @click="filtered=true;excludedIds=[]">全选当前筛选结果</el-button><el-button @click="imageIds=[];filtered=false;excludedIds=[]">取消选择</el-button>
+          <div class="cleaning-controls"><el-select v-model="datasetId" aria-label="清洗数据集" @change="changeDataset"><el-option value="" label="全部数据集"/><el-option v-for="row in datasets" :key="row.id" :value="row.id" :label="row.name||row.id"/></el-select><el-input v-model="pickerQuery" aria-label="图片名称" placeholder="搜索图片名称" @keyup.enter="searchPicker" /><el-button @click="searchPicker">查询</el-button></div>
+          <el-button @click="selectPage">全选当前页</el-button><el-button @click="invertPage">反选当前页</el-button><el-button @click="filtered=true;excludedIds=[]">全选当前筛选结果</el-button><el-button @click="imageIds=[];filtered=false;excludedIds=[]">取消选择</el-button>
           <p>{{filtered?`按当前筛选结果冻结范围，已排除 ${excludedIds.length} 张`:'跨页已选 '+imageIds.length+' 张'}}</p>
           <p v-if="filtered&&excludedIds.length===maximumExclusions">已达到 500 张排除上限，可勾回已排除的图片。</p>
           <div class="cleaning-options"><el-checkbox v-for="row in pickerRows" :key="row.id"

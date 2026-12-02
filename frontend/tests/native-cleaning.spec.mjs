@@ -15,6 +15,7 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
     const {pathname, searchParams} = new URL(request.url());
     if(pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'reviewer'}}});
     if(pathname==='/api/projects')return route.fulfill({json:[{id:project,name:'测试项目'}]});
+    if(pathname===`/api/projects/${project}/datasets`)return route.fulfill({json:{project_id:project,items:[{id:'survey',name:'采集数据集'}]}});
     if(pathname===`/api/v61/projects/${project}/materials`){
       const number=Number(searchParams.get('page'));
       return route.fulfill({json:{ok:true,project_id:project,page:number,total_pages:2,
@@ -36,6 +37,8 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
   await page.getByRole('button',{name:'创建自动清洗任务',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'创建自动清洗任务'});
   await dialog.locator('label').filter({hasText:'选定图片'}).click();
+  await dialog.getByRole('combobox',{name:'清洗数据集'}).press('ArrowDown');
+  await page.getByRole('option',{name:'采集数据集'}).click();
   await dialog.getByRole('button',{name:'全选当前筛选结果'}).click();
   const first=dialog.getByText('第 1 页照片.jpg',{exact:true});
   await first.click();
@@ -44,7 +47,7 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
   const second=dialog.getByText('第 2 页照片.jpg',{exact:true});
   await second.click();
   await expect(dialog).toContainText('最终匹配 47 张');
-  expect(preview.selection_spec).toEqual({scope:'FILTERED',filters:{},excluded_image_ids:['frame-1','frame-2']});
+  expect(preview.selection_spec).toEqual({scope:'FILTERED',filters:{dataset_id:'survey'},excluded_image_ids:['frame-1','frame-2']});
   await dialog.getByRole('button',{name:'开始清洗',exact:true}).click();
   await expect(dialog).toBeHidden();
   expect(creation.selection_spec).toEqual({...preview.selection_spec,repository_revision:12});

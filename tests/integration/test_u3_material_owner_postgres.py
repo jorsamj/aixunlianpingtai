@@ -257,3 +257,70 @@ def test_pg_lifecycle_fence_serializes_concurrent_writes(tmp_path):
         assert repository.get("fence-1")["annotation_version"] == 1
     finally:
         _cleanup()
+
+def test_pg_cleaning_freezes_and_consumes_the_same_filtered_members(tmp_path, monkeypatch):
+    from contextlib import closing
+    import hashlib
+    from PIL import Image
+    from platform_core.material_batches import BatchSelection, MaterialBatchHandler, SELECTION_REF, estimate_batch, prepare_batch, publish_prepared_batch
+    from platform_core.material_repository import MaterialRepository
+    from platform_core.material_selection import MaterialFilters, MaterialSelectionSpec
+    from platform_core.task_runtime import ArtifactStore, FencedTaskRepository, Scheduler, TaskKind, TaskStatus
+
+    project = tmp_path / "projects" / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+    _cleanup()
+    try:
+        write_material_store_admission(project, dsn=DSN, operator="ci", reason="isolated cleaning provider validation")
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        postgres = open_material_repository(project)
+        sqlite = MaterialRepository(tmp_path / "sqlite-copy")
+        rows = _rows() + [
+            {"id": "m4", "filename": "empty.png", "annotation_state": "confirmed_empty", "dataset_id": "target"},
+            {"id": "m5", "filename": "unknown.png", "annotation_state": "legacy_unknown", "dataset_id": "target"},
+        ]
+        rows[0].update(dataset_id="target", annotation_state="annotated")
+        rows[2].update(dataset_id="target", source_type="video_frame", video_task_id="fixture-extract")
+        rows[3].update(source_type="storage_import", import_batch_id="fixture-zip")
+        for row in rows:
+            key = f"{row['id']}.png"
+            path = project / key
+            Image.new("RGB", (64, 64), "gray").save(path)
+            row.update(object_key=key, storage_source_id="default_local", storage_type="local",
+                       size_bytes=path.stat().st_size, content_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        postgres.upsert_many(rows)
+        sqlite.upsert_many(rows)
+        filters = MaterialFilters(dataset_id="target", annotation_state="all")
+        expected = {"total": 4, "annotated": 1, "unannotated": 1, "confirmed_empty": 1, "unknown": 1}
+        assert postgres.annotation_counts(filters) == sqlite.annotation_counts(filters) == expected
+        first = postgres.read_catalog_page(filters, page=1, limit=2)
+        second = postgres.read_catalog_page(filters, page=2, limit=2)
+        assert first.total == second.total == 4
+        assert {row["id"] for row in first.items + second.items} == {"m1", "m3", "m4", "m5"}
+        scope = {"scope": "FILTERED", "filters": {"dataset_id": "target", "annotation_state": "all"},
+                 "excluded_image_ids": ["m1", "m5"]}
+        payload = {"operation": "CLEAN", "selection_spec": scope, "options": {"annotation_audit": False}}
+        assert postgres.clean_selection_summary(MaterialSelectionSpec.from_mapping(scope, allow_filtered_exclusions=True))[2] == 2
+        estimate = estimate_batch(PROJECT_ID, postgres, payload)
+        assert estimate["count"] == estimate_batch(PROJECT_ID, sqlite, payload)["count"] == 2
+        tasks = FencedTaskRepository(tmp_path / "tasks.sqlite3")
+        artifacts = ArtifactStore(tmp_path / "artifacts")
+        task = prepare_batch(PROJECT_ID, postgres, artifacts, {**payload, "selection_spec": estimate["selection_spec"]})
+        with closing(BatchSelection(artifacts.artifact_path(task.task_id, SELECTION_REF))) as manifest:
+            assert manifest.frozen()
+            assert {row["image_id"] for row in manifest.rows()} == {"m3", "m4"}
+        publish_prepared_batch(task, tasks, artifacts)
+        scheduler = Scheduler(tasks, artifacts, "isolated-cleaner", {TaskKind.MATERIAL_BATCH: MaterialBatchHandler(tmp_path)},
+                              {"materials.batch"}, lease_seconds=20, poll_seconds=0.01)
+        assert scheduler.run_once()
+        result = tasks.get(task.task_id)
+        assert result.status is TaskStatus.SUCCEEDED, result.error
+        with closing(BatchSelection(artifacts.artifact_path(task.task_id, SELECTION_REF))) as manifest:
+            assert {row["image_id"] for row in manifest.rows(("succeeded",))} == {"m3", "m4"}
+        assert postgres.get("m3")["clean_result_task_id"] == task.task_id
+        assert postgres.get("m1").get("clean_result_task_id") is None
+    finally:
+        _cleanup()

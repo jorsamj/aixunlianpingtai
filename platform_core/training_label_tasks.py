@@ -424,7 +424,7 @@ def _iteration_base(
     framework: str,
     requested_version_id: str = "",
 ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
-    from .external_algorithm_platform import _visible_pt_weight_ids
+    from .external_weight_identity import visible_pt_weight_ids
 
     framework_value = str(framework or "ultralytics").strip().lower()
     versions = list(algorithm.get("versions") or [])
@@ -439,7 +439,7 @@ def _iteration_base(
         pretrained = str(previous.get("pretrained_eligible")) in {"True", "true", "1"}
         if pretrained:
             if (previous.get("pretrained_ready") is not True or previous.get("pretrained_source_conflict")
-                    or len(_visible_pt_weight_ids(previous.get("external_weights") or [])) > 1):
+                    or len(visible_pt_weight_ids(previous.get("external_weights") or [])) > 1):
                 # Structural eligibility alone is not a security decision: an
                 # imported PT without trusted-source or OS-sandbox verification
                 # must never become a training base.
@@ -511,7 +511,7 @@ def _iteration_base(
             _version_sort_key(newest_external)[0] == 0
             or newest_external.get("pretrained_ready") is not True
             or newest_external.get("pretrained_source_conflict")
-            or len(_visible_pt_weight_ids(newest_external.get("external_weights") or [])) > 1
+            or len(visible_pt_weight_ids(newest_external.get("external_weights") or [])) > 1
         ):
             raise ValueError(
                 "最新外部版本 "

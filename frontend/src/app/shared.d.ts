@@ -19,7 +19,7 @@ declare module '*static/modules/annotation-ambiguity.js' {
 declare module '*static/modules/cleaning.js' {
   export function cleanTaskView(task:object):{active:boolean;canRetry:boolean;statusText:string;runtimeText:string;percent:number};
   export function cleanScopeRequest(scope:string,ids:string[],options:{
-    labels:string[];annotationState:string;filters:{query?:string};selectionMode:'filtered'|'explicit';
+    labels:string[];annotationState:string;filters:{query?:string;dataset_id?:string};selectionMode:'filtered'|'explicit';excludedIds?:string[];
   }):{selection_mode:string;clean_scope:string;image_ids:string[];selection_spec:object};
 }
 

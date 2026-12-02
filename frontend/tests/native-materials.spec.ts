@@ -33,6 +33,12 @@ test('native material library keeps scoped browsing, selection and original work
       // The write may have committed even when the client misses the response.
       return route.abort('failed');
     }
+    if(path.endsWith('/annotation-counts')){
+      const term=url.searchParams.get('query');
+      if(term==='慢查询'){await slowGate;return route.fulfill({json:{total:100,annotated:100,unannotated:0,confirmed_empty:0,unknown:0}}).catch(()=>{});}
+      if(term==='新查询')return route.fulfill({status:503,json:{detail:'统计服务暂不可用'}});
+      return route.fulfill({json:{total:96,annotated:55,unannotated:35,confirmed_empty:4,unknown:2}});
+    }
     if(path.endsWith('/materials')){
       queries.push(url);
       const itemPage=Number(url.searchParams.get('page'));
@@ -74,6 +80,7 @@ test('native material library keeps scoped browsing, selection and original work
     return route.fulfill({status:404,json:{detail:'unexpected request'}});
   });
   await page.goto('/app/#/projects/p/materials?label=smoke&annotation_state=needs_review&quality_status=processed&source_batch_id=zip-1');
+  await expect(page.getByRole('status').filter({hasText:'当前范围已标注 55'})).toContainText('未标注 35');
   await expect(page.getByRole('heading',{name:'素材库',exact:true})).toBeVisible();
   const image=page.getByRole('img',{name:'p1.png',exact:true});
   await expect(image).toHaveAttribute('loading','lazy');
@@ -146,6 +153,7 @@ test('native material library keeps scoped browsing, selection and original work
   await page.getByRole('button',{name:'查询素材'}).click();
   await expect(page.getByRole('img',{name:'fresh.png',exact:true})).toBeVisible();
   releaseSlow();
+  await expect(page.getByRole('status').filter({hasText:'标注状态统计读取失败'})).toContainText('统计服务暂不可用');
   await expect(page.getByRole('img',{name:'stale.png',exact:true})).toHaveCount(0);
   await expect(page.getByText('已选 2 张',{exact:false}).first()).toBeVisible();
   await page.getByText(/已选素材摘要/).click();

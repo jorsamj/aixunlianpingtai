@@ -1825,10 +1825,40 @@ class ConversionManagementService:
             )
         except Exception as error:
             raise RuntimeError(f"external import projection unavailable: {error}") from error
+        versions = {}
+        owner = getattr(getattr(self, "dependencies", None), "algorithm_repository", None)
+        if algorithm_id and version_id and page_rows["items"]:
+            if owner is not None:
+                algorithm = owner(project_id).read_one(algorithm_id) or {}
+                versions = {str(version.get("id") or ""): version for version in algorithm.get("versions") or []}
+        active_version = versions.get(str(version_id))
+        live_weights = {
+            str(weight.get("weight_id") or ""): weight
+            for weight in (active_version or {}).get("external_weights") or []
+        }
         items = []
         for row in page_rows["items"]:
             metadata = row.get("metadata") or {}
             storage = str(row.get("storage_status") or "").upper()
+            available = storage == "UPLOADED"
+            current_status = "UNKNOWN"
+            if owner is not None:
+                available = False
+            if active_version is not None and active_version.get("external_weights_status") != "UNKNOWN":
+                current = live_weights.get(str(metadata.get("external_weight_id") or ""), {})
+                digest = str(row.get("sha256") or "").lower()
+                if not current or current.get("remote_visibility") == "UNOBSERVED":
+                    current_status = "HISTORICAL"
+                elif (current.get("artifact_id") != row.get("artifact_id")
+                      or current.get("download_status") != "DOWNLOADED"
+                      or str(current.get("local_sha256") or "").lower() != digest
+                      or current.get("cache_scope") != metadata.get("cache_scope")):
+                    current_status = "HISTORICAL"
+                elif not current.get("remote_sha256_verified") or str(current.get("file_sha256") or "").lower() != digest:
+                    current_status = "CONTENT_UNVERIFIED"
+                else:
+                    current_status = "CURRENT"
+                available = storage == "UPLOADED" and current_status == "CURRENT"
             items.append({
                 "id": str(row.get("artifact_id") or ""),
                 "weight_binding_id": str(row.get("external_import_identity") or ""),
@@ -1844,7 +1874,8 @@ class ConversionManagementService:
                 "size_bytes": int(row.get("size_bytes") or 0),
                 "storage_status": storage,
                 "storage_error": str(row.get("storage_error") or ""),
-                "available": storage == "UPLOADED",
+                "available": available,
+                "current_status": current_status,
                 "external_version_id": str(metadata.get("external_version_id") or ""),
                 "external_weight_id": str(metadata.get("external_weight_id") or ""),
                 "external_created_at": str(metadata.get("external_created_at") or ""),
@@ -1865,6 +1896,8 @@ class ConversionManagementService:
 
     def _conversion_history_page(self, project_id, **query):
         try:
+            import_page = query.pop("import_page", 1)
+            import_page_size = query.pop("import_page_size", 20)
             if query.get('csc')=='unknown': query['csc']='legacy_unknown'
             page = self.dependencies._CONVERSION_HISTORY_PROJECTION().query(self.dependencies.deploy_root(project_id)/'jobs',
                 read_json=self.dependencies.read_json,overlay=self._overlay_durable_deploy_job,csc_value=self._conversion_history_csc,**query)
@@ -1886,8 +1919,8 @@ class ConversionManagementService:
                         version_id=str(query.get('version_id') or ''),
                         target=str(query.get('target') or ''),
                         chip=str(query.get('chip') or ''),
-                        page=int(query.get('import_page') or 1),
-                        page_size=int(query.get('import_page_size') or 20),
+                        page=int(import_page),
+                        page_size=int(import_page_size),
                     )
             except Exception as error:
                 # Additive partition: the local history must still render, but the

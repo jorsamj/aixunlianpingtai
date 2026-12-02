@@ -14999,8 +14999,8 @@ def _version_deploy_conversion_defaults(project_id: str, version: Mapping[str, A
 app.include_router(create_conversion_management_router_5(_conversion_management_service))
 
 
-def v423_version_deployments(project_id: str, algorithm_id: str, version_id: str, page: int=1, page_size: int=100, status: str='', target: str='', chip: str='', precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False):
-    return _conversion_management_service().v423_version_deployments(project_id, algorithm_id, version_id, page, page_size, status, target, chip, precision, csc, created_from, created_to, force, asset_view)
+def v423_version_deployments(project_id: str, algorithm_id: str, version_id: str, page: int=1, page_size: int=100, status: str='', target: str='', chip: str='', precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False, import_page:int=1, import_page_size:int=20):
+    return _conversion_management_service().v423_version_deployments(project_id, algorithm_id, version_id, page, page_size, status, target, chip, precision, csc, created_from, created_to, force, asset_view, import_page, import_page_size)
 
 
 from platform_core.legacy_automation_contracts import V42SourceReq
@@ -15784,10 +15784,16 @@ def _v47_clean_selection_spec(
     if selection_spec is not None:
         raw = dict(selection_spec)
         raw_filters = dict(raw.get('filters') or {})
+        raw_scope = str(raw.get('scope') or '').strip().upper()
+        explicit = raw_scope in {'SELECTED', 'CURRENT_PAGE'}
+        if scope == 'selected' and explicit:
+            scope = 'all'
         requested_state = _V47_CLEAN_SCOPE_STATES.get(scope)
         supplied_state = str(raw_filters.get('annotation_state') or '').strip().lower() or None
+        if supplied_state == 'all':
+            supplied_state = None
         if scope not in _V47_CLEAN_SCOPE_STATES:
-            raise ValueError('规范化素材范围不能再使用旧版 selected 清洗范围')
+            raise ValueError('旧版 selected 清洗范围必须绑定明确的素材 ID')
         if requested_state and supplied_state and requested_state != supplied_state:
             raise ValueError('清洗标注状态与素材选择条件不一致')
         if requested_state:
@@ -15797,6 +15803,8 @@ def _v47_clean_selection_spec(
             normalized = MaterialSelectionSpec.from_mapping(raw, allow_filtered_exclusions=True)
         except (TypeError, ValueError) as error:
             raise ValueError(str(error)) from error
+        if selected and (not explicit or set(selected) != set(normalized.image_ids)):
+            raise ValueError('旧版素材 ID 与规范化清洗范围不一致')
         if normalized.scope is SelectionScope.FILTERED:
             inferred_scope = 'labels' if normalized.filters.labels else (
                 normalized.filters.annotation_state or 'all'
@@ -15867,52 +15875,61 @@ def _v47_clean_agent_preflight(
         }
     selected = list(selection.get('image_ids') or [])
     materials = material_store(project_id)
-    spec = (
-        MaterialSelectionSpec.from_mapping(selection, allow_filtered_exclusions=True)
-        if selection.get('scope') == 'FILTERED' else None
-    )
-    clauses, params = spec.filtered_predicate(materials) if spec else materials._filters(selection.get('filters') or {})
-    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
-    with closing(materials._connect()) as database:
-        database.execute('BEGIN')
-        revision = materials._revision(database)
-        if spec and spec.excluded_image_ids and spec.repository_revision is not None and spec.repository_revision != revision:
-            return {
-                'agent_available': False,
-                'reason': '素材范围已变化，请重新核对清洗范围',
-                'selected_count': 0,
-                'eligible_nodes': [],
-            }
-        join = ''
-        existing_selected = len(selected)
-        if selected:
-            database.execute(
-                "CREATE TEMP TABLE clean_preflight_selection ("
-                "image_id TEXT PRIMARY KEY) WITHOUT ROWID"
-            )
-            database.executemany(
-                "INSERT INTO clean_preflight_selection(image_id) VALUES (?)",
-                ((image_id,) for image_id in selected),
-            )
-            join = " JOIN clean_preflight_selection s ON s.image_id=m.id"
-            existing_selected = int(database.execute(
-                "SELECT COUNT(*) FROM materials m" + join
-            ).fetchone()[0])
-        row = database.execute(
-            "SELECT COUNT(*) AS total, "
-            "COALESCE(SUM(CASE WHEN trim(object_key)='' OR length(trim(content_sha256))<>64 "
-            "OR size_bytes<=0 THEN 1 ELSE 0 END),0) AS incomplete "
-            "FROM materials m" + join + where,
-            params,
-        ).fetchone()
-        total = int(row['total'] or 0)
-        incomplete = int(row['incomplete'] or 0)
-        sources = database.execute(
-            "SELECT storage_source_id,storage_type,COUNT(*) AS total "
-            "FROM materials m" + join + where + " GROUP BY storage_source_id,storage_type "
-            "ORDER BY storage_source_id",
-            params,
-        ).fetchall()
+    summary = getattr(materials, "clean_selection_summary", None)
+    requested_revision = selection.get("repository_revision")
+    if summary is not None:
+        spec = MaterialSelectionSpec.from_mapping(selection, allow_filtered_exclusions=True)
+        revision, existing_selected, total, incomplete, sources = summary(spec)
+        if requested_revision is not None and requested_revision != revision:
+            return {'agent_available': False, 'reason': '素材范围已变化，请重新核对清洗范围',
+                    'repository_revision': revision, 'selected_count': 0, 'eligible_nodes': []}
+    else:
+        spec = (
+            MaterialSelectionSpec.from_mapping(selection, allow_filtered_exclusions=True)
+            if selection.get('scope') == 'FILTERED' else None
+        )
+        clauses, params = spec.filtered_predicate(materials) if spec else materials._filters(selection.get('filters') or {})
+        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        with closing(materials._connect()) as database:
+            database.execute('BEGIN')
+            revision = materials._revision(database)
+            if requested_revision is not None and requested_revision != revision:
+                return {
+                    'agent_available': False,
+                    'reason': '素材范围已变化，请重新核对清洗范围',
+                    'selected_count': 0,
+                    'eligible_nodes': [],
+                }
+            join = ''
+            existing_selected = len(selected)
+            if selected:
+                database.execute(
+                    "CREATE TEMP TABLE clean_preflight_selection ("
+                    "image_id TEXT PRIMARY KEY) WITHOUT ROWID"
+                )
+                database.executemany(
+                    "INSERT INTO clean_preflight_selection(image_id) VALUES (?)",
+                    ((image_id,) for image_id in selected),
+                )
+                join = " JOIN clean_preflight_selection s ON s.image_id=m.id"
+                existing_selected = int(database.execute(
+                    "SELECT COUNT(*) FROM materials m" + join
+                ).fetchone()[0])
+            row = database.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CASE WHEN trim(object_key)='' OR length(trim(content_sha256))<>64 "
+                "OR size_bytes<=0 THEN 1 ELSE 0 END),0) AS incomplete "
+                "FROM materials m" + join + where,
+                params,
+            ).fetchone()
+            total = int(row['total'] or 0)
+            incomplete = int(row['incomplete'] or 0)
+            sources = database.execute(
+                "SELECT storage_source_id,storage_type,COUNT(*) AS total "
+                "FROM materials m" + join + where + " GROUP BY storage_source_id,storage_type "
+                "ORDER BY storage_source_id",
+                params,
+            ).fetchall()
 
     if selected and existing_selected != len(selected):
         return {
@@ -16136,9 +16153,9 @@ def _v47_material_batch_payload(project_id: str, payload: V47CleanReq) -> Dict[s
     _v47_validate_clean_selection_labels(project_id, selection)
     draft = {'operation': MaterialBatchOperation.CLEAN.value, 'selection_spec': selection, 'options': data, 'scheduling': scheduling}
     estimate = estimate_material_batch(project_id, material_store(project_id), draft)
-    if selection.get('excluded_image_ids') and (
-        selection.get('repository_revision') != estimate['repository_revision'] or not estimate['count']
-    ):
+    revision = selection.get('repository_revision')
+    if (not estimate['count'] or (selection.get('excluded_image_ids') and revision is None)
+            or (revision is not None and revision != estimate['repository_revision'])):
         raise ValueError('素材范围已变化或为空，请重新核对清洗范围')
     draft['selection_spec'] = estimate['selection_spec']
     if execution_mode == 'agent':

@@ -110,6 +110,13 @@ def _publish_item_stage(context, manifest, check_active, stage, image_id):
     return summary
 
 
+def _patch_clean_result(materials, image_id, patch):
+    if hasattr(materials, "clean_selection_members"):
+        materials.patch({image_id: patch})
+    else:
+        _transform_many(materials, [image_id], lambda row: {**row, **patch}, batch_size=1)
+
+
 def clean_batch(context, manifest, materials, batch, options, manager, index, check_active):
     if len(batch) > 500:
         raise ValueError("cleaning batches are limited to 500 images")
@@ -172,7 +179,7 @@ def clean_batch(context, manifest, materials, batch, options, manager, index, ch
                          "clean_checked_at": result["inspected_at"], "clean_issues": result["issues"]}
                 # Scanning makes no deletion/acceptance decision. Existing processing
                 # and annotation states are preserved until the user reviews results.
-                _transform_many(materials, [image_id], lambda row: {**row, **patch}, batch_size=1)
+                _patch_clean_result(materials, image_id, patch)
                 if materials.get(image_id) is None:
                     raise FileNotFoundError("MATERIAL_NOT_FOUND: deleted while cleaning")
                 manifest.transition([image_id], "succeeded")
@@ -198,10 +205,10 @@ def clean_batch(context, manifest, materials, batch, options, manager, index, ch
                               "suggest_delete": True, "inspected_at": utc_now()}
                     _save_result(manifest, image_id, result, index)
                     check_active(context, "saving_clean_result", image_id)
-                    _transform_many(materials, [image_id], lambda row: {
-                        **row, "clean_status": "needs_review", "clean_result_task_id": context.task.task_id,
+                    _patch_clean_result(materials, image_id, {
+                        "clean_status": "needs_review", "clean_result_task_id": context.task.task_id,
                         "clean_checked_at": result["inspected_at"], "clean_issues": result["issues"],
-                    }, batch_size=1)
+                    })
                     manifest.transition([image_id], "succeeded")
                     append_task_log(context, "clean_flagged", f"image_id={image_id} issues=corrupt")
                 else:
@@ -212,10 +219,10 @@ def clean_batch(context, manifest, materials, batch, options, manager, index, ch
                         _save_result(manifest, image_id, result, index)
                     check_active(context, "saving_clean_error", image_id)
                     try:
-                        _transform_many(materials, [image_id], lambda row: {
-                            **row, "clean_status": "failed", "clean_result_task_id": context.task.task_id,
+                        _patch_clean_result(materials, image_id, {
+                            "clean_status": "failed", "clean_result_task_id": context.task.task_id,
                             "clean_checked_at": result["inspected_at"], "clean_issues": result["issues"],
-                        }, batch_size=1)
+                        })
                     except Exception as save_error:
                         append_task_log(context, "clean_status_error", f"image_id={image_id} {redact_storage_error(save_error)}")
                     manifest.transition([image_id], "failed", public_error)

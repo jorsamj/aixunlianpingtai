@@ -434,6 +434,19 @@ export function installMaterialPaginationRuntime() {
     if (tabs[1]?.querySelector('b')) tabs[1].querySelector('b').textContent = info.statusCountsAvailable === false ? '—' : String(info.processedTotal || 0);
     const count = document.getElementById('data412Count');
     if (count) count.textContent = `${info.total || 0} 张`;
+    if (count?.parentElement) {
+      let annotation = count.parentElement.querySelector('[data-material-annotation-counts]');
+      if (!annotation) {
+        annotation = document.createElement('span');
+        annotation.dataset.materialAnnotationCounts = '';
+        annotation.setAttribute('role', 'status');
+        count.insertAdjacentElement('afterend', annotation);
+      }
+      const status = info.annotationCounts;
+      annotation.textContent = status?.error ? '标注状态统计读取失败' : status
+        ? `已标注 ${status.annotated} · 未标注 ${status.unannotated} · 已确认无目标 ${status.confirmed_empty} · 未知 ${status.unknown}`
+        : '正在读取标注状态统计';
+    }
     const filterCount = document.getElementById('materialFilterCount');
     if (filterCount) {
       const selectedLabels = state.data412Labels?.size || 0;
@@ -534,6 +547,22 @@ export function installMaterialPaginationRuntime() {
       const expectedPage = state.page;
       try {
         const totalsPromise = fetchStatusCounts61().catch(error => ({error}));
+        info.annotationCounts = null;
+        const query = buildMaterialQuery({...filters61(), page: 1});
+        query.delete('page');
+        query.delete('page_size');
+        void materialFetch(`/api/v61/projects/${encodeURIComponent(projectId())}/materials/annotation-counts?${query}`, {
+          credentials: 'same-origin', signal: controller.signal,
+        }).then(responseJson).then(counts => {
+          if (!['total', 'annotated', 'unannotated', 'confirmed_empty', 'unknown'].every(key => Number.isSafeInteger(counts?.[key])))
+            throw new Error('素材标注统计响应无效');
+          return counts;
+        }).catch(() => ({error: true})).then(counts => {
+          if (controller.signal.aborted || serial !== requestSerial || state.page !== expectedPage
+              || !isPagedDataset() || selectionScope !== filterSignature61()) return;
+          info.annotationCounts = counts;
+          decorateDataset61();
+        });
         const materialPage = await fetchMaterialPage61(requestedPage, controller.signal);
         if (controller.signal.aborted || serial !== requestSerial || state.page !== expectedPage || !isPagedDataset()) return {stale: true};
         state.images = Array.isArray(materialPage.items) ? materialPage.items : [];
