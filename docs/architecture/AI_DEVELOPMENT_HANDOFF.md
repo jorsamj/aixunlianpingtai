@@ -1,5 +1,7 @@
 # AI 开发接续入口
 
+> **2026-12-02 / P0-D Codex 接续**：从 `07187ea5` 增量修复权威 Provider、PREPARED revision 和有效期、目录防复活以及 Gate/Lease。代码验证基线为 `8a1f5efc`，SQLite 和真实隔离 PostgreSQL 已有定向证据。R1–R6 仍待最终验收，D3/D9 继续等安全门槛。下一批优先收拢全程发布/资产预约与可验证证据，再封闭旧 PREPARED 入口。HTTP 409、D12 禁用和 Cutover 阻断保持。入口及缺口见 [P0-D 专项接续](P0D_VERSION_RETIREMENT_DESIGN_20261202.md#18-codex-接续验证2026-12-02)。
+
 
 > **2026-12-02 / 第四轮最小补缺**：旧版 `job.json` 归档入口补齐 CAS 三态 fail-closed（缺失/非法拒绝、
 > 显式空串走 NULL CAS、幂等短路保留，且在建目录/复制前判断）；publish 工作流补 `pyyaml` 并把三个

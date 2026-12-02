@@ -418,3 +418,42 @@ CREATE INDEX ix_ret_lease ON algorithm_version_retirements(lease_expires_at);
 | 14 | 远端调用次数 | 0 |
 | 15 | HTTP 409 | 保持 |
 
+## 18. Codex 接续验证（2026-12-02）
+
+起始提交为 `07187ea5e75d2b75f6489b63fccb9ac0fe98f568`。本阶段仍需完成 R1–R6 的安全验收，才能进入 D3/D9 的隔离执行和恢复测试。SQLite 定向测试覆盖了已落地变更。真实隔离 PostgreSQL 通过了 7 项定向用例，并单独验证了发布登记、预约释放及发布和资产拒绝路径。GitHub CI 仍待推送后按准确 SHA 核验。
+
+| 工作包 | 状态 | 已落地和剩余验收 |
+|---|---|---|
+| R1 | PARTIAL | `e0461a91`、`48202a1a`。SQLite 退役连接和准备事务持有切换锁，发布登记及资产查询走算法 Provider，PG 查询和预约使用 Admission 写事务。已存在的 SQLite 项目无法读取权威状态时拒绝写入。未初始化且无项目元数据或目录源的旧独立调用仍沿用兼容路径。完整发布和资产 Service 的副作用覆盖待完成。 |
+| R2 | PARTIAL | `ExternalPublicationRepository.ensure_publication` 仍只保护登记步骤。`ExternalAlgorithmPublishService._publish_under_version_fence` 后续上传、Weight、远端调用及回写仍需绑定完整生命周期和恢复证据。资产写入目前有准入检查，仍需建立涵盖存储副作用的预约。 |
+| R3 | PARTIAL | `002641b5`、`1d29aea3`、`e4649f36`。通用迁移不能建立初始 PREPARED，双库准备事务要求预检捕获的 revision 和有效期，历史删除只验证历史目标和当前指针。旧 Store.prepare 及预检证据来源的唯一可信签发仍待收口，尤其是外部发布、资产和引用变化。 |
+| R4 | PARTIAL | `7c8dcda9`、`e71dab21`。合法聚合重建保留 revision，批量写入拒绝活动 Gate 和墓碑身份，版本写入拒绝重绑已退役外部 ID。外部主数据同步、恢复入口和发布权威身份写入墓碑的覆盖仍需验证。 |
+| R5 | PARTIAL | `002641b5`、`a83e3230`、`8a1f5efc`。发送授权后保留 UNKNOWN 路径，Gate 由阶段派生，过期预约不可正常完成，接管要求新 token，`not_applied` 不能证明退役阶段成功。仍需逐阶段绑定真实记录、严格验证预约证据及迟到回执。 |
+| R6 | PARTIAL | 已追踪下列入口。任务受理、恢复和独立业务副作用仍需纵向验证。 |
+| D3 / D9 | NOT_STARTED | R1–R6 安全门槛未达到。后续范围为隔离 Fake 执行、UNKNOWN 查询收敛、Worker 接管及权威本地切换，止于资产待清理。 |
+
+### 18.1 真实入口覆盖
+
+| 业务 | 实际调用 | 当前准入及证据 | 验证 / 剩余事项 |
+|---|---|---|---|
+| 手动、自动及重试发布 | `ExternalAlgorithmPublishService.publish → _publish_under_version_fence → ensure_publication` | Provider Gate / Tombstone，登记预约。现有发布状态和 Weight 记录尚未绑定完整预约。 | SQLite 发布所测路径通过。PG 发布登记和预约已做本地冒烟，完整发布及并发待验。 |
+| Weight 确认、重绑 | `ExternalPublicationRepository._refuse_retired_publication_key` 通过发布键取得项目、算法、版本 | Provider Gate / Tombstone。后续副作用仍需预约和回执归属。 | SQLite 拒绝用例通过，PG 服务待验。 |
+| 资产登记及上传 | `ModelArtifactService.register_version_metadata / ensure_uploaded → ModelArtifactRepository.upsert / patch` | Provider Gate / Tombstone。存储写入与登记回执的统一预约待补。 | SQLite 墓碑和权威库故障拒绝通过，PG 资产登记拦截已做本地冒烟，完整上传待验。 |
+| 训练创建、继承与冻结 | `app._enqueue_explicit_training_locked → prepare_training_create_admission` | 退役预约与 Task 受理的原子衔接尚未核实。 | SQLite / PG 纵向待验，含恢复。 |
+| 训练归档 | `TrainingHandler._finalize_completed_job → attach_version_if_current`、`app._v48_archive_training_version_locked` | 已有双库提交 Gate / Tombstone 检查。 | SQLite 目录归档已验，Durable 和 Legacy 全流程预约与证据待验。 |
+| 外部同步及 PT | `external_algorithm_platform.py` 的 `sync_external_algorithms`、版本 `attach_version / patch_version`、PT 下载后的 `patch_version` | 版本写入在权威 Provider 内校验。同步及下载阶段的副作用证据尚未闭合。 | SQLite 版本重绑拦截和 PG 目录层定向通过，服务纵向待验。 |
+| 转换、数值及板端验证受理 | `conversion_management_service.py` 的 `_v39_create_deploy_job_under_version_fence`、`_create_rknn_hardware_test`、`v39_create_numeric_validation` | 现有入口直接调用 `shared_task_repository().create(TaskRecord.new(...))`。需要在准备写入前取得权威预约，并以既有 Task 记录及请求身份收敛，单次 Gate 读取无法覆盖这段竞态。 | 业务层适配待实现。若最终必须更改 Task 安全核心，则需要专项授权。 |
+| 算法维护及快照 | `AlgorithmSqlStore / PostgresAlgorithmRepository` 的 `replace_all / patch_algorithm / delete_algorithm`，退役 Service 和 `prepare_retirement / _prepare_locked` | Gate 和版本墓碑在目录写事务中校验。历史版本删除和回退目标校验已收敛，恢复及历史快照的纵向覆盖待验。 | SQLite 与真实隔离 PG 的选定用例通过。 |
+
+### 18.2 阶段与保护
+
+| 阶段 | 状态 |
+|---|---|
+| D0 设计、D1 只读预检 | PASS（既有设计与只读合同） |
+| D2 持久化准入、D4 版本 CAS、D8 多入口防复活 | PARTIAL |
+| D3、D9 | NOT_STARTED |
+| D5、D6、D7、D10、D11 | NOT_STARTED（本轮范围外） |
+| D12 | DISABLED |
+
+新畅联接口语义以第 3 节文档边界为准。真实删除顺序的适用条件、重复请求幂等性、缺失响应和可据以证明已删除的查询结果仍需正式联调确认。保持 HTTP 409 和 `RETIREMENT_STATE_PRESENT`。UAT-01～08 与 EXT-01 另行实施。
+
