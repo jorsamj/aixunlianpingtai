@@ -1,7 +1,7 @@
 import {test, expect} from '@playwright/test';
 
 const PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxMDAwMAAAAwBAQDJ/pLvAAAAAElFTkSuQmCC',
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8v5SBgYGBCUQwMAAAFNkBqJ08bi8AAAAASUVORK5CYII=',
   'base64',
 );
 
@@ -74,6 +74,7 @@ test('cleaning execution picker disables Agent for local material and submits ex
         agent_available: true,
         reason: '',
         selected_count: 1,
+        repository_revision: 12,
         idle_nodes: 1,
         busy_nodes: 1,
         eligible_nodes: [
@@ -129,6 +130,7 @@ test('cleaning execution picker disables Agent for local material and submits ex
   expect(submitted.target_node_id).toBe('clean-agent-b');
   expect(submitted.queue_policy).toBe('preempt');
   expect(submitted.image_ids).toEqual([image.id]);
+  expect(submitted.selection_spec.repository_revision).toBe(12);
 });
 
 
@@ -138,8 +140,12 @@ test('cleaning keeps primary range separate from secondary formal annotation_sta
 
   const preflights = [];
   let submitted = null;
+  let revision;
+  let holdPreflight = null;
+  let releasePreflight;
   await page.route(`**/api/v47/projects/${project.id}/clean-runtime/preflight`, async route => {
     preflights.push(route.request().postDataJSON());
+    if (holdPreflight) { const gate = holdPreflight; holdPreflight = null; await gate; }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -149,6 +155,7 @@ test('cleaning keeps primary range separate from secondary formal annotation_sta
         agent_available: false,
         reason: '测试仅使用中央 Worker',
         selected_count: 3,
+        repository_revision: revision,
         eligible_nodes: [],
       }),
     });
@@ -198,12 +205,26 @@ test('cleaning keeps primary range separate from secondary formal annotation_sta
   });
   await expect(dialog.getByRole('button', {name: '开始清洗'})).toBeEnabled();
   await dialog.getByRole('button', {name: '开始清洗'}).click();
+  await expect(page.locator('#toast')).toContainText('测试仅使用中央 Worker');
+  expect(submitted).toBeNull();
 
+  revision = 27;
+  const before = preflights.length;
+  holdPreflight = new Promise(resolve => { releasePreflight = resolve; });
+  await dialog.getByRole('button', {name: '开始清洗'}).click();
+  await expect.poll(() => preflights.length).toBeGreaterThan(before);
+  await dialog.locator('#cl427AnnotationState').selectOption('unannotated');
+  await expect.poll(() => preflights.at(-1)?.clean_scope).toBe('unannotated');
+  releasePreflight();
+  expect(submitted).toBeNull();
+  await dialog.locator('#cl427AnnotationState').selectOption('annotated');
+  await expect.poll(() => preflights.at(-1)?.clean_scope).toBe('annotated');
+  await dialog.getByRole('button', {name: '开始清洗'}).click();
   await expect.poll(() => submitted).not.toBeNull();
   expect(submitted.clean_scope).toBe('annotated');
   expect(submitted.image_ids).toEqual([]);
   expect(submitted.selection_spec).toEqual({
-    scope: 'FILTERED', filters: {annotation_state: 'annotated'},
+    scope: 'FILTERED', filters: {annotation_state: 'annotated'}, repository_revision: 27,
   });
   expect(submitted.execution_mode).toBe('local');
   expect(submitted.annotation_audit).toBe(true);
@@ -287,6 +308,7 @@ test('cleaning label scope shows counts, freezes OR labels, and reports final ma
       body: JSON.stringify({
         local_available: true, agent_available: false, reason: '仅中央 Worker',
         selected_count: selected.length === 2 ? 7 : selected.length === 1 ? 4 : 12,
+        repository_revision: 16,
         eligible_nodes: [],
         label_counts: {fire: {images: 4, boxes: 6}, smoke: {images: 5, boxes: 8}},
       }),
@@ -313,6 +335,7 @@ test('cleaning label scope shows counts, freezes OR labels, and reports final ma
   await expect.poll(() => submitted).not.toBeNull();
   expect(submitted.selection_spec.scope).toBe('FILTERED');
   expect(submitted.selection_spec.filters.labels).toEqual(['fire', 'smoke']);
+  expect(submitted.selection_spec.repository_revision).toBe(16);
 });
 
 

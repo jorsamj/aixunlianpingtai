@@ -83,7 +83,7 @@ test('one click checks real GT, shows busy stages and creates exactly one durabl
   const f=await fixture(page,request);await assertQuiet(page,f.calls);
   // Build local untrained weights from packaged architecture; never download,
   // claim a Worker lease, or execute training. Only real queued creation is tested.
-  isolatedPython(f.project.id,`import app,sys\nfrom contextlib import redirect_stdout\nwith redirect_stdout(sys.stderr):\n from ultralytics import YOLO\n root=app.material_store(${JSON.stringify(f.project.id)}).project_path/'models';root.mkdir(exist_ok=True)\n YOLO('yolo11n.yaml').save(str(root/'yolo11n.pt'))`);
+  isolatedPython(f.project.id,`import app,sys\nfrom contextlib import redirect_stdout\nwith redirect_stdout(sys.stderr):\n from ultralytics import YOLO\n root=app.DATA_DIR/'models';root.mkdir(exist_ok=True)\n YOLO('yolo11n.yaml').save(str(root/'yolo11n.pt'))`);
   const checkGate=gate(),postGate=gate();
   f.setCheck(async route=>{await checkGate.promise;await route.continue();});
   f.setCreate(async route=>{await postGate.promise;await route.continue();});

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -3467,7 +3468,7 @@ class TrainingHandler:
         )
         device_evidence = validate_training_device(python_executable, assigned_device)
         if assigned_device.startswith("cuda:"):
-            with context.repository._connect() as database:
+            with closing(context.repository._connect()) as database:
                 reservation = database.execute(
                     "SELECT gpu_uuid FROM gpu_reservations WHERE task_id=? AND lease_token=? AND expires_at>?",
                     (context.task.task_id, context.lease.lease_token, datetime.now(timezone.utc).isoformat()),
@@ -3728,7 +3729,7 @@ class TrainingHandler:
         model = str(base.get("base_model_path") or mother)
         assignment_node = str(assignment.get("node_id") or "").strip()
         active_at = datetime.now(timezone.utc).isoformat()
-        with context.repository._connect() as database:
+        with closing(context.repository._connect()) as database:
             if assignment_node:
                 reservations = database.execute(
                     "SELECT * FROM gpu_reservations WHERE node_id=? AND expires_at>?",

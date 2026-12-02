@@ -7,6 +7,7 @@ import shutil
 import stat
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -908,7 +909,7 @@ def active_training_cache_protection(repository, artifacts) -> dict[str, Any]:
     placeholders = ",".join("?" for _ in _TERMINAL_TRAINING_STATUSES)
     rows = []
     hold_task_ids: set[str] = set()
-    with repository._connect() as database:
+    with closing(repository._connect()) as database:
         rows = database.execute(
             "SELECT task_id,payload_ref FROM tasks WHERE kind='TRAINING' "
             f"AND (status IS NULL OR status NOT IN ({placeholders})) "

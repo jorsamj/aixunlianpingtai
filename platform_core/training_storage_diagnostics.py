@@ -12,6 +12,7 @@ the project bundle cache or workspace reclamation.
 from __future__ import annotations
 
 import stat
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -109,7 +110,7 @@ def training_storage_diagnostics(
     project_id = str(project_id)
     limit = max(1, min(100, int(limit)))
     lifecycle = TrainingWorkspaceLifecycle(data_dir, repository, artifacts)
-    with repository._connect() as database:
+    with closing(repository._connect()) as database:
         rows = database.execute(
             "SELECT task_id,status,attempt,finished_at FROM tasks "
             "WHERE project_id=? AND kind='TRAINING' "

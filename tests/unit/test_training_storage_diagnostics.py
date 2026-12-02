@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from platform_core.task_runtime import (
     ArtifactStore,
@@ -57,7 +60,7 @@ def _create_task(repository, artifacts, *, task_id, status, snapshot_id):
     return image, checkpoint
 
 
-def test_storage_diagnostics_is_read_only_and_classifies_tasks(tmp_path):
+def test_storage_diagnostics_is_read_only_and_classifies_tasks(tmp_path, monkeypatch):
     data, repository, artifacts = _storage(tmp_path)
     image, checkpoint = _create_task(
         repository, artifacts, task_id="terminal-task",
@@ -68,7 +71,21 @@ def test_storage_diagnostics_is_read_only_and_classifies_tasks(tmp_path):
         status=TaskStatus.RUNNING, snapshot_id="c" * 64,
     )
 
+    connect = repository._connect
+    connections = []
+
+    def capture_connection():
+        connection = connect()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(repository, "_connect", capture_connection)
     result = training_storage_diagnostics(data, "p", repository, artifacts)
+
+    assert connections
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
 
     assert result["schema_version"] == 1
     assert result["guarantees"]["read_only"] is True

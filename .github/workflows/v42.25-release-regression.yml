@@ -194,7 +194,6 @@ jobs:
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_video_commit_fencing.py
           tests/unit/task_runtime/test_repository.py
-          tests/unit/task_runtime/test_connection_lifecycle.py
           tests/unit/task_runtime/test_worker_instance_connection_lifecycle.py
           tests/unit/task_runtime/test_progress_monotonicity.py
           tests/unit/task_runtime/test_fenced_progress_monotonicity.py
@@ -210,6 +209,11 @@ jobs:
           tests/unit/test_training_resource_contract.py
           tests/unit/test_training_metrics_fd.py
           tests/unit/test_train_worker_metrics_class_mapping.py
+      - name: Task SQLite connection lifecycle in a dedicated process
+        if: ${{ !cancelled() }}
+        # These tests instrument sqlite3.connect and measure process-wide FDs.
+        # The API suite starts background workers in its session fixture.
+        run: python -m pytest -q tests/unit/task_runtime/test_connection_lifecycle.py
       - name: Worker execution-fencing smoke check
         run: >-
           python task_worker.py --check --data-dir "${RUNNER_TEMP}/platform-data"

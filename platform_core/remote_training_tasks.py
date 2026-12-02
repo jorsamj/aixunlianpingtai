@@ -6,6 +6,7 @@ import json
 import mimetypes
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -1059,7 +1060,7 @@ class TrainingPrepareHandler:
                 target_status=TaskStatus.BLOCKED_BY_HARDWARE,
             )
 
-        with context.repository._connect() as database:
+        with closing(context.repository._connect()) as database:
             reservations = database.execute("SELECT * FROM gpu_reservations").fetchall()
         gpu_uuid = str((selected_gpu or {}).get("gpu_uuid") or "")
         resource_context = {

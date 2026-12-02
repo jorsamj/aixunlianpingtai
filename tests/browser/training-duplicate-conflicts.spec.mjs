@@ -38,7 +38,7 @@ import sys
 from contextlib import redirect_stdout
 with redirect_stdout(sys.stderr):
  from ultralytics import YOLO
- model_dir=m.project_path/'models'; model_dir.mkdir(exist_ok=True)
+ model_dir=app.DATA_DIR/'models'; model_dir.mkdir(exist_ok=True)
  YOLO('yolo11n.yaml').save(str(model_dir/'yolo11n.pt'))
 first=m.get(ids[0]); copy={k:v for k,v in first.items() if not k.startswith('annotation_')}; copy.update(id='duplicate-copy',filename='duplicate-copy.png'); m.upsert(copy); ids.append(copy['id'])
 m.patch({i:{'processing_status':'processed'} for i in ids})

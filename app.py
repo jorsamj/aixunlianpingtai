@@ -16003,7 +16003,7 @@ def _v47_clean_agent_preflight(
     for assignment in active_assignments:
         assignments_by_node.setdefault(str(assignment.get('node_id') or ''), []).append(assignment)
     executions_by_node: Dict[str, List[str]] = {}
-    with repository._connect() as database:
+    with closing(repository._connect()) as database:
         rows = database.execute(
             """
             SELECT task_id,worker_id FROM tasks
