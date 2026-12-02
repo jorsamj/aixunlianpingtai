@@ -728,6 +728,25 @@ def open_algorithm_repository(
     )
 
 
+@contextmanager
+def sqlite_retirement_authority(db_path: Path):
+    """Keep project retirement access inside the catalog's authority guard."""
+    from .algorithm_sql_store import DB_FILENAME
+
+    if db_path.name != DB_FILENAME:
+        # Standalone retirement stores do not own an algorithm catalog.
+        yield
+        return
+    repository = open_algorithm_repository(db_path.with_name("algorithms.json"))
+    if not isinstance(repository, SqliteAlgorithmRepository):
+        raise AlgorithmAdmissionRequired(
+            "ALGORITHM_SQLITE_STALE_AFTER_CUTOVER",
+            "SQLite retirement cannot access a PostgreSQL-owned algorithm catalog",
+        )
+    with repository._write_guard():
+        yield
+
+
 #: Barrier phases that prove this SQLite copy is not the admitted writer.
 _BARRIER_BLOCKING_PHASES = frozenset({"SWITCHING", "POSTGRES_ACTIVE"})
 #: Barrier phases that prove SQLite is the writer again (or never left it).

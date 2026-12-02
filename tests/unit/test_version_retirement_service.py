@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from platform_core.algorithm_repository import AlgorithmAdmissionRequired, write_authority_barrier
 from platform_core.algorithm_sql_store import AlgorithmSqlStore
 from platform_core.errors import PlatformError
 from platform_core.version_retirement_preflight import (
@@ -13,6 +14,7 @@ from platform_core.version_retirement_preflight import (
     retirement_preflight,
 )
 from platform_core.version_retirement_service import prepare_from_confirmed_preflight
+from platform_core.version_retirement_store import RetirementStore
 
 
 def _model(tmp_path: Path, name: str) -> str:
@@ -64,6 +66,28 @@ def _preflight(store: AlgorithmSqlStore, **overrides) -> dict:
     }
     kwargs.update(overrides)
     return retirement_preflight(dependencies=deps, **kwargs)
+
+
+def test_retirement_sqlite_mutations_refuse_a_stale_writer(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    retirement = RetirementStore(store.db_path)
+    assert write_authority_barrier(
+        store.json_path, project_id=store.project_id, phase="POSTGRES_ACTIVE",
+        operation_id="cutover", writer_generation=1, admission_id="admission",
+    )
+
+    with pytest.raises(AlgorithmAdmissionRequired) as prepared:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        )
+    assert prepared.value.code == "ALGORITHM_SQLITE_STALE_AFTER_CUTOVER"
+    with pytest.raises(AlgorithmAdmissionRequired) as reservation:
+        retirement.reserve(
+            project_id=store.project_id, algorithm_id="a", owner="publisher",
+            writer="publication", kind="publication", steps=["publication"],
+        )
+    assert reservation.value.code == "ALGORITHM_SQLITE_STALE_AFTER_CUTOVER"
 
 
 def test_confirmed_preflight_becomes_one_prepared_transaction(tmp_path: Path):

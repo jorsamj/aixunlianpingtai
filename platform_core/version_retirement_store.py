@@ -18,7 +18,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -282,16 +282,23 @@ class RetirementStore:
         connection.execute("PRAGMA busy_timeout=30000")
         return connection
 
+    @contextmanager
+    def _connection(self):
+        from .algorithm_repository import sqlite_retirement_authority
+
+        with sqlite_retirement_authority(self.db_path), closing(self._connect()) as connection:
+            yield connection
+
     def ensure_ready(self) -> None:
         # One shared schema module: the same DDL and the same incremental upgrade
         # run whether the table set lives in this store or in the authority DB.
         from .version_retirement_schema import ensure_schema
 
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             ensure_schema(connection, now=self._now())
 
     def schema_version(self) -> str:
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT value FROM retirement_meta WHERE name='d2_schema'"
             ).fetchone()
@@ -327,7 +334,7 @@ class RetirementStore:
             raise ValueError("action must be rollback or delete_version")
         if not str(request_fingerprint or "").strip():
             raise ValueError("request_fingerprint is required")
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 wanted = str(operation_id or "")
@@ -387,7 +394,7 @@ class RetirementStore:
     ) -> dict[str, Any]:
         """PREPARED: gate + RETIRING tombstone + live lease in one transaction."""
         expiry = self._expiry(ttl_seconds)
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -459,7 +466,7 @@ class RetirementStore:
             raise self._conflict(
                 "RESERVATION_STEPS_REQUIRED", "预约必须声明它将产生的写入步骤", kind,
             )
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 gate = connection.execute(
@@ -498,7 +505,7 @@ class RetirementStore:
     def expire_reservation(self, *, project_id: str, reservation_id: str) -> dict[str, Any]:
         """TTL pass: ACTIVE -> EXPIRED_UNRESOLVED only after the real expiry."""
         now = self._now()
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -540,7 +547,7 @@ class RetirementStore:
         self, *, project_id: str, reservation_id: str, owner: str,
     ) -> dict[str, Any]:
         now = self._now()
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 cursor = connection.execute(
@@ -579,7 +586,7 @@ class RetirementStore:
         stays blocked until a reconciler converges it.
         """
         now = self._now()
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -633,7 +640,7 @@ class RetirementStore:
         owner: str = "", token: str = "",
     ) -> dict[str, Any]:
         """RELEASED requires per-step proof bound to the reservation identity."""
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -685,7 +692,7 @@ class RetirementStore:
                 raise
 
     def reservation_list(self, *, project_id: str, algorithm_id: str) -> list[dict[str, Any]]:
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             rows = connection.execute(
                 "SELECT * FROM mutation_reservations WHERE project_id=? AND algorithm_id=?"
                 " ORDER BY created_at",
@@ -705,7 +712,7 @@ class RetirementStore:
         ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
         expiry = self._expiry(ttl_seconds)
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -745,7 +752,7 @@ class RetirementStore:
         ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
         expiry = self._expiry(ttl_seconds)
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -787,7 +794,7 @@ class RetirementStore:
                 "RETIREMENT_TRANSITION_FORBIDDEN", "非法的退役阶段迁移",
                 f"{expected_stage}->{next_stage}",
             )
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -904,7 +911,7 @@ class RetirementStore:
     def record_receipt(
         self, *, project_id: str, operation_id: str, receipt: Mapping[str, Any],
     ) -> dict[str, Any]:
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -929,7 +936,7 @@ class RetirementStore:
         return {"operation_id": str(operation_id), "receipt_count": len(receipts)}
 
     def get_operation(self, *, project_id: str, operation_id: str) -> dict[str, Any]:
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT * FROM version_retirements WHERE project_id=? AND operation_id=?",
                 (str(project_id), str(operation_id)),
@@ -939,7 +946,7 @@ class RetirementStore:
         return self._public(row)
 
     def active_operation(self, *, project_id: str, algorithm_id: str) -> dict[str, Any] | None:
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT * FROM version_retirements WHERE project_id=? AND algorithm_id=?"
                 " AND stage NOT IN ('COMPLETED','CANCELLED')",

@@ -121,7 +121,9 @@ def prepare_from_confirmed_preflight(
     stamp = str(now or utc_now())
     wanted = str(operation_id or "").strip() or uuid.uuid4().hex
 
-    with closing(
+    from .algorithm_repository import sqlite_retirement_authority
+
+    with sqlite_retirement_authority(store.db_path), closing(
         sqlite3.connect(str(store.db_path), timeout=30.0, isolation_level=None)
     ) as connection:
         connection.row_factory = sqlite3.Row
