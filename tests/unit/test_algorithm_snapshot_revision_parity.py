@@ -162,14 +162,29 @@ def test_snapshot_export_refuses_unlisted_retirement_state(tmp_path):
     assert failure.value.detail == "mutation_reservations"
 
 def test_v3_snapshot_carries_the_retirement_domain(tmp_path):
-    from platform_core.version_retirement_store import upsert_tombstone
+    from platform_core.version_retirement_store import RetirementStore, upsert_tombstone
 
     store = _store(tmp_path)
+    store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
+    store.attach_version("a1", {"id": "v1", "version_name": "v1", "version_no": "1.0.0"})
+    retirement = RetirementStore(store.db_path)
+    retirement.ensure_ready()
+    operation = retirement.request_operation(
+        project_id=store.project_id, algorithm_id="a1", action="rollback",
+        retirement_version_id="v1", target_version_id="",
+        expected_current_version_id="v1", request_fingerprint="fp-1",
+        plan={"preflight_digest": "a" * 64}, operation_id="op-1",
+    )
+    retirement.reserve(
+        project_id=store.project_id, algorithm_id="a1", writer="training",
+        kind="archive", steps=["versions"], owner="w1",
+    )
     with sqlite3.connect(store.db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         upsert_tombstone(
             connection, project_id=store.project_id, algorithm_id="a1",
-            version_id="v1", state="RETIRING", operation_id="op-1",
+            version_id="v1", state="RETIRING",
+            operation_id=operation["operation_id"],
             now="2026-12-02T00:00:00+00:00",
         )
         connection.commit()

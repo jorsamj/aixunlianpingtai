@@ -405,6 +405,9 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         # complete V2 document.
         raise _invalid("a V1 snapshot cannot claim cleanup evidence")
     if is_v3:
+        algorithm_ids = {
+            str(row.get("id") or "").strip() for row in tables["algorithms"]
+        }
         operation_ids: set[str] = set()
         for row in tables["retirement_operations"]:
             operation_id = str(row.get("operation_id") or "").strip()
@@ -413,7 +416,7 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             operation_ids.add(operation_id)
             if str(row.get("project_id") or "") != project_id:
                 raise _invalid("retirement operation project ownership mismatch")
-            if str(row.get("algorithm_id") or "") not in algorithms:
+            if str(row.get("algorithm_id") or "") not in algorithm_ids:
                 raise _invalid("retirement operation references an unknown algorithm")
         reservation_ids: set[str] = set()
         for row in tables["retirement_reservations"]:
