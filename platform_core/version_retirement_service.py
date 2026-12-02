@@ -480,8 +480,9 @@ def prepare_from_confirmed_preflight_postgres(
         }
 
 
-def execute_prepared_retirement(store, scope, *, operation_id, owner, token, send, read):
+def execute_prepared_retirement(store, scope, *, operation_id, owner, token, send, read, assert_execution=lambda: None):
     """Drive an isolated retirement. The send adapter must recheck before its side effect."""
+    assert_execution()
     operation = store.get_operation(**scope, operation_id=operation_id)
     plan = operation.get("plan") or operation.get("plan_json") or {}
     if plan.get("contract") != CONTRACT or "remote_version_id" not in plan:
@@ -496,12 +497,14 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
 
     def advance(stage, receipt=None):
         nonlocal operation
+        assert_execution()
         operation = store.advance(
             **scope, operation_id=operation_id, expected_stage=operation["stage"], next_stage=stage,
             owner=owner, fence_token=token, evidence=retirement_step_evidence(operation, stage, receipt),
         )
 
     def assert_send_authorized():
+        assert_execution()
         latest = store.get_operation(**scope, operation_id=operation_id)
         assert_live(latest)
         if latest["stage"] != "REMOTE_SEND_AUTHORIZED":
@@ -527,6 +530,7 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
     if operation["stage"] == "REMOTE_SEND_AUTHORIZED" and remote_id:
         advance("REMOTE_RETIRE_UNKNOWN")
     if operation["stage"] == "REMOTE_RETIRE_UNKNOWN":
+        assert_execution()
         try:
             observed = read(operation_id, remote_id)
         except (OSError, RuntimeError, PlatformError):

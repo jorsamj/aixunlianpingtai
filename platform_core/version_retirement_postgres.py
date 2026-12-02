@@ -27,6 +27,7 @@ from typing import Any, Mapping, Sequence
 from .errors import PlatformError
 from .version_retirement_store import (
     ACTIVE_STAGES,
+    ISOLATED_TASK_OWNER_PREFIX,
     RECOVERABLE_EXECUTION_STAGES,
     PREPARE_CONTRACT,
     checked_retirement_step,
@@ -248,9 +249,11 @@ class PostgresRetirementStore:
             cursor.execute(
                 "SELECT operation_id FROM w5_algorithm.version_retirements WHERE project_id=%s"
                 " AND stage=ANY(%s) AND plan->>'contract'=%s AND lease_expires_at<=%s::timestamptz"
+                " AND lease_owner NOT LIKE %s"
                 " AND (stage NOT IN ('ASSET_CLEANUP_PENDING','CLEANED') OR jsonb_typeof(plan->'isolated_cleanup_inventory')='object')"
                 " ORDER BY lease_expires_at,operation_id LIMIT %s",
-                (self.project_id, list(stages), PREPARE_CONTRACT, self._now(), max(1,min(int(limit),50))),
+                (self.project_id, list(stages), PREPARE_CONTRACT, self._now(),
+                 ISOLATED_TASK_OWNER_PREFIX + "%", max(1,min(int(limit),50))),
             )
             return [str(row["operation_id"]) for row in cursor.fetchall()]
 

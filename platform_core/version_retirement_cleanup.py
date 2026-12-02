@@ -140,7 +140,8 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
         raise _conflict("RETIREMENT_CLEANUP_INCOMPLETE", next_stage)
 
 
-def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, token, asset_owner: IsolatedCleanupOwner):
+def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, token, asset_owner: IsolatedCleanupOwner,
+                                        assert_execution=lambda: None):
     """Reconcile one isolated operation with per-object durable authorizations."""
     from .version_retirement_store import _parse_ts, retirement_step_evidence
 
@@ -151,6 +152,7 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
         raise _conflict("RETIREMENT_CLEANUP_DISABLED", operation_id)
 
     def assert_current():
+        assert_execution()
         current = store.get_operation(**scope, operation_id=operation_id)
         if current["lease_owner"] != owner or current["fence_token"] != token:
             raise _conflict("RETIREMENT_FENCED", operation_id)
@@ -162,6 +164,7 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
 
     def advance(stage, proof):
         nonlocal operation
+        assert_execution()
         operation = store.advance(
             **scope, operation_id=operation_id, expected_stage=operation["stage"], next_stage=stage,
             owner=owner, fence_token=token, evidence=retirement_step_evidence(operation, stage, proof),

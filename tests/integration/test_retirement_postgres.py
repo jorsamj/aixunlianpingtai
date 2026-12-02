@@ -410,7 +410,7 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
     assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
 
 
-@pytest.mark.parametrize("scenario", ["cleanup", "local-cas-conflict", "adapter-takeover"])
+@pytest.mark.parametrize("scenario", ["cleanup", "local-cas-conflict", "adapter-takeover", "scheduler"])
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, scenario):
     from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
@@ -423,6 +423,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
         recover_isolated_retirements,
     )
     from tests.unit.test_algorithm_retirement_guard import IsolatedAssetFixture
+    from platform_core.version_retirement_tasks import IsolatedVersionRetirementHandler
 
     repository = _repository(pg, "retire-service")
     assets = IsolatedAssetFixture(tmp_path / "pg-isolated-cleanup")
@@ -454,8 +455,10 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     )
     assert preflight["preflight_passed"] is True, preflight["blockers"]
 
+    task_id = IsolatedVersionRetirementHandler.task_id(repository.project_id, "svc-op")
+    initial_owner = IsolatedVersionRetirementHandler.lease_owner(task_id, 1) if scenario == "scheduler" else "worker-1"
     result = prepare_from_confirmed_preflight_postgres(
-        retirement, preflight=preflight, operator="ops", lease_owner="worker-1",
+        retirement, preflight=preflight, operator="ops", lease_owner=initial_owner,
         operation_id="svc-op", now="2026-12-02T00:00:10+00:00",
     )
     assert result["operation"]["stage"] == "PREPARED"
@@ -488,6 +491,28 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     def drive(owner, fence_token):
         return execute_prepared_retirement(retirement, {}, operation_id="svc-op", owner=owner, token=fence_token,
                                            send=send, read=lambda *_: receipts[0] if receipts else None)
+
+    if scenario == "scheduler":
+        from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository, TaskStatus
+
+        tasks = TaskRepository(tmp_path / "tasks.sqlite3")
+        task_artifacts = ArtifactStore(tmp_path / "task-artifacts")
+        handler = IsolatedVersionRetirementHandler(retirement, {}, send=send, read=lambda *_: receipts[0], asset_owner=assets)
+        admitted = handler.enqueue(tasks, task_artifacts, project_id=repository.project_id, operation_id="svc-op")
+        assert admitted.task_id == task_id and admitted.status is TaskStatus.QUEUED
+        scheduler = Scheduler(tasks, task_artifacts, "isolated-worker", {TaskKind.EXTERNAL_ALGORITHM_CLEANUP:handler}, set())
+        assert scheduler.run_once() and tasks.get(task_id).status is TaskStatus.PARTIAL_SUCCESS
+        assert retirement.get_operation(operation_id="svc-op")["stage"] == "REMOTE_RETIRE_UNKNOWN"
+        clock = "2026-12-02T00:02:00+00:00"
+        assert recover_isolated_retirements(retirement, {}, owner="scanner", send=send,
+                                            read=lambda *_:receipts[0], asset_owner=assets) == {}
+        tasks.retry(task_id)
+        assert scheduler.run_once() and tasks.get(task_id).status is TaskStatus.SUCCEEDED
+        finished = retirement.get_operation(operation_id="svc-op")
+        assert finished["stage"] == "COMPLETED"
+        assert cleanup_progress(finished) == {"total":4,"deleted":2,"retained":2,"authorized_pending":0,"pending":0}
+        assert repository.read_one("a1")["current_version_id"] == "v2" and len(receipts) == 1
+        return
 
     if scenario == "adapter-takeover":
         with pytest.raises(PlatformError) as fenced:

@@ -30,6 +30,7 @@ SCHEMA_VERSION = "2"
 DEFAULT_LEASE_SECONDS = 60
 MAX_LEASE_SECONDS = 3600
 PREPARE_CONTRACT = "algorithm-retirement-prepare-v1"
+ISOLATED_TASK_OWNER_PREFIX = "isolated-retirement-"
 
 ACTIVE_STAGES = (
     "REQUESTED", "PREFLIGHTED", "PREPARED", "REMOTE_SEND_AUTHORIZED",
@@ -1372,9 +1373,11 @@ class RetirementStore:
                 "SELECT operation_id FROM version_retirements WHERE project_id=?"
                 f" AND stage IN ({placeholders}) AND json_extract(plan_json,'$.contract')=?"
                 " AND julianday(lease_expires_at)<=julianday(?)"
+                " AND lease_owner NOT LIKE ?"
                 " AND (stage NOT IN ('ASSET_CLEANUP_PENDING','CLEANED') OR json_type(plan_json,'$.isolated_cleanup_inventory')='object')"
                 " ORDER BY lease_expires_at,operation_id LIMIT ?",
-                (str(project_id), *stages, PREPARE_CONTRACT, self._now(), max(1,min(int(limit),50))),
+                (str(project_id), *stages, PREPARE_CONTRACT, self._now(),
+                 ISOLATED_TASK_OWNER_PREFIX + "%", max(1,min(int(limit),50))),
             ).fetchall()
         return [str(row["operation_id"]) for row in rows]
 

@@ -221,6 +221,85 @@ def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch,
     assert sent == [] and catalog.read_one("a")["current_version_id"] == "v5"
 
 
+@pytest.mark.parametrize("scenario", ["original-operation", "wrong-fingerprint", "wrong-lease-owner"])
+def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_path, scenario):
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRecord, TaskRepository, TaskStatus
+    from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
+    from platform_core.version_retirement_service import recover_isolated_retirements
+    from platform_core.version_retirement_tasks import IsolatedVersionRetirementHandler
+
+    catalog = _store(tmp_path)
+    catalog.patch_version("a", "v5", {"external_version_id":"fake-v5",
+        "external_weights":[{"weight_id":"fake-w5", "external_version_id":"fake-v5"}]}, now=utc_now())
+    assets = IsolatedAssetFixture(tmp_path / "worker-cleanup-fixture")
+    scope = {"project_id":catalog.project_id}
+    clock = utc_now()
+    store = RetirementStore(catalog.db_path, clock=lambda:clock)
+    operation_id = "isolated-scheduled-retirement"
+    task_id = IsolatedVersionRetirementHandler.task_id(catalog.project_id, operation_id)
+    preflight = _preflight(catalog, cleanup_inventory=lambda *_:assets.inventory)
+    prepared = prepare_from_confirmed_preflight(
+        catalog, preflight=preflight, operation_id=operation_id, operator="fixture",
+        lease_owner=("other-owner" if scenario == "wrong-lease-owner"
+                     else IsolatedVersionRetirementHandler.lease_owner(task_id, 1)),
+    )["operation"]
+    receipts = []
+
+    def send(op_id, remote_id, authorize):
+        authorize()
+        receipts.append({"operation_id":op_id, "external_version_id":remote_id, "retired":True})
+        raise TimeoutError("isolated send response lost")
+
+    tasks = TaskRepository(tmp_path / "scheduler-tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "scheduler-artifacts")
+    handler = IsolatedVersionRetirementHandler(store, scope, send=send, read=lambda *_:receipts[0], asset_owner=assets)
+    if scenario != "original-operation":
+        request = artifacts.prepare_payload_publication(
+            PayloadPublicationIdentity(task_id=task_id, project_id=catalog.project_id, kind=TaskKind.EXTERNAL_ALGORITHM_CLEANUP.value,
+                                       phase="create", expected_ref="", expected_parent_attempt=0, intent={"operation_id":operation_id}),
+            {"operation_id":operation_id,
+             "request_fingerprint":"wrong" if scenario == "wrong-fingerprint" else prepared["request_fingerprint"]},
+        )
+        tasks.create(TaskRecord.new(task_id, catalog.project_id, TaskKind.EXTERNAL_ALGORITHM_CLEANUP, request.version.payload_ref,
+                                    handler.resource_key), artifacts=artifacts)
+    else:
+        first = handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id)
+        assert handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id) == first
+        assert len(tasks.list(project_id=catalog.project_id).items) == 1 and first.task_id == task_id
+        assert artifacts.read_payload_version(task_id, first.payload_ref).data["request_fingerprint"] == prepared["request_fingerprint"]
+    scheduler = Scheduler(tasks, artifacts, "isolated-worker", {TaskKind.EXTERNAL_ALGORITHM_CLEANUP:handler}, set())
+    assert scheduler.run_once()
+    first = tasks.get(task_id)
+    if scenario != "original-operation":
+        assert first.status is TaskStatus.FAILED
+        assert ("PREPARED plan do not match" if scenario == "wrong-fingerprint" else "not assigned to this Task") in first.error
+        assert store.get_operation(**scope, operation_id=operation_id)["stage"] == "PREPARED"
+        assert not receipts and not assets.calls
+        return
+    assert first.status is TaskStatus.PARTIAL_SUCCESS
+    assert artifacts.read_json(task_id, first.result_ref)["stage"] == "REMOTE_RETIRE_UNKNOWN"
+    assert catalog.read_one("a")["current_version_id"] == "v5" and len(receipts) == 1
+
+    tasks.retry(task_id)
+    assert scheduler.run_once()
+    waiting = tasks.get(task_id)
+    assert waiting.status is TaskStatus.PARTIAL_SUCCESS and waiting.error == "RETIREMENT_LEASE_HELD"
+    assert len(receipts) == 1 and not assets.calls
+
+    clock = "2099-01-01T00:00:00+00:00"
+    assert recover_isolated_retirements(store, scope, owner="scanner", send=send, read=lambda *_:receipts[0],
+                                        asset_owner=assets) == {}
+    tasks.retry(task_id)
+    assert scheduler.run_once()
+    final = tasks.get(task_id)
+    assert final.status is TaskStatus.SUCCEEDED and final.attempt == 3
+    outcome = artifacts.read_json(task_id, final.result_ref)
+    assert outcome["operation_id"] == operation_id and outcome["stage"] == "COMPLETED"
+    assert handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id) == final
+    assert len(receipts) == 1 and len(assets.calls) == 2
+    assert catalog.read_one("a")["current_version_id"] == "v4"
+
+
 @pytest.mark.parametrize("still_present", [True, False], ids=["present-with-unknown-outcome", "absent-without-receipt"])
 def test_isolated_cleanup_needs_exact_readback_or_explicit_non_execution(tmp_path, monkeypatch, still_present):
     from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
