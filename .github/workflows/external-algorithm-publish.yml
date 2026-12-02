@@ -38,6 +38,7 @@ on:
       - tests/unit/test_model_artifacts.py
       - tests/unit/test_model_artifact_external_imports.py
       - tests/unit/test_external_conversion_imports.py
+      - tests/unit/test_version_retirement_preflight.py
       - tests/api/test_algorithm_version_rollback.py
       - tests/unit/test_integration_audit.py
       - tests/frontend/external-algorithm-publish.test.mjs
@@ -82,6 +83,7 @@ on:
       - tests/unit/test_model_artifacts.py
       - tests/unit/test_model_artifact_external_imports.py
       - tests/unit/test_external_conversion_imports.py
+      - tests/unit/test_version_retirement_preflight.py
       - tests/api/test_algorithm_version_rollback.py
       - tests/unit/test_integration_audit.py
       - tests/frontend/external-algorithm-publish.test.mjs
@@ -110,6 +112,7 @@ jobs:
             tests/unit/test_model_artifacts.py \
             tests/unit/test_model_artifact_external_imports.py \
             tests/unit/test_external_conversion_imports.py \
+            tests/unit/test_version_retirement_preflight.py \
             tests/unit/test_integration_audit.py \
       - name: Frontend external-publish contracts
         run: |
