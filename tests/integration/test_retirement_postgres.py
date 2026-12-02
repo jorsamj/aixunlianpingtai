@@ -328,3 +328,39 @@ def test_normal_reservation_completion_requires_token_and_proof(pg):
         evidence={"versions": {"verdict": "done", "natural_key": "a1:v1"}},
     )
     assert completed["state"] == "RELEASED"
+
+def test_cutover_admission_refuses_retirement_state(pg):
+    import sqlite3
+
+    from platform_core.algorithm_cutover import admit_cutover
+    from platform_core.algorithm_migration import export_source_snapshot, import_snapshot
+    from platform_core.algorithm_postgres_schema import ensure_schema
+    from platform_core.algorithm_sql_store import AlgorithmSqlStore
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    project_id = "retire-cutover"
+    root = pathlib.Path(tempfile.mkdtemp(prefix="retire-cutover-"))
+    store = AlgorithmSqlStore(root / project_id / "algorithms.json")
+    store.ensure_ready()
+    store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
+    store.attach_version("a1", {"id": "v1", "version_name": "1", "version_no": "1.0.0"})
+    store.attach_version("a1", {"id": "v2", "version_name": "2", "version_no": "2.0.0"})
+    snapshot = export_source_snapshot(store.db_path, project_id)
+    with _connect(pg) as connection:
+        ensure_schema(connection, allow_upgrade=True)
+        import_snapshot(connection, snapshot)
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        upsert_tombstone(
+            connection, project_id=project_id, algorithm_id="a1", version_id="v2",
+            state="RETIRED", operation_id="op-1", now="2026-12-02T00:00:00+00:00",
+        )
+        connection.commit()
+    with _connect(pg) as connection:
+        result = admit_cutover(
+            connection, db_path=store.db_path, project_id=project_id,
+            expected_generation=0, operator="ops", reason="retirement state",
+            acknowledge_unported=True,
+        )
+    assert result["admitted"] is False
+    assert "RETIREMENT_STATE_PRESENT" in result["blocking"]

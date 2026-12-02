@@ -191,6 +191,48 @@ def _cleanup_domain_pending(db_path: str | Path) -> tuple[bool, str]:
     return False, ""
 
 
+def retirement_state_counts(db_path: str | Path, project_id: str) -> dict[str, int]:
+    """Retirement rows that the current snapshot contract cannot carry.
+
+    Read-only; an unreadable authority database is reported as blocked rather
+    than trusted. Any row here means a provider switch would drop authoritative
+    retirement evidence, so admission must refuse instead of exporting an
+    incomplete snapshot.
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        return {}
+    try:
+        with closing(
+            sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        ) as connection:
+            present = {
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            counts: dict[str, int] = {}
+            for table in (
+                "version_retirements",
+                "mutation_reservations",
+                "version_retirement_tombstones",
+            ):
+                if table not in present:
+                    continue
+                value = int(
+                    connection.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE project_id=?",
+                        (str(project_id),),
+                    ).fetchone()[0]
+                )
+                if value:
+                    counts[table] = value
+            return counts
+    except sqlite3.Error:
+        return {"<unreadable>": -1}
+
+
 def evaluate_admission(
     connection,
     *,
@@ -206,6 +248,27 @@ def evaluate_admission(
     """Recompute every admission condition; never trusts an earlier report."""
     require_current_schema(connection)
     schema = schema_status(connection)
+    # A project that owns retirement state cannot be carried by the current
+    # snapshot contract: refuse the switch explicitly instead of exporting an
+    # incomplete snapshot and failing later with a digest error.
+    retirement = retirement_state_counts(db_path, project_id)
+    if retirement:
+        detail = ",".join(f"{name}={count}" for name, count in sorted(retirement.items()))
+        return {
+            "admitted": False,
+            "blocking": ["RETIREMENT_STATE_PRESENT", "MIGRATION_REPORT_CLEAN"],
+            "conditions": [
+                _condition("RETIREMENT_STATE_PRESENT", False, detail=detail),
+                _condition(
+                    "MIGRATION_REPORT_CLEAN", False,
+                    detail="retirement evidence is not part of this snapshot contract",
+                ),
+            ],
+            "report_summary": {
+                "verdict": "RETIREMENT_STATE_PRESENT", "project_id": project_id,
+            },
+            "report": None,
+        }
     source = export_source_snapshot(db_path, project_id)
     target = export_target_snapshot(connection, project_id)
     report = build_report(source, target, schema=schema)

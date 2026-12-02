@@ -238,3 +238,13 @@ def test_attach_if_current_works_again_after_the_operation_completes(tmp_path: P
         expected_current_version_id="v5",
     )
     assert stored["id"] == "v6"
+
+def test_cutover_state_counts_reports_retirement_rows(tmp_path: Path):
+    from platform_core.algorithm_cutover import retirement_state_counts
+
+    store = _store(tmp_path)
+    assert retirement_state_counts(store.db_path, store.project_id) == {}
+    _prepare(store)
+    counts = retirement_state_counts(store.db_path, store.project_id)
+    assert counts["version_retirements"] == 1
+    assert counts["version_retirement_tombstones"] == 1
