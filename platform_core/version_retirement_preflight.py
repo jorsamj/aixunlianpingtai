@@ -663,13 +663,11 @@ def retirement_preflight(
 
     cleanup = None
     if retired_id and dependencies.isolated_cleanup_inventory is not None:
-        from .version_retirement_cleanup import cleanup_inventory
+        from .version_retirement_cleanup import cleanup_inventory, verify_catalog_assets
 
         try:
             cleanup = cleanup_inventory(dependencies.isolated_cleanup_inventory(str(project_id), str(algorithm_id), retired_id))
-            inventoried = {item["artifact_id"] for item in cleanup.values() if item["artifact_id"]}
-            if inventoried != {str(row.get("artifact_id") or "") for row in artifacts}:
-                raise ValueError("隔离清单与当前版本制品身份不一致")
+            verify_catalog_assets(cleanup, artifacts, object_evidence)
         except Exception as error:
             evidence_complete = False
             cleanup = None

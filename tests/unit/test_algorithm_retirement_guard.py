@@ -84,6 +84,8 @@ class IsolatedAssetFixture:
             (self.root / name).write_bytes(payload)
             self.inventory[kind].append({"identity":name, "generation":"fixture-v1", "sha256":hashlib.sha256(payload).hexdigest(),
                                         "size_bytes":len(payload), "decision":decision})
+            if kind == "oss":
+                self.inventory[kind][-1].update(storage_source_id="fixture", bucket="isolated", object_key=name)
             self.live_states[name] = state
 
     def observe(self, request_id, asset):

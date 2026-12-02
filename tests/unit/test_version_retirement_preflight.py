@@ -291,6 +291,39 @@ def test_same_object_key_in_another_bucket_is_not_shared(tmp_path):
     assert result["exclusive_object_evidence"][0]["state"] == EXCLUSIVE
 
 
+@pytest.mark.parametrize("change", ["none", "digest", "size", "bucket", "shared", "keep_shared", "unbound_alias"])
+def test_isolated_cleanup_inventory_agrees_with_catalog_object_evidence(tmp_path, change):
+    artifact = {"artifact_id":"art", "storage_source_id":"s1", "bucket":"fixtures", "object_key":"model.onnx",
+                "sha256":"a" * 64, "size_bytes":12}
+    item = {**artifact, "identity":"isolated-object", "generation":"g1", "decision":"DELETE_EXCLUSIVE"}
+    references = [artifact]
+    inventory = {"oss":[item], "download_cache":[], "conversion":[]}
+    if change == "digest":
+        item["sha256"] = "b" * 64
+    elif change == "size":
+        item["size_bytes"] += 1
+    elif change == "bucket":
+        item["bucket"] = "different-bucket"
+    elif change in {"shared", "keep_shared", "unbound_alias"}:
+        references.append({**artifact, "artifact_id":"surviving-artifact"})
+        if change != "shared":
+            item["decision"] = "KEEP_SHARED"
+        if change == "unbound_alias":
+            inventory["oss"].append({**item, "artifact_id":"", "identity":"other-name", "generation":"g2",
+                                     "decision":"DELETE_EXCLUSIVE"})
+    repo, _ = _seed(tmp_path, [_version(tmp_path, "v4", "4.0.0"), _version(tmp_path, "v5", "5.0.0")], "v5")
+    result = _run(repo, dep_kwargs={
+        "artifacts":[artifact], "list_object_references":lambda _:references,
+        "isolated_cleanup_inventory":lambda *_:inventory,
+    })
+    if change in {"none", "keep_shared"}:
+        assert result["preflight_passed"], result["blockers"]
+        assert len(result["isolated_cleanup_inventory"]) == 1
+    else:
+        assert "CLEANUP_INVENTORY_UNAVAILABLE" in _codes(result)
+        assert not result["preflight_passed"] and "isolated_cleanup_inventory" not in result
+
+
 def test_object_reference_probe_failure_is_unknown(tmp_path):
     artifact = {"artifact_id": "a1", "storage_source_id": "s1", "bucket": "b1",
                 "object_key": "models/onnx"}

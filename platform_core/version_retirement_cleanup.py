@@ -16,6 +16,7 @@ from .errors import PlatformError
 DOMAINS = {"oss", "download_cache", "conversion"}
 EVENT = "isolated_asset_cleanup"
 PENDING = "ASSET_CLEANUP_PENDING"
+OSS_LOCATION = ("storage_source_id", "bucket", "object_key")
 
 
 class IsolatedCleanupOwner(Protocol):
@@ -47,11 +48,48 @@ def cleanup_inventory(value):
                     or asset["decision"] not in {"DELETE_EXCLUSIVE", "KEEP_SHARED", "KEEP_HISTORY"}):
                 raise _conflict("RETIREMENT_ASSET_IDENTITY_INVALID", kind)
             asset["kind"] = kind
-            key = hashlib.sha256(json.dumps([kind, asset["identity"], asset["generation"]]).encode()).hexdigest()
+            address = (asset["identity"],)
+            if kind == "oss":
+                address = tuple(item.get(field) for field in OSS_LOCATION)
+                if any(not isinstance(part, str) or not part.strip() for part in address):
+                    raise _conflict("RETIREMENT_ASSET_IDENTITY_INVALID", kind)
+                asset.update(zip(OSS_LOCATION, address))
+            key = hashlib.sha256(json.dumps([kind, address, asset["generation"]]).encode()).hexdigest()
             if key in assets:
                 raise _conflict("RETIREMENT_ASSET_IDENTITY_DUPLICATE", kind)
             assets[key] = asset
     return dict(sorted(assets.items()))
+
+
+def verify_catalog_assets(inventory, artifacts, object_evidence):
+    """Require the inventory to agree with the independent catalog and reference reads."""
+    by_id = {row["artifact_id"]: row for row in object_evidence}
+    evidence_by_location = {}
+    for row in object_evidence:
+        location = tuple(row[field] for field in OSS_LOCATION)
+        evidence_by_location.setdefault(location, set()).add(row["artifact_id"])
+    catalog = {str(row.get("artifact_id") or ""): row for row in artifacts}
+    bound = set()
+    for asset in inventory.values():
+        artifact_id = asset["artifact_id"]
+        if asset["kind"] == "oss":
+            location = tuple(asset[field] for field in OSS_LOCATION)
+            expected_ids = evidence_by_location.get(location, set())
+            if expected_ids and artifact_id not in expected_ids:
+                raise ValueError("对象位置与制品归属不一致")
+            if artifact_id:
+                evidence = by_id.get(artifact_id)
+                if not evidence or artifact_id not in expected_ids or evidence["state"] not in {"SHARED", "EXCLUSIVE"}:
+                    raise ValueError("对象位置或引用归属未证明")
+                if evidence["state"] == "SHARED" and asset["decision"] == "DELETE_EXCLUSIVE":
+                    raise ValueError("隔离清单要求删除共享对象")
+                bound.add(artifact_id)
+        if artifact_id:
+            row = catalog.get(artifact_id)
+            if not row or any(row.get(field) != asset[field] for field in ("sha256", "size_bytes")):
+                raise ValueError("隔离清单与制品摘要或大小不一致")
+    if bound != set(catalog):
+        raise ValueError("隔离清单与当前版本制品身份不一致")
 
 
 def journal_from(receipts):
@@ -115,6 +153,9 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
     if operation["stage"] == "COMPLETED":
         return operation
     assert_current()
+    if any(asset["kind"] == "oss" and not all(asset.get(field) for field in OSS_LOCATION)
+           for asset in inventory.values()):
+        raise _conflict("RETIREMENT_CLEANUP_IDENTITY_UNKNOWN", operation_id)
     if operation["stage"] == PENDING:
         receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
         phases = journal_from(receipts)
@@ -125,6 +166,8 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
             request_id = f"{operation_id}:{key}"
             observed = asset_owner.observe(request_id, asset)
             identity = ("identity", "generation", "sha256", "size_bytes")
+            if asset["kind"] == "oss":
+                identity += OSS_LOCATION
             if any(observed.get(field) != asset[field] for field in identity):
                 raise _conflict("RETIREMENT_CLEANUP_IDENTITY_UNKNOWN", key)
             decision = asset["decision"]
