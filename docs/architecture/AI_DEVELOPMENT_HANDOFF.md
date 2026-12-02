@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-02 · UAT-02 CI 收口与 UAT-05 / UAT-07
+
+- 基线 `a1131df2`，本轮代码候选 `a0de5986`。五类 CI 回归已定向修复。转换历史服务分别传递本地页和外部页，训练血缘共用无 Web 依赖的 Weight 分类，真实 PostgreSQL Job 补齐现有运行依赖，下载取消以持久 checkpoint 区分进度和完成，Legacy 母模型回归覆盖实际下拉行为。
+- UAT-02 保留历史归档。外部 Weight 缺失、内容变化或摘要不足时，版本转换记录显示相应历史或未核验状态。共享资产的 Weight 绑定独立判定。真实新畅联指纹语义继续待生产联调。
+- UAT-05/07 使用同一素材筛选合同。标注状态 all 去除该维度限制。旧显式选择和新 selection_spec 兼容校验，冲突、空范围及过期预检阻断，清洗 Worker 消费实际 SQLite/PG Owner 冻结的同一清单。Legacy 和 Vue 保留现有入口，筛选计数异步返回，查询失败与零值有独立显示。
+- 本轮验证涵盖实际 HTTP、SQLite 与真实隔离 PostgreSQL、Worker 及三项 Vue 定向浏览器用例。完整 CI 按最终远端 SHA 核验。P0-D 维持 PARTIAL，D3/D9 为 ISOLATED_IMPLEMENTED 并止于 ASSET_CLEANUP_PENDING，正式 PREPARED、HTTP 409、RETIREMENT_STATE_PRESENT 和 D12 禁用保持。UAT-03、04、06、08、EXT-01、D5–D7、D10/D11 保留。
+
 ## 2026-12-02 · UAT-01 收尾与 UAT-02
 
 - 基线 `81f1042c`，本轮代码候选 `9aa8e47c`。基线 CI 为 145 项成功、1 项跳过。UAT-01 旧文件名及绝对路径必须走已登记资产的资格校验。历史未登记预置兼容限于平台既有母模型目录。Legacy 和 Vue 训练入口使用本机环境和资产可用性事实。
