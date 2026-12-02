@@ -343,17 +343,17 @@ def test_read_and_write_parity_with_sqlite_store(pg):
     )["id"] == "x1"
     assert store.read_all() == repo.read_all()
 
-    store.attach_version("x1", {"id": "v1", "version_name": "1", "created_at": "2026-01-01"})
-    repo.attach_version("x1", {"id": "v1", "version_name": "1", "created_at": "2026-01-01"})
+    store.attach_version("x1", {"id": "v1", "version_name": "1", "version_no": "1.0.0", "created_at": "2026-01-01"})
+    repo.attach_version("x1", {"id": "v1", "version_name": "1", "version_no": "1.0.0", "created_at": "2026-01-01"})
     assert store.read_all() == repo.read_all()
     assert store.algorithm_revision("x1") == repo.algorithm_revision("x1") == 1
 
     store.attach_version_if_current(
-        "x1", {"id": "v2", "version_name": "2", "created_at": "2026-02-01"},
+        "x1", {"id": "v2", "version_name": "2", "version_no": "2.0.0", "created_at": "2026-02-01"},
         expected_current_version_id="v1",
     )
     repo.attach_version_if_current(
-        "x1", {"id": "v2", "version_name": "2", "created_at": "2026-02-01"},
+        "x1", {"id": "v2", "version_name": "2", "version_no": "2.0.0", "created_at": "2026-02-01"},
         expected_current_version_id="v1",
     )
     assert store.read_all() == repo.read_all()
@@ -386,24 +386,24 @@ def test_read_and_write_parity_with_sqlite_store(pg):
     repo.update_version_operation("x1", "op-1", {"status": "DONE"})
     assert store.read_all() == repo.read_all()
 
-    store.attach_version("x1", {"id": "v3", "version_name": "3", "created_at": "2026-03-01"})
-    repo.attach_version("x1", {"id": "v3", "version_name": "3", "created_at": "2026-03-01"})
+    store.attach_version("x1", {"id": "v3", "version_name": "3", "version_no": "3.0.0", "created_at": "2026-03-01"})
+    repo.attach_version("x1", {"id": "v3", "version_name": "3", "version_no": "3.0.0", "created_at": "2026-03-01"})
     store.rollback_version(
-        "x1", "v1", expected_current_version_id="v3",
+        "x1", "v2", expected_current_version_id="v3",
         operation={"id": "op-2", "action": "ROLLBACK"}, now="2026-03-02",
         delete_current_version=False,
     )
     repo.rollback_version(
-        "x1", "v1", expected_current_version_id="v3",
+        "x1", "v2", expected_current_version_id="v3",
         operation={"id": "op-2", "action": "ROLLBACK"}, now="2026-03-02",
         delete_current_version=False,
     )
     store.delete_version_with_operation(
-        "x1", "v2", expected_current_version_id="v1",
+        "x1", "v3", expected_current_version_id="v2",
         operation={"id": "op-3", "action": "DELETE"}, now="2026-03-03",
     )
     repo.delete_version_with_operation(
-        "x1", "v2", expected_current_version_id="v1",
+        "x1", "v3", expected_current_version_id="v2",
         operation={"id": "op-3", "action": "DELETE"}, now="2026-03-03",
     )
     assert store.read_all() == repo.read_all()
