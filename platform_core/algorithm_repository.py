@@ -147,6 +147,8 @@ class AlgorithmRepository(Protocol):
 
     def ensure_ready(self) -> None: ...
 
+    def refuse_retired_version_mutation(self, algorithm_id: str, version_id: str) -> None: ...
+
     def revision(self) -> int: ...
 
     def migration_status(self) -> dict[str, Any]: ...
@@ -395,6 +397,10 @@ class SqliteAlgorithmRepository:
         """Write owner around the store's persistent initialization boundary."""
         with self._write_guard():
             yield
+
+    def refuse_retired_version_mutation(self, algorithm_id: str, version_id: str) -> None:
+        with self._write_guard():
+            self._store.refuse_retired_version_mutation(algorithm_id, version_id)
 
     def ensure_ready(self) -> None:
         """Create/migrate the catalog under the write owner; validate otherwise.
@@ -726,6 +732,14 @@ def open_algorithm_repository(
     return PostgresAlgorithmRepository(
         resolved_dsn, str(record["project_id"]), admission=record
     )
+
+
+def refuse_retired_version_mutation(
+    json_path: Path, algorithm_id: str, version_id: str,
+) -> None:
+    """Use the current catalog provider for publication and artifact guards."""
+    repository = open_algorithm_repository(json_path)
+    repository.refuse_retired_version_mutation(algorithm_id, version_id)
 
 
 @contextmanager

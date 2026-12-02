@@ -28,8 +28,9 @@ def _connect(pg):
     return psycopg.connect(pg.get_uri())
 
 
-def _repository(pg, project_id: str) -> PostgresAlgorithmRepository:
-    root = pathlib.Path(tempfile.mkdtemp(prefix=f"retire-{project_id}-"))
+def _repository(pg, project_id: str, *, root: pathlib.Path | None = None) -> PostgresAlgorithmRepository:
+    if root is None:
+        root = pathlib.Path(tempfile.mkdtemp(prefix=f"retire-{project_id}-"))
     store = AlgorithmSqlStore(root / project_id / "algorithms.json")
     store.ensure_ready()
     store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
@@ -274,6 +275,45 @@ def test_tombstone_survives_the_terminal_state(pg):
         repository.replace_all(stale)
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
     assert repository.read_all() == surviving
+
+
+def test_retirement_guard_uses_postgres_despite_conflicting_sqlite_state(pg, tmp_path, monkeypatch):
+    import sqlite3
+
+    from platform_core.algorithm_cutover import write_admission_record
+    from platform_core.algorithm_repository import (
+        ENV_DSN, ENV_PROVIDER, admission_record_path, refuse_retired_version_mutation,
+    )
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    project_id = "retire-publish-authority"
+    project_root = tmp_path / "projects"
+    repository = _repository(pg, project_id, root=project_root)
+    legacy = AlgorithmSqlStore(project_root / project_id / "algorithms.json")
+    write_admission_record(repository._admission, admission_record_path(legacy.json_path))
+    monkeypatch.setenv(ENV_PROVIDER, "postgresql")
+    monkeypatch.setenv(ENV_DSN, pg.get_uri())
+    with sqlite3.connect(legacy.db_path) as connection:
+        upsert_tombstone(
+            connection, project_id=project_id, algorithm_id="a1", version_id="v1",
+            state="RETIRED", operation_id="legacy-only", now="2026-12-02T00:00:00+00:00",
+        )
+
+    retirement = PostgresRetirementStore(repository)
+    refuse_retired_version_mutation(legacy.json_path, "a1", "v1")
+
+    operation = _preflight(retirement, _request(retirement))
+    retirement.prepare(
+        algorithm_id="a1", operation_id=operation["operation_id"],
+        lease_owner="worker-1", fence_token="token-1",
+    )
+    with pytest.raises(PlatformError) as retired:
+        refuse_retired_version_mutation(legacy.json_path, "a1", "v3")
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+    with pytest.raises(PlatformError) as gate:
+        refuse_retired_version_mutation(legacy.json_path, "a1", "v2")
+    assert gate.value.code == "RETIREMENT_IN_PROGRESS"
 
 
 def test_advance_rejects_unprepared_admission_and_send_rearm(pg):

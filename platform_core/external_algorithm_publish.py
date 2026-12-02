@@ -666,51 +666,27 @@ class ExternalPublicationRepository:
             ).fetchone()
         return dict(row) if row else None
 
-    def _authority_db_path(self, project_id: str) -> Path:
-        # The publication store lives beside the project tree, never inside it.
-        return self.root.parent / "projects" / str(project_id) / "algorithms.sqlite3"
-
     def _refuse_retired_version(
         self, project_id: str, algorithm_id: str, version_id: str,
     ) -> None:
-        """A retired version can never gain a new publication.
+        from .algorithm_repository import refuse_retired_version_mutation
 
-        This reads the authority tombstone before any publication row or remote
-        call is made. It is a guard, not the reservation the full publish path
-        still needs; a missing/unreadable authority database leaves the existing
-        publication authority checks in charge rather than silently allowing a
-        retired identity.
-        """
-        path = self._authority_db_path(project_id)
-        if not path.is_file():
-            return
-        try:
-            with closing(sqlite3.connect(str(path), timeout=5.0)) as database:
-                row = database.execute(
-                    "SELECT state FROM version_retirement_tombstones "
-                    "WHERE project_id=? AND algorithm_id=? AND version_id=?",
-                    (str(project_id), str(algorithm_id), str(version_id)),
-                ).fetchone()
-        except sqlite3.Error:
-            return
-        if row is not None:
-            raise PlatformError(
-                "ALGORITHM_VERSION_RETIRED",
-                "版本已退役，禁止发布",
-                f"{version_id}:{row[0]}",
-                "退役身份不会被复用，也不会重新对外发布。",
-                409,
-            )
+        json_path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
+        refuse_retired_version_mutation(json_path, str(algorithm_id), str(version_id))
 
     def _retirement_store(self, project_id: str):
-        path = self._authority_db_path(project_id)
-        if not path.is_file():
-            return None
+        from .algorithm_repository import SqliteAlgorithmRepository, open_algorithm_repository
         from .version_retirement_store import RetirementStore
 
-        store = RetirementStore(path)
-        store.ensure_ready()
-        return store
+        path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
+        repository = open_algorithm_repository(path)
+        if isinstance(repository, SqliteAlgorithmRepository):
+            if not repository.db_path.is_file():
+                return None, {}
+            return RetirementStore(repository.db_path), {"project_id": repository.project_id}
+        from .version_retirement_postgres import PostgresRetirementStore
+
+        return PostgresRetirementStore(repository), {}
 
     def _reserve_publication(self, project_id: str, algorithm_id: str):
         """Trusted reservation before the publication write.
@@ -720,11 +696,11 @@ class ExternalPublicationRepository:
         ``reserve`` raise RETIREMENT_IN_PROGRESS, so the publish never writes
         beside an in-flight retirement.
         """
-        store = self._retirement_store(project_id)
+        store, scope = self._retirement_store(project_id)
         if store is None:
             return None
         return store.reserve(
-            project_id=str(project_id), algorithm_id=str(algorithm_id),
+            **scope, algorithm_id=str(algorithm_id),
             writer="publication", kind="publication",
             steps=["publication"], owner="publisher",
         )
@@ -734,11 +710,14 @@ class ExternalPublicationRepository:
     ) -> None:
         if not reservation:
             return
-        store = self._retirement_store(project_id)
+        store, scope = self._retirement_store(project_id)
         if store is None:
-            return
+            raise PlatformError(
+                "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
+                str(project_id), "请恢复算法目录后核对预约。", 503,
+            )
         store.complete_reservation(
-            project_id=str(project_id),
+            **scope,
             reservation_id=str(reservation["reservation_id"]),
             token=str(reservation["token"]),
             evidence={

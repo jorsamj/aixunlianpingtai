@@ -1532,6 +1532,23 @@ class PostgresAlgorithmRepository:
             payload.pop(key, None)
         return payload
 
+    def refuse_retired_version_mutation(self, algorithm_id: str, version_id: str) -> None:
+        # The admitted transaction checks writer generation before reading
+        # either retirement fact. It ends before the caller starts work.
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT state FROM w5_algorithm.version_retirement_tombstones"
+                " WHERE project_id=%s AND algorithm_id=%s AND version_id=%s",
+                (self.project_id, algorithm_id, version_id),
+            )
+            retired = cursor.fetchone()
+            if retired is not None:
+                raise PlatformError(
+                    "ALGORITHM_VERSION_RETIRED", "算法版本已退役",
+                    f"{version_id}:{retired['state']}", "请刷新算法版本列表。", 409,
+                )
+            self._refuse_active_retirement(cursor, algorithm_id)
+
     def _refuse_active_retirement(self, cursor, algorithm_id: str | None = None) -> None:
         query = (
             "SELECT operation_id,gate_state FROM w5_algorithm.version_retirements"

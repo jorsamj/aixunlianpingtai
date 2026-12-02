@@ -1661,6 +1661,35 @@ class AlgorithmSqlStore:
             payload.pop(key, None)
         return payload
 
+    def refuse_retired_version_mutation(self, algorithm_id: str, version_id: str) -> None:
+        # Legacy callers may run before the catalog is initialized. An existing
+        # catalog must provide a valid retirement state.
+        if not self.db_path.is_file():
+            if not self.json_path.is_file() and not self.json_path.with_name("meta.json").is_file():
+                return
+            raise PlatformError(
+                "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
+                str(self.project_id), "请恢复算法目录后重试。", 503,
+            )
+        try:
+            with closing(self._connect()) as connection:
+                retired = connection.execute(
+                    "SELECT state FROM version_retirement_tombstones"
+                    " WHERE project_id=? AND algorithm_id=? AND version_id=?",
+                    (self.project_id, algorithm_id, version_id),
+                ).fetchone()
+                if retired is not None:
+                    raise PlatformError(
+                        "ALGORITHM_VERSION_RETIRED", "算法版本已退役",
+                        f"{version_id}:{retired['state']}", "请刷新算法版本列表。", 409,
+                    )
+                self._refuse_active_retirement(connection, algorithm_id)
+        except sqlite3.Error as error:
+            raise PlatformError(
+                "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
+                str(self.project_id), "请恢复算法目录后重试。", 503,
+            ) from error
+
     def _refuse_active_retirement(self, conn: sqlite3.Connection, algorithm_id: str | None = None) -> None:
         query = "SELECT operation_id,gate_state FROM version_retirements WHERE project_id=? AND gate_state!=''"
         params = (self.project_id,)

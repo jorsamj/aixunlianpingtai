@@ -57,6 +57,26 @@ def test_upsert_refuses_artifacts_for_a_retired_version(tmp_path: Path):
     saved = repository.upsert(_artifact("v4"))
     assert saved["artifact_id"] == "artifact-v4"
 
+def test_upsert_fails_closed_when_retirement_table_is_unreadable(tmp_path: Path):
+    store = _authority(tmp_path)
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("DROP TABLE version_retirement_tombstones")
+    repository = ModelArtifactRepository(tmp_path)
+    with pytest.raises(PlatformError) as unavailable:
+        repository.upsert(_artifact("v1"))
+    assert unavailable.value.code == "RETIREMENT_AUTHORITY_UNAVAILABLE"
+
+
+def test_upsert_fails_closed_when_the_project_catalog_is_missing(tmp_path: Path):
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    (project / "meta.json").write_text("{}", encoding="utf-8")
+    repository = ModelArtifactRepository(tmp_path)
+    with pytest.raises(PlatformError) as unavailable:
+        repository.upsert(_artifact("v1"))
+    assert unavailable.value.code == "RETIREMENT_AUTHORITY_UNAVAILABLE"
+
+
 def test_patch_refuses_upload_retry_for_a_retired_version(tmp_path: Path):
     store = _authority(tmp_path)
     repository = ModelArtifactRepository(tmp_path)
