@@ -375,6 +375,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
         list_artifacts=lambda *_: [],
         active_references=lambda *_: [],
         read_publication=lambda *_: None,
+        read_algorithm_revision=lambda _, algorithm_id: repository.algorithm_revision(algorithm_id),
         now=lambda: "2026-12-02T00:00:00+00:00",
         list_object_references=lambda *_: [],
         list_frozen_task_references=lambda *_: [],

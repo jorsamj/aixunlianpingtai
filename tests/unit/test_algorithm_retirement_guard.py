@@ -14,7 +14,7 @@ from platform_core.version_retirement_preflight import (
     retirement_preflight,
 )
 from platform_core.version_retirement_service import prepare_from_confirmed_preflight
-from platform_core.version_retirement_store import RetirementStore
+from platform_core.version_retirement_store import RetirementStore, utc_now
 
 
 def _model(tmp_path: Path, name: str) -> str:
@@ -49,7 +49,8 @@ def _preflight(store: AlgorithmSqlStore) -> dict:
         list_artifacts=lambda *_: [],
         active_references=lambda *_: [],
         read_publication=lambda *_: None,
-        now=lambda: "2026-12-02T00:00:00+00:00",
+        read_algorithm_revision=lambda _, algorithm_id: store.algorithm_revision(algorithm_id),
+        now=utc_now,
         list_object_references=lambda *_: [],
         list_frozen_task_references=lambda *_: [],
         list_incomplete_retirements=lambda *_: [],

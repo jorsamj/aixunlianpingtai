@@ -53,6 +53,7 @@ def _preflight(store: AlgorithmSqlStore, **overrides) -> dict:
         list_artifacts=lambda *_: [],
         active_references=lambda *_: [],
         read_publication=lambda *_: None,
+        read_algorithm_revision=lambda _, algorithm_id: store.algorithm_revision(algorithm_id),
         now=lambda: "2026-12-02T00:00:00+00:00",
         list_object_references=lambda *_: [],
         list_frozen_task_references=lambda *_: [],
@@ -231,3 +232,41 @@ def test_stale_expected_revision_is_refused(tmp_path: Path):
             now="2026-12-02T00:00:10+00:00",
         )
     assert stale.value.code == "ALGORITHM_REVISION_CONFLICT"
+
+
+def test_preflight_revision_is_not_replaced_when_current_is_unchanged(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    store.patch_algorithm("a", {"remark": "Changed after preflight"})
+    assert store.read_one("a")["current_version_id"] == "v5"
+
+    with pytest.raises(PlatformError) as stale:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        )
+    assert stale.value.code == "ALGORITHM_REVISION_CONFLICT"
+    assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None
+
+
+def test_confirmed_preflight_without_captured_revision_is_refused(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    preflight.pop("algorithm_revision")
+    with pytest.raises(PlatformError) as missing:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+            expected_algorithm_revision=store.algorithm_revision("a"),
+        )
+    assert missing.value.code == "RETIREMENT_PREFLIGHT_REVISION_REQUIRED"
+
+
+def test_expired_preflight_cannot_create_an_operation(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    with pytest.raises(PlatformError) as expired:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+            now="2026-12-02T00:05:00+00:00",
+        )
+    assert expired.value.code == "RETIREMENT_PREFLIGHT_EXPIRED"
+    assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None

@@ -55,6 +55,7 @@ class PreflightDependencies:
     list_cache_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
     list_deployment_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
     file_exists: Callable[[str], bool] | None = None
+    read_algorithm_revision: Callable[[str, str], int | None] | None = None
 
 
 def _blocker(code: str, message: str, detail: str = "") -> dict[str, str]:
@@ -266,6 +267,9 @@ def retirement_preflight(
 
     blockers: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
+    read_revision = dependencies.read_algorithm_revision if mode == "confirmed" else None
+    scope = (str(project_id), str(algorithm_id))
+    revision = read_revision(*scope) if read_revision is not None else None
     algorithm = dependencies.read_algorithm(str(project_id), str(algorithm_id))
     if not isinstance(algorithm, Mapping):
         return {
@@ -609,6 +613,12 @@ def retirement_preflight(
         "scope": "EXTERNAL + CHANG_LIAN version delete/rollback",
     }
     artifact_ids = [str(row.get("artifact_id") or "") for row in artifacts]
+    if read_revision is not None and (
+        type(revision) is not int or revision < 0 or read_revision(*scope) != revision
+    ):
+        blockers.append(_blocker(
+            "ALGORITHM_REVISION_CONFLICT", "收集预检证据期间算法版本发生变化", str(algorithm_id),
+        ))
     passed = bool(
         confirmed and retirement_row is not None and evidence_complete and not blockers
     )
@@ -620,6 +630,7 @@ def retirement_preflight(
         "http_409": status_409,
         "action": action,
         "checked_at": dependencies.now(),
+        "algorithm_revision": revision,
         "identity": {
             "project_id": str(project_id),
             "algorithm_id": str(algorithm_id),

@@ -39,6 +39,7 @@ from .version_retirement_store import _normalize, _parse_ts, utc_now
 
 CONTRACT = "algorithm-retirement-prepare-v1"
 ACTIONS = ("rollback", "delete")
+PREFLIGHT_VALIDITY = timedelta(minutes=5)
 
 
 def _conflict(code: str, message: str, detail: str = "") -> PlatformError:
@@ -58,6 +59,29 @@ def _digest(value: Any) -> str:
 def request_fingerprint(**fields: Any) -> str:
     """Server-side fingerprint over the normalized request and the plan."""
     return _digest(fields)
+
+
+def _require_preflight_revision(
+    preflight: Mapping[str, Any], persisted: int, requested: int | None,
+) -> None:
+    observed = preflight.get("algorithm_revision")
+    if type(observed) is not int or observed < 0:
+        raise _conflict("RETIREMENT_PREFLIGHT_REVISION_REQUIRED", "退役预检缺少算法版本修订号")
+    if observed != persisted or (requested is not None and requested != observed):
+        raise _conflict(
+            "ALGORITHM_REVISION_CONFLICT", "算法已发生变化",
+            f"preflight={observed}; requested={requested}; persisted={persisted}",
+        )
+
+
+def _require_fresh_preflight(preflight: Mapping[str, Any], stamp: str) -> None:
+    checked_at = _parse_ts(str(preflight.get("checked_at") or ""), field="preflight.checked_at")
+    prepared_at = _parse_ts(stamp, field="now")
+    if not checked_at <= prepared_at < checked_at + PREFLIGHT_VALIDITY:
+        raise _conflict(
+            "RETIREMENT_PREFLIGHT_EXPIRED", "退役预检已过期或检查时间无效",
+            checked_at.isoformat(),
+        )
 
 
 def _require_confirmed(preflight: Mapping[str, Any], store: AlgorithmSqlStore):
@@ -146,11 +170,7 @@ def prepare_from_confirmed_preflight(
                     f"preflight={preflight.get('persisted_current_version_id')!r}; "
                     f"persisted={persisted_current!r}",
                 )
-            if expected_algorithm_revision is not None and int(expected_algorithm_revision) != revision:
-                raise _conflict(
-                    "ALGORITHM_REVISION_CONFLICT", "算法已发生变化",
-                    f"expected={expected_algorithm_revision}; persisted={revision}",
-                )
+            _require_preflight_revision(preflight, revision, expected_algorithm_revision)
 
             retirement_version_id = str(preflight.get("retirement_version_id") or "")
             if not retirement_version_id:
@@ -233,6 +253,7 @@ def prepare_from_confirmed_preflight(
                     "idempotent": True,
                 }
 
+            _require_fresh_preflight(preflight, stamp)
             active = connection.execute(
                 "SELECT operation_id, stage FROM version_retirements"
                 " WHERE project_id=? AND algorithm_id=? AND stage NOT IN ('COMPLETED','CANCELLED')",
@@ -353,11 +374,7 @@ def prepare_from_confirmed_preflight_postgres(
                 f"preflight={preflight.get('persisted_current_version_id')!r}; "
                 f"persisted={persisted_current!r}",
             )
-        if expected_algorithm_revision is not None and int(expected_algorithm_revision) != revision:
-            raise _conflict(
-                "ALGORITHM_REVISION_CONFLICT", "算法已发生变化",
-                f"expected={expected_algorithm_revision}; persisted={revision}",
-            )
+        _require_preflight_revision(preflight, revision, expected_algorithm_revision)
         retirement_version_id = str(preflight.get("retirement_version_id") or "")
         if not retirement_version_id:
             raise _conflict("RETIREMENT_PLAN_STALE", "预检未确定退役版本", "")
@@ -432,6 +449,7 @@ def prepare_from_confirmed_preflight_postgres(
                 "tombstone": retirement_store._public(tombstone) if tombstone else None,
                 "request_fingerprint": fingerprint, "plan": plan, "idempotent": True,
             }
+        _require_fresh_preflight(preflight, stamp)
         cursor.execute(
             "SELECT operation_id,stage FROM w5_algorithm.version_retirements"
             " WHERE project_id=%s AND algorithm_id=%s "
