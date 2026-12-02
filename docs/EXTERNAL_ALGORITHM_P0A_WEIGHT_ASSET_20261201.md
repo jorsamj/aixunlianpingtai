@@ -621,3 +621,12 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
   `base_version_id` 改为 `reference_version_id`，不再用基座冒充 CAS。
 - 定向：`test_persisted_pointer_never_infers_from_history`、`test_legacy_task_without_reference_fails_closed_before_archiving`；
   PG 矩阵补 `current=NULL + 历史行存在 + expected=NULL → 成功` 分支；SQLite/相关 **66 passed, 1 skipped**。
+
+### 第三轮精确整改（2）：CI 夹具与 NO_HISTORY 草稿（已实现）
+
+- `tests/api/test_scenario_model_eligibility.py` 的训练任务夹具补 `reference_version_id: ""`（模拟"创建时无当前版本"的新式任务），
+  本地 **54 passed**；`TRAINING_CAS_EVIDENCE_MISSING` 保护保留，真正的历史任务仍 fail-closed（有专门测试）。
+- `TrainingCreate.vue` 引入 `baseMode`（authoritative / blocked / mother），恢复 savedDraft 后**无条件**按该模式重置
+  `draft.baseVersionId`：权威基座→强制覆盖；阻断→清空；`NO_HISTORY`→清空并回到母模型规则，不再保留旧草稿里的失效版本 ID。
+- 新增 Playwright 用例 `native training: a saved draft cannot keep an invalid base under NO_HISTORY`：预置含 `v4` 的旧草稿 +
+  服务端 NO_HISTORY，断言基座区域不再出现 `v4`、母模型入口可见、无阻断警告。全量 spec **7 passed**；`vue-tsc` exit 0。

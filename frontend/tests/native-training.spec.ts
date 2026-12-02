@@ -168,3 +168,40 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  }
  await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();expect(posts).toBe(0);await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();await expect.poll(()=>posts).toBe(1);await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
 });
+
+
+test('native training: a saved draft cannot keep an invalid base under NO_HISTORY',async({page})=>{
+ const latest={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const asset={id:'a',name:'旧算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
+    latest_version:null,latest_trainable_version:null,effective_base_version:null,
+    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'本地CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:150,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/revision'))return route.fulfill({json:latest});
+  return route.fulfill({json:{...latest,items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ // A stale draft from an older session still names v4, which no longer exists.
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
+   'native-training:'+JSON.stringify(['tester','p','a']),
+   JSON.stringify({draft:{algorithmId:'a',baseVersionId:'v4',materialIds:[],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+ ]);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ // The authoritative NO_HISTORY answer wins: the stale v4 must not survive.
+ await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).not.toContainText('v4');
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toBeVisible();
+ await expect(page.locator('.el-alert--warning')).toHaveCount(0);
+});
