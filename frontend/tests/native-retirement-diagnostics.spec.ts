@@ -31,9 +31,13 @@ test('external retirement previews both operations and shows original CAS confli
         retirement_version_id:action === 'rollback' ? 'v5' : 'v4',persisted_current_version_id:'v5',
         authoritative_previous_version_id:'v4',artifact_count:1,cache_reference_state:'UNKNOWN',
         cache_references:[{kind:'CROSS_PROJECT_ARTIFACT',count:2},{kind:'DOWNLOAD_LOCK_PRESENT',count:1},
-          {kind:'FROZEN_TRAINING_CACHE',count:3}],
+          {kind:'FROZEN_TRAINING_CACHE',count:3},{kind:'VERSION_WEIGHT_CACHE',count:2},
+          {kind:'CROSS_PROJECT_WEIGHT_CACHE',count:4},{kind:'HISTORICAL_FROZEN_TRAINING_CACHE',count:5},
+          {kind:'CROSS_PROJECT_FROZEN_TRAINING_CACHE',count:6},{kind:'WEIGHT_DOWNLOAD_AUTHORIZED',count:7},
+          {kind:'WEIGHT_DOWNLOAD_UNRESOLVED',count:8},{kind:'UNKNOWN_TEST_KIND',count:99}],
         preflight_passed:false,active_references:[],shared_object_evidence:[],exclusive_object_evidence:[],
-        unknown_object_evidence:[{legacy_publication_candidates:2}],blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
+        unknown_object_evidence:[{legacy_publication_candidates:2,aliased_catalog_candidates:3,aliased_publication_candidates:4}],
+        blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
     }
     if (pathname === base + '/a/version-retirement/status') {
       receiptQueries.push(searchParams.toString());
@@ -54,6 +58,12 @@ test('external retirement previews both operations and shows original CAS confli
   await expect(dialog.getByText('跨项目制品引用 2',{exact:true})).toBeVisible();
   await expect(dialog.getByText('已发现下载锁 1',{exact:true})).toBeVisible();
   await expect(dialog.getByText('本项目冻结训练缓存引用 3',{exact:true})).toBeVisible();
+  for (const text of ['有同址 OSS 制品引用候选的制品 1','有同址 OSS 历史发布引用候选的制品 1',
+    '本项目其他版本 Weight 缓存引用 2','跨项目 Weight 缓存引用 4','本项目历史训练缓存引用 5',
+    '跨项目冻结训练缓存引用 6','有效 Weight 下载授权 7','待核对 Weight 下载授权 8']) {
+    await expect(dialog.getByText(text,{exact:true})).toBeVisible();
+  }
+  await expect(dialog.getByText('UNKNOWN_TEST_KIND')).toHaveCount(0);
   await expect(dialog.getByText('下载缓存引用 未知',{exact:true})).toBeVisible();
   await expect(dialog.getByText('远端已退役，本地版本冲突',{exact:false})).toBeVisible();
   await dialog.getByText('相邻版本回退',{exact:true}).click();

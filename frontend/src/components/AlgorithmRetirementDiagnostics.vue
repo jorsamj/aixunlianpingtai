@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted, ref, watch} from 'vue';
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {browseError} from '../api/model-browse';
 import {request} from '../app/http';
 import {useReadScope} from '../composables/useReadScope';
@@ -13,13 +13,18 @@ const ids = [props.projectId, props.algorithmId].map(encodeURIComponent);
 const base = '/api/v12/projects/' + ids[0] + '/algorithms/' + ids[1] + '/version-retirement';
 type Identity = {project_id:string; algorithm_id:string};
 type Blocker = {code:string; message:string; detail?:string};
+type UnknownObjectEvidence = {
+  legacy_publication_candidates?:number;
+  aliased_catalog_candidates?:number;
+  aliased_publication_candidates?:number;
+};
 type Preflight = {identity:Identity; execution_enabled:false; retirement_version_id:string;
   persisted_current_version_id:string; authoritative_previous_version_id:string;
   artifact_count:number; cache_reference_state:string; preflight_passed:boolean;
   cache_references?: {kind?:string; count?:number}[];
   active_references:{kind:string; id:string; reason?:string}[];
   shared_object_evidence:unknown[]; exclusive_object_evidence:unknown[];
-  unknown_object_evidence:{legacy_publication_candidates?:number}[];
+  unknown_object_evidence:UnknownObjectEvidence[];
   blockers:Blocker[]; warnings:Blocker[];
 };
 type Diagnosis = Identity & {execution_enabled:false; operation:null|{operation_id:string; stage:string; gate_state:string;
@@ -29,6 +34,32 @@ type Diagnosis = Identity & {execution_enabled:false; operation:null|{operation_
 const plan = ref<Preflight>();
 const diagnosis = ref<Diagnosis>();
 const action = ref<'rollback'|'delete_version'>('delete_version');
+const objectCandidateLabels = new Map<keyof UnknownObjectEvidence, string>([
+  ['legacy_publication_candidates', '有历史发布引用候选的制品'],
+  ['aliased_catalog_candidates', '有同址 OSS 制品引用候选的制品'],
+  ['aliased_publication_candidates', '有同址 OSS 历史发布引用候选的制品'],
+]);
+const cacheReferenceLabels = new Map<string, string>([
+  ['CROSS_PROJECT_ARTIFACT', '跨项目制品引用'],
+  ['DOWNLOAD_LOCK_PRESENT', '已发现下载锁'],
+  ['FROZEN_TRAINING_CACHE', '本项目冻结训练缓存引用'],
+  ['VERSION_WEIGHT_CACHE', '本项目其他版本 Weight 缓存引用'],
+  ['CROSS_PROJECT_WEIGHT_CACHE', '跨项目 Weight 缓存引用'],
+  ['HISTORICAL_FROZEN_TRAINING_CACHE', '本项目历史训练缓存引用'],
+  ['CROSS_PROJECT_FROZEN_TRAINING_CACHE', '跨项目冻结训练缓存引用'],
+  ['WEIGHT_DOWNLOAD_AUTHORIZED', '有效 Weight 下载授权'],
+  ['WEIGHT_DOWNLOAD_UNRESOLVED', '待核对 Weight 下载授权'],
+]);
+const objectCandidates = computed(() => [...objectCandidateLabels].flatMap(([field, label]) => {
+  const count = plan.value?.unknown_object_evidence.filter(item => (item[field] ?? 0) > 0).length;
+  return count ? [{label, count}] : [];
+}));
+const cacheReferences = computed(() => (plan.value?.cache_references ?? []).flatMap(({kind, count}) => {
+  const label = kind ? cacheReferenceLabels.get(kind) : undefined;
+  return label && typeof count === 'number' && Number.isSafeInteger(count) && count > 0
+    ? [{label, count}]
+    : [];
+}));
 const stages:Record<string,string> = {
   REQUESTED:'已请求', PREFLIGHTED:'预检已记录', PREPARED:'已建立退役保护', REMOTE_SEND_AUTHORIZED:'已记录远端发送授权',
   REMOTE_RETIRE_UNKNOWN:'远端结果未知', REMOTE_RETIRED:'远端已退役',
@@ -80,16 +111,10 @@ onMounted(() => { void refreshPlan(); void refreshStatus(); });
         <p>当前版本 {{ plan.persisted_current_version_id || '未知' }} · 相邻存续版本 {{ plan.authoritative_previous_version_id || '未知' }}</p>
         <p>待退役 {{ plan.retirement_version_id || '待确定' }} · 已查制品 {{ plan.artifact_count }}</p>
         <p>对象引用 · 共享 {{ plan.shared_object_evidence.length }} · 独占 {{ plan.exclusive_object_evidence.length }} · 未知 {{ plan.unknown_object_evidence.length }}</p>
-        <p v-if="plan.unknown_object_evidence.some(item => (item.legacy_publication_candidates || 0) > 0)">
-          有历史发布引用候选的制品 {{ plan.unknown_object_evidence.filter(item => (item.legacy_publication_candidates || 0) > 0).length }}
-        </p>
+        <p v-for="item in objectCandidates" :key="item.label">{{ item.label }} {{ item.count }}</p>
         <p>下载缓存引用 {{ ({UNKNOWN:'未知',NONE:'无',REFERENCED:'有引用'})[plan.cache_reference_state] || '未知' }}</p>
-        <ul v-if="plan.cache_references?.some(item => item.kind)">
-          <template v-for="item in plan.cache_references" :key="item.kind">
-            <li v-if="item.kind === 'CROSS_PROJECT_ARTIFACT'">跨项目制品引用 {{ item.count }}</li>
-            <li v-else-if="item.kind === 'DOWNLOAD_LOCK_PRESENT'">已发现下载锁 {{ item.count }}</li>
-            <li v-else-if="item.kind === 'FROZEN_TRAINING_CACHE'">本项目冻结训练缓存引用 {{ item.count }}</li>
-          </template>
+        <ul v-if="cacheReferences.length">
+          <li v-for="item in cacheReferences" :key="item.label">{{ item.label }} {{ item.count }}</li>
         </ul>
         <p v-if="plan.preflight_passed">预检已通过</p>
         <ul v-if="plan.blockers.length || plan.warnings.length">
