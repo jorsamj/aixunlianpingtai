@@ -56,3 +56,19 @@ def test_upsert_refuses_artifacts_for_a_retired_version(tmp_path: Path):
     # A version without a tombstone still archives normally.
     saved = repository.upsert(_artifact("v4"))
     assert saved["artifact_id"] == "artifact-v4"
+
+def test_patch_refuses_upload_retry_for_a_retired_version(tmp_path: Path):
+    store = _authority(tmp_path)
+    repository = ModelArtifactRepository(tmp_path)
+    repository.upsert(_artifact("v4"))
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        upsert_tombstone(
+            connection, project_id="p1", algorithm_id="a1", version_id="v4",
+            state="RETIRED", operation_id="op-2",
+            now="2026-12-02T01:00:00+00:00",
+        )
+        connection.commit()
+    with pytest.raises(PlatformError) as retired:
+        repository.patch("artifact-v4", storage_status="FAILED", storage_error="retry")
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"

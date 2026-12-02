@@ -1051,6 +1051,12 @@ class ModelArtifactRepository:
         values.setdefault("updated_at", utc_now())
         if not values:
             return self.get(artifact_id) or {}
+        owner = self.get(artifact_id)
+        if owner is not None:
+            # An upload retry must not rewrite storage state for a retired version.
+            self._refuse_retired_version(
+                owner["project_id"], owner["algorithm_id"], owner["version_id"],
+            )
         sql = "UPDATE model_artifacts SET " + ", ".join(f"{key} = ?" for key in values) + " WHERE artifact_id = ?"
         with closing(self._connect()) as database:
             database.execute(sql, (*values.values(), str(artifact_id)))
