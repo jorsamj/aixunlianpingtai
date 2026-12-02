@@ -205,23 +205,28 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     const verifier=runtime.verificationEnvironment||{};
     const envConfigured=status(verifier.status)==='CONFIGURED';
     const verifierNotice=`<div class="mother-model-verifier-status" role="status"><span class="pill ${envConfigured?'ok':'warn'}">${envConfigured?'校验运行环境已配置':'自定义模型校验环境待配置'}</span><span>官方可信 YOLO11n/s/m 权重按发布 SHA256 自动校验；其他 .pt 仍须隔离校验。${envConfigured?'现有 Python 与隔离工具已定位。':escapeHtml(motherModelVerifyReason(verifier.code||'PT_SANDBOX_NOT_CONFIGURED'))}</span></div>`;
-    const nodes=(runtime.nodeInventories||[]).filter(node=>node.install_available===true);
+    const inventory=runtime.nodeInventories||[];
+    const nodes=inventory.filter(node=>node.install_available===true);
+    const distributionReason=!inventory.length?'没有配置远程分发节点':!inventory.some(node=>node.online===true)?'远程 Agent 均不在线':'在线 Agent 未启用模型安装能力';
     const installRows=runtime.installations||[];
     const items=rows.map(row=>{
-      const ready=status(row.validation_status)==='VERIFIED'&&row.trainable===true;
+      const ready=status(row.validation_status)==='VERIFIED'&&row.trainable===true&&!String(row.local_usage?.status||'').startsWith('FILE_');
       const names=Array.isArray(row.names)?row.names:[];
       const preview=names.slice(0,8).map((name,index)=>`<span><b>${index}</b> ${escapeHtml(name)}</span>`).join('');
       const currentStatus=status(row.validation_status);
-      const state=ready?(row.verification_method==='official_release_sha256'?'官方哈希已核对 · 可训练':'已验证 · 可训练'):currentStatus==='CHECKING'?'正在隔离校验':currentStatus==='SANDBOX_UNAVAILABLE'?'校验环境不可用':currentStatus==='INTERRUPTED'?'校验已中断':currentStatus==='FAILED'?'校验未完成':currentStatus==='INCOMPATIBLE'?'模型类型不兼容':currentStatus==='INVALID'?'模型校验失败':'等待校验';
+      const state=currentStatus==='VERIFIED'?(row.verification_method==='official_release_sha256'?'官方哈希已核对':'安全校验通过'):currentStatus==='CHECKING'?'正在隔离校验':currentStatus==='SANDBOX_UNAVAILABLE'?'校验环境不可用':currentStatus==='INTERRUPTED'?'校验已中断':currentStatus==='FAILED'?'校验失败':currentStatus==='INCOMPATIBLE'?'模型类型不兼容':currentStatus==='INVALID'?'模型校验失败':'文件已登记 · 待校验';
       const installs=installRows.filter(item=>item.asset_id===row.asset_id);
       const installed=installs.filter(item=>item.installed);
       const pending=installs.find(item=>['QUEUED','RUNNING','CANCEL_REQUESTED'].includes(status(item.status)));
-      const installText=pending?`节点 ${escapeHtml(pending.node_id)} · ${escapeHtml(status(pending.status))} · ${Math.round(Number(pending.progress)||0)}%`:installed.length?`已安装到 ${installed.length} 个节点（Agent SHA256 已核对）`:'尚未安装到远程节点';
+      const failed=installs.find(item=>status(item.status)==='FAILED');
+      const installText=pending?`远程分发中 · 节点 ${escapeHtml(pending.node_id)} · ${Math.round(Number(pending.progress)||0)}%`:installed.length?`已分发到 ${installed.length} 个节点（Agent SHA256 已核对）`:failed?`远程分发失败 · ${escapeHtml(failed.error||failed.node_id||'')}`:'尚未分发到远程节点';
+      const disabledReason=!ready?(row.local_usage?.status?.startsWith('FILE_')?row.local_usage.message:'模型尚未通过安全校验'):!nodes.length?distributionReason:'';
       const select=nodes.map(node=>`<option value="${escapeHtml(node.node_id)}">${escapeHtml(node.display_name||node.node_id)}</option>`).join('');
       return `<article class="mother-model-row"><div class="mother-model-row-head"><div><strong>${escapeHtml(row.name)}</strong><small>${bytes(row.size_bytes)} · SHA256 ${escapeHtml(String(row.sha256||'').slice(0,16))}… · 管理端</small></div><span class="pill ${ready?'ok':'warn'}">${escapeHtml(state)}</span></div>
         <div class="mother-model-categories">${preview||'<span>原始类别尚未验证</span>'}${names.length>8?`<small>等 ${names.length} 类</small>`:''}</div>
         <div class="mother-model-row-foot"><span>${escapeHtml(row.validation_error?motherModelVerifyReason(row.validation_error):`${row.framework||'未验证框架'} · ${row.task||'未验证任务类型'}`)}${row.validation_error?` <small>(${escapeHtml(row.validation_error)})</small>`:''}</span><button class="btn mini" ${currentStatus==='CHECKING'?'disabled':''} onclick="verifyResourceMotherModel('${escapeHtml(row.asset_id)}')">${ready?'重新验证':'安全校验'}</button></div>
-        <div class="mother-model-install"><span>${installText}</span><div><select aria-label="安装目标服务器" ${!ready||!nodes.length?'disabled':''}>${select||'<option value="">无可安装的在线节点</option>'}</select><button class="btn mini primary" data-asset-id="${escapeHtml(row.asset_id)}" onclick="installResourceMotherModel(this)" ${!ready||!nodes.length?'disabled':''}>安装至节点</button>${pending?`<button class="btn mini" data-task-id="${escapeHtml(pending.task_id)}" onclick="cancelResourceMotherInstall(this)">取消当前安装</button>`:''}</div></div></article>`;
+        <p>${escapeHtml(row.local_usage?.message||'本机使用状态未核验')}</p>
+        <div class="mother-model-install"><span>${installText}${disabledReason?` · ${escapeHtml(disabledReason)}`:''}</span><div><select aria-label="安装目标服务器" ${disabledReason?'disabled':''}>${select||'<option value="">无可用远程分发目标</option>'}</select><button class="btn mini primary" data-asset-id="${escapeHtml(row.asset_id)}" onclick="installResourceMotherModel(this)" ${disabledReason?'disabled':''}>安装至节点</button>${pending?`<button class="btn mini" data-task-id="${escapeHtml(pending.task_id)}" onclick="cancelResourceMotherInstall(this)">取消当前安装</button>`:''}</div></div></article>`;
     }).join('');
     const remoteNodes=(runtime.nodeInventories||[]).map(node=>{
       const online=node.online===true;

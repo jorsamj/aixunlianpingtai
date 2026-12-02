@@ -95,3 +95,7 @@ declare module '*static/modules/annotation-workbench.js' {
     reviewedLabelCodes:string[];confirmEmpty:boolean;
   }): {boxes:AiEditorBox[];annotation_state:'annotated'|'confirmed_empty'|'unannotated';expected_version:number;source_content_sha256:string;reviewed_label_codes:string[]};
 }
+declare module '*static/modules/service-node-runtime.js' {
+  export function heartbeatAgeText(age: unknown, status?: string): string;
+  export function nodeStatusMeta(status?: string): { label: string; className: string };
+}

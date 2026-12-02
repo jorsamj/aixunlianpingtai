@@ -5,6 +5,7 @@ import type {PreviewContext} from '../types/catalog';
 import type {ServiceNode,ServiceNodeList} from '../types/service-nodes';
 import PageHeader from '../components/PageHeader.vue';
 import ServiceNodeCard from '../components/ServiceNodeCard.vue';
+import {heartbeatAgeText,nodeStatusMeta} from '../../../static/modules/service-node-runtime.js';
 const props=defineProps<{context:PreviewContext}>();
 const nodes=ref<ServiceNode[]>([]),query=ref(''),status=ref(''),capability=ref(''),error=ref(''),busy=ref(false),loaded=ref(false),updated=ref('');
 const actionNode=ref(''),actionBusy=ref(''),actionResult=ref(''),rotatedToken=ref(''),rotatedNode=ref('');
@@ -125,11 +126,13 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
       rotationPending.value=null;saveRotationPending();rotatedNode.value=node;rotatedToken.value=payload.agent_token;
       actionResult.value=`节点 ${node} 令牌已轮换，令牌版本 ${payload.token_version??payload.node?.token_version??'未提供'}。新令牌只显示一次，请立即配置到 Agent；关闭或切换节点后清除。`;
     }else{
-      const payload=result as {network_tested?:boolean;network_reachable?:boolean;network_error?:string;heartbeat_online?:boolean;heartbeat_status?:string;heartbeat_age_seconds?:number;node_id?:string};
+      const payload=result as {network_tested?:boolean;network_reachable?:boolean;network_error?:string;heartbeat_online?:boolean;heartbeat_status?:string;heartbeat_age_seconds?:number|null;authentication_status?:string;node_id?:string};
       if(payload.node_id&&payload.node_id!==node)throw new Error('连接测试响应节点身份不一致');
       const network=payload.network_tested!==true?'网络未测试':payload.network_reachable===true?'网络可达':payload.network_reachable===false?'网络不可达':'网络结果未知';
-      const heartbeat=payload.heartbeat_online===true?'心跳在线':`心跳状态 ${payload.heartbeat_status||'未提供'}`;
-      actionResult.value=`节点 ${node} 连接测试：${network} · ${heartbeat}${typeof payload.heartbeat_age_seconds==='number'?` · 心跳 ${payload.heartbeat_age_seconds}s`:''}${payload.network_error?` · ${payload.network_error}`:''}`;
+      const heartbeat=payload.heartbeat_online===true?'心跳在线':nodeStatusMeta(payload.heartbeat_status).label;
+      const age=heartbeatAgeText(payload.heartbeat_age_seconds,payload.heartbeat_status);
+      const authentication=payload.authentication_status==='NOT_CHECKED'?' · 本次未校验 Agent 认证':'';
+      actionResult.value=`节点 ${node} 连接测试：${network} · ${heartbeat} · ${age}${payload.network_error?` · ${payload.network_error}`:''}${authentication}`;
     }
   }catch(e){if(kind==='rotate-token'){rotationPending.value={node,baseline:baselineVersion,state:'UNKNOWN'};saveRotationPending();actionResult.value=`令牌轮换结果未知：${e instanceof Error?e.message:'未知错误'}。原令牌版本 ${baselineVersion??'未提供'}；已记录待核验，禁止直接重复轮换。`;}else actionResult.value=`连接测试失败：${e instanceof Error?e.message:'未知错误'}`;}
   finally{actionBusy.value=''}

@@ -45,3 +45,27 @@ test('native service nodes page exposes the authorized node management actions',
  await expect(page.getByRole('link',{name:'原生服务节点只读总览',exact:true})).toBeVisible();
  await expect(page.getByRole('link',{name:'进入原算力与节点',exact:true})).toBeVisible();
 });
+
+test('local Worker and mother-model readiness stay independent of Agent heartbeat and distribution',async({page})=>{
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v63/service-nodes')return route.fulfill({json:{items:[{node_id:'local',display_name:'本机节点',
+   connection_mode:'local',status:'NEVER_CONNECTED',last_heartbeat_at:null,heartbeat_age_seconds:null,
+   workers:[{worker_id:'local-trainer',roles:['training'],online:true}]}]}});
+  if(path==='/api/v63/base-models/assets')return route.fulfill({json:{items:[{asset_id:'pt_local',name:'本机权重.pt',
+   validation_status:'VERIFIED',local_usage:{status:'AVAILABLE',message:'本机可用，可直接选择训练'}}]}});
+  if(path==='/api/v63/base-models/node-inventory'||path==='/api/v63/base-models/installations')return route.fulfill({json:{items:[]}});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/nodes');
+ const card=page.getByRole('article',{name:'本机节点',exact:true});
+ await expect(card).toContainText('从未收到心跳');
+ await expect(card).not.toContainText('刚刚');
+ await expect(card).toContainText('Worker 1/1');
+ await page.getByRole('link',{name:'训练环境与母模型'}).click();
+ await expect(page.getByRole('row',{name:/本机权重/})).toContainText('本机可用，可直接选择训练');
+ await expect(page.getByText(/没有配置远程分发节点/)).toBeVisible();
+});

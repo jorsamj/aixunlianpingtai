@@ -18,6 +18,7 @@ interface MotherAsset {
   asset_id?:string;file_name?:string;name?:string;sha256?:string;size_bytes?:number;source?:string;
   format?:string;validation_status?:string;validation_error?:string;trainable?:boolean;
   created_at?:string;verified_at?:string;
+  local_usage?:{status:string;message:string};
 }
 interface AssetPage {items?:MotherAsset[];verification_environment?:Record<string,unknown>}
 interface NodeWeight {name?:string;path?:string;size_bytes?:number;status?:string;trainable?:boolean}
@@ -35,6 +36,13 @@ const inventory=ref<NodeInventoryRow[]>([]),installations=ref<InstallRow[]>([]);
 const actionError=ref(''),notice=ref(''),verifying=ref(''),uploading=ref(false);
 const assetsLoaded=ref(false),installationsLoaded=ref(false),inventoryLoaded=ref(false);
 const installCursors=ref<string[]>(['']),installNext=ref('');
+const distributionStatus=computed(()=>{
+  if(!inventoryLoaded.value)return '远程分发目标尚未读取';
+  if(!inventory.value.length)return '没有配置远程分发节点';
+  if(!inventory.value.some(node=>node.online===true))return '远程 Agent 均不在线';
+  if(!inventory.value.some(node=>node.install_available===true))return '在线 Agent 未启用模型安装能力';
+  return '有可用远程分发目标';
+});
 
 // Real mother-model validation states from the asset owner; nothing is guessed.
 const validationStates:Record<string,{label:string;tone:'success'|'warning'|'danger'|'info'}> = {
@@ -204,7 +212,7 @@ loadAll();
     <el-table-column label="格式 / 大小" width="130"><template #default="{row}">{{row.format||'.pt'}} · {{sizeText(row.size_bytes)}}</template></el-table-column>
     <el-table-column label="来源" min-width="120"><template #default="{row}">{{row.source||'未提供'}}</template></el-table-column>
     <el-table-column label="校验状态" min-width="140"><template #default="{row}"><el-tag :type="validationState(row.validation_status).tone" effect="plain" size="small">{{validationState(row.validation_status).label}}</el-tag><small v-if="row.validation_error">{{row.validation_error}}</small></template></el-table-column>
-    <el-table-column label="训练可用" width="100"><template #default="{row}">{{row.trainable===true?'可用':row.trainable===false?'不可用':'未核验'}}</template></el-table-column>
+    <el-table-column label="本机使用" min-width="200"><template #default="{row}">{{row.local_usage?.message||'本机使用状态未核验'}}</template></el-table-column>
     <el-table-column label="SHA256" min-width="150"><template #default="{row}"><code :title="row.sha256">{{row.sha256?String(row.sha256).slice(0,16)+'…':'未提供'}}</code></template></el-table-column>
     <el-table-column label="操作" width="110"><template #default="{row}"><el-button link :loading="verifying===row.asset_id" :disabled="!!verifying" @click="verifyAsset(row)">安全校验</el-button></template></el-table-column>
    </el-table>
@@ -212,7 +220,7 @@ loadAll();
 
   <section class="env-card" aria-label="节点母模型清单">
    <header class="env-card-head"><h3>节点已发现母模型</h3><el-button size="small" :loading="reads.busy.inventory" @click="loadInventory">刷新</el-button></header>
-   <p class="env-note">来自 Agent 心跳的有界路径清单，只代表“已发现”，不代表已校验或可训练。</p>
+   <p class="env-note">{{ distributionStatus }}。本机可用的母模型可直接用于本机训练。</p>
    <el-alert v-if="reads.errors.inventory" :title="reads.errors.inventory" type="error" :closable="false"/>
    <el-table :data="inventory" row-key="node_id" size="small" :empty-text="inventoryLoaded?'没有 Agent 上报母模型路径':'尚未读取节点清单'">
     <el-table-column label="节点" min-width="170"><template #default="{row}">{{row.display_name||row.node_id}}<small>{{row.node_id}}</small></template></el-table-column>

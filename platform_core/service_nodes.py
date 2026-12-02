@@ -313,6 +313,7 @@ class ServiceNodeRepository:
         enabled = bool(row["enabled"])
         status = (
             "DISABLED" if not enabled else
+            "UNKNOWN" if heartbeat is None and row["last_heartbeat_at"] else
             "NEVER_CONNECTED" if heartbeat is None else
             "ONLINE" if reachable else
             "OFFLINE"
@@ -411,8 +412,10 @@ class ServiceNodeRepository:
             heartbeat_message = "服务节点已停用"
         elif status == "NEVER_CONNECTED":
             heartbeat_message = "尚未建立过心跳连接"
-        else:
+        elif status == "OFFLINE":
             heartbeat_message = "Agent 心跳已超时"
+        else:
+            heartbeat_message = "Agent 心跳状态未知"
         return {
             "node_id": str(node.get("node_id") or ""),
             "connected": heartbeat_online,
@@ -420,6 +423,7 @@ class ServiceNodeRepository:
             "network_reachable": network.get("reachable"),
             "network_target": str(network.get("target") or ""),
             "network_error": str(network.get("error") or ""),
+            "authentication_status": "NOT_CHECKED",
             "heartbeat_online": heartbeat_online,
             "heartbeat_status": status,
             "status": status,

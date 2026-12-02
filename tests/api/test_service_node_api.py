@@ -35,6 +35,8 @@ def test_service_node_management_and_authenticated_heartbeat(tmp_path):
     )
     assert denied.status_code == 401
     assert denied.json()["detail"]["code"] == "INVALID_NODE_TOKEN"
+    unchanged = client.get("/api/v63/service-nodes").json()["items"][0]
+    assert unchanged["status"] == "NEVER_CONNECTED" and unchanged["heartbeat_age_seconds"] is None
 
     heartbeat = client.post(
         "/api/v63/service-nodes/gpu-node-api/heartbeat",

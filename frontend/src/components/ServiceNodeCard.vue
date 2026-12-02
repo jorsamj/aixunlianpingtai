@@ -1,20 +1,16 @@
 <script setup lang="ts">
 import {computed} from 'vue';
 import type {ServiceNode} from '../types/service-nodes';
+import {heartbeatAgeText,nodeStatusMeta} from '../../../static/modules/service-node-runtime.js';
 import ResourceMeter from './ResourceMeter.vue';
 const props=defineProps<{node:ServiceNode}>();
-const state=(value?:string)=>({ONLINE:'在线',OFFLINE:'离线',DISABLED:'已停用',NEVER_CONNECTED:'未收到心跳'}[value||'']||value||'未核验');
 function bytes(value?:number){if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '未上报';const units=['B','KB','MB','GB','TB'];let i=0;while(value>=1024&&i<4){value/=1024;i++}return `${value.toFixed(i?1:0)} ${units[i]}`}
 const groups=[['allowed_capabilities','管理员允许的能力'],['reported_capabilities','Agent 实际上报能力'],['effective_capabilities','当前有效能力']] as const;
 // Heartbeat age is the only connectivity evidence in this snapshot; a stale
 // heartbeat is shown as a fact, never as a schedulability decision.
 const heartbeat=computed(()=>{
-  const age=props.node.heartbeat_age_seconds;
-  if(typeof age!=='number'||!Number.isFinite(age)||age<0)return {text:props.node.last_heartbeat_at||'未上报',stale:false};
-  if(age<60)return {text:`${Math.round(age)} 秒前`,stale:false};
-  if(age<3600)return {text:`${Math.round(age/60)} 分钟前`,stale:age>=300};
-  if(age<86400)return {text:`${Math.round(age/3600)} 小时前`,stale:true};
-  return {text:`${Math.round(age/86400)} 天前`,stale:true};
+  const {heartbeat_age_seconds,status}=props.node;
+  return {text:heartbeatAgeText(heartbeat_age_seconds,status),stale:status==='OFFLINE'};
 });
 const gpus=computed(()=>props.node.resources?.gpu?.gpus||[]);
 const busyGpus=computed(()=>gpus.value.filter(gpu=>(gpu.utilization_percent||0)>0||(gpu.memory_used_bytes||0)>0).length);
@@ -30,7 +26,7 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
   :props.node.runtime?.cuda_version?`CUDA ${props.node.runtime.cuda_version}（可用性未核验）`:'运行环境未上报');
 </script>
 <template><article class="node-card" :aria-label="node.display_name||node.node_id">
- <header><div><h2>{{ node.display_name||'未命名节点' }}</h2><small>{{ node.node_id }}</small></div><el-tag :type="node.status==='ONLINE'?(heartbeat.stale?'warning':'success'):'info'" effect="plain">{{ state(node.status) }}</el-tag></header>
+ <header><div><h2>{{ node.display_name||'未命名节点' }}</h2><small>{{ node.node_id }}</small></div><el-tag :type="node.status==='ONLINE'?'success':'info'" effect="plain">{{ nodeStatusMeta(node.status).label }}</el-tag></header>
  <p class="node-summary">
   <span :class="{stale:heartbeat.stale}">心跳 {{ heartbeat.text }}</span>
   <span>{{ cuda }}</span>
