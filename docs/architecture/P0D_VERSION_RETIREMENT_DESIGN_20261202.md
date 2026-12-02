@@ -457,3 +457,15 @@ CREATE INDEX ix_ret_lease ON algorithm_version_retirements(lease_expires_at);
 
 新畅联接口语义以第 3 节文档边界为准。真实删除顺序的适用条件、重复请求幂等性、缺失响应和可据以证明已删除的查询结果仍需正式联调确认。保持 HTTP 409 和 `RETIREMENT_STATE_PRESENT`。UAT-01～08 与 EXT-01 另行实施。
 
+## 19. 独立审计整改接续（2026-12-02）
+
+- G0 已修复。转换引用测试通过正式 Provider 建立算法和版本，保留 409、引用错误码和目录保留断言。修复 SHA `d9d5078f370e06c3f92941c1eb662e47df6d3158` 的两个 Control Plane Job 各 505 项通过。
+- R1 / R2 已收紧。版本资产和发布登记缺少权威目录即拒绝。手动和自动发布经 `publish → _publish_under_version_fence → _publish_reserved`，一次预约覆盖登记、上传、外部版本、Weight 和本地确认。独立资产写入及上传也使用权威预约。UNKNOWN 或无持久确认的结果保留预约。独立 Weight 审查、远端主动核对和既有未收敛发布的恢复释放仍需接续。
+- R3 / R5 已收紧。双库旧项目准备入口拒绝无签发预检，签发的进程内证据绑定不可变快照。在当前项目建立保护须使用现有 revision、有效期和邻接事务。版本预约完成还验证预约 ID、token、项目、算法和版本。业务方从已持久的发布或资产记录签发证明。跨存储引用变化与预检的最后一次校验、危险阶段证据、过期/接管及结果未知的完整恢复仍未闭合。
+- R4 / R6 已收紧。主数据同步跳过活动 Gate，历史同步遇到已退役版本会继续导入存续版本。SQLite 纵向测试验证持久 V5 墓碑、相邻切换至 V4、输入仍列出 V5 时仅同步 V1–V4，以及基于 V4 的后续归档 CAS。训练创建/冻结、下载归档、转换受理和恢复的完整纵向链仍待实现。
+- SQLite 与 API 定向通过。真实隔离 PostgreSQL 通过 4 项定向测试，并验证发布登记、资产登记和更新的证据实际落库。正式 PostgreSQL Cutover 阻断保持。D3/D9 仍为 NOT_STARTED，D12 为 DISABLED。
+
+### 19.1 剩余工程边界
+
+转换普通请求在 `_v39_create_deploy_job_under_version_fence` 受理前可以发生可移植物化，旧远程分支还启动独立线程。板端路径 `_create_rknn_hardware_test` 存在 `publish=False` 后单独入队，数值验证另有 `v39_create_numeric_validation`。这些入口需要覆盖准备写入、可选存储物化和真实 Task 记录之间的预约与核对，不能仅在任务入队前读一次 Gate。本轮保持既有 Task 安全核心。独立 Weight 审查与远端主动核对需要同等生命周期保护，且不能把正在核对的旧请求合并成新的发送许可。
+
