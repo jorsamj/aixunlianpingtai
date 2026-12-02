@@ -60,7 +60,7 @@ def _prepared(store, clock, ops="op-1", token="tok-1"):
 
 def test_schema_is_idempotent_and_versioned(store):
     store.ensure_ready()
-    assert store.schema_version() == "2"
+    assert store.schema_version() == "3"
 
 
 def test_operation_is_idempotent_for_the_same_fingerprint(store):
@@ -266,3 +266,51 @@ def test_invalid_clock_values_are_rejected(tmp_path):
     with pytest.raises(PlatformError) as captured:
         store.ensure_ready()
     assert captured.value.code in {"RETIREMENT_TIMESTAMP_INVALID"}
+
+def test_terminal_stage_keeps_the_permanent_tombstone(store, clock):
+    _prepared(store, clock)
+    steps = [
+        ("PREPARED", "REMOTE_SEND_AUTHORIZED", ""),
+        ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRED", ""),
+        ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING", ""),
+        ("LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED", ""),
+        ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING", ""),
+        ("ASSET_CLEANUP_PENDING", "CLEANED", ""),
+        ("CLEANED", "COMPLETED", ""),
+    ]
+    for expected, next_stage, gate in steps:
+        clock.advance(1)
+        store.advance(
+            project_id="p", operation_id="op-1", expected_stage=expected,
+            next_stage=next_stage, fence_token="tok-1", gate_state=gate,
+        )
+    finished = store.get_operation(project_id="p", operation_id="op-1")
+    assert finished["stage"] == "COMPLETED"
+    assert finished["gate_state"] == "", "a terminal stage releases the algorithm gate"
+    with sqlite3.connect(store.db_path) as connection:
+        row = connection.execute(
+            "SELECT state,version_id,operation_id FROM version_retirement_tombstones"
+        ).fetchone()
+    assert row == ("RETIRED", "v5", "op-1"), "the tombstone outlives the terminal state"
+
+
+def test_v2_schema_upgrades_and_keeps_retirement_rows(store, clock):
+    _request(store, operation_id="op-1")
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("DROP TABLE version_retirement_tombstones")
+        connection.execute("UPDATE retirement_meta SET value='2' WHERE name='d2_schema'")
+        connection.commit()
+    reopened = RetirementStore(store.db_path, clock=clock)
+    reopened.ensure_ready()
+    assert reopened.schema_version() == "3"
+    with sqlite3.connect(store.db_path) as connection:
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        stage = connection.execute(
+            "SELECT stage FROM version_retirements WHERE operation_id='op-1'"
+        ).fetchone()[0]
+    assert "version_retirement_tombstones" in tables
+    assert stage == "REQUESTED", "existing operations survive the upgrade"

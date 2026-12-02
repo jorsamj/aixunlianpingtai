@@ -134,6 +134,82 @@ def _parse_ts(value: str | None, *, field: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+TOMBSTONE_STATES = ("RETIRING", "REMOTE_RETIRED", "RETIRED")
+
+
+def upsert_tombstone(
+    connection: sqlite3.Connection,
+    *,
+    project_id: str,
+    algorithm_id: str,
+    version_id: str,
+    state: str,
+    operation_id: str,
+    now: str,
+    external_algo_version_id: str = "",
+) -> None:
+    """Write the permanent tombstone inside the caller's transaction.
+
+    The tombstone is keyed by the stable local identity and outlives both the
+    version row and the operation's terminal state, which is what makes a retired
+    version impossible to resurrect. It is never deleted by a TTL or a gate
+    release.
+    """
+    if state not in TOMBSTONE_STATES:
+        raise ValueError(f"illegal tombstone state: {state}")
+    connection.execute(
+        "INSERT INTO version_retirement_tombstones("
+        "project_id,algorithm_id,version_id,state,external_algo_version_id,"
+        "operation_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(project_id,algorithm_id,version_id) DO UPDATE SET "
+        "state=excluded.state, operation_id=excluded.operation_id,"
+        "external_algo_version_id=CASE WHEN excluded.external_algo_version_id<>'' "
+        "THEN excluded.external_algo_version_id "
+        "ELSE version_retirement_tombstones.external_algo_version_id END,"
+        "updated_at=excluded.updated_at",
+        (
+            str(project_id), str(algorithm_id), str(version_id), str(state),
+            str(external_algo_version_id or ""), str(operation_id), str(now), str(now),
+        ),
+    )
+
+
+def set_tombstone_state(
+    connection: sqlite3.Connection,
+    *,
+    project_id: str,
+    operation_id: str,
+    state: str,
+    now: str,
+) -> None:
+    if state not in TOMBSTONE_STATES:
+        raise ValueError(f"illegal tombstone state: {state}")
+    connection.execute(
+        "UPDATE version_retirement_tombstones SET state=?, updated_at=? "
+        "WHERE project_id=? AND operation_id=?",
+        (str(state), str(now), str(project_id), str(operation_id)),
+    )
+
+
+def read_tombstone(
+    connection: sqlite3.Connection, *, project_id: str, algorithm_id: str, version_id: str,
+) -> dict[str, Any] | None:
+    try:
+        cursor = connection.execute(
+            "SELECT * FROM version_retirement_tombstones "
+            "WHERE project_id=? AND algorithm_id=? AND version_id=?",
+            (str(project_id), str(algorithm_id), str(version_id)),
+        )
+        row = cursor.fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return None
+    if isinstance(row, sqlite3.Row):
+        return dict(row)
+    return dict(zip([item[0] for item in cursor.description], row))
+
+
 def _normalize(seconds: Any, *, limit: int = MAX_LEASE_SECONDS) -> int:
     try:
         value = int(seconds)
@@ -313,6 +389,17 @@ class RetirementStore:
                     " WHERE project_id=? AND operation_id=?",
                     (str(fence_token), str(lease_owner), expiry, self._now(),
                      str(project_id), str(operation_id)),
+                )
+                # Gate + RETIRING tombstone commit together: a crash can never
+                # leave an operation without the permanent evidence it created.
+                upsert_tombstone(
+                    connection,
+                    project_id=str(project_id),
+                    algorithm_id=str(row["algorithm_id"]),
+                    version_id=str(row["retirement_version_id"]),
+                    state="RETIRING",
+                    operation_id=str(operation_id),
+                    now=self._now(),
                 )
                 updated = connection.execute(
                     "SELECT * FROM version_retirements WHERE operation_id=?", (str(operation_id),),
@@ -606,6 +693,20 @@ class RetirementStore:
                      str(last_error), self._now(),
                      str(project_id), str(operation_id)),
                 )
+                if next_stage == "REMOTE_RETIRED":
+                    set_tombstone_state(
+                        connection, project_id=str(project_id),
+                        operation_id=str(operation_id), state="REMOTE_RETIRED",
+                        now=self._now(),
+                    )
+                elif next_stage in (
+                    "LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING", "CLEANED", "COMPLETED",
+                ):
+                    set_tombstone_state(
+                        connection, project_id=str(project_id),
+                        operation_id=str(operation_id), state="RETIRED",
+                        now=self._now(),
+                    )
                 updated = connection.execute(
                     "SELECT * FROM version_retirements WHERE operation_id=?", (str(operation_id),),
                 ).fetchone()

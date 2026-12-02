@@ -141,9 +141,12 @@ class AlgorithmSqlStore:
     READY_TABLES = (
         "algorithm_store_meta", "algorithms", "algorithm_versions",
         "algorithm_external_analyses", "retirement_meta", "version_retirements",
-        "mutation_reservations",
+        "mutation_reservations", "version_retirement_tombstones",
     )
-    READY_INDEXES = ("ux_retirement_active_algorithm", "ix_reservation_scope")
+    READY_INDEXES = (
+        "ux_retirement_active_algorithm", "ix_reservation_scope",
+        "ix_retirement_tombstone_version",
+    )
 
     def _missing_structures(self, conn: sqlite3.Connection) -> list[str]:
         try:

@@ -21,7 +21,7 @@ from typing import Any
 
 from .errors import PlatformError
 
-RETIREMENT_SCHEMA_VERSION = 2
+RETIREMENT_SCHEMA_VERSION = 3
 
 _V1_STATEMENTS = (
     "CREATE TABLE IF NOT EXISTS retirement_meta ("
@@ -73,10 +73,36 @@ _V1_STATEMENTS = (
     " ON mutation_reservations(project_id, algorithm_id, state)",
 )
 
+#: V3: the permanent tombstone. A retired version keeps its stable identity after
+#: the operation reaches a terminal stage and after the version row is deleted, so
+#: a late sync, archive or publish can never resurrect it. No foreign key points at
+#: ``algorithms``/``algorithm_versions`` on purpose.
+_V3_STATEMENTS = (
+    "CREATE TABLE IF NOT EXISTS version_retirement_tombstones ("
+    " project_id TEXT NOT NULL,"
+    " algorithm_id TEXT NOT NULL,"
+    " version_id TEXT NOT NULL,"
+    " state TEXT NOT NULL CHECK (state IN ('RETIRING', 'REMOTE_RETIRED', 'RETIRED')),"
+    " external_algo_version_id TEXT NOT NULL DEFAULT '',"
+    " operation_id TEXT NOT NULL,"
+    " created_at TEXT NOT NULL,"
+    " updated_at TEXT NOT NULL,"
+    " PRIMARY KEY (project_id, algorithm_id, version_id)"
+    ")",
+    "CREATE INDEX IF NOT EXISTS ix_retirement_tombstone_version"
+    " ON version_retirement_tombstones(project_id, version_id)",
+)
 #: Tables, indexes and the upgraded columns that make up a *complete* retirement
 #: schema. Readiness is a fact about the structures, not about a version string.
-REQUIRED_TABLES = ("retirement_meta", "version_retirements", "mutation_reservations")
-REQUIRED_INDEXES = ("ux_retirement_active_algorithm", "ix_reservation_scope")
+REQUIRED_TABLES = (
+    "retirement_meta", "version_retirements", "mutation_reservations",
+    "version_retirement_tombstones",
+)
+REQUIRED_INDEXES = (
+    "ux_retirement_active_algorithm",
+    "ix_reservation_scope",
+    "ix_retirement_tombstone_version",
+)
 REQUIRED_COLUMNS = (
     ("version_retirements", "gate_state"),
     ("mutation_reservations", "owner"),
@@ -145,12 +171,12 @@ def ensure_schema(connection: sqlite3.Connection, *, now: str) -> str:
     if owns_transaction:
         connection.execute("BEGIN IMMEDIATE")
     try:
-        for statement in _V1_STATEMENTS:
+        for statement in (*_V1_STATEMENTS, *_V3_STATEMENTS):
             connection.execute(statement)
         version = schema_version(connection)
         if version == "":
             version = "1"
-        if version not in {"1", "2"}:
+        if version not in {"1", "2", "3"}:
             raise PlatformError(
                 "RETIREMENT_SCHEMA_UNSUPPORTED",
                 "退役 schema 版本不受支持",
@@ -171,7 +197,7 @@ def ensure_schema(connection: sqlite3.Connection, *, now: str) -> str:
             connection.execute(
                 "ALTER TABLE mutation_reservations ADD COLUMN token TEXT NOT NULL DEFAULT ''"
             )
-        version = "2"
+        version = "3"
         missing = missing_structures(connection)
         if missing:
             raise PlatformError(
@@ -198,7 +224,7 @@ def ensure_schema(connection: sqlite3.Connection, *, now: str) -> str:
 def assert_supported(connection: sqlite3.Connection) -> None:
     """Refuse to run against a database written by a newer platform build."""
     version = schema_version(connection)
-    if version and version not in {"1", "2"}:
+    if version and version not in {"1", "2", "3"}:
         raise PlatformError(
             "RETIREMENT_SCHEMA_UNSUPPORTED",
             "退役 schema 版本高于当前实现",

@@ -113,7 +113,7 @@ def test_initialized_schema_4_database_is_upgraded_in_place(tmp_path: Path):
     assert meta["legacy_json_migrated"] == "1"
     assert {"retirement_meta", "version_retirements", "mutation_reservations"} <= tables
     assert "algorithm_revision" in columns
-    assert schema_marker is not None and schema_marker[0] == "2"
+    assert schema_marker is not None and schema_marker[0] == "3"
     # Business data survives the structural upgrade unchanged.
     algorithm = reopened.read_one("algo-1")
     assert algorithm["name"] == "保留算法"

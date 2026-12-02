@@ -10,7 +10,9 @@ from platform_core.algorithm_retirement_bridge import (
     authoritative_previous_version_id,
     bump_algorithm_revision,
     ensure_authority_schema,
+    is_version_retired,
     prepare_retirement,
+    retirement_tombstone,
 )
 from platform_core.algorithm_sql_store import AlgorithmSqlStore
 from platform_core.errors import PlatformError
@@ -35,7 +37,7 @@ def _seed(store: AlgorithmSqlStore, *, current=None, versions=("5.0.0", "4.0.0")
     ]
     current = current or f"v{len(rows)}"
     store.replace_all([{
-        "id": "a", "name": "算法A", "current_version_id": current, "versions": rows,
+        "id": "a", "name": "绠楁硶A", "current_version_id": current, "versions": rows,
     }])
     return current
 
@@ -103,7 +105,7 @@ def test_v1_database_upgrades_in_place(tmp_path):
         )
     store = RetirementStore(path, clock=lambda: CLOCK)
     store.ensure_ready()
-    assert store.schema_version() == "2"
+    assert store.schema_version() == "3"
     columns = {row[1] for row in sqlite3.connect(path).execute(
         "PRAGMA table_info(mutation_reservations)").fetchall()}
     assert {"owner", "token"} <= columns
@@ -112,7 +114,7 @@ def test_v1_database_upgrades_in_place(tmp_path):
     reservations = store.reservation_list(project_id="p", algorithm_id="a")
     assert reservations[0]["state"] == "ACTIVE"
     store.ensure_ready()  # idempotent
-    assert store.schema_version() == "2"
+    assert store.schema_version() == "3"
 
 
 def test_unknown_newer_schema_is_refused(tmp_path):
@@ -181,6 +183,16 @@ def test_prepare_commits_gate_in_the_authority_transaction(tmp_path):
         connection.commit()
     assert prepared["stage"] == "PREPARED"
     assert prepared["gate_state"] == "RETIRING"
+    with sqlite3.connect(store.db_path) as connection:
+        tombstone = retirement_tombstone(
+            connection, project_id=store.project_id, algorithm_id="a", version_id="v2",
+        )
+        retired = is_version_retired(
+            connection, project_id=store.project_id, algorithm_id="a", version_id="v1",
+        )
+    assert tombstone is not None and tombstone["state"] == "RETIRING"
+    assert tombstone["operation_id"] == "op-1"
+    assert retired is False
 
 
 @pytest.mark.parametrize("override,code", [

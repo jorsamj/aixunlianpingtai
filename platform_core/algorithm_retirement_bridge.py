@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from .errors import PlatformError
 from .version_retirement_schema import ensure_schema
+from .version_retirement_store import read_tombstone, upsert_tombstone
 
 _VERSION_NO = re.compile(r"^\d+(?:\.\d+)*$")
 
@@ -131,6 +132,29 @@ def authoritative_previous_version_id(
     return max(below, key=lambda item: item[0])[1]
 
 
+def retirement_tombstone(
+    connection: sqlite3.Connection, *, project_id: str, algorithm_id: str, version_id: str,
+) -> dict[str, Any] | None:
+    """Permanent retirement evidence for one stable version identity."""
+    return read_tombstone(
+        connection,
+        project_id=project_id,
+        algorithm_id=algorithm_id,
+        version_id=version_id,
+    )
+
+
+def is_version_retired(
+    connection: sqlite3.Connection, *, project_id: str, algorithm_id: str, version_id: str,
+) -> bool:
+    return retirement_tombstone(
+        connection,
+        project_id=project_id,
+        algorithm_id=algorithm_id,
+        version_id=version_id,
+    ) is not None
+
+
 def prepare_retirement(
     connection: sqlite3.Connection,
     *,
@@ -233,6 +257,23 @@ def prepare_retirement(
         " WHERE project_id=? AND operation_id=?",
         (str(fence_token), str(lease_owner), str(lease_expires_at), str(now),
          str(project_id), str(operation_id)),
+    )
+    external = connection.execute(
+        "SELECT external_algo_version_id FROM algorithm_versions"
+        " WHERE algorithm_id=? AND id=?",
+        (str(algorithm_id), str(operation["retirement_version_id"])),
+    ).fetchone()
+    # The RETIRING tombstone commits with the gate and the operation row: a
+    # crash can never leave a gate without the permanent evidence behind it.
+    upsert_tombstone(
+        connection,
+        project_id=str(project_id),
+        algorithm_id=str(algorithm_id),
+        version_id=str(operation["retirement_version_id"]),
+        state="RETIRING",
+        operation_id=str(operation_id),
+        now=str(now),
+        external_algo_version_id=str((external[0] if external else "") or ""),
     )
     cursor = connection.execute(
         "SELECT * FROM version_retirements WHERE operation_id=?", (str(operation_id),),
