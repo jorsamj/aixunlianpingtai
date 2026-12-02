@@ -3682,17 +3682,46 @@ class ExternalAlgorithmPublishService:
                 automatic=automatic, request_id=request_id,
             )
             publication = self.repository.publication(project_id, algorithm_id, version_id)
-            if publication and self._has_confirmed_delivery(publication):
+            if publication and self._has_confirmed_delivery(publication, reservation):
                 self.repository._complete_publication_reservation(
                     project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
                 )
             return result
 
-    def _has_confirmed_delivery(self, publication: Mapping[str, Any]) -> bool:
+    def _has_confirmed_delivery(self, publication: Mapping[str, Any], reservation) -> bool:
         external_id = str(publication.get("external_algo_version_id") or "")
         if publication.get("status") != "PUBLISHED" or not external_id:
             return False
-        for artifact in self._publication_artifacts(str(publication["publication_key"])):
+        key = str(publication["publication_key"])
+        store, scope = self.repository._retirement_store(publication["project_id"])
+        current = next((row for row in store.reservation_list(
+            **scope, algorithm_id=publication["algorithm_id"], unresolved_only=True,
+        ) if row["reservation_id"] == reservation["reservation_id"]), None)
+        if current is None or current["token"] != reservation["token"]:
+            return False
+        effects = (current.get("evidence") or current.get("evidence_json") or {}).get("delivery_effects", {})
+        artifacts = {artifact["artifact_id"]: artifact for artifact in self._publication_artifacts(key)}
+        for effect in effects.values():
+            if effect["state"] != "OBSERVED":
+                return False
+            receipt = effect["observation"]
+            if effect["kind"] in {"external_version_create", "external_version_writeback"}:
+                if (receipt.get("publication_key"), receipt.get("external_algo_version_id")) != (key, external_id):
+                    return False
+            elif effect["kind"] in {"weight_create", "weight_edit", "weight_writeback"}:
+                artifact = artifacts.get(receipt.get("artifact_id"), {})
+                if (artifact.get("sync_status") != "SYNCED" or not receipt.get("external_weight_id")
+                        or artifact.get("external_weight_id") != receipt["external_weight_id"]):
+                    return False
+                metadata = json.loads(str(artifact.get("remote_metadata_json") or "{}"))
+                if metadata.get("readback_confirmed") is not True:
+                    return False
+            elif effect["kind"] == "storage_upload":
+                artifact = self.model_assets.repository.get(receipt["artifact_id"])
+                if (not artifact or artifact.get("storage_status") != "UPLOADED"
+                        or any(artifact.get(field) != receipt[field] for field in ("sha256", "object_key", "size_bytes"))):
+                    return False
+        for artifact in artifacts.values():
             if (
                 _artifact_target_identity(artifact.get("target")) == "training"
                 and artifact.get("sync_status") == "SYNCED"
