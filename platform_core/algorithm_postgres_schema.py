@@ -16,7 +16,7 @@ import hashlib
 from typing import Any
 
 SCHEMA_NAME = "w5_algorithm"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 LOCK_KEY = "w5_algorithm:schema"
 APPLIED_BY_DEFAULT = "algorithm-migration-cli"
 
@@ -29,6 +29,9 @@ _TABLE_NAMES = (
     "migration_run",
     "cutover_state",
     "external_algorithm_cleanup",
+    "version_retirements",
+    "mutation_reservations",
+    "version_retirement_tombstones",
 )
 
 _V1 = (
@@ -245,9 +248,94 @@ _V3 = (
     ),
 )
 
+#: V4 mirrors the retirement domain into PostgreSQL: operations (with their gate
+#: and tombstones), mutation reservations and the permanent version tombstone.
+#: No foreign key points at ``algorithm`` on purpose: a retirement receipt and a
+#: tombstone must outlive the row they describe, which is exactly what makes a
+#: retired version impossible to resurrect.
+_V4 = (
+    4,
+    "algorithm-domain-retirement-v4",
+    (
+        """
+        CREATE TABLE IF NOT EXISTS w5_algorithm.version_retirements (
+            operation_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            algorithm_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            retirement_version_id TEXT NOT NULL,
+            target_version_id TEXT NOT NULL DEFAULT '',
+            expected_current_version_id TEXT NOT NULL DEFAULT '',
+            expected_algorithm_revision BIGINT NOT NULL DEFAULT 0,
+            request_fingerprint TEXT NOT NULL,
+            operator TEXT NOT NULL DEFAULT '',
+            stage TEXT NOT NULL,
+            gate_state TEXT NOT NULL DEFAULT '',
+            fence_token TEXT NOT NULL,
+            lease_owner TEXT NOT NULL DEFAULT '',
+            lease_expires_at TIMESTAMPTZ NOT NULL,
+            plan JSONB NOT NULL DEFAULT '{}'::jsonb,
+            remote_receipts JSONB NOT NULL DEFAULT '[]'::jsonb,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL
+        )
+        """,
+        # One unresolved retirement per algorithm, the same contract as SQLite.
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_w5_retirement_active_algorithm
+            ON w5_algorithm.version_retirements(project_id, algorithm_id)
+            WHERE stage NOT IN ('COMPLETED', 'CANCELLED')
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_w5_retirement_project_stage
+            ON w5_algorithm.version_retirements(project_id, stage, updated_at)
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS w5_algorithm.mutation_reservations (
+            reservation_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            algorithm_id TEXT NOT NULL,
+            writer TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            owner TEXT NOT NULL DEFAULT '',
+            token TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL,
+            steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+            evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
+            expires_at TIMESTAMPTZ NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_w5_reservation_scope
+            ON w5_algorithm.mutation_reservations(project_id, algorithm_id, state)
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS w5_algorithm.version_retirement_tombstones (
+            project_id TEXT NOT NULL,
+            algorithm_id TEXT NOT NULL,
+            version_id TEXT NOT NULL,
+            state TEXT NOT NULL
+                CHECK (state IN ('RETIRING', 'REMOTE_RETIRED', 'RETIRED')),
+            external_algo_version_id TEXT NOT NULL DEFAULT '',
+            operation_id TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (project_id, algorithm_id, version_id)
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_w5_tombstone_project_version
+            ON w5_algorithm.version_retirement_tombstones(project_id, version_id)
+        """,
+    ),
+)
+
 #: Ordered, append-only migration list.  Never edit an applied migration; add a
 #: new tuple entry and bump ``SCHEMA_VERSION``.
-MIGRATIONS = (_V1, _V2, _V3)
+MIGRATIONS = (_V1, _V2, _V3, _V4)
 _MIGRATIONS_BY_VERSION = {
     version: (name, statements) for version, name, statements in MIGRATIONS
 }

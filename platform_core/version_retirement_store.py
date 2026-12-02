@@ -595,9 +595,15 @@ class RetirementStore:
                     )
                 connection.execute(
                     "UPDATE version_retirements SET stage=?,"
-                    " gate_state=COALESCE(NULLIF(?,''), gate_state), last_error=?, updated_at=?"
+                    # A terminal stage releases the algorithm gate; what keeps the
+                    # version retired afterwards is the permanent tombstone, never
+                    # a stale gate on a finished operation.
+                    " gate_state=CASE WHEN ? IN ('COMPLETED','CANCELLED') THEN ''"
+                    " WHEN ?='' THEN gate_state ELSE ? END,"
+                    " last_error=?, updated_at=?"
                     " WHERE project_id=? AND operation_id=?",
-                    (str(next_stage), str(gate_state), str(last_error), self._now(),
+                    (str(next_stage), str(next_stage), str(gate_state), str(gate_state),
+                     str(last_error), self._now(),
                      str(project_id), str(operation_id)),
                 )
                 updated = connection.execute(

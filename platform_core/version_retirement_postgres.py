@@ -1,0 +1,707 @@
+"""D2: PostgreSQL persistence for retirement operations, gate and tombstones.
+
+The retirement domain lives in the same ``w5_algorithm`` database as the algorithm
+rows, so ``PREPARED`` (operation + gate + RETIRING tombstone + the algorithm row
+lock) commits in one PostgreSQL transaction. The class writes through an admitted
+``PostgresAlgorithmRepository``: the repository's write context proves the cutover
+admission, opens the transaction and rolls it back on every failure, so there is no
+second write authority beside the provider.
+
+Contracts mirrored from the SQLite store:
+* real UTC clock and a legal TTL;
+* explicit stage transitions only;
+* one unresolved retirement per (project, algorithm) via a partial unique index;
+* every authoritative update checks stage + fence token + a live lease;
+* reservations and tombstones are never deleted by a TTL;
+* a tombstone survives the operation's terminal state, so a retired version cannot
+  be resurrected by a late sync, archive or publish.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping, Sequence
+
+from .errors import PlatformError
+from .version_retirement_store import (
+    ACTIVE_STAGES,
+    DEFAULT_LEASE_SECONDS,
+    TERMINAL_STAGES,
+    TRANSITIONS,
+    _normalize,
+    _parse_ts,
+)
+
+#: The stage each tombstone state is proven by.
+TOMBSTONE_STAGE = {
+    "REMOTE_RETIRED": "REMOTE_RETIRED",
+    "RETIRED": "RETIRED",
+}
+
+
+def _conflict(code: str, message: str, detail: str = "") -> PlatformError:
+    return PlatformError(code, message, detail, "请刷新后重试。", 409)
+
+
+def _timestamp(value: Any) -> str:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+    return str(value or "")
+
+
+class PostgresRetirementStore:
+    """Retirement owner for one project, backed by the admitted PostgreSQL writer."""
+
+    def __init__(self, repository, *, clock=None):
+        self._repository = repository
+        self.project_id = str(repository.project_id)
+        self._clock = clock
+
+    # -- plumbing ---------------------------------------------------------
+    def _now(self) -> str:
+        value = self._clock() if self._clock else datetime.now(timezone.utc)
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        return _parse_ts(str(value), field="clock").replace(microsecond=0).isoformat()
+
+    def _expiry(self, seconds: Any) -> str:
+        ttl = _normalize(seconds)
+        return (
+            _parse_ts(self._now(), field="clock") + timedelta(seconds=ttl)
+        ).isoformat()
+
+    def _write(self):
+        return self._repository._write()
+
+    def _lease_alive(self, row: Mapping[str, Any]) -> bool:
+        expiry = row.get("lease_expires_at")
+        if not expiry:
+            return False
+        return _parse_ts(_timestamp(expiry), field="lease_expires_at") > _parse_ts(
+            self._now(), field="clock"
+        )
+
+    @staticmethod
+    def _public(row: Mapping[str, Any], *, include_internal: bool = True) -> dict[str, Any]:
+        value = dict(row)
+        for key in ("plan", "remote_receipts", "steps", "evidence"):
+            if isinstance(value.get(key), str):
+                try:
+                    value[key] = json.loads(value[key] or "{}")
+                except json.JSONDecodeError as error:
+                    raise PlatformError(
+                        "RETIREMENT_EVIDENCE_CORRUPT", "退役证据无法解析", key,
+                        "请联系管理员检查该操作记录。", 409,
+                    ) from error
+        for key in ("created_at", "updated_at", "lease_expires_at", "expires_at"):
+            if key in value:
+                value[key] = _timestamp(value[key])
+        if not include_internal:
+            value.pop("request_fingerprint", None)
+        return value
+
+    @staticmethod
+    def fingerprint(**fields: Any) -> str:
+        payload = json.dumps(
+            fields, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    # -- operations -------------------------------------------------------
+    def request_operation(
+        self,
+        *,
+        algorithm_id: str,
+        action: str,
+        retirement_version_id: str,
+        expected_current_version_id: str,
+        request_fingerprint: str,
+        target_version_id: str = "",
+        expected_algorithm_revision: int = 0,
+        operator: str = "",
+        plan: Mapping[str, Any] | None = None,
+        operation_id: str = "",
+    ) -> dict[str, Any]:
+        wanted = str(operation_id or "").strip()
+        now = self._now()
+        new_id = wanted or uuid.uuid4().hex
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+                (self.project_id, new_id),
+            )
+            existing = cursor.fetchone()
+            if existing is not None:
+                if str(existing["request_fingerprint"]) != str(request_fingerprint):
+                    raise _conflict(
+                        "RETIREMENT_IDEMPOTENCY_CONFLICT",
+                        "同一操作 ID 对应了不同的退役请求",
+                        new_id,
+                    )
+                return self._public(existing)
+            cursor.execute(
+                "SELECT operation_id FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND algorithm_id=%s "
+                "AND stage NOT IN ('COMPLETED','CANCELLED') FOR UPDATE",
+                (self.project_id, str(algorithm_id)),
+            )
+            active = cursor.fetchone()
+            if active is not None:
+                raise _conflict(
+                    "RETIREMENT_ALREADY_IN_PROGRESS", "该算法已有未完成的退役操作",
+                    str(active["operation_id"]),
+                )
+            try:
+                cursor.execute(
+                    "INSERT INTO w5_algorithm.version_retirements("
+                    "operation_id,project_id,algorithm_id,action,retirement_version_id,"
+                    "target_version_id,expected_current_version_id,"
+                    "expected_algorithm_revision,request_fingerprint,operator,stage,"
+                    "gate_state,fence_token,lease_owner,lease_expires_at,plan,"
+                    "remote_receipts,last_error,created_at,updated_at) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'REQUESTED','',%s,'',%s,"
+                    "%s::jsonb,'[]'::jsonb,'',%s,%s)",
+                    (
+                        new_id, self.project_id, str(algorithm_id), str(action),
+                        str(retirement_version_id), str(target_version_id or ""),
+                        str(expected_current_version_id or ""),
+                        int(expected_algorithm_revision or 0),
+                        str(request_fingerprint), str(operator), uuid.uuid4().hex,
+                        now, json.dumps(dict(plan or {}), ensure_ascii=False),
+                        now, now,
+                    ),
+                )
+            except Exception as error:  # unique index: one active retirement
+                if type(error).__name__ == "UniqueViolation":
+                    raise _conflict(
+                        "RETIREMENT_ALREADY_IN_PROGRESS",
+                        "该算法已有未完成的退役操作", str(algorithm_id),
+                    ) from error
+                raise
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
+                (new_id,),
+            )
+            return self._public(cursor.fetchone())
+
+    def get_operation(self, *, operation_id: str) -> dict[str, Any]:
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s",
+                (self.project_id, str(operation_id)),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+        return self._public(row)
+
+    def active_operation(self, *, algorithm_id: str) -> dict[str, Any] | None:
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND algorithm_id=%s "
+                "AND stage NOT IN ('COMPLETED','CANCELLED')",
+                (self.project_id, str(algorithm_id)),
+            )
+            row = cursor.fetchone()
+        return self._public(row) if row else None
+
+    # -- gate -------------------------------------------------------------
+    def prepare(
+        self,
+        *,
+        algorithm_id: str,
+        operation_id: str,
+        lease_owner: str,
+        fence_token: str,
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+    ) -> dict[str, Any]:
+        """PREPARED + gate + RETIRING tombstone in one admitted transaction."""
+        expiry = self._expiry(ttl_seconds)
+        now = self._now()
+        with self._write() as cursor:
+            # Lock the algorithm row: the revision/current checks below and the
+            # gate must observe one stable row until this transaction commits.
+            cursor.execute(
+                "SELECT current_version_id,algorithm_revision "
+                "FROM w5_algorithm.algorithm WHERE project_id=%s AND id=%s FOR UPDATE",
+                (self.project_id, str(algorithm_id)),
+            )
+            algorithm = cursor.fetchone()
+            if algorithm is None:
+                raise _conflict("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id))
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+                (self.project_id, str(operation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+            if str(row["algorithm_id"]) != str(algorithm_id):
+                raise _conflict("RETIREMENT_SCOPE_MISMATCH", "操作不属于该算法", str(algorithm_id))
+            if str(row["stage"]) != "PREFLIGHTED":
+                raise _conflict(
+                    "RETIREMENT_STAGE_CONFLICT", "只有通过预检的操作可以进入退役",
+                    str(row["stage"]),
+                )
+            persisted_current = str(algorithm["current_version_id"] or "")
+            if str(row["expected_current_version_id"] or "") not in ("", persisted_current):
+                raise _conflict(
+                    "RETIREMENT_PLAN_STALE", "预检计划的当前版本已过期",
+                    str(row["expected_current_version_id"]),
+                )
+            if int(row["expected_algorithm_revision"] or 0) != int(
+                algorithm["algorithm_revision"] or 0
+            ):
+                raise _conflict(
+                    "RETIREMENT_PLAN_STALE", "预检计划的算法版本已过期",
+                    f"plan={row['expected_algorithm_revision']}; "
+                    f"actual={algorithm['algorithm_revision']}",
+                )
+            cursor.execute(
+                "SELECT reservation_id,state FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND algorithm_id=%s AND state!='RELEASED' "
+                "FOR UPDATE",
+                (self.project_id, str(algorithm_id)),
+            )
+            blocking = cursor.fetchone()
+            if blocking is not None:
+                raise _conflict(
+                    "MUTATION_RESERVATION_ACTIVE", "存在未收敛的写入预约",
+                    f"{blocking['reservation_id']}:{blocking['state']}",
+                )
+            cursor.execute(
+                "UPDATE w5_algorithm.version_retirements SET stage='PREPARED',"
+                "gate_state='RETIRING',fence_token=%s,lease_owner=%s,"
+                "lease_expires_at=%s,updated_at=%s "
+                "WHERE project_id=%s AND operation_id=%s",
+                (str(fence_token), str(lease_owner), expiry, now,
+                 self.project_id, str(operation_id)),
+            )
+            self._upsert_tombstone(
+                cursor,
+                algorithm_id=str(algorithm_id),
+                version_id=str(row["retirement_version_id"]),
+                state="RETIRING",
+                operation_id=str(operation_id),
+                now=now,
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
+                (str(operation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    # -- tombstones -------------------------------------------------------
+    def _upsert_tombstone(
+        self,
+        cursor, *, algorithm_id: str, version_id: str, state: str,
+        operation_id: str, now: str,
+    ) -> None:
+        """Write the permanent tombstone inside the caller's transaction.
+
+        The external identity is captured while the version row still exists; the
+        tombstone then outlives it, so a later sync cannot resurrect the version.
+        """
+        cursor.execute(
+            "INSERT INTO w5_algorithm.version_retirement_tombstones("
+            "project_id,algorithm_id,version_id,state,external_algo_version_id,"
+            "operation_id,created_at,updated_at) "
+            "VALUES(%s,%s,%s,%s,"
+            "COALESCE((SELECT external_algo_version_id "
+            "FROM w5_algorithm.algorithm_version WHERE project_id=%s AND id=%s),''),"
+            "%s,%s,%s) "
+            "ON CONFLICT (project_id, algorithm_id, version_id) DO UPDATE "
+            "SET state=EXCLUDED.state, operation_id=EXCLUDED.operation_id,"
+            "updated_at=EXCLUDED.updated_at",
+            (
+                self.project_id, str(algorithm_id), str(version_id), str(state),
+                self.project_id, str(version_id), str(operation_id), now, now,
+            ),
+        )
+
+    def tombstone_for(self, *, algorithm_id: str, version_id: str) -> dict[str, Any] | None:
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirement_tombstones "
+                "WHERE project_id=%s AND algorithm_id=%s AND version_id=%s",
+                (self.project_id, str(algorithm_id), str(version_id)),
+            )
+            row = cursor.fetchone()
+        return self._public(row) if row else None
+
+    def is_tombstoned(self, *, algorithm_id: str, version_id: str) -> bool:
+        return self.tombstone_for(algorithm_id=algorithm_id, version_id=version_id) is not None
+
+    def tombstones(self, *, algorithm_id: str) -> list[dict[str, Any]]:
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirement_tombstones "
+                "WHERE project_id=%s AND algorithm_id=%s ORDER BY created_at",
+                (self.project_id, str(algorithm_id)),
+            )
+            return [self._public(row) for row in cursor.fetchall()]
+
+    # -- reservations -----------------------------------------------------
+    def reserve(
+        self,
+        *,
+        algorithm_id: str,
+        writer: str,
+        kind: str,
+        steps: Sequence[str],
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+        owner: str = "",
+    ) -> dict[str, Any]:
+        declared = [str(step) for step in steps if str(step or "").strip()]
+        if not declared:
+            raise _conflict(
+                "RESERVATION_STEPS_REQUIRED", "预约必须声明它将产生的写入步骤", kind,
+            )
+        expiry = self._expiry(ttl_seconds)
+        now = self._now()
+        reservation_id = uuid.uuid4().hex
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT operation_id,gate_state FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND algorithm_id=%s AND gate_state!='' "
+                "AND stage NOT IN ('COMPLETED','CANCELLED') FOR UPDATE",
+                (self.project_id, str(algorithm_id)),
+            )
+            gate = cursor.fetchone()
+            if gate is not None:
+                raise _conflict(
+                    "RETIREMENT_IN_PROGRESS", "算法正在退役，禁止新的写入预约",
+                    f"{gate['operation_id']}:{gate['gate_state']}",
+                )
+            cursor.execute(
+                "INSERT INTO w5_algorithm.mutation_reservations("
+                "reservation_id,project_id,algorithm_id,writer,kind,owner,token,state,"
+                "steps,expires_at,created_at,updated_at) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,'ACTIVE',%s::jsonb,%s,%s,%s)",
+                (
+                    reservation_id, self.project_id, str(algorithm_id), str(writer),
+                    str(kind), str(owner), uuid.uuid4().hex,
+                    json.dumps(declared), expiry, now, now,
+                ),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE reservation_id=%s",
+                (reservation_id,),
+            )
+            return self._public(cursor.fetchone())
+
+    def reservation_list(self, *, algorithm_id: str) -> list[dict[str, Any]]:
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND algorithm_id=%s ORDER BY created_at",
+                (self.project_id, str(algorithm_id)),
+            )
+            return [
+                self._public(row, include_internal=False) for row in cursor.fetchall()
+            ]
+
+    def expire_reservation(self, *, reservation_id: str) -> dict[str, Any]:
+        """ACTIVE -> EXPIRED_UNRESOLVED, only once the real expiry has passed."""
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND reservation_id=%s FOR UPDATE",
+                (self.project_id, str(reservation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
+            if str(row["state"]) != "ACTIVE":
+                raise _conflict(
+                    "RESERVATION_NOT_ACTIVE", "只有活动预约可以过期", str(row["state"]),
+                )
+            if _parse_ts(_timestamp(row["expires_at"]), field="expires_at") > _parse_ts(
+                now, field="clock"
+            ):
+                raise _conflict(
+                    "RESERVATION_NOT_EXPIRED", "预约尚未到期，不能标记为未收敛",
+                    str(reservation_id),
+                )
+            cursor.execute(
+                "UPDATE w5_algorithm.mutation_reservations "
+                "SET state='EXPIRED_UNRESOLVED',updated_at=%s "
+                "WHERE project_id=%s AND reservation_id=%s",
+                (now, self.project_id, str(reservation_id)),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations WHERE reservation_id=%s",
+                (str(reservation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    def reconcile_reservation(self, *, reservation_id: str, owner: str) -> dict[str, Any]:
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND reservation_id=%s FOR UPDATE",
+                (self.project_id, str(reservation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
+            if str(row["state"]) != "EXPIRED_UNRESOLVED":
+                raise _conflict(
+                    "RESERVATION_NOT_EXPIRED", "只有未收敛预约可以进入核对",
+                    str(row["state"]),
+                )
+            # Reconciliation rotates ownership and the token: the old worker can
+            # no longer release the reservation it lost.
+            cursor.execute(
+                "UPDATE w5_algorithm.mutation_reservations "
+                "SET state='RECONCILING',owner=%s,token=%s,updated_at=%s "
+                "WHERE project_id=%s AND reservation_id=%s",
+                (str(owner), uuid.uuid4().hex, now, self.project_id, str(reservation_id)),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations WHERE reservation_id=%s",
+                (str(reservation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    def release_reservation(
+        self,
+        *,
+        reservation_id: str,
+        evidence: Mapping[str, Any],
+        owner: str = "",
+        token: str = "",
+    ) -> dict[str, Any]:
+        """RELEASED requires per-step proof bound to the reservation identity."""
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND reservation_id=%s FOR UPDATE",
+                (self.project_id, str(reservation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
+            if str(row["state"]) != "RECONCILING":
+                raise _conflict(
+                    "RESERVATION_NOT_RECONCILING", "只有进入核对的预约才可释放",
+                    str(row["state"]),
+                )
+            if str(row["owner"] or "") != str(owner or ""):
+                raise _conflict("RESERVATION_OWNER_MISMATCH", "预约由其他 Worker 持有", str(owner))
+            if str(row["token"] or "") != str(token or ""):
+                raise _conflict("RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token))
+            steps = list(row["steps"] or [])
+            proofs = dict(evidence or {})
+            missing = [
+                step for step in steps
+                if not isinstance(proofs.get(step), Mapping)
+                or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
+                or not str(proofs.get(step, {}).get("natural_key") or "").strip()
+            ]
+            if missing:
+                raise _conflict(
+                    "RESERVATION_EVIDENCE_INCOMPLETE", "仍有步骤未提供可核验证据",
+                    ",".join(missing[:5]),
+                )
+            cursor.execute(
+                "UPDATE w5_algorithm.mutation_reservations "
+                "SET state='RELEASED',evidence=%s::jsonb,updated_at=%s "
+                "WHERE project_id=%s AND reservation_id=%s",
+                (json.dumps(proofs, ensure_ascii=False), now, self.project_id,
+                 str(reservation_id)),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations WHERE reservation_id=%s",
+                (str(reservation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    # -- lease ------------------------------------------------------------
+    def acquire_lease(
+        self,
+        *,
+        operation_id: str,
+        owner: str,
+        fence_token: str,
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+    ) -> dict[str, Any]:
+        expiry = self._expiry(ttl_seconds)
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+                (self.project_id, str(operation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+            if str(row["stage"]) in TERMINAL_STAGES:
+                raise _conflict("RETIREMENT_TERMINAL", "退役操作已结束", str(row["stage"]))
+            current_owner = str(row["lease_owner"] or "")
+            if current_owner and current_owner != str(owner) and self._lease_alive(row):
+                raise _conflict(
+                    "RETIREMENT_LEASE_HELD", "退役操作由其他 Worker 持有",
+                    f"{current_owner} until {_timestamp(row['lease_expires_at'])}",
+                )
+            cursor.execute(
+                "UPDATE w5_algorithm.version_retirements "
+                "SET lease_owner=%s,fence_token=%s,lease_expires_at=%s,updated_at=%s "
+                "WHERE project_id=%s AND operation_id=%s",
+                (str(owner), str(fence_token), expiry, now, self.project_id,
+                 str(operation_id)),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
+                (str(operation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    def renew_lease(
+        self,
+        *,
+        operation_id: str,
+        owner: str,
+        fence_token: str,
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+    ) -> dict[str, Any]:
+        expiry = self._expiry(ttl_seconds)
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+                (self.project_id, str(operation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+            if str(row["lease_owner"]) != str(owner) or str(row["fence_token"]) != str(fence_token):
+                raise _conflict("RETIREMENT_FENCED", "租约已由其他 Worker 持有", str(operation_id))
+            if not self._lease_alive(row):
+                raise _conflict("RETIREMENT_LEASE_EXPIRED", "租约已过期，必须重新获取", str(operation_id))
+            cursor.execute(
+                "UPDATE w5_algorithm.version_retirements "
+                "SET lease_expires_at=%s,updated_at=%s "
+                "WHERE project_id=%s AND operation_id=%s",
+                (expiry, now, self.project_id, str(operation_id)),
+            )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
+                (str(operation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    # -- stages / receipts ------------------------------------------------
+    def advance(
+        self,
+        *,
+        operation_id: str,
+        expected_stage: str,
+        next_stage: str,
+        fence_token: str,
+        gate_state: str = "",
+        last_error: str = "",
+        evidence: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if next_stage not in TRANSITIONS.get(str(expected_stage), set()):
+            raise _conflict(
+                "RETIREMENT_TRANSITION_FORBIDDEN", "非法的退役阶段迁移",
+                f"{expected_stage}->{next_stage}",
+            )
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+                (self.project_id, str(operation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+            if str(row["stage"]) != str(expected_stage):
+                raise _conflict(
+                    "RETIREMENT_STAGE_CONFLICT", "退役阶段已变化",
+                    f"{row['stage']}!={expected_stage}",
+                )
+            if str(row["fence_token"]) != str(fence_token):
+                raise _conflict("RETIREMENT_FENCED", "操作已被新的 Worker 接管", str(operation_id))
+            if str(expected_stage) not in ("REQUESTED", "PREFLIGHTED") and not self._lease_alive(row):
+                raise _conflict(
+                    "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态", str(operation_id),
+                )
+            receipts = list(row.get("remote_receipts") or [])
+            if evidence is not None:
+                receipts.append(dict(evidence))
+            cursor.execute(
+                "UPDATE w5_algorithm.version_retirements SET stage=%s,"
+                # A terminal stage always releases the algorithm gate; the
+                # permanent tombstone (updated below) is what keeps the version
+                # retired, not the gate.
+                "gate_state=CASE WHEN %s IN ('COMPLETED','CANCELLED') THEN '' "
+                "WHEN %s='' THEN gate_state ELSE %s END,"
+                "last_error=%s,remote_receipts=%s::jsonb,updated_at=%s "
+                "WHERE project_id=%s AND operation_id=%s",
+                (
+                    str(next_stage), str(next_stage), str(gate_state), str(gate_state),
+                    str(last_error), json.dumps(receipts, ensure_ascii=False), now,
+                    self.project_id, str(operation_id),
+                ),
+            )
+            if next_stage == "REMOTE_RETIRED":
+                self._set_tombstone_state(
+                    cursor, operation_id=str(operation_id), state="REMOTE_RETIRED", now=now,
+                )
+            elif next_stage in ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING", "CLEANED", "COMPLETED"):
+                self._set_tombstone_state(
+                    cursor, operation_id=str(operation_id), state="RETIRED", now=now,
+                )
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
+                (str(operation_id),),
+            )
+            return self._public(cursor.fetchone())
+
+    def _set_tombstone_state(self, cursor, *, operation_id: str, state: str, now: str) -> None:
+        cursor.execute(
+            "UPDATE w5_algorithm.version_retirement_tombstones SET state=%s,updated_at=%s "
+            "WHERE project_id=%s AND operation_id=%s",
+            (state, now, self.project_id, str(operation_id)),
+        )
+
+    def record_receipt(self, *, operation_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT remote_receipts FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+                (self.project_id, str(operation_id)),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+            receipts = list(row["remote_receipts"] or [])
+            receipts.append(dict(receipt))
+            cursor.execute(
+                "UPDATE w5_algorithm.version_retirements "
+                "SET remote_receipts=%s::jsonb,updated_at=%s "
+                "WHERE project_id=%s AND operation_id=%s",
+                (json.dumps(receipts, ensure_ascii=False), now, self.project_id,
+                 str(operation_id)),
+            )
+        return {"operation_id": str(operation_id), "receipt_count": len(receipts)}

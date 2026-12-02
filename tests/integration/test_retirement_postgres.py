@@ -1,0 +1,222 @@
+"""D2/C: the retirement domain on real PostgreSQL.
+
+These contracts run against the CI PostgreSQL service. They prove the same
+invariants the SQLite store enforces, but through real PostgreSQL transactions,
+row locks and the partial unique index: one unresolved retirement per algorithm,
+reservation/PREPARED mutual exclusion, a stage machine that needs a live fenced
+lease, and a tombstone that survives the operation's terminal state.
+"""
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import time
+
+import pytest
+
+from platform_core.algorithm_cutover import admit_cutover
+from platform_core.algorithm_migration import export_source_snapshot, import_snapshot
+from platform_core.algorithm_postgres_schema import ensure_schema, schema_status
+from platform_core.algorithm_postgres_store import PostgresAlgorithmRepository
+from platform_core.algorithm_sql_store import AlgorithmSqlStore
+from platform_core.errors import PlatformError
+from platform_core.version_retirement_postgres import PostgresRetirementStore
+
+
+def _connect(pg):
+    psycopg = pytest.importorskip("psycopg")
+    return psycopg.connect(pg.get_uri())
+
+
+def _repository(pg, project_id: str) -> PostgresAlgorithmRepository:
+    root = pathlib.Path(tempfile.mkdtemp(prefix=f"retire-{project_id}-"))
+    store = AlgorithmSqlStore(root / project_id / "algorithms.json")
+    store.ensure_ready()
+    store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
+    store.attach_version("a1", {"id": "v1", "version_name": "1"})
+    store.attach_version("a1", {"id": "v2", "version_name": "2"})
+    store.attach_version("a1", {"id": "v3", "version_name": "3"})
+    snapshot = export_source_snapshot(store.db_path, project_id)
+    with _connect(pg) as connection:
+        ensure_schema(connection, allow_upgrade=True)
+        import_snapshot(connection, snapshot)
+    with _connect(pg) as connection:
+        admitted = admit_cutover(
+            connection, db_path=store.db_path, project_id=project_id,
+            expected_generation=0, operator="retirement-test", reason="isolated",
+            acknowledge_unported=True,
+        )
+    assert admitted["admitted"] is True, admitted
+    return PostgresAlgorithmRepository(
+        pg.get_uri(), project_id, admission=admitted["admission"],
+    )
+
+
+def _request(store: PostgresRetirementStore, **overrides):
+    fields = {
+        "algorithm_id": "a1",
+        "action": "rollback",
+        "retirement_version_id": "v3",
+        "target_version_id": "v2",
+        "expected_current_version_id": "v3",
+        "expected_algorithm_revision": store._repository.algorithm_revision("a1"),
+        "request_fingerprint": "fp-1",
+        "operator": "test",
+        "plan": {"target": "v2"},
+    }
+    fields.update(overrides)
+    return store.request_operation(**fields)
+
+
+def _preflight(store: PostgresRetirementStore, operation: dict) -> dict:
+    return store.advance(
+        operation_id=operation["operation_id"],
+        expected_stage="REQUESTED",
+        next_stage="PREFLIGHTED",
+        fence_token=operation["fence_token"],
+    )
+
+
+def test_prepare_commits_gate_and_retiring_tombstone(pg):
+    repository = _repository(pg, "retire-prepare")
+    with _connect(pg) as connection:
+        assert schema_status(connection)["up_to_date"] is True
+    store = PostgresRetirementStore(repository)
+    operation = _preflight(store, _request(store))
+
+    prepared = store.prepare(
+        algorithm_id="a1", operation_id=operation["operation_id"],
+        lease_owner="worker-1", fence_token="token-1",
+    )
+    assert prepared["stage"] == "PREPARED" and prepared["gate_state"] == "RETIRING"
+    tombstone = store.tombstone_for(algorithm_id="a1", version_id="v3")
+    assert tombstone is not None and tombstone["state"] == "RETIRING"
+    assert store.is_tombstoned(algorithm_id="a1", version_id="v3") is True
+
+    with _connect(pg) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT current_version_id FROM w5_algorithm.algorithm "
+                "WHERE project_id=%s AND id=%s",
+                ("retire-prepare", "a1"),
+            )
+            assert cursor.fetchone()[0] == "v3", "prepare never moves the pointer"
+
+
+def test_one_unresolved_retirement_per_algorithm(pg):
+    repository = _repository(pg, "retire-unique")
+    store = PostgresRetirementStore(repository)
+    first = _request(store)
+    with pytest.raises(PlatformError) as failure:
+        _request(store, request_fingerprint="fp-2")
+    assert failure.value.code == "RETIREMENT_ALREADY_IN_PROGRESS"
+    assert first["stage"] == "REQUESTED"
+
+
+def test_active_reservation_blocks_prepare(pg):
+    repository = _repository(pg, "retire-reserve")
+    store = PostgresRetirementStore(repository)
+    operation = _preflight(store, _request(store))
+    reservation = store.reserve(
+        algorithm_id="a1", writer="training", kind="archive",
+        steps=["versions"], owner="worker-1",
+    )
+    with pytest.raises(PlatformError) as failure:
+        store.prepare(
+            algorithm_id="a1", operation_id=operation["operation_id"],
+            lease_owner="worker-1", fence_token="token-1",
+        )
+    assert failure.value.code == "MUTATION_RESERVATION_ACTIVE"
+    assert reservation["state"] == "ACTIVE"
+
+
+def test_reservation_expiry_needs_real_expiry_and_rotates_ownership(pg):
+    repository = _repository(pg, "retire-expire")
+    store = PostgresRetirementStore(repository)
+    reservation = store.reserve(
+        algorithm_id="a1", writer="training", kind="archive",
+        steps=["versions"], ttl_seconds=1, owner="worker-1",
+    )
+    with pytest.raises(PlatformError) as failure:
+        store.expire_reservation(reservation_id=reservation["reservation_id"])
+    assert failure.value.code == "RESERVATION_NOT_EXPIRED"
+
+    time.sleep(1.2)
+    expired = store.expire_reservation(reservation_id=reservation["reservation_id"])
+    assert expired["state"] == "EXPIRED_UNRESOLVED"
+
+    reconciled = store.reconcile_reservation(
+        reservation_id=reservation["reservation_id"], owner="worker-2",
+    )
+    assert reconciled["state"] == "RECONCILING"
+    assert reconciled["owner"] == "worker-2"
+    assert reconciled["token"] != reservation["token"], "reconciliation rotates the token"
+
+    with pytest.raises(PlatformError) as mismatch:
+        store.release_reservation(
+            reservation_id=reservation["reservation_id"],
+            evidence={"versions": {"verdict": "done", "natural_key": "a1:v1"}},
+            owner="worker-1", token=reservation["token"],
+        )
+    assert mismatch.value.code == "RESERVATION_OWNER_MISMATCH"
+
+    released = store.release_reservation(
+        reservation_id=reservation["reservation_id"],
+        evidence={"versions": {"verdict": "done", "natural_key": "a1:v1"}},
+        owner="worker-2", token=reconciled["token"],
+    )
+    assert released["state"] == "RELEASED"
+
+
+def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
+    repository = _repository(pg, "retire-advance")
+    store = PostgresRetirementStore(repository)
+    operation = _preflight(store, _request(store))
+    store.prepare(
+        algorithm_id="a1", operation_id=operation["operation_id"],
+        lease_owner="worker-1", fence_token="token-1",
+    )
+    with pytest.raises(PlatformError) as forbidden:
+        store.advance(
+            operation_id=operation["operation_id"], expected_stage="PREPARED",
+            next_stage="COMPLETED", fence_token="token-1",
+        )
+    assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+
+    with pytest.raises(PlatformError) as fenced:
+        store.advance(
+            operation_id=operation["operation_id"], expected_stage="PREPARED",
+            next_stage="REMOTE_SEND_AUTHORIZED", fence_token="other-token",
+        )
+    assert fenced.value.code == "RETIREMENT_FENCED"
+
+
+def test_tombstone_survives_the_terminal_state(pg):
+    repository = _repository(pg, "retire-tombstone")
+    store = PostgresRetirementStore(repository)
+    operation = _preflight(store, _request(store))
+    store.prepare(
+        algorithm_id="a1", operation_id=operation["operation_id"],
+        lease_owner="worker-1", fence_token="token-1",
+    )
+    steps = [
+        ("PREPARED", "REMOTE_SEND_AUTHORIZED", "RETIRING"),
+        ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRED", "REMOTE_RETIRED"),
+        ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING", "REMOTE_RETIRED"),
+        ("LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED", "RETIRED"),
+        ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING", "RETIRED"),
+        ("ASSET_CLEANUP_PENDING", "CLEANED", "RETIRED"),
+        ("CLEANED", "COMPLETED", ""),
+    ]
+    for expected, next_stage, gate in steps:
+        store.advance(
+            operation_id=operation["operation_id"], expected_stage=expected,
+            next_stage=next_stage, fence_token="token-1", gate_state=gate,
+        )
+    completed = store.get_operation(operation_id=operation["operation_id"])
+    assert completed["stage"] == "COMPLETED" and completed["gate_state"] == ""
+    # The gate is released, the tombstone is permanent.
+    tombstone = store.tombstone_for(algorithm_id="a1", version_id="v3")
+    assert tombstone["state"] == "RETIRED"
+    assert store.is_tombstoned(algorithm_id="a1", version_id="v3") is True
+    assert store.active_operation(algorithm_id="a1") is None
