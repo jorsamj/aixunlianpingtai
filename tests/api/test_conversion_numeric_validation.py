@@ -137,6 +137,13 @@ def test_version_numeric_admission_uses_durable_task_and_retirement_authority(mo
     with pytest.raises(PlatformError) as conflict:
         prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="retire")
     assert conflict.value.code == "RETIREMENT_RESERVATION_WATERMARK_CHANGED"
+    fresh = _preflight(
+        catalog,
+        active_references=lambda algorithm, version: api._algorithm_catalog_service()
+        ._algorithm_version_active_references("p1", algorithm, version),
+    )
+    assert fresh["preflight_passed"] is False
+    assert any(reference["id"] == task.task_id for reference in fresh["active_references"])
 
 
 def test_conflicting_idempotency_receipt_returns_409_and_preserves_existing_task(monkeypatch, tmp_path):

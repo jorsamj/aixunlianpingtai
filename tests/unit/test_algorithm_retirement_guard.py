@@ -41,13 +41,13 @@ def _store(tmp_path: Path) -> AlgorithmSqlStore:
     return store
 
 
-def _preflight(store: AlgorithmSqlStore) -> dict:
+def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: []) -> dict:
     deps = PreflightDependencies(
         read_algorithm=lambda project_id, algorithm_id: (
             store.read_one(algorithm_id) if project_id == store.project_id else None
         ),
         list_artifacts=lambda *_: [],
-        active_references=lambda *_: [],
+        active_references=active_references,
         read_publication=lambda *_: None,
         read_algorithm_revision=lambda _, algorithm_id: store.algorithm_revision(algorithm_id),
         read_reservation_watermark=lambda pid, aid: RetirementStore(store.db_path).reservation_watermark(

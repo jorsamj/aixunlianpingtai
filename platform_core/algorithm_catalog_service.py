@@ -411,9 +411,24 @@ class AlgorithmCatalogService:
                 if task_algorithm_id == algorithm_id and (not base_id or base_id == version_id):
                     add("TRAINING", task.task_id, f"算法仍有活动训练任务 {task.task_id}")
             elif task.kind is TaskKind.MODEL_CONVERSION:
-                job = self.dependencies.read_json(self.dependencies.deployment_job_dir(project_id, task.task_id) / "job.json", {})
+                request = request or {}
+                source_job_id = task.task_id
+                if request.get("execution_mode") == "numeric_verification":
+                    source_algorithm = str(request.get("algorithm_id") or "")
+                    source_version = str(request.get("version_id") or "")
+                    if source_algorithm and source_version:
+                        if (source_algorithm, source_version) == (algorithm_id, version_id):
+                            add("MODEL_CONVERSION", task.task_id, f"该版本仍有活动数值验证任务 {task.task_id}")
+                        continue
+                    source_job_id = str(request.get("conversion_job_id") or "")
+                    if not source_job_id:
+                        add("MODEL_CONVERSION", task.task_id, f"活动数值验证任务 {task.task_id} 缺少来源身份")
+                        continue
+                job = self.dependencies.read_json(self.dependencies.deployment_job_dir(project_id, source_job_id) / "job.json", {})
                 if self._deploy_job_references_version(job, algorithm_id, version_id):
                     add("MODEL_CONVERSION", task.task_id, f"该版本仍有活动模型转换任务 {task.task_id}")
+                elif source_job_id != task.task_id and not job:
+                    add("MODEL_CONVERSION", task.task_id, f"无法核对活动数值验证任务 {task.task_id} 的来源")
             elif task.kind in {TaskKind.DEPLOYMENT_TEST, TaskKind.DEPLOYMENT_PREPARE}:
                 identity = (request or {}).get("model_identity") or {}
                 if task.kind is TaskKind.DEPLOYMENT_PREPARE:
