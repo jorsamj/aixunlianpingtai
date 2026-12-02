@@ -698,20 +698,26 @@ class ConversionManagementService:
             return  # The legacy send is only settled by its actual terminal readback.
         task = self.dependencies.shared_task_repository().get(job_id)
         request = self.dependencies.shared_task_artifacts().read_json(job_id, "request.json", default={})
-        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
-                or task.payload_ref != "request.json" or request.get("algorithm_id") != algorithm_id
-                or request.get("version_id") != version_id or not source_trace.get("sha256")):
+        if request.get("algorithm_id") != algorithm_id or request.get("version_id") != version_id:
             raise HTTPException(409, detail="转换受理结果未知，请核对原请求")
         if (job.get("remote_portability") or {}).get("status") == "unavailable":
             return  # A portable upload may still be unresolved after local fallback.
         digest = job["request_identity"]
-        receipt = {"task_id": task.task_id, "payload_ref": task.payload_ref}
         effects = (row.get("evidence") or row.get("evidence_json") or {}).get("delivery_effects", {})
-        observations = {"freeze-inputs": {"source_sha256": source_trace["sha256"]}, "create-task": receipt}
         digests = {"freeze-inputs": digest, "create-task": self._conversion_task_digest(request)}
-        if any(not effects.get(step) or effects[step]["request_digest"] != digests[step] for step in observations):
+        if any(not effects.get(step) or effects[step]["request_digest"] != bound_digest for step, bound_digest in digests.items()):
             raise HTTPException(409, detail="转换受理证据与原请求不一致")
         admission = retirement, scope, {**row, "version_id": version_id}, digest
+        if task is None:
+            source = Path(str(job.get("source_path") or ""))
+            if (row["state"] != "ACTIVE" or effects["create-task"]["state"] != "AUTHORIZED"
+                    or not source.is_file() or sha256_file(source) != source_trace["sha256"]):
+                raise HTTPException(409, detail="转换冻结证据不可安全恢复，请核对原请求")
+            task = self._queue_conversion_task(project_id, job, request, admission)
+        if task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION or task.payload_ref != "request.json":
+            raise HTTPException(409, detail="转换 Task 回执与原请求不一致")
+        receipt = {"task_id": task.task_id, "payload_ref": task.payload_ref}
+        observations = {"freeze-inputs": {"source_sha256": source_trace["sha256"]}, "create-task": receipt}
         try:
             if row["state"] != "ACTIVE":
                 raise PlatformError("RESERVATION_EXPIRED", "预约已转入核对", job_id, status_code=409)
@@ -738,6 +744,18 @@ class ConversionManagementService:
     @staticmethod
     def _conversion_task_digest(request):
         return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def _queue_conversion_task(self, project_id, job, request, admission):
+        task = TaskRecord.new(
+            job["id"], project_id, TaskKind.MODEL_CONVERSION, "request.json",
+            f"conversion:{(job.get('resource') or {}).get('id') or job['target']}",
+            required_capabilities=("agent.remote",) if request["execution_mode"] == "agent" else ("conversion.runtime",),
+        )
+        repository = self.dependencies.shared_task_repository()
+        if not admission:
+            return repository.create(task)
+        retirement, scope, reservation, _digest = admission
+        return retirement.apply_delivery_writeback(**scope, reservation=reservation, write=lambda: repository.create(task))
 
     @staticmethod
     def _record_conversion_effect(admission, step, job_id, *, observation=None, request_digest=None):
@@ -1167,15 +1185,7 @@ class ConversionManagementService:
                     if admission:
                         self._record_conversion_effect(admission, "create-task", job_id, request_digest=task_digest)
                     self.dependencies.shared_task_artifacts().atomic_write_json(job_id, "request.json", request_payload)
-                    self.dependencies.shared_task_repository().create(TaskRecord.new(
-                        job_id, project_id, TaskKind.MODEL_CONVERSION, "request.json",
-                        f"conversion:{resource.get('id') or payload.target}",
-                        required_capabilities=(
-                            ("agent.remote",)
-                            if resource_mode == "agent"
-                            else ("conversion.runtime",)
-                        ),
-                    ))
+                    self._queue_conversion_task(project_id, job, request_payload, admission)
             except MaterialBatchRequestError as error:
                 raise PlatformError(
                     code=error.code,

@@ -389,7 +389,8 @@ def test_version_conversion_keeps_reservation_through_staging_and_durable_task(t
     assert any(ref["kind"] == "MODEL_CONVERSION" and ref["id"] == task.task_id for ref in refs)
 
 
-def test_version_conversion_replay_safely_settles_lost_task_commit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("task_committed", [False, True])
+def test_version_conversion_replay_safely_settles_lost_task_commit(tmp_path, monkeypatch, task_committed):
     from platform_core import version_retirement_store
     from platform_core.algorithm_repository import open_retirement_mutation_store
     from platform_core.task_runtime import ArtifactStore, FencedTaskRepository
@@ -408,7 +409,8 @@ def test_version_conversion_replay_safely_settles_lost_task_commit(tmp_path, mon
     create = tasks.create
 
     def lose_response(task):
-        create(task)
+        if task_committed:
+            create(task)
         raise RuntimeError("isolated conversion task committed")
 
     payload = app_module.DeployJobReq(source_id="version::algorithm-a::version-1", target="onnx",
@@ -420,7 +422,8 @@ def test_version_conversion_replay_safely_settles_lost_task_commit(tmp_path, mon
             app_module.v39_create_deploy_job("p1", payload)
     store, scope = open_retirement_mutation_store(tmp_path / "projects" / "p1" / "algorithms.json")
     pending, = store.reservation_list(**scope, algorithm_id="algorithm-a", unresolved_only=True)
-    stamp = "2026-12-02T02:00:00+00:00"
+    if task_committed:
+        stamp = "2026-12-02T02:00:00+00:00"
     result = app_module.v39_create_deploy_job("p1", payload)
     assert result["idempotent"] is True and len(transport.calls) == 1
     row, = store.reservation_list(**scope, algorithm_id="algorithm-a")
