@@ -18,7 +18,8 @@ type Preflight = {identity:Identity; execution_enabled:false; retirement_version
   artifact_count:number; cache_reference_state:string; preflight_passed:boolean;
   cache_references?: {kind?:string; count?:number}[];
   active_references:{kind:string; id:string; reason?:string}[];
-  shared_object_evidence:unknown[]; exclusive_object_evidence:unknown[]; unknown_object_evidence:unknown[];
+  shared_object_evidence:unknown[]; exclusive_object_evidence:unknown[];
+  unknown_object_evidence:{legacy_publication_candidates?:number}[];
   blockers:Blocker[]; warnings:Blocker[];
 };
 type Diagnosis = Identity & {execution_enabled:false; operation:null|{operation_id:string; stage:string; gate_state:string;
@@ -79,6 +80,9 @@ onMounted(() => { void refreshPlan(); void refreshStatus(); });
         <p>当前版本 {{ plan.persisted_current_version_id || '未知' }} · 相邻存续版本 {{ plan.authoritative_previous_version_id || '未知' }}</p>
         <p>待退役 {{ plan.retirement_version_id || '待确定' }} · 已查制品 {{ plan.artifact_count }}</p>
         <p>对象引用 · 共享 {{ plan.shared_object_evidence.length }} · 独占 {{ plan.exclusive_object_evidence.length }} · 未知 {{ plan.unknown_object_evidence.length }}</p>
+        <p v-if="plan.unknown_object_evidence.some(item => (item.legacy_publication_candidates || 0) > 0)">
+          有历史发布引用候选的制品 {{ plan.unknown_object_evidence.filter(item => (item.legacy_publication_candidates || 0) > 0).length }}
+        </p>
         <p>下载缓存引用 {{ ({UNKNOWN:'未知',NONE:'无',REFERENCED:'有引用'})[plan.cache_reference_state] || '未知' }}</p>
         <ul v-if="plan.cache_references?.some(item => item.kind)">
           <template v-for="item in plan.cache_references" :key="item.kind">

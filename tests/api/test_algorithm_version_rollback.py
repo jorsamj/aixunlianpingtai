@@ -148,7 +148,9 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
 
 
 def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_blocked(client, seeded_project):
+    from contextlib import closing
     from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
+    from platform_core.external_algorithm_publish import ExternalPublicationRepository
     from platform_core.external_weight_download import cache_root, content_identity
     from platform_core.model_artifacts import ModelArtifactRepository
     from platform_core.task_runtime import TaskKind, TaskRecord
@@ -193,6 +195,20 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
         "version_id":"other-version", "artifact_kind":"original", "target":"original", "file_name":"weight.onnx",
         "source_path":cache_file.relative_to(app_module.DATA_DIR).as_posix(), "sha256":digest, "size_bytes":len(cache_bytes),
     })
+    publications = ExternalPublicationRepository(app_module.DATA_DIR)
+    legacy = publications.ensure_publication(project_id=project_id, algorithm=algorithm,
+                                            version=next(row for row in algorithm["versions"] if row["id"] == "v5"))
+    with closing(publications._connect()) as database:
+        database.execute(
+            """INSERT INTO external_model_artifacts(
+                   artifact_id, publication_key, project_id, algorithm_id, version_id, target, file_name,
+                   source_path, source_sha256, size_bytes, storage_source_id, object_key, created_at, updated_at
+               ) VALUES ('historical-delivery-record', ?, ?, ?, 'v5', 'original', 'weight.onnx',
+                   ?, ?, ?, 'source-fixture', 'shared-key', ?, ?)""",
+            (legacy["publication_key"], project_id, algorithm_id, str(cache_file), digest, len(cache_bytes),
+             app_module.now_iso(), app_module.now_iso()),
+        )
+        database.commit()
     task_artifacts = app_module.shared_task_artifacts()
     task_artifacts.atomic_write_json("unfrozen-cache-reference", "request.json", {
         "algorithm_asset_id":algorithm_id, "base_model_reference":str(cache_file),
@@ -211,6 +227,8 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     assert report["retirement_version_id"] == "v3" and report["execution_enabled"] is False
     assert report["artifact_ids"] == ["artifact-v3"]
     assert report["unknown_object_evidence"][0]["catalog_candidates"] == 1
+    assert report["unknown_object_evidence"][0]["legacy_publication_candidates"] == 1
+    assert "historical-delivery-record" not in preflight.text
     assert report["cache_reference_state"] == "UNKNOWN"
     references = report["cache_references"]
     assert {row["version_id"] for row in references if "version_id" in row} == {"v3","v5"}

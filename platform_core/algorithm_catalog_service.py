@@ -13,6 +13,7 @@ from .algorithm_catalog_contracts import AlgorithmReq, AlgorithmVersionReq, Vers
 import json
 import re
 import shutil
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from fastapi import HTTPException
@@ -554,6 +555,18 @@ class AlgorithmCatalogService:
         artifacts = ModelArtifactRepository(data_dir, read_only=True)
         publications = ExternalPublicationRepository(data_dir, read_only=True)
         cache_root = data_dir / "external_weight_downloads"
+        publication_candidates = None
+
+        def version_artifacts(pid, aid, vid):
+            nonlocal publication_candidates
+            rows = artifacts.retirement_version_artifacts(pid, aid, vid)
+            addresses = {(str(row["storage_source_id"]), str(row["object_key"])) for row in rows
+                         if row.get("storage_source_id") and row.get("object_key")}
+            try:
+                publication_candidates = publications.retirement_legacy_object_candidates(pid, aid, vid, addresses)
+            except (OSError, sqlite3.DatabaseError):
+                publication_candidates = None
+            return rows
 
         def incomplete(_pid, aid):
             operation = store.active_operation(**scope, algorithm_id=aid)
@@ -634,7 +647,13 @@ class AlgorithmCatalogService:
         def objects(artifact):
             key = str(artifact.get("object_key") or "")
             artifact_id = str(artifact.get("artifact_id") or "")
-            observations = [{"candidate_count":artifacts.retirement_object_candidates(key, artifact_id)}] if key and artifact_id else []
+            source_id = str(artifact.get("storage_source_id") or "")
+            evidence = {}
+            if key and artifact_id:
+                evidence["candidate_count"] = artifacts.retirement_object_candidates(key, artifact_id)
+            if source_id and key and publication_candidates is not None:
+                evidence["legacy_publication_candidates"] = publication_candidates.get((source_id, key), 0)
+            observations = [evidence] if evidence else []
             return PartialReferences(observations, "制品仓库无法证明跨存储别名、发布和线上部署的完整对象引用")
 
         def cache(pid, version):
@@ -657,7 +676,7 @@ class AlgorithmCatalogService:
             return PartialReferences(observations, "下载缓存仍缺跨项目 Weight、跨项目及历史冻结快照和传输的完整引用证明")
 
         sources = PreflightDependencies(
-            read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=artifacts.retirement_version_artifacts,
+            read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=version_artifacts,
             active_references=lambda algorithm, version: self._algorithm_version_active_references(project_id, algorithm, version),
             read_publication=publications.publication, now=utc_now,
             list_incomplete_retirements=incomplete,

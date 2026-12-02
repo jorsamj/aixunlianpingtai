@@ -1038,6 +1038,25 @@ class ExternalPublicationRepository:
                 ).fetchall()
         return [dict(row) for row in rows]
 
+    def retirement_legacy_object_candidates(self, project_id: str, algorithm_id: str, version_id: str,
+                                            addresses: Iterable[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        """Aggregate historical storage links belonging to other versions."""
+        wanted = sorted(set(addresses))
+        if not wanted:
+            return {}
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT artifact.storage_source_id, artifact.object_key, COUNT(*) AS match_count
+                     FROM external_model_artifacts AS artifact
+                     JOIN json_each(?) AS wanted
+                       ON artifact.storage_source_id=json_extract(wanted.value, '$[0]')
+                      AND artifact.object_key=json_extract(wanted.value, '$[1]')
+                    WHERE NOT (artifact.project_id=? AND artifact.algorithm_id=? AND artifact.version_id=?)
+                    GROUP BY artifact.storage_source_id, artifact.object_key""",
+                (json.dumps(wanted), project_id, algorithm_id, version_id),
+            ).fetchall()
+        return {(str(row["storage_source_id"]), str(row["object_key"])):int(row["match_count"]) for row in rows}
+
     def artifact_publication(
         self, artifact_id: str, *, provider: str = PROVIDER_CHANGLIAN,
     ) -> Dict[str, Any] | None:

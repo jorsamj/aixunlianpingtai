@@ -33,7 +33,7 @@ test('external retirement previews both operations and shows original CAS confli
         cache_references:[{kind:'CROSS_PROJECT_ARTIFACT',count:2},{kind:'DOWNLOAD_LOCK_PRESENT',count:1},
           {kind:'FROZEN_TRAINING_CACHE',count:3}],
         preflight_passed:false,active_references:[],shared_object_evidence:[],exclusive_object_evidence:[],
-        unknown_object_evidence:[{}],blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
+        unknown_object_evidence:[{legacy_publication_candidates:2}],blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
     }
     if (pathname === base + '/a/version-retirement/status') {
       receiptQueries.push(searchParams.toString());
@@ -50,6 +50,7 @@ test('external retirement previews both operations and shows original CAS confli
   const dialog = page.getByRole('dialog',{name:'外部版本退役预检'});
   await expect(dialog.getByText('待退役 v4 · 已查制品 1',{exact:true})).toBeVisible();
   await expect(dialog.getByText('部署引用查询失败',{exact:false})).toBeVisible();
+  await expect(dialog.getByText('有历史发布引用候选的制品 1',{exact:true})).toBeVisible();
   await expect(dialog.getByText('跨项目制品引用 2',{exact:true})).toBeVisible();
   await expect(dialog.getByText('已发现下载锁 1',{exact:true})).toBeVisible();
   await expect(dialog.getByText('本项目冻结训练缓存引用 3',{exact:true})).toBeVisible();
