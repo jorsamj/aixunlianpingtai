@@ -316,3 +316,105 @@ evidence_complete / blockers / warnings / preflight_passed / execution_enabled=f
 - 证据适配器：`list_frozen_task_references`、`list_incomplete_retirements`、`list_cache_references`、
   `list_deployment_references` 缺失即阻断（`*_UNAVAILABLE`），空列表才表示"已检查且无引用"。
 
+---
+
+## 16. 预约过期与恢复合同（D0 最后一项修正，覆盖 §15.1 的过期处理）
+
+**核心事实：预约过期 ≠ 写入者停止 ≠ 副作用停止。** 因此 PREPARED 不得仅凭 TTL 释放闸门。
+
+预约状态：
+
+| 状态 | 含义 | 对 PREPARED 的影响 |
+|---|---|---|
+| `ACTIVE` | 写入者持有且未过期 | **阻断**（等待完成或超时） |
+| `EXPIRED_UNRESOLVED` | TTL 已过但未证明该写入者的所有副作用已收敛 | **阻断**（不得当作已释放） |
+| `RECONCILING` | 有 Worker 正在按 `steps[]` 核验/补偿 | **阻断** |
+| `RELEASED` | 所有 step 已确认 `done` 或明确 `not_applied`，且算法 revision 与预期一致 | 允许进入 PREPARED |
+
+规则：
+1. TTL 到期只把预约标记为 `EXPIRED_UNRESOLVED`，不删除、不释放。
+2. 收敛必须由 `RECONCILING` 的 Worker 对每个 step 做**主动核验**（Artifact/Publication/Task 按自然键查询），
+   得出 `done` 或 `not_applied`；无法判定 → 保持 `EXPIRED_UNRESOLVED` 并转人工。
+3. 旧 Worker 在 `EXPIRED_UNRESOLVED`/`RECONCILING` 后仍不得获得新写入授权：写入前必须持 `ACTIVE` 且 token 匹配。
+4. 已发出的远端请求：本地 token **无法**撤销，只能读回验证；预约/租约都不作为"远端已停止"的证据。
+5. 跨 Store 部分写入：按 step 恢复或核验，未完成前不进入 `RELEASED`。
+6. 禁止仅凭 TTL 删除预约并放开退役闸门；`RELEASED` 必须有操作者/Worker 与证据记录。
+
+## 17. D2 实施合同（准备，不含生产代码）
+
+### 17.1 持久化 Owner
+
+| 概念 | Owner | 位置 |
+|---|---|---|
+| Retirement Operation | 新表 `algorithm_version_retirements` | 同库（SQLite `algorithm_migration` 管理的库 / PostgreSQL `w5_algorithm`） |
+| Mutation Reservation | 同表（`reservation_json`）或独立 `algorithm_mutation_reservations` | 同库 |
+| Gate / Tombstone | 同表字段（`gate_state`, `retiring_since`, `retired_external_version_id`） | 同库 |
+| Remote Receipt | `remote_receipts_json`（只追加，不可变） | 同库 |
+| 历史 `version_operations` JSON | 保留只读 | 算法聚合（不迁移、不改写） |
+
+**SQLite DDL（提议）**
+```sql
+CREATE TABLE algorithm_version_retirements(
+  operation_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  algorithm_id TEXT NOT NULL,
+  action TEXT NOT NULL,                 -- rollback | delete_version
+  retirement_version_id TEXT NOT NULL,
+  external_version_id TEXT NOT NULL DEFAULT '',
+  expected_current_version_id TEXT NOT NULL DEFAULT '',
+  expected_algorithm_revision INTEGER NOT NULL DEFAULT 0,
+  stage TEXT NOT NULL,
+  fence_token TEXT NOT NULL,
+  lease_owner TEXT NOT NULL DEFAULT '',
+  lease_expires_at TEXT NOT NULL DEFAULT '',
+  reservation_json TEXT NOT NULL DEFAULT '{}',   -- {state, writer, steps[], expires_at}
+  plan_json TEXT NOT NULL DEFAULT '{}',          -- 不可变计划
+  remote_receipts_json TEXT NOT NULL DEFAULT '[]',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(algorithm_id, retirement_version_id, operation_id)
+);
+CREATE INDEX ix_ret_stage ON algorithm_version_retirements(stage);
+CREATE INDEX ix_ret_lease ON algorithm_version_retirements(lease_expires_at);
+```
+**PostgreSQL 对等**：同表同列（`TEXT→text`，`INTEGER→integer`），`UNIQUE(algorithm_id, retirement_version_id, operation_id)`，
+额外 `CHECK (stage IN (...))`；主键 `operation_id`。项目隔离通过 `project_id` 前导条件 + 现有 admission 校验。
+
+幂等身份：`operation_id`（客户端幂等键）+ 唯一约束 `(algorithm_id, retirement_version_id)` 用于"同一版本只能有一个活跃退役"。
+
+### 17.2 必须在同一事务内完成的动作
+1. 申请操作（插入 operation，stage=REQUESTED）。
+2. 重复提交判定（同 `operation_id` 直接返回；同 `(algorithm, retirement_version)` 已有活跃操作 → 409）。
+3. 预约准入（插入/更新 reservation，校验 gate）。
+4. PREPARED 准入（gate 校验 + reservation 校验 `ACTIVE/RELEASED` 语义 + 算法 revision 比较）。
+5. gate 建立 + `RETIRING` tombstone 建立 + stage=PREPARED。
+6. 状态迁移（stage 更新必须与 lease token 条件更新在同一事务）。
+**D2 不发出任何远端删除请求**，不写 Artifact、不写 Publication。
+
+### 17.3 迁移设计（只设计）
+- Schema 版本：沿用 `algorithm_postgres_schema` 的 `version` 机制递增一版；SQLite 使用现有迁移入口。
+- 向后兼容：新表为纯增量，不改算法表结构（revision 列仍由 D4 引入）；旧 `version_operations` JSON 不迁移、只读。
+- 旧数据：无回填（历史退役从未发生）；仅当存在 `version_operations.completed` 时生成只读 tombstone 视图，不写回。
+- 升级/回滚边界：升级幂等；回滚只允许在无活跃退役操作时执行（检测 `stage != COMPLETED` → 拒绝回滚）。
+- 新旧进程混用：旧进程不写新表但可能写算法聚合；D2 的 gate 校验在**新**写入路径生效，旧进程写入靠 D4 的 revision 列检测。
+- cutover admission：复用现有 `admit_cutover`，新表随同一迁移创建；PG 写入仍要求 admission。
+
+### 17.4 D2 验收矩阵
+| # | 场景 | 预期 |
+|---|---|---|
+| 1 | 重复申请（同 operation_id） | 返回同一操作，不新增行 |
+| 2 | 并发申请（同算法同版本） | 唯一约束冲突 → 409，仅一条活跃 |
+| 3 | 申请后 current 变化 | PREPARED 拒绝 `ALGORITHM_VERSION_CONFLICT` |
+| 4 | 跨版本回退 | 预检拒绝；D2 不创建操作 |
+| 5 | 同算法互斥 | 第二个申请阻断 |
+| 6 | 不同算法 | 互不影响 |
+| 7 | 不同项目 | 隔离，互不可见 |
+| 8 | 未完成操作存在 | 阻断新申请 |
+| 9 | 有效预约 | 阻断 PREPARED |
+| 10 | 过期未收敛预约 | 阻断 PREPARED（§16） |
+| 11 | 原子事务故障（提交前崩溃） | 无残留 gate，可安全重来 |
+| 12 | 重启恢复 | 按 stage 恢复，不重复不可逆步骤 |
+| 13 | SQLite / PostgreSQL | 同合同同结果 |
+| 14 | 远端调用次数 | 0 |
+| 15 | HTTP 409 | 保持 |
+
