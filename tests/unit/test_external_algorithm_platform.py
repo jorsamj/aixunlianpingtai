@@ -2970,12 +2970,15 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         ExternalAlgorithmPlatformService, mirror_products_to_algorithms,
     )
     from platform_core.algorithms import save_algorithms
-    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
     from tests.unit.test_external_algorithm_platform import MemorySecretStore
 
     payload = b"service-model-bytes" * 100
+    active_during_transfer = []
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            rows = retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
+            active_during_transfer.append([row["kind"] for row in rows if row["state"] == "ACTIVE"])
             self.send_response(200); self.send_header("Content-Length", str(len(payload))); self.end_headers(); self.wfile.write(payload)
         def log_message(self, *_): pass
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -2993,6 +2996,7 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
                 "download_status": "REMOTE_ONLY",
             }],
         }, make_current=False)
+        retirement, scope = open_retirement_mutation_store(path)
         service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
         class FakeArtifactRepository:
             def __init__(self):
@@ -3038,6 +3042,8 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
             }),
         )
         result = service.download_weight(project_id="p", algorithm_id=algorithm["id"], version_id="v1", weight_id="w1", allow_private=True)
+        assert active_during_transfer == [["external_weight_download"]]
+        assert not retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
         assert result["weight"]["download_status"] == "DOWNLOADED"
         assert result["weight"]["remote_sha256_verified"] is True
         assert (data / result["weight"]["local_path"]).is_file()

@@ -4393,6 +4393,36 @@ class ExternalAlgorithmPlatformService:
         if position is None:
             raise PlatformError("EXTERNAL_WEIGHT_NOT_FOUND", "外部权重不存在", str(weight_id), "请重新同步历史版本。", 404)
         weight = weights[position]
+        from .algorithm_repository import open_retirement_mutation_store
+        from .model_artifacts import authorize_model_delivery_effect, model_delivery_reservation
+        from .version_retirement_store import issue_delivery_evidence
+
+        project_id, algorithm_id, version_id, weight_id = map(str, (project_id, algorithm_id, version_id, weight_id))
+        store, scope = open_retirement_mutation_store(algorithms_path)
+        key = f"{version_id}:{weight_id}"
+        request = [key, str(url or weight.get("file_path") or ""), weight.get("file_sha256"), weight.get("file_size")]
+        digest = hashlib.sha256(json.dumps(request, ensure_ascii=False).encode()).hexdigest()
+        reservation = store.reserve(**scope, algorithm_id=algorithm_id, version_id=version_id, writer="external_weight",
+                                    kind="external_weight_download", owner=f"weight-download:{key}",
+                                    steps=["download"], ttl_seconds=3600)
+        with model_delivery_reservation(self.data_dir, project_id, algorithm_id, version_id, reservation):
+            observe = authorize_model_delivery_effect(self.data_dir, project_id, algorithm_id, version_id,
+                                                      "weight_cache_download", key, request_digest=digest)
+            result = self._download_weight_reserved(project_id, algorithm_id, version_id, weight_id, version, weight,
+                                                    url=url, allow_private=allow_private)
+            persisted_algorithm = repository.read_one(algorithm_id) or {}
+            persisted_version = next((row for row in persisted_algorithm.get("versions", []) if row.get("id") == version_id), {})
+            persisted = next((row for row in persisted_version.get("external_weights", []) if str(row.get("weight_id")) == weight_id), {})
+            if persisted == result["weight"] and persisted.get("download_status") in {"DOWNLOADED", "REMOTE_CHANGED"}:
+                proof = {"verdict": "done", "natural_key": key, "project_id": project_id, "algorithm_id": algorithm_id,
+                         "version_id": version_id, "weight_id": weight_id, "local_sha256": str(persisted.get("local_sha256") or ""),
+                         "download_status": persisted["download_status"], "artifact_id": str(persisted.get("artifact_id") or "")}
+                observe(proof)
+                store.complete_reservation(**scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                                           evidence=issue_delivery_evidence(reservation, {"download": proof}))
+        return result
+
+    def _download_weight_reserved(self, project_id, algorithm_id, version_id, weight_id, version, weight, *, url, allow_private):
         classification = classify_external_weight(weight)
 
         reused = self._reusable_local_weight_asset(
