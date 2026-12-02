@@ -1129,7 +1129,7 @@ class AlgorithmSqlStore:
                 if current is None:
                     raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
                 persisted_current = str(current["current_version_id"] or "")
-                if persisted_current and expected_current_version_id is not None and persisted_current != str(expected_current_version_id):
+                if persisted_current != str(expected_current_version_id or ""):
                     raise PlatformError("ALGORITHM_VERSION_CONFLICT", "算法当前版本已经发生变化", f"请求基于 {expected_current_version_id}，当前实际版本为 {persisted_current}。", "请刷新后重试。", 409)
                 if version_id == persisted_current:
                     raise PlatformError("ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本", f"版本 {version_id} 当前正在作为算法默认版本。", "请先回退到另一个有效版本，再删除该版本。", 409)

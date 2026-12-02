@@ -259,7 +259,11 @@ def test_rollback_always_deletes_current_version_and_records_audit(tmp_path: Pat
         _trainable_version(tmp_path, "v5", "2026-09-15T00:00:00+00:00"),
         _trainable_version(tmp_path, "v3", "2026-09-13T00:00:00+00:00"),
     ]
-    path.write_text(json.dumps([{"id": "algorithm-one", "name": "fire", "versions": versions}]), encoding="utf-8")
+    # The CAS identity must be the stored pointer, so the fixture stores it.
+    path.write_text(json.dumps([{
+        "id": "algorithm-one", "name": "fire",
+        "current_version_id": "v5", "versions": versions,
+    }]), encoding="utf-8")
 
     result = rollback_algorithm_version(
         path,
@@ -716,3 +720,33 @@ def test_legacy_task_without_reference_fails_closed_before_archiving():
             algorithm, task_id="new-task", expected_base_version_id="v4",
             framework="ultralytics", cas_evidence="absent",
         )
+
+
+def test_rollback_refuses_a_missing_persisted_pointer_before_any_side_effect(tmp_path: Path):
+    path = tmp_path / "algorithms.json"
+    versions = [
+        _trainable_version(tmp_path, "v5", "2026-09-15T00:00:00+00:00"),
+        _trainable_version(tmp_path, "v3", "2026-09-13T00:00:00+00:00"),
+    ]
+    original = [{"id": "algorithm-one", "name": "fire", "versions": versions}]
+    path.write_text(json.dumps(original), encoding="utf-8")
+    before = path.read_bytes()
+
+    remote_calls: list[str] = []
+    with pytest.raises(PlatformError) as captured:
+        rollback_algorithm_version(
+            path,
+            "algorithm-one",
+            "v3",
+            now="2026-09-15T01:02:03+00:00",
+            operator="local_user",
+            expected_current_version_id="v5",
+            remote_delete=lambda *_args: remote_calls.append("remote") or {},
+        )
+    # An inferred "v5" (from history) must not authorize the rollback.
+    assert captured.value.code == "ALGORITHM_CURRENT_VERSION_MISSING"
+    assert remote_calls == []
+    assert path.read_bytes() == before
+    stored = algorithms_module.list_algorithms(path)[0]
+    assert {row["id"] for row in stored["versions"]} == {"v5", "v3"}
+    assert stored.get("version_operations") in (None, [])

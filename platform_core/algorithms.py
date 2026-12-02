@@ -417,7 +417,7 @@ def rollback_algorithm_version(
     if algorithm is None:
         raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
     versions = list(algorithm.get("versions") or [])
-    current_id = resolve_current_version_id(algorithm)
+    current_id = persisted_current_version_id(algorithm)
     if not current_id:
         raise PlatformError("ALGORITHM_CURRENT_VERSION_MISSING", "算法没有可回退的当前版本", "当前算法没有成功且产物已校验的版本。", "请先完成一次有效训练。", 409)
     if expected_current_version_id is not None and str(expected_current_version_id) != current_id:
@@ -519,7 +519,7 @@ def delete_algorithm_version(
     target = next((row for row in versions if str(row.get("id") or "") == str(version_id)), None)
     if target is None:
         raise PlatformError("ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在", f"找不到版本 {version_id}。", "请刷新版本列表后重试。", 404)
-    current_id = resolve_current_version_id(algorithm)
+    current_id = persisted_current_version_id(algorithm)
     if str(version_id) == str(current_id or ""):
         raise PlatformError("ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本", f"版本 {version_id} 当前正在作为算法默认版本。", "请先回退到另一个有效版本，再删除该版本。", 409)
     dependencies = list((dependency_check or (lambda _algorithm, _version: []))(algorithm, target) or [])
