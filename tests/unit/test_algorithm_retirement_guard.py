@@ -123,6 +123,7 @@ class IsolatedAssetFixture:
 def test_isolated_cleanup_reconciles_durable_receipts_and_keeps_shared_assets(tmp_path, monkeypatch):
     from platform_core.version_retirement_cleanup import EVENT, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_service import execute_prepared_retirement, recover_isolated_retirements
+    from platform_core.version_retirement_store import retirement_step_evidence
 
     catalog = _store(tmp_path)
     assets = IsolatedAssetFixture(tmp_path / "cleanup-fixture")
@@ -136,6 +137,18 @@ def test_isolated_cleanup_reconciles_durable_receipts_and_keeps_shared_assets(tm
     args = dict(operation_id=operation["operation_id"], owner="worker-1", token=operation["fence_token"])
     retirement = execute_prepared_retirement(store, scope, **args, send=None, read=None)
     assert retirement["stage"] == "ASSET_CLEANUP_PENDING"
+    inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
+    key, asset = next((key, asset) for key, asset in inventory.items() if asset["kind"] == "oss")
+    request_id = f"{operation['operation_id']}:{key}"
+    authorization = {"event":EVENT, "phase":"authorized", "asset_key":key, "request_id":request_id}
+    observed = {name:value for name, value in assets.observe(request_id, asset).items()
+                if name not in {"artifact_id", "decision", "kind"}}
+    for proof in (authorization, {**authorization, "observation":{**observed, "generation":"other-version"}}):
+        with pytest.raises(PlatformError) as invalid:
+            store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                          expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                          evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING", proof))
+        assert invalid.value.code == "RETIREMENT_CLEANUP_RECEIPT_INVALID"
     assets.live_states["isolated-oss-object"] = assets.live_states["conversion-output"] = "SHARED"
     with pytest.raises(PlatformError) as new_reference:
         execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
@@ -171,6 +184,12 @@ def test_isolated_cleanup_reconciles_durable_receipts_and_keeps_shared_assets(tm
     }
     assert recover_isolated_retirements(store, scope, owner="successor", send=None, read=None, asset_owner=assets) == {}
     assert execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)["stage"] == "COMPLETED"
+    finished = store.get_operation(**scope, operation_id=operation["operation_id"])
+    cleanup = {row["phase"]:row for row in finished["remote_receipts_json"]
+               if row.get("event") == EVENT and row["asset_key"] == key}
+    assert cleanup["authorized"]["observation"]["request_state"] == "NOT_APPLIED"
+    assert cleanup["deleted"]["observation"]["request_id"] == request_id
+    assert cleanup["deleted"]["observation"]["generation"] == asset["generation"]
     assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
     assert (assets.root / "shared-cache-file").is_file()
     assert (assets.root / "historical-evidence").is_file()

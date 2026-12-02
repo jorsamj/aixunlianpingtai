@@ -583,6 +583,10 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
                                                     token=next_token, asset_owner=assets)
     assert finished["stage"] == "COMPLETED"
     assert cleanup_blocker(finished) is None
+    deleted = [row for row in finished["remote_receipts"] if row.get("phase") == "deleted"]
+    assert len(deleted) == 2
+    assert all(row["observation"]["request_id"] == row["request_id"] for row in deleted)
+    assert {row["observation"]["generation"] for row in deleted} == {"fixture-v1"}
     assert retirement.active_operation(algorithm_id="a1") is None
     assert retirement.latest_operation(algorithm_id="a1") == finished
     assert retirement.latest_operation(algorithm_id="unrelated") is None
