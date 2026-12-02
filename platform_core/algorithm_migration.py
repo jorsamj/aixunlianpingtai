@@ -655,10 +655,15 @@ def import_snapshot(
                             _aligned_target(target, source_asserts_revisions)[0]
                         )
                     ),
-                    target_v2_evidence=_v2_completed_evidence(
-                        connection, project_id, contract_version=contract_version,
+                    target_v2_evidence=(
+                        _v2_completed_evidence(connection, project_id)
+                        or _v2_completed_evidence(
+                            connection, project_id,
+                            contract_version=SNAPSHOT_CONTRACT_V3,
+                        )
                     ),
                     source_asserts_revisions=source_asserts_revisions,
+                    source_is_v3=is_v3,
                 )
                 result["action"] = action
                 if is_v2 and not dry_run and action == "noop":
@@ -833,6 +838,7 @@ def _import_action(
     target_legacy_content: str | None = None,
     target_v2_evidence: bool = False,
     source_asserts_revisions: bool = True,
+    source_is_v3: bool = False,
 ) -> str:
     if target is None:
         return "apply"
@@ -1869,7 +1875,13 @@ def verify_migration(connection, source: Mapping[str, Any]) -> dict[str, Any]:
         connection, project_id, include_cleanup=True, include_retirement=is_v3,
     )
     target_rows = (target or {}).get("tables", {}).get("cleanup") or []
-    historical = bool(target_rows) or _v2_completed_evidence(connection, project_id)
+    historical = (
+        bool(target_rows)
+        or _v2_completed_evidence(connection, project_id)
+        or _v2_completed_evidence(
+            connection, project_id, contract_version=SNAPSHOT_CONTRACT_V3,
+        )
+    )
     completion = False
     if contract_version in {SNAPSHOT_CONTRACT_V2, SNAPSHOT_CONTRACT_V3}:
         completion = _v2_completed_evidence(
