@@ -1,31 +1,34 @@
 """D2: durable retirement infrastructure (operations, reservations, gate, tombstones).
 
-Persistence and admission only: it never calls the provider, never deletes an
-object, never switches the algorithm pointer and never relaxes the HTTP 409
-protection. Invariants enforced here:
+Persistence and admission only: never calls the provider, never deletes an object,
+never switches the algorithm pointer, never relaxes the HTTP 409 protection.
 
-* one active retirement per (project, algorithm) and per retired version, via a
-  partial unique index (not an application-level pre-check);
-* idempotent ``operation_id``: same fingerprint returns the same row, a different
-  fingerprint is a 409;
-* a PREPARED retirement and a normal-writer reservation are mutually exclusive in
-  one transaction;
-* an expired reservation is never deleted: it becomes ``EXPIRED_UNRESOLVED`` and
-  keeps blocking PREPARED until a worker proves convergence;
-* tombstones (RETIRING / REMOTE_RETIRED / RETIRED) are never removed implicitly.
+Contracts enforced here:
+* real UTC clock (injectable for tests); no fixed dates in production paths;
+* explicit legal stage transitions; arbitrary jumps are rejected;
+* every authoritative update checks stage + fence token + a *live* lease;
+* one active retirement per (project, algorithm) via a partial unique index;
+* idempotent operation id bound to a server-side request fingerprint;
+* reservations are never deleted by a TTL: expired ones keep blocking PREPARED
+  until a worker proves convergence step by step.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import uuid
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .errors import PlatformError
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+DEFAULT_LEASE_SECONDS = 60
+MAX_LEASE_SECONDS = 3600
+
 ACTIVE_STAGES = (
     "REQUESTED", "PREFLIGHTED", "PREPARED", "REMOTE_SEND_AUTHORIZED",
     "REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED", "LOCAL_SWITCH_PENDING",
@@ -33,7 +36,30 @@ ACTIVE_STAGES = (
     "BLOCKED", "MANUAL_INTERVENTION_REQUIRED", "REMOTE_RETIRED_LOCAL_CONFLICT",
 )
 TERMINAL_STAGES = ("COMPLETED", "CANCELLED")
-NOW = "2026-12-02T00:00:00+00:00"
+
+# Cancellation is only legal before the first irreversible side effect.
+TRANSITIONS: dict[str, set[str]] = {
+    "REQUESTED": {"PREFLIGHTED", "BLOCKED", "CANCELLED"},
+    "PREFLIGHTED": {"PREPARED", "BLOCKED", "CANCELLED"},
+    "PREPARED": {"REMOTE_SEND_AUTHORIZED", "BLOCKED", "FAILED_RETRYABLE"},
+    "REMOTE_SEND_AUTHORIZED": {
+        "REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED", "FAILED_RETRYABLE",
+    },
+    "REMOTE_RETIRE_UNKNOWN": {
+        "REMOTE_RETIRED", "MANUAL_INTERVENTION_REQUIRED", "REMOTE_RETIRED_LOCAL_CONFLICT",
+    },
+    "REMOTE_RETIRED": {
+        "LOCAL_SWITCH_PENDING", "REMOTE_RETIRED_LOCAL_CONFLICT", "FAILED_RETRYABLE",
+    },
+    "REMOTE_RETIRED_LOCAL_CONFLICT": {"MANUAL_INTERVENTION_REQUIRED"},
+    "LOCAL_SWITCH_PENDING": {"LOCAL_SWITCHED", "FAILED_RETRYABLE"},
+    "LOCAL_SWITCHED": {"ASSET_CLEANUP_PENDING", "FAILED_RETRYABLE"},
+    "ASSET_CLEANUP_PENDING": {"CLEANED", "FAILED_RETRYABLE"},
+    "CLEANED": {"COMPLETED"},
+    "FAILED_RETRYABLE": set(ACTIVE_STAGES) - {"COMPLETED", "CANCELLED"},
+    "BLOCKED": {"MANUAL_INTERVENTION_REQUIRED", "PREFLIGHTED"},
+    "MANUAL_INTERVENTION_REQUIRED": set(),
+}
 
 _SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS retirement_meta (
@@ -72,9 +98,10 @@ CREATE TABLE IF NOT EXISTS mutation_reservations (
   algorithm_id TEXT NOT NULL,
   writer TEXT NOT NULL,
   kind TEXT NOT NULL,
+  owner TEXT NOT NULL DEFAULT '',
+  token TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL,
   steps_json TEXT NOT NULL DEFAULT '[]',
-  lease_owner TEXT NOT NULL DEFAULT '',
   evidence_json TEXT NOT NULL DEFAULT '{}',
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -85,13 +112,64 @@ CREATE INDEX IF NOT EXISTS ix_reservation_scope
 """
 
 
-class RetirementStore:
-    """SQLite owner for retirement state; PG gets the same tables and columns."""
+def utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
-    def __init__(self, db_path: Path | str):
+
+def _parse_ts(value: str | None, *, field: str) -> datetime:
+    text = str(value or "").strip()
+    if not text:
+        raise PlatformError(
+            "RETIREMENT_TIMESTAMP_MISSING", "缺少时间戳", field, "请重新发起操作。", 409,
+        )
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise PlatformError(
+            "RETIREMENT_TIMESTAMP_INVALID", "时间戳格式非法", f"{field}:{text}",
+            "请重新发起操作。", 409,
+        ) from error
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize(seconds: Any, *, limit: int = MAX_LEASE_SECONDS) -> int:
+    try:
+        value = int(seconds)
+    except (TypeError, ValueError) as error:
+        raise PlatformError(
+            "RETIREMENT_TTL_INVALID", "租约时长非法", str(seconds), "请使用 1..3600 秒。", 409,
+        ) from error
+    if value <= 0 or value > limit:
+        raise PlatformError(
+            "RETIREMENT_TTL_INVALID", "租约时长超出允许范围", str(value), "请使用 1..3600 秒。", 409,
+        )
+    return value
+
+
+class RetirementStore:
+    """SQLite owner for retirement state; PostgreSQL mirrors the same tables."""
+
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        clock: Callable[[], str] | None = None,
+        lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    ):
         self.db_path = Path(db_path)
+        self._clock = clock or utc_now
+        self.lease_seconds = _normalize(lease_seconds)
 
     # -- plumbing ---------------------------------------------------------
+    def _now(self) -> str:
+        return _parse_ts(self._clock(), field="clock").isoformat()
+
+    def _expiry(self, seconds: Any) -> str:
+        ttl = _normalize(seconds)
+        return (_parse_ts(self._now(), field="clock") + timedelta(seconds=ttl)).isoformat()
+
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
@@ -104,9 +182,9 @@ class RetirementStore:
         with closing(self._connect()) as connection:
             connection.executescript(_SQLITE_DDL)
             connection.execute(
-                "INSERT INTO retirement_meta(name, value, updated_at) "
-                "VALUES('d2_schema', ?, ?) ON CONFLICT(name) DO NOTHING",
-                (SCHEMA_VERSION, NOW),
+                "INSERT INTO retirement_meta(name, value, updated_at) VALUES('d2_schema', ?, ?)"
+                " ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (SCHEMA_VERSION, self._now()),
             )
 
     def schema_version(self) -> str:
@@ -119,6 +197,12 @@ class RetirementStore:
     @staticmethod
     def _conflict(code: str, message: str, detail: str = "") -> PlatformError:
         return PlatformError(code, message, detail, "请刷新操作列表后重试。", 409)
+
+    @staticmethod
+    def fingerprint(**fields: Any) -> str:
+        """Server-side request fingerprint: bound to the normalized request."""
+        payload = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     # -- operations -------------------------------------------------------
     def request_operation(
@@ -168,6 +252,7 @@ class RetirementStore:
                         f"{active['operation_id']}:{active['stage']}",
                     )
                 new_id = wanted or uuid.uuid4().hex
+                now = self._now()
                 connection.execute(
                     "INSERT INTO version_retirements(operation_id, project_id, algorithm_id,"
                     " action, retirement_version_id, target_version_id,"
@@ -181,7 +266,7 @@ class RetirementStore:
                         str(expected_current_version_id or ""),
                         int(expected_algorithm_revision or 0), str(request_fingerprint),
                         str(operator or ""), "REQUESTED", uuid.uuid4().hex,
-                        json.dumps(dict(plan or {}), ensure_ascii=False), NOW, NOW,
+                        json.dumps(dict(plan or {}), ensure_ascii=False), now, now,
                     ),
                 )
                 row = connection.execute(
@@ -195,8 +280,10 @@ class RetirementStore:
 
     def prepare(
         self, *, project_id: str, operation_id: str, lease_owner: str, fence_token: str,
-        ttl: str = "2026-12-02T01:00:00+00:00",
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
+        """PREPARED: gate + RETIRING tombstone + live lease in one transaction."""
+        expiry = self._expiry(ttl_seconds)
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -206,9 +293,10 @@ class RetirementStore:
                 ).fetchone()
                 if row is None:
                     raise self._conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
-                if str(row["stage"]) not in ("REQUESTED", "PREFLIGHTED"):
+                if str(row["stage"]) != "PREFLIGHTED":
                     raise self._conflict(
-                        "RETIREMENT_STAGE_CONFLICT", "退役操作已进入后续阶段", str(row["stage"]),
+                        "RETIREMENT_STAGE_CONFLICT", "只有通过预检的操作可以进入退役",
+                        str(row["stage"]),
                     )
                 blocking = connection.execute(
                     "SELECT reservation_id, state FROM mutation_reservations "
@@ -224,7 +312,7 @@ class RetirementStore:
                     "UPDATE version_retirements SET stage='PREPARED', gate_state='RETIRING',"
                     " fence_token=?, lease_owner=?, lease_expires_at=?, updated_at=?"
                     " WHERE project_id=? AND operation_id=?",
-                    (str(fence_token), str(lease_owner), str(ttl), NOW,
+                    (str(fence_token), str(lease_owner), expiry, self._now(),
                      str(project_id), str(operation_id)),
                 )
                 updated = connection.execute(
@@ -239,14 +327,16 @@ class RetirementStore:
     # -- reservations -----------------------------------------------------
     def reserve(
         self, *, project_id: str, algorithm_id: str, writer: str, kind: str,
-        steps: Sequence[str] = (), expires_at: str = "2026-12-02T00:10:00+00:00",
-        lease_owner: str = "",
+        steps: Sequence[str] = (), ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+        owner: str = "",
     ) -> dict[str, Any]:
+        if not list(steps):
+            raise self._conflict(
+                "RESERVATION_STEPS_REQUIRED", "预约必须声明它将产生的写入步骤", kind,
+            )
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                # Only a retirement that actually established its gate blocks new
-                # writers; a merely requested operation has no side effects yet.
                 gate = connection.execute(
                     "SELECT gate_state, operation_id FROM version_retirements "
                     "WHERE project_id=? AND algorithm_id=? AND gate_state!='' "
@@ -259,14 +349,15 @@ class RetirementStore:
                         f"{gate['operation_id']}:{gate['gate_state']}",
                     )
                 reservation_id = uuid.uuid4().hex
+                now = self._now()
                 connection.execute(
                     "INSERT INTO mutation_reservations(reservation_id, project_id, algorithm_id,"
-                    " writer, kind, state, steps_json, lease_owner, expires_at, created_at,"
-                    " updated_at) VALUES(?,?,?,?,?, 'ACTIVE', ?,?,?,?,?)",
+                    " writer, kind, owner, token, state, steps_json, expires_at, created_at,"
+                    " updated_at) VALUES(?,?,?,?,?,?,?, 'ACTIVE', ?,?,?,?)",
                     (
                         reservation_id, str(project_id), str(algorithm_id), str(writer),
-                        str(kind), json.dumps(list(steps)), str(lease_owner),
-                        str(expires_at), NOW, NOW,
+                        str(kind), str(owner), uuid.uuid4().hex,
+                        json.dumps(list(steps)), self._expiry(ttl_seconds), now, now,
                     ),
                 )
                 row = connection.execute(
@@ -280,12 +371,13 @@ class RetirementStore:
                 raise
 
     def expire_reservation(self, *, project_id: str, reservation_id: str) -> dict[str, Any]:
+        """TTL pass: ACTIVE -> EXPIRED_UNRESOLVED. Never deletes, never releases."""
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 "UPDATE mutation_reservations SET state='EXPIRED_UNRESOLVED', updated_at=?"
                 " WHERE project_id=? AND reservation_id=? AND state='ACTIVE'",
-                (NOW, str(project_id), str(reservation_id)),
+                (self._now(), str(project_id), str(reservation_id)),
             )
             row = connection.execute(
                 "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
@@ -302,9 +394,9 @@ class RetirementStore:
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                "UPDATE mutation_reservations SET state='RECONCILING', lease_owner=?, updated_at=?"
+                "UPDATE mutation_reservations SET state='RECONCILING', owner=?, updated_at=?"
                 " WHERE project_id=? AND reservation_id=? AND state='EXPIRED_UNRESOLVED'",
-                (str(owner), NOW, str(project_id), str(reservation_id)),
+                (str(owner), self._now(), str(project_id), str(reservation_id)),
             )
             row = connection.execute(
                 "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
@@ -317,7 +409,9 @@ class RetirementStore:
 
     def release_reservation(
         self, *, project_id: str, reservation_id: str, evidence: Mapping[str, Any],
+        owner: str = "", token: str = "",
     ) -> dict[str, Any]:
+        """RELEASED requires per-step proof bound to the reservation identity."""
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -332,21 +426,31 @@ class RetirementStore:
                         "RESERVATION_NOT_RECONCILING", "只有进入核对的预约才可释放",
                         str(row["state"]),
                     )
+                if str(row["owner"] or "") != str(owner or ""):
+                    raise self._conflict(
+                        "RESERVATION_OWNER_MISMATCH", "预约由其他 Worker 持有", str(owner),
+                    )
+                if token and str(row["token"]) != str(token):
+                    raise self._conflict(
+                        "RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token),
+                    )
                 steps = list(json.loads(row["steps_json"] or "[]"))
                 proofs = dict(evidence or {})
                 missing = [
                     step for step in steps
-                    if str(proofs.get(step) or "") not in ("done", "not_applied")
+                    if not isinstance(proofs.get(step), Mapping)
+                    or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
+                    or not str(proofs.get(step, {}).get("natural_key") or "").strip()
                 ]
                 if missing:
                     raise self._conflict(
-                        "RESERVATION_EVIDENCE_INCOMPLETE", "仍有步骤未证明收敛",
+                        "RESERVATION_EVIDENCE_INCOMPLETE", "仍有步骤未提供可核验证据",
                         ",".join(missing[:5]),
                     )
                 connection.execute(
                     "UPDATE mutation_reservations SET state='RELEASED', evidence_json=?,"
                     " updated_at=? WHERE project_id=? AND reservation_id=?",
-                    (json.dumps(proofs, ensure_ascii=False), NOW,
+                    (json.dumps(proofs, ensure_ascii=False), self._now(),
                      str(project_id), str(reservation_id)),
                 )
                 updated = connection.execute(
@@ -368,10 +472,18 @@ class RetirementStore:
             ).fetchall()
         return [self._public(row, include_internal=False) for row in rows]
 
-    # -- lease / stage / receipts ----------------------------------------
+    # -- lease ------------------------------------------------------------
+    def _lease_alive(self, row: Mapping[str, Any]) -> bool:
+        expiry = str(row["lease_expires_at"] or "")
+        if not expiry:
+            return False
+        return _parse_ts(expiry, field="lease_expires_at") > _parse_ts(self._now(), field="clock")
+
     def acquire_lease(
-        self, *, project_id: str, operation_id: str, owner: str, fence_token: str, ttl: str,
+        self, *, project_id: str, operation_id: str, owner: str, fence_token: str,
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
+        expiry = self._expiry(ttl_seconds)
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -384,21 +496,19 @@ class RetirementStore:
                 if str(row["stage"]) in TERMINAL_STAGES:
                     raise self._conflict("RETIREMENT_TERMINAL", "退役操作已结束", str(row["stage"]))
                 current_owner = str(row["lease_owner"] or "")
-                current_expiry = str(row["lease_expires_at"] or "")
-                if current_owner and current_expiry > NOW and current_owner != str(owner):
+                if current_owner and current_owner != str(owner) and self._lease_alive(row):
                     raise self._conflict(
                         "RETIREMENT_LEASE_HELD", "退役操作由其他 Worker 持有",
-                        f"{current_owner} until {current_expiry}",
+                        f"{current_owner} until {row['lease_expires_at']}",
                     )
                 connection.execute(
                     "UPDATE version_retirements SET lease_owner=?, fence_token=?,"
                     " lease_expires_at=?, updated_at=? WHERE project_id=? AND operation_id=?",
-                    (str(owner), str(fence_token), str(ttl), NOW,
+                    (str(owner), str(fence_token), expiry, self._now(),
                      str(project_id), str(operation_id)),
                 )
                 updated = connection.execute(
-                    "SELECT * FROM version_retirements WHERE operation_id=?",
-                    (str(operation_id),),
+                    "SELECT * FROM version_retirements WHERE operation_id=?", (str(operation_id),),
                 ).fetchone()
                 connection.execute("COMMIT")
                 return self._public(updated)
@@ -406,10 +516,53 @@ class RetirementStore:
                 connection.execute("ROLLBACK")
                 raise
 
+    def renew_lease(
+        self, *, project_id: str, operation_id: str, owner: str, fence_token: str,
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+    ) -> dict[str, Any]:
+        expiry = self._expiry(ttl_seconds)
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM version_retirements WHERE project_id=? AND operation_id=?",
+                    (str(project_id), str(operation_id)),
+                ).fetchone()
+                if row is None:
+                    raise self._conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+                if str(row["lease_owner"]) != str(owner) or str(row["fence_token"]) != str(fence_token):
+                    raise self._conflict(
+                        "RETIREMENT_FENCED", "租约已由其他 Worker 持有", str(operation_id),
+                    )
+                if not self._lease_alive(row):
+                    raise self._conflict(
+                        "RETIREMENT_LEASE_EXPIRED", "租约已过期，必须重新获取", str(operation_id),
+                    )
+                connection.execute(
+                    "UPDATE version_retirements SET lease_expires_at=?, updated_at=?"
+                    " WHERE project_id=? AND operation_id=?",
+                    (expiry, self._now(), str(project_id), str(operation_id)),
+                )
+                updated = connection.execute(
+                    "SELECT * FROM version_retirements WHERE operation_id=?", (str(operation_id),),
+                ).fetchone()
+                connection.execute("COMMIT")
+                return self._public(updated)
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    # -- stages / receipts ------------------------------------------------
     def advance(
         self, *, project_id: str, operation_id: str, expected_stage: str, next_stage: str,
         fence_token: str, gate_state: str = "", last_error: str = "",
+        evidence: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if next_stage not in TRANSITIONS.get(str(expected_stage), set()):
+            raise self._conflict(
+                "RETIREMENT_TRANSITION_FORBIDDEN", "非法的退役阶段迁移",
+                f"{expected_stage}->{next_stage}",
+            )
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -428,16 +581,28 @@ class RetirementStore:
                     raise self._conflict(
                         "RETIREMENT_FENCED", "操作已被新的 Worker 接管", str(operation_id),
                     )
+                if str(expected_stage) not in ("REQUESTED", "PREFLIGHTED") and not self._lease_alive(row):
+                    raise self._conflict(
+                        "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态", str(operation_id),
+                    )
+                if evidence is not None:
+                    row_receipts = json.loads(row["remote_receipts_json"] or "[]")
+                    row_receipts.append(dict(evidence))
+                    connection.execute(
+                        "UPDATE version_retirements SET remote_receipts_json=?"
+                        " WHERE project_id=? AND operation_id=?",
+                        (json.dumps(row_receipts, ensure_ascii=False),
+                         str(project_id), str(operation_id)),
+                    )
                 connection.execute(
                     "UPDATE version_retirements SET stage=?,"
                     " gate_state=COALESCE(NULLIF(?,''), gate_state), last_error=?, updated_at=?"
                     " WHERE project_id=? AND operation_id=?",
-                    (str(next_stage), str(gate_state), str(last_error), NOW,
+                    (str(next_stage), str(gate_state), str(last_error), self._now(),
                      str(project_id), str(operation_id)),
                 )
                 updated = connection.execute(
-                    "SELECT * FROM version_retirements WHERE operation_id=?",
-                    (str(operation_id),),
+                    "SELECT * FROM version_retirements WHERE operation_id=?", (str(operation_id),),
                 ).fetchone()
                 connection.execute("COMMIT")
                 return self._public(updated)
@@ -463,7 +628,7 @@ class RetirementStore:
                 connection.execute(
                     "UPDATE version_retirements SET remote_receipts_json=?, updated_at=?"
                     " WHERE project_id=? AND operation_id=?",
-                    (json.dumps(receipts, ensure_ascii=False), NOW,
+                    (json.dumps(receipts, ensure_ascii=False), self._now(),
                      str(project_id), str(operation_id)),
                 )
                 connection.execute("COMMIT")
@@ -498,8 +663,11 @@ class RetirementStore:
             if isinstance(value.get(key), str):
                 try:
                     value[key] = json.loads(value[key] or "{}")
-                except json.JSONDecodeError:
-                    value[key] = {}
+                except json.JSONDecodeError as error:
+                    raise PlatformError(
+                        "RETIREMENT_EVIDENCE_CORRUPT", "退役证据无法解析", key,
+                        "请联系管理员检查该操作记录。", 409,
+                    ) from error
         if not include_internal:
             value.pop("request_fingerprint", None)
         return value

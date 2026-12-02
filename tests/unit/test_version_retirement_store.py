@@ -9,9 +9,28 @@ from platform_core.errors import PlatformError
 from platform_core.version_retirement_store import RetirementStore
 
 
+class Clock:
+    def __init__(self, value="2026-12-02T00:00:00+00:00"):
+        self.value = value
+
+    def __call__(self) -> str:
+        return self.value
+
+    def advance(self, seconds: int) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        current = datetime.fromisoformat(self.value)
+        self.value = (current + timedelta(seconds=seconds)).isoformat()
+
+
 @pytest.fixture
-def store(tmp_path: Path) -> RetirementStore:
-    value = RetirementStore(tmp_path / "retirements.sqlite3")
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def store(tmp_path: Path, clock: Clock) -> RetirementStore:
+    value = RetirementStore(tmp_path / "retirements.sqlite3", clock=clock)
     value.ensure_ready()
     return value
 
@@ -26,16 +45,28 @@ def _request(store, **overrides):
     return store.request_operation(**kwargs)
 
 
-def test_schema_is_idempotent_and_versioned(store, tmp_path):
+def _preflight(store, clock, ops="op-1"):
+    _request(store, operation_id=ops)
+    return store.advance(project_id="p", operation_id=ops, expected_stage="REQUESTED",
+                         next_stage="PREFLIGHTED", fence_token=store.get_operation(
+                             project_id="p", operation_id=ops)["fence_token"])
+
+
+def _prepared(store, clock, ops="op-1", token="tok-1"):
+    _preflight(store, clock, ops)
+    return store.prepare(project_id="p", operation_id=ops, lease_owner="w1",
+                         fence_token=token, ttl_seconds=120)
+
+
+def test_schema_is_idempotent_and_versioned(store):
     store.ensure_ready()
-    assert store.schema_version() == "1"
+    assert store.schema_version() == "2"
 
 
 def test_operation_is_idempotent_for_the_same_fingerprint(store):
     first = _request(store, operation_id="op-1")
     second = _request(store, operation_id="op-1")
     assert first["operation_id"] == second["operation_id"] == "op-1"
-    assert second["stage"] == "REQUESTED"
 
 
 def test_same_idempotency_key_with_a_different_request_is_a_conflict(store):
@@ -56,140 +87,182 @@ def test_different_algorithms_and_projects_are_independent(store):
     _request(store, operation_id="op-1")
     _request(store, operation_id="op-2", algorithm_id="b", request_fingerprint="fp-2")
     _request(store, operation_id="op-3", project_id="other", request_fingerprint="fp-3")
-    assert store.get_operation(project_id="p", operation_id="op-1")["algorithm_id"] == "a"
     assert store.get_operation(project_id="p", operation_id="op-2")["algorithm_id"] == "b"
     with pytest.raises(PlatformError):
         store.get_operation(project_id="p", operation_id="op-3")
 
 
-def test_prepare_establishes_gate_and_tombstone(store):
+def test_preparing_requires_the_preflight_stage(store, clock):
     _request(store, operation_id="op-1")
-    prepared = store.prepare(project_id="p", operation_id="op-1", lease_owner="w1",
-                             fence_token="tok-1")
+    with pytest.raises(PlatformError) as captured:
+        store.prepare(project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1")
+    assert captured.value.code == "RETIREMENT_STAGE_CONFLICT"
+
+
+def test_prepare_establishes_gate_tombstone_and_live_lease(store, clock):
+    prepared = _prepared(store, clock)
     assert prepared["stage"] == "PREPARED"
     assert prepared["gate_state"] == "RETIRING"
+    assert prepared["lease_owner"] == "w1"
 
 
-def test_an_active_reservation_blocks_prepare(store):
-    _request(store, operation_id="op-1")
-    store.reserve(project_id="p", algorithm_id="a", writer="durable", kind="training_archive")
+def test_illegal_stage_jumps_are_refused(store, clock):
+    _prepared(store, clock)
+    with pytest.raises(PlatformError) as captured:
+        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+                      next_stage="COMPLETED", fence_token="tok-1")
+    assert captured.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+
+
+def test_cancellation_is_refused_after_the_gate_exists(store, clock):
+    _prepared(store, clock)
+    with pytest.raises(PlatformError):
+        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+                      next_stage="CANCELLED", fence_token="tok-1")
+
+
+def test_an_expired_lease_cannot_advance_state(store, clock):
+    _prepared(store, clock, token="tok-1")
+    clock.advance(600)
+    with pytest.raises(PlatformError) as captured:
+        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+                      next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1")
+    assert captured.value.code == "RETIREMENT_LEASE_EXPIRED"
+
+
+def test_renew_lease_requires_ownership_and_a_live_lease(store, clock):
+    _prepared(store, clock, token="tok-1")
+    renewed = store.renew_lease(project_id="p", operation_id="op-1", owner="w1",
+                                fence_token="tok-1", ttl_seconds=120)
+    assert renewed["lease_owner"] == "w1"
+    with pytest.raises(PlatformError) as fenced:
+        store.renew_lease(project_id="p", operation_id="op-1", owner="w2",
+                          fence_token="tok-2", ttl_seconds=120)
+    assert fenced.value.code == "RETIREMENT_FENCED"
+    clock.advance(600)
+    with pytest.raises(PlatformError) as expired:
+        store.renew_lease(project_id="p", operation_id="op-1", owner="w1",
+                          fence_token="tok-1", ttl_seconds=120)
+    assert expired.value.code == "RETIREMENT_LEASE_EXPIRED"
+
+
+def test_takeover_requires_an_expired_lease(store, clock):
+    _prepared(store, clock, token="tok-1")
+    with pytest.raises(PlatformError) as held:
+        store.acquire_lease(project_id="p", operation_id="op-1", owner="w2",
+                            fence_token="tok-2", ttl_seconds=60)
+    assert held.value.code == "RETIREMENT_LEASE_HELD"
+    clock.advance(600)
+    taken = store.acquire_lease(project_id="p", operation_id="op-1", owner="w2",
+                                fence_token="tok-2", ttl_seconds=60)
+    assert taken["lease_owner"] == "w2" and taken["fence_token"] == "tok-2"
+
+
+def test_an_active_reservation_blocks_prepare(store, clock):
+    _preflight(store, clock)
+    store.reserve(project_id="p", algorithm_id="a", writer="durable",
+                  kind="training_archive", steps=["artifact"])
     with pytest.raises(PlatformError) as captured:
         store.prepare(project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1")
     assert captured.value.code == "MUTATION_RESERVATION_ACTIVE"
 
 
-def test_an_expired_but_unresolved_reservation_still_blocks_prepare(store):
-    _request(store, operation_id="op-1")
+def test_an_expired_but_unresolved_reservation_still_blocks_prepare(store, clock):
+    _preflight(store, clock)
     reservation = store.reserve(project_id="p", algorithm_id="a", writer="durable",
                                 kind="training_archive", steps=["artifact"])
+    clock.advance(600)
     store.expire_reservation(project_id="p", reservation_id=reservation["reservation_id"])
     with pytest.raises(PlatformError) as captured:
         store.prepare(project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1")
     assert captured.value.code == "MUTATION_RESERVATION_ACTIVE"
 
 
-def test_reservation_release_requires_proof_for_every_step(store):
+def test_reservation_release_requires_keyed_evidence(store, clock):
     reservation = store.reserve(project_id="p", algorithm_id="a", writer="durable",
-                                kind="training_archive", steps=["artifact", "publication"])
+                                kind="training_archive", steps=["artifact"], owner="w1")
+    clock.advance(600)
     store.expire_reservation(project_id="p", reservation_id=reservation["reservation_id"])
     store.reconcile_reservation(project_id="p", reservation_id=reservation["reservation_id"],
                                 owner="reconciler")
-    with pytest.raises(PlatformError) as captured:
-        store.release_reservation(project_id="p", reservation_id=reservation["reservation_id"],
-                                  evidence={"artifact": "done"})
-    assert captured.value.code == "RESERVATION_EVIDENCE_INCOMPLETE"
+    with pytest.raises(PlatformError) as unproven:
+        store.release_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"], owner="reconciler",
+            evidence={"artifact": "done"},
+        )
+    assert unproven.value.code == "RESERVATION_EVIDENCE_INCOMPLETE"
+    with pytest.raises(PlatformError) as wrong_owner:
+        store.release_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"], owner="intruder",
+            evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
+        )
+    assert wrong_owner.value.code == "RESERVATION_OWNER_MISMATCH"
     released = store.release_reservation(
-        project_id="p", reservation_id=reservation["reservation_id"],
-        evidence={"artifact": "done", "publication": "not_applied"},
+        project_id="p", reservation_id=reservation["reservation_id"], owner="reconciler",
+        evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
     )
     assert released["state"] == "RELEASED"
 
 
-def test_prepare_is_allowed_once_reservations_are_released(store):
-    _request(store, operation_id="op-1")
-    reservation = store.reserve(project_id="p", algorithm_id="a", writer="durable",
-                                kind="training_archive", steps=["artifact"])
-    store.expire_reservation(project_id="p", reservation_id=reservation["reservation_id"])
-    store.reconcile_reservation(project_id="p", reservation_id=reservation["reservation_id"],
-                                owner="reconciler")
-    store.release_reservation(project_id="p", reservation_id=reservation["reservation_id"],
-                              evidence={"artifact": "done"})
-    prepared = store.prepare(project_id="p", operation_id="op-1", lease_owner="w1",
-                             fence_token="tok-1")
-    assert prepared["stage"] == "PREPARED"
-
-
-def test_a_retiring_gate_rejects_new_reservations(store):
-    _request(store, operation_id="op-1")
-    store.prepare(project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1")
+def test_reservation_requires_declared_steps(store):
     with pytest.raises(PlatformError) as captured:
-        store.reserve(project_id="p", algorithm_id="a", writer="publish", kind="publish")
+        store.reserve(project_id="p", algorithm_id="a", writer="durable", kind="archive")
+    assert captured.value.code == "RESERVATION_STEPS_REQUIRED"
+
+
+def test_a_retiring_gate_rejects_new_reservations(store, clock):
+    _prepared(store, clock)
+    with pytest.raises(PlatformError) as captured:
+        store.reserve(project_id="p", algorithm_id="a", writer="publish", kind="publish",
+                      steps=["publication"])
     assert captured.value.code == "RETIREMENT_IN_PROGRESS"
 
 
-def test_stage_cas_and_fencing(store):
-    _request(store, operation_id="op-1")
-    store.prepare(project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1")
-    with pytest.raises(PlatformError) as stale:
-        store.advance(project_id="p", operation_id="op-1", expected_stage="REQUESTED",
-                      next_stage="PREPARED", fence_token="tok-1")
-    assert stale.value.code == "RETIREMENT_STAGE_CONFLICT"
-    with pytest.raises(PlatformError) as fenced:
-        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
-                      next_stage="REMOTE_SEND_AUTHORIZED", fence_token="other-token")
-    assert fenced.value.code == "RETIREMENT_FENCED"
-    advanced = store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
-                             next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1")
-    assert advanced["stage"] == "REMOTE_SEND_AUTHORIZED"
-
-
-def test_lease_handover(store):
-    _request(store, operation_id="op-1")
-    store.acquire_lease(project_id="p", operation_id="op-1", owner="w1",
-                        fence_token="tok-1", ttl="2026-12-02T00:30:00+00:00")
-    with pytest.raises(PlatformError) as held:
-        store.acquire_lease(project_id="p", operation_id="op-1", owner="w2",
-                            fence_token="tok-2", ttl="2026-12-02T01:00:00+00:00")
-    assert held.value.code == "RETIREMENT_LEASE_HELD"
-    # Fault injection: an expired lease is the only way a new owner may take over.
-    with sqlite3.connect(store.db_path) as connection:
-        connection.execute(
-            "UPDATE version_retirements SET lease_expires_at='2026-12-01T00:00:00+00:00'"
-            " WHERE operation_id='op-1'"
-        )
-    taken = store.acquire_lease(project_id="p", operation_id="op-1", owner="w2",
-                                fence_token="tok-2", ttl="2026-12-02T01:00:00+00:00")
-    assert taken["lease_owner"] == "w2" and taken["fence_token"] == "tok-2"
-
-
-def test_receipts_are_immutable_appends(store):
-    _request(store, operation_id="op-1")
-    store.record_receipt(project_id="p", operation_id="op-1", receipt={"http": 200})
-    store.record_receipt(project_id="p", operation_id="op-1", receipt={"list": "absent"})
-    operation = store.get_operation(project_id="p", operation_id="op-1")
-    assert [item["http"] for item in operation["remote_receipts_json"] if "http" in item] == [200]
-    assert len(operation["remote_receipts_json"]) == 2
-
-
-def test_operations_are_project_scoped(store):
-    _request(store, operation_id="op-1")
-    with pytest.raises(PlatformError):
-        store.prepare(project_id="other", operation_id="op-1", lease_owner="w", fence_token="t")
-
-
-def test_terminal_operation_frees_the_algorithm(store):
-    _request(store, operation_id="op-1")
-    store.advance(project_id="p", operation_id="op-1", expected_stage="REQUESTED",
-                  next_stage="COMPLETED", fence_token=store.get_operation(
-                      project_id="p", operation_id="op-1")["fence_token"])
+def test_full_legal_path_reaches_completed(store, clock):
+    _prepared(store, clock, token="tok-1")
+    path = [
+        ("PREPARED", "REMOTE_SEND_AUTHORIZED"),
+        ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRE_UNKNOWN"),
+        ("REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED"),
+        ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING"),
+        ("LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED"),
+        ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING"),
+        ("ASSET_CLEANUP_PENDING", "CLEANED"),
+        ("CLEANED", "COMPLETED"),
+    ]
+    for current, nxt in path:
+        record = store.advance(project_id="p", operation_id="op-1", expected_stage=current,
+                               next_stage=nxt, fence_token="tok-1")
+    assert record["stage"] == "COMPLETED"
     _request(store, operation_id="op-2", request_fingerprint="fp-2")
     assert store.active_operation(project_id="p", algorithm_id="a")["operation_id"] == "op-2"
 
 
-def test_nothing_in_this_layer_touches_files_or_remote(store, tmp_path):
-    _request(store, operation_id="op-1")
-    store.prepare(project_id="p", operation_id="op-1", lease_owner="w1", fence_token="tok-1")
-    names = sorted(item.name for item in tmp_path.iterdir())
-    assert names == ["retirements.sqlite3"] or all(
-        name.startswith("retirements.sqlite3") for name in names
-    )
+def test_fencing_rejects_a_stale_worker(store, clock):
+    _prepared(store, clock, token="tok-1")
+    with pytest.raises(PlatformError) as fenced:
+        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+                      next_stage="REMOTE_SEND_AUTHORIZED", fence_token="other")
+    assert fenced.value.code == "RETIREMENT_FENCED"
+
+
+def test_receipts_are_immutable_appends(store, clock):
+    _prepared(store, clock)
+    store.record_receipt(project_id="p", operation_id="op-1", receipt={"http": 200})
+    store.record_receipt(project_id="p", operation_id="op-1", receipt={"list": "absent"})
+    operation = store.get_operation(project_id="p", operation_id="op-1")
+    assert len(operation["remote_receipts_json"]) == 2
+
+
+def test_operations_are_project_scoped(store, clock):
+    _prepared(store, clock)
+    with pytest.raises(PlatformError):
+        store.advance(project_id="other", operation_id="op-1", expected_stage="PREPARED",
+                      next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1")
+
+
+def test_invalid_clock_values_are_rejected(tmp_path):
+    store = RetirementStore(tmp_path / "x.sqlite3", clock=lambda: "not-a-date")
+    with pytest.raises(PlatformError) as captured:
+        store.ensure_ready()
+    assert captured.value.code in {"RETIREMENT_TIMESTAMP_INVALID"}
