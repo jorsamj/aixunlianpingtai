@@ -67,7 +67,7 @@ def _request(store: PostgresRetirementStore, **overrides):
         "expected_algorithm_revision": store._repository.algorithm_revision("a1"),
         "request_fingerprint": "fp-1",
         "operator": "test",
-        "plan": {"target": "v2"},
+        "plan": {"target": "v2", "preflight_digest": "c" * 64},
     }
     fields.update(overrides)
     return store.request_operation(**fields)
