@@ -235,7 +235,7 @@ class AlgorithmRepository(Protocol):
     ) -> None: ...
 
     def sync_external_algorithms(
-        self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str
+        self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str, observe_absence: bool = True
     ) -> dict[str, int]: ...
 
     # -- external algorithm cleanup ---------------------------------------
@@ -565,10 +565,10 @@ class SqliteAlgorithmRepository:
         self.store.update_version_operation(algorithm_id, operation_id, patch)
 
     def sync_external_algorithms(
-        self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str
+        self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str, observe_absence: bool = True
     ) -> dict[str, int]:
         return self.store.sync_external_algorithms(
-            incoming, provider=provider, synced_at=synced_at
+            incoming, provider=provider, synced_at=synced_at, observe_absence=observe_absence
         )
 
     # -- external algorithm cleanup ---------------------------------------

@@ -1482,7 +1482,8 @@ class AlgorithmSqlStore:
                 conn.rollback()
                 raise
 
-    def sync_external_algorithms(self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str) -> dict[str, int]:
+    def sync_external_algorithms(self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str,
+                                 observe_absence: bool = True) -> dict[str, int]:
         self.ensure_ready()
         provider = str(provider).upper()
         with self._connect() as conn:
@@ -1601,7 +1602,7 @@ class AlgorithmSqlStore:
                 new_suspicions = 0
                 for row in rows:
                     pid = str(row["external_product_id"] or "")
-                    if pid in incoming_ids or str(row["id"]) in gated:
+                    if not observe_absence or pid in incoming_ids or str(row["id"]) in gated:
                         continue
                     current = self._read_one_conn(conn, str(row["id"]))
                     if current is None or current.get("external_delete_pending") is True:

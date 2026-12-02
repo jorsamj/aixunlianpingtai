@@ -2516,7 +2516,7 @@ class PostgresAlgorithmRepository:
             self._bump_algorithm_revision(cursor, algorithm_id)
 
     def sync_external_algorithms(
-        self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str
+        self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str, observe_absence: bool = True
     ) -> dict[str, int]:
         self.ensure_ready()
         provider = str(provider).upper()
@@ -2631,7 +2631,7 @@ class PostgresAlgorithmRepository:
             new_suspicions = 0
             for row in rows:
                 product_id = str(row["external_product_id"] or "")
-                if product_id in incoming_ids or str(row["id"]) in gated:
+                if not observe_absence or product_id in incoming_ids or str(row["id"]) in gated:
                     continue
                 current = self._read_one(cursor, str(row["id"]))
                 if current is None or current.get("external_delete_pending") is True:

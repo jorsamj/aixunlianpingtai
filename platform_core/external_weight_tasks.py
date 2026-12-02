@@ -54,6 +54,8 @@ class ExternalWeightDownloadHandler:
         if not isinstance(request, dict):
             raise ValueError("external weight download request is missing")
         project_id = str(request.get("project_id") or "").strip()
+        if request.get('operation') == 'external_migration':
+            return self._migration(context, request, recovered=recovered)
         if not project_id:
             raise ValueError("project_id is required")
         limit = max(1, min(int(request.get("limit") or 20), 100))
@@ -151,6 +153,44 @@ class ExternalWeightDownloadHandler:
             # must not turn a completed batch into a failed task.
             pass
         return TaskStatus(document["terminal_status"]), RESULT_REF, document["error"] or None
+
+    def _migration(self, context, request, *, recovered):
+        project_id = request['project_id']
+        if project_id != context.task.project_id or context.task.resource_key != 'external.algorithm.migration':
+            raise ValueError('external migration task identity mismatch')
+        identity = {'task_id': context.task.task_id, 'project_id': project_id,
+                    'revision': request['revision'], 'product_ids': sorted(request['product_ids'])}
+        if recovered and context.task.retry_of != context.task.task_id:
+            checkpoint = context.load_checkpoint() or {}
+            previous = context.artifacts.read_json(context.task.task_id, RESULT_REF, default={})
+            encoded = json.dumps(previous, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+            if (checkpoint.get('stage') == CHECKPOINT_STAGE_COMMITTED
+                    and all(checkpoint.get(key) == value and previous.get(key) == value for key, value in identity.items())
+                    and checkpoint.get('result_sha256') == hashlib.sha256(encoded).hexdigest()):
+                return (TaskStatus.PARTIAL_SUCCESS if previous['partial'] else TaskStatus.SUCCEEDED), RESULT_REF
+
+        def progress(status):
+            context.assert_current_execution()
+            if context.cancel_requested():
+                raise InterruptedError('external migration cancelled')
+            stage = str(status.get('stage') or 'downloading_weights')
+            context.heartbeat(stage=stage, current_item=str(status.get('current_item') or ''))
+            metrics = {key: status[key] for key in ('versions','remaining','done','downloaded','failed','storage_uploaded')
+                       if type(status.get(key)) is int}
+            checkpoint = {**identity, 'stage':stage, **metrics}
+            context.artifacts.atomic_write_json(context.task.task_id, PROGRESS_REF, checkpoint)
+            context.save_checkpoint(checkpoint)
+
+        document = self._service().execute_migration(project_id, request['product_ids'], request['revision'],
+                                                     on_progress=progress, should_cancel=context.cancel_requested)
+        context.assert_current_execution()
+        result = {**document, **identity}
+        encoded = json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+        checkpoint = {**identity, 'stage': CHECKPOINT_STAGE_COMMITTED, 'result_sha256': hashlib.sha256(encoded).hexdigest()}
+        context.artifacts.atomic_write_json(context.task.task_id, RESULT_REF, result)
+        context.artifacts.atomic_write_json(context.task.task_id, PROGRESS_REF, checkpoint)
+        context.save_checkpoint(checkpoint)
+        return (TaskStatus.PARTIAL_SUCCESS if document['partial'] else TaskStatus.SUCCEEDED), RESULT_REF
 
     # -- evidence -------------------------------------------------------------
     @staticmethod

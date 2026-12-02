@@ -329,6 +329,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <p>外部平台配置 / 平台对接</p>
    <div>
     <el-button :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新</el-button>
+    <router-link :to="{name:'external-migration',params:{projectId}}">新畅联迁移</router-link>
     <el-button tag="a" :href="legacyHref">原平台对接（自动同步/发布总开关）</el-button>
    </div>
   </div>

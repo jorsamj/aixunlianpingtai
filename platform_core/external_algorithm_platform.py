@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import sqlite3
 import time
@@ -1220,6 +1221,28 @@ def _validated_external_items(
     return rows
 
 
+def _migration_complete_rows(value: Any, identity, entity: str) -> list[Dict[str, Any]]:
+    """A missing or truncated list is not an empty remote catalog."""
+    envelopes = []
+    current = value
+    while isinstance(current, Mapping):
+        envelopes.append(current)
+        current = next((current[key] for key in ('data','items','rows','records','list','results')
+                        if isinstance(current.get(key),(list,Mapping))), None)
+    if not isinstance(current, list) or any(not isinstance(row, Mapping) for row in current):
+        raise PlatformError('MIGRATION_REMOTE_RESPONSE_UNKNOWN', f'{entity}无法核验', '', '请核对连接及列表接口。', 502)
+    rows = _validated_external_items(current, id_resolver=identity,
+                                     error_code='MIGRATION_REMOTE_ID_MISSING', entity_name=entity)
+    for envelope in envelopes:
+        total = envelope.get('total')
+        if (envelope.get('hasNext') or envelope.get('has_next') or envelope.get('next_cursor')
+                or (total is not None and (not str(total).isdigit() or int(total) != len(rows)))):
+            raise PlatformError('MIGRATION_REMOTE_PAGE_INCOMPLETE', f'{entity}分页不完整', '', '请先取得完整远端清单。', 409)
+    if len({identity(row) for row in rows}) != len(rows):
+        raise PlatformError('MIGRATION_REMOTE_ID_CONFLICT', f'{entity}包含重复身份', '', '请修复远端身份冲突。', 409)
+    return rows
+
+
 def _validated_compute_platforms(value: Any) -> list[Dict[str, Any]]:
     rows = _validated_external_items(
         value, id_resolver=_compute_platform_id,
@@ -1385,6 +1408,7 @@ def mirror_products_to_algorithms(
     synced_at: Optional[str] = None,
     master_digest: str = "",
     connection_fingerprint: str = "",
+    observe_absence: bool = True,
 ) -> Dict[str, int]:
     synced_at = synced_at or utc_now()
     algorithms_path = Path(algorithms_path)
@@ -1455,7 +1479,8 @@ def mirror_products_to_algorithms(
                 + ", ".join(sorted(conflicts)[:10])
             )
 
-    return open_algorithm_repository(algorithms_path).sync_external_algorithms(incoming, provider=provider, synced_at=synced_at)
+    return open_algorithm_repository(algorithms_path).sync_external_algorithms(incoming, provider=provider, synced_at=synced_at,
+                                                                           observe_absence=observe_absence)
 
 
 def _merge_remote_weight_state(
@@ -1813,6 +1838,8 @@ def sync_external_history(
     synced_at: Optional[str] = None,
     max_versions: int = 5000,
     max_weights: int = 20000,
+    remote_snapshot: Mapping[str, Any] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> Dict[str, int]:
     """Import every remote version and weight identity into the local algorithm owner.
 
@@ -1820,8 +1847,12 @@ def sync_external_history(
     local versions keep their local id and current pointer; remote history never
     becomes a training success or a fabricated PT artifact.
     """
-    version_loader = getattr(client, "version_list_by_product", None)
-    weight_loader = getattr(client, "weight_list_by_version", None)
+    if remote_snapshot is not None:
+        version_loader = remote_snapshot['versions'].__getitem__
+        weight_loader = remote_snapshot['weights'].__getitem__
+    else:
+        version_loader = getattr(client, "version_list_by_product", None)
+        weight_loader = getattr(client, "weight_list_by_version", None)
     if not callable(version_loader) or not callable(weight_loader):
         return {"versions": 0, "weights": 0, "versions_imported": 0, "weights_imported": 0}
     synced_at = synced_at or utc_now()
@@ -1835,7 +1866,7 @@ def sync_external_history(
     product_rows = [row for row in products if _product_id(row)]
     cursor_path = (
         _history_cursor_path(data_dir, provider, project_id)
-        if data_dir is not None and project_id else None
+        if data_dir is not None and project_id and remote_snapshot is None else None
     )
     cursor = (
         _read_history_cursor(cursor_path, provider, project_id, connection_fingerprint)
@@ -1853,6 +1884,8 @@ def sync_external_history(
     last_version = ""
     truncated = False
     for raw_product in product_rows:
+        if should_cancel and should_cancel():
+            raise InterruptedError('external migration cancelled')
         pid = _product_id(raw_product)
         if resuming:
             if pid != resume_product:
@@ -1906,6 +1939,8 @@ def sync_external_history(
             )
             resume_version = ""
         for raw_version in version_rows[start:]:
+            if should_cancel and should_cancel():
+                raise InterruptedError('external migration cancelled')
             if seen_versions >= max_versions:
                 truncated = True
                 break
@@ -3298,17 +3333,18 @@ class ExternalAlgorithmPlatformService:
         if self.task_repository_factory is None:
             return None
         from .task_runtime import TaskKind, TaskStatus
-        page = self.task_repository_factory().list(
-            project_id=str(project_id),
-            kinds=[TaskKind.EXTERNAL_WEIGHT_DOWNLOAD],
-            statuses=[
-                TaskStatus.QUEUED, TaskStatus.RUNNING,
-                TaskStatus.CANCEL_REQUESTED, TaskStatus.AWAITING_CONFIRMATION,
-            ],
-            limit=1,
-        )
-        items = getattr(page, "items", None) or ()
-        return items[0] if items else None
+        repository = self.task_repository_factory()
+        cursor = None
+        while True:
+            page = repository.list(
+                project_id=str(project_id), kinds=[TaskKind.EXTERNAL_WEIGHT_DOWNLOAD],
+                statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED, TaskStatus.AWAITING_CONFIRMATION],
+                limit=50, **({'cursor': cursor} if cursor else {}),
+            )
+            task = next((item for item in page.items if getattr(item, 'resource_key', '') != 'external.algorithm.migration'), None)
+            cursor = getattr(page, 'next_cursor', None)
+            if task or not cursor:
+                return task
 
     # -- weight state ----------------------------------------------------------
     def _weight_evidence(
@@ -3452,7 +3488,8 @@ class ExternalAlgorithmPlatformService:
             "reused_from_version_id": reused_version_id,
         }
 
-    def weight_download_plan(self, *, project_id: str, algorithm_id: str | None = None, verify_object: bool = False) -> Dict[str, Any]:
+    def weight_download_plan(self, *, project_id: str, algorithm_id: str | None = None, verify_object: bool = False,
+                             allowed_algorithm_ids: set[str] | None = None) -> Dict[str, Any]:
         """One read-only classification of every remote Weight of a project."""
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"
         repository = open_algorithm_repository(algorithms_path)
@@ -3474,6 +3511,8 @@ class ExternalAlgorithmPlatformService:
         for algorithm in repository.read_all():
             current_algorithm = str(algorithm.get("id") or "")
             if algorithm_id and current_algorithm != str(algorithm_id):
+                continue
+            if allowed_algorithm_ids is not None and current_algorithm not in allowed_algorithm_ids:
                 continue
             for version in algorithm.get("versions") or []:
                 if not isinstance(version, Mapping):
@@ -3521,6 +3560,195 @@ class ExternalAlgorithmPlatformService:
             "skipped_versions": skipped_versions,
             "skipped_weights": skipped_weights,
         }
+
+    def migration_products(self) -> Dict[str, Any]:
+        self._assert_sync_active()
+        client = self._client()
+        products = _migration_complete_rows(client.products(status=''), _product_id, '算法产品')
+        return {'connection': {'provider': '新畅联', 'base_url': str(getattr(client,'base_url','') or self.repository.config().get('base_url') or ''),
+                               'fingerprint': _connection_fingerprint(client)},
+                'items': [{'product_id': _product_id(row),
+                           'name': str(_value_from(row, 'productName', 'name') or _product_id(row))} for row in products]}
+
+    def _migration_snapshot(self, client, product_ids, *, cancelled=lambda: False):
+        products = _migration_complete_rows(client.products(status=''), _product_id, '算法产品')
+        requested = set(product_ids)
+        selected = {str(_product_id(row)): row for row in products if str(_product_id(row)) in requested}
+        versions, weights = {}, {}
+        total_weights = 0
+        for product_id in sorted(selected):
+            if cancelled():
+                raise InterruptedError('external migration cancelled')
+            version_rows = _migration_complete_rows(client.version_list_by_product(product_id),
+                lambda row: str(_value_from(row, 'algoVersionId', 'id') or ''), f'产品 {product_id} 版本')
+            versions[product_id] = version_rows
+            if sum(map(len, versions.values())) > 1000:
+                raise PlatformError('MIGRATION_SCOPE_LIMIT', '所选版本超出预检上限', '', '请分批选择产品。', 422)
+            for row in version_rows:
+                if cancelled():
+                    raise InterruptedError('external migration cancelled')
+                version_id = str(_value_from(row, 'algoVersionId', 'id'))
+                bound = str(_value_from(row, 'productId') or '')
+                if (bound and bound != product_id) or version_id in weights:
+                    raise PlatformError('MIGRATION_REMOTE_ID_CONFLICT', '远端版本归属不唯一', '', '请核对产品及版本身份。', 409)
+                rows = _migration_complete_rows(client.weight_list_by_version(version_id),
+                    lambda item: str(_value_from(item, 'weightId', 'id') or ''), f'版本 {version_id} 权重')
+                if any(str(_value_from(item, 'algoVersionId', 'versionId') or version_id) != version_id for item in rows):
+                    raise PlatformError('MIGRATION_REMOTE_ID_CONFLICT', '远端权重归属不一致', '', '请核对版本和 Weight 身份。', 409)
+                weights[version_id] = rows
+                total_weights += len(rows)
+                if total_weights > 5000:
+                    raise PlatformError('MIGRATION_SCOPE_LIMIT', '所选权重超出预检上限', '', '请分批选择产品。', 422)
+        evidence = {'provider': _connection_fingerprint(client), 'missing': sorted(requested - selected.keys()),
+                    'products': {key: selected[key] for key in sorted(selected)},
+                    'versions': {key: sorted(rows,key=lambda row: str(_value_from(row,'algoVersionId','id'))) for key,rows in versions.items()},
+                    'weights': {key: sorted(rows,key=lambda row: str(_value_from(row,'weightId','id'))) for key,rows in weights.items()}}
+        revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        return {'revision': revision, **evidence}
+
+    def migration_preflight(self, *, project_id: str, algorithms_path: Path, product_ids, client=None) -> Dict[str, Any]:
+        self._assert_sync_active()
+        client = client or self._client()
+        snapshot = self._migration_snapshot(client, product_ids)
+        repository = open_algorithm_repository(algorithms_path)
+        active = {str(row.get('id')): row for row in repository.read_all()}
+        counts = dict(algorithms_new=0, algorithms_existing=0, versions_new=0, versions_existing=0,
+                      weights_to_download=0, weights_reusable=0, content_changed=0, conflicts=0,
+                      unknown=0, remote_missing=len(snapshot['missing']), retired_versions=0)
+        rows = []
+        for product_id, product in snapshot['products'].items():
+            algorithm_id = _stable_external_id(PROVIDER_CHANGLIAN, product_id)
+            existing = active.get(algorithm_id)
+            local_fingerprint = str((existing or {}).get('external_connection_fingerprint') or '')
+            if existing and (existing.get('external_product_id') != product_id or
+                             (local_fingerprint and local_fingerprint != snapshot['provider'])):
+                counts['conflicts'] += 1
+                rows.append({'product_id': product_id, 'algorithm_id': algorithm_id, 'state': 'IDENTITY_CONFLICT'})
+                continue
+            counts['algorithms_existing' if existing else 'algorithms_new'] += 1
+            known_versions = {str(row.get('external_version_id')): row for row in (existing or {}).get('versions', [])}
+            for version in snapshot['versions'][product_id]:
+                remote_id = str(_value_from(version, 'algoVersionId', 'id'))
+                local = known_versions.get(remote_id)
+                version_id = str(local['id']) if local else _stable_external_id(PROVIDER_CHANGLIAN, f'version:{remote_id}')
+                try:
+                    repository.refuse_retired_version_mutation(algorithm_id, version_id)
+                except PlatformError as error:
+                    if error.code not in {'ALGORITHM_VERSION_RETIRED','RETIREMENT_IN_PROGRESS'}:
+                        raise
+                    counts['retired_versions'] += 1
+                    continue
+                counts['versions_existing' if local else 'versions_new'] += 1
+                stored = {str(row['weight_id']): row for row in (local or {}).get('external_weights', []) if row.get('weight_id')}
+                for raw in snapshot['weights'][remote_id]:
+                    weight_id = str(_value_from(raw, 'weightId', 'id'))
+                    remote_sha = str(_value_from(raw,'fileSha256') or '').strip().lower()
+                    weight = stored.get(weight_id) or {}
+                    old_sha = str(weight.get('file_sha256') or '').strip().lower()
+                    download_path = str(_value_from(raw,'filePath') or '')
+                    if remote_sha and old_sha and remote_sha != old_sha:
+                        counts['content_changed'] += 1
+                    if not download_path or not re.fullmatch(r'[0-9a-f]{64}', remote_sha):
+                        counts['unknown'] += 1
+                    elif weight and weight.get('local_verified_mtime_ns') and self._weight_evidence(
+                        project_id=project_id, algorithm_id=algorithm_id, version=local,
+                        weight={**weight, 'file_sha256':remote_sha}, model_service=self._model_service(),
+                        storage_configured=False, verify_object=False,
+                    ).get('content_verified'):
+                        counts['weights_reusable'] += 1
+                    else:
+                        counts['weights_to_download'] += 1
+            rows.append({'product_id':product_id, 'algorithm_id':algorithm_id,
+                         'name':str(_value_from(product,'productName','name') or product_id),
+                         'state':'EXISTING' if existing else 'NEW'})
+        rows.extend({'product_id':pid,'state':'REMOTE_MISSING'} for pid in snapshot['missing'])
+        return {'project_id':project_id, 'revision':snapshot['revision'], 'connection_fingerprint':snapshot['provider'],
+                'task_id':self._migration_task_id(project_id, product_ids, snapshot['revision']),
+                'counts':counts, 'items':rows, 'can_start':not counts['conflicts'] and not counts['remote_missing'] and bool(rows)}
+
+    @staticmethod
+    def _migration_task_id(project_id, product_ids, revision):
+        identity = hashlib.sha256(json.dumps([project_id, sorted(set(product_ids)), revision], separators=(',', ':')).encode())
+        return f'extmigration_{identity.hexdigest()[:40]}'
+
+    def _migration_runtime(self):
+        if self.task_repository_factory is None or self.task_artifacts_factory is None:
+            raise PlatformError('MIGRATION_RUNTIME_UNAVAILABLE', '迁移任务运行时不可用', '', '请检查中心 Worker。', 503)
+        return self.task_repository_factory(), self.task_artifacts_factory()
+
+    def enqueue_migration(self, project_id: str, product_ids, revision: str):
+        self._assert_sync_active()
+        from .task_runtime import TaskKind, TaskRecord
+
+        ids = sorted(set(product_ids))
+        task_id = self._migration_task_id(project_id, ids, revision)
+        repository, artifacts = self._migration_runtime()
+        try:
+            with FileLock(str(artifacts.artifact_path(task_id, 'admission.lock')), timeout=0):
+                existing = repository.get(task_id)
+                if existing:
+                    return self.migration_status(project_id, task_id)
+                if repository.is_deleted(task_id):
+                    raise PlatformError('MIGRATION_TASK_RETIRED', '原迁移任务已退役', '', '请重新核对迁移范围。', 409)
+                artifacts.atomic_write_json(task_id, 'request.json', {
+                    'operation': 'external_migration', 'project_id': project_id, 'product_ids': ids, 'revision': revision,
+                })
+                repository.create(TaskRecord.new(task_id, project_id, TaskKind.EXTERNAL_WEIGHT_DOWNLOAD,
+                                  'request.json', 'external.algorithm.migration', required_capabilities=('external.weight.download',)),
+                                  artifacts=artifacts)
+        except Timeout as error:
+            raise PlatformError('MIGRATION_ADMISSION_BUSY', '迁移正在受理', '', '请核对原任务。', 409) from error
+        return self.migration_status(project_id, task_id)
+
+    def migration_status(self, project_id: str, task_id: str, *, action: str = ''):
+        from .task_runtime import TaskKind, TaskStatus
+
+        repository, artifacts = self._migration_runtime()
+        task = repository.get(task_id)
+        if (not task or task.project_id != project_id or task.kind is not TaskKind.EXTERNAL_WEIGHT_DOWNLOAD
+                or task.resource_key != 'external.algorithm.migration'):
+            raise PlatformError('MIGRATION_TASK_NOT_FOUND', '迁移任务不存在', '', '', 404)
+        payload = artifacts.read_json(task_id, task.payload_ref, default={})
+        if action == 'cancel':
+            task = repository.request_cancel(task_id)
+        elif action == 'retry' and task.status in {TaskStatus.FAILED, TaskStatus.PARTIAL_SUCCESS, TaskStatus.CANCELLED}:
+            task = repository.retry(task_id)
+        return {'task_id':task.task_id, 'project_id':task.project_id, 'product_ids':payload.get('product_ids') or [],
+                'status':task.status.value, 'stage':task.stage, 'progress':task.progress, 'current_item':task.current_item,
+                'metrics':artifacts.read_json(task_id, 'progress.json', default={}),
+                'error':task.error, 'result':artifacts.read_json(task_id, task.result_ref, default={}) if task.result_ref else None}
+
+    def execute_migration(self, project_id, product_ids, revision, *, on_progress, should_cancel):
+        client = self._client()
+        on_progress({'stage':'checking_plan'})
+        snapshot = self._migration_snapshot(client, product_ids, cancelled=should_cancel)
+        if snapshot['revision'] != revision or snapshot['missing']:
+            raise PlatformError('MIGRATION_PLAN_STALE', '远端范围已变化或缺失', '', '请重新运行迁移预检。', 409)
+        path = self.data_dir / 'projects' / project_id / 'algorithms.json'
+        on_progress({'stage':'syncing_metadata'})
+        metadata = self.sync(project_id=project_id, algorithms_path=path, migration_snapshot=snapshot,
+                             should_cancel=should_cancel)
+        on_progress({'stage':'metadata_synced','versions':metadata['sync']['counts'].get('versions_imported', 0)})
+        allowed = {_stable_external_id(PROVIDER_CHANGLIAN, product_id) for product_id in snapshot['products']}
+        downloads = {'downloaded':0, 'storage_uploaded':0, 'failed':0}
+        previous_remaining = None
+        for _ in range(51):
+            if should_cancel():
+                raise InterruptedError('external migration cancelled')
+            part = self.download_pending_weights(project_id=project_id, limit=100, on_progress=on_progress,
+                                                 should_cancel=should_cancel, allowed_algorithm_ids=allowed)
+            for key in ('downloaded','storage_uploaded','failed'):
+                downloads[key] += int(part.get(key) or 0)
+            remaining = int(part.get('remaining') or 0)
+            if not remaining or remaining == previous_remaining:
+                break
+            previous_remaining = remaining
+        downloads.update({key: int(part.get(key) or 0) for key in ('remaining','unclassified','storage_unconfigured','local_missing','storage_failed','done','skipped')})
+        counts = metadata['sync']['counts']
+        partial = (metadata['sync']['status'] == 'partial' or counts.get('master_data_pending') or counts.get('connection_conflicts')
+                   or any(downloads[key] for key in ('failed','remaining','unclassified','storage_failed','storage_unconfigured','local_missing')))
+        return {'project_id':project_id, 'product_ids':sorted(snapshot['products']), 'revision':revision,
+                'metadata':counts, 'weights':downloads, 'partial':bool(partial)}
 
     def _reusable_local_weight_asset(
         self,
@@ -3751,6 +3979,8 @@ class ExternalAlgorithmPlatformService:
             except Exception:
                 continue
             if not isinstance(operation, Mapping):
+                continue
+            if operation.get('migration_scope'):
                 continue
             if str(operation.get("status") or "") not in {"success", "partial"}:
                 continue
@@ -4099,6 +4329,7 @@ class ExternalAlgorithmPlatformService:
         allow_private: bool = False,
         on_progress: Callable[[Dict[str, Any]], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        allowed_algorithm_ids: set[str] | None = None,
     ) -> Dict[str, Any]:
         """Fetch and archive every missing Weight of one project, in bounded batches.
 
@@ -4106,9 +4337,12 @@ class ExternalAlgorithmPlatformService:
         OSS row), never from a previous checkpoint, so a changed remote digest or
         a stale checkpoint can never suppress a required download.
         """
-        checkpoint_path = self.data_dir / "external_weight_downloads" / f"{project_id}.json"
+        scope = ('-' + hashlib.sha256(json.dumps(sorted(allowed_algorithm_ids)).encode()).hexdigest()[:20]
+                 if allowed_algorithm_ids is not None else '')
+        checkpoint_path = self.data_dir / "external_weight_downloads" / f"{project_id}{scope}.json"
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-        plan = self.weight_download_plan(project_id=project_id)
+        plan = (self.weight_download_plan(project_id=project_id, allowed_algorithm_ids=allowed_algorithm_ids)
+                if allowed_algorithm_ids is not None else self.weight_download_plan(project_id=project_id))
         budget = max(1, min(int(limit), 100))
         counts = plan["counts"]
         summary: Dict[str, Any] = {
@@ -4233,7 +4467,8 @@ class ExternalAlgorithmPlatformService:
         # The terminal summary must describe the real end state, not the plan this
         # batch started from: a just-downloaded file whose OSS archive failed is
         # not "unconfigured", and a repaired archive is not "failed".
-        final_plan = self.weight_download_plan(project_id=project_id)
+        final_plan = (self.weight_download_plan(project_id=project_id, allowed_algorithm_ids=allowed_algorithm_ids)
+                      if allowed_algorithm_ids is not None else self.weight_download_plan(project_id=project_id))
         final_counts = final_plan["counts"]
         summary.update({
             "remaining": len(final_plan["needs"]),
@@ -5034,6 +5269,8 @@ class ExternalAlgorithmPlatformService:
         algorithms_path: Path,
         sync_type: Literal["manual", "auto"] = "manual",
         operation_id: str | None = None,
+        migration_snapshot: Mapping[str, Any] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> Dict[str, Any]:
         self._assert_sync_active()
 
@@ -5093,9 +5330,17 @@ class ExternalAlgorithmPlatformService:
             str(operation_id),
             status="running",
             current_phase="fetch_categories",
+            **({'migration_scope': sorted(migration_snapshot['products'])} if migration_snapshot is not None else {}),
         )
         try:
             client = self._client()
+            def check_cancel():
+                if should_cancel and should_cancel():
+                    raise InterruptedError('external migration cancelled')
+
+            check_cancel()
+            if migration_snapshot is not None and migration_snapshot['provider'] != _connection_fingerprint(client):
+                raise PlatformError('MIGRATION_CONNECTION_CHANGED', '迁移连接已变化', '', '请重新预检。', 409)
 
             request_started = time.perf_counter()
             categories = flatten_category_tree(client.category_tree())
@@ -5108,7 +5353,14 @@ class ExternalAlgorithmPlatformService:
 
             request_started = time.perf_counter()
             # Omitted status is an observation, never authoritative deletion proof.
-            products = validated_product_snapshot(client.products(status=""))
+            product_response = client.products(status="")
+            if migration_snapshot is not None:
+                _migration_complete_rows(product_response, _product_id, '算法产品')
+            products = validated_product_snapshot(product_response)
+            scope_ids = set(migration_snapshot['products']) if migration_snapshot is not None else None
+            selected_products = [row for row in products if scope_ids is None or _product_id(row) in scope_ids]
+            if migration_snapshot is not None and {_product_id(row):row for row in selected_products} != migration_snapshot['products']:
+                raise PlatformError('MIGRATION_REMOTE_SCOPE_CHANGED', '迁移产品在预检后变化', '', '请重新预检。', 409)
             self._update_sync_operation(
                 project_id,
                 str(operation_id),
@@ -5175,6 +5427,7 @@ class ExternalAlgorithmPlatformService:
             analyses_by_product: Dict[str, list[Dict[str, Any]]] = {}
             processed_products = 0
             for product in products:
+                check_cancel()
                 pid = _product_id(product)
                 request_started = time.perf_counter()
                 if summary_index is None:
@@ -5221,28 +5474,35 @@ class ExternalAlgorithmPlatformService:
                 "compute_platforms": compute_platforms,
             }
             previous_cache = self.repository.cache()
+            reuses_cache = migration_snapshot is not None and bool(previous_cache.get('master_data_digest'))
+            check_cancel()
 
             purge_summary = {"algorithms_purged": 0, "tasks_deleted": 0,
                              "artifacts_deleted": 0, "remote_objects_deleted": 0,
                              "publications_deleted": 0}
             self._update_sync_operation(project_id, str(operation_id), current_phase="cache_commit")
-            self.repository.save_cache(cache)
+            if not reuses_cache:
+                self.repository.save_cache(cache)
             try:
                 self._update_sync_operation(project_id, str(operation_id), current_phase="algorithm_mirror_commit")
                 mirror = mirror_products_to_algorithms(
-                    algorithms_path=algorithms_path, products=products, categories=categories,
+                    algorithms_path=algorithms_path, products=selected_products, categories=categories,
                     analyses_by_product=analyses_by_product, provider=PROVIDER_CHANGLIAN,
                     synced_at=synced_at, master_digest=digest,
                     connection_fingerprint=_connection_fingerprint(client),
+                    observe_absence=migration_snapshot is None,
                 )
             except Exception:
-                self.repository.save_cache(previous_cache)
+                if not reuses_cache:
+                    self.repository.save_cache(previous_cache)
                 raise
+            check_cancel()
             self._update_sync_operation(project_id, str(operation_id), current_phase="history_commit")
             history = sync_external_history(
-                algorithms_path=algorithms_path, client=client, products=products,
+                algorithms_path=algorithms_path, client=client, products=selected_products,
                 data_dir=Path(self.data_dir), project_id=project_id,
                 provider=PROVIDER_CHANGLIAN, synced_at=synced_at,
+                remote_snapshot=migration_snapshot, should_cancel=should_cancel,
             )
 
             counts = {
@@ -5254,6 +5514,8 @@ class ExternalAlgorithmPlatformService:
                 **history,
                 **purge_summary,
             }
+            if reuses_cache and previous_cache['master_data_digest'] != digest:
+                counts['master_data_pending'] = len(selected_products)
             partial = bool(history.get("history_errors")) or bool(history.get("truncated"))
             finished_at = utc_now()
             final = self._update_sync_operation(
@@ -5280,14 +5542,19 @@ class ExternalAlgorithmPlatformService:
             # The committed receipt is the evidence: persist the download intent
             # before trying to create a task, so an exit between the two leaves a
             # demand the Worker heartbeat dispatcher can consume.
-            self.note_download_demand(project_id, source=f"sync:{sync_type}")
-            weight_download = self._enqueue_weight_download_after_sync(project_id, final)
+            if migration_snapshot is None:
+                self.note_download_demand(project_id, source=f"sync:{sync_type}")
+                weight_download = self._enqueue_weight_download_after_sync(project_id, final)
+            else:
+                weight_download = None
             return {
                 "ok": True, "sync": final, "operation": final, "mirror": mirror,
                 "weight_download": weight_download,
             }
         except Exception as error:
-            if isinstance(error, PlatformError):
+            if isinstance(error, InterruptedError):
+                message, detail = '迁移已取消', ''
+            elif isinstance(error, PlatformError):
                 message = error.message
                 detail = error.detail
             else:
@@ -5311,7 +5578,7 @@ class ExternalAlgorithmPlatformService:
                 "error_count": 1,
             }
             self.repository.append_history(failed)
-            if isinstance(error, PlatformError):
+            if isinstance(error, (PlatformError, InterruptedError)):
                 raise
             raise PlatformError(
                 "EXTERNAL_PLATFORM_SYNC_FAILED",
@@ -5394,6 +5661,14 @@ def _provider_browser_response(value: Any) -> Any:
 class ExternalWeightDownloadPayload(BaseModel):
     url: str | None = None
     allow_private: bool = False
+
+
+class ExternalMigrationScope(BaseModel):
+    product_ids: list[str] = Field(min_length=1, max_length=32)
+
+
+class ExternalMigrationRequest(ExternalMigrationScope):
+    revision: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
 def external_algorithm_platform_router(
@@ -5772,6 +6047,32 @@ def external_algorithm_platform_router(
             "operation": service.current_sync_operation(project_id),
             "cleanup_summary": cleanup_summary(project_id),
         }
+
+    @router.get('/migration/products')
+    def migration_products(project_id: str = Query(..., min_length=1)):
+        get_project(project_id)
+        return service.migration_products()
+
+    @router.post('/migration/preflight')
+    def migration_preflight(payload: ExternalMigrationScope, project_id: str = Query(..., min_length=1)):
+        get_project(project_id)
+        return service.migration_preflight(project_id=project_id, algorithms_path=algorithms_file(project_id),
+                                           product_ids=payload.product_ids)
+
+    @router.post('/migration/tasks', status_code=202)
+    def start_migration(payload: ExternalMigrationRequest, project_id: str = Query(..., min_length=1)):
+        get_project(project_id)
+        return service.enqueue_migration(project_id, payload.product_ids, payload.revision)
+
+    @router.get('/migration/tasks/{task_id}')
+    def migration_task(task_id: str, project_id: str = Query(..., min_length=1)):
+        get_project(project_id)
+        return service.migration_status(project_id, task_id)
+
+    @router.post('/migration/tasks/{task_id}/{action}', status_code=202)
+    def update_migration_task(task_id: str, action: Literal['cancel','retry'], project_id: str = Query(..., min_length=1)):
+        get_project(project_id)
+        return service.migration_status(project_id, task_id, action=action)
 
     def cleanup_repository(project_id):
         from .external_algorithm_cleanup import CleanupRepository

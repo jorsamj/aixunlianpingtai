@@ -10,7 +10,7 @@
 | W1 UAT-03/08 | LOCALLY_VERIFIED | 有界扫描 `a1b02bfc`，归属确认与批量登记 `8f9ef859`。已登记待校验分页、批量校验、登记并校验、失败重试均通过定向 HTTP/Worker 验证。Legacy 登记及 Vue 校验已通过真实浏览器 | 对应 SHA 的 CI 与生产部署证据待核实。批量一次最多 64 项，超出范围经服务端拒绝 |
 | W2 UAT-04 | LOCALLY_VERIFIED | YOLO 和原图 ZIP 使用同一标签统一弹窗。原始标签、分组用途与来源摘要冻结，实际 SQLite 入库、正负混合、重复及已有 GT 验证通过。Legacy 与 Vue 定向浏览器通过 | COCO/VOC 继续使用既有确认入口，对应 SHA 的 CI 与规模回归待核实 |
 | W3 UAT-06 | LOCALLY_VERIFIED | 有界暂存 `5530f1f1`。实际 AVI、分页预览和下载、冻结选择与排除、用途确认、部分失败恢复、素材筛选、旧自动入库均完成定向验证。Legacy/Vue 真实浏览器通过 | 对应 SHA 完整 CI 待核实。暂存预览上限 5,000 帧 |
-| W4 EXT-01 | NOT_STARTED | — | 复用 W1/既有外部同步资格和后台任务 |
+| W4 EXT-01 | LOCALLY_VERIFIED | 本包提交 | 平台对接迁移页、现有同步与 Weight Worker、范围预检、部分完成继续。Fake 新畅联和本地 HTTP 验证复用、变化重验、转换记录和退役保护。正式归档依赖既有存储配置，远端生产联调尚未核实 |
 | W5 P0-D | NOT_STARTED | — | 跨 Store 权威引用、隔离清理和诊断 |
 
 ## 2026-12-02 · UAT-02 CI 收口与 UAT-05 / UAT-07

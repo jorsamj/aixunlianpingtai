@@ -941,6 +941,7 @@ export function installExternalAlgorithmPlatformRuntime({
             </div>
           </div>
           <div class="external-platform-actions">
+            <a class="btn" href="/app/#/projects/${encodeURIComponent(currentProjectId())}/platform-integration/migration">新畅联迁移</a>
             <button class="btn" id="externalPlatformTest" ${external ? '' : 'disabled'}>测试连接</button>
             ${configActionsHtml}
             <button class="btn green" id="externalPlatformSync" ${savedConnectionReady && !operationActive ? '' : 'disabled'} title="${operationActive ? '当前已有同步任务正在执行' : savedConnectionReady ? '使用已保存配置同步新畅联主数据' : '请先保存 API 地址与应用凭据'}">${operationActive ? '正在同步…' : '↻ 立即同步'}</button>

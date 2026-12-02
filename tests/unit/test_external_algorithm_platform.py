@@ -683,6 +683,191 @@ def test_connection_and_diagnostics_count_full_category_tree(tmp_path: Path):
     assert diagnosed["category_sample_available"] is True
 
 
+def test_external_migration_preflight_distinguishes_new_missing_and_incomplete_without_mutation(tmp_path):
+    class MigrationSource(FakeChangLianClient):
+        base_url = 'https://isolated.example'
+
+        def weight_list_by_version(self, version):
+            return {'data': [{'weightId':'w1','algoVersionId':version,'filePath':'/fixture/weight.pt','fileSha256':'a'*64}]}
+
+    memory = MemorySecretStore()
+    service = ExternalAlgorithmPlatformService(data_dir=tmp_path, secret_store_factory=lambda: memory,
+                                               client_factory=MigrationSource)
+    service.save(ExternalPlatformConfigPayload(mode='external', provider='changlian', base_url='https://isolated.example',
+                                               access_key='test-key', access_secret='isolated-value', endpoints=EndpointPayload()))
+    path = tmp_path / 'projects' / 'p-local' / 'algorithms.json'
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [])
+    project = 'p-local'
+    preflight = service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p1'])
+    assert preflight['can_start'] and preflight['counts']['algorithms_new'] == 1
+    assert preflight['counts']['versions_new'] == preflight['counts']['weights_to_download'] == 1
+    assert list_algorithms(path) == [] and service.repository.history() == []
+    missing = service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p1','missing'])
+    assert missing['counts']['remote_missing'] == 1 and not missing['can_start']
+    source = MigrationSource()
+    source.version_list_by_product = lambda _: {'data':{'rows':[],'total':1}}
+    with pytest.raises(PlatformError) as error:
+        service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p1'], client=source)
+    assert error.value.code == 'MIGRATION_REMOTE_PAGE_INCOMPLETE'
+
+
+def test_external_migration_worker_scopes_and_recovers_real_downloads(tmp_path, monkeypatch):
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.external_algorithm_platform import external_algorithm_platform_router
+    from platform_core.external_weight_tasks import ExternalWeightDownloadHandler
+    from platform_core.model_artifacts import ModelArtifactRepository
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    files = {'/first.onnx': b'isolated-converted-model-v1', '/second.onnx': b'isolated-converted-model-v2'}
+    requests = []
+    unavailable = {'/second.onnx'}
+
+    class DownloadSource(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path in unavailable:
+                self.send_error(503)
+                return
+            payload = files[self.path]
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), DownloadSource) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        class MigrationSource(FakeChangLianClient):
+            base_url = 'https://isolated.example'
+
+            def products(self, **filters):
+                return {'data': [*super().products(**filters)['data'], {
+                    'productId': 'out-of-scope', 'productName': '同名算法', 'categoryId': 'c1',
+                    'status': 1, 'productType': 3,
+                }]}
+
+            def product_info(self, product_id):
+                return {'data': next(row for row in self.products()['data'] if row['productId'] == product_id)}
+
+            def analyses(self, product_id):
+                return super().analyses(product_id) if product_id == 'p1' else {'data': []}
+
+            def version_list_by_product(self, product_id):
+                assert product_id == 'p1'
+                return {'data': [{'algoVersionId': version, 'productId': 'p1', 'weightCount': 1}
+                                 for version in ('first', 'second')]}
+
+            def weight_list_by_version(self, version):
+                name = f'{version}.onnx'
+                payload = files[f'/{name}']
+                return {'data': [{'weightId': f'w-{version}', 'algoVersionId': version, 'fileName': name,
+                                  'filePath': f'http://127.0.0.1:{server.server_port}/{name}',
+                                  'fileSha256': hashlib.sha256(payload).hexdigest(), 'fileSize': len(payload),
+                                  'computePlatformId': 'cp1'}]}
+
+        try:
+            memory = MemorySecretStore()
+            repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+            artifacts = ArtifactStore(tmp_path / 'task-artifacts')
+            service = ExternalAlgorithmPlatformService(
+                data_dir=tmp_path, secret_store_factory=lambda: memory, client_factory=MigrationSource,
+                task_repository_factory=lambda: repository, task_artifacts_factory=lambda: artifacts,
+            )
+            service.save(ExternalPlatformConfigPayload(mode='external', provider='changlian', base_url='https://isolated.example',
+                                                       access_key='test-key', access_secret='isolated-value', endpoints=EndpointPayload()))
+            # Permit only the isolated HTTP fixture via the existing private-download option.
+            download_pending = service.download_pending_weights
+            monkeypatch.setattr(service, 'download_pending_weights', lambda **kwargs: download_pending(allow_private=True, **kwargs))
+            handler = ExternalWeightDownloadHandler(tmp_path)
+            monkeypatch.setattr(handler, '_service', lambda: service)
+            scheduler = Scheduler(repository, artifacts, 'migration-worker', {TaskKind.EXTERNAL_WEIGHT_DOWNLOAD:handler},
+                                  {'external.weight.download'})
+            project = 'p-local'
+            path = tmp_path / 'projects' / project / 'algorithms.json'
+            path.parent.mkdir(parents=True)
+            store = open_algorithm_repository(path)
+            save_algorithms(path, [])
+            monkeypatch.setattr(ExternalAlgorithmPlatformService, '_client', lambda _self: MigrationSource())
+            api = FastAPI()
+            api.include_router(external_algorithm_platform_router(
+                data_dir=tmp_path, get_project=lambda pid: None, algorithms_file=lambda pid: path,
+                secret_store_factory=lambda: memory, task_repository_factory=lambda: repository,
+                task_artifacts_factory=lambda: artifacts,
+            ))
+            http = TestClient(api)
+            prefix = '/api/v63/external-algorithm-platform/migration'
+            query = {'project_id': project}
+            mirror_products_to_algorithms(algorithms_path=path, products=[{'productId':'unselected','productName':'保留'}],
+                                          categories=[], analyses_by_product={}, synced_at='2026-01-01T00:00:00+00:00')
+            before = next(row for row in store.read_all() if row['external_product_id'] == 'unselected')
+            assert len(http.get(prefix + '/products', params=query).json()['items']) == 2
+            plan = http.post(prefix + '/preflight', params=query, json={'product_ids':['p1']}).json()
+            response = http.post(prefix + '/tasks', params=query, json={'product_ids':['p1'], 'revision':plan['revision']})
+            assert response.status_code == 202
+            receipt = response.json()
+            assert receipt['task_id'] == plan['task_id'] and receipt['status'] == 'QUEUED'
+            assert scheduler.run_once() is True
+            finished = http.get(prefix + '/tasks/' + receipt['task_id'], params=query).json()
+            assert finished['status'] == 'PARTIAL_SUCCESS', (finished['error'], finished['result'])
+            assert finished['result']['weights']['downloaded'] == 1
+            assert finished['result']['weights']['failed'] >= 1
+            assert store.read_one(before['id']) == before
+            algorithm = next(row for row in store.read_all() if row['external_product_id'] == 'p1')
+            assert len(algorithm['versions']) == 2
+            converted = ModelArtifactRepository(tmp_path, read_only=True).list_external_imports(project_id=project)
+            assert converted['total'] == 1
+            assert requests.count('/first.onnx') == 1
+            with pytest.raises(PlatformError, match='迁移任务不存在'):
+                service.migration_status('another-project', receipt['task_id'])
+
+            unavailable.clear()
+            assert service.migration_status(project, receipt['task_id'], action='retry')['status'] == 'QUEUED'
+            assert scheduler.run_once() is True
+            recovered = service.migration_status(project, receipt['task_id'])
+            assert recovered['result']['weights']['downloaded'] == 1, recovered
+            assert recovered['result']['weights']['failed'] == 0
+            assert service.enqueue_migration(project, ['p1'], plan['revision'])['task_id'] == receipt['task_id']
+            assert requests.count('/first.onnx') == 1
+            matched = service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p1'])
+            assert matched['counts']['versions_existing'] == matched['counts']['weights_reusable'] == 2
+            assert ModelArtifactRepository(tmp_path, read_only=True).list_external_imports(project_id=project)['total'] == 2
+            files['/first.onnx'] = b'isolated-converted-model-v3'
+            changed = service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p1'])
+            assert changed['counts']['content_changed'] == changed['counts']['weights_to_download'] == 1
+            assert service.enqueue_migration(project, ['p1'], changed['revision'])['task_id'] != receipt['task_id']
+            assert scheduler.run_once() is True
+            assert requests.count('/first.onnx') == 2
+            assert len(store.read_one(algorithm['id'])['versions']) == 2
+
+            retired_id = next(row['id'] for row in algorithm['versions'] if row['external_version_id'] == 'second')
+            with closing(sqlite3.connect(AlgorithmSqlStore(path).db_path)) as connection:
+                upsert_tombstone(connection, project_id=project, algorithm_id=algorithm['id'], version_id=retired_id,
+                                 state='RETIRED', operation_id='fixture-retirement', now='2026-12-03T00:00:00+08:00')
+                connection.commit()
+            files['/second.onnx'] = b'remote-still-exposes-retired-version'
+            retired = service.migration_preflight(project_id=project, algorithms_path=path, product_ids=['p1'])
+            assert retired['counts']['retired_versions'] == 1
+            second_transfers = requests.count('/second.onnx')
+            service.enqueue_migration(project, ['p1'], retired['revision'])
+            assert scheduler.run_once() is True
+            assert requests.count('/second.onnx') == second_transfers
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_service_sync_saves_redacted_config_cache_history_and_mirror(tmp_path: Path):
     memory = MemorySecretStore()
     service = ExternalAlgorithmPlatformService(

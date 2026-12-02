@@ -65,6 +65,7 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
  {path:'/projects/:projectId/nodes/environments',name:'training-environments-native',props:true,component:()=>import('./TrainingEnvironments.vue')},
   {path:'/projects/:projectId/external-publish',name:'external-publish-native',props:true,component:()=>import('./ExternalPublish.vue')},
   {path:'/projects/:projectId/platform-integration',name:'platform-integration',props:true,component:()=>import('./PlatformIntegration.vue')},
+  {path:'/projects/:projectId/platform-integration/migration',name:'external-migration',props:true,component:()=>import('./ExternalMigration.vue')},
   {path:'/projects/:projectId/migration-center',name:'migration-center',props:true,component:()=>import('./MigrationCenter.vue')},
   {path:'/projects/:projectId/legacy/:page',name:'legacy',component:{render:()=>null}},
   {path:'/:pathMatch(.*)*',name:'not-found',component:{render:()=>h('p','页面不存在，请从侧栏选择业务入口。')}},
