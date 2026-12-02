@@ -258,8 +258,9 @@ test('imported external conversion pages reset to page one when the filter is su
  await assets(page);
  const imports=Array.from({length:40},(_,index)=>({
   id:`ext-${index+1}`,source:'changlian_import',status:'imported',algorithm_id:'a',version_id:'v',
-  target:'onnx',chip_code:'',file_name:`m${index+1}.onnx`,sha256:'a'.repeat(64),size_bytes:10,
+  target:'onnx',format:'onnx',chip_code:'',file_name:`m${index+1}.onnx`,sha256:'a'.repeat(64),size_bytes:10,
   storage_status:'UPLOADED',available:true,external_version_id:'9001',external_weight_id:`w${index+1}`,
+  external_created_at:'2026-11-30T02:00:00Z',
   created_at:`2026-12-01T00:${String(index%60).padStart(2,'0')}:00+00:00`,
  }));
  const requested:string[]=[];
@@ -272,15 +273,23 @@ test('imported external conversion pages reset to page one when the filter is su
    requested.push(`${url.searchParams.get('page')}|${url.searchParams.get('import_page')}`);
    const start=(importPage-1)*20;
    return route.fulfill({json:{...historyPage,
+    version:{...historyPage.version,source_type:'EXTERNAL_IMPORT'},
     page:Number(url.searchParams.get('page')||'1'),
     external_imports:{items:imports.slice(start,start+20),total:imports.length,
      page:importPage,page_size:20,complete:true,has_more:start+20<imports.length}}});
   }
+  if(path.endsWith('/versions/v/external-weights'))return route.fulfill({json:{items:[{
+   weight_id:'w-failed',file_name:'unavailable.rknn',processing_status:'DOWNLOAD_FAILED',
+   processing_label:'下载失败',processing_reason:'下载服务未返回文件',
+  }]}});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
  const section=page.locator('.conversion-imports');
  await expect(section).toBeVisible();
+ await expect(section.getByRole('row').filter({hasText:'m1.onnx'})).toContainText('9001 / w1');
+ await expect(section.getByRole('row').filter({hasText:'m1.onnx'})).toContainText('2026-11-30T02:00:00Z');
+ await expect(page.getByText(/unavailable\.rknn.*下载失败/)).toContainText('下载服务未返回文件');
  await expect.poll(()=>requested.at(-1)).toBe('1|1');
  // Walk to the second page of imported artifacts.
  await section.getByRole('button',{name:'下一页'}).click();

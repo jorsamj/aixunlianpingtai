@@ -2970,3 +2970,76 @@ def test_fixed_zip_public_create_binds_all_roles_to_the_prepare_task(client, see
     assert all(len(pending[field + '_image_ids']) == 1 for field in ('train','validation','test'))
     assert pending['validation_percent'] is None and pending['experiment_percent'] is None
     assert client.post(f'/api/v12/projects/{project}/train/start',json=create).json()['idempotent'] is True
+
+def test_uat02_external_base_reaches_training_prepare(client, seeded_project, monkeypatch):
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from zipfile import ZipFile
+    import app as platform
+    from platform_core import mother_model_assets
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    from platform_core.model_artifacts import ModelArtifactConfigPayload
+    from platform_core.secrets import MemorySecretStore
+    from platform_core.task_runtime import TaskKind
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    algorithm_id = payload["algorithm_asset_id"]
+    project = platform.project_dir(project_id)
+    source = project / "fixture-source"
+    source.mkdir()
+    weight = source / "best.pt"
+    with ZipFile(weight, "w") as checkpoint:
+        checkpoint.writestr("archive/data.pkl", b"isolated-official-archive" * 100)
+    digest = hashlib.sha256(weight.read_bytes()).hexdigest()
+    monkeypatch.setattr(mother_model_assets, "_OFFICIAL_YOLO11_DETECT", {"best.pt": (weight.stat().st_size, digest)})
+    monkeypatch.setattr(mother_model_assets, "_COCO80_NAMES", ["fire"])
+    service = ExternalAlgorithmPlatformService(data_dir=platform.DATA_DIR, secret_store_factory=MemorySecretStore)
+    inventory = service._model_service().repository
+    previous_storage = inventory.config()
+    # Seed isolated fixture storage through its real repository. Other API
+    # tests may have queued jobs in the session and deliberately block a live
+    # storage-source settings change.
+    inventory.save_config(ModelArtifactConfigPayload(storage_source_id="default_local", auto_upload_enabled=True))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(source)))
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        repo = open_algorithm_repository(platform.algorithms_file(project_id))
+        repo.attach_version(algorithm_id, {"id": "published-older", "version_no": "2.9"}, make_current=True)
+        repo.attach_version(algorithm_id, {
+            "id": "imported-latest", "version_name": "2.10", "version_no": "2.10",
+            "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+            "external_version_id": "remote-latest", "training_status": "IMPORTED", "artifact_verified": False,
+            "external_weights": [{"weight_id": "weight-latest", "file_name": "best.pt",
+                                  "file_path": f"http://127.0.0.1:{server.server_port}/best.pt",
+                                  "file_size": weight.stat().st_size, "file_sha256": digest}],
+        }, make_current=False)
+        ready = service.download_weight(project_id=project_id, algorithm_id=algorithm_id,
+                                        version_id="imported-latest", weight_id="weight-latest", allow_private=True)
+        assert ready["version"]["pretrained_ready"] is True
+        assert ready["weight"]["pretrained_security_source"] == "trusted_official"
+        legacy = client.get(f"/api/v54/projects/{project_id}/algorithms/{algorithm_id}/iteration-base")
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["base"]["version_id"] == "imported-latest"
+        assert not platform.shared_task_repository().list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=5).items
+        response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert response.status_code == 202, response.text
+        frozen = _freeze_admitted_training(platform, payload["task_id"])
+        assert frozen["base_version_id"] == "imported-latest"
+        assert frozen["reference_version_id"] == "published-older"
+        assert frozen["base_model_sha256"] == digest
+        assert frozen["base_model_reference"] == ready["version"]["pretrained_model_path"]
+        assert frozen["base_selection_reason"] == "latest_external_pretrained_version"
+        history = frozen["history_admission"]
+        assert not history["parent_task_ids"]
+        assert history["historical_independence"] == "assumed_unseen"
+        assert history["unknown_parent_version_ids"] == [f"{algorithm_id}:imported-latest"]
+        assert history["model_ancestry"][0]["external_version_id"] == "remote-latest"
+        assert history["model_ancestry"][0]["external_weight_id"] == "weight-latest"
+        assert len(platform.shared_task_repository().list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=5).items) == 1
+        assert not any(item.get("sha256") == digest for item in platform.list_mother_model_assets()["items"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        inventory.save_config(ModelArtifactConfigPayload(**previous_storage))

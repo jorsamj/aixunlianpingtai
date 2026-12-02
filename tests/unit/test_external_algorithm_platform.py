@@ -3034,7 +3034,7 @@ def test_service_downloads_weight_and_updates_external_status(tmp_path: Path, mo
         import platform_core.external_algorithm_platform as platform_module
         monkeypatch.setattr(
             ExternalAlgorithmPlatformService, "_pt_security_evidence",
-            staticmethod(lambda _path: {
+            staticmethod(lambda _path, **_kwargs: {
                 "status": "VERIFIED", "source": "sandbox", "detail": "",
                 "trainable": True,
                 "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
@@ -3471,7 +3471,7 @@ def test_second_pt_cannot_silently_replace_the_version_base(tmp_path, monkeypatc
         service._model_service = lambda: stable
         monkeypatch.setattr(
             ExternalAlgorithmPlatformService, "_pt_security_evidence",
-            staticmethod(lambda _path: {
+            staticmethod(lambda _path, **_kwargs: {
                 "status": "VERIFIED", "source": "sandbox", "detail": "",
                 "trainable": True,
                 "labels": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
@@ -3484,10 +3484,11 @@ def test_second_pt_cannot_silently_replace_the_version_base(tmp_path, monkeypatc
         after_second = repository.read_one(algorithm_id)["versions"][0]
     finally:
         server.shutdown()
-    assert after_first["pretrained_source_weight_id"] == "w1"
-    assert after_second["pretrained_source_weight_id"] == "w1"
-    assert sorted(after_second["pretrained_source_conflict"]) == ["w1", "w2"]
-    assert after_second["pretrained_sha256"] == after_first["pretrained_sha256"]
+    for version in (after_first, after_second):
+        assert version["pretrained_ready"] is False
+        assert sorted(version["pretrained_source_conflict"]) == ["w1", "w2"]
+        assert "pretrained_source_weight_id" not in version
+        assert "pretrained_sha256" not in version
 
 
 def test_enqueue_is_idempotent_for_one_project(tmp_path):
@@ -4191,3 +4192,175 @@ def test_unobserved_weight_on_a_complete_pass_pauses_but_stays_recoverable():
     assert invalidation["qualification_invalidated_reason"] == "remote_weight_unobserved"
     # Absence is not proven deletion: the evidence needed to re-admit survives.
     assert invalidation["qualification_recoverable"] is True
+def test_uat02_sync_worker(tmp_path, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from platform_core import mother_model_assets
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.conversion_management_service import ConversionManagementService
+    from platform_core.model_artifacts import ModelArtifactConfigPayload
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRepository, TaskStatus, WorkerContext
+    from platform_core.external_weight_tasks import ExternalWeightDownloadHandler
+
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as checkpoint:
+        checkpoint.writestr("archive/data.pkl", b"isolated-pinned-archive" * 100)
+    pt = buffer.getvalue()
+    digest = hashlib.sha256(pt).hexdigest()
+    monkeypatch.setattr(mother_model_assets, "_OFFICIAL_YOLO11_DETECT", {"best.pt": (len(pt), digest)})
+    objects = {"/best.pt": pt, "/model.onnx": b"onnx", "/model.rknn": b"rockchip", "/model.bmodel": b"sophon"}
+    served = dict(objects)
+    server, base, http = _weight_bytes_server(served)
+    remote_changes = {}
+    withdrawn = set()
+    products = ("p1", "p2")
+    versions = ("2.9", "2.10")
+
+    class Client(FakeChangLianClient):
+        def products(self, **_filters):
+            return {"data": [self.product_info(pid)["data"] for pid in products]}
+
+        def product_info(self, product_id):
+            return {"data": {"productId": product_id, "productName": product_id,
+                             "categoryId": "c1", "status": 1, "productType": 3}}
+
+        def analyses(self, product_id):
+            return {"data": [self.analysis_info(product_id)["data"]]}
+
+        def analysis_info(self, analysis_id):
+            return {"data": {"analysisId": analysis_id, "productId": analysis_id,
+                             "analysisName": "视觉分析", "analysisType": 1, "status": 1}}
+
+        def version_list_by_product(self, product_id):
+            return {"data": [{"algoVersionId": f"{product_id}-{number}", "productId": product_id,
+                              "versionNo": number, "versionName": number, "analysisId": product_id}
+                             for number in versions]}
+
+        def weight_list_by_version(self, version_id):
+            paths = objects if version_id == "p1-2.10" else {"/best.pt": pt}
+            rows = [
+                {"weightId": f"{version_id}-{list(objects).index(path)}", "algoVersionId": version_id, "fileName": path[1:],
+                 "filePath": base + path, "fileSize": len(payload), "fileSha256": hashlib.sha256(payload).hexdigest(),
+                 "chipCode": "rk3588" if path.endswith(".rknn") else "",
+                 "createTime": "2026-11-30T02:00:00Z"}
+                for path, payload in paths.items()
+            ]
+            if version_id == "p1-2.10":
+                rows.append({**rows[1], "weightId": "p1-2.10-4", "fileName": "alias.onnx"})
+            return {"data": [{**row, **remote_changes.get(row["weightId"], {})}
+                             for row in rows if row["weightId"] not in withdrawn]}
+
+    data = tmp_path / "data"
+    algorithms_path = data / "projects" / "p" / "algorithms.json"
+    algorithms_path.parent.mkdir(parents=True)
+    save_algorithms(algorithms_path, [])
+    tasks = TaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "task-artifacts")
+    secrets = MemorySecretStore()
+    service = ExternalAlgorithmPlatformService(
+        data_dir=data, secret_store_factory=lambda: secrets, client_factory=Client,
+        task_repository_factory=lambda: tasks, task_artifacts_factory=lambda: artifacts,
+    )
+    service.save(ExternalPlatformConfigPayload(
+        mode="external", provider="changlian", base_url="https://changlian.example",
+        access_key="fixture", access_secret="fixture",
+    ))
+    model_service = service._model_service()
+    model_service.save_config(ModelArtifactConfigPayload(storage_source_id="default_local", auto_upload_enabled=True))
+    monkeypatch.setattr(service, "_resolve_weight_url", lambda url: (url, url.startswith(base + "/")))
+    handler = ExternalWeightDownloadHandler(data)
+    monkeypatch.setattr(handler, "_service", lambda: service)
+    try:
+        result = service.sync(project_id="p", algorithms_path=algorithms_path)
+        assert result["ok"] is True
+        repo = open_algorithm_repository(algorithms_path)
+        rows = repo.read_all()
+        assert len(rows) == 2
+        assert all(len(row["versions"]) == 2 for row in rows)
+        assert all(not version.get("pretrained_ready") for row in rows for version in row["versions"])
+        assert service.read_download_demand("p")["state"] == "dispatched"
+        lease = tasks.claim_next("isolated-worker", [TaskKind.EXTERNAL_WEIGHT_DOWNLOAD], {"external.weight.download"})
+        assert lease is not None
+        assert tasks.claim_next("duplicate-worker", [TaskKind.EXTERNAL_WEIGHT_DOWNLOAD], {"external.weight.download"}) is None
+        context = WorkerContext(lease.task, lease, tasks, artifacts)
+        status, ref, *_ = handler.run(context)
+        assert status == TaskStatus.SUCCEEDED, artifacts.read_json(lease.task.task_id, ref)
+        assert handler.recover(context)[:2] == (status, ref)
+        assert http["requests"] == 8
+        tasks.finish(lease.task.task_id, lease.lease_token, status, ref)
+        artifact_ids = set()
+        for row in repo.read_all():
+            assert service.resolve_training_base(project_id="p", algorithm_id=row["id"])["effective_base_version"]["version_no"] == "2.10"
+            for version in row["versions"]:
+                weight_id = f"{version['external_version_id']}-0"
+                weights = {weight["weight_id"]: weight for weight in version["external_weights"]}
+                assert version["pretrained_source_weight_id"] == weight_id
+                assert version["pretrained_sha256"] == digest
+                assert version["pretrained_ready"] is True
+                assert weights[weight_id]["pretrained_security_source"] == "trusted_official"
+                assert all(identity.startswith(version["external_version_id"] + "-") for identity in weights)
+                for identity, weight in weights.items():
+                    artifact = model_service.repository.get(weight["artifact_id"])
+                    assert (artifact["project_id"], artifact["algorithm_id"], artifact["version_id"]) == ("p", row["id"], version["id"])
+                    assert identity in {
+                        binding["external_weight_id"] for binding in artifact["metadata"]["external_weight_bindings"].values()
+                    }
+                    assert artifact["metadata"]["external_version_id"] == version["external_version_id"]
+                    assert artifact["metadata"]["cache_scope"]
+                    artifact_ids.add(artifact["artifact_id"])
+        assert len(artifact_ids) == 7
+        assert service.sync(project_id="p", algorithms_path=algorithms_path)["ok"] is True
+        assert service.weight_download_plan(project_id="p")["needs"] == []
+        assert http["requests"] == 8
+        p1 = next(row for row in repo.read_all() if row["external_product_id"] == "p1")
+        version = next(row for row in p1["versions"] if row["version_no"] == "2.10")
+        conversion = ConversionManagementService.__new__(ConversionManagementService)
+        conversion._delivery_model_artifact_service = lambda: model_service
+        imported = conversion.external_conversion_imports("p", algorithm_id=p1["id"], version_id=version["id"])
+        assert imported["total"] == 4
+        assert {row["target"] for row in imported["items"]} == {"onnx", "rockchip", "sophon"}
+        assert {row["external_weight_id"] for row in imported["items"]} == {f"p1-2.10-{index}" for index in range(1, 5)}
+        assert all(row["source"] == "changlian_import" and row["available"] for row in imported["items"])
+        assert all(row["external_created_at"] == "2026-11-30T02:00:00Z" for row in imported["items"])
+        assert len({row["id"] for row in imported["items"] if row["target"] == "onnx"}) == 1
+        withdrawn.add("p1-2.10-0")
+        assert service.sync(project_id="p", algorithms_path=algorithms_path)["ok"] is True
+        assert service.resolve_training_base(project_id="p", algorithm_id=p1["id"])["effective_base_version"] is None
+        withdrawn.clear()
+        assert service.sync(project_id="p", algorithms_path=algorithms_path)["ok"] is True
+        assert service.resolve_training_base(project_id="p", algorithm_id=p1["id"])["effective_base_version"] is None
+        recheck = tasks.claim_next("isolated-worker", [TaskKind.EXTERNAL_WEIGHT_DOWNLOAD], {"external.weight.download"})
+        assert recheck is not None
+        recheck_status, recheck_ref, *_ = handler.run(WorkerContext(recheck.task, recheck, tasks, artifacts))
+        assert recheck_status == TaskStatus.SUCCEEDED
+        tasks.finish(recheck.task.task_id, recheck.lease_token, recheck_status, recheck_ref)
+        assert service.resolve_training_base(project_id="p", algorithm_id=p1["id"])["effective_base_version"]["version_no"] == "2.10"
+        assert http["requests"] == 8
+
+        # A provider snapshot without the old digest must not borrow it, even
+        # when the Weight ID is unchanged. The newest version blocks fallback.
+        changed_url = "/new.pt"
+        served[changed_url] = b"new but invalid checkpoint"
+        remote_changes["p1-2.10-0"] = {
+            "filePath": base + changed_url, "fileSize": len(served[changed_url]), "fileSha256": "",
+        }
+        assert service.sync(project_id="p", algorithms_path=algorithms_path)["ok"] is True
+        current = service.external_weights(project_id="p", algorithm_id=p1["id"], version_id=version["id"])
+        active_weight = next(row for row in current if row["weight_id"] == "p1-2.10-0")
+        assert active_weight["processing_status"] == "REMOTE_CHANGED"
+        assert not active_weight.get("file_sha256") and not active_weight.get("artifact_id")
+        blocked = service.resolve_training_base(project_id="p", algorithm_id=p1["id"])
+        assert blocked["effective_base_version"] is None
+        assert blocked["latest_trainable_version"]["version_no"] == "2.9"
+        next_lease = tasks.claim_next("isolated-worker", [TaskKind.EXTERNAL_WEIGHT_DOWNLOAD], {"external.weight.download"})
+        assert next_lease is not None
+        handler.run(WorkerContext(next_lease.task, next_lease, tasks, artifacts))
+        assert http["requests"] == 9 and http["paths"][-1] == changed_url
+        current = service.external_weights(project_id="p", algorithm_id=p1["id"], version_id=version["id"])
+        active_weight = next(row for row in current if row["weight_id"] == "p1-2.10-0")
+        assert active_weight["download_status"] == "DOWNLOADED"
+        assert active_weight["remote_sha256_verified"] is False and active_weight["pretrained_ready"] is False
+        assert service.resolve_training_base(project_id="p", algorithm_id=p1["id"])["effective_base_version"] is None
+    finally:
+        server.shutdown()
+        server.server_close()

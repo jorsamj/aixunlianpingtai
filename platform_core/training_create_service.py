@@ -317,6 +317,19 @@ def build_training_create_payload(
     """
     resolution = resolve_base_from_versions(asset_algorithm.get("versions") or [])
     effective_base = (resolution.get("effective_base_version") or {})
+    chosen_id = str(raw_request.get("base_version_id") or effective_base.get("version_id") or "")
+    chosen = next((row for row in asset_algorithm.get("versions") or []
+                   if chosen_id and str(row.get("id") or "") == chosen_id), {})
+    external_base = {}
+    if chosen.get("pretrained_ready") is True and (
+        str(chosen.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
+        or str(chosen.get("model_origin") or "").lower() == "external_import"
+    ):
+        external_base = {
+            "external_version_id": str(chosen.get("external_version_id") or ""),
+            "external_weight_id": str(chosen.get("pretrained_source_weight_id") or ""),
+            "base_model_sha256": str(chosen.get("pretrained_sha256") or "").lower(),
+        }
     latest = (resolution.get("latest_version") or {})
     latest_trainable = (resolution.get("latest_trainable_version") or {})
     return {
@@ -345,6 +358,7 @@ def build_training_create_payload(
     "reference_version_id": reference_version_id,
     # Read-only creation-time evidence; it never overrides base_version_id.
     "effective_base_version_id": str(effective_base.get("version_id") or ""),
+    **({"admitted_external_base": external_base} if external_base else {}),
     "base_resolution": {
         "latest_version_id": str(latest.get("version_id") or ""),
         "latest_trainable_version_id": str(latest_trainable.get("version_id") or ""),

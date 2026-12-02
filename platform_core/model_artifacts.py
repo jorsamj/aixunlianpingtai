@@ -1063,6 +1063,22 @@ class ModelArtifactRepository:
             # Only the frozen model contract survives a sparse delivery/storage
             # refresh. Other task-owned metadata retains replacement semantics.
             previous = json.loads(existing["metadata_json"] or "{}") if existing is not None else {}
+            # External Weight identity may have multiple valid bindings to the
+            # same version-scoped physical asset. Each binding keeps its own
+            # source fields while the existing byte and storage identity stays unique.
+            external_weights = dict(previous.get("external_weight_bindings") or {})
+            for source in (previous, metadata):
+                if source.get("downloaded_from") != "changlian_external_weight" or not source.get("external_weight_id"):
+                    continue
+                binding = {key: str(source.get(key) or "") for key in (
+                    "cache_scope", "external_product_id", "external_version_id", "external_weight_id",
+                    "external_created_at", "external_updated_at", "external_file_name",
+                )}
+                identity = json.dumps([binding[key] for key in ("cache_scope", "external_version_id", "external_weight_id")])
+                external_weights[identity] = binding
+            if external_weights:
+                metadata["downloaded_from"] = "changlian_external_weight"
+                metadata["external_weight_bindings"] = external_weights
             for identity in ("local_vendor_id", "local_chip_id"):
                 if previous.get(identity) and metadata.get(identity) and previous[identity] != metadata[identity]:
                     raise PlatformError("MODEL_ARTIFACT_LOCAL_IDENTITY_CONFLICT", "相同文件身份携带冲突的本地厂商或芯片ID", identity,
@@ -1226,18 +1242,32 @@ class ModelArtifactRepository:
             clauses.append("LOWER(chip_code) = ?")
             args.append(str(chip_code).lower())
         where = " AND ".join(clauses)
+        source = """model_artifacts
+            LEFT JOIN json_each(CASE WHEN json_valid(metadata_json)
+                THEN json_extract(metadata_json, '$.external_weight_bindings') ELSE NULL END) AS binding"""
         bounded = max(1, min(500, int(limit)))
         offset = max(0, int(offset))
         with closing(self._connect()) as database:
             total = int(database.execute(
-                f"SELECT COUNT(*) FROM model_artifacts WHERE {where}", args,
+                f"SELECT COUNT(*) FROM {source} WHERE {where}", args,
             ).fetchone()[0])
             rows = database.execute(
-                f"SELECT * FROM model_artifacts WHERE {where} "
-                "ORDER BY created_at DESC, artifact_id DESC LIMIT ? OFFSET ?",
+                f"SELECT model_artifacts.*, binding.key AS binding_key, binding.value AS binding_data FROM {source} WHERE {where} "
+                "ORDER BY created_at DESC, artifact_id DESC, binding.key LIMIT ? OFFSET ?",
                 (*args, bounded, offset),
             ).fetchall()
-        return {"items": [self._public(row) for row in rows], "total": total}
+        items = []
+        for row in rows:
+            item = self._public(row)
+            binding_key = item.pop("binding_key")
+            binding_data = item.pop("binding_data")
+            if binding_key:
+                weight = json.loads(binding_data)
+                item["metadata"].update(weight)
+                item["file_name"] = weight.get("external_file_name") or item["file_name"]
+                item["external_import_identity"] = hashlib.sha256(str(binding_key).encode("utf-8")).hexdigest()[:16]
+            items.append(item)
+        return {"items": items, "total": total}
 
     def delete_version(
         self, project_id: str, algorithm_id: str, version_id: str,

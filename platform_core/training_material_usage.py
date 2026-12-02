@@ -703,20 +703,41 @@ def admit_history_selection(context, task, project, algorithm, payload, split, *
     versions = {str(row.get('id') or ''): row for row in algorithm.get('versions') or []}
     parent_ids, unknown_parents, visited, ancestry = [], [], set(), []
     from .training_label_tasks import _iteration_base
-    previous, base_selection = _iteration_base(algorithm, str(payload.get('model') or ''), str(payload.get('framework') or 'ultralytics'))
-    selected_id = str((previous or {}).get('id') or '')
     requested_id = str(base_version_id or payload.get('base_version_id') or '')
+    requested_import = requested_id if versions.get(requested_id, {}).get('pretrained_eligible') is True else ''
+    previous, base_selection = _iteration_base(
+        algorithm, str(payload.get('model') or ''), str(payload.get('framework') or 'ultralytics'), requested_import,
+    )
+    selected_id = str((previous or {}).get('id') or '')
     if requested_id and requested_id != selected_id:
         raise ValueError('TRAINING_TEST_ANCESTRY_UNKNOWN: requested base version does not match selected checkpoint')
     matched, base_sha = _verified_weight_parents(project, base_selection, catalog=catalog.values())
     # A valid checkpoint may have incomplete old Task/Snapshot history; a
     # mismatching or unverified weight identity is a different, fatal defect.
+    verified_import = {}
     if selected_id and base_sha:
         selected_version = versions.get(selected_id) or {}
+        if base_selection.get('base_model_kind') == 'pretrained_checkpoint':
+            weight_id = str(selected_version.get('pretrained_source_weight_id') or '')
+            external_id = str(selected_version.get('external_version_id') or '')
+            active_weight = next((row for row in selected_version.get('external_weights') or []
+                                  if isinstance(row, dict) and row.get('weight_id') == weight_id), {})
+            if (selected_version.get('pretrained_ready') is True
+                    and not selected_version.get('pretrained_source_conflict')
+                    and selected_version.get('pretrained_security_status') == 'VERIFIED'
+                    and str(selected_version.get('pretrained_sha256') or '').lower() == base_sha
+                    and weight_id and external_id
+                    and active_weight.get('remote_visibility') != 'UNOBSERVED'
+                    and active_weight.get('pretrained_security_status') == 'VERIFIED'
+                    and active_weight.get('remote_sha256_verified') is True
+                    and str(active_weight.get('local_sha256') or '').lower() == base_sha):
+                verified_import = {'external_version_id': external_id, 'external_weight_id': weight_id,
+                                   'base_model_sha256': base_sha}
         verified_shas = {str(row.get('sha256') or '').lower()
                          for row in selected_version.get('verified_models') or []
                          if isinstance(row, dict) and row.get('verified') is not False}
-        if (selected_version.get('artifact_verified') is not True
+        if not verified_import and (base_selection.get('base_model_kind') == 'pretrained_checkpoint'
+                or selected_version.get('artifact_verified') is not True
                 or (verified_shas and base_sha not in verified_shas)):
             raise ValueError('TRAINING_BASE_ANCESTRY_CHANGED: selected checkpoint does not match its verified version')
     pending = [(str(algorithm['id']), selected_id)] if selected_id else []
@@ -739,6 +760,8 @@ def admit_history_selection(context, task, project, algorithm, payload, split, *
         snapshot_id = str(version.get('snapshot_id') or lineage.get('snapshot_id') or '')
         ancestry.append({'algorithm_id': algorithm_id, 'version_id': current_id,
                          'task_id': parent_task, 'snapshot_id': snapshot_id})
+        if (algorithm_id, current_id) == (str(algorithm['id']), selected_id) and verified_import:
+            ancestry[-1].update(verified_import)
         if parent_task:
             parent_record = context.repository.get(parent_task)
             if parent_record is None or parent_record.project_id != task.project_id:
@@ -789,7 +812,9 @@ def admit_history_selection(context, task, project, algorithm, payload, split, *
                 raise ValueError('TRAINING_TEST_ANCESTRY_UNKNOWN: incomplete inherited model lineage')
             pending.append((inherited_algo, inherited_version))
     if unknown_parents and not verified_benchmark_reuse:
-        if not base_sha or not matched and not (selected_id and versions.get(selected_id, {}).get('artifact_verified') is True):
+        if not base_sha or not matched and not verified_import and not (
+            selected_id and versions.get(selected_id, {}).get('artifact_verified') is True
+        ):
             raise ValueError('TRAINING_TEST_ANCESTRY_UNKNOWN: 父模型身份未核实，无法安全放宽缺失的历史血缘证据')
     if not versions:
         with closing(index._connect()) as db:

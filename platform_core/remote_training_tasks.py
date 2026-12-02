@@ -12,7 +12,7 @@ from typing import Any, Mapping
 from .task_runtime.preparation_publication import ensure_preparation_input, publish_training, publication
 from .task_runtime.payload_publications import VERSION_REF, PayloadPublicationError
 
-from .algorithms import choose_algorithm_iteration_base, list_algorithms, resolve_current_version_id
+from .algorithms import choose_algorithm_iteration_base, list_algorithms, persisted_current_version_id, resolve_current_version_id
 from .annotations import atomic_write_json
 from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .external_algorithm_platform import (
@@ -768,21 +768,33 @@ class TrainingPrepareHandler:
                 label_contract = _admission_checked_label_contract(
                     self.data_dir, project, label_request, algorithm,
                 )
-                # Creation fences the algorithm current version; the freeze must
-                # not silently pick a newer iteration base if that pointer moved
-                # while the task sat in the queue. Requests without the field
-                # (historical tasks/clients) keep the previous resolution.
+                # Archive CAS and the selected checkpoint may have different
+                # identities, for example when newer external PT is inherited.
                 requested_reference_version = str(
                     payload.get("reference_version_id") or "").strip()
                 resolved_base_version = str(
                     label_contract.get("base_version_id") or "").strip()
-                if (requested_reference_version
-                        and requested_reference_version != resolved_base_version):
+                external_base = payload.get("admitted_external_base")
+                admitted_base = str(payload.get("base_version_id") or
+                                    payload.get("effective_base_version_id") or "").strip() if external_base else ""
+                expected_base = admitted_base or requested_reference_version
+                live_reference_version = persisted_current_version_id(algorithm)
+                if ((expected_base and expected_base != resolved_base_version)
+                        or ("reference_version_id" in payload and requested_reference_version != live_reference_version)):
                     raise RemoteTrainingPreparationError('TRAINING_BASE_ANCESTRY_CHANGED',
                         '算法迭代基版本在任务创建后发生变化，不能静默改用新的基础模型；请重新创建任务',
                         target_status=TaskStatus.FAILED)
                 admitted_sha = str(history_admission.get('base_model_sha256') or '')
                 frozen_sha = str(label_contract.get('base_model_sha256') or '')
+                if isinstance(external_base, Mapping) and not any(
+                    row.get("version_id") == resolved_base_version
+                    and all(value and row.get(key) == value for key, value in external_base.items())
+                    for row in history_admission.get("model_ancestry") or []
+                ):
+                    raise RemoteTrainingPreparationError(
+                        'TRAINING_BASE_ANCESTRY_CHANGED', '外部基座权重身份或摘要在受理后发生变化',
+                        target_status=TaskStatus.FAILED,
+                    )
                 if admitted_sha and admitted_sha != frozen_sha:
                     raise RemoteTrainingPreparationError('TRAINING_BASE_ANCESTRY_CHANGED',
                         '训练母模型在历史隔离核验后发生变化，请重新提交任务', target_status=TaskStatus.FAILED)
@@ -875,8 +887,7 @@ class TrainingPrepareHandler:
                 # requests that predate the create-time version fence.
                 "reference_version_id": requested_reference_version,
                 "base_version_ancestry_verified": bool(
-                    requested_reference_version
-                    and requested_reference_version == resolved_base_version
+                    expected_base and expected_base == resolved_base_version
                 ),
                 **({"legacy_input_freeze_preserved": True} if legacy_freeze_present else {}),
             }

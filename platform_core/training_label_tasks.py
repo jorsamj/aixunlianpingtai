@@ -424,6 +424,8 @@ def _iteration_base(
     framework: str,
     requested_version_id: str = "",
 ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
+    from .external_algorithm_platform import _visible_pt_weight_ids
+
     framework_value = str(framework or "ultralytics").strip().lower()
     versions = list(algorithm.get("versions") or [])
     requested = str(requested_version_id or "").strip()
@@ -436,7 +438,8 @@ def _iteration_base(
             raise ValueError("指定训练基座版本不存在，请刷新算法列表后重试")
         pretrained = str(previous.get("pretrained_eligible")) in {"True", "true", "1"}
         if pretrained:
-            if previous.get("pretrained_ready") is not True:
+            if (previous.get("pretrained_ready") is not True or previous.get("pretrained_source_conflict")
+                    or len(_visible_pt_weight_ids(previous.get("external_weights") or [])) > 1):
                 # Structural eligibility alone is not a security decision: an
                 # imported PT without trusted-source or OS-sandbox verification
                 # must never become a training base.
@@ -504,11 +507,17 @@ def _iteration_base(
         newer_than_local = newest_local is None or (
             _version_sort_key(newest_external) > _version_sort_key(newest_local)
         )
-        if newer_than_local and newest_external.get("pretrained_ready") is not True:
+        if newer_than_local and (
+            _version_sort_key(newest_external)[0] == 0
+            or newest_external.get("pretrained_ready") is not True
+            or newest_external.get("pretrained_source_conflict")
+            or len(_visible_pt_weight_ids(newest_external.get("external_weights") or [])) > 1
+        ):
             raise ValueError(
                 "最新外部版本 "
                 f"{newest_external.get('version_name') or newest_external.get('id')} 的 PT 尚未就绪或未通过安全验证，"
-                "不能自动改用更旧的本地版本；请等待下载/验证完成或在新畅联修复该版本后重试。"
+                + (str(newest_external.get("pretrained_inspection_error") or "") + "。" if newest_external.get("pretrained_inspection_error") else "")
+                + "请等待下载和验证完成，或修复新畅联对应版本后重试。"
             )
         if newer_than_local and newest_external.get("pretrained_ready") is True:
             path = str(newest_external.get("pretrained_model_path") or "").strip()

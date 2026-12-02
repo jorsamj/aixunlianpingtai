@@ -101,7 +101,7 @@ class ExternalWeightDownloadHandler:
         service = self._service()
 
         def progress(state: dict[str, Any]) -> None:
-            payload = {**state, "stage": "downloading"}
+            payload = {"stage": "downloading", **state}
             context.artifacts.atomic_write_json(
                 context.task.task_id, PROGRESS_REF, payload,
             )
@@ -109,7 +109,7 @@ class ExternalWeightDownloadHandler:
             context.repository.heartbeat(
                 context.task.task_id,
                 context.lease.lease_token,
-                stage="downloading",
+                stage=str(payload["stage"]),
                 current_item=str(state.get("current_item") or ""),
             )
 

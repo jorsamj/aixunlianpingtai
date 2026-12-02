@@ -1831,19 +1831,24 @@ class ConversionManagementService:
             storage = str(row.get("storage_status") or "").upper()
             items.append({
                 "id": str(row.get("artifact_id") or ""),
+                "weight_binding_id": str(row.get("external_import_identity") or ""),
                 "source": "changlian_import",
                 "status": "imported",
                 "algorithm_id": str(row.get("algorithm_id") or ""),
                 "version_id": str(row.get("version_id") or ""),
                 "target": str(row.get("target") or ""),
+                "format": Path(str(row.get("file_name") or "")).suffix.lstrip(".").lower(),
                 "chip_code": str(row.get("chip_code") or ""),
                 "file_name": str(row.get("file_name") or ""),
                 "sha256": str(row.get("sha256") or ""),
                 "size_bytes": int(row.get("size_bytes") or 0),
                 "storage_status": storage,
+                "storage_error": str(row.get("storage_error") or ""),
                 "available": storage == "UPLOADED",
                 "external_version_id": str(metadata.get("external_version_id") or ""),
                 "external_weight_id": str(metadata.get("external_weight_id") or ""),
+                "external_created_at": str(metadata.get("external_created_at") or ""),
+                "external_updated_at": str(metadata.get("external_updated_at") or ""),
                 "created_at": str(row.get("created_at") or ""),
             })
         total = int(page_rows["total"])
@@ -2550,7 +2555,8 @@ class ConversionManagementService:
             raise HTTPException(status_code=404, detail='算法版本不存在')
         history = self._conversion_history_page(project_id,algorithm_id=algorithm_id,version_id=version_id,
             page=page,page_size=page_size,status=status,target=target,chip=chip,precision=precision,csc=csc,
-            created_from=created_from,created_to=created_to,force=force)
+            created_from=created_from,created_to=created_to,force=force,
+            import_page=import_page,import_page_size=import_page_size)
         rows = []
         for job in history['items']:
             outputs = []
@@ -2592,7 +2598,7 @@ class ConversionManagementService:
         # conversion history; the original version record remains unchanged.
         visible_version = {key: version[key] for key in (
             'id', 'version_no', 'version_name', 'model_name', 'stored_path',
-            'size_mb', 'status', 'framework', 'created_at', 'model_metadata',
+            'size_mb', 'status', 'framework', 'created_at', 'model_metadata', 'source_type', 'training_status',
         ) if key in version}
         visible_version["conversion_defaults"] = self.dependencies._version_deploy_conversion_defaults(project_id, version)
         return {'ok': True, **{k:v for k,v in history.items() if k!='items'},

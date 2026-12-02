@@ -37,8 +37,26 @@ def test_preinstall_is_durable_and_the_same_file_is_idempotent(tmp_path, monkeyp
     with pytest.raises(HTTPException) as blocked:
         platform._ready_ultralytics_mother_model("project-test", "yolo11n.pt")
     assert blocked.value.status_code == 409  # bytes != a verified YOLO checkpoint
+    with pytest.raises(HTTPException) as absolute:
+        platform._ready_ultralytics_mother_model("project-test", str(path))
+    assert absolute.value.detail["code"] == "TRAINING_MOTHER_MODEL_NOT_VERIFIED"
     rows = platform.list_base_models().get("items", [])
     assert any(row.get("source") == "preinstalled" and row.get("asset_id") == uploaded["asset_id"] and row.get("trainable") is False for row in rows)
+
+
+def test_unregistered_absolute_pt_does_not_inherit_legacy_preinstall_trust(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    outside = tmp_path / "external-copy.pt"
+    outside.write_bytes(b"historical-payload" * 100)
+    with pytest.raises(HTTPException) as blocked:
+        platform._ready_ultralytics_mother_model("", str(outside))
+    assert blocked.value.detail["code"] == "TRAINING_MOTHER_MODEL_NOT_VERIFIED"
+    legacy = tmp_path / "models" / "legacy-admin-preinstalled.pt"
+    legacy.parent.mkdir()
+    legacy.write_bytes(outside.read_bytes())
+    assert platform._ready_ultralytics_mother_model("", str(legacy)) == str(legacy.resolve())
 
 
 def test_pinned_official_upload_is_automatically_trainable_without_sandbox(tmp_path, monkeypatch):

@@ -35,6 +35,15 @@ export function installTrainingDraftRuntime({
   function baseFor(s, algorithmId = s.trainingDraft?.algorithmId) {
     const id = String(algorithmId || '').trim();
     const algorithm = (s.algorithms || []).find(item => String(item?.id || '') === id) || null;
+    const observed = s.iteration414?.[id];
+    if (observed?.base_model_kind === 'pretrained_checkpoint' && observed.version_id) {
+      return {hasAny: true, hasPrevious: true, blocked: false, versionId: String(observed.version_id)};
+    }
+    if (observed?.error && algorithm?.versions?.some(
+      row => ['EXTERNAL_IMPORT', 'EXTERNAL'].includes(String(row.source_type || '').toUpperCase()),
+    )) {
+      return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: observed.error};
+    }
     return algorithm ? trainingBaseVersionFromAlgorithm(algorithm) : {
       hasAny: false, hasPrevious: false, blocked: false, versionId: '',
     };

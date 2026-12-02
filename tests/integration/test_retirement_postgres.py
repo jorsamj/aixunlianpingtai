@@ -655,3 +655,62 @@ def test_cutover_admission_refuses_retirement_state(pg):
         )
     assert result["admitted"] is False
     assert "RETIREMENT_STATE_PRESENT" in result["blocking"]
+
+def test_external_weight_resync_fences_older_postgres_writeback(pg, tmp_path, monkeypatch):
+    from platform_core.algorithm_cutover import write_admission_record
+    from platform_core.algorithm_repository import ENV_DSN, ENV_PROVIDER, admission_record_path
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService, _stable_external_id, sync_external_history
+    from platform_core.secrets import MemorySecretStore
+
+    project_id = "retire-external-weight"
+    project_root = tmp_path / "projects"
+    repo = _repository(pg, project_id, root=project_root)
+    path = project_root / project_id / "algorithms.json"
+    write_admission_record(repo._admission, admission_record_path(path))
+    monkeypatch.setenv(ENV_PROVIDER, "postgresql")
+    monkeypatch.setenv(ENV_DSN, pg.get_uri())
+    algorithm_id = _stable_external_id("CHANG_LIAN", "remote-product")
+    repo.create_algorithm({"id": algorithm_id, "name": "External", "source_type": "EXTERNAL",
+                           "external_product_id": "remote-product"})
+
+    class History:
+        size = 8
+        sha = "a" * 64
+
+        def version_list_by_product(self, _product_id):
+            return [{"algoVersionId": "remote-version", "versionNo": "2.10"}]
+
+        def weight_list_by_version(self, _version_id):
+            return [{"weightId": "remote-weight", "fileName": "best.pt", "fileSize": self.size,
+                     "fileSha256": self.sha, "filePath": "oss://isolated/best.pt"}]
+
+    history = History()
+
+    def sync():
+        return sync_external_history(algorithms_path=path, client=history, products=[{"productId": "remote-product"}],
+                                     data_dir=tmp_path, project_id=project_id)
+
+    assert sync()["versions_imported"] == 1
+    version_id = repo.read_one(algorithm_id)["versions"][0]["id"]
+    service = ExternalAlgorithmPlatformService(data_dir=tmp_path, secret_store_factory=MemorySecretStore)
+
+    def writeback(expected_sha, expected_size):
+        return service._patch_weight_record(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id, weight_id="remote-weight",
+            weight_fields={"download_status": "DOWNLOADED", "local_sha256": expected_sha},
+            version_patch={"pretrained_ready": True, "pretrained_source_weight_id": "remote-weight"},
+            expect_remote_sha=expected_sha, expect_remote_size=expected_size,
+        )
+
+    assert writeback("a" * 64, 8)["superseded"] is False
+    history.sha, history.size = "b" * 64, 9
+    assert sync()["versions_imported"] == 1
+    version = repo.read_one(algorithm_id)["versions"][0]
+    assert version["pretrained_ready"] is False
+    assert version["qualification_invalidated_reason"] == "remote_content_changed"
+    assert writeback("b" * 64, 9)["superseded"] is False
+    assert writeback("a" * 64, 8)["superseded"] is True
+    version = repo.read_one(algorithm_id)["versions"][0]
+    assert version["pretrained_ready"] is True
+    assert version["external_weights"][0]["download_status"] == "DOWNLOADED"
+    assert version["external_weights"][0]["local_sha256"] == "b" * 64

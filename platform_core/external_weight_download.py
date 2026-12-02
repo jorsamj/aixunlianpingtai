@@ -214,6 +214,7 @@ def download_weight(
     max_bytes: int = 4 * 1024 * 1024 * 1024,
     timeout: tuple[float, float] = (10, 120),
     cache_scope: str = "default",
+    weak_identity_scope: str = "",
 ) -> dict[str, Any]:
     """Download one weight into a content-addressed staging directory.
 
@@ -234,6 +235,9 @@ def download_weight(
     expected_size = int(weight.get("file_size") or 0)
 
     content_key = content_identity(remote_sha256=remote_sha, expected_size=expected_size)
+    if not remote_sha and weak_identity_scope:
+        weak_key = hashlib.sha256(f"{weak_identity_scope}\n{content_key}".encode("utf-8")).hexdigest()[:24]
+        content_key = f"unproven-{weak_key}"
     root = cache_root(
         data_dir=data_dir, cache_scope=cache_scope,
         weight_id=weight_id, content_key=content_key,
@@ -277,7 +281,7 @@ def download_weight(
     # never rewrite or delete it otherwise - a historical version or a frozen
     # task may still reference those bytes.
     legacy_target = legacy_cache_root(data_dir=data_dir, weight_id=weight_id) / f"weight{suffix}"
-    if legacy_target.is_file() and legacy_target != target:
+    if (remote_sha or not weak_identity_scope) and legacy_target.is_file() and legacy_target != target:
         legacy_sha, legacy_size = _sha256_file(legacy_target)
         if (not remote_sha or legacy_sha == remote_sha) and (
             not expected_size or legacy_size == expected_size

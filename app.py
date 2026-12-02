@@ -5559,7 +5559,13 @@ def _ready_ultralytics_mother_model(project_id: str, requested: str) -> str:
                     if Path(str(item.get("path") or "")).resolve() == candidate), None)
     if tracked and not _verified_mother_model_asset(DATA_DIR, tracked["asset_id"]):
         raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"已上传的母模型须先完成安全兼容性校验才能训练"})
+    if tracked is None and not _legacy_preinstalled_mother_model(candidate):
+        raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"此路径不属于既有预置母模型目录，请先登记并完成安全校验"})
     return str(candidate)
+
+
+def _legacy_preinstalled_mother_model(path: Path) -> bool:
+    return path.resolve().parent in {(DATA_DIR / "models").resolve(), (BASE_DIR / "models").resolve()}
 
 
 def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
@@ -5590,7 +5596,7 @@ def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
             "framework": model.get("framework") if model else "ultralytics",
             "train_framework": "ultralytics", "source": "preinstalled",
             "model_status": "FOUND", "found": True, "downloadable": False,
-            "size_bytes": path.stat().st_size, "trainable": valid_file and (bool(model.get("trainable")) if model else True),
+            "size_bytes": path.stat().st_size, "trainable": valid_file and (bool(model.get("trainable")) if model else _legacy_preinstalled_mother_model(path)),
             **({"local_usage": usage} if usage else {}),
             "note": ("官方发布权重 SHA256 已核对" if model.get("verification_method") == "official_release_sha256" else "已完成隔离验证") if status == "VERIFIED" else "待安全校验，暂不可用于首次训练" if model else "历史预置权重；尚无结构化验证记录",
         })
@@ -6135,7 +6141,7 @@ def training_options(project_id: Optional[str] = None):
             candidate = Path(str(m.get("path") or ""))
             if (candidate.suffix.lower() == ".pt" and candidate.is_file() and candidate.stat().st_size >= 1024
                     and candidate.resolve() not in managed_paths):
-                models.append({"label": m.get("name") or candidate.name, "value": str(candidate.resolve()), "framework":"ultralytics", "source":"env", "model_status":"FOUND", "downloadable":False, "environment_status":str(ultra.get("status") or "AVAILABLE").upper()})
+                models.append({"label": m.get("name") or candidate.name, "value": str(candidate.resolve()), "framework":"ultralytics", "source":"env", "model_status":"FOUND", "downloadable":False, "environment_status":str(ultra.get("status") or "AVAILABLE").upper(), "trainable":_legacy_preinstalled_mother_model(candidate)})
         # Shared MODEL directory is already searched by canonical ModelResolver.
         # Never advertise a missing official name as a training-ready weight.
         models.extend(prepared_models)
@@ -8320,6 +8326,26 @@ def _v54_iteration_base(
     algo = next((a for a in list_algorithms_internal(project_id) if str(a.get("id")) == str(algorithm_id)), None)
     if not algo:
         return None
+    if strict_latest and framework == "ultralytics":
+        from platform_core.external_algorithm_platform import resolve_base_from_versions
+        from platform_core.training_label_tasks import _iteration_base
+        resolution = resolve_base_from_versions(algo.get("versions") or [])
+        latest_version = resolution.get("latest_version") or {}
+        if (str(latest_version.get("model_origin") or "").lower() == "external_import"
+                or latest_version.get("source_type") in {"EXTERNAL_IMPORT", "EXTERNAL"}):
+            try:
+                _previous, selection = _iteration_base(algo, "", framework)
+            except ValueError as error:
+                raise PlatformError("ITERATION_BASE_UNAVAILABLE", str(error),
+                                    resolution["latest_block_detail"], "请刷新算法版本状态。", 409) from error
+            return {
+                **selection, "algorithm_id": algo.get("id"), "algorithm_name": algo.get("name"),
+                "version_id": selection["base_version_id"], "version_name": selection["base_version_name"],
+                "path": selection["base_model_path"], "model_name": Path(selection["base_model_path"]).name,
+                "is_latest_version": True,
+                "is_current_version": selection["base_version_id"] == algo.get("current_version_id"),
+                "latest_version_name": selection["base_version_name"],
+            }
     selection = choose_algorithm_iteration_base(
         algo,
         "",
