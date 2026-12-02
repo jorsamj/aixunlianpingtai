@@ -212,3 +212,29 @@ def test_restore_refuses_a_snapshot_that_would_resurrect_a_retired_version(tmp_p
             confirmed=True,
         )
     assert conflict.value.code == "ALGORITHM_ROLLBACK_RETIRED_VERSION_CONFLICT"
+
+def test_attach_if_current_is_refused_under_a_gate(tmp_path: Path):
+    store = _store(tmp_path)
+    _prepare(store)
+    with pytest.raises(PlatformError) as gate:
+        store.attach_version_if_current(
+            "a", {"id": "late-v", "version_name": "late", "version_no": "9.0.0"},
+            expected_current_version_id="v5",
+        )
+    assert gate.value.code == "RETIREMENT_IN_PROGRESS"
+    with pytest.raises(PlatformError) as retired:
+        store.attach_version_if_current(
+            "a", {"id": "v5", "version_name": "M5", "version_no": "5.0.0"},
+            expected_current_version_id="v5",
+        )
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+
+def test_attach_if_current_works_again_after_the_operation_completes(tmp_path: Path):
+    store = _store(tmp_path)
+    _complete(store, _prepare(store))
+    stored = store.attach_version_if_current(
+        "a", {"id": "v6", "version_name": "M6", "version_no": "6.0.0"},
+        expected_current_version_id="v5",
+    )
+    assert stored["id"] == "v6"
