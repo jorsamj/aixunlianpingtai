@@ -293,6 +293,12 @@ def export_snapshot(
                     " ORDER BY reservation_id",
                     (str(store.project_id),),
                 )
+                for row in tables["retirement_reservations"]:
+                    # The fencing token is a live capability held by one worker;
+                    # it is deliberately not exported. A restored/imported
+                    # reservation gets a fresh token, which fences every old
+                    # worker out (it must reconcile to proceed).
+                    row.pop("token", None)
                 tables["retirement_tombstones"] = _read_rows(
                     database,
                     "SELECT * FROM version_retirement_tombstones WHERE project_id=?"

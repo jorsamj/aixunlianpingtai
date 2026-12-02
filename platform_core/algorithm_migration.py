@@ -38,8 +38,10 @@ from .algorithm_postgres_store import export_target_snapshot
 from .algorithm_shadow import (
     CONTRACT_VERSION as SNAPSHOT_CONTRACT_V1,
     CONTRACT_VERSION_V2 as SNAPSHOT_CONTRACT_V2,
+    CONTRACT_VERSION_V3 as SNAPSHOT_CONTRACT_V3,
     SCHEMA_VERSION as SNAPSHOT_SCHEMA_V1,
     SCHEMA_VERSION_V2 as SNAPSHOT_SCHEMA_V2,
+    SCHEMA_VERSION_V3 as SNAPSHOT_SCHEMA_V3,
     _digest,
     _snapshot_body,
     export_snapshot_from_path,
@@ -53,10 +55,21 @@ DEFAULT_ACTOR = "algorithm-migration-cli"
 DEFAULT_STALE_RUN_SECONDS = 300
 
 TABLES = ("algorithms", "versions", "analyses")
+#: V3 retirement domain, in the canonical comparison order.
+RETIREMENT_TABLES = (
+    "retirement_operations", "retirement_reservations", "retirement_tombstones",
+)
 _JSON_FIELDS = {
     "algorithms": ("payload_json",),
     "versions": ("payload_json",),
     "analyses": ("payload_json", "compute_platform_ids_json"),
+    "retirement_operations": ("plan_json", "remote_receipts_json"),
+    "retirement_reservations": ("steps_json", "evidence_json"),
+}
+_TIMESTAMP_FIELDS = {
+    "retirement_operations": ("lease_expires_at", "created_at", "updated_at"),
+    "retirement_reservations": ("expires_at", "created_at", "updated_at"),
+    "retirement_tombstones": ("created_at", "updated_at"),
 }
 _BOOL_FIELDS = {
     "algorithms": ("external_active", "master_data_readonly"),
@@ -159,6 +172,9 @@ def normalize_row(name: str, row: Mapping[str, Any]) -> dict[str, Any]:
                 "algorithm_revision is not an integer",
                 detail=f"{value.get('id')}:{raw!r}",
             ) from error
+    for field in _TIMESTAMP_FIELDS.get(name, ()):
+        if field in value and str(value[field] or "").strip():
+            value[field] = _normalized_timestamp(value[field])
     return value
 
 
@@ -212,7 +228,18 @@ def _normalized_cleanup_row(row: Mapping[str, Any]) -> dict:
 
 def normalized_tables(snapshot: Mapping[str, Any]) -> dict[str, list[dict]]:
     tables = snapshot.get("tables") or {}
-    names = tuple(TABLES) + (("cleanup",) if "cleanup" in tables else ())
+    names = tuple(TABLES)
+    if "cleanup" in tables:
+        names += ("cleanup",)
+    if any(name in tables for name in RETIREMENT_TABLES):
+        missing = [name for name in RETIREMENT_TABLES if name not in tables]
+        if missing:
+            raise AlgorithmMigrationError(
+                "ALGORITHM_MIGRATION_RETIREMENT_DOMAIN_INCOMPLETE",
+                "the retirement domain is only partially present",
+                detail=",".join(missing),
+            )
+        names += RETIREMENT_TABLES
     normalized: dict[str, list[dict]] = {}
     for name in names:
         if name == "cleanup":
@@ -234,6 +261,7 @@ def normalize_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         contract_version=str(snapshot.get("contract_version") or SNAPSHOT_CONTRACT_V1),
         schema_version=int(snapshot.get("schema_version") or SNAPSHOT_SCHEMA_V1),
         cleanup_capability=snapshot.get("cleanup_capability"),
+        retirement_capability=snapshot.get("retirement_capability"),
     )
     body["snapshot_digest"] = _digest(body)
     body["captured_at"] = str(snapshot["captured_at"])
@@ -295,10 +323,16 @@ def align_algorithm_revisions(
 
 
 def _natural_key(name: str, row: Mapping[str, Any]) -> str:
-    if name == "algorithms" or name == "versions":
+    if name in ("algorithms", "versions"):
         return str(row.get("id") or "")
     if name == "cleanup":
         return str(row.get("operation_id") or "")
+    if name == "retirement_operations":
+        return str(row.get("operation_id") or "")
+    if name == "retirement_reservations":
+        return str(row.get("reservation_id") or "")
+    if name == "retirement_tombstones":
+        return f"{row.get('algorithm_id')}:{row.get('version_id')}"
     return f"{row.get('algorithm_id')}:{row.get('external_analysis_id')}"
 
 
@@ -319,6 +353,19 @@ def export_source_snapshot_v2(db_path: str | Path, project_id: str) -> dict[str,
     above is untouched and remains the one every current caller uses.
     """
     snapshot = export_snapshot_from_path(db_path, project_id, include_cleanup=True)
+    _scan_secret_material(snapshot)
+    return snapshot
+
+
+def export_source_snapshot_v3(db_path: str | Path, project_id: str) -> dict[str, Any]:
+    """Export the V3 snapshot (V2 + the retirement domain) from one SQLite read.
+
+    A source that has not been upgraded to the retirement schema is refused
+    instead of producing a document that pretends the domain is empty.
+    """
+    snapshot = export_snapshot_from_path(
+        db_path, project_id, include_cleanup=True, include_retirement=True,
+    )
     _scan_secret_material(snapshot)
     return snapshot
 

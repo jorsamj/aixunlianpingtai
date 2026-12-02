@@ -29,8 +29,10 @@ from .algorithm_repository import (
 from .algorithm_shadow import (
     CONTRACT_VERSION,
     CONTRACT_VERSION_V2,
+    CONTRACT_VERSION_V3,
     SCHEMA_VERSION,
     SCHEMA_VERSION_V2,
+    SCHEMA_VERSION_V3,
     _digest,
     _snapshot_body,
 )
@@ -2642,6 +2644,7 @@ def _decode_json(text: Any, *, expect: type) -> Any:
 
 def export_target_snapshot(
     connection, project_id: str, *, include_cleanup: bool = False,
+    include_retirement: bool = False,
 ) -> dict[str, Any] | None:
     """Read one consistent PostgreSQL project snapshot in the U1 contract shape.
 
@@ -2700,6 +2703,63 @@ def export_target_snapshot(
                     (project_id,),
                 )
                 cleanup = [dict(row) for row in cursor.fetchall()]
+        retirement: dict[str, list[dict]] = {}
+        retirement_capability = None
+        if include_retirement:
+            required = (
+                "version_retirements", "mutation_reservations",
+                "version_retirement_tombstones",
+            )
+            cursor.execute(
+                "SELECT table_name FROM information_schema.tables"
+                " WHERE table_schema = %s AND table_name = ANY(%s)",
+                ("w5_algorithm", list(required)),
+            )
+            present = {str(row["table_name"]) for row in cursor.fetchall()}
+            retirement_capability = (
+                "PRESENT" if set(required) <= present else "ABSENT"
+            )
+            if retirement_capability == "PRESENT":
+                cursor.execute(
+                    "SELECT operation_id,project_id,algorithm_id,action,"
+                    "retirement_version_id,target_version_id,"
+                    "expected_current_version_id,expected_algorithm_revision,"
+                    "request_fingerprint,operator,stage,gate_state,fence_token,"
+                    "lease_owner,lease_expires_at::text AS lease_expires_at,"
+                    "plan::text AS plan_json,remote_receipts::text AS remote_receipts_json,"
+                    "last_error,created_at::text AS created_at,"
+                    "updated_at::text AS updated_at "
+                    "FROM w5_algorithm.version_retirements WHERE project_id=%s "
+                    "ORDER BY operation_id",
+                    (project_id,),
+                )
+                retirement["retirement_operations"] = [
+                    dict(row) for row in cursor.fetchall()
+                ]
+                cursor.execute(
+                    "SELECT reservation_id,project_id,algorithm_id,writer,kind,owner,"
+                    "state,steps::text AS steps_json,"
+                    "evidence::text AS evidence_json,"
+                    "expires_at::text AS expires_at,created_at::text AS created_at,"
+                    "updated_at::text AS updated_at "
+                    "FROM w5_algorithm.mutation_reservations WHERE project_id=%s "
+                    "ORDER BY reservation_id",
+                    (project_id,),
+                )
+                retirement["retirement_reservations"] = [
+                    dict(row) for row in cursor.fetchall()
+                ]
+                cursor.execute(
+                    "SELECT project_id,algorithm_id,version_id,state,"
+                    "external_algo_version_id,operation_id,"
+                    "created_at::text AS created_at,updated_at::text AS updated_at "
+                    "FROM w5_algorithm.version_retirement_tombstones"
+                    " WHERE project_id=%s ORDER BY algorithm_id, version_id",
+                    (project_id,),
+                )
+                retirement["retirement_tombstones"] = [
+                    dict(row) for row in cursor.fetchall()
+                ]
     for row in algorithms:
         row["payload_json"] = _decode_json(row["payload_json"], expect=dict)
     for row in versions:
@@ -2712,11 +2772,22 @@ def export_target_snapshot(
     tables = {"algorithms": algorithms, "versions": versions, "analyses": analyses}
     if include_cleanup:
         tables["cleanup"] = cleanup
+    if include_retirement:
+        tables.update(retirement)
     body = _snapshot_body(
         project_id, revision, tables,
-        contract_version=CONTRACT_VERSION_V2 if include_cleanup else CONTRACT_VERSION,
-        schema_version=SCHEMA_VERSION_V2 if include_cleanup else SCHEMA_VERSION,
+        contract_version=(
+            CONTRACT_VERSION_V3 if include_retirement
+            else CONTRACT_VERSION_V2 if include_cleanup
+            else CONTRACT_VERSION
+        ),
+        schema_version=(
+            SCHEMA_VERSION_V3 if include_retirement
+            else SCHEMA_VERSION_V2 if include_cleanup
+            else SCHEMA_VERSION
+        ),
         cleanup_capability=cleanup_capability,
+        retirement_capability=retirement_capability,
     )
     body["snapshot_digest"] = _digest(body)
     from datetime import datetime, timezone
