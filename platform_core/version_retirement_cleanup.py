@@ -15,8 +15,15 @@ from .errors import PlatformError
 
 DOMAINS = {"oss", "download_cache", "conversion"}
 EVENT = "isolated_asset_cleanup"
+BLOCKER_EVENT = "isolated_asset_cleanup_blocked"
 PENDING = "ASSET_CLEANUP_PENDING"
 OSS_LOCATION = ("storage_source_id", "bucket", "object_key")
+CLEANUP_BLOCKERS = {
+    "RETIREMENT_CLEANUP_RESULT_UNKNOWN": "清理请求或删除读回结果待核对",
+    "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN": "资产身份与原清理清单不一致",
+    "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN": "无法确认资产仍为独占引用",
+    "RETIREMENT_CLEANUP_RETENTION_UNPROVEN": "无法核实清单中的资产保留依据",
+}
 
 
 class IsolatedCleanupOwner(Protocol):
@@ -129,6 +136,18 @@ def cleanup_progress(operation: Mapping) -> dict[str, int] | None:
             "pending":len(inventory)-deleted-retained-authorized}
 
 
+def cleanup_blocker(operation: Mapping) -> dict[str, str] | None:
+    """Expose only the unresolved diagnostic code and its public message."""
+    if operation["stage"] != PENDING:
+        return None
+    receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
+    if receipts and receipts[-1].get("event") == BLOCKER_EVENT:
+        code = receipts[-1].get("code")
+        if code in CLEANUP_BLOCKERS:
+            return {"code":code, "message":CLEANUP_BLOCKERS[code]}
+    return None
+
+
 def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
     """Validate the journal transition again while holding either database lock."""
     inventory = plan.get("isolated_cleanup_inventory")
@@ -139,6 +158,11 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
         key, phase = receipt.get("asset_key"), receipt.get("phase")
         asset = inventory.get(key)
         expected = previous.get(key)
+        if receipt.get("event") == BLOCKER_EVENT:
+            if (asset is None or expected not in {None, "authorized"} or receipt.get("code") not in CLEANUP_BLOCKERS
+                    or receipt.get("request_id") != f"{row['operation_id']}:{key}"):
+                raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
+            return
         allowed = {"authorized": (None, "DELETE_EXCLUSIVE"), "deleted": ("authorized", "DELETE_EXCLUSIVE"),
                    "kept_shared": (None, "KEEP_SHARED"), "kept_history": (None, "KEEP_HISTORY")}
         if (receipt.get("event") != EVENT or asset is None or phase not in allowed
@@ -186,6 +210,13 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
     def record(key, phase):
         advance(PENDING, {"event":EVENT, "asset_key":key, "phase":phase, "request_id":f"{operation_id}:{key}"})
 
+    def block(key, code):
+        receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
+        proof = {"event":BLOCKER_EVENT, "asset_key":key, "code":code, "request_id":f"{operation_id}:{key}"}
+        if not receipts or any(receipts[-1].get(field) != value for field, value in proof.items()):
+            advance(PENDING, proof)
+        raise _conflict(code, key)
+
     if operation["stage"] == "COMPLETED":
         return operation
     assert_current()
@@ -208,7 +239,7 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
             def observe_exact():
                 value = asset_owner.observe(request_id, asset)
                 if any(value.get(field) != asset[field] for field in identity):
-                    raise _conflict("RETIREMENT_CLEANUP_IDENTITY_UNKNOWN", key)
+                    block(key, "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN")
                 return value
 
             observed = observe_exact()
@@ -216,23 +247,23 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
             if decision in {"KEEP_SHARED", "KEEP_HISTORY"}:
                 expected = {"KEEP_SHARED":"SHARED", "KEEP_HISTORY":"HISTORY"}[decision]
                 if observed.get("state") != expected:
-                    raise _conflict("RETIREMENT_CLEANUP_RETENTION_UNPROVEN", key)
+                    block(key, "RETIREMENT_CLEANUP_RETENTION_UNPROVEN")
                 record(key, "kept_shared" if decision == "KEEP_SHARED" else "kept_history")
                 continue
             if phase is None:
                 if observed.get("state") != "EXCLUSIVE":
-                    raise _conflict("RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN", key)
+                    block(key, "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN")
                 if observed.get("request_state") != "NOT_APPLIED":
-                    raise _conflict("RETIREMENT_CLEANUP_RESULT_UNKNOWN", key)
+                    block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
                 record(key, "authorized")
                 # Authorization is durable before the last independent read.
                 # The owner must still compare identity and references atomically at delete time.
                 observed = observe_exact()
             if observed.get("state") in {"SHARED", "HISTORY"}:
-                raise _conflict("RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN", key)
+                block(key, "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN")
             if observed.get("state") == "EXCLUSIVE":
                 if observed.get("request_state") != "NOT_APPLIED":
-                    raise _conflict("RETIREMENT_CLEANUP_RESULT_UNKNOWN", key)
+                    block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
                 assert_current()
                 try:
                     asset_owner.conditional_delete(request_id, asset, assert_current)
@@ -241,7 +272,7 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
                 observed = asset_owner.observe(request_id, asset)
             if (observed.get("state") != "DELETED" or observed.get("request_id") != request_id
                     or any(observed.get(field) != asset[field] for field in identity)):
-                raise _conflict("RETIREMENT_CLEANUP_RESULT_UNKNOWN", key)
+                block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
             record(key, "deleted")
         advance("CLEANED", {"asset_count":len(inventory)})
     if operation["stage"] == "CLEANED":

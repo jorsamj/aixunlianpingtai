@@ -30,6 +30,7 @@ type Preflight = {identity:Identity; execution_enabled:false; retirement_version
 type Diagnosis = Identity & {execution_enabled:false; operation:null|{operation_id:string; stage:string; gate_state:string;
   retirement_version_id:string; target_version_id:string; local_cas_conflict:boolean; algorithm_revision:number;
   cleanup_progress?: {total:number; deleted:number; retained:number; authorized_pending:number; pending:number};
+  cleanup_blocker?: Blocker;
   expected_algorithm_revision:number; current_version_id:string; expected_current_version_id:string}};
 const plan = ref<Preflight>();
 const diagnosis = ref<Diagnosis>();
@@ -135,6 +136,9 @@ onMounted(() => { void refreshPlan(); void refreshStatus(); });
           清理清单 {{ diagnosis.operation.cleanup_progress.total }} · 已删除 {{ diagnosis.operation.cleanup_progress.deleted }}
           · 已保留 {{ diagnosis.operation.cleanup_progress.retained }} · 等待删除读回 {{ diagnosis.operation.cleanup_progress.authorized_pending }}
           · 待处理 {{ diagnosis.operation.cleanup_progress.pending }}
+        </p>
+        <p v-if="diagnosis.operation.cleanup_blocker" role="status">
+          {{ diagnosis.operation.cleanup_blocker.message }} <small>{{ diagnosis.operation.cleanup_blocker.code }}</small>
         </p>
         <p v-if="diagnosis.operation.local_cas_conflict" role="status">
           本地版本冲突。预期 {{ diagnosis.operation.expected_current_version_id }} @ {{ diagnosis.operation.expected_algorithm_revision }}，

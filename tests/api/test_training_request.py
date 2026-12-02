@@ -3069,6 +3069,16 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
             status_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status"
             cached = client.get(status_url).json()["operation"]
             assert cached["cleanup_progress"] == {"total":4, "deleted":0, "retained":0, "authorized_pending":0, "pending":4}
+            original_states = dict(assets.live_states)
+            assets.live_states.update({"conversion-output":"SHARED", "isolated-oss-object":"SHARED"})
+            with pytest.raises(platform.PlatformError) as shared:
+                execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+            assert shared.value.code == "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN"
+            blocked = client.get(status_url)
+            assert blocked.json()["operation"]["cleanup_blocker"]["code"] == shared.value.code
+            assert "conversion-output" not in blocked.text and "isolated-oss-object" not in blocked.text
+            assert not assets.calls
+            assets.live_states.update(original_states)
             advance = store.advance
 
             def lose_local_receipt(**kwargs):
@@ -3095,6 +3105,7 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
             assert reloaded.status_code == 200, reloaded.text
             saved_receipt = reloaded.json()["operation"]
             assert saved_receipt["operation_id"] == prepared["operation_id"] and saved_receipt["stage"] == "COMPLETED"
+            assert "cleanup_blocker" not in saved_receipt
             assert saved_receipt["cleanup_progress"] == {"total":4, "deleted":2, "retained":2, "authorized_pending":0, "pending":0}
             assert "isolated-oss-object" not in reloaded.text and "shared-cache-file" not in reloaded.text
             assert client.get(status_url, params={"operation_id":prepared["operation_id"]}).json()["operation"] == saved_receipt

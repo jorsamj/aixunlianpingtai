@@ -412,7 +412,7 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
 
 @pytest.mark.parametrize("scenario", ["cleanup", "local-cas-conflict", "adapter-takeover", "scheduler", "missing-admission"])
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, scenario):
-    from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_cleanup import cleanup_blocker, cleanup_progress, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,
         retirement_preflight,
@@ -567,9 +567,22 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     assert len(receipts) == 1 and repository.algorithm_revision("a1") == revision + 1
     assert repository.read_one("a1")["current_version_id"] == "v2"
     assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
+    originals = dict(assets.live_states)
+    assets.live_states.update({"conversion-output":"SHARED", "isolated-oss-object":"SHARED"})
+    for _ in range(2):
+        with pytest.raises(PlatformError) as blocked:
+            execute_isolated_retirement_cleanup(retirement, {}, operation_id="svc-op", owner="successor",
+                                                token=next_token, asset_owner=assets)
+        assert blocked.value.code == "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN"
+    waiting = retirement.get_operation(operation_id="svc-op")
+    assert cleanup_blocker(waiting)["code"] == blocked.value.code
+    assert sum(row.get("event") == "isolated_asset_cleanup_blocked" for row in waiting["remote_receipts"]) == 1
+    assert not assets.calls
+    assets.live_states.update(originals)
     finished = execute_isolated_retirement_cleanup(retirement, {}, operation_id="svc-op", owner="successor",
                                                     token=next_token, asset_owner=assets)
     assert finished["stage"] == "COMPLETED"
+    assert cleanup_blocker(finished) is None
     assert retirement.active_operation(algorithm_id="a1") is None
     assert retirement.latest_operation(algorithm_id="a1") == finished
     assert retirement.latest_operation(algorithm_id="unrelated") is None

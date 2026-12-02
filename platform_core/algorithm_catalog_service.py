@@ -821,7 +821,7 @@ class AlgorithmCatalogService:
                                   include_latest: bool = False):
         """Read persisted operation status without exposing tokens or invoking an executor."""
         from .algorithm_repository import open_retirement_mutation_store
-        from .version_retirement_cleanup import cleanup_progress
+        from .version_retirement_cleanup import cleanup_blocker, cleanup_progress
 
         self.dependencies.authorize_business_file_project(project_id)
         catalog = self.dependencies.repository(project_id)
@@ -854,6 +854,9 @@ class AlgorithmCatalogService:
             progress = cleanup_progress(operation)
             if progress is not None:
                 projection["cleanup_progress"] = progress
+                blocker = cleanup_blocker(operation)
+                if blocker is not None:
+                    projection["cleanup_blocker"] = blocker
             projection["local_cas_conflict"] = (
                 operation["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT" or
                 (operation["stage"] == "LOCAL_SWITCH_PENDING" and

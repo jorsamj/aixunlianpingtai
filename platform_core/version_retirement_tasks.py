@@ -11,7 +11,7 @@ from filelock import FileLock
 from .errors import PlatformError
 from .task_runtime import TaskKind, TaskRecord, TaskStatus
 from .task_runtime.payload_publications import PayloadPublicationIdentity, VERSION_REF
-from .version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
+from .version_retirement_cleanup import CLEANUP_BLOCKERS, cleanup_progress, execute_isolated_retirement_cleanup
 from .version_retirement_service import execute_prepared_retirement
 from .version_retirement_store import ISOLATED_TASK_OWNER_PREFIX, PREPARE_CONTRACT, RECOVERABLE_EXECUTION_STAGES, _parse_ts
 
@@ -209,10 +209,7 @@ class IsolatedVersionRetirementHandler:
                     try:
                         operation = execute_isolated_retirement_cleanup(self.store, self.scope, **execution, asset_owner=self.asset_owner)
                     except PlatformError as error:
-                        if error.code not in {
-                            "RETIREMENT_CLEANUP_RESULT_UNKNOWN", "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN",
-                            "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN", "RETIREMENT_CLEANUP_RETENTION_UNPROVEN",
-                        }:
+                        if error.code not in CLEANUP_BLOCKERS:
                             raise
                         blocker = error.code
                         operation = self.store.get_operation(**self.scope, operation_id=operation_id)

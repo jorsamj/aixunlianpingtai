@@ -8,6 +8,7 @@ test('external retirement previews both operations and shows original CAS confli
   const requests: string[] = [];
   const receiptQueries: string[] = [];
   let completed = false;
+  let cleanupBlocked = false;
   await page.route('**/app/**', route => {
     const asset = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
     return route.fulfill({path:resolve('../static/vue-app', asset),
@@ -42,9 +43,11 @@ test('external retirement previews both operations and shows original CAS confli
     if (pathname === base + '/a/version-retirement/status') {
       receiptQueries.push(searchParams.toString());
       return route.fulfill({json:{project_id,algorithm_id,execution_enabled:false,
-        operation:{operation_id:'op-retire',stage:completed ? 'COMPLETED' : 'REMOTE_RETIRED_LOCAL_CONFLICT',retirement_version_id:'v5',
-          target_version_id:'v4',local_cas_conflict:!completed,expected_current_version_id:'v5',current_version_id:'v5',
+        operation:{operation_id:'op-retire',stage:completed ? 'COMPLETED' : cleanupBlocked ? 'ASSET_CLEANUP_PENDING' : 'REMOTE_RETIRED_LOCAL_CONFLICT',retirement_version_id:'v5',
+          target_version_id:'v4',local_cas_conflict:!completed && !cleanupBlocked,expected_current_version_id:'v5',current_version_id:'v5',
           expected_algorithm_revision:7,algorithm_revision:8,
+          ...(cleanupBlocked && !completed ? {cleanup_blocker:{code:'RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN',
+            message:'无法确认资产仍为独占引用'}} : {}),
           ...(completed ? {cleanup_progress:{total:4,deleted:2,retained:2,authorized_pending:0,pending:0}} : {})}}});
     }
     return route.fulfill({json:{ok:true,items:[]}});
@@ -70,10 +73,16 @@ test('external retirement previews both operations and shows original CAS confli
   await expect(dialog.getByText('待退役 v5 · 已查制品 1',{exact:true})).toBeVisible();
   await expect(dialog.getByRole('button',{name:'执行退役'})).toHaveCount(0);
   expect(requests).toEqual(['delete_version', 'rollback']);
+  cleanupBlocked = true;
+  await dialog.getByRole('button',{name:'查询退役状态'}).click();
+  await expect(dialog.getByText('无法确认资产仍为独占引用',{exact:false})).toBeVisible();
   completed = true;
   await page.reload();
   await expect(dialog.getByText('op-retire · 完成',{exact:true})).toBeVisible();
   await expect(dialog.getByText(/清理清单 4 · 已删除 2 · 已保留 2/)).toBeVisible();
+  await expect(dialog.getByText('无法确认资产仍为独占引用',{exact:false})).toHaveCount(0);
   await dialog.getByRole('button',{name:'查询退役状态'}).click();
-  await expect.poll(() => receiptQueries).toEqual(['include_latest=true','include_latest=true','operation_id=op-retire']);
+  await expect.poll(() => receiptQueries).toEqual([
+    'include_latest=true','operation_id=op-retire','include_latest=true','operation_id=op-retire',
+  ]);
 });
