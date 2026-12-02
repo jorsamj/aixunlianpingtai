@@ -30,6 +30,7 @@ on:
       - static/modules/model-artifact-runtime.js
       - static/modules/algorithm-list-runtime.js
       - tests/unit/test_external_algorithm_publish.py
+      - tests/unit/test_publish_retirement_guard.py
       - tests/unit/test_conversion_tasks.py
       - tests/unit/test_remote_execution_transport.py
       - tests/unit/test_algorithm_sql_store.py
@@ -75,6 +76,7 @@ on:
       - static/modules/model-artifact-runtime.js
       - static/modules/algorithm-list-runtime.js
       - tests/unit/test_external_algorithm_publish.py
+      - tests/unit/test_publish_retirement_guard.py
       - tests/unit/test_conversion_tasks.py
       - tests/unit/test_remote_execution_transport.py
       - tests/unit/test_algorithm_sql_store.py
@@ -108,6 +110,7 @@ jobs:
         run: |
           PYTHONPATH=. pytest -q --confcutdir=tests/unit \
             tests/unit/test_external_algorithm_publish.py \
+            tests/unit/test_publish_retirement_guard.py \
             tests/unit/test_algorithms.py \
             tests/unit/test_model_artifacts.py \
             tests/unit/test_model_artifact_external_imports.py \

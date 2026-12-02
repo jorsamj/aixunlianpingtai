@@ -666,6 +666,42 @@ class ExternalPublicationRepository:
             ).fetchone()
         return dict(row) if row else None
 
+    def _authority_db_path(self, project_id: str) -> Path:
+        # The publication store lives beside the project tree, never inside it.
+        return self.root.parent / "projects" / str(project_id) / "algorithms.sqlite3"
+
+    def _refuse_retired_version(
+        self, project_id: str, algorithm_id: str, version_id: str,
+    ) -> None:
+        """A retired version can never gain a new publication.
+
+        This reads the authority tombstone before any publication row or remote
+        call is made. It is a guard, not the reservation the full publish path
+        still needs; a missing/unreadable authority database leaves the existing
+        publication authority checks in charge rather than silently allowing a
+        retired identity.
+        """
+        path = self._authority_db_path(project_id)
+        if not path.is_file():
+            return
+        try:
+            with closing(sqlite3.connect(str(path), timeout=5.0)) as database:
+                row = database.execute(
+                    "SELECT state FROM version_retirement_tombstones "
+                    "WHERE project_id=? AND algorithm_id=? AND version_id=?",
+                    (str(project_id), str(algorithm_id), str(version_id)),
+                ).fetchone()
+        except sqlite3.Error:
+            return
+        if row is not None:
+            raise PlatformError(
+                "ALGORITHM_VERSION_RETIRED",
+                "版本已退役，禁止发布",
+                f"{version_id}:{row[0]}",
+                "退役身份不会被复用，也不会重新对外发布。",
+                409,
+            )
+
     def ensure_publication(
         self,
         *,
@@ -677,6 +713,7 @@ class ExternalPublicationRepository:
         provider_id = self._provider(provider)
         algorithm_id = str(algorithm.get("id") or "")
         version_id = str(version.get("id") or "")
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
         existing = self.publication(
             project_id, algorithm_id, version_id, provider=provider_id,
         )
@@ -909,6 +946,16 @@ class ExternalPublicationRepository:
     ) -> Dict[str, Any]:
         provider_id = self._provider(provider)
         artifact_id = str(artifact["artifact_id"])
+        with closing(self._connect()) as database:
+            owner = database.execute(
+                "SELECT project_id, algorithm_id, version_id "
+                "FROM external_version_publications WHERE publication_key=?",
+                (str(publication_key),),
+            ).fetchone()
+        if owner is not None:
+            self._refuse_retired_version(
+                owner["project_id"], owner["algorithm_id"], owner["version_id"],
+            )
         existing = self.artifact_publication(artifact_id, provider=provider_id)
         compute_platform_id = str(mapping.get("compute_platform_id") or "").strip()
         if (
