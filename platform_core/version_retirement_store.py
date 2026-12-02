@@ -179,13 +179,12 @@ class RetirementStore:
         return connection
 
     def ensure_ready(self) -> None:
+        # One shared schema module: the same DDL and the same incremental upgrade
+        # run whether the table set lives in this store or in the authority DB.
+        from .version_retirement_schema import ensure_schema
+
         with closing(self._connect()) as connection:
-            connection.executescript(_SQLITE_DDL)
-            connection.execute(
-                "INSERT INTO retirement_meta(name, value, updated_at) VALUES('d2_schema', ?, ?)"
-                " ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (SCHEMA_VERSION, self._now()),
-            )
+            ensure_schema(connection, now=self._now())
 
     def schema_version(self) -> str:
         with closing(self._connect()) as connection:

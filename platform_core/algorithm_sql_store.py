@@ -224,6 +224,16 @@ class AlgorithmSqlStore:
                         )
 
                     self._ensure_schema(conn)
+                    from datetime import datetime, timezone
+
+                    from .algorithm_retirement_bridge import ensure_authority_schema
+
+                    # A5: retirement tables and the per-algorithm revision
+                    # column live in this same database.
+                    ensure_authority_schema(
+                        conn,
+                        now=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                    )
                     migrated = self._meta(conn, "legacy_json_migrated") == "1"
                     count = int(
                         conn.execute("SELECT COUNT(*) FROM algorithms").fetchone()[0]
