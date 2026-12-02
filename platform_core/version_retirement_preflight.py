@@ -1,41 +1,64 @@
-"""Read-only retirement preflight for one algorithm version.
+"""Read-only retirement preflight for one algorithm version (D1).
 
-D1 scope: it produces an auditable plan and blockers only. It never writes a row,
-never creates a tombstone or lease, never touches OSS or the provider, and always
-reports ``execution_enabled = False`` - a passing preflight is not an execution
-grant. The HTTP 409 protection for external retirement stays in place.
+Contract in force:
+* A rollback may only target the **authoritative previous surviving version**
+  (V5 -> V4). Cross-version rollback is refused; an unusable previous version
+  blocks instead of being skipped.
+* The authoritative order comes from declared business version numbers only.
+  Display order, names, timestamps and inferred pointers never decide it.
+* The persisted ``current_version_id`` is the only CAS identity; an inferred
+  pointer is reported for diagnosis and explicitly marked as non-evidence.
+* No writes of any kind: no rows, files, tombstones, leases, provider or OSS
+  calls. ``execution_enabled`` is always False and the HTTP 409 protection stays.
 
-Product rule (user decision): a rollback may only target the *authoritative
-previous surviving version*. Cross-version rollback (V5 -> V3) is refused, and a
-previous version that exists but is not usable blocks instead of being skipped.
+Evidence that cannot be obtained is reported as UNKNOWN/BLOCKED. An empty list is
+never used to claim "there is no reference".
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .algorithms import _version_sort_key, is_trainable_version, resolve_current_version_id
+from .algorithms import is_trainable_version, resolve_current_version_id
 
 EXECUTION_DISABLED = False
 HTTP_409_PROTECTION_ACTIVE = True
 
+_VERSION_NUMBER = re.compile(r"^\d+(?:\.\d+)*$")
+_MAX_HASH_BYTES = 64 * 1024 * 1024
+_LOCAL_MODEL_SUFFIXES = {".pt", ".pth"}
+
+EXCLUSIVE = "EXCLUSIVE"
+SHARED = "SHARED"
+UNKNOWN = "UNKNOWN"
+
 
 @dataclass(frozen=True)
 class PreflightDependencies:
-    """Collaborators, resolved at use time so tests can inject isolated stores."""
+    """Collaborators, resolved at use time so tests inject isolated stores.
+
+    Optional callables that are not provided yield UNKNOWN evidence instead of a
+    silent "nothing found": missing evidence must never authorize deletion.
+    """
 
     read_algorithm: Callable[[str, str], Mapping[str, Any] | None]
     list_artifacts: Callable[[str, str, str], Sequence[Mapping[str, Any]]]
     active_references: Callable[[Mapping[str, Any], Mapping[str, Any]], Sequence[Mapping[str, Any]]]
     read_publication: Callable[[str, str, str], Mapping[str, Any] | None]
     now: Callable[[], str]
+    list_object_references: Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
+    list_frozen_task_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
+    list_incomplete_retirements: Callable[[str, str], Sequence[Mapping[str, Any]]] | None = None
+    list_cache_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
+    list_deployment_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
+    file_exists: Callable[[str], bool] | None = None
 
 
 def _blocker(code: str, message: str, detail: str = "") -> dict[str, str]:
-    return {"code": code, "message": message, "detail": detail}
-
-
-def _warning(code: str, message: str, detail: str = "") -> dict[str, str]:
     return {"code": code, "message": message, "detail": detail}
 
 
@@ -44,7 +67,6 @@ def _brief(version: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return None
     return {
         "version_id": str(version.get("id") or ""),
-        "version_name": str(version.get("version_name") or ""),
         "version_no": str(version.get("version_no") or version.get("external_version_no") or ""),
         "source_type": str(version.get("source_type") or ""),
         "model_origin": str(version.get("model_origin") or ""),
@@ -54,8 +76,73 @@ def _brief(version: Mapping[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _model_available(version: Mapping[str, Any]) -> tuple[bool, str]:
-    """Whether this version can serve as the rollback target base."""
+def _business_version_no(version: Mapping[str, Any]) -> str:
+    """The declared business number only. A display name is never a version."""
+    return str(version.get("version_no") or version.get("external_version_no") or "").strip()
+
+
+def _normalize_key(parts: tuple[int, ...]) -> tuple[int, ...]:
+    """Trailing zero segments carry no new business meaning (4.0 == 4.0.0)."""
+    values = list(parts)
+    while len(values) > 1 and values[-1] == 0:
+        values.pop()
+    return tuple(values)
+
+
+def _business_key(version: Mapping[str, Any]) -> tuple[str, tuple[int, ...] | None, str]:
+    raw = _business_version_no(version)
+    if not raw:
+        return "missing", None, "VERSION_NUMBER_MISSING"
+    if not _VERSION_NUMBER.match(raw):
+        return "unparseable", None, "VERSION_NUMBER_UNPARSEABLE"
+    return "ok", _normalize_key(tuple(int(part) for part in raw.split("."))), ""
+
+
+def _authoritative_order(
+    versions: Sequence[Mapping[str, Any]],
+) -> tuple[list[Mapping[str, Any]], list[dict[str, str]]]:
+    """Descending order by declared business number; ambiguity fails closed."""
+    blockers: list[dict[str, str]] = []
+    parsed: list[tuple[tuple[int, ...], Mapping[str, Any], str]] = []
+    seen: dict[tuple[int, ...], list[str]] = {}
+    unparseable: list[str] = []
+    for version in versions:
+        status, key, code = _business_key(version)
+        if status != "ok" or key is None:
+            unparseable.append(f"{version.get('id') or ''}:{code}")
+            continue
+        seen.setdefault(key, []).append(str(version.get("id") or ""))
+        parsed.append((key, version, _business_version_no(version)))
+    duplicates: list[str] = []
+    for key, ids in seen.items():
+        if len(ids) > 1:
+            duplicates.append(f"{'.'.join(map(str, key))}:{','.join(ids)}")
+    if unparseable:
+        blockers.append(_blocker(
+            "VERSION_NUMBER_INVALID", "存在缺失或无法解析的业务版本号", ",".join(unparseable[:10]),
+        ))
+    if duplicates:
+        blockers.append(_blocker(
+            "VERSION_NUMBER_DUPLICATE", "业务版本号重复，权威顺序不唯一", ",".join(duplicates[:10]),
+        ))
+    ordered = [item[1] for item in sorted(parsed, key=lambda item: item[0], reverse=True)]
+    return ordered, blockers
+
+
+def _hash_matches(path: Path, expected_sha: str) -> bool:
+    if path.stat().st_size > _MAX_HASH_BYTES:
+        return False
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == expected_sha
+
+
+def _model_available(
+    version: Mapping[str, Any], *, file_exists: Callable[[str], bool] = os.path.isfile,
+) -> tuple[bool, str]:
+    """Rollback target must really be usable, not merely marked trainable."""
     external = (
         str(version.get("model_origin") or "") == "external_import"
         or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
@@ -63,18 +150,56 @@ def _model_available(version: Mapping[str, Any]) -> tuple[bool, str]:
     if external:
         if version.get("pretrained_ready") is not True:
             return False, "EXTERNAL_PT_NOT_READY"
-        if len(str(version.get("pretrained_sha256") or "")) != 64:
+        sha = str(version.get("pretrained_sha256") or "")
+        size = int(version.get("pretrained_size_bytes") or 0)
+        if len(sha) != 64 or size <= 0:
             return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
-        if int(version.get("pretrained_size_bytes") or 0) <= 0:
-            return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+        path = str(version.get("stored_path") or version.get("pretrained_path") or "")
+        if path and file_exists(path):
+            local = Path(path)
+            if local.stat().st_size != size:
+                return False, "EXTERNAL_PT_SIZE_MISMATCH"
+            if not _hash_matches(local, sha):
+                return False, "EXTERNAL_PT_DIGEST_MISMATCH"
         return True, ""
     if not is_trainable_version(version, str(version.get("framework") or "ultralytics")):
         return False, "VERSION_NOT_TRAINABLE"
+    path = str(version.get("stored_path") or "")
+    if not path or not file_exists(path):
+        return False, "LOCAL_MODEL_FILE_MISSING"
+    local = Path(path)
+    if local.suffix.lower() not in _LOCAL_MODEL_SUFFIXES:
+        return False, "LOCAL_MODEL_FORMAT_UNSUPPORTED"
+    if local.stat().st_size <= 0:
+        return False, "LOCAL_MODEL_EMPTY"
     return True, ""
 
 
-def _ordered_surviving(versions: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return sorted(versions, key=_version_sort_key, reverse=True)
+def _classify_object(
+    artifact: Mapping[str, Any],
+    references: Sequence[Mapping[str, Any]] | None,
+    *,
+    failed: bool,
+) -> dict[str, Any]:
+    identity = {
+        "storage_source_id": str(artifact.get("storage_source_id") or ""),
+        "bucket": str(artifact.get("bucket") or ""),
+        "object_key": str(artifact.get("object_key") or ""),
+    }
+    if not all(identity.values()):
+        return {**identity, "state": UNKNOWN, "reason": "OBJECT_IDENTITY_INCOMPLETE"}
+    if failed or references is None:
+        return {**identity, "state": UNKNOWN, "reason": "REFERENCE_EVIDENCE_UNAVAILABLE"}
+    others = [
+        row for row in references
+        if str(row.get("artifact_id") or "") != str(artifact.get("artifact_id") or "")
+        and str(row.get("storage_source_id") or "") == identity["storage_source_id"]
+        and str(row.get("bucket") or "") == identity["bucket"]
+        and str(row.get("object_key") or "") == identity["object_key"]
+    ]
+    if others:
+        return {**identity, "state": SHARED, "references": [dict(row) for row in others]}
+    return {**identity, "state": EXCLUSIVE, "references": []}
 
 
 def retirement_preflight(
@@ -82,79 +207,92 @@ def retirement_preflight(
     project_id: str,
     algorithm_id: str,
     action: str,
-    expected_current_version_id: str,
+    expected_current_version_id: str = "",
     target_version_id: str = "",
     retirement_version_id: str = "",
+    mode: str = "confirmed",
     dependencies: PreflightDependencies,
 ) -> dict[str, Any]:
-    """Return the read-only retirement plan, blockers and evidence.
-
-    ``action`` is ``rollback`` (retire the current version, return to the previous
-    one) or ``delete_version`` (retire one explicit non-current version).
-    """
+    """Return the read-only retirement plan, blockers and evidence."""
     action = str(action or "").strip().lower()
-    blockers: list[dict[str, str]] = []
-    warnings: list[dict[str, str]] = []
+    mode = str(mode or "confirmed").strip().lower()
     if action not in {"rollback", "delete_version"}:
         raise ValueError("action must be rollback or delete_version")
+    if mode not in {"confirmed", "discovery"}:
+        raise ValueError("mode must be confirmed or discovery")
 
+    blockers: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     algorithm = dependencies.read_algorithm(str(project_id), str(algorithm_id))
     if not isinstance(algorithm, Mapping):
         return {
-            "ok": False,
-            "execution_enabled": EXECUTION_DISABLED,
+            "ok": False, "mode": mode, "execution_enabled": EXECUTION_DISABLED,
             "http_409_protection": HTTP_409_PROTECTION_ACTIVE,
             "blockers": [_blocker("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id))],
-            "warnings": warnings,
-            "evidence_complete": False,
-            "checked_at": dependencies.now(),
+            "warnings": [], "evidence_complete": False, "checked_at": dependencies.now(),
         }
+    if str(algorithm.get("id") or "") != str(algorithm_id):
+        blockers.append(_blocker(
+            "ALGORITHM_ID_MISMATCH", "返回的算法身份与请求不一致", str(algorithm.get("id") or ""),
+        ))
 
     versions = [dict(row) for row in algorithm.get("versions") or [] if isinstance(row, Mapping)]
+    ids = [str(row.get("id") or "").strip() for row in versions]
+    if any(not value for value in ids):
+        blockers.append(_blocker("VERSION_RECORD_INVALID", "存在缺少 ID 的版本记录", ""))
+    if len(set(ids)) != len(ids):
+        blockers.append(_blocker("VERSION_RECORD_DUPLICATE", "版本 ID 重复", ""))
     by_id = {str(row.get("id") or ""): row for row in versions}
+
     persisted_current = str(algorithm.get("current_version_id") or "").strip()
     try:
         inferred_current = str(resolve_current_version_id(algorithm) or "").strip()
     except Exception:
         inferred_current = ""
+    if persisted_current != inferred_current:
+        warnings.append({
+            "code": "PERSISTED_CURRENT_DIFFERS_FROM_INFERRED",
+            "message": "持久化指针与只读推断不一致；推断值不参与 CAS",
+            "detail": f"persisted={persisted_current or '<none>'}; inferred={inferred_current or '<none>'}",
+        })
 
+    ordered, order_blockers = _authoritative_order(versions)
+    blockers.extend(order_blockers)
+
+    confirmed = mode == "confirmed"
+    requested_target = str(target_version_id or "").strip()
+    requested_retirement = str(retirement_version_id or "").strip()
+    if confirmed:
+        if not str(expected_current_version_id or "").strip():
+            blockers.append(_blocker(
+                "REQUEST_IDENTITY_INCOMPLETE", "已确认预检必须提供 expected_current_version_id", "",
+            ))
+        if action == "rollback" and not requested_target:
+            blockers.append(_blocker(
+                "REQUEST_IDENTITY_INCOMPLETE", "已确认回退必须提供 target_version_id", "",
+            ))
+        if action == "delete_version" and not requested_retirement:
+            blockers.append(_blocker(
+                "REQUEST_IDENTITY_INCOMPLETE", "直接删除必须明确 retirement_version_id", "",
+            ))
+    if expected_current_version_id and expected_current_version_id != persisted_current:
+        blockers.append(_blocker(
+            "EXPECTED_CURRENT_MISMATCH", "请求的当前版本与数据库持久化指针不一致",
+            f"expected={expected_current_version_id or '<empty>'}; persisted={persisted_current or '<empty>'}",
+        ))
     if not persisted_current:
         blockers.append(_blocker(
-            "PERSISTED_CURRENT_MISSING",
-            "算法没有持久化的当前版本指针",
-            "D1 只读预检不得用推断指针授权退役",
+            "PERSISTED_CURRENT_MISSING", "算法没有持久化的当前版本指针",
+            "只读预检不得用推断指针授权退役",
         ))
     elif persisted_current not in by_id:
         blockers.append(_blocker(
             "PERSISTED_CURRENT_INVALID", "当前版本指针指向不存在的版本", persisted_current,
         ))
-    if expected_current_version_id and expected_current_version_id != persisted_current:
-        blockers.append(_blocker(
-            "EXPECTED_CURRENT_MISMATCH",
-            "请求的当前版本与数据库持久化指针不一致",
-            f"expected={expected_current_version_id or '<empty>'}; persisted={persisted_current or '<empty>'}",
-        ))
-
-    ordered = _ordered_surviving(versions)
-    keys = [_version_sort_key(row) for row in versions]
-    unorderable = [
-        str(row.get("id") or "") for row, key in zip(versions, keys) if key[0] == 0
-    ]
-    duplicates = sorted({
-        str(versions[index].get("id") or "")
-        for index in range(len(keys))
-        for other in range(index + 1, len(keys))
-        if keys[index] == keys[other]
-    })
-    if (unorderable or duplicates) and action == "rollback":
-        blockers.append(_blocker(
-            "VERSION_ORDER_UNKNOWN",
-            "版本业务顺序存在歧义，不能判定上一版本",
-            ",".join((unorderable + duplicates)[:10]),
-        ))
 
     current_row = by_id.get(persisted_current)
     previous_row: Mapping[str, Any] | None = None
+    previous_available = False
     if action == "rollback" and persisted_current in by_id:
         position = next(
             (index for index, row in enumerate(ordered) if str(row.get("id") or "") == persisted_current),
@@ -171,122 +309,204 @@ def retirement_preflight(
                 "NO_PREVIOUS_VERSION", "没有可回退的上一相邻存续版本", persisted_current,
             ))
         else:
-            requested = str(target_version_id or "").strip()
             previous_id = str(previous_row.get("id") or "")
-            if requested and requested != previous_id:
+            if requested_target and requested_target != previous_id:
                 blockers.append(_blocker(
-                    "CROSS_VERSION_ROLLBACK_FORBIDDEN",
-                    "只允许回退到上一相邻存续版本",
-                    f"requested={requested}; allowed={previous_id}",
+                    "CROSS_VERSION_ROLLBACK_FORBIDDEN", "只允许回退到上一相邻存续版本",
+                    f"requested={requested_target}; allowed={previous_id}",
                 ))
-            available, reason = _model_available(previous_row)
+            available, reason = _model_available(
+                previous_row,
+                file_exists=dependencies.file_exists or os.path.isfile,
+            )
+            previous_available = available
             if not available:
                 blockers.append(_blocker(
-                    "PREVIOUS_VERSION_UNAVAILABLE",
-                    "上一相邻存续版本不可用，且不得跳过它回退到更早版本",
+                    "PREVIOUS_VERSION_UNAVAILABLE", "上一相邻存续版本不可用，不得跳过它回退",
                     reason,
                 ))
-    else:
-        requested_retirement = str(retirement_version_id or target_version_id or "").strip()
-        if not requested_retirement:
+    elif confirmed and requested_retirement:
+        if requested_retirement == persisted_current:
             blockers.append(_blocker(
-                "RETIREMENT_VERSION_REQUIRED", "直接删除必须明确指定被退役版本", "",
-            ))
-        elif requested_retirement == persisted_current:
-            blockers.append(_blocker(
-                "CURRENT_VERSION_DELETE_FORBIDDEN",
-                "不能直接删除当前版本",
+                "CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本",
                 "请先回退到上一相邻存续版本",
             ))
         retirement_row = by_id.get(requested_retirement)
-        if requested_retirement and retirement_row is None:
+        if retirement_row is None:
             blockers.append(_blocker(
                 "RETIREMENT_VERSION_NOT_FOUND", "被退役版本不存在", requested_retirement,
             ))
+    elif requested_retirement:
+        retirement_row = by_id.get(requested_retirement)
 
     artifacts: list[Mapping[str, Any]] = []
     references: list[Mapping[str, Any]] = []
     publication: Mapping[str, Any] | None = None
     evidence_complete = True
     retired_id = str((retirement_row or {}).get("id") or "")
+
+    def probe(fn, code: str, what: str):
+        nonlocal evidence_complete
+        if fn is None:
+            # No adapter is not "no references": the evidence was never obtained.
+            evidence_complete = False
+            blockers.append(_blocker(code, f"{what}（未提供证据适配器）", ""))
+            return None
+        try:
+            return list(fn())
+        except Exception as error:  # noqa: BLE001 - any failure is missing evidence
+            evidence_complete = False
+            blockers.append(_blocker(code, what, str(error)[:200]))
+            return None
+
     if retirement_row is not None:
         try:
             artifacts = list(dependencies.list_artifacts(str(project_id), str(algorithm_id), retired_id))
         except Exception as error:
             evidence_complete = False
-            blockers.append(_blocker(
-                "ASSET_EVIDENCE_UNAVAILABLE", "资产证据查询失败，不能当作无资产", str(error)[:200],
-            ))
+            blockers.append(_blocker("ASSET_EVIDENCE_UNAVAILABLE", "资产证据查询失败", str(error)[:200]))
         try:
             references = list(dependencies.active_references(algorithm, retirement_row))
         except Exception as error:
             evidence_complete = False
-            blockers.append(_blocker(
-                "REFERENCE_EVIDENCE_UNAVAILABLE", "引用证据查询失败，不能当作无引用", str(error)[:200],
-            ))
+            blockers.append(_blocker("REFERENCE_EVIDENCE_UNAVAILABLE", "引用证据查询失败", str(error)[:200]))
         if references:
             blockers.append(_blocker(
-                "VERSION_IN_USE", "版本仍被活动业务引用", ",".join(
-                    str(item.get("reason") or item.get("id") or "") for item in references[:5]
-                ),
+                "VERSION_IN_USE", "版本仍被活动业务引用",
+                ",".join(str(item.get("reason") or item.get("id") or "") for item in references[:5]),
             ))
         try:
             publication = dependencies.read_publication(str(project_id), str(algorithm_id), retired_id)
         except Exception as error:
             evidence_complete = False
-            blockers.append(_blocker(
-                "PUBLICATION_EVIDENCE_UNAVAILABLE", "发布映射查询失败", str(error)[:200],
-            ))
+            blockers.append(_blocker("PUBLICATION_EVIDENCE_UNAVAILABLE", "发布映射查询失败", str(error)[:200]))
+        frozen = probe(
+            (lambda: dependencies.list_frozen_task_references(str(project_id), retirement_row))
+            if dependencies.list_frozen_task_references else None,
+            "FROZEN_REFERENCE_UNAVAILABLE", "冻结任务引用查询失败",
+        )
+        if frozen:
+            blockers.append(_blocker("VERSION_FROZEN_BY_TASK", "版本被冻结任务引用",
+                                     ",".join(str(item.get("id") or "") for item in frozen[:5])))
+        incomplete = probe(
+            (lambda: dependencies.list_incomplete_retirements(str(project_id), str(algorithm_id)))
+            if dependencies.list_incomplete_retirements else None,
+            "RETIREMENT_OPERATION_PROBE_UNAVAILABLE", "未完成退役操作查询失败",
+        )
+        if incomplete:
+            blockers.append(_blocker("RETIREMENT_ALREADY_IN_PROGRESS", "存在未完成的退役操作",
+                                     ",".join(str(item.get("operation_id") or "") for item in incomplete[:5])))
+        deployment = probe(
+            (lambda: dependencies.list_deployment_references(str(project_id), retirement_row))
+            if dependencies.list_deployment_references else None,
+            "DEPLOYMENT_REFERENCE_UNAVAILABLE", "部署引用查询失败",
+        )
+        if deployment:
+            blockers.append(_blocker("VERSION_DEPLOYED", "版本仍被线上部署引用",
+                                     ",".join(str(item.get("id") or "") for item in deployment[:5])))
 
-    external_version_id = str((publication or {}).get("external_algo_version_id") or "").strip()
-    provider = " ".join([
+    provider_text = " ".join([
         str(algorithm.get("source_type") or ""),
         str((retirement_row or {}).get("source_type") or ""),
         str((retirement_row or {}).get("model_origin") or ""),
     ]).upper()
     external_retirement = bool(
-        external_version_id
-        or (retirement_row or {}).get("external_version_id")
-        or "EXTERNAL" in provider
+        (retirement_row or {}).get("external_version_id") or "EXTERNAL" in provider_text
     )
-    if retirement_row is not None and external_retirement and not external_version_id:
-        evidence_complete = False
-        blockers.append(_blocker(
-            "REMOTE_IDENTITY_MISSING",
-            "外部版本缺少可证明的新畅联版本映射，不能生成远端删除计划",
-            retired_id,
-        ))
-    weight_ids: list[str] = []
-    for weight in (retirement_row or {}).get("external_weights") or []:
-        if isinstance(weight, Mapping) and str(weight.get("weight_id") or "").strip():
-            weight_ids.append(str(weight.get("weight_id")))
-    artifact_ids = [str(row.get("artifact_id") or "") for row in artifacts]
-    object_keys = [str(row.get("object_key") or "") for row in artifacts if str(row.get("object_key") or "").strip()]
-    shared_objects: list[dict[str, str]] = []
-    seen_objects = set(object_keys)
-    for row in artifacts:
-        storage = str(row.get("storage_source_id") or "").strip()
-        key = str(row.get("object_key") or "").strip()
-        if not storage or not key:
+    publication_external = str((publication or {}).get("external_algo_version_id") or "").strip()
+    version_external = str((retirement_row or {}).get("external_version_id") or "").strip()
+    external_state = "NOT_APPLICABLE"
+    if external_retirement:
+        if not publication_external or not version_external:
+            external_state = "MISSING"
             evidence_complete = False
             blockers.append(_blocker(
-                "ARTIFACT_OWNERSHIP_UNPROVEN",
-                "存在无法证明归属的资产记录，物理删除必须保留",
-                str(row.get("artifact_id") or ""),
+                "REMOTE_IDENTITY_MISSING", "外部版本缺少可证明的新畅联版本映射",
+                f"publication={publication_external or '<none>'}; version={version_external or '<none>'}",
             ))
-            continue
-        if key in seen_objects:
-            shared_objects.append({"object_key": key, "storage_source_id": storage})
+        elif publication_external != version_external:
+            external_state = "CONFLICT"
+            evidence_complete = False
+            blockers.append(_blocker(
+                "REMOTE_IDENTITY_CONFLICT", "发布映射与版本记录的新畅联版本 ID 不一致",
+                f"publication={publication_external}; version={version_external}",
+            ))
+        else:
+            external_state = "CONFIRMED"
+        published_product = str((publication or {}).get("external_product_id") or "").strip()
+        algorithm_product = str(algorithm.get("external_product_id") or "").strip()
+        if publication and published_product and algorithm_product and published_product != algorithm_product:
+            external_state = "CONFLICT"
+            blockers.append(_blocker(
+                "REMOTE_PRODUCT_CONFLICT", "发布映射的 product 与算法不一致", published_product,
+            ))
+        weight_ids: list[str] = []
+        for weight in (retirement_row or {}).get("external_weights") or []:
+            if not isinstance(weight, Mapping):
+                continue
+            weight_id = str(weight.get("weight_id") or "").strip()
+            owner = str(weight.get("external_version_id") or weight.get("algo_version_id") or "").strip()
+            if not weight_id:
+                continue
+            if owner and version_external and owner != version_external:
+                blockers.append(_blocker(
+                    "REMOTE_WEIGHT_OWNERSHIP_CONFLICT", "Weight 不属于该外部版本",
+                    f"{weight_id} -> {owner}",
+                ))
+                external_state = "CONFLICT"
+                continue
+            weight_ids.append(weight_id)
+    else:
+        weight_ids = []
+
+    object_evidence: list[dict[str, Any]] = []
+    shared_objects: list[dict[str, Any]] = []
+    exclusive_objects: list[dict[str, Any]] = []
+    unknown_objects: list[dict[str, Any]] = []
+    for artifact in artifacts:
+        rows = None
+        failed = False
+        if dependencies.list_object_references is not None:
+            try:
+                rows = list(dependencies.list_object_references(artifact))
+            except Exception:
+                failed = True
+        classification = _classify_object(artifact, rows, failed=failed)
+        object_evidence.append({**classification, "artifact_id": str(artifact.get("artifact_id") or "")})
+        if classification["state"] == SHARED:
+            shared_objects.append(classification)
+        elif classification["state"] == EXCLUSIVE:
+            exclusive_objects.append(classification)
+        else:
+            unknown_objects.append(classification)
+    if unknown_objects:
+        evidence_complete = False
+        blockers.append(_blocker(
+            "OBJECT_REFERENCE_UNKNOWN", "存在无法证明引用关系的对象，禁止计入可清理资产",
+            ",".join(item.get("object_key") or item.get("reason") or "" for item in unknown_objects[:5]),
+        ))
+    if any(not (row.get("storage_source_id") and row.get("object_key")) for row in artifacts):
+        evidence_complete = False
+        blockers.append(_blocker(
+            "ARTIFACT_OWNERSHIP_UNPROVEN", "存在无法证明归属的资产记录", "",
+        ))
+
+    cache_references = probe(
+        (lambda: dependencies.list_cache_references(str(project_id), retirement_row))
+        if dependencies.list_cache_references else None,
+        "CACHE_EVIDENCE_UNAVAILABLE", "下载缓存引用查询失败",
+    )
 
     status_409 = {
         "protection": "active",
         "code": "EXTERNAL_VERSION_RETIREMENT_DISABLED",
         "scope": "EXTERNAL + CHANG_LIAN version delete/rollback",
     }
-    requested_target = str(target_version_id or "").strip()
-    authoritative_previous = _brief(previous_row)
+    artifact_ids = [str(row.get("artifact_id") or "") for row in artifacts]
+    passed = bool(retirement_row is not None and evidence_complete and not blockers)
     return {
         "ok": True,
+        "mode": mode,
         "execution_enabled": EXECUTION_DISABLED,
         "http_409_protection": HTTP_409_PROTECTION_ACTIVE,
         "http_409": status_409,
@@ -302,35 +522,41 @@ def retirement_preflight(
         "persisted_current_version_id": persisted_current,
         "inferred_current_version_id": inferred_current,
         "inferred_current_is_not_cas_evidence": True,
+        "requested_expected_current_version_id": str(expected_current_version_id or ""),
         "requested_target_version_id": requested_target,
+        "requested_retirement_version_id": requested_retirement,
         "authoritative_previous_version_id": str((previous_row or {}).get("id") or ""),
-        "authoritative_previous_version": authoritative_previous,
+        "authoritative_previous_version": _brief(previous_row),
+        "previous_version_available": previous_available,
         "rollback_target_is_previous": bool(
             previous_row is not None and requested_target
             and requested_target == str(previous_row.get("id") or "")
         ),
         "retirement_version_id": retired_id,
         "retirement_version": _brief(retirement_row),
-        "retirement_external_version_id": external_version_id,
-        "external_weight_ids": weight_ids,
+        "external_identity_state": external_state,
+        "retirement_external_version_id": publication_external or version_external,
+        "external_weight_ids": weight_ids if external_retirement else [],
         "artifact_count": len(artifacts),
         "artifact_ids": artifact_ids,
-        "object_keys": object_keys,
+        "object_evidence": object_evidence,
         "shared_object_evidence": shared_objects,
+        "exclusive_object_evidence": exclusive_objects,
+        "unknown_object_evidence": unknown_objects,
+        "cache_references": cache_references if cache_references is not None else [],
+        "cache_reference_state": UNKNOWN if cache_references is None else ("NONE" if not cache_references else "REFERENCED"),
         "active_references": [dict(item) for item in references],
         "evidence_complete": bool(evidence_complete),
         "blockers": blockers,
         "warnings": warnings,
-        "preflight_passed": bool(
-            retirement_row is not None and evidence_complete and not blockers
-        ),
+        "preflight_passed": passed,
         "plan_summary": {
             "will_retire_local_version_id": retired_id,
-            "will_retire_external_version_id": external_version_id,
-            "will_retire_external_weight_ids": weight_ids,
-            "will_clean_artifacts": len(artifact_ids),
+            "will_retire_external_version_id": publication_external if external_retirement else "",
+            "will_retire_external_weight_ids": weight_ids if external_retirement else [],
+            "will_clean_exclusive_objects": len(exclusive_objects),
             "will_switch_current_to": str((previous_row or {}).get("id") or "") if action == "rollback" else "",
-            "delete_remote": action == "rollback" and bool(external_version_id),
-            "note": "只读计划；本阶段不执行任何删除，execution_enabled=false",
+            "delete_remote": action == "rollback" and external_state == "CONFIRMED",
+            "note": "只读计划；execution_enabled=false，不执行任何删除",
         },
     }
