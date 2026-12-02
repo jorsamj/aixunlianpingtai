@@ -125,6 +125,17 @@ def test_version_numeric_admission_uses_durable_task_and_retirement_authority(mo
         return
 
     preflight = _preflight(catalog)
+    create = tasks.create
+
+    def check_freeze_before_create(record):
+        assert artifacts.read_json(record.task_id, record.payload_ref)["version_id"] == "v5"
+        assert tasks.get(record.task_id) is None
+        during = _preflight(catalog)
+        assert during["preflight_passed"] is False
+        assert during["reservation_watermark"]["unresolved"] == 1
+        return create(record)
+
+    monkeypatch.setattr(tasks, "create", check_freeze_before_create)
     result = service.v39_create_numeric_validation("p1", "j1", [_image()], request_id="retire-visible")
     task = tasks.get(result["id"])
     request = artifacts.read_json(task.task_id, task.payload_ref)
@@ -137,13 +148,15 @@ def test_version_numeric_admission_uses_durable_task_and_retirement_authority(mo
     with pytest.raises(PlatformError) as conflict:
         prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="retire")
     assert conflict.value.code == "RETIREMENT_RESERVATION_WATERMARK_CHANGED"
-    fresh = _preflight(
-        catalog,
-        active_references=lambda algorithm, version: api._algorithm_catalog_service()
-        ._algorithm_version_active_references("p1", algorithm, version),
-    )
+    def active_references(algorithm, version):
+        return api._algorithm_catalog_service()._algorithm_version_active_references("p1", algorithm, version)
+
+    fresh = _preflight(catalog, active_references=active_references)
     assert fresh["preflight_passed"] is False
     assert any(reference["id"] == task.task_id for reference in fresh["active_references"])
+    assert tasks.request_cancel(task.task_id).status.value == "CANCELLED"
+    after_cancel = _preflight(catalog, active_references=active_references)
+    assert after_cancel["preflight_passed"] is True, after_cancel["blockers"]
 
 
 def test_conflicting_idempotency_receipt_returns_409_and_preserves_existing_task(monkeypatch, tmp_path):

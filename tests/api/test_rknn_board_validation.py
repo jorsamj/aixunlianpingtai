@@ -170,6 +170,7 @@ def test_rknn_hardware_test_creates_agent_only_deployment_task(
 @pytest.mark.parametrize("interruption", [None, "after_freeze", "after_task_commit"])
 def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_claim(client, seeded_project, monkeypatch, interruption):
     import uuid
+    from platform_core import version_retirement_store
     from platform_core.algorithm_repository import open_retirement_mutation_store
     from platform_core.algorithms import attach_version
 
@@ -203,6 +204,8 @@ def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_cl
     lookup = base + "/by-request/" + identity["request_id"]
     assert client.get(lookup).status_code == 404
     files = {"file": ("verify.jpg", upload, "image/jpeg")}
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(version_retirement_store, "utc_now", lambda: stamp)
     if interruption:
         tasks = app_module.shared_task_repository()
         create = tasks.create
@@ -219,6 +222,8 @@ def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_cl
         active, = retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
         assert active["state"] == "ACTIVE"
         assert len(transport.calls) == 1
+        if interruption == "after_task_commit":
+            stamp = "2026-12-02T02:00:00+00:00"
     first = client.post(base, data=identity, files=files)
     assert first.status_code == 202, first.text
     task_id = first.json()["task_id"]

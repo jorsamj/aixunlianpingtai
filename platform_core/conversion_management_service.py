@@ -525,10 +525,12 @@ class ConversionManagementService:
                 raise RuntimeError(f"ZIP 包含非法路径：{member.filename}")
         zf.extractall(dst)
 
-    def _sync_remote_deploy_job(self, project_id: str, job_id: str):
+    def _sync_remote_deploy_job(self, project_id: str, job_id: str, admission=None):
         jd=self._deploy_job_dir(project_id,job_id); jf=jd/"job.json"; job=self.dependencies.read_json(jf,{})
         resource=self.dependencies._deploy_resource_by_id(str(job.get("resource_id") or "")); base=str(resource.get("base_url") or "").rstrip("/"); key=str(resource.get("api_key") or "")
         try:
+            if admission is None and all(self.dependencies._deploy_job_version_identity(job)):
+                raise HTTPException(409, detail="版本转换缺少原远端发送预约")
             source_raw = str(job.get("source_path") or "").strip()
             source = Path(source_raw) if source_raw else None
             if source is None or not source.is_file():
@@ -551,12 +553,18 @@ class ConversionManagementService:
                         if p.is_file(): zf.write(p,p.relative_to(cal_dir))
                 files["calibration_zip"]=(cal_zip.name,cal_zip.open("rb"),"application/zip")
             job.update({"status":"running","stage":"上传到转换服务器","progress":5,"message":"正在上传源模型","updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
-            r=requests.post(base+"/api/deploy/convert",headers={"X-API-Key":key},files=files,data={"target":job.get("target"),"params_json":json.dumps(params,ensure_ascii=False),"source_trace_json":json.dumps(job.get("source_trace") or {},ensure_ascii=False)},timeout=600)
-            for v in files.values():
-                try:v[1].close()
-                except:pass
+            try:
+                if admission is not None:
+                    self._record_conversion_effect(admission, "remote-send", job_id)
+                r=requests.post(base+"/api/deploy/convert",headers={"X-API-Key":key},files=files,data={"target":job.get("target"),"params_json":json.dumps(params,ensure_ascii=False),"source_trace_json":json.dumps(job.get("source_trace") or {},ensure_ascii=False)},timeout=600)
+            finally:
+                for v in files.values():
+                    try:v[1].close()
+                    except OSError:pass
             if not r.ok: raise RuntimeError(f"远程创建任务失败 HTTP {r.status_code}: {r.text[:1000]}")
             rid=r.json().get("job_id"); job["remote_job_id"]=rid; job["stage"]="远程转换中"; job["progress"]=8;self.dependencies._write_job_json(jf,job)
+            if not rid:
+                raise RuntimeError("远端转换请求未返回任务 ID")
             while True:
                 cur=self.dependencies.read_json(jf,{})
                 if cur.get("cancel_requested"):
@@ -582,7 +590,7 @@ class ConversionManagementService:
                 outputs=[]
                 for p in ad.rglob("*"):
                     if p.is_file():
-                        outputs.append({"name":p.name,"path":str(p),"rel":str(p.relative_to(jd)),
+                        outputs.append({"name":p.name,"path":str(p),"rel":p.relative_to(jd).as_posix(),
                                         "size_mb":round(p.stat().st_size/1024/1024,3),
                                         "size_bytes":p.stat().st_size,"sha256":sha256_file(p)})
                 # Local receipt has an explicit timezone and is not a fabricated
@@ -597,6 +605,12 @@ class ConversionManagementService:
                 request_external_auto_publish_for_conversion_if_enabled(
                     data_dir=self.dependencies.DATA_DIR(), project_id=project_id, conversion_job=cur,
                 )
+            if admission is not None and remote.get("status") in {"done", "failed", "stopped"}:
+                receipt = self.dependencies.read_json(jf, {})
+                if receipt.get("remote_job_id") == rid and receipt.get("status") == remote.get("status"):
+                    proof = {"remote_job_id": rid, "remote_status": remote["status"]}
+                    self._record_conversion_effect(admission, "remote-send", job_id, observation=proof)
+                    self._finish_conversion_admission(admission, job_id, proof)
         except Exception as e:
             cur=self.dependencies.read_json(jf,job);cur.update(status="failed",stage="转换失败",message=str(e),error=str(e),finished_at=self.dependencies.now_iso(),updated_at=self.dependencies.now_iso());self.dependencies._write_job_json(jf,cur)
             with (jd/"convert.log").open("a",encoding="utf-8",errors="ignore") as f:f.write(f"\n[{self.dependencies.now_iso()}] 远程转换失败：{e}\n")
@@ -620,6 +634,7 @@ class ConversionManagementService:
                             previous.get("request_id") != payload.request_id or
                             previous.get("request_identity") != self._deploy_request_identity(payload)):
                         raise HTTPException(status_code=409, detail="转换请求 ID 已绑定不同内容，不可重复提交")
+                    self._reconcile_conversion_admission(project_id, previous)
                     return {"ok": True, "job": self._read_deploy_job(project_id, job_id), "idempotent": True}
                 if job_path.exists():
                     # A crash may leave source/calibration files without a durable
@@ -642,6 +657,104 @@ class ConversionManagementService:
         canonical = payload.model_dump(mode="json", exclude={"request_id"})
         return hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True,
             separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def _begin_conversion_admission(self, project_id, source, job_id, digest):
+        from .algorithm_repository import open_retirement_mutation_store
+
+        algorithm_id, version_id = (str(source.get(field) or "") for field in ("algorithm_id", "version_id"))
+        if not (algorithm_id and version_id):
+            return None
+        path = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
+        retirement, scope = open_retirement_mutation_store(path)
+        owner = f"conversion-admission:{job_id}"
+        if any(row["owner"] == owner for row in retirement.reservation_list(
+            **scope, algorithm_id=algorithm_id, unresolved_only=True,
+        )):
+            raise HTTPException(409, detail="转换受理结果未知，请核对原请求")
+        row = retirement.reserve(**scope, algorithm_id=algorithm_id, version_id=version_id, writer="conversion",
+                                 kind="conversion_admission", owner=owner, steps=["conversion"], ttl_seconds=3600)
+        admission = retirement, scope, {**row, "version_id": version_id}, digest
+        self._record_conversion_effect(admission, "freeze-inputs", job_id)
+        return admission
+
+    def _reconcile_conversion_admission(self, project_id, job):
+        from .algorithm_repository import open_retirement_mutation_store
+        from .version_retirement_store import issue_delivery_evidence
+
+        algorithm_id, version_id = self.dependencies._deploy_job_version_identity(job)
+        source_trace = job.get("source_trace") or {}
+        if not (algorithm_id and version_id and source_trace.get("sha256")):
+            return
+        path = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
+        retirement, scope = open_retirement_mutation_store(path)
+        job_id = str(job["id"])
+        owner = f"conversion-admission:{job_id}"
+        rows = [row for row in retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+                if row["kind"] == "conversion_admission" and row["owner"] == owner]
+        if not rows:
+            return
+        row, = rows
+        if (job.get("resource") or {}).get("mode") == "remote" and job.get("target") != "sophon":
+            return  # The legacy send is only settled by its actual terminal readback.
+        task = self.dependencies.shared_task_repository().get(job_id)
+        request = self.dependencies.shared_task_artifacts().read_json(job_id, "request.json", default={})
+        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.payload_ref != "request.json" or request.get("algorithm_id") != algorithm_id
+                or request.get("version_id") != version_id or not source_trace.get("sha256")):
+            raise HTTPException(409, detail="转换受理结果未知，请核对原请求")
+        if (job.get("remote_portability") or {}).get("status") == "unavailable":
+            return  # A portable upload may still be unresolved after local fallback.
+        digest = job["request_identity"]
+        receipt = {"task_id": task.task_id, "payload_ref": task.payload_ref}
+        effects = (row.get("evidence") or row.get("evidence_json") or {}).get("delivery_effects", {})
+        observations = {"freeze-inputs": {"source_sha256": source_trace["sha256"]}, "create-task": receipt}
+        digests = {"freeze-inputs": digest, "create-task": self._conversion_task_digest(request)}
+        if any(not effects.get(step) or effects[step]["request_digest"] != digests[step] for step in observations):
+            raise HTTPException(409, detail="转换受理证据与原请求不一致")
+        admission = retirement, scope, {**row, "version_id": version_id}, digest
+        try:
+            if row["state"] != "ACTIVE":
+                raise PlatformError("RESERVATION_EXPIRED", "预约已转入核对", job_id, status_code=409)
+            for step, observation in observations.items():
+                if effects[step]["state"] != "OBSERVED":
+                    self._record_conversion_effect(admission, step, job_id, observation=observation, request_digest=digests[step])
+            self._finish_conversion_admission(admission, job_id, receipt)
+        except PlatformError as error:
+            if error.code != "RESERVATION_EXPIRED":
+                raise
+            if row["state"] == "ACTIVE":
+                retirement.expire_reservation(**scope, reservation_id=row["reservation_id"])
+            recovery = retirement.reconcile_reservation(**scope, reservation_id=row["reservation_id"], owner=owner)
+            for step, observation in observations.items():
+                retirement.observe_recovered_delivery_effect(
+                    **scope, reservation={**recovery, "version_id": version_id}, effect_id=step, kind=effects[step]["kind"],
+                    natural_key=job_id, request_digest=digests[step], observation=observation, apply_local=lambda: None,
+                )
+            proof = {**receipt, "verdict": "done", "natural_key": job_id, "project_id": project_id,
+                     "algorithm_id": algorithm_id, "version_id": version_id}
+            retirement.release_reservation(**scope, reservation_id=row["reservation_id"], owner=owner, token=recovery["token"],
+                                           evidence=issue_delivery_evidence(recovery, {"conversion": proof}))
+
+    @staticmethod
+    def _conversion_task_digest(request):
+        return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    @staticmethod
+    def _record_conversion_effect(admission, step, job_id, *, observation=None, request_digest=None):
+        retirement, scope, reservation, digest = admission
+        kind = {"freeze-inputs": "task_input_freeze", "create-task": "task_admission", "remote-send": "remote_conversion_create"}[step]
+        retirement.record_delivery_effect(**scope, reservation=reservation, effect_id=step, kind=kind,
+                                          natural_key=job_id, request_digest=request_digest or digest, observation=observation)
+
+    @staticmethod
+    def _finish_conversion_admission(admission, job_id, receipt):
+        from .version_retirement_store import issue_delivery_evidence
+
+        retirement, scope, row, _digest = admission
+        proof = {**receipt, "verdict": "done", "natural_key": job_id, "project_id": row["project_id"],
+                 "algorithm_id": row["algorithm_id"], "version_id": row["version_id"]}
+        retirement.complete_reservation(**scope, reservation_id=row["reservation_id"], token=row["token"],
+                                        evidence=issue_delivery_evidence(row, {"conversion": proof}))
 
     def v39_conversion_job_by_request(self, project_id: str, request_id: str):
         self.dependencies.get_project(project_id)
@@ -781,6 +894,9 @@ class ConversionManagementService:
                     detail=f"该 RKNN 资源当前不支持芯片 {chip or '未选择'}；实际已检测可用：{'、'.join(sorted(supported_chips)) or '无'}",
                 )
             params["chip"] = chip
+        job_id = (self._deploy_request_job_id(project_id, payload.request_id)
+                  if payload.request_id else uuid.uuid4().hex[:12])
+        admission = self._begin_conversion_admission(project_id, source, job_id, self._deploy_request_identity(payload))
         portable_calibration = None
         calibration_source_generations: Dict[str, tuple[Any, ...]] = {}
         if (
@@ -810,8 +926,6 @@ class ConversionManagementService:
                 ) from error
             params["calibration_count"] = int(portable_calibration["item_count"])
             params["calibration_snapshot"] = str(portable_calibration["snapshot_id"])
-        job_id=(self._deploy_request_job_id(project_id, payload.request_id)
-                if payload.request_id else uuid.uuid4().hex[:12])
         jd=self._deploy_job_dir(project_id,job_id);srcd=jd/"source";srcd.mkdir(parents=True,exist_ok=True)
         src=Path(str(source.get("path")));local_src=srcd/src.name;shutil.copy2(src,local_src)
         params.setdefault("config_path",source.get("config_path") or "")
@@ -987,7 +1101,9 @@ class ConversionManagementService:
                 }
         if resource_mode=="remote" and conversion_target != "sophon":
             self._write_deploy_job(project_id,job)
-            th=threading.Thread(target=self._sync_remote_deploy_job,args=(project_id,job_id),daemon=True);self.dependencies.DEPLOY_REMOTE_THREADS()[job_id]=th;th.start()
+            if admission:
+                self._record_conversion_effect(admission, "freeze-inputs", job_id, observation={"source_sha256": source_sha256})
+            th=threading.Thread(target=self._sync_remote_deploy_job,args=(project_id,job_id,admission),daemon=True);self.dependencies.DEPLOY_REMOTE_THREADS()[job_id]=th;th.start()
         else:
             request_payload = {
                 "algorithm_id": str(source.get("algorithm_id") or source_trace.get("algorithm_id") or ""),
@@ -1047,6 +1163,9 @@ class ConversionManagementService:
                             expected_inputs=calibration_items,
                         )
                     self._write_deploy_job(project_id,job)
+                    task_digest = self._conversion_task_digest(request_payload)
+                    if admission:
+                        self._record_conversion_effect(admission, "create-task", job_id, request_digest=task_digest)
                     self.dependencies.shared_task_artifacts().atomic_write_json(job_id, "request.json", request_payload)
                     self.dependencies.shared_task_repository().create(TaskRecord.new(
                         job_id, project_id, TaskKind.MODEL_CONVERSION, "request.json",
@@ -1067,6 +1186,16 @@ class ConversionManagementService:
                 ) from error
             job["task_id"] = job_id
             self._write_deploy_job(project_id, job)
+            if admission:
+                task = self.dependencies.shared_task_repository().get(job_id)
+                stored = self.dependencies.shared_task_artifacts().read_json(job_id, "request.json", default={})
+                if (task is not None and task.project_id == project_id and task.kind is TaskKind.MODEL_CONVERSION
+                        and task.payload_ref == "request.json" and stored == request_payload
+                        and (job.get("remote_portability") or {}).get("status") != "unavailable"):
+                    self._record_conversion_effect(admission, "freeze-inputs", job_id, observation={"source_sha256": source_sha256})
+                    proof = {"task_id": task.task_id, "payload_ref": task.payload_ref}
+                    self._record_conversion_effect(admission, "create-task", job_id, observation=proof, request_digest=task_digest)
+                    self._finish_conversion_admission(admission, job_id, proof)
         return {"ok":True,"job":job}
 
     def _eligible_rknn_board_nodes(self, chip: str) -> list[dict[str, Any]]:
@@ -1496,11 +1625,28 @@ class ConversionManagementService:
                  "algorithm_id": reservation["algorithm_id"], "version_id": reservation["version_id"],
                  "conversion_job_id": frozen["source_conversion_job_id"]}
         effect = (reservation.get("evidence") or reservation.get("evidence_json") or {}).get("delivery_effects", {}).get("create-task", {})
-        if effect.get("state") != "OBSERVED":
-            retirement.record_delivery_effect(**scope, reservation=reservation, effect_id="create-task", kind="task_admission",
-                                              natural_key=record.task_id, request_digest=digest, observation=proof)
-        retirement.complete_reservation(**scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
-                                        evidence=issue_delivery_evidence(reservation, {"task": proof}))
+        effect_identity = {"effect_id": "create-task", "kind": "task_admission", "natural_key": record.task_id,
+                           "request_digest": digest, "observation": proof}
+        try:
+            if reservation["state"] != "ACTIVE":
+                raise PlatformError("RESERVATION_EXPIRED", "预约已转入核对", record.task_id, status_code=409)
+            if effect.get("state") != "OBSERVED":
+                retirement.record_delivery_effect(**scope, reservation=reservation, **effect_identity)
+            retirement.complete_reservation(**scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                                            evidence=issue_delivery_evidence(reservation, {"task": proof}))
+        except PlatformError as error:
+            if error.code != "RESERVATION_EXPIRED":
+                raise
+            reservation_id = reservation["reservation_id"]
+            if reservation["state"] == "ACTIVE":
+                retirement.expire_reservation(**scope, reservation_id=reservation_id)
+            recovery = retirement.reconcile_reservation(**scope, reservation_id=reservation_id, owner=reservation["owner"])
+            retirement.observe_recovered_delivery_effect(
+                **scope, reservation={**recovery, "version_id": reservation["version_id"]},
+                **effect_identity, apply_local=lambda: None,
+            )
+            retirement.release_reservation(**scope, reservation_id=reservation_id, owner=recovery["owner"], token=recovery["token"],
+                                           evidence=issue_delivery_evidence(recovery, {"task": proof}))
 
     async def _v39_create_rknn_hardware_test_under_version_fence(self,
         project_id: str,

@@ -416,14 +416,14 @@ class AlgorithmCatalogService:
                     add("TRAINING", task.task_id, f"算法仍有活动训练任务 {task.task_id}")
             elif task.kind is TaskKind.MODEL_CONVERSION:
                 request = request or {}
+                source_algorithm = str(request.get("algorithm_id") or "")
+                source_version = str(request.get("version_id") or "")
+                if source_algorithm and source_version:
+                    if (source_algorithm, source_version) == (algorithm_id, version_id):
+                        add("MODEL_CONVERSION", task.task_id, f"该版本仍有活动模型转换任务 {task.task_id}")
+                    continue
                 source_job_id = task.task_id
                 if request.get("execution_mode") == "numeric_verification":
-                    source_algorithm = str(request.get("algorithm_id") or "")
-                    source_version = str(request.get("version_id") or "")
-                    if source_algorithm and source_version:
-                        if (source_algorithm, source_version) == (algorithm_id, version_id):
-                            add("MODEL_CONVERSION", task.task_id, f"该版本仍有活动数值验证任务 {task.task_id}")
-                        continue
                     source_job_id = str(request.get("conversion_job_id") or "")
                     if not source_job_id:
                         add("MODEL_CONVERSION", task.task_id, f"活动数值验证任务 {task.task_id} 缺少来源身份")

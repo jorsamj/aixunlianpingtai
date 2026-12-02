@@ -15,7 +15,7 @@ import pytest
 import app as api
 
 
-def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None):
+def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None, version_bound=False, response_lost=False):
     job_dir = tmp_path / "remote-job"
     job_dir.mkdir()
     source = job_dir / "source.onnx"
@@ -27,6 +27,7 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
         "target": "onnx",
         "params": params,
         "status": "queued",
+        **({"source_id": "version::a1::v1"} if version_bound else {}),
     })
     monkeypatch.setattr(ConversionManagementService, "_deploy_job_dir", staticmethod(lambda _project, _job_id: job_dir))
     monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _resource_id: {
@@ -45,6 +46,11 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
 
     def fake_post(_url, *, files, **_kwargs):
         uploads.append({name: part[1].read() for name, part in files.items()})
+        if version_bound:
+            row, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+            assert row["evidence_json"]["delivery_effects"]["remote-send"]["state"] == "AUTHORIZED"
+        if response_lost:
+            raise TimeoutError("isolated remote response lost")
         return SimpleNamespace(ok=True, text="", json=lambda: {"job_id": "remote-fixture-id"})
 
     def fake_get(url, **_kwargs):
@@ -59,8 +65,37 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
 
     monkeypatch.setattr(api.requests, "post", fake_post)
     monkeypatch.setattr(api.requests, "get", fake_get)
-    api._sync_remote_deploy_job("project-fixture", "remote-fixture")
+    if version_bound:
+        from platform_core.algorithm_sql_store import AlgorithmSqlStore
+
+        monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+        catalog = AlgorithmSqlStore(tmp_path / "projects" / "project-fixture" / "algorithms.json")
+        catalog.ensure_ready()
+        catalog.create_algorithm({"id": "a1", "name": "Version-bound remote test", "algorithm_type": "yolo_ultralytics"})
+        catalog.attach_version("a1", {"id": "v1", "version_name": "V1"})
+        service = api._conversion_management_service()
+        admission = service._begin_conversion_admission("project-fixture", {"algorithm_id": "a1", "version_id": "v1"},
+                                                        "remote-fixture", "request-digest")
+        store, scope, _row, _digest = admission
+        service._record_conversion_effect(admission, "freeze-inputs", "remote-fixture", observation={"source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()})
+        service._sync_remote_deploy_job("project-fixture", "remote-fixture", admission)
+        saved, = store.reservation_list(**scope, algorithm_id="a1")
+        if response_lost:
+            assert saved["state"] == "ACTIVE"
+            assert saved["evidence_json"]["delivery_effects"]["remote-send"]["state"] == "AUTHORIZED"
+        else:
+            assert saved["state"] == "RELEASED"
+            assert saved["evidence_json"]["conversion"]["remote_job_id"] == "remote-fixture-id"
+    else:
+        api._sync_remote_deploy_job("project-fixture", "remote-fixture")
     return json.loads((job_dir / "job.json").read_text(encoding="utf-8")), uploads
+
+
+@pytest.mark.parametrize("response_lost", [False, True])
+def test_legacy_version_conversion_keeps_original_remote_send_receipt(tmp_path, monkeypatch, response_lost):
+    job, uploads = _probe_remote_upload(tmp_path, monkeypatch, {}, version_bound=True, response_lost=response_lost)
+    assert len(uploads) == 1
+    assert job["status"] == ("failed" if response_lost else "done")
 
 
 @pytest.mark.parametrize("config", [None, "", "  ", "omitted"])

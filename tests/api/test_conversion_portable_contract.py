@@ -22,6 +22,9 @@ class FakeArtifacts:
     def atomic_write_json(self, task_id, ref, value):
         self.rows[(str(task_id), str(ref))] = dict(value)
 
+    def read_json(self, task_id, ref, default=None):
+        return self.rows.get((str(task_id), str(ref)), default)
+
 
 class FakeRepository:
     def __init__(self):
@@ -31,6 +34,9 @@ class FakeRepository:
     def create(self, task):
         self.created.append(task)
         return task
+
+    def get(self, task_id):
+        return next((task for task in self.created if task.task_id == task_id), None)
 
 
 class FakeTransport:
@@ -232,12 +238,17 @@ def _rknn_int8_contract(snapshot=None):
 
 
 def _patch_creation(monkeypatch, tmp_path, transport):
+    from platform_core.algorithm_sql_store import AlgorithmSqlStore
     from platform_core.model_artifacts import ModelArtifactRepository
     monkeypatch.setattr(app_module,"DATA_DIR",tmp_path)
     ModelArtifactRepository(tmp_path).save_conversion_catalog({"vendors":[{"id":"rk","name":"瑞芯微","template_id":"rknn"}],
         "chips":[{"id":chip,"vendor_id":"rk","name":chip,"code":chip,"sdk_code":chip,"constraint_id":"rknn-verified"} for chip in ("rk3568","rk3576")]},expected_revision=0)
     model = tmp_path / "source.pt"
     model.write_bytes(b"model-data")
+    catalog = AlgorithmSqlStore(tmp_path / "projects" / "p1" / "algorithms.json")
+    catalog.ensure_ready()
+    catalog.create_algorithm({"id": "algorithm-a", "name": "portable-contract", "algorithm_type": "yolo_ultralytics"})
+    catalog.attach_version("algorithm-a", {"id": "version-1", "version_name": "v1", "stored_path": str(model)})
     jobs = {}
     artifacts = FakeArtifacts()
     repository = FakeRepository()
@@ -342,6 +353,79 @@ def test_local_onnx_creation_persists_portable_contract_without_changing_local_e
         assert jobs[job['id']]['params']['csc_contract']['applied'] is False
         assert jobs[job['id']]['params']['csc_contract']['preset']=='bt601_full'
         assert transport.calls[0]['params']['csc']==csc
+
+
+def test_version_conversion_keeps_reservation_through_staging_and_durable_task(tmp_path, monkeypatch):
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    from platform_core.task_runtime import ArtifactStore, FencedTaskRepository
+
+    transport = FakeTransport(result=_contract())
+    _patch_creation(monkeypatch, tmp_path, transport)
+    tasks = FencedTaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "task-artifacts")
+    monkeypatch.setattr(app_module, "shared_task_repository", lambda: tasks)
+    monkeypatch.setattr(app_module, "shared_task_artifacts", lambda: artifacts)
+    store, scope = open_retirement_mutation_store(tmp_path / "projects" / "p1" / "algorithms.json")
+    stage = transport.stage_model_conversion
+
+    def protected_stage(**kwargs):
+        row, = store.reservation_list(**scope, algorithm_id="algorithm-a", unresolved_only=True)
+        assert row["state"] == "ACTIVE" and tasks.get(kwargs["task_id"]) is None
+        return stage(**kwargs)
+
+    monkeypatch.setattr(transport, "stage_model_conversion", protected_stage)
+    monkeypatch.setattr(app_module, "deploy_root", lambda _project_id: tmp_path / "deploy")
+    result = app_module.v39_create_deploy_job("p1", app_module.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="onnx", resource_id="local-onnx",
+        params={"input_size": 640, "opset": 12},
+    ))
+    task = tasks.get(result["job"]["task_id"])
+    assert artifacts.read_json(task.task_id, task.payload_ref)["version_id"] == "version-1"
+    row, = store.reservation_list(**scope, algorithm_id="algorithm-a")
+    assert row["state"] == "RELEASED" and row["evidence_json"]["conversion"]["natural_key"] == task.task_id
+    refs = app_module._algorithm_catalog_service()._algorithm_version_active_references(
+        "p1", {"id": "algorithm-a"}, {"id": "version-1"},
+    )
+    assert any(ref["kind"] == "MODEL_CONVERSION" and ref["id"] == task.task_id for ref in refs)
+
+
+def test_version_conversion_replay_safely_settles_lost_task_commit(tmp_path, monkeypatch):
+    from platform_core import version_retirement_store
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    from platform_core.task_runtime import ArtifactStore, FencedTaskRepository
+
+    transport = FakeTransport(result=_contract())
+    write = ConversionManagementService._write_deploy_job
+    _patch_creation(monkeypatch, tmp_path, transport)
+    monkeypatch.setattr(ConversionManagementService, "_write_deploy_job", write)
+    monkeypatch.setattr(app_module, "get_project", lambda project_id: {"id": project_id})
+    tasks = FencedTaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "task-artifacts")
+    monkeypatch.setattr(app_module, "shared_task_repository", lambda: tasks)
+    monkeypatch.setattr(app_module, "shared_task_artifacts", lambda: artifacts)
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(version_retirement_store, "utc_now", lambda: stamp)
+    create = tasks.create
+
+    def lose_response(task):
+        create(task)
+        raise RuntimeError("isolated conversion task committed")
+
+    payload = app_module.DeployJobReq(source_id="version::algorithm-a::version-1", target="onnx",
+                                     resource_id="local-onnx", params={"input_size": 640, "opset": 12},
+                                     request_id="stable-conversion-admission")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(tasks, "create", lose_response)
+        with pytest.raises(RuntimeError, match="isolated conversion task committed"):
+            app_module.v39_create_deploy_job("p1", payload)
+    store, scope = open_retirement_mutation_store(tmp_path / "projects" / "p1" / "algorithms.json")
+    pending, = store.reservation_list(**scope, algorithm_id="algorithm-a", unresolved_only=True)
+    stamp = "2026-12-02T02:00:00+00:00"
+    result = app_module.v39_create_deploy_job("p1", payload)
+    assert result["idempotent"] is True and len(transport.calls) == 1
+    row, = store.reservation_list(**scope, algorithm_id="algorithm-a")
+    assert row["reservation_id"] == pending["reservation_id"] and row["state"] == "RELEASED"
+    assert row["evidence_json"]["conversion"]["task_id"] == result["job"]["id"]
 
 
 def test_local_onnx_creation_survives_portable_staging_unavailable(tmp_path, monkeypatch):
