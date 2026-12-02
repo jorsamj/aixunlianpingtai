@@ -608,15 +608,24 @@ class OnlineFeedbackRepository:
         return [by_id[value] for value in ids if value in by_id]
 
     def pending_version_reference(self, algorithm_id: str, version_id: str) -> str:
-        """One indexed pending-review reference pins a model version's lifecycle."""
-        with closing(self._connect()) as db:
+        return self.read_pending_version_reference(self.project_path, algorithm_id, version_id)
+
+    @staticmethod
+    def read_pending_version_reference(project_path: str | Path, algorithm_id: str, version_id: str) -> str:
+        """Read the indexed pin without initializing or upgrading the feedback catalog."""
+        path = Path(project_path) / "online_feedback.sqlite3"
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return ""
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
             row = db.execute(
                 "SELECT id FROM online_feedback "
                 "WHERE algorithm_id=? AND version_id=? AND status='pending_review' "
                 "LIMIT 1",
                 (str(algorithm_id), str(version_id)),
             ).fetchone()
-        return str(row["id"]) if row is not None else ""
+        return str(row[0]) if row is not None else ""
 
     def pending_label_reference(self, labels: Iterable[str]) -> str:
         """Bounded result: find a pending correct prediction using a live label name.

@@ -91,6 +91,7 @@ def test_version_reference_fence_rechecks_live_version_and_current_truth(
 
 
 def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardware_parent(client, seeded_project):
+    from tests.api.test_online_feedback import _prediction, _stage
     from platform_core.task_runtime import TaskKind, TaskRecord
     from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
     from platform_core.version_retirement_service import prepare_from_confirmed_preflight
@@ -119,6 +120,8 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     tasks.create(TaskRecord.new("frozen-reference", project_id, TaskKind.TRAINING, frozen.version.payload_ref, "fixture"),
                  artifacts=artifacts)
 
+    feedback_db = app_module.project_dir(project_id) / "online_feedback.sqlite3"
+    assert not feedback_db.exists()
     service = app_module._algorithm_catalog_service()
     result = service.version_retirement_preflight(project_id, algorithm_id, action="rollback",
                                                  expected_current_version_id="v5", target_version_id="v3")
@@ -133,8 +136,8 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
         prepare_from_confirmed_preflight(service.dependencies.repository(project_id).store,
                                          preflight=result, operator="fixture", lease_owner="fixture")
     url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement"
-    response = client.get(url + "/preflight", params={"action":"rollback", "mode":"confirmed",
-                                                      "expected_current_version_id":"v5", "target_version_id":"v3"})
+    selection = {"action":"rollback", "mode":"confirmed", "expected_current_version_id":"v5", "target_version_id":"v3"}
+    response = client.get(url + "/preflight", params=selection)
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["http_409_protection"] is True and payload["execution_enabled"] is False
@@ -142,6 +145,15 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     assert payload["authoritative_previous_version_id"] == "v3"
     assert payload["frozen_task_references"] == [{"id":"frozen-reference", "kind":"FROZEN_TRAINING"}]
     assert {row["code"] for row in payload["blockers"]} >= {"FROZEN_REFERENCE_UNAVAILABLE", "DEPLOYMENT_REFERENCE_UNAVAILABLE"}
+    assert not feedback_db.exists(), "retirement preflight must not initialize the feedback catalog"
+    version = next(row for row in service.dependencies.repository(project_id).read_one(algorithm_id)["versions"] if row["id"] == "v5")
+    prediction_id, _ = _prediction(project_id, algorithm_id, version, detections=[])
+    feedback = _stage(client, project_id, prediction_id, "correct")
+    with_feedback = client.get(url + "/preflight", params=selection)
+    assert with_feedback.status_code == 200, with_feedback.text
+    assert any(row["id"] == feedback["id"] and row["kind"] == "ONLINE_FEEDBACK"
+               for row in with_feedback.json()["active_references"])
+    assert "DEPLOYMENT_REFERENCE_UNAVAILABLE" in {row["code"] for row in with_feedback.json()["blockers"]}
     status = client.get(url + "/status")
     assert status.status_code == 200 and status.json()["operation"] is None
     assert client.get(url + "/status", params={"operation_id":"nonexistent"}).status_code == 404

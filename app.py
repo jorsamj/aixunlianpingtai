@@ -7857,7 +7857,6 @@ def _algorithm_catalog_service() -> AlgorithmCatalogService:
         data_dir=lambda: DATA_DIR,
         deploy_root=lambda *args, **kwargs: deploy_root(*args, **kwargs),
         deployment_job_dir=lambda *args, **kwargs: _deploy_job_dir(*args, **kwargs),
-        feedback_repository=lambda *args, **kwargs: _online_feedback_repository(*args, **kwargs),
         get_project=lambda *args, **kwargs: get_project(*args, **kwargs),
         job_report=lambda *args, **kwargs: job_report(*args, **kwargs),
         list_models=lambda *args, **kwargs: list_models_internal(*args, **kwargs),

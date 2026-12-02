@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from platform_core.algorithms import algorithm_store_revision, delete_algorithm_version, project_current_version, resolve_current_version_id, rollback_algorithm_version, retry_algorithm_version_cleanup, create_algorithm as create_algorithm_asset, list_algorithms as list_algorithm_assets, update_algorithm as update_algorithm_asset, update_algorithm_version
 from platform_core.errors import PlatformError
 from platform_core.model_artifacts import ModelArtifactRepository, ModelArtifactService, model_delivery_version_fence
+from platform_core.online_feedback import OnlineFeedbackRepository
 from platform_core.storage import StorageProviderFactory, StorageType
 from platform_core.task_runtime import TaskKind, TaskStatus
 from platform_core.external_algorithm_platform import assert_algorithm_mutable
@@ -45,7 +46,6 @@ class AlgorithmCatalogDependencies:
     data_dir: Callable[..., Any]
     deploy_root: Callable[..., Any]
     deployment_job_dir: Callable[..., Any]
-    feedback_repository: Callable[..., Any]
     get_project: Callable[..., Any]
     job_report: Callable[..., Any]
     list_models: Callable[..., Any]
@@ -511,8 +511,8 @@ class AlgorithmCatalogService:
                         continue
 
         if algorithm_id and version_id:
-            pending_feedback_id = self.dependencies.feedback_repository(project_id).pending_version_reference(
-                algorithm_id, version_id,
+            pending_feedback_id = OnlineFeedbackRepository.read_pending_version_reference(
+                self.dependencies.project_dir(project_id), algorithm_id, version_id,
             )
             if pending_feedback_id:
                 add(
