@@ -36,7 +36,7 @@ def test_archiving_a_version_moves_only_that_algorithms_revision(tmp_path: Path)
     assert _revision(store, "a1") == 0
     assert _revision(store, "a2") == 0
 
-    store.attach_version("a1", {"id": "v1", "version_name": "v1"})
+    store.attach_version("a1", {"id": "v1", "version_name": "v1", "version_no": "1.0.0"})
     assert _revision(store, "a1") == 1
     assert _revision(store, "a2") == 0, "another algorithm must not move"
 
@@ -52,7 +52,7 @@ def test_archiving_a_version_moves_only_that_algorithms_revision(tmp_path: Path)
 def test_version_patch_moves_the_revision_only_for_a_business_change(tmp_path: Path):
     store = _store(tmp_path)
     store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo"})
-    store.attach_version("a1", {"id": "v1", "version_name": "v1"})
+    store.attach_version("a1", {"id": "v1", "version_name": "v1", "version_no": "1.0.0"})
     assert _revision(store, "a1") == 1
 
     store.patch_version("a1", "v1", {}, now="2026-12-02T00:00:00+00:00")
@@ -93,7 +93,7 @@ def test_failed_write_rolls_back_the_data_and_the_revision(tmp_path: Path, monke
 
     monkeypatch.setattr(store, "_bump_algorithm_revision", fail_after_the_revision_moved)
     with pytest.raises(RuntimeError):
-        store.attach_version("a1", {"id": "v1", "version_name": "v1"})
+        store.attach_version("a1", {"id": "v1", "version_name": "v1", "version_no": "1.0.0"})
 
     assert store.read_one("a1")["versions"] == []
     assert _revision(store, "a1") == 0
@@ -113,7 +113,7 @@ def test_revisions_are_isolated_per_project(tmp_path: Path):
 def test_replace_all_preserves_revisions_and_moves_changed_rows(tmp_path: Path):
     store = _store(tmp_path)
     store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo"})
-    store.attach_version("a1", {"id": "v1", "version_name": "v1"})
+    store.attach_version("a1", {"id": "v1", "version_name": "v1", "version_no": "1.0.0"})
     assert _revision(store, "a1") == 1
 
     unchanged = store.read_all()
@@ -149,11 +149,12 @@ def test_client_payload_cannot_set_the_authoritative_revision(tmp_path: Path):
 def test_attach_if_current_rollback_and_delete_move_the_revision(tmp_path: Path):
     store = _store(tmp_path)
     store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo"})
-    store.attach_version("a1", {"id": "v1", "version_name": "v1"})
+    store.attach_version("a1", {"id": "v1", "version_name": "v1", "version_no": "1.0.0"})
     assert _revision(store, "a1") == 1
 
     store.attach_version_if_current(
-        "a1", {"id": "v2", "version_name": "v2"}, expected_current_version_id="v1",
+        "a1", {"id": "v2", "version_name": "v2", "version_no": "2.0.0"},
+        expected_current_version_id="v1",
     )
     assert _revision(store, "a1") == 2
 
@@ -167,7 +168,8 @@ def test_attach_if_current_rollback_and_delete_move_the_revision(tmp_path: Path)
     assert _revision(store, "a1") == 3
 
     store.attach_version(
-        "a1", {"id": "v3", "version_name": "v3"}, make_current=False,
+        "a1", {"id": "v3", "version_name": "v3", "version_no": "3.0.0"},
+        make_current=False,
     )
     assert _revision(store, "a1") == 4
     store.delete_version_with_operation(

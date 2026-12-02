@@ -2249,6 +2249,30 @@ class PostgresAlgorithmRepository:
                     "ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在",
                     f"找不到版本 {target_version_id}。", "请刷新版本列表后重试。", 404,
                 )
+            # The hard product rule: only the adjacent surviving version may be
+            # restored, checked before any pointer move or version deletion.
+            from .algorithm_retirement_bridge import authoritative_previous_version_id
+
+            cursor.execute(
+                "SELECT id,version_no FROM w5_algorithm.algorithm_version "
+                "WHERE project_id=%s AND algorithm_id=%s",
+                (self.project_id, algorithm_id),
+            )
+            previous = authoritative_previous_version_id(
+                [dict(row) for row in cursor.fetchall()], expected_current_version_id,
+            )
+            if not previous:
+                raise PlatformError(
+                    "ALGORITHM_NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本",
+                    expected_current_version_id, "版本列表已变化，请刷新后重试。", 409,
+                )
+            if target_version_id != previous:
+                raise PlatformError(
+                    "ALGORITHM_CROSS_VERSION_ROLLBACK_FORBIDDEN",
+                    "只允许回退到上一相邻存续版本",
+                    f"target={target_version_id}; allowed={previous}",
+                    "如需回退更多版本，请逐级执行。", 409,
+                )
             cursor.execute(
                 "SELECT " + VERSION_COLUMNS + " FROM w5_algorithm.algorithm_version "
                 "WHERE project_id=%s AND algorithm_id=%s AND id=%s",

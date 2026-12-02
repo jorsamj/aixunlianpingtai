@@ -26,6 +26,8 @@ def _version(project_id: str, algorithm_id: str, version_id: str, finished_at: s
     return {
         "id": version_id,
         "version_name": version_id.upper(),
+        # The adjacent-only rollback rule orders versions by business number.
+        "version_no": f"{version_id.lstrip('v')}.0.0",
         "finished_at": finished_at,
         "stored_path": str(model),
         "model_name": model.name,

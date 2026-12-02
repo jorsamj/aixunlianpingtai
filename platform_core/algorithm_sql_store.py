@@ -1338,6 +1338,30 @@ class AlgorithmSqlStore:
                 target = conn.execute("SELECT 1 FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, target_version_id)).fetchone()
                 if target is None:
                     raise PlatformError("ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在", f"找不到版本 {target_version_id}。", "请刷新版本列表后重试。", 404)
+                # The hard product rule: only the adjacent surviving version may
+                # be restored, and this check runs before any pointer move or
+                # version deletion inside this transaction.
+                from .algorithm_retirement_bridge import authoritative_previous_version_id
+
+                version_rows = conn.execute(
+                    "SELECT id, version_no FROM algorithm_versions WHERE algorithm_id=?",
+                    (algorithm_id,),
+                ).fetchall()
+                previous = authoritative_previous_version_id(
+                    [dict(row) for row in version_rows], expected_current_version_id,
+                )
+                if not previous:
+                    raise PlatformError(
+                        "ALGORITHM_NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本",
+                        expected_current_version_id, "版本列表已变化，请刷新后重试。", 409,
+                    )
+                if target_version_id != previous:
+                    raise PlatformError(
+                        "ALGORITHM_CROSS_VERSION_ROLLBACK_FORBIDDEN",
+                        "只允许回退到上一相邻存续版本",
+                        f"target={target_version_id}; allowed={previous}",
+                        "如需回退更多版本，请逐级执行。", 409,
+                    )
                 current_row = conn.execute("SELECT * FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, expected_current_version_id)).fetchone()
                 if current_row is None:
                     raise PlatformError("ALGORITHM_VERSION_CONFLICT", "当前版本记录已发生变化", expected_current_version_id, "请刷新后重试。", 409)
