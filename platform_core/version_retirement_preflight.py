@@ -162,6 +162,15 @@ def _model_available(
         or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
     )
     if external:
+        # Real P0-A/P0-B qualification, not just the ready flag.
+        if str(version.get("pretrained_security_status") or "").upper() != "VERIFIED":
+            return False, "EXTERNAL_PT_SECURITY_UNVERIFIED"
+        if version.get("pretrained_eligible") is not True:
+            return False, "EXTERNAL_PT_NOT_ELIGIBLE"
+        source_weight = str(version.get("pretrained_source_weight_id") or "").strip()
+        external_weight = str(version.get("external_weight_id") or "").strip()
+        if source_weight and external_weight and source_weight != external_weight:
+            return False, "EXTERNAL_PT_SOURCE_CONFLICT"
         if version.get("pretrained_ready") is not True:
             return False, "EXTERNAL_PT_NOT_READY"
         sha = str(version.get("pretrained_sha256") or "").strip().lower()
@@ -173,7 +182,12 @@ def _model_available(
             return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
         if size <= 0:
             return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
-        path = str(version.get("stored_path") or version.get("pretrained_path") or "").strip()
+        path = str(
+            version.get("pretrained_model_path")
+            or version.get("stored_path")
+            or version.get("pretrained_path")
+            or ""
+        ).strip()
         if not path:
             return False, "EXTERNAL_PT_FILE_MISSING"
         if not file_exists(path):

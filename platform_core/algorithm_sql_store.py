@@ -1081,7 +1081,7 @@ class AlgorithmSqlStore:
                 if algorithm is None:
                     raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
                 persisted_current = str(algorithm.get("current_version_id") or "")
-                if persisted_current and persisted_current != expected_current_version_id:
+                if persisted_current != expected_current_version_id:
                     raise PlatformError("ALGORITHM_VERSION_CONFLICT", "算法当前版本已经发生变化", f"请求基于 {expected_current_version_id}，当前实际版本为 {persisted_current}。", "请刷新算法版本列表后重新确认。", 409)
                 target = conn.execute("SELECT 1 FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, target_version_id)).fetchone()
                 if target is None:

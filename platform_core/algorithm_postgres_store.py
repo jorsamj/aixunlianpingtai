@@ -2070,7 +2070,7 @@ class PostgresAlgorithmRepository:
                     "请刷新算法列表后重试。", 404,
                 )
             persisted_current = str(algorithm.get("current_version_id") or "")
-            if persisted_current and persisted_current != expected_current_version_id:
+            if persisted_current != expected_current_version_id:
                 raise PlatformError(
                     "ALGORITHM_VERSION_CONFLICT", "算法当前版本已经发生变化",
                     f"请求基于 {expected_current_version_id}，当前实际版本为 {persisted_current}。",

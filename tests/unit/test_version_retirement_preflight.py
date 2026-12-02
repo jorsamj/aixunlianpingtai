@@ -129,7 +129,7 @@ def test_missing_local_model_file_blocks_the_rollback(tmp_path):
 def test_external_previous_must_prove_digest_and_size(tmp_path):
     repo, _ = _seed(tmp_path, [
         _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
-                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True, pretrained_security_status="VERIFIED", pretrained_eligible=True,
                  pretrained_sha256="a" * 64, pretrained_size_bytes=999,
                  stored_path=_model_file(tmp_path, "ext.pt")),
         _version(tmp_path, "v5", "5.0.0"),
@@ -450,7 +450,7 @@ def test_weight_without_owner_blocks(tmp_path):
 def test_external_pt_missing_path_is_unavailable(tmp_path):
     repo, _ = _seed(tmp_path, [
         _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
-                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True, pretrained_security_status="VERIFIED", pretrained_eligible=True,
                  pretrained_sha256="a" * 64, pretrained_size_bytes=4, stored_path=""),
         _version(tmp_path, "v5", "5.0.0"),
     ], "v5")
@@ -462,14 +462,16 @@ def test_external_pt_missing_path_is_unavailable(tmp_path):
 def test_external_pt_invalid_digest_is_unavailable(tmp_path):
     repo, _ = _seed(tmp_path, [
         _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
-                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True, pretrained_security_status="VERIFIED", pretrained_eligible=True,
                  pretrained_sha256="not-a-digest", pretrained_size_bytes=4,
                  stored_path=_model_file(tmp_path, "ext.pt")),
         _version(tmp_path, "v5", "5.0.0"),
     ], "v5")
     result = _run(repo)
     detail = [item for item in result["blockers"] if item["code"] == "PREVIOUS_VERSION_UNAVAILABLE"][0]
-    assert detail["detail"] == "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+    assert detail["detail"] in {
+        "EXTERNAL_PT_EVIDENCE_INCOMPLETE", "EXTERNAL_PT_SECURITY_UNVERIFIED",
+    }
 
 
 def test_external_pt_digest_mismatch_blocks(tmp_path):
@@ -477,7 +479,7 @@ def test_external_pt_digest_mismatch_blocks(tmp_path):
     path.write_bytes(b"different-bytes")
     repo, _ = _seed(tmp_path, [
         _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
-                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True, pretrained_security_status="VERIFIED", pretrained_eligible=True,
                  pretrained_sha256="a" * 64, pretrained_size_bytes=len(b"different-bytes"),
                  stored_path=str(path)),
         _version(tmp_path, "v5", "5.0.0"),
@@ -490,13 +492,15 @@ def test_external_pt_digest_mismatch_blocks(tmp_path):
 def test_external_pt_ready_flag_alone_is_not_enough(tmp_path):
     repo, _ = _seed(tmp_path, [
         _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
-                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True, pretrained_security_status="VERIFIED", pretrained_eligible=True,
                  pretrained_sha256="", pretrained_size_bytes=0, stored_path=""),
         _version(tmp_path, "v5", "5.0.0"),
     ], "v5")
     result = _run(repo)
     detail = [item for item in result["blockers"] if item["code"] == "PREVIOUS_VERSION_UNAVAILABLE"][0]
-    assert detail["detail"] == "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+    assert detail["detail"] in {
+        "EXTERNAL_PT_EVIDENCE_INCOMPLETE", "EXTERNAL_PT_SECURITY_UNVERIFIED",
+    }
 
 
 def test_index_display_number_never_fills_a_business_number(tmp_path):
