@@ -33,9 +33,14 @@ def _repository(pg, project_id: str) -> PostgresAlgorithmRepository:
     store = AlgorithmSqlStore(root / project_id / "algorithms.json")
     store.ensure_ready()
     store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
-    store.attach_version("a1", {"id": "v1", "version_name": "1"})
-    store.attach_version("a1", {"id": "v2", "version_name": "2"})
-    store.attach_version("a1", {"id": "v3", "version_name": "3"})
+    for number, version_id in enumerate(("v1", "v2", "v3"), start=1):
+        model = root / f"{version_id}.pt"
+        model.write_bytes(b"weights-" + version_id.encode())
+        store.attach_version("a1", {
+            "id": version_id, "version_name": f"M{number}", "version_no": f"{number}.0.0",
+            "training_status": "SUCCEEDED", "artifact_verified": True, "trainable": True,
+            "framework": "ultralytics", "stored_path": str(model),
+        })
     snapshot = export_source_snapshot(store.db_path, project_id)
     with _connect(pg) as connection:
         ensure_schema(connection, allow_upgrade=True)
@@ -236,3 +241,53 @@ def test_tombstone_survives_the_terminal_state(pg):
     assert tombstone["state"] == "RETIRED"
     assert store.is_tombstoned(algorithm_id="a1", version_id="v3") is True
     assert store.active_operation(algorithm_id="a1") is None
+
+def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
+    from platform_core.version_retirement_preflight import (
+        PreflightDependencies,
+        retirement_preflight,
+    )
+    from platform_core.version_retirement_service import (
+        prepare_from_confirmed_preflight_postgres,
+    )
+
+    repository = _repository(pg, "retire-service")
+    retirement = PostgresRetirementStore(repository)
+    deps = PreflightDependencies(
+        read_algorithm=lambda project_id, algorithm_id: (
+            repository.read_one(algorithm_id)
+            if project_id == repository.project_id else None
+        ),
+        list_artifacts=lambda *_: [],
+        active_references=lambda *_: [],
+        read_publication=lambda *_: None,
+        now=lambda: "2026-12-02T00:00:00+00:00",
+        list_object_references=lambda *_: [],
+        list_frozen_task_references=lambda *_: [],
+        list_incomplete_retirements=lambda *_: [],
+        list_cache_references=lambda *_: [],
+        list_deployment_references=lambda *_: [],
+    )
+    preflight = retirement_preflight(
+        dependencies=deps, project_id=repository.project_id, algorithm_id="a1",
+        action="rollback", expected_current_version_id="v3", target_version_id="v2",
+    )
+    assert preflight["preflight_passed"] is True, preflight["blockers"]
+
+    result = prepare_from_confirmed_preflight_postgres(
+        retirement, preflight=preflight, operator="ops", lease_owner="worker-1",
+        operation_id="svc-op", now="2026-12-02T00:00:10+00:00",
+    )
+    assert result["operation"]["stage"] == "PREPARED"
+    assert result["operation"]["gate_state"] == "RETIRING"
+    assert result["operation"]["target_version_id"] == "v2"
+    assert result["tombstone"]["state"] == "RETIRING"
+    assert result["tombstone"]["version_id"] == "v3"
+    assert repository.algorithm_revision("a1") == 3
+
+    with pytest.raises(PlatformError) as failure:
+        prepare_from_confirmed_preflight_postgres(
+            retirement, preflight=preflight, operator="ops", lease_owner="worker-2",
+            operation_id="svc-op-2", now="2026-12-02T00:00:20+00:00",
+        )
+    assert failure.value.code == "RETIREMENT_ALREADY_IN_PROGRESS"

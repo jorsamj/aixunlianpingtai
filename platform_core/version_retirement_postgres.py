@@ -225,81 +225,104 @@ class PostgresRetirementStore:
         ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
         """PREPARED + gate + RETIRING tombstone in one admitted transaction."""
-        expiry = self._expiry(ttl_seconds)
-        now = self._now()
         with self._write() as cursor:
-            # Lock the algorithm row: the revision/current checks below and the
-            # gate must observe one stable row until this transaction commits.
-            cursor.execute(
-                "SELECT current_version_id,algorithm_revision "
-                "FROM w5_algorithm.algorithm WHERE project_id=%s AND id=%s FOR UPDATE",
-                (self.project_id, str(algorithm_id)),
-            )
-            algorithm = cursor.fetchone()
-            if algorithm is None:
-                raise _conflict("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id))
-            cursor.execute(
-                "SELECT * FROM w5_algorithm.version_retirements "
-                "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
-                (self.project_id, str(operation_id)),
-            )
-            row = cursor.fetchone()
-            if row is None:
-                raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
-            if str(row["algorithm_id"]) != str(algorithm_id):
-                raise _conflict("RETIREMENT_SCOPE_MISMATCH", "操作不属于该算法", str(algorithm_id))
-            if str(row["stage"]) != "PREFLIGHTED":
-                raise _conflict(
-                    "RETIREMENT_STAGE_CONFLICT", "只有通过预检的操作可以进入退役",
-                    str(row["stage"]),
-                )
-            persisted_current = str(algorithm["current_version_id"] or "")
-            if str(row["expected_current_version_id"] or "") not in ("", persisted_current):
-                raise _conflict(
-                    "RETIREMENT_PLAN_STALE", "预检计划的当前版本已过期",
-                    str(row["expected_current_version_id"]),
-                )
-            if int(row["expected_algorithm_revision"] or 0) != int(
-                algorithm["algorithm_revision"] or 0
-            ):
-                raise _conflict(
-                    "RETIREMENT_PLAN_STALE", "预检计划的算法版本已过期",
-                    f"plan={row['expected_algorithm_revision']}; "
-                    f"actual={algorithm['algorithm_revision']}",
-                )
-            cursor.execute(
-                "SELECT reservation_id,state FROM w5_algorithm.mutation_reservations "
-                "WHERE project_id=%s AND algorithm_id=%s AND state!='RELEASED' "
-                "FOR UPDATE",
-                (self.project_id, str(algorithm_id)),
-            )
-            blocking = cursor.fetchone()
-            if blocking is not None:
-                raise _conflict(
-                    "MUTATION_RESERVATION_ACTIVE", "存在未收敛的写入预约",
-                    f"{blocking['reservation_id']}:{blocking['state']}",
-                )
-            cursor.execute(
-                "UPDATE w5_algorithm.version_retirements SET stage='PREPARED',"
-                "gate_state='RETIRING',fence_token=%s,lease_owner=%s,"
-                "lease_expires_at=%s,updated_at=%s "
-                "WHERE project_id=%s AND operation_id=%s",
-                (str(fence_token), str(lease_owner), expiry, now,
-                 self.project_id, str(operation_id)),
-            )
-            self._upsert_tombstone(
+            return self._prepare_locked(
                 cursor,
-                algorithm_id=str(algorithm_id),
-                version_id=str(row["retirement_version_id"]),
-                state="RETIRING",
-                operation_id=str(operation_id),
-                now=now,
+                algorithm_id=algorithm_id,
+                operation_id=operation_id,
+                lease_owner=lease_owner,
+                fence_token=fence_token,
+                ttl_seconds=ttl_seconds,
+                now=self._now(),
             )
-            cursor.execute(
-                "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
-                (str(operation_id),),
+
+    def _prepare_locked(
+        self,
+        cursor,
+        *,
+        algorithm_id: str,
+        operation_id: str,
+        lease_owner: str,
+        fence_token: str,
+        ttl_seconds: int,
+        now: str,
+    ) -> dict[str, Any]:
+        """PREPARED inside a transaction the caller already owns."""
+        expiry = (
+            _parse_ts(now, field="now") + timedelta(seconds=_normalize(ttl_seconds))
+        ).isoformat()
+        # Lock the algorithm row: the revision/current checks below and the
+        # gate must observe one stable row until this transaction commits.
+        cursor.execute(
+            "SELECT current_version_id,algorithm_revision "
+            "FROM w5_algorithm.algorithm WHERE project_id=%s AND id=%s FOR UPDATE",
+            (self.project_id, str(algorithm_id)),
+        )
+        algorithm = cursor.fetchone()
+        if algorithm is None:
+            raise _conflict("ALGORITHM_NOT_FOUND", "算法不存在", str(algorithm_id))
+        cursor.execute(
+            "SELECT * FROM w5_algorithm.version_retirements "
+            "WHERE project_id=%s AND operation_id=%s FOR UPDATE",
+            (self.project_id, str(operation_id)),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise _conflict("RETIREMENT_NOT_FOUND", "退役操作不存在", str(operation_id))
+        if str(row["algorithm_id"]) != str(algorithm_id):
+            raise _conflict("RETIREMENT_SCOPE_MISMATCH", "操作不属于该算法", str(algorithm_id))
+        if str(row["stage"]) != "PREFLIGHTED":
+            raise _conflict(
+                "RETIREMENT_STAGE_CONFLICT", "只有通过预检的操作可以进入退役",
+                str(row["stage"]),
             )
-            return self._public(cursor.fetchone())
+        persisted_current = str(algorithm["current_version_id"] or "")
+        if str(row["expected_current_version_id"] or "") not in ("", persisted_current):
+            raise _conflict(
+                "RETIREMENT_PLAN_STALE", "预检计划的当前版本已过期",
+                str(row["expected_current_version_id"]),
+            )
+        if int(row["expected_algorithm_revision"] or 0) != int(
+            algorithm["algorithm_revision"] or 0
+        ):
+            raise _conflict(
+                "RETIREMENT_PLAN_STALE", "预检计划的算法版本已过期",
+                f"plan={row['expected_algorithm_revision']}; "
+                f"actual={algorithm['algorithm_revision']}",
+            )
+        cursor.execute(
+            "SELECT reservation_id,state FROM w5_algorithm.mutation_reservations "
+            "WHERE project_id=%s AND algorithm_id=%s AND state!='RELEASED' "
+            "FOR UPDATE",
+            (self.project_id, str(algorithm_id)),
+        )
+        blocking = cursor.fetchone()
+        if blocking is not None:
+            raise _conflict(
+                "MUTATION_RESERVATION_ACTIVE", "存在未收敛的写入预约",
+                f"{blocking['reservation_id']}:{blocking['state']}",
+            )
+        cursor.execute(
+            "UPDATE w5_algorithm.version_retirements SET stage='PREPARED',"
+            "gate_state='RETIRING',fence_token=%s,lease_owner=%s,"
+            "lease_expires_at=%s,updated_at=%s "
+            "WHERE project_id=%s AND operation_id=%s",
+            (str(fence_token), str(lease_owner), expiry, now,
+             self.project_id, str(operation_id)),
+        )
+        self._upsert_tombstone(
+            cursor,
+            algorithm_id=str(algorithm_id),
+            version_id=str(row["retirement_version_id"]),
+            state="RETIRING",
+            operation_id=str(operation_id),
+            now=now,
+        )
+        cursor.execute(
+            "SELECT * FROM w5_algorithm.version_retirements WHERE operation_id=%s",
+            (str(operation_id),),
+        )
+        return self._public(cursor.fetchone())
 
     # -- tombstones -------------------------------------------------------
     def _upsert_tombstone(

@@ -1,0 +1,181 @@
+"""D: one authoritative Confirmed -> PREPARED entry for the SQLite authority."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from platform_core.algorithm_sql_store import AlgorithmSqlStore
+from platform_core.errors import PlatformError
+from platform_core.version_retirement_preflight import (
+    PreflightDependencies,
+    retirement_preflight,
+)
+from platform_core.version_retirement_service import prepare_from_confirmed_preflight
+
+
+def _model(tmp_path: Path, name: str) -> str:
+    path = tmp_path / name
+    path.write_bytes(b"weights-" + name.encode())
+    return str(path)
+
+
+def _version(tmp_path: Path, version_id: str, number: str) -> dict:
+    return {
+        "id": version_id, "version_name": f"M{number}", "version_no": number,
+        "training_status": "SUCCEEDED", "artifact_verified": True, "trainable": True,
+        "framework": "ultralytics",
+        "stored_path": _model(tmp_path, f"{version_id}.pt"),
+    }
+
+
+def _store(tmp_path: Path, current: str = "v5", versions=None) -> AlgorithmSqlStore:
+    store = AlgorithmSqlStore(tmp_path / "algorithms.json")
+    store.ensure_ready()
+    rows = versions if versions is not None else [
+        _version(tmp_path, f"v{n}", f"{n}.0.0") for n in range(1, 6)
+    ]
+    store.replace_all([{
+        "id": "a", "name": "算法A", "source_type": "LOCAL",
+        "current_version_id": current, "versions": rows,
+    }])
+    return store
+
+
+def _preflight(store: AlgorithmSqlStore, **overrides) -> dict:
+    deps = PreflightDependencies(
+        read_algorithm=lambda project_id, algorithm_id: (
+            store.read_one(algorithm_id) if project_id == store.project_id else None
+        ),
+        list_artifacts=lambda *_: [],
+        active_references=lambda *_: [],
+        read_publication=lambda *_: None,
+        now=lambda: "2026-12-02T00:00:00+00:00",
+        list_object_references=lambda *_: [],
+        list_frozen_task_references=lambda *_: [],
+        list_incomplete_retirements=lambda *_: [],
+        list_cache_references=lambda *_: [],
+        list_deployment_references=lambda *_: [],
+    )
+    kwargs = {
+        "project_id": store.project_id, "algorithm_id": "a", "action": "rollback",
+        "expected_current_version_id": "v5", "target_version_id": "v4",
+    }
+    kwargs.update(overrides)
+    return retirement_preflight(dependencies=deps, **kwargs)
+
+
+def test_confirmed_preflight_becomes_one_prepared_transaction(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    assert preflight["preflight_passed"] is True, preflight["blockers"]
+
+    result = prepare_from_confirmed_preflight(
+        store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        ttl_seconds=120, now="2026-12-02T00:00:10+00:00",
+    )
+
+    operation = result["operation"]
+    assert operation["stage"] == "PREPARED" and operation["gate_state"] == "RETIRING"
+    assert operation["target_version_id"] == "v4"
+    assert operation["retirement_version_id"] == "v5"
+    assert operation["request_fingerprint"] == result["request_fingerprint"]
+    assert len(result["request_fingerprint"]) == 64
+    assert result["plan"]["preflight_digest"] == result["plan"]["preflight_digest"]
+    assert result["tombstone"]["state"] == "RETIRING"
+    assert result["tombstone"]["version_id"] == "v5"
+
+    # PREPARED is not execution: the pointer and the revision do not move.
+    stored = store.read_one("a")
+    assert stored["current_version_id"] == "v5"
+    from platform_core.version_retirement_store import RetirementStore
+
+    assert RetirementStore(store.db_path).schema_version() == "3"
+    assert store.algorithm_revision("a") == 0
+
+
+def test_discovery_preflight_cannot_establish_prepared(tmp_path: Path):
+    store = _store(tmp_path)
+    discovery = _preflight(store, mode="discovery")
+    assert discovery["discovery_only"] is True
+    with pytest.raises(PlatformError) as failure:
+        prepare_from_confirmed_preflight(
+            store, preflight=discovery, operator="ops", lease_owner="worker-1",
+        )
+    assert failure.value.code == "RETIREMENT_PREFLIGHT_NOT_CONFIRMED"
+
+
+def test_stale_preflight_is_refused_after_the_current_version_moves(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    store.attach_version("a", _version(tmp_path, "v6", "6.0.0"))
+    with pytest.raises(PlatformError) as failure:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        )
+    assert failure.value.code == "RETIREMENT_PREFLIGHT_STALE"
+    # Nothing was written: no operation row, no gate, no tombstone.
+    from platform_core.algorithm_retirement_bridge import is_version_retired
+
+    import sqlite3
+
+    with sqlite3.connect(store.db_path) as connection:
+        operations = connection.execute(
+            "SELECT COUNT(*) FROM version_retirements"
+        ).fetchone()[0]
+        retired = is_version_retired(
+            connection, project_id=store.project_id, algorithm_id="a", version_id="v5",
+        )
+    assert operations == 0 and retired is False
+
+
+def test_cross_version_target_is_refused_even_if_the_evidence_claims_it(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    tampered = dict(preflight)
+    tampered["requested_target_version_id"] = "v3"
+    with pytest.raises(PlatformError) as failure:
+        prepare_from_confirmed_preflight(
+            store, preflight=tampered, operator="ops", lease_owner="worker-1",
+        )
+    assert failure.value.code == "CROSS_VERSION_ROLLBACK_FORBIDDEN"
+
+
+def test_operation_id_is_idempotent_and_a_second_retirement_is_refused(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    first = prepare_from_confirmed_preflight(
+        store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        operation_id="op-1", now="2026-12-02T00:00:10+00:00",
+    )
+    second = prepare_from_confirmed_preflight(
+        store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        operation_id="op-1", now="2026-12-02T00:00:20+00:00",
+    )
+    assert second["idempotent"] is True
+    assert second["request_fingerprint"] == first["request_fingerprint"]
+    assert second["operation"]["stage"] == "PREPARED"
+
+    with pytest.raises(PlatformError) as failure:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-2",
+            operation_id="op-2", now="2026-12-02T00:00:30+00:00",
+        )
+    assert failure.value.code == "RETIREMENT_ALREADY_IN_PROGRESS"
+
+    from platform_core.algorithm_retirement_bridge import retirement_tombstone
+    import sqlite3
+
+    with sqlite3.connect(store.db_path) as connection:
+        rows = connection.execute(
+            "SELECT operation_id, plan_json FROM version_retirements"
+        ).fetchall()
+        tombstone = retirement_tombstone(
+            connection, project_id=store.project_id, algorithm_id="a", version_id="v5",
+        )
+    assert [row[0] for row in rows] == ["op-1"]
+    plan = json.loads(rows[0][1])
+    assert plan["contract"] == "algorithm-retirement-prepare-v1"
+    assert plan["expected_algorithm_revision"] == 0
+    assert tombstone["operation_id"] == "op-1"
