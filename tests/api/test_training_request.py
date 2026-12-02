@@ -3027,9 +3027,11 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
             from platform_core.version_retirement_preflight import PreflightDependencies, retirement_preflight
             from platform_core.version_retirement_service import execute_prepared_retirement, prepare_from_confirmed_preflight
             from platform_core.version_retirement_store import utc_now
+            from tests.unit.test_algorithm_retirement_guard import IsolatedAssetFixture
 
             repo.attach_version(algorithm_id, {"id":"retiring-current", "version_no":"2.11"}, make_current=True)
             store, scope = open_retirement_mutation_store(platform.algorithms_file(project_id))
+            assets = IsolatedAssetFixture(project / "isolated-retirement-assets")
             preflight = retirement_preflight(
                 project_id=project_id, algorithm_id=algorithm_id, action="rollback",
                 expected_current_version_id="retiring-current", target_version_id="imported-latest",
@@ -3041,7 +3043,7 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
                     list_deployment_references=lambda *_:[],
                     read_algorithm_revision=lambda _pid, aid:repo.algorithm_revision(aid),
                     read_reservation_watermark=lambda _pid, aid:store.reservation_watermark(**scope, algorithm_id=aid),
-                    isolated_cleanup_inventory=lambda *_:{"oss":[], "download_cache":[], "conversion":[]},
+                    isolated_cleanup_inventory=lambda *_:assets.inventory,
                 ),
             )
             assert preflight["preflight_passed"], preflight["blockers"]
@@ -3049,16 +3051,37 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
                                                         lease_owner="isolated-retirement-worker")["operation"]
             drive = {"operation_id":prepared["operation_id"], "owner":prepared["lease_owner"], "token":prepared["fence_token"]}
             assert execute_prepared_retirement(store, scope, **drive, send=None, read=None)["stage"] == "ASSET_CLEANUP_PENDING"
-            assert execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=None)["stage"] == "COMPLETED"
+            status_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status"
+            cached = client.get(status_url).json()["operation"]
+            assert cached["cleanup_progress"] == {"total":4, "deleted":0, "retained":0, "authorized_pending":0, "pending":4}
+            advance = store.advance
+
+            def lose_local_receipt(**kwargs):
+                evidence = kwargs.get("evidence")
+                if evidence and json.loads(evidence.receipt_json).get("phase") == "deleted":
+                    raise OSError("isolated cleanup accounting interruption")
+                return advance(**kwargs)
+
+            with monkeypatch.context() as isolated:
+                isolated.setattr(store, "advance", lose_local_receipt)
+                with pytest.raises(OSError, match="accounting interruption"):
+                    execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+            interrupted = client.get(status_url).json()["operation"]
+            assert interrupted["stage"] == "ASSET_CLEANUP_PENDING"
+            assert interrupted["cleanup_progress"]["authorized_pending"] == 1
+            assert interrupted["cleanup_progress"]["deleted"] == 0 and len(assets.calls) == 1
+            assert execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)["stage"] == "COMPLETED"
+            assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
             current = repo.read_one(algorithm_id)
             assert current["current_version_id"] == "imported-latest"
             assert {row["id"] for row in current["versions"]} == {"imported-latest", "published-older"}
-            status_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status"
             assert client.get(status_url).json()["operation"] is None
             reloaded = client.get(status_url, params={"include_latest":True})
             assert reloaded.status_code == 200, reloaded.text
             saved_receipt = reloaded.json()["operation"]
             assert saved_receipt["operation_id"] == prepared["operation_id"] and saved_receipt["stage"] == "COMPLETED"
+            assert saved_receipt["cleanup_progress"] == {"total":4, "deleted":2, "retained":2, "authorized_pending":0, "pending":0}
+            assert "isolated-oss-object" not in reloaded.text and "shared-cache-file" not in reloaded.text
             assert client.get(status_url, params={"operation_id":prepared["operation_id"]}).json()["operation"] == saved_receipt
             assert "fence_token" not in saved_receipt and "lease_owner" not in saved_receipt
             expected_reference = "imported-latest"

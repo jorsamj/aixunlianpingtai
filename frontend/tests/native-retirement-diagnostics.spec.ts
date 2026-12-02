@@ -40,7 +40,8 @@ test('external retirement previews both operations and shows original CAS confli
       return route.fulfill({json:{project_id,algorithm_id,execution_enabled:false,
         operation:{operation_id:'op-retire',stage:completed ? 'COMPLETED' : 'REMOTE_RETIRED_LOCAL_CONFLICT',retirement_version_id:'v5',
           target_version_id:'v4',local_cas_conflict:!completed,expected_current_version_id:'v5',current_version_id:'v5',
-          expected_algorithm_revision:7,algorithm_revision:8}}});
+          expected_algorithm_revision:7,algorithm_revision:8,
+          ...(completed ? {cleanup_progress:{total:4,deleted:2,retained:2,authorized_pending:0,pending:0}} : {})}}});
     }
     return route.fulfill({json:{ok:true,items:[]}});
   });
@@ -61,6 +62,7 @@ test('external retirement previews both operations and shows original CAS confli
   completed = true;
   await page.reload();
   await expect(dialog.getByText('op-retire · 完成',{exact:true})).toBeVisible();
+  await expect(dialog.getByText(/清理清单 4 · 已删除 2 · 已保留 2/)).toBeVisible();
   await dialog.getByRole('button',{name:'查询退役状态'}).click();
   await expect.poll(() => receiptQueries).toEqual(['include_latest=true','include_latest=true','operation_id=op-retire']);
 });

@@ -96,6 +96,26 @@ def journal_from(receipts):
     return {entry["asset_key"]: entry["phase"] for entry in receipts if entry.get("event") == EVENT}
 
 
+def cleanup_progress(operation: Mapping) -> dict[str, int] | None:
+    """Project persisted decisions without exposing object or request identities."""
+    from .version_retirement_store import PREPARE_CONTRACT
+
+    plan = operation.get("plan") or operation.get("plan_json") or {}
+    inventory = plan.get("isolated_cleanup_inventory")
+    if plan.get("contract") != PREPARE_CONTRACT or not isinstance(inventory, Mapping):
+        return None
+    receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
+    phases = journal_from(receipts)
+    deleted = retained = authorized = 0
+    for key in inventory:
+        phase = phases.get(key)
+        deleted += phase == "deleted"
+        retained += phase in {"kept_shared", "kept_history"}
+        authorized += phase == "authorized"
+    return {"total":len(inventory), "deleted":deleted, "retained":retained, "authorized_pending":authorized,
+            "pending":len(inventory)-deleted-retained-authorized}
+
+
 def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
     """Validate the journal transition again while holding either database lock."""
     inventory = plan.get("isolated_cleanup_inventory")

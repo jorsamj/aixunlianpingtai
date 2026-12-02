@@ -411,7 +411,7 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
 
 
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path):
-    from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,
         retirement_preflight,
@@ -501,6 +501,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path):
     assert retirement.active_operation(algorithm_id="a1") is None
     assert retirement.latest_operation(algorithm_id="a1") == finished
     assert retirement.latest_operation(algorithm_id="unrelated") is None
+    assert cleanup_progress(finished) == {"total":4, "deleted":2, "retained":2, "authorized_pending":0, "pending":0}
     assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
     assert (assets.root / "shared-cache-file").is_file()
     assert (assets.root / "historical-evidence").is_file()

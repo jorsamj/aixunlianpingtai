@@ -23,6 +23,7 @@ type Preflight = {identity:Identity; execution_enabled:false; retirement_version
 };
 type Diagnosis = Identity & {execution_enabled:false; operation:null|{operation_id:string; stage:string; gate_state:string;
   retirement_version_id:string; target_version_id:string; local_cas_conflict:boolean; algorithm_revision:number;
+  cleanup_progress?: {total:number; deleted:number; retained:number; authorized_pending:number; pending:number};
   expected_algorithm_revision:number; current_version_id:string; expected_current_version_id:string}};
 const plan = ref<Preflight>();
 const diagnosis = ref<Diagnosis>();
@@ -101,6 +102,11 @@ onMounted(() => { void refreshPlan(); void refreshStatus(); });
       <template v-else-if="diagnosis?.operation">
         <p>{{ diagnosis.operation.operation_id }} · {{ stages[diagnosis.operation.stage] || diagnosis.operation.stage }}</p>
         <p>退役版本 {{ diagnosis.operation.retirement_version_id }} · 目标版本 {{ diagnosis.operation.target_version_id || '无需切换' }}</p>
+        <p v-if="diagnosis.operation.cleanup_progress">
+          清理清单 {{ diagnosis.operation.cleanup_progress.total }} · 已删除 {{ diagnosis.operation.cleanup_progress.deleted }}
+          · 已保留 {{ diagnosis.operation.cleanup_progress.retained }} · 等待删除读回 {{ diagnosis.operation.cleanup_progress.authorized_pending }}
+          · 待处理 {{ diagnosis.operation.cleanup_progress.pending }}
+        </p>
         <p v-if="diagnosis.operation.local_cas_conflict" role="status">
           本地版本冲突。预期 {{ diagnosis.operation.expected_current_version_id }} @ {{ diagnosis.operation.expected_algorithm_revision }}，
           实际 {{ diagnosis.operation.current_version_id }} @ {{ diagnosis.operation.algorithm_revision }}。
