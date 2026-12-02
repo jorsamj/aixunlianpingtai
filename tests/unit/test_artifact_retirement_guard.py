@@ -1,0 +1,58 @@
+"""F4: a retired version never receives new conversion artifacts or uploads."""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from platform_core.algorithm_sql_store import AlgorithmSqlStore
+from platform_core.errors import PlatformError
+from platform_core.model_artifacts import ModelArtifactRepository
+from platform_core.version_retirement_store import upsert_tombstone
+
+
+def _authority(tmp_path: Path) -> AlgorithmSqlStore:
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    store = AlgorithmSqlStore(project / "algorithms.json")
+    store.ensure_ready()
+    return store
+
+
+def _artifact(version_id: str) -> dict:
+    return {
+        "artifact_id": f"artifact-{version_id}",
+        "project_id": "p1",
+        "algorithm_id": "a1",
+        "version_id": version_id,
+        "artifact_kind": "original",
+        "target": "original",
+        "chip_code": "",
+        "conversion_job_id": "",
+        "file_name": "best.pt",
+        "source_path": "/tmp/best.pt",
+        "sha256": "a" * 64,
+        "size_bytes": 10,
+    }
+
+
+def test_upsert_refuses_artifacts_for_a_retired_version(tmp_path: Path):
+    store = _authority(tmp_path)
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        upsert_tombstone(
+            connection, project_id="p1", algorithm_id="a1", version_id="v5",
+            state="RETIRED", operation_id="op-1",
+            now="2026-12-02T00:00:00+00:00",
+        )
+        connection.commit()
+
+    repository = ModelArtifactRepository(tmp_path)
+    with pytest.raises(PlatformError) as retired:
+        repository.upsert(_artifact("v5"))
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+    # A version without a tombstone still archives normally.
+    saved = repository.upsert(_artifact("v4"))
+    assert saved["artifact_id"] == "artifact-v4"

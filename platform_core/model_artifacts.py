@@ -895,6 +895,34 @@ class ModelArtifactRepository:
             value["metadata"] = {}
         return value
 
+    def _authority_db_path(self, project_id: str) -> Path:
+        return self.root.parent / "projects" / str(project_id) / "algorithms.sqlite3"
+
+    def _refuse_retired_version(
+        self, project_id: str, algorithm_id: str, version_id: str,
+    ) -> None:
+        """A retired version never receives new conversion artifacts."""
+        path = self._authority_db_path(project_id)
+        if not path.is_file():
+            return
+        try:
+            with closing(sqlite3.connect(str(path), timeout=5.0)) as database:
+                row = database.execute(
+                    "SELECT state FROM version_retirement_tombstones "
+                    "WHERE project_id=? AND algorithm_id=? AND version_id=?",
+                    (str(project_id), str(algorithm_id), str(version_id)),
+                ).fetchone()
+        except sqlite3.Error:
+            return
+        if row is not None:
+            raise PlatformError(
+                "ALGORITHM_VERSION_RETIRED",
+                "版本已退役，禁止归档转换产物",
+                f"{version_id}:{row[0]}",
+                "退役版本不再接收新的产物或上传。",
+                409,
+            )
+
     def upsert(self, discovered: Mapping[str, Any]) -> dict[str, Any]:
         stamp = utc_now()
         metadata = dict(discovered.get("metadata") or {})
@@ -909,6 +937,7 @@ class ModelArtifactRepository:
         project_id = str(discovered["project_id"])
         algorithm_id = str(discovered["algorithm_id"])
         version_id = str(discovered["version_id"])
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
         target = str(discovered.get("target") or "unknown")
         digest = str(discovered["sha256"])
         with closing(self._connect()) as database:
