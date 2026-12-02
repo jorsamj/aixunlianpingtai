@@ -2010,6 +2010,29 @@ class ConversionManagementService:
                     return {"ok": True, "idempotent": True, **self._numeric_conversion_public(project_id, verification_id)}
                 if directory.exists():
                     raise HTTPException(status_code=409, detail="验证任务准备状态未知，请核对原请求")
+                source_meta = job.get("source_meta") or {}
+                source_id = str(job.get("source_id") or "")
+                reservation = None
+                if source_meta.get("kind") == "algorithm_version" or source_id.startswith("version::"):
+                    from .algorithm_repository import open_retirement_mutation_store, refuse_retired_version_mutation
+
+                    source_parts = source_id.split("::") if source_id.startswith("version::") else []
+                    algorithm_id = str(source_meta.get("algorithm_id") or (source_parts[1] if len(source_parts) == 3 else ""))
+                    version_id = str(source_meta.get("version_id") or (source_parts[2] if len(source_parts) == 3 else ""))
+                    if not algorithm_id or not version_id or (source_parts and source_parts != ["version", algorithm_id, version_id]):
+                        raise HTTPException(status_code=409, detail="转换任务的算法版本身份不一致")
+                    catalog = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
+                    refuse_retired_version_mutation(catalog, algorithm_id, version_id)
+                    retirement, retirement_scope = open_retirement_mutation_store(catalog)
+                    reservation = retirement.reserve(
+                        **retirement_scope, algorithm_id=algorithm_id, version_id=version_id,
+                        writer="numeric_validation", kind="task_admission", owner=verification_id, steps=["task"],
+                    )
+                    reservation["version_id"] = version_id
+                    retirement.record_delivery_effect(
+                        **retirement_scope, reservation=reservation, effect_id="freeze-inputs",
+                        kind="task_input_freeze", natural_key=verification_id,
+                    )
                 images_dir = directory / "images"
                 images_dir.mkdir(parents=True, exist_ok=False)
                 created_directory = True
@@ -2087,15 +2110,53 @@ class ConversionManagementService:
                     "image_names": names, "source_type": "PT", "compared_type": "ONNX",
                 }
                 self.dependencies.write_json(directory / "request.json", receipt)
-                self.dependencies.shared_task_artifacts().atomic_write_json(verification_id, "request.json", {
+                task_request = {
                     "execution_mode": "numeric_verification", "conversion_job_id": job_id,
                     "verification_dir": str(directory), "worker_path": str(self.dependencies.BASE_DIR() / "conversion_numeric_verification_worker.py"),
                     "python_path": sys.executable,
-                })
-                self.dependencies.shared_task_repository().create(TaskRecord.new(
+                }
+                if reservation is not None:
+                    task_request.update(algorithm_id=algorithm_id, version_id=version_id)
+                    request_digest = hashlib.sha256(json.dumps(task_request, sort_keys=True).encode()).hexdigest()
+                    retirement.record_delivery_effect(
+                        **retirement_scope, reservation=reservation, effect_id="create-task",
+                        kind="task_admission", natural_key=verification_id,
+                        request_digest=request_digest,
+                    )
+                artifacts = self.dependencies.shared_task_artifacts()
+                tasks = self.dependencies.shared_task_repository()
+                artifacts.atomic_write_json(verification_id, "request.json", task_request)
+                tasks.create(TaskRecord.new(
                     verification_id, project_id, TaskKind.MODEL_CONVERSION, "request.json",
                     "conversion:numeric-verification", required_capabilities=("conversion.runtime",),
                 ))
+                if reservation is not None:
+                    from .version_retirement_store import issue_delivery_evidence
+
+                    task = tasks.get(verification_id)
+                    if (task is not None and task.project_id == project_id and task.kind == TaskKind.MODEL_CONVERSION
+                            and task.payload_ref == "request.json"
+                            and artifacts.read_json(verification_id, task.payload_ref) == task_request
+                            and self.dependencies.read_json(directory / "request.json", {}) == receipt):
+                        proof = {
+                            "verdict": "done", "natural_key": verification_id, "project_id": project_id,
+                            "algorithm_id": algorithm_id, "version_id": version_id, "conversion_job_id": job_id,
+                        }
+                        retirement.record_delivery_effect(
+                            **retirement_scope, reservation=reservation, effect_id="freeze-inputs",
+                            kind="task_input_freeze", natural_key=verification_id,
+                            observation={"onnx_sha256": receipt["onnx_sha256"], "source_sha256": receipt["source_sha256"],
+                                         "image_names": names},
+                        )
+                        retirement.record_delivery_effect(
+                            **retirement_scope, reservation=reservation, effect_id="create-task",
+                            kind="task_admission", natural_key=verification_id, observation=proof,
+                            request_digest=request_digest,
+                        )
+                        retirement.complete_reservation(
+                            **retirement_scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                            evidence=issue_delivery_evidence(reservation, {"task": proof}),
+                        )
                 return {"ok": True, **self._numeric_conversion_public(project_id, verification_id)}
         except Timeout as error:
             raise HTTPException(status_code=409, detail="相同验证请求尚在受理中，请按原请求 ID 查询") from error

@@ -97,6 +97,48 @@ def test_numeric_verification_has_one_durable_task_and_idempotent_retry(monkeypa
     assert len(api.v39_list_numeric_validations("p1", "j1")["items"]) == 1
 
 
+@pytest.mark.parametrize("gated", [False, True])
+def test_version_numeric_admission_uses_durable_task_and_retirement_authority(monkeypatch, tmp_path, gated):
+    from platform_core.errors import PlatformError
+    from platform_core.task_runtime import ArtifactStore, FencedTaskRepository
+    from platform_core.version_retirement_service import prepare_from_confirmed_preflight
+    from platform_core.version_retirement_store import RetirementStore
+    from tests.unit.test_algorithm_retirement_guard import _preflight, _prepare, _store
+
+    root, _, _ = _setup(monkeypatch, tmp_path)
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    catalog = _store(project)
+    tasks = FencedTaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "task-artifacts")
+    monkeypatch.setattr(api, "shared_task_repository", lambda: tasks)
+    monkeypatch.setattr(api, "shared_task_artifacts", lambda: artifacts)
+    service = api._conversion_management_service()
+    job = service._read_deploy_job("p1", "j1")
+    job["source_id"] = "version::a::v5"
+    if gated:
+        _prepare(catalog)
+        with pytest.raises(PlatformError) as blocked:
+            service.v39_create_numeric_validation("p1", "j1", [_image()], request_id="retire-gated")
+        assert blocked.value.code in {"RETIREMENT_IN_PROGRESS", "ALGORITHM_VERSION_RETIRED"}
+        assert not any((root / "numeric-validations").iterdir())
+        return
+
+    preflight = _preflight(catalog)
+    result = service.v39_create_numeric_validation("p1", "j1", [_image()], request_id="retire-visible")
+    task = tasks.get(result["id"])
+    request = artifacts.read_json(task.task_id, task.payload_ref)
+    assert (request["algorithm_id"], request["version_id"]) == ("a", "v5")
+    rows = RetirementStore(catalog.db_path).reservation_list(project_id="p1", algorithm_id="a")
+    assert len(rows) == 1 and rows[0]["state"] == "RELEASED"
+    assert rows[0]["evidence_json"]["task"]["natural_key"] == task.task_id
+    assert set(rows[0]["evidence_json"]["delivery_effects"]) == {"freeze-inputs", "create-task"}
+    assert catalog.algorithm_revision("a") == preflight["algorithm_revision"]
+    with pytest.raises(PlatformError) as conflict:
+        prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="retire")
+    assert conflict.value.code == "RETIREMENT_RESERVATION_WATERMARK_CHANGED"
+
+
 def test_conflicting_idempotency_receipt_returns_409_and_preserves_existing_task(monkeypatch, tmp_path):
     root, tasks, _ = _setup(monkeypatch, tmp_path)
     first = api.v39_create_numeric_validation("p1", "j1", [_image()], request_id="conflict-verification-01")
