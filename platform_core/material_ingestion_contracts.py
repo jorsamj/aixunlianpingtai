@@ -1,10 +1,20 @@
 from __future__ import annotations
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
+
+class ZipClassPurpose(BaseModel):
+    purpose: Literal['positive', 'negative']
+    category_id: str = Field(default='', max_length=128)
+
+class ZipGroupPurpose(BaseModel):
+    purpose: Literal['positive', 'negative', 'unclassified']
+    category_id: str = Field(default='', max_length=128)
 
 class V19ImportStartReq(BaseModel):
     source_scan_digest: str = ""
     folder_rules: Optional[List[Dict[str, Any]]] = None
+    class_purposes: Optional[Dict[str, ZipClassPurpose]] = None
+    group_purposes: Optional[Dict[str, ZipGroupPurpose]] = None
     selected_paths: Optional[List[str]] = None
     label_mapping: Dict[str, str] = Field(default_factory=dict)
     create_labels: List[str] = Field(default_factory=list)

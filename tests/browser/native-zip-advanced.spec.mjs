@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 
-const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCADwAUADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD1CiiitDMKKKKACiiigAooooA//2Q==', 'base64');
+import {zipFixtureImage} from './helpers/uppy-zip.mjs';
 
 function freePort() {
   return new Promise(resolve => {
@@ -94,9 +94,9 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
         {code: 'smoke', display_name: '烟雾'}]},
     })).json();
     const archive = storedZip([
-      {name: 'images/a.jpg', buffer: JPEG},
+      {name: 'images/a.jpg', buffer: zipFixtureImage('a')},
       {name: 'labels/a.txt', buffer: '0 0.5 0.5 0.4 0.6\n1 0.25 0.25 0.2 0.2\n'},
-      {name: 'images/b.jpg', buffer: JPEG},
+      {name: 'images/b.jpg', buffer: zipFixtureImage('b')},
       {name: 'labels/b.txt', buffer: '1 0.3 0.3 0.2 0.2\n'},
       {name: 'classes.txt', buffer: 'fire\nvehicle\n'},
     ]);
@@ -107,12 +107,7 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(modal.locator('[data-zip-class]')).toHaveCount(2);
     const vehicle = modal.locator('[data-zip-class]').filter({hasText: 'vehicle'});
     await vehicle.locator('select[data-zip-target]').selectOption('smoke');
-    const folder = modal.locator('[data-zip-folder-row]').first();
-    if (await folder.count()) {
-      await folder.locator('select[aria-label="数据用途"]').selectOption({index: 1});
-      await folder.locator('select[aria-label="素材类型"]').selectOption('positive');
-      await folder.locator('select[aria-label="目标标签"]').selectOption(['fire']);
-    }
+    await expect(vehicle.getByRole('combobox',{name:'vehicle 用途'})).toHaveValue('positive');
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled({timeout: 15000});
     await confirm.click();
@@ -171,7 +166,7 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
       return route.continue();
     });
     const archive = storedZip([
-      {name: 'images/reopen.jpg', buffer: JPEG},
+      {name: 'images/reopen.jpg', buffer: zipFixtureImage('reopen')},
       {name: 'padding.bin', buffer: Buffer.alloc(48 * 1024 * 1024, 7)},
     ]);
     await page.route('**/resume-fixture.zip', route => route.fulfill({
@@ -214,9 +209,7 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
     const modal = page.locator('#native-zip-modal-root');
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeVisible({timeout: 120000});
-    const folder = modal.locator('[data-zip-folder-row]').first();
-    await folder.locator('select[aria-label="数据用途"]').selectOption({index: 1});
-    await folder.locator('select[aria-label="素材类型"]').selectOption('unclassified');
+    await expect(modal.getByRole('combobox',{name:'无标注图片用途'}).first()).toHaveValue('unclassified');
     await confirm.click();
     await expect.poll(async () => {
       const result = await (await request.get(
@@ -251,7 +244,7 @@ test('a paused ZIP resumes the original upload session without a second import j
       return route.continue();
     });
     const archive = storedZip([
-      {name: 'images/pause.jpg', buffer: JPEG},
+      {name: 'images/pause.jpg', buffer: zipFixtureImage('pause')},
       {name: 'padding.bin', buffer: Buffer.alloc(48 * 1024 * 1024, 7)},
     ]);
     await openZip(page, origin, project.id);
@@ -265,9 +258,7 @@ test('a paused ZIP resumes the original upload session without a second import j
     const modal = page.locator('#native-zip-modal-root');
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeVisible({timeout: 90000});
-    const folder = modal.locator('[data-zip-folder-row]').first();
-    await folder.locator('select[aria-label="数据用途"]').selectOption({index: 1});
-    await folder.locator('select[aria-label="素材类型"]').selectOption('unclassified');
+    await expect(modal.getByRole('combobox',{name:'无标注图片用途'}).first()).toHaveValue('unclassified');
     await confirm.click();
     await expect.poll(async () => {
       const result = await (await request.get(
@@ -294,7 +285,7 @@ test('three ZIPs keep unique identities and all complete without cross-task repl
     })).json();
     const zips = ['multi-a.zip', 'multi-b.zip', 'multi-c.zip'].map(name => ({
       name, mimeType: 'application/zip',
-      buffer: storedZip([{name: `images/${name}.jpg`, buffer: JPEG}]),
+      buffer: storedZip([{name: `images/${name}.jpg`, buffer: zipFixtureImage(name)}]),
     }));
     await openZip(page, origin, project.id);
     await choose(page, zips);
@@ -303,9 +294,7 @@ test('three ZIPs keep unique identities and all complete without cross-task repl
       const confirm = modal.locator('[data-zip-confirm-button]');
       await expect(confirm).toBeVisible({timeout: 90000});
       const key = await modal.locator('.zip-label-confirm').getAttribute('data-review-key');
-      const folder = modal.locator('[data-zip-folder-row]').first();
-      await folder.locator('select[aria-label="数据用途"]').selectOption({index: 1});
-      await folder.locator('select[aria-label="素材类型"]').selectOption('unclassified');
+      await expect(modal.getByRole('combobox',{name:'无标注图片用途'}).first()).toHaveValue('unclassified');
       await expect(confirm).toBeEnabled({timeout: 15000});
       await confirm.click();
       await expect(modal.locator(`.zip-label-confirm[data-review-key="${key}"]`))

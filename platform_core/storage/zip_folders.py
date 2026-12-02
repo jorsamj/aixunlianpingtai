@@ -78,23 +78,29 @@ def inspect_image(archive, member):
             if width < 1 or height < 1 or (Image.MAX_IMAGE_PIXELS and width * height > Image.MAX_IMAGE_PIXELS):
                 return None
             decoded.load()
-            return width, height
+        with archive.open(member) as stream:
+            content = sha256()
+            while chunk := stream.read(1024 * 1024):
+                content.update(chunk)
+        return width, height, content.hexdigest()
     except (OSError, ValueError, SyntaxError, BadZipFile, Image.DecompressionBombError):
         return None
 
 
 def inspect_yolo_sidecar(archive, member, class_ids, dimensions):
     if member is None:
-        return 'MISSING_SIDECAR', {}
+        return 'MISSING_SIDECAR', {}, ''
     if member.file_size > _LABEL_TEXT_LIMIT:
-        return 'INVALID_ANNOTATION', {}
+        return 'INVALID_ANNOTATION', {}, ''
     width, height = dimensions
     counts = Counter()
     invalid = False
     nonempty = False
+    evidence = sha256()
     try:
         with archive.open(member) as source:
             for raw in source:
+                evidence.update(raw)
                 line = raw.decode('utf-8-sig').strip()
                 if not line:
                     continue
@@ -105,12 +111,12 @@ def inspect_yolo_sidecar(archive, member, class_ids, dimensions):
                     continue
                 counts[box['class_id']] += 1
     except (OSError, ValueError, BadZipFile):
-        return 'INVALID_ANNOTATION', {}
+        return 'INVALID_ANNOTATION', {}, ''
     if not nonempty:
-        return 'EMPTY_SIDECAR', {}
+        return 'EMPTY_SIDECAR', {}, evidence.hexdigest()
     if counts:
-        return ('PARTIAL_ANNOTATION' if invalid else 'VALID_GT'), dict(counts)
-    return 'INVALID_ANNOTATION', {}
+        return ('PARTIAL_ANNOTATION' if invalid else 'VALID_GT'), dict(counts), evidence.hexdigest()
+    return 'INVALID_ANNOTATION', {}, evidence.hexdigest()
 
 
 def folder_rows(images):
@@ -154,7 +160,82 @@ def scan_identity(project_id, job_id, source_sha256, images, scan):
     if any('annotation_state' in row for row in images):
         evidence['annotation_evidence'] = [(row['path'], row.get('annotation_state'), row.get('class_ids'),
                                             row.get('annotation_member')) for row in images]
+    if any('content_sha256' in row for row in images):
+        evidence['content_evidence'] = [(row['path'], row.get('content_sha256'), row.get('annotation_sha256')) for row in images]
     return digest(evidence)
+
+
+def image_rule(plan, path):
+    if 'image_rules' in plan:
+        return plan['image_rules'].get(path)
+    return plan['rules'].get(folder_key(path))
+
+
+def normalize_purposes(images, selected_paths, class_purposes, group_purposes, mapping, classes, active_labels, categories):
+    source_classes = {str(row['class_id']) for row in classes if row.get('box_count')}
+    if class_purposes.keys() != source_classes:
+        raise ValueError('请确认扫描中有有效标注的全部原始类别')
+    positive_classes = {key for key, rule in class_purposes.items() if rule['purpose'] == 'positive'}
+    if mapping.keys() != positive_classes or not set(mapping.values()) <= active_labels:
+        raise ValueError('只有正样本原始类别可映射到有效平台标签')
+    for rule in class_purposes.values():
+        if (rule['purpose'] == 'positive' and rule['category_id']) or (rule['purpose'] == 'negative' and rule['category_id'] not in categories):
+            raise ValueError('负样本类别不存在或已停用')
+
+    valid = {row['path']: row for row in images if row.get('content_sha256') and row.get('annotation_state') != 'INVALID_IMAGE'}
+    selected = set(valid if selected_paths is None else selected_paths)
+    if not selected or not selected <= valid.keys():
+        raise ValueError('选择范围为空或包含损坏、未知图片')
+    groups = {group['group_id']: group for folder in folder_rows(valid[path] for path in sorted(selected))
+              for group in folder.get('annotation_groups', [])}
+    for key, rule in group_purposes.items():
+        group = groups.get(key)
+        kind, category = rule['purpose'], rule['category_id']
+        if (not group or (kind == 'negative' and (group['state'] == 'INVALID_ANNOTATION' or category not in categories))
+                or (kind != 'negative' and category)):
+            raise ValueError('无标注图片分组或负样本归属无效')
+
+    by_content = defaultdict(list)
+    for path in sorted(selected):
+        row = valid[path]
+        state = row['annotation_state']
+        key = folder_key(path)
+        usage = row['split'] if row.get('split') in {'train', 'val', 'test'} else 'unassigned'
+        original = [str(class_id) for class_id in row.get('class_ids', [])]
+        approved = [class_id for class_id in original if class_id in positive_classes]
+        negative = sorted({class_purposes[class_id]['category_id'] for class_id in original if class_id not in positive_classes})
+        kind = 'unclassified'
+        if approved:
+            kind = 'positive'
+        elif negative and state == 'VALID_GT' and usage != 'test':
+            kind = 'negative'
+        elif state in {'MISSING_SIDECAR', 'EMPTY_SIDECAR', 'INVALID_ANNOTATION'}:
+            decision = group_purposes.get(digest([key, state]), {})
+            kind = decision.get('purpose', 'unclassified')
+            if kind == 'negative' and usage == 'test':
+                kind = 'unclassified'
+            negative = [decision['category_id']] if kind == 'negative' else []
+        by_content[row['content_sha256']].append((path, {
+            'folder_key': key, 'usage_intent': usage, 'sample_type': kind,
+            'intended_label_codes': sorted({mapping[class_id] for class_id in approved}),
+            'negative_category_ids': negative if kind == 'negative' else [],
+            'source_content_sha256': row['content_sha256'], 'source_annotation_state': state,
+            'source_annotation_member': row.get('annotation_member'), 'source_annotation_sha256': row.get('annotation_sha256'),
+            'source_class_ids': original, 'positive_class_ids': approved,
+        }))
+
+    rules = {}
+    for alternatives in by_content.values():
+        path, rule = alternatives[0]
+        if len(alternatives) > 1:
+            rule['duplicate_sources'] = [other_path for other_path, _ in alternatives[1:]]
+            fields = ('usage_intent', 'sample_type', 'intended_label_codes', 'negative_category_ids', 'source_annotation_sha256')
+            if any(any(rule[field] != other[field] for field in fields) for _, other in alternatives[1:]):
+                usage = 'test' if any(other['usage_intent'] == 'test' for _, other in alternatives) else 'unassigned'
+                rule.update(usage_intent=usage, sample_type='unclassified', intended_label_codes=[],
+                            negative_category_ids=[], positive_class_ids=[], conflict='DUPLICATE_PURPOSE_OR_GT')
+        rules[path] = rule
+    return sorted(selected), rules
 
 
 def normalize_rules(images, selected_paths, rules, active_labels, categories):

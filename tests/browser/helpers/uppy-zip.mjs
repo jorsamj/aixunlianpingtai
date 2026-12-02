@@ -60,7 +60,13 @@ export function storedZip(entries) {
 
 
 const image=execFileSync('python',['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGB',(32,32),'white').save(b,format='JPEG'); sys.stdout.buffer.write(b.getvalue())"]);
-export function archive(name='sample',padding=0,label='object'){return storedZip([[`images/train/${name}.jpg`,image],[`labels/train/${name}.txt`,'0 0.5 0.5 0.5 0.5\n'],['data.yaml',`train: images/train\nnames: [${label}]\n`],...(padding?[['padding.bin',Buffer.alloc(padding,77)]]:[])]);}
+export function zipFixtureImage(identity){
+  const comment=Buffer.from(identity);
+  const marker=Buffer.alloc(4);
+  marker.writeUInt16BE(0xfffe,0);marker.writeUInt16BE(comment.length+2,2);
+  return Buffer.concat([image.subarray(0,2),marker,comment,image.subarray(2)]);
+}
+export function archive(name='sample',padding=0,label='object'){return storedZip([[`images/train/${name}.jpg`,zipFixtureImage(name)],[`labels/train/${name}.txt`,'0 0.5 0.5 0.5 0.5\n'],['data.yaml',`train: images/train\nnames: [${label}]\n`],...(padding?[['padding.bin',Buffer.alloc(padding,77)]]:[])]);}
 export async function setup(page,request){
  const r=await request.post('/api/projects',{data:{name:`Uppy隔离-${Date.now()}-${Math.random()}`,labels:[{code:'object',display_name:'对象',color:'#3b82f6'}]}});expect(r.ok()).toBeTruthy();const project=await r.json();
  await page.route('**/api/v53/bootstrap/snapshot**',route=>{const u=new URL(route.request().url());u.searchParams.set('preferred_project_id',project.id);return route.continue({url:u.toString()});});
@@ -75,6 +81,11 @@ export async function upload(page){await page.locator('.uppy-StatusBar-actionBtn
 export async function selectZipPositiveSample(scope){
   const kind=scope.locator('.zip-upload-sample-kind');
   if(!await kind.count())return;
+  if(await kind.getAttribute('aria-label')==='无标注图片分组'){
+    for(const selector of await kind.getByRole('combobox',{name:'无标注图片用途'}).all())await selector.selectOption('positive');
+    await expect(scope.locator('[data-zip-confirm-button]')).toBeAttached();
+    return;
+  }
   const folders=scope.getByRole('region',{name:'ZIP 文件夹归集'});
   if(await folders.count()){
     const rows=folders.locator('[data-zip-folder-row]');

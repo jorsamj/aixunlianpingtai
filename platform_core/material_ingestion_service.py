@@ -454,7 +454,23 @@ class MaterialIngestionService:
     def v19_label_sample_content(self, project_id: str, job_id: str, class_id: str, index: int = Query(ge=0, le=11)):
         self.dependencies._authorize_business_file_project(project_id)
         sample = self._v19_zip_class_sample(project_id, job_id, class_id, index)
-        image_path = str(sample.get("image_path") or "")
+        return self._v19_zip_preview_content(project_id, job_id, str(sample.get("image_path") or ""))
+
+    def v19_group_sample_content(self, project_id: str, job_id: str, group_id: str):
+        self.dependencies._authorize_business_file_project(project_id)
+        job = self.dependencies.v19_read_job(project_id, job_id)
+        if job.get('status') != 'selecting' or not job.get('purpose_confirmation_supported'):
+            raise HTTPException(409, detail='当前 ZIP 已不在用途确认阶段')
+        scan = self.dependencies.read_json(self.dependencies.v19_job_dir(project_id, job_id) / 'scan-folders.json', {})
+        if not scan or scan.get('source_scan_digest') != job.get('source_scan_digest'):
+            raise HTTPException(409, detail='当前任务没有可用的扫描证据')
+        sample = next((group['example_path'] for folder in scan['items'] for group in folder.get('annotation_groups', [])
+                       if group['group_id'] == group_id), None)
+        if sample is None:
+            raise HTTPException(404, detail='当前扫描没有此图片分组')
+        return self._v19_zip_preview_content(project_id, job_id, sample)
+
+    def _v19_zip_preview_content(self, project_id: str, job_id: str, image_path: str):
         suffix = Path(image_path).suffix.lower()
         content_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
         if suffix not in content_types:
@@ -1037,6 +1053,7 @@ class MaterialIngestionService:
         materials = self.dependencies.material_store(project_id)
         pool = open_negative_pool(materials)
         applied, pending = 0, 0
+        per_image = 'image_rules' in plan
         errors = {}
         examples = []
         ids = report.get('imported_image_ids') or []
@@ -1045,7 +1062,7 @@ class MaterialIngestionService:
             for row in materials.get_many(ids[offset:offset + 500]):
                 source = row.get('zip_folder_source') or {}
                 key = source.get('folder_key')
-                rule = plan['rules'].get(key)
+                rule = zip_folders.image_rule(plan, source.get('source_path') or '.')
                 if (not rule or row.get('import_batch_id') != job['id'] or source.get('job_id') != job['id']
                         or source.get('rule_digest') != rule_digest or source.get('source_zip_sha256') != plan['source_zip_sha256']
                         or source.get('source_scan_digest') != plan['scan_digest']
@@ -1058,16 +1075,19 @@ class MaterialIngestionService:
                 if source.get('classification_status') == 'applied':
                     applied += 1
                 elif rule['sample_type'] == 'negative':
-                    grouped.setdefault(key, []).append(row['id'])
-            for key, chunk in grouped.items():
-                try:
-                    pool.members(chunk, category_ids=plan['rules'][key]['negative_category_ids'],
-                                 zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key})
-                    applied += len(chunk)
-                except Exception as error:
-                    pending += len(chunk)
-                    if len(errors) < 20:
-                        errors.setdefault(key, str(error)[:180])
+                    grouped.setdefault((key, tuple(rule['negative_category_ids'])), []).append(row['id'])
+            for (key, categories), ids_for_categories in grouped.items():
+                size = 200 if per_image else 500
+                for start in range(0, len(ids_for_categories), size):
+                    chunk = ids_for_categories[start:start + size]
+                    try:
+                        pool.members(chunk, category_ids=list(categories), require_empty_gt=per_image,
+                                     zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key})
+                        applied += len(chunk)
+                    except Exception as error:
+                        pending += len(chunk)
+                        if len(errors) < 20:
+                            errors.setdefault(key, str(error)[:180])
         report['folder_classification'] = {
             'status': 'pending' if pending else 'applied', 'applied': applied, 'pending': pending,
             'unavailable': max(0, len(ids) - applied - pending),
@@ -1146,18 +1166,44 @@ class MaterialIngestionService:
         from platform_core.negative_pool import NegativePool, open_negative_pool
 
         frozen = job.get('folder_confirmation')
+        purposes = payload.class_purposes is not None or payload.group_purposes is not None
         if (not payload.source_scan_digest or payload.source_scan_digest != job.get('source_scan_digest')
-                or payload.folder_rules is None):
+                or (payload.folder_rules is None and not purposes)):
             raise HTTPException(409, detail='文件夹待确认或扫描证据已变化，请重新读取当前任务')
         if payload.algorithm_id or payload.sample_type or payload.intended_label_codes or payload.negative_category_ids:
             raise HTTPException(422, detail='文件夹规则不能与整包归类或算法绑定混用')
         if job.get('folder_mapping_conflict'):
             raise HTTPException(409, detail='外部类别身份或标注路径不唯一，请修正目录或拆分 ZIP 后导入')
-        if job.get('unreadable_annotation_files') or (job.get('scan_kind') == 'ANNOTATION_INVALID' and not job.get('external_classes')):
+        if not purposes and (job.get('unreadable_annotation_files') or (job.get('scan_kind') == 'ANNOTATION_INVALID' and not job.get('external_classes'))):
             raise HTTPException(409, detail='ZIP 中的外部标注无法核验，请修复标注后重新上传')
         images = self.dependencies.v19_read_scan_images(project_id, job_id)
         if zip_folders.scan_identity(project_id, job_id, job['source_zip_sha256'], images, job) != payload.source_scan_digest:
             raise HTTPException(409, detail='扫描图片清单已变化，无法确认')
+        if frozen and purposes != ('image_rules' in frozen):
+            raise HTTPException(409, detail='该任务的导入用途合同已冻结')
+        if purposes:
+            if payload.folder_rules is not None or not job.get('purpose_confirmation_supported'):
+                raise HTTPException(409, detail='当前 ZIP 扫描没有可用的逐图用途证据')
+            class_purposes = {key: value.model_dump() for key, value in (payload.class_purposes or {}).items()}
+            group_purposes = {key: value.model_dump() for key, value in (payload.group_purposes or {}).items()}
+            if frozen:
+                criteria = sorted(set(payload.selected_paths)) if payload.selected_paths is not None else None
+                if (frozen['class_purposes'] != class_purposes or frozen['group_purposes'] != group_purposes
+                        or frozen.get('requested_paths') != criteria or frozen['label_mapping'] != payload.label_mapping):
+                    raise HTTPException(409, detail='该任务的逐图用途和标签映射已冻结')
+                return frozen
+            active = {str(row['code']) for row in active_label_options(self.dependencies.project_label_items(self.dependencies.get_project(project_id)))}
+            categories = {str(row['id']) for row in open_negative_pool(self.dependencies.material_store(project_id)).categories() if row.get('enabled')}
+            try:
+                selected, rules = zip_folders.normalize_purposes(
+                    images, payload.selected_paths, class_purposes, group_purposes, payload.label_mapping,
+                    job.get('external_classes') or [], active, categories,
+                )
+            except (TypeError, ValueError) as error:
+                raise HTTPException(422, detail=str(error)) from error
+            return {'scan_digest': payload.source_scan_digest, 'selected_paths': sorted(rules), 'image_rules': rules,
+                    'source_selected_count': len(selected), 'class_purposes': class_purposes, 'group_purposes': group_purposes,
+                    'requested_paths': sorted(set(payload.selected_paths)) if payload.selected_paths is not None else None}
         if frozen:
             active = {code for rule in frozen['rules'].values() for code in rule['intended_label_codes']}
             categories = {cat for rule in frozen['rules'].values() for cat in rule['negative_category_ids']}
@@ -1184,7 +1230,7 @@ class MaterialIngestionService:
             folder_plan = self._v19_confirm_folder_rules(project_id, job_id, job, payload)
             if job.get('folder_confirmation') and job.get('status') == 'done':
                 return self.v19_public_job(project_id, job)
-        elif payload.folder_rules is not None or payload.source_scan_digest:
+        elif payload.folder_rules is not None or payload.source_scan_digest or payload.class_purposes is not None or payload.group_purposes is not None:
             raise HTTPException(409, detail='该任务没有文件夹扫描证据')
         if job.get("status") == "running":
             return self.v19_public_job(project_id, job)
@@ -1208,6 +1254,9 @@ class MaterialIngestionService:
             raise HTTPException(status_code=409, detail=IMPORT_LABEL_CREATION_BLOCKED_DETAIL)
 
         classes = list(job.get("external_classes") or [])
+        if folder_plan and 'image_rules' in folder_plan:
+            positive = {key for key, rule in folder_plan['class_purposes'].items() if rule['purpose'] == 'positive'}
+            classes = [row for row in classes if str(row['class_id']) in positive]
         if classes:
             project = self.dependencies.get_project(project_id)
             existing_digest = str(job.get("label_confirmation_digest") or "")

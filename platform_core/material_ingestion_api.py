@@ -77,6 +77,10 @@ def create_material_ingestion_router_2(service: Callable[[], MaterialIngestionSe
     def v19_label_sample_content(project_id: str, job_id: str, class_id: str, index: int=Query(ge=0, le=11)):
         return service().v19_label_sample_content(project_id, job_id, class_id, index)
 
+    @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/groups/{group_id}/sample-content')
+    def v19_group_sample_content(project_id: str, job_id: str, group_id: str):
+        return service().v19_group_sample_content(project_id, job_id, group_id)
+
     @router.get('/api/v19/projects/{project_id}/import/jobs')
     def v19_list_import_jobs(project_id: str):
         return service().v19_list_import_jobs(project_id)

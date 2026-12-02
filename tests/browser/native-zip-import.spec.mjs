@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 
-const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCADwAUADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD1CiiitDMKKKKACiiigAooooAKKKKACiiigAooooA//2Q==', 'base64');
+import {zipFixtureImage} from './helpers/uppy-zip.mjs';
 
 function freePort() {
   return new Promise(resolve => {
@@ -92,8 +92,8 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
 
     const archive = storedZip([
-      {name: 'one.jpg', buffer: JPEG},
-      {name: 'two.jpg', buffer: JPEG},
+      {name: 'one.jpg', buffer: zipFixtureImage('one')},
+      {name: 'two.jpg', buffer: zipFixtureImage('two')},
     ]);
     await page.locator('.uppy-Dashboard input[type=file]').first().setInputFiles({
       name: 'raw-dataset.zip', mimeType: 'application/zip', buffer: archive,
@@ -103,20 +103,14 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     await upload.click();
 
     await expect(page.locator('#native-zip-modal-root .modal')).toBeVisible({timeout: 90000});
-    await expect(page.locator('#native-zip-modal-root')).toContainText('确认 ZIP 导入');
+    await expect(page.locator('#native-zip-modal-root')).toContainText('标签统一');
     await expect(page.locator('.zip-transfer')).toContainText(/upload_id：[0-9a-f-]+/);
     const modal = page.locator('#native-zip-modal-root');
-    if (await modal.getByText('导入未标注原图').count()) {
-      await modal.locator('[data-zip-confirm-button]').click();
-    } else {
-      const folder = modal.locator('[data-zip-folder-row]').first();
-      await folder.locator('select[aria-label="数据用途"]').selectOption({index: 1});
-      await folder.locator('select[aria-label="素材类型"]').selectOption({label: '未分类'});
-      const confirm = modal.locator('[data-zip-confirm-button]');
-      await expect(confirm).toBeEnabled({timeout: 15000});
-      await expect(confirm).toContainText('确认文件夹并导入');
-      await confirm.click();
-    }
+    await expect(modal.getByRole('combobox',{name:'无标注图片用途'})).toHaveValue('unclassified');
+    const confirm = modal.locator('[data-zip-confirm-button]');
+    await expect(confirm).toBeEnabled({timeout: 15000});
+    await expect(confirm).toContainText('确认用途并导入');
+    await confirm.click();
 
     await expect.poll(async () => {
       const result = await (await request.get(

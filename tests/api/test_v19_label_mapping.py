@@ -611,6 +611,67 @@ def test_v19_scan_distinguishes_real_yolo_evidence_for_every_image(tmp_path):
     assert scan_identity("p", "job", "archive", changed, scan) != revision
 
 
+def test_v19_class_and_group_purposes_freeze_unique_images_and_preserve_existing_gt(client):
+    project = client.post('/api/projects', json={'name': 'zip class and group purposes', 'labels': ['person']}).json()['id']
+    category = client.post(f'/api/v61/projects/{project}/negative-pool/categories', json={'name': '车干扰'}).json()['id']
+    archive_data = io.BytesIO()
+    with zipfile.ZipFile(archive_data, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('data.yaml', 'names: [person, car]\n')
+        for name, color in [('mixed', 'red'), ('mixed-copy', 'red'), ('car-only', 'blue'),
+                            ('empty', 'green'), ('broken-label', 'yellow'), ('test/held', 'pink')]:
+            image = io.BytesIO()
+            Image.new('RGB', (80, 60), color).save(image, format='JPEG')
+            archive.writestr(f'images/{name}.jpg', image.getvalue())
+        archive.writestr('images/broken.jpg', b'bad image')
+        for name in ('mixed', 'mixed-copy'):
+            archive.writestr(f'labels/{name}.txt', '0 .5 .5 .4 .4\n1 .6 .6 .4 .4\n')
+        archive.writestr('labels/car-only.txt', '1 .5 .5 .3 .3\n')
+        archive.writestr('labels/empty.txt', '')
+        archive.writestr('labels/broken-label.txt', '0 nan .5 .3 .3\n')
+
+    def upload():
+        response = client.post(f'/api/v19/projects/{project}/datasets/default/import/jobs', data={'folder_confirmation': 'true'},
+                               files={'file': ('purposes.zip', archive_data.getvalue(), 'application/zip')})
+        assert response.status_code == 200, response.text
+        job = response.json()
+        route = f'/api/v19/projects/{project}/import/jobs/{job["id"]}'
+        groups = client.get(route + '/folders').json()['items']
+        empty_group = next(group['group_id'] for folder in groups for group in folder.get('annotation_groups', [])
+                           if group['state'] == 'EMPTY_SIDECAR')
+        assert client.get(route + f'/groups/{empty_group}/sample-content').headers['content-type'] == 'image/jpeg'
+        assert client.get(route + '/groups/forged/sample-content').status_code == 404
+        payload = dict(source_scan_digest=job['source_scan_digest'], label_mapping={'0': 'person'},
+                       class_purposes={'0': {'purpose': 'positive'}, '1': {'purpose': 'negative', 'category_id': category}},
+                       group_purposes={empty_group: {'purpose': 'negative', 'category_id': category}})
+        return job, route, payload
+
+    job, route, payload = upload()
+    start = route + '/start'
+    assert client.post(start, json={**payload, 'source_scan_digest': 'stale'}).status_code == 409
+    assert client.post(start, json={**payload, 'group_purposes': {'forged': {'purpose': 'positive'}}}).status_code == 422
+    assert client.post(start, json={**payload, 'label_mapping': {'0':'person', '1':'person'}}).status_code == 422
+    response = client.post(start, json=payload)
+    assert response.status_code == 200, response.text
+    final = _wait_job(client, project, job['id'])
+    assert final['status'] == 'done', final
+    report = app_module.v19_read_import_report(project, job['id'], final)
+    assert report['imported_images'] == 5 and report['duplicate_zip_images'] == 1
+    assert report['invalid_source_images'] == 1 and report['pending_review_images'] == 2
+    materials = {row['zip_folder_source']['source_path']: row for row in app_module.material_store(project).get_many(report['imported_image_ids'])}
+    annotated = materials['images/mixed-copy.jpg']
+    path = f'/api/projects/{project}/annotations/{annotated["id"]}'
+    assert [box['label'] for box in client.get(path).json()['boxes']] == ['person']
+    assert materials['images/car-only.jpg']['zip_folder_source']['sample_type'] == 'negative'
+    assert materials['images/empty.jpg']['zip_folder_source']['classification_status'] == 'applied'
+    assert materials['images/test/held.jpg']['zip_folder_source']['usage_intent'] == 'test'
+    second, route, same = upload()
+    assert client.post(route + '/start', json=same).status_code == 200
+    replay = _wait_job(client, project, second['id'])
+    assert replay['status'] == 'done', replay
+    assert replay['report']['duplicate_existing_images'] == 5 and replay['report']['imported_images'] == 0
+    assert [box['label'] for box in client.get(path).json()['boxes']] == ['person']
+
+
 def test_v19_confirmed_folders_bind_real_sources_and_recover_only_pool_association(client, monkeypatch):
     from hashlib import sha256
     from platform_core.storage.zip_folders import folder_rows

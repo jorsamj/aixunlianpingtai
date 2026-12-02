@@ -9871,7 +9871,7 @@ def _v19_record_folder_source(project_id, root, source, image_id, context):
     confirmation = context['folder_confirmation']
     source_path = source.relative_to(root).as_posix()
     key = zip_folders.folder_key(source_path)
-    rule = confirmation['rules'].get(key)
+    rule = zip_folders.image_rule(confirmation, source_path)
     if rule is None or source_path not in context['folder_image_paths']:
         raise RuntimeError('导入素材不属于已冻结的文件夹范围')
     evidence = {
@@ -10232,11 +10232,12 @@ def _v18_import_yolo(
     image_files, by_name, by_stem, by_rel = _v18_image_lookup(root)
     if not image_files:
         return False
-    names = _v18_collect_class_names(root, label_files)
+    purpose_plan = (import_context or {}).get('folder_confirmation', {}).get('image_rules')
+    names = _v18_collect_class_names(root, label_files) if purpose_plan is None else []
     project = get_project(project_id)
     import_scope = _v18_confirmed_import_scope(label_mapping)
     invalid_only = import_context is not None and import_context.get("scan_kind") == "ANNOTATION_INVALID"
-    if import_context is not None and not import_scope and names and not invalid_only and any(
+    if purpose_plan is None and import_context is not None and not import_scope and names and not invalid_only and any(
         lf.read_text(encoding='utf-8', errors='ignore').strip() for lf in label_files
     ):
         raise ValueError("structured annotation has no confirmed platform label scope")
@@ -10258,10 +10259,20 @@ def _v18_import_yolo(
     total_expected=max(1,len(image_files)); progress_done=0
     for img in image_files:
         split = _v18_split_from_path(img)
+        source_path = img.relative_to(root).as_posix()
+        purpose = purpose_plan.get(source_path) if purpose_plan is not None else None
+        if purpose_plan is not None:
+            if purpose is None:
+                raise ValueError('解压图片不在冻结导入计划内')
+            if purpose['source_content_sha256'] in import_context['existing_content_hashes']:
+                report['duplicate_existing_images'] += 1
+                continue
+            if sha256_file(img) != purpose['source_content_sha256']:
+                raise ValueError('解压后的图片摘要与冻结证据不符')
         cands = label_by_stem.get(img.stem, [])
         label_file = None
         if folder_mode:
-            path = zip_folders.yolo_sidecar(img.relative_to(root).as_posix(), label_paths, label_stems, import_context['image_stems'])
+            path = purpose['source_annotation_member'] if purpose else zip_folders.yolo_sidecar(source_path, label_paths, label_stems, import_context['image_stems'])
             label_file = label_paths.get(path)
         elif cands:
             # 优先选与图片同 split 且路径包含 labels 的 txt
@@ -10270,8 +10281,12 @@ def _v18_import_yolo(
         boxes=[]
 
         has_label_truth = bool(label_file and label_file.exists())
+        if purpose:
+            has_label_truth = bool(purpose['positive_class_ids'])
+            if has_label_truth and (label_file is None or sha256_file(label_file) != purpose['source_annotation_sha256']):
+                raise ValueError('冻结的正样本标注证据不存在或已变化')
         label_text = (
-            label_file.read_text(encoding='utf-8', errors='ignore')
+            label_file.read_text(encoding='utf-8-sig' if purpose else 'utf-8', errors='strict' if purpose else 'ignore')
             if has_label_truth else ""
         )
         if import_context is not None and not label_text.strip():
@@ -10293,7 +10308,10 @@ def _v18_import_yolo(
 
         def build_final_annotation(record):
             if has_label_truth:
+                positive_ids = {int(class_id) for class_id in purpose['positive_class_ids']} if purpose else set()
                 for line in label_text.splitlines():
+                    if purpose and zip_folders.parse_detection_line(line, positive_ids)[0] is None:
+                        continue
                     box = yolo_line_to_box(line, record['width'], record['height'])
                     if not box:
                         report['invalid_boxes'] += 1
@@ -10307,6 +10325,8 @@ def _v18_import_yolo(
                         if old_cls < len(imported_names)
                         else f'class_{old_cls}'
                     )
+                    if purpose:
+                        source_label = import_context['purpose_classes'].get(str(old_cls), f'class_{old_cls}')
                     if label_mapping is not None:
                         try:
                             new_cls = _v18_resolve_import_label_id(
@@ -10343,11 +10363,13 @@ def _v18_import_yolo(
                 annotation_builder=build_final_annotation,
                 annotation_scope=import_scope,
                 empty_annotation_state="unannotated" if import_context else "confirmed_empty",
+                content_sha256=purpose['source_content_sha256'] if purpose else None,
             )
         else:
             report['unmatched_labels'] += 1
             rec = add_image_record(
                 project_id, img, img.name, 'imported_yolo', dataset_id,
+                content_sha256=purpose['source_content_sha256'] if purpose else None,
             )
         if not rec:
             report['skipped_images'] += 1
@@ -10356,6 +10378,8 @@ def _v18_import_yolo(
             _v18_set_image_split(project_id, rec['id'], split)
         report.setdefault('imported_image_ids', []).append(rec['id'])
         report.setdefault('_imported_source_paths', []).append(str(img.relative_to(root)))
+        if purpose and purpose['sample_type'] == 'unclassified':
+            report['pending_review_images'] = report.get('pending_review_images', 0) + 1
         for _b in boxes:
             _lab = str(_b.get('label') or '').strip()
             if _lab: report.setdefault('label_box_counts', {})[_lab] = report.setdefault('label_box_counts', {}).get(_lab, 0) + 1
@@ -11057,7 +11081,7 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
         annotated_count = len(associated_stems.intersection(annotated_image_stems))
         valid_source_images = len(images)
         if folder_confirmation:
-            mapping_conflict |= bool(annotation_sources - {detected_format})
+            mapping_conflict |= bool(annotation_sources - ({detected_format} if detected_format != 'images' else {'YOLO'}))
             matched = {}
             if detected_format in {'YOLO', 'images'}:
                 label_paths = {name for name, _ in members if name.lower().endswith('.txt')
@@ -11081,11 +11105,12 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
                 if dimensions is None:
                     row['annotation_state'] = 'INVALID_IMAGE'
                     continue
+                width, height, row['content_sha256'] = dimensions
                 valid_source_images += 1
                 if detected_format in {'YOLO', 'images'}:
                     sidecar = matched.get(path)
-                    state, counts = zip_folders.inspect_yolo_sidecar(zf, member_info.get(sidecar), class_ids, dimensions)
-                    row.update(annotation_state=state, class_ids=sorted(counts))
+                    state, counts, annotation_sha = zip_folders.inspect_yolo_sidecar(zf, member_info.get(sidecar), class_ids, (width, height))
+                    row.update(annotation_state=state, class_ids=sorted(counts), annotation_sha256=annotation_sha)
                     if sidecar:
                         row['annotation_member'] = sidecar
                     for class_id, box_count in counts.items():
@@ -11127,7 +11152,9 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
 
     return {
         "class_samples": class_samples,
-        **({'folder_mapping_conflict': mapping_conflict, 'valid_source_images': valid_source_images} if folder_confirmation else {}),
+        **({'folder_mapping_conflict': mapping_conflict, 'valid_source_images': valid_source_images,
+            'purpose_confirmation_supported': detected_format in {'YOLO', 'images'} and valid_source_images > 0}
+           if folder_confirmation else {}),
         "file_count": file_count,
         "image_count": len(images),
         "images": images,
@@ -11450,6 +11477,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                         **metrics,
                     )
                 folder_plan = job.get('folder_confirmation')
+                purpose_plan = (folder_plan or {}).get('image_rules')
                 if folder_plan and (zip_folders.digest(folder_plan) != job.get('folder_confirmation_digest')
                                     or _v19_folder_archive_digest(zip_path, lambda: _v19_check_stop(project_id, job_id)) != folder_plan['source_zip_sha256']):
                     raise ValueError('ZIP 来源或冻结规则已变化，不能导入')
@@ -11491,6 +11519,14 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                                           folder_confirmation_digest=job['folder_confirmation_digest'],
                                           scan_image_paths=paths, image_stems=zip_folders.sources_by_stem(paths),
                                           folder_image_paths=set(selected_paths) if selected_paths else paths)
+                if purpose_plan is not None:
+                    report.update(duplicate_existing_images=0,
+                                  duplicate_zip_images=folder_plan['source_selected_count'] - len(purpose_plan),
+                                  invalid_source_images=job['image_count'] - job['valid_source_images'])
+                    import_context['existing_content_hashes'] = material_store(project_id).find_existing_content_hashes(
+                        rule['source_content_sha256'] for rule in purpose_plan.values()
+                    )
+                    import_context['purpose_classes'] = {str(row['class_id']): str(row['name']) for row in job.get('external_classes', [])}
                 annotation_started = time.time()
                 last_import_emit = 0.0
                 def import_progress(done,total,msg):
@@ -11525,12 +11561,12 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     phase_progress=0, phase_elapsed_seconds=0, eta_seconds=None,
                     processed=0,
                 )
-                imported = _v18_import_coco(
+                imported = purpose_plan is None and _v18_import_coco(
                     project_id, parse_root, dataset_id, report, import_progress,
                     label_mapping=frozen_mapping,
                     import_context=import_context,
                 )
-                if not imported:
+                if not imported and purpose_plan is None:
                     v19_update_job(project_id, job_id, stage="正在解析 VOC 标注", progress=68, phase="ANNOTATION_PARSE", processed=0)
                     imported = _v18_import_voc(
                         project_id, parse_root, dataset_id, report, import_progress,
@@ -11544,12 +11580,12 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                         label_mapping=frozen_mapping,
                         import_context=import_context,
                     )
-                if imported:
+                if imported and purpose_plan is None:
                     if folder_plan:
                         _v19_import_unreferenced_images(project_id, parse_root, dataset_id, report, import_context)
                     else:
                         _v19_import_unreferenced_images(project_id, parse_root, dataset_id, report)
-                if not imported or report.get("imported_images", 0) == 0:
+                if (not imported or not report.get('imported_images')) and not report.get('duplicate_existing_images'):
                     raise RuntimeError("没有识别到可导入的数据。请确认 ZIP 内包含图片，并检查目录结构是否正确。")
                 # Material provenance is independent of annotation provenance:
                 # raw images have no boxes to carry the trusted batch identity.
@@ -11593,8 +11629,13 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                             )
                             if folder_plan:
                                 active = {str(row['code']) for row in active_label_options(project_label_items(get_project(project_id)))}
-                                if any(not set(rule['intended_label_codes']) <= active for rule in folder_plan['rules'].values()):
+                                rules = purpose_plan if purpose_plan is not None else folder_plan['rules']
+                                if any(not set(rule['intended_label_codes']) <= active for rule in rules.values()):
                                     raise ValueError('已确认目标标签失效，不能提交素材')
+                                if purpose_plan is not None:
+                                    hashes = {rule['source_content_sha256'] for rule in purpose_plan.values()} - import_context['existing_content_hashes']
+                                    if material_store(project_id).find_existing_content_hashes(hashes):
+                                        raise ValueError('待提交素材内容已被其他操作写入，请重新核验导入')
                                 # Keep recovery IDs before the original material commit. The
                                 # retry path still verifies each ID against committed provenance.
                                 v19_update_job(project_id, job_id, report=report)
