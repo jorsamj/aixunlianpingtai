@@ -89,6 +89,29 @@ def valid_retry_recovery(recorded_stage: str, next_stage: str) -> bool:
     return bool(recorded_stage) and next_stage == recorded_stage
 
 
+def gate_after_transition(current: str, next_stage: str, requested: str) -> str:
+    """Derive the persisted gate from the operation's stage and prior gate."""
+    if next_stage == "CANCELLED" and current:
+        raise PlatformError(
+            "RETIREMENT_GATE_TRANSITION_FORBIDDEN", "已建立退役保护，禁止取消",
+            next_stage, "请继续核对退役结果。", 409,
+        )
+    if next_stage in TERMINAL_STAGES:
+        gate = ""
+    elif next_stage in ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING"):
+        gate = "REMOTE_RETIRED"
+    elif next_stage in ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING", "CLEANED"):
+        gate = "RETIRED"
+    else:
+        gate = current
+    if requested and requested != gate:
+        raise PlatformError(
+            "RETIREMENT_GATE_TRANSITION_FORBIDDEN", "退役保护状态由业务阶段决定",
+            next_stage, "请按退役阶段推进操作。", 409,
+        )
+    return gate
+
+
 _SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS retirement_meta (
   name TEXT PRIMARY KEY,
@@ -606,6 +629,11 @@ class RetirementStore:
                     raise self._conflict(
                         "RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token),
                     )
+                if _parse_ts(str(row["expires_at"]), field="expires_at") <= _parse_ts(self._now(), field="clock"):
+                    raise self._conflict(
+                        "RESERVATION_EXPIRED", "预约已到期，必须先核对副作用",
+                        str(reservation_id),
+                    )
                 steps = list(json.loads(row["steps_json"] or "[]"))
                 proofs = dict(evidence or {})
                 missing = [
@@ -863,6 +891,7 @@ class RetirementStore:
                         "该阶段必须携带可核验的持久化证据",
                         str(next_stage),
                     )
+                next_gate = gate_after_transition(str(row["gate_state"]), next_stage, gate_state)
                 if evidence is not None:
                     row_receipts = json.loads(row["remote_receipts_json"] or "[]")
                     row_receipts.append(dict(evidence))
@@ -873,15 +902,10 @@ class RetirementStore:
                          str(project_id), str(operation_id)),
                     )
                 connection.execute(
-                    "UPDATE version_retirements SET stage=?,"
-                    # A terminal stage releases the algorithm gate; what keeps the
-                    # version retired afterwards is the permanent tombstone, never
-                    # a stale gate on a finished operation.
-                    " gate_state=CASE WHEN ? IN ('COMPLETED','CANCELLED') THEN ''"
-                    " WHEN ?='' THEN gate_state ELSE ? END,"
+                    "UPDATE version_retirements SET stage=?, gate_state=?,"
                     " last_error=?, plan_json=?, updated_at=?"
                     " WHERE project_id=? AND operation_id=?",
-                    (str(next_stage), str(next_stage), str(gate_state), str(gate_state),
+                    (str(next_stage), next_gate,
                      str(last_error), json.dumps(plan, ensure_ascii=False), self._now(),
                      str(project_id), str(operation_id)),
                 )

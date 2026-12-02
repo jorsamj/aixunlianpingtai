@@ -291,6 +291,13 @@ def test_advance_rejects_unprepared_admission_and_send_rearm(pg):
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
+    with pytest.raises(PlatformError) as forged:
+        store.advance(
+            owner="worker-1", operation_id=operation["operation_id"],
+            expected_stage="PREPARED", next_stage="BLOCKED",
+            fence_token="token-1", gate_state="FORGED",
+        )
+    assert forged.value.code == "RETIREMENT_GATE_TRANSITION_FORBIDDEN"
     store.advance(
         owner="worker-1", operation_id=operation["operation_id"],
         expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED", fence_token="token-1",
@@ -383,6 +390,23 @@ def test_normal_reservation_completion_requires_token_and_proof(pg):
         evidence={"versions": {"verdict": "done", "natural_key": "a1:v1"}},
     )
     assert completed["state"] == "RELEASED"
+
+def test_expired_reservation_cannot_be_completed_by_its_old_token(pg):
+    now = "2026-12-02T00:00:00+00:00"
+    store = PostgresRetirementStore(_repository(pg, "retire-expired-completion"), clock=lambda: now)
+    reservation = store.reserve(
+        algorithm_id="a1", writer="pub", kind="publication",
+        steps=["publish"], owner="w1", ttl_seconds=1,
+    )
+    now = "2026-12-02T00:00:02+00:00"
+    with pytest.raises(PlatformError) as expired:
+        store.complete_reservation(
+            reservation_id=reservation["reservation_id"], token=reservation["token"],
+            evidence={"publish": {"verdict": "done", "natural_key": "a1:v3"}},
+        )
+    assert expired.value.code == "RESERVATION_EXPIRED"
+    assert store.reservation_list(algorithm_id="a1")[0]["state"] == "ACTIVE"
+
 
 def test_cutover_admission_refuses_retirement_state(pg):
     import sqlite3

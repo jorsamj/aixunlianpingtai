@@ -33,6 +33,7 @@ from .version_retirement_store import (
     TRANSITIONS,
     _normalize,
     _parse_ts,
+    gate_after_transition,
     plan_has_preflight_evidence,
     valid_retry_recovery,
     valid_stage_evidence,
@@ -535,6 +536,8 @@ class PostgresRetirementStore:
                 )
             if not str(token or "") or str(row["token"]) != str(token):
                 raise _conflict("RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token))
+            if _parse_ts(_timestamp(row["expires_at"]), field="expires_at") <= _parse_ts(self._now(), field="clock"):
+                raise _conflict("RESERVATION_EXPIRED", "预约已到期，必须先核对副作用", str(reservation_id))
             steps = list(row["steps"] or [])
             proofs = dict(evidence or {})
             missing = [
@@ -767,19 +770,15 @@ class PostgresRetirementStore:
                     "RETIREMENT_EVIDENCE_MISSING",
                     "该阶段必须携带可核验的持久化证据", str(next_stage),
                 )
+            next_gate = gate_after_transition(str(row["gate_state"]), next_stage, gate_state)
             if evidence is not None:
                 receipts.append(dict(evidence))
             cursor.execute(
-                "UPDATE w5_algorithm.version_retirements SET stage=%s,"
-                # A terminal stage always releases the algorithm gate; the
-                # permanent tombstone (updated below) is what keeps the version
-                # retired, not the gate.
-                "gate_state=CASE WHEN %s IN ('COMPLETED','CANCELLED') THEN '' "
-                "WHEN %s='' THEN gate_state ELSE %s END,"
+                "UPDATE w5_algorithm.version_retirements SET stage=%s,gate_state=%s,"
                 "last_error=%s,remote_receipts=%s::jsonb,plan=%s::jsonb,updated_at=%s "
                 "WHERE project_id=%s AND operation_id=%s",
                 (
-                    str(next_stage), str(next_stage), str(gate_state), str(gate_state),
+                    str(next_stage), next_gate,
                     str(last_error), json.dumps(receipts, ensure_ascii=False),
                     json.dumps(plan, ensure_ascii=False), now,
                     self.project_id, str(operation_id),

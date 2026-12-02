@@ -138,6 +138,22 @@ def test_send_authorization_cannot_be_rearmed_after_failure(store, clock):
     assert unknown["gate_state"] == "RETIRING"
 
 
+def test_gate_state_is_derived_and_a_prepared_operation_cannot_cancel(store, clock):
+    _prepared(store, clock)
+    identity = {"owner": "w1", "project_id": "p", "operation_id": "op-1", "fence_token": "tok-1"}
+    with pytest.raises(PlatformError) as forged:
+        store.advance(**identity, expected_stage="PREPARED", next_stage="BLOCKED", gate_state="FORGED")
+    assert forged.value.code == "RETIREMENT_GATE_TRANSITION_FORBIDDEN"
+
+    store.advance(**identity, expected_stage="PREPARED", next_stage="BLOCKED")
+    store.advance(**identity, expected_stage="BLOCKED", next_stage="PREFLIGHTED")
+    with pytest.raises(PlatformError) as cancelled:
+        store.advance(**identity, expected_stage="PREFLIGHTED", next_stage="CANCELLED")
+    assert cancelled.value.code == "RETIREMENT_GATE_TRANSITION_FORBIDDEN"
+    operation = store.get_operation(project_id="p", operation_id="op-1")
+    assert operation["gate_state"] == "RETIRING"
+
+
 def test_illegal_stage_jumps_are_refused(store, clock):
     _prepared(store, clock)
     with pytest.raises(PlatformError) as captured:
@@ -249,6 +265,22 @@ def test_reservation_release_requires_keyed_evidence(store, clock):
         evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
     )
     assert released["state"] == "RELEASED"
+
+
+def test_expired_reservation_cannot_be_completed_by_its_old_token(store, clock):
+    reservation = store.reserve(
+        project_id="p", algorithm_id="a", writer="pub", kind="publication",
+        steps=["publish"], owner="w1", ttl_seconds=1,
+    )
+    clock.advance(2)
+    with pytest.raises(PlatformError) as expired:
+        store.complete_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"],
+            token=reservation["token"],
+            evidence={"publish": {"verdict": "done", "natural_key": "a:v5"}},
+        )
+    assert expired.value.code == "RESERVATION_EXPIRED"
+    assert store.reservation_list(project_id="p", algorithm_id="a")[0]["state"] == "ACTIVE"
 
 
 def test_reservation_requires_declared_steps(store):
