@@ -138,6 +138,9 @@ def test_failed_conversion_record_with_canonical_artifact_reference_is_blocked(
     client, seeded_project,
 ):
     project_id, _image = seeded_project
+    catalog = platform_app.algorithm_repository(project_id)
+    catalog.create_algorithm({"id": "algorithm-test", "name": "Referenced algorithm"})
+    catalog.attach_version("algorithm-test", {"id": "version-test", "version_name": "Referenced version"})
     job_id = f"failed-ref-{uuid.uuid4().hex[:8]}"
     job_dir = platform_app.deploy_root(project_id) / "jobs" / job_id
     artifacts = job_dir / "artifacts"
