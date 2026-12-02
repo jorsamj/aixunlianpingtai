@@ -46,6 +46,7 @@ from .model_artifacts import (
     model_delivery_version_fence,
     model_delivery_is_reserved,
     model_delivery_reservation,
+    authorize_model_delivery_effect,
     conversion_completion_rank,
 )
 from .external_algorithm_platform import (
@@ -2417,6 +2418,9 @@ class ExternalAlgorithmPublishService:
         }
         if version_no:
             payload["versionNo"] = version_no
+        observe = self._authorize_publication_effect(
+            publication, "external_version_create", str(publication["publication_key"]), payload,
+        )
         try:
             response = client.create_algorithm_version(payload)
         except Exception as error:
@@ -2433,6 +2437,7 @@ class ExternalAlgorithmPublishService:
                     status="VERSION_READY",
                     last_error="",
                 )
+                observe({"external_algo_version_id": recovered, "publication_key": publication["publication_key"]})
                 return recovered
             self.repository.patch_publication(
                 str(publication["publication_key"]), status="UNKNOWN", last_error=str(error)
@@ -2474,7 +2479,15 @@ class ExternalAlgorithmPublishService:
             status="VERSION_READY",
             last_error="",
         )
+        observe({"external_algo_version_id": version_id, "publication_key": publication["publication_key"]})
         return version_id
+
+    def _authorize_publication_effect(self, row, kind, natural_key, payload):
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return authorize_model_delivery_effect(
+            self.data_dir, str(row["project_id"]), str(row["algorithm_id"]), str(row["version_id"]),
+            kind, natural_key, request_digest=digest,
+        )
 
     def _reuse_uploaded_model_asset(self, artifact: Mapping[str, Any]) -> Dict[str, Any] | None:
         """Reuse an already verified object for the same version/content.
@@ -2920,6 +2933,7 @@ class ExternalAlgorithmPublishService:
         intent.update(operation="EDIT",write_pending=True,metadata_only=metadata_only,desired=dict(payload))
         current={**current,"remote_metadata_json":json.dumps(intent,ensure_ascii=False)}
         self.repository.patch_artifact_publication(current["artifact_id"],remote_metadata_json=current["remote_metadata_json"])
+        observe = self._authorize_publication_effect(current, "weight_edit", str(external_weight_id), edit_payload)
         write_error=None
         try:
             client.edit_weight(edit_payload)
@@ -2929,7 +2943,9 @@ class ExternalAlgorithmPublishService:
             current={**current,"remote_metadata_json":json.dumps(intent,ensure_ascii=False)}
             self.repository.patch_artifact_publication(current["artifact_id"],remote_metadata_json=current["remote_metadata_json"])
         try:
-            return self._confirm_weight_readback(current,external_version_id,client,payload,external_weight_id,previous_artifact_ids=previous_artifact_ids,strict_metadata=bool(write_error and metadata_only))
+            confirmed = self._confirm_weight_readback(current,external_version_id,client,payload,external_weight_id,previous_artifact_ids=previous_artifact_ids,strict_metadata=bool(write_error and metadata_only))
+            observe({"artifact_id": current["artifact_id"], "external_weight_id": external_weight_id})
+            return confirmed
         except Exception as error:
             detail=str(write_error or error)
             self.repository.patch_artifact_publication(current["artifact_id"],sync_status="UNKNOWN",last_error=detail)
@@ -3032,6 +3048,17 @@ class ExternalAlgorithmPublishService:
         self.repository.patch_artifact_publication(str(current['artifact_id']), sync_status='UNKNOWN',
             external_weight_id='',last_error='EXTERNAL_WEIGHT_CREATE_UNKNOWN: 新增请求待确认',remote_metadata_json=json.dumps(intent,ensure_ascii=False))
         current={**current,"external_weight_id":"","remote_metadata_json":json.dumps(intent,ensure_ascii=False)}
+        weight_key = f"{external_version_id}:{payload.get('computePlatformId', '')}:{payload.get('chipCode', '')}"
+        observe = self._authorize_publication_effect(current, "weight_create", weight_key, payload)
+
+        def confirm(weight_id):
+            result = self._confirm_weight_readback(
+                current, external_version_id, client, payload, weight_id,
+                previous_artifact_ids=previous_artifact_ids,
+            )
+            observe({"artifact_id": current["artifact_id"], "external_weight_id": weight_id})
+            return result
+
         try:
             response = client.create_weight(payload)
         except Exception as error:
@@ -3040,8 +3067,7 @@ class ExternalAlgorithmPublishService:
             except PlatformError:
                 recovered = ""
             if recovered:
-                return self._confirm_weight_readback(current,external_version_id,client,payload,recovered,
-                    previous_artifact_ids=previous_artifact_ids)
+                return confirm(recovered)
             self.repository.patch_artifact_publication(
                 str(current["artifact_id"]), provider=PROVIDER_CHANGLIAN,
                 sync_status="UNKNOWN", last_error=str(error),
@@ -3061,8 +3087,7 @@ class ExternalAlgorithmPublishService:
                 )
                 raise
             if recovered:
-                return self._confirm_weight_readback(current,external_version_id,client,payload,recovered,
-                    previous_artifact_ids=previous_artifact_ids)
+                return confirm(recovered)
         if not weight_id:
             self.repository.patch_artifact_publication(
                 str(current["artifact_id"]), provider=PROVIDER_CHANGLIAN,
@@ -3074,7 +3099,7 @@ class ExternalAlgorithmPublishService:
             )
         self.repository.patch_artifact_publication(current["artifact_id"],external_weight_id=weight_id,sync_status="UNKNOWN",last_error="EXTERNAL_WEIGHT_CREATE_UNKNOWN: 等待远端读回")
         try:
-            return self._confirm_weight_readback({**current,"external_weight_id":weight_id},external_version_id,client,payload,weight_id,previous_artifact_ids=previous_artifact_ids)
+            return confirm(weight_id)
         except Exception as error:
             self.repository.patch_artifact_publication(current["artifact_id"],sync_status="UNKNOWN",last_error=str(error))
             raise

@@ -115,3 +115,28 @@ def test_patch_refuses_upload_retry_for_a_retired_version(tmp_path: Path):
     with pytest.raises(PlatformError) as retired:
         repository.patch("artifact-v4", storage_status="FAILED", storage_error="retry")
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+
+@pytest.mark.parametrize("takeover", [False, True])
+def test_nested_asset_write_refuses_lost_reservation(tmp_path, monkeypatch, takeover):
+    from platform_core import version_retirement_store as retirement
+    from platform_core.model_artifacts import model_delivery_reservation
+
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
+    catalog = _authority(tmp_path)
+    store = retirement.RetirementStore(catalog.db_path)
+    reservation = store.reserve(
+        project_id="p1", algorithm_id="a1", version_id="v1", steps=["publication"],
+        writer="publication", kind="publication_delivery", owner="original", ttl_seconds=1,
+    )
+    repository = ModelArtifactRepository(tmp_path)
+    with model_delivery_reservation(tmp_path, "p1", "a1", "v1", reservation):
+        stamp = "2026-12-02T00:00:02+00:00"
+        if takeover:
+            store.expire_reservation(project_id="p1", reservation_id=reservation["reservation_id"])
+            store.reconcile_reservation(project_id="p1", reservation_id=reservation["reservation_id"], owner="recovery")
+        with pytest.raises(PlatformError) as refused:
+            repository.upsert(_artifact("v1"))
+        assert refused.value.code == ("RESERVATION_TOKEN_MISMATCH" if takeover else "RESERVATION_EXPIRED")
+    assert repository.get("artifact-v1") is None

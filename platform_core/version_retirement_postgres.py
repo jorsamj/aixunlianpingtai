@@ -29,6 +29,7 @@ from .version_retirement_store import (
     ACTIVE_STAGES,
     DEFAULT_LEASE_SECONDS,
     EVIDENCE_STAGES,
+    IRREVERSIBLE_DELIVERY_EFFECTS,
     TERMINAL_STAGES,
     TRANSITIONS,
     _IssuedDeliveryEvidence,
@@ -37,6 +38,8 @@ from .version_retirement_store import (
     gate_after_transition,
     plan_has_preflight_evidence,
     reservation_evidence,
+    transition_delivery_effect,
+    unresolved_delivery_effect,
     valid_retry_recovery,
     valid_stage_evidence,
 )
@@ -469,6 +472,36 @@ class PostgresRetirementStore:
             return [
                 self._public(row, include_internal=False) for row in cursor.fetchall()
             ]
+
+    def record_delivery_effect(self, *, reservation, effect_id, kind, natural_key, request_digest="", observation=None):
+        reservation_id = reservation["reservation_id"]
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations "
+                "WHERE project_id=%s AND reservation_id=%s FOR UPDATE",
+                (self.project_id, reservation_id),
+            )
+            row = cursor.fetchone()
+            now = self._now()
+            value = transition_delivery_effect(
+                row, row["steps"] if row else [], reservation, now, effect_id, kind, natural_key, request_digest, observation,
+            )
+            if observation is None and kind in IRREVERSIBLE_DELIVERY_EFFECTS:
+                cursor.execute(
+                    "SELECT 1 FROM w5_algorithm.mutation_reservations r,"
+                    " jsonb_each(r.evidence->'delivery_effects') AS e"
+                    " WHERE r.project_id=%s AND r.algorithm_id=%s AND r.state<>'RELEASED'"
+                    " AND e.value->>'kind'=%s AND e.value->>'natural_key'=%s"
+                    " AND e.value->>'state'='AUTHORIZED' LIMIT 1",
+                    (self.project_id, row["algorithm_id"], kind, natural_key),
+                )
+                if cursor.fetchone() is not None:
+                    raise unresolved_delivery_effect(natural_key)
+            cursor.execute(
+                "UPDATE w5_algorithm.mutation_reservations SET evidence=%s::jsonb, updated_at=%s "
+                "WHERE project_id=%s AND reservation_id=%s",
+                (value, now, self.project_id, reservation_id),
+            )
 
     def expire_reservation(self, *, reservation_id: str) -> dict[str, Any]:
         """ACTIVE -> EXPIRED_UNRESOLVED, only once the real expiry has passed."""

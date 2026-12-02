@@ -132,6 +132,12 @@ def issue_delivery_evidence(reservation: Mapping[str, Any], proof: Mapping[str, 
 
 
 def reservation_evidence(row, steps, evidence) -> dict[str, Any]:
+    effect_log = _delivery_effect_log(row)
+    if any(effect["state"] != "OBSERVED" for effect in effect_log.values()):
+        raise PlatformError(
+            "RESERVATION_EFFECT_UNRESOLVED", "预约仍有未核对的副作用",
+            str(row["reservation_id"]), "请核对原请求和实际业务记录。", 409,
+        )
     version_steps = [step for step in steps if step.startswith("version:")]
     if not version_steps:
         return dict(evidence or {})
@@ -155,7 +161,60 @@ def reservation_evidence(row, steps, evidence) -> dict[str, Any]:
             "RESERVATION_EVIDENCE_SCOPE_MISMATCH", "业务证据与预约身份不一致",
             str(row["reservation_id"]), "请重新核对对应业务记录。", 409,
         )
+    if effect_log:
+        proofs["delivery_effects"] = effect_log
     return proofs
+
+
+def _delivery_effect_log(row):
+    evidence = row["evidence_json"] if "evidence_json" in row.keys() else row["evidence"]
+    if isinstance(evidence, str):
+        evidence = json.loads(evidence)
+    return dict((evidence or {}).get("delivery_effects") or {})
+
+
+IRREVERSIBLE_DELIVERY_EFFECTS = frozenset({
+    "storage_upload", "external_version_create", "weight_create", "weight_edit",
+})
+
+
+def unresolved_delivery_effect(natural_key):
+    return PlatformError(
+        "RESERVATION_EFFECT_UNRESOLVED", "同一业务请求仍有未核对的副作用",
+        natural_key, "请先只读核对原请求。", 409,
+    )
+
+
+def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation):
+    def refuse(code, message):
+        raise PlatformError(code, message, reservation["reservation_id"], "请核对原预约。", 409)
+
+    if row is None:
+        refuse("RESERVATION_NOT_FOUND", "写入预约不存在")
+    if row["token"] != reservation["token"] or row["owner"] != reservation["owner"]:
+        refuse("RESERVATION_TOKEN_MISMATCH", "预约已被其他 Worker 接管")
+    if row["state"] != "ACTIVE":
+        refuse("RESERVATION_NOT_ACTIVE", "预约当前不可发起副作用")
+    if _parse_ts(str(row["expires_at"]), field="expires_at") <= _parse_ts(now, field="clock"):
+        refuse("RESERVATION_EXPIRED", "预约已过期，须核对原请求")
+    if row["algorithm_id"] != reservation["algorithm_id"] or f"version:{reservation['version_id']}" not in steps:
+        refuse("RESERVATION_EVIDENCE_SCOPE_MISMATCH", "副作用身份不属于当前预约")
+    effects = _delivery_effect_log(row)
+    if observation is None:
+        if effect_id in effects:
+            refuse("RESERVATION_EFFECT_ALREADY_AUTHORIZED", "该请求已有发送授权")
+        effects[effect_id] = {
+            "kind": kind, "natural_key": natural_key, "state": "AUTHORIZED", "authorized_at": now,
+            "request_digest": request_digest,
+        }
+    else:
+        effect = effects.get(effect_id)
+        if not effect or effect["state"] != "AUTHORIZED" or (
+            effect["kind"], effect["natural_key"], effect["request_digest"],
+        ) != (kind, natural_key, request_digest):
+            refuse("RESERVATION_EFFECT_MISMATCH", "副作用回执与发送授权不一致")
+        effects[effect_id] = {**effect, "state": "OBSERVED", "observation": dict(observation), "observed_at": now}
+    return json.dumps({"delivery_effects": effects}, ensure_ascii=False)
 
 
 _SQLITE_DDL = """
@@ -585,6 +644,37 @@ class RetirementStore:
                 ).fetchone()
                 connection.execute("COMMIT")
                 return self._public(row)
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def record_delivery_effect(self, *, project_id, reservation, effect_id, kind, natural_key, request_digest="", observation=None):
+        reservation_id = reservation["reservation_id"]
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
+                    (project_id, reservation_id),
+                ).fetchone()
+                steps = json.loads(row["steps_json"]) if row is not None else []
+                now = self._now()
+                value = transition_delivery_effect(
+                    row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation,
+                )
+                if observation is None and kind in IRREVERSIBLE_DELIVERY_EFFECTS and connection.execute(
+                    "SELECT 1 FROM mutation_reservations r, json_each(r.evidence_json, '$.delivery_effects') e"
+                    " WHERE r.project_id=? AND r.algorithm_id=? AND r.state!='RELEASED'"
+                    " AND json_extract(e.value, '$.kind')=? AND json_extract(e.value, '$.natural_key')=?"
+                    " AND json_extract(e.value, '$.state')='AUTHORIZED' LIMIT 1",
+                    (project_id, row["algorithm_id"], kind, natural_key),
+                ).fetchone() is not None:
+                    raise unresolved_delivery_effect(natural_key)
+                connection.execute(
+                    "UPDATE mutation_reservations SET evidence_json=?, updated_at=? WHERE project_id=? AND reservation_id=?",
+                    (value, now, project_id, reservation_id),
+                )
+                connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")
                 raise

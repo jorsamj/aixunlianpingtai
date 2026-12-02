@@ -509,6 +509,33 @@ def test_version_scoped_postgres_completion_checks_issued_evidence(pg):
     assert store.reservation_list(algorithm_id="a1")[0]["state"] == "ACTIVE"
 
 
+def test_admitted_postgres_effect_rechecks_live_lease_and_refuses_duplicate_send(pg):
+    stamp = "2026-12-02T00:00:00+00:00"
+    store = PostgresRetirementStore(_repository(pg, "retire-pg-effect-fence"), clock=lambda: stamp)
+    def reserve(owner):
+        return store.reserve(
+            algorithm_id="a1", version_id="v1", kind="publication_delivery", writer="publication",
+            owner=owner, steps=["publication"], ttl_seconds=1,
+        )
+
+    original = reserve("original")
+    request = {"kind": "weight_create", "natural_key": "v1:chip", "request_digest": "digest"}
+    store.record_delivery_effect(reservation={**original, "version_id": "v1"}, effect_id="one", **request)
+    stamp = "2026-12-02T00:00:02+00:00"
+    with pytest.raises(PlatformError) as expired:
+        store.record_delivery_effect(
+            reservation={**original, "version_id": "v1"}, effect_id="one",
+            observation={"external_weight_id": "w1"}, **request,
+        )
+    assert expired.value.code == "RESERVATION_EXPIRED"
+    store.expire_reservation(reservation_id=original["reservation_id"])
+    store.reconcile_reservation(reservation_id=original["reservation_id"], owner="recovery")
+    retry = reserve("retry")
+    with pytest.raises(PlatformError) as duplicate:
+        store.record_delivery_effect(reservation={**retry, "version_id": "v1"}, effect_id="two", **request)
+    assert duplicate.value.code == "RESERVATION_EFFECT_UNRESOLVED"
+
+
 def test_cutover_admission_refuses_retirement_state(pg):
     import sqlite3
 

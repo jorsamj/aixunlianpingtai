@@ -35,7 +35,29 @@ _active_model_delivery = ContextVar("active_model_delivery", default=None)
 
 
 def model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
-    return _active_model_delivery.get() == (Path(data_dir).resolve(), project_id, algorithm_id, version_id)
+    active = _active_model_delivery.get()
+    return bool(active and active[0] == (Path(data_dir).resolve(), project_id, algorithm_id, version_id))
+
+
+def authorize_model_delivery_effect(data_dir, project_id, algorithm_id, version_id, kind, natural_key, *, request_digest=""):
+    if not model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+        raise PlatformError(
+            "RESERVATION_REQUIRED", "副作用需要当前版本预约",
+            str(natural_key), "请通过正式业务入口重试。", 409,
+        )
+    _, reservation = _active_model_delivery.get()
+    path = Path(data_dir) / "projects" / project_id / "algorithms.json"
+    store, scope = open_retirement_mutation_store(path)
+    effect_id = uuid.uuid4().hex
+
+    def record(observation=None):
+        store.record_delivery_effect(
+            **scope, reservation=reservation, effect_id=effect_id,
+            kind=kind, natural_key=natural_key, request_digest=request_digest, observation=observation,
+        )
+
+    record()
+    return record
 
 
 @contextmanager
@@ -47,7 +69,8 @@ def model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, r
         or f"version:{version_id}" not in steps
     ):
         raise ValueError("Model delivery requires an active retirement reservation")
-    marker = _active_model_delivery.set((Path(data_dir).resolve(), project_id, algorithm_id, version_id))
+    identity = (Path(data_dir).resolve(), project_id, algorithm_id, version_id)
+    marker = _active_model_delivery.set((identity, {**reservation, "version_id": version_id}))
     try:
         yield
     finally:
@@ -930,15 +953,27 @@ class ModelArtifactRepository:
     def upsert(self, discovered: Mapping[str, Any]) -> dict[str, Any]:
         return self._mutate_index(
             str(discovered["project_id"]), str(discovered["algorithm_id"]), str(discovered["version_id"]),
-            lambda: self._upsert(discovered),
+            str(discovered["artifact_id"]), lambda: self._upsert(discovered),
         )
 
-    def _mutate_index(self, project_id: str, algorithm_id: str, version_id: str, mutate):
+    def _mutate_index(self, project_id: str, algorithm_id: str, version_id: str, natural_key: str, mutate):
         from .version_retirement_store import issue_delivery_evidence
 
         self._refuse_retired_version(project_id, algorithm_id, version_id)
+        def write_index():
+            observe = authorize_model_delivery_effect(
+                self.root.parent, project_id, algorithm_id, version_id, "artifact_index", natural_key,
+            )
+            result = mutate()
+            if result.get("artifact_id") and (
+                result["project_id"], result["algorithm_id"], result["version_id"],
+            ) == (project_id, algorithm_id, version_id):
+                observe({"artifact_id": result["artifact_id"], "sha256": result["sha256"],
+                         "storage_status": result["storage_status"]})
+            return result
+
         if model_delivery_is_reserved(self.root.parent, project_id, algorithm_id, version_id):
-            return mutate()
+            return write_index()
         path = self.root.parent / "projects" / project_id / "algorithms.json"
         store, scope = open_retirement_mutation_store(path)
         reservation = store.reserve(
@@ -946,7 +981,8 @@ class ModelArtifactRepository:
             writer="model_artifact", kind="artifact_index", owner="model_artifact",
             steps=["index", f"version:{version_id}"],
         )
-        result = mutate()
+        with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
+            result = write_index()
         persisted = self.get(str(result.get("artifact_id") or ""))
         if persisted and persisted == result and (
             persisted["project_id"], persisted["algorithm_id"], persisted["version_id"],
@@ -1094,7 +1130,7 @@ class ModelArtifactRepository:
             raise KeyError(artifact_id)
         return self._mutate_index(
             owner["project_id"], owner["algorithm_id"], owner["version_id"],
-            lambda: self._patch(artifact_id, values),
+            str(artifact_id), lambda: self._patch(artifact_id, values),
         )
 
     def _patch(self, artifact_id: str, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -2298,6 +2334,7 @@ class ModelArtifactService:
             except Exception:
                 pass
         self.repository.patch(str(row["artifact_id"]), storage_source_id=source_id, object_key=object_key, storage_status="UPLOADING", storage_error="")
+        observe_upload = None
         try:
             if provider.exists(object_key):
                 meta = provider.stat(object_key)
@@ -2318,6 +2355,10 @@ class ModelArtifactService:
                     # yields SignatureDoesNotMatch. Use the canonical hyphenated
                     # header name instead: x-oss-meta-chip-code.
                     upload_metadata["chip-code"] = chip_code
+                observe_upload = authorize_model_delivery_effect(
+                    self.data_dir, str(row["project_id"]), str(row["algorithm_id"]), str(row["version_id"]),
+                    "storage_upload", f"{source_id}:{object_key}",
+                )
                 meta = provider.upload(
                     object_key,
                     source_path,
@@ -2340,6 +2381,9 @@ class ModelArtifactService:
         public_url = self.public_url(uploaded)
         if public_url:
             uploaded = self.repository.patch(str(row["artifact_id"]), public_url=public_url)
+        if observe_upload is not None:
+            observe_upload({"artifact_id": uploaded["artifact_id"], "sha256": uploaded["sha256"],
+                            "size_bytes": uploaded["size_bytes"], "object_key": object_key})
         return uploaded
 
     def register_verified_remote_artifact(

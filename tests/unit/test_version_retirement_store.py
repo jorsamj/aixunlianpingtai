@@ -301,6 +301,45 @@ def test_expired_reservation_cannot_be_completed_by_its_old_token(store, clock):
     assert store.reservation_list(project_id="p", algorithm_id="a")[0]["state"] == "ACTIVE"
 
 
+def test_remote_send_authorization_survives_takeover_and_blocks_replay(store, clock):
+    from platform_core.version_retirement_store import issue_delivery_evidence
+
+    scope = {"project_id": "p", "algorithm_id": "a", "version_id": "v5"}
+    def reserve(owner):
+        return store.reserve(
+            **scope, writer="publication", kind="publication_delivery",
+            owner=owner, steps=["publication"], ttl_seconds=1,
+        )
+
+    first = reserve("original")
+    request = {"kind": "weight_create", "natural_key": "version:chip", "request_digest": "digest"}
+    store.record_delivery_effect(
+        project_id="p", reservation={**first, "version_id": "v5"}, effect_id="send-1", **request,
+    )
+    clock.advance(2)
+    store.expire_reservation(project_id="p", reservation_id=first["reservation_id"])
+    successor = store.reconcile_reservation(project_id="p", reservation_id=first["reservation_id"], owner="recovery")
+    with pytest.raises(PlatformError) as late:
+        store.record_delivery_effect(
+            project_id="p", reservation={**first, "version_id": "v5"}, effect_id="send-1",
+            observation={"external_weight_id": "w1"}, **request,
+        )
+    assert late.value.code == "RESERVATION_TOKEN_MISMATCH"
+
+    second = reserve("retry")
+    with pytest.raises(PlatformError) as replay:
+        store.record_delivery_effect(
+            project_id="p", reservation={**second, "version_id": "v5"}, effect_id="send-2", **request,
+        )
+    assert replay.value.code == "RESERVATION_EFFECT_UNRESOLVED"
+    with pytest.raises(PlatformError) as release:
+        store.release_reservation(
+            project_id="p", reservation_id=successor["reservation_id"], owner="recovery", token=successor["token"],
+            evidence=issue_delivery_evidence(successor, {**scope, "verdict": "done", "natural_key": "made-up"}),
+        )
+    assert release.value.code == "RESERVATION_EFFECT_UNRESOLVED"
+
+
 def test_version_scoped_reservation_refuses_unissued_completion(store):
     reservation = store.reserve(
         project_id="p", algorithm_id="a", version_id="v5", writer="publication",
