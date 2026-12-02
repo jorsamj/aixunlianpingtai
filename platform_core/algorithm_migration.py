@@ -502,7 +502,11 @@ def import_snapshot(
     revision = int(snapshot["algorithm_revision"])
     digest = str(snapshot["snapshot_digest"])
     content = content_digest(snapshot)
-    is_v2 = str(snapshot.get("contract_version") or "") == SNAPSHOT_CONTRACT_V2
+    is_v3 = str(snapshot.get("contract_version") or "") == SNAPSHOT_CONTRACT_V3
+    is_v2 = str(snapshot.get("contract_version") or "") in {
+        SNAPSHOT_CONTRACT_V2, SNAPSHOT_CONTRACT_V3,
+    }
+    contract_version = str(snapshot.get("contract_version") or "")
     # The three legacy domains are the upgrade comparison basis for V1 -> V2.
     legacy_tables = {
         name: snapshot["tables"][name] for name in TABLES if name in snapshot["tables"]
@@ -636,6 +640,7 @@ def import_snapshot(
                 # evidence must not depend on what the source claims to be.
                 target = export_target_snapshot(
                     connection, project_id, include_cleanup=True,
+                    include_retirement=is_v3,
                 )
                 target_revision = (
                     int(target["algorithm_revision"]) if target is not None else None
@@ -651,7 +656,7 @@ def import_snapshot(
                         )
                     ),
                     target_v2_evidence=_v2_completed_evidence(
-                        connection, project_id,
+                        connection, project_id, contract_version=contract_version,
                     ),
                     source_asserts_revisions=source_asserts_revisions,
                 )
@@ -661,6 +666,7 @@ def import_snapshot(
                         _record_v2_completion(
                             cursor, run=run, project_id=project_id,
                             revision=revision, content=content, counts=counts,
+                            contract_version=contract_version,
                         )
                 if action == "apply":
                     if is_v2:
@@ -668,16 +674,21 @@ def import_snapshot(
                     with connection.cursor() as cursor:
                         _delete_target_graph(
                             cursor, project_id, include_cleanup=is_v2,
+                            include_retirement=is_v3,
                         )
                         _write_target_rows(cursor, snapshot)
                         if is_v2:
                             _write_target_cleanup_rows(cursor, snapshot)
-                            # The V2 completion evidence commits atomically with
-                            # the data it describes, so a crash cannot leave
-                            # migrated data without the protection marker.
+                        if is_v3:
+                            _write_target_retirement_rows(cursor, snapshot)
+                        if is_v2:
+                            # The completion evidence commits atomically with the
+                            # data it describes, so a crash cannot leave migrated
+                            # data without the protection marker.
                             _record_v2_completion(
                                 cursor, run=run, project_id=project_id,
                                 revision=revision, content=content, counts=counts,
+                                contract_version=contract_version,
                             )
                         _set_target_revision(cursor, project_id, revision)
                     result["target_revision_after"] = revision
@@ -710,13 +721,14 @@ def import_snapshot(
 def _v2_completed_evidence(
     connection, project_id: str, *,
     revision: int | None = None, content: str | None = None,
+    contract_version: str = SNAPSHOT_CONTRACT_V2,
 ) -> bool:
-    """Whether a COMPLETED APPLY run recorded a V2 (four-domain) migration.
+    """Whether a COMPLETED APPLY run recorded this contract's migration.
 
-    Without ``revision``/``content`` this only proves that some V2 migration
-    completed for the project (the historical fact that protects a V1 document
-    from downgrading it). With them it proves *this* migration: the completed run
-    must match the revision and content digest the caller is verifying.
+    Without ``revision``/``content`` this only proves that some migration of the
+    contract completed for the project (the historical fact that protects a
+    weaker document from downgrading it). With them it proves *this* migration:
+    the completed run must match the revision and content digest.
     """
     from psycopg.rows import dict_row
 
@@ -725,7 +737,7 @@ def _v2_completed_evidence(
         "WHERE project_id=%s AND status='COMPLETED' AND mode='APPLY' "
         "AND detail->>'contract_version'=%s"
     )
-    parameters: list[Any] = [str(project_id), SNAPSHOT_CONTRACT_V2]
+    parameters: list[Any] = [str(project_id), str(contract_version)]
     if revision is not None:
         statement += " AND detail->>'algorithm_revision'=%s"
         parameters.append(str(int(revision)))
@@ -752,9 +764,9 @@ def _legacy_content(snapshot: Mapping[str, Any]) -> str:
 
 def _record_v2_completion(
     cursor, *, run: str, project_id: str, revision: int, content: str,
-    counts: Mapping[str, int],
+    counts: Mapping[str, int], contract_version: str = SNAPSHOT_CONTRACT_V2,
 ) -> None:
-    """Write the V2 completion evidence inside the data transaction."""
+    """Write the completion evidence inside the data transaction."""
     cursor.execute(
         "UPDATE w5_algorithm.migration_run SET status='COMPLETED',"
         "finished_at=now(),heartbeat_at=now(),"
@@ -762,8 +774,14 @@ def _record_v2_completion(
         "WHERE run_id=%s AND project_id=%s",
         (
             json.dumps({
-                "contract_version": SNAPSHOT_CONTRACT_V2,
+                "contract_version": str(contract_version),
                 "cleanup_rows": int(counts.get("cleanup") or 0),
+                "retirement_rows": int(
+                    sum(
+                        int(counts.get(name) or 0)
+                        for name in RETIREMENT_TABLES
+                    )
+                ),
                 "algorithm_revision": int(revision),
                 "content_digest": str(content),
                 "action": "apply",
@@ -879,10 +897,26 @@ def _aligned_target(
     return {**snapshot, "tables": tables}, unsupported
 
 
-def _delete_target_graph(cursor, project_id: str, *, include_cleanup: bool = False) -> None:
+def _delete_target_graph(
+    cursor, project_id: str, *, include_cleanup: bool = False,
+    include_retirement: bool = False,
+) -> None:
     if include_cleanup:
         cursor.execute(
             "DELETE FROM w5_algorithm.external_algorithm_cleanup WHERE project_id=%s",
+            (project_id,),
+        )
+    if include_retirement:
+        cursor.execute(
+            "DELETE FROM w5_algorithm.version_retirements WHERE project_id=%s",
+            (project_id,),
+        )
+        cursor.execute(
+            "DELETE FROM w5_algorithm.mutation_reservations WHERE project_id=%s",
+            (project_id,),
+        )
+        cursor.execute(
+            "DELETE FROM w5_algorithm.version_retirement_tombstones WHERE project_id=%s",
             (project_id,),
         )
     cursor.execute(
@@ -936,6 +970,88 @@ def _write_target_cleanup_rows(cursor, snapshot: Mapping[str, Any]) -> None:
             for row in rows
         ],
     )
+
+
+def _nullable_timestamp(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return _normalized_timestamp(text) if text else None
+
+
+def _write_target_retirement_rows(cursor, snapshot: Mapping[str, Any]) -> None:
+    """Write the V3 retirement domain into the target schema."""
+    project_id = str(snapshot["project_id"])
+    operations = snapshot["tables"].get("retirement_operations") or []
+    if operations:
+        cursor.executemany(
+            "INSERT INTO w5_algorithm.version_retirements("
+            "operation_id,project_id,algorithm_id,action,retirement_version_id,"
+            "target_version_id,expected_current_version_id,expected_algorithm_revision,"
+            "request_fingerprint,operator,stage,gate_state,fence_token,lease_owner,"
+            "lease_expires_at,plan,remote_receipts,last_error,created_at,updated_at) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::timestamptz,"
+            "%s::jsonb,%s::jsonb,%s,%s::timestamptz,%s::timestamptz)",
+            [
+                (
+                    str(row["operation_id"]), project_id, str(row["algorithm_id"]),
+                    str(row["action"]), str(row["retirement_version_id"]),
+                    str(row.get("target_version_id") or ""),
+                    str(row.get("expected_current_version_id") or ""),
+                    int(row.get("expected_algorithm_revision") or 0),
+                    str(row["request_fingerprint"]), str(row.get("operator") or ""),
+                    str(row["stage"]), str(row.get("gate_state") or ""),
+                    str(row["fence_token"]), str(row.get("lease_owner") or ""),
+                    _nullable_timestamp(row.get("lease_expires_at")),
+                    _json_text(row.get("plan_json"), "plan_json"),
+                    _json_text(row.get("remote_receipts_json"), "remote_receipts_json"),
+                    str(row.get("last_error") or ""),
+                    _normalized_timestamp(row.get("created_at")),
+                    _normalized_timestamp(row.get("updated_at")),
+                )
+                for row in operations
+            ],
+        )
+    reservations = snapshot["tables"].get("retirement_reservations") or []
+    if reservations:
+        cursor.executemany(
+            "INSERT INTO w5_algorithm.mutation_reservations("
+            "reservation_id,project_id,algorithm_id,writer,kind,owner,token,state,"
+            "steps,evidence,expires_at,created_at,updated_at) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,"
+            "%s::timestamptz,%s::timestamptz,%s::timestamptz)",
+            [
+                (
+                    str(row["reservation_id"]), project_id, str(row["algorithm_id"]),
+                    str(row["writer"]), str(row["kind"]), str(row.get("owner") or ""),
+                    # The fencing token is never restored: a fresh one fences
+                    # every old worker out of the migrated reservation.
+                    uuid.uuid4().hex, str(row["state"]),
+                    _json_text(row.get("steps_json"), "steps_json"),
+                    _json_text(row.get("evidence_json"), "evidence_json"),
+                    _normalized_timestamp(row.get("expires_at")),
+                    _normalized_timestamp(row.get("created_at")),
+                    _normalized_timestamp(row.get("updated_at")),
+                )
+                for row in reservations
+            ],
+        )
+    tombstones = snapshot["tables"].get("retirement_tombstones") or []
+    if tombstones:
+        cursor.executemany(
+            "INSERT INTO w5_algorithm.version_retirement_tombstones("
+            "project_id,algorithm_id,version_id,state,external_algo_version_id,"
+            "operation_id,created_at,updated_at) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s::timestamptz,%s::timestamptz)",
+            [
+                (
+                    project_id, str(row["algorithm_id"]), str(row["version_id"]),
+                    str(row["state"]), str(row.get("external_algo_version_id") or ""),
+                    str(row["operation_id"]),
+                    _normalized_timestamp(row.get("created_at")),
+                    _normalized_timestamp(row.get("updated_at")),
+                )
+                for row in tombstones
+            ],
+        )
 
 
 def _write_target_rows(cursor, snapshot: Mapping[str, Any]) -> None:
@@ -1364,9 +1480,15 @@ def build_report(
     # row counts ------------------------------------------------------------
     table_names = list(TABLES)
     source_has_cleanup = "cleanup" in source_tables
+    source_has_retirement = "retirement_operations" in source_tables
     target_has_cleanup = target_tables is not None and "cleanup" in target_tables
+    target_has_retirement = (
+        target_tables is not None and "retirement_operations" in target_tables
+    )
     if source_has_cleanup:
         table_names.append("cleanup")
+    if source_has_retirement:
+        table_names.extend(RETIREMENT_TABLES)
     if True:
         target_cleanup_rows = (target_tables or {}).get("cleanup") or []
         same_contract = target is not None and (
@@ -1379,6 +1501,8 @@ def build_report(
                     and not target_cleanup_rows
                 )
             )
+            and str(source.get("retirement_capability") or "")
+            == str((target or {}).get("retirement_capability") or "")
         )
         # A V1 document over a genuine V1 project is a legal three-domain
         # comparison even though the target was exported as a four-domain
@@ -1393,26 +1517,40 @@ def build_report(
         v2_complete = (
             source_has_cleanup and target_has_cleanup and target_v2_completion
         )
+        v3_complete = (
+            source_has_retirement and target_has_retirement and target_v2_completion
+        )
         checks["snapshot_contract"] = _check(
             target is not None and (same_contract or v1_over_v1) and
-            (not source_has_cleanup or v2_complete),
+            (not source_has_cleanup or v2_complete) and
+            (not source_has_retirement or v3_complete),
             source=str(source.get("contract_version")),
             target=None if target is None else str(target.get("contract_version")),
             source_capability=source.get("cleanup_capability"),
             target_capability=None if target is None else target.get("cleanup_capability"),
+            source_retirement=source.get("retirement_capability"),
+            target_retirement=None if target is None else target.get("retirement_capability"),
         )
         # A V1 document cannot prove anything about a project that owns the
-        # fourth domain, and a V2 document cannot be verified against a target
+        # fourth domain, and a V2/V3 document cannot be verified against a target
         # that never captured it. The target's real migration capability comes
-        # from its persisted evidence (rows / completed V2 run), never from a
-        # table or field merely existing.
-        checks["capability_evidence"] = _check(
+        # from its persisted evidence (rows / completed run), never from a table
+        # or field merely existing.
+        capability_ok = (
             (not source_has_cleanup and not target_v2_evidence)
-            or (source_has_cleanup and target_has_cleanup and target_v2_completion),
+            or (source_has_cleanup and target_has_cleanup and target_v2_completion)
+        ) and (
+            not source_has_retirement
+            or (target_has_retirement and target_v2_completion)
+        )
+        checks["capability_evidence"] = _check(
+            capability_ok,
             source_contract=str(source.get("contract_version")),
             target_contract=None if target is None else str(target.get("contract_version")),
             source_has_cleanup=source_has_cleanup,
             target_has_cleanup=target_has_cleanup,
+            source_has_retirement=source_has_retirement,
+            target_has_retirement=target_has_retirement,
             target_v2_evidence=target_v2_evidence,
             target_v2_completion=target_v2_completion,
         )
@@ -1640,7 +1778,9 @@ def build_report(
     # is compared over three domains even when the target export carries the
     # fourth (empty) domain, and a V2 document over four.
     comparable_names = [
-        *TABLES, *(("cleanup",) if source_has_cleanup else ()),
+        *TABLES,
+        *(("cleanup",) if source_has_cleanup else ()),
+        *(RETIREMENT_TABLES if source_has_retirement else ()),
     ]
     source_content = _digest({
         "project_id": project_id,
@@ -1713,24 +1853,30 @@ def build_report(
 
 
 def verify_migration(connection, source: Mapping[str, Any]) -> dict[str, Any]:
-    """Fresh four-domain comparison of a snapshot against the live target.
+    """Fresh domain comparison of a snapshot against the live target.
 
     The target is always re-read from the database (never the import request),
-    and it is exported with its ledger so a V2 source is compared as V2.
+    and it is exported with its ledger/tombstones so a V2/V3 source is compared
+    as the same contract.
     """
     snapshot = validate_snapshot(source)
     project_id = str(snapshot["project_id"])
+    contract_version = str(snapshot.get("contract_version") or "")
+    is_v3 = contract_version == SNAPSHOT_CONTRACT_V3
     # Always include the ledger: a V1 document must not report a clean verdict
     # over a project that already holds V2 data.
-    target = export_target_snapshot(connection, project_id, include_cleanup=True)
+    target = export_target_snapshot(
+        connection, project_id, include_cleanup=True, include_retirement=is_v3,
+    )
     target_rows = (target or {}).get("tables", {}).get("cleanup") or []
     historical = bool(target_rows) or _v2_completed_evidence(connection, project_id)
     completion = False
-    if str(snapshot.get("contract_version")) == SNAPSHOT_CONTRACT_V2:
+    if contract_version in {SNAPSHOT_CONTRACT_V2, SNAPSHOT_CONTRACT_V3}:
         completion = _v2_completed_evidence(
             connection, project_id,
             revision=int(snapshot["algorithm_revision"]),
             content=content_digest(snapshot),
+            contract_version=contract_version,
         )
     return build_report(
         snapshot, target, schema=schema_status(connection),
@@ -1746,7 +1892,10 @@ def restore_source_snapshot(
     confirmed: bool,
 ) -> dict[str, Any]:
     """Restore SQLite from a snapshot only with an allowed rollback assessment."""
-    is_v2 = str(snapshot.get("contract_version") or "") == SNAPSHOT_CONTRACT_V2
+    is_v3 = str(snapshot.get("contract_version") or "") == SNAPSHOT_CONTRACT_V3
+    is_v2 = str(snapshot.get("contract_version") or "") in {
+        SNAPSHOT_CONTRACT_V2, SNAPSHOT_CONTRACT_V3,
+    }
     if not confirmed:
         raise AlgorithmMigrationError(
             "ALGORITHM_ROLLBACK_CONFIRMATION_REQUIRED",
@@ -1801,6 +1950,19 @@ def restore_source_snapshot(
                 for statement in _cleanup_ddl_statements():
                     connection.execute(statement)
                 connection.execute("DELETE FROM external_algorithm_cleanup")
+            if is_v3:
+                # Restoring retirement evidence over an existing retirement
+                # history cannot be proven to be a safe merge, so it is refused;
+                # a rollback snapshot is captured before any retirement exists.
+                existing_retirement = _retirement_row_count(connection)
+                if existing_retirement:
+                    raise AlgorithmMigrationError(
+                        "ALGORITHM_ROLLBACK_RETIREMENT_CONFLICT",
+                        "本地库已有退役证据，禁止用快照覆盖",
+                        detail=f"rows={existing_retirement}",
+                    )
+                for statement in _retirement_ddl_statements():
+                    connection.execute(statement)
             # A historical snapshot can contain a version that has been retired
             # since it was captured. Re-inserting it would resurrect the stable
             # identity, which the permanent tombstone forbids.
@@ -1827,6 +1989,8 @@ def restore_source_snapshot(
             _insert_sqlite_rows(connection, "analyses", normalized["analyses"])
             if is_v2:
                 _insert_sqlite_cleanup_rows(connection, snapshot["tables"]["cleanup"])
+            if is_v3:
+                _insert_sqlite_retirement_rows(connection, snapshot)
             connection.execute(
                 "INSERT INTO algorithm_store_meta(key,value) VALUES('algorithm_revision',?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1839,6 +2003,7 @@ def restore_source_snapshot(
             )
             restored = _read_sqlite_tables(
                 connection, str(project_id), include_cleanup=is_v2,
+                include_retirement=is_v3,
             )
             if not source_asserts_revisions:
                 # The document predates the column, so it can only describe the
@@ -1864,11 +2029,23 @@ def restore_source_snapshot(
                 ]
             restored_snapshot = _snapshot_from_tables(
                 str(project_id), int(snapshot["algorithm_revision"]), restored,
-                contract_version=SNAPSHOT_CONTRACT_V2 if is_v2 else SNAPSHOT_CONTRACT_V1,
-                schema_version=SNAPSHOT_SCHEMA_V2 if is_v2 else SNAPSHOT_SCHEMA_V1,
+                contract_version=(
+                    SNAPSHOT_CONTRACT_V3 if is_v3
+                    else SNAPSHOT_CONTRACT_V2 if is_v2
+                    else SNAPSHOT_CONTRACT_V1
+                ),
+                schema_version=(
+                    SNAPSHOT_SCHEMA_V3 if is_v3
+                    else SNAPSHOT_SCHEMA_V2 if is_v2
+                    else SNAPSHOT_SCHEMA_V1
+                ),
                 cleanup_capability=(
                     str(snapshot.get("cleanup_capability") or "PRESENT")
                     if is_v2 else None
+                ),
+                retirement_capability=(
+                    str(snapshot.get("retirement_capability") or "PRESENT")
+                    if is_v3 else None
                 ),
             )
             actual = content_digest(restored_snapshot)
@@ -1960,6 +2137,89 @@ def _assert_v1_restore_allowed(connection) -> None:
         )
 
 
+def _retirement_ddl_statements() -> tuple[str, ...]:
+    from .version_retirement_schema import ddl_statements
+
+    return tuple(ddl_statements())
+
+
+def _retirement_row_count(connection) -> int:
+    total = 0
+    for table in (
+        "version_retirements", "mutation_reservations",
+        "version_retirement_tombstones",
+    ):
+        try:
+            total += int(
+                connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            )
+        except sqlite3.OperationalError:
+            continue
+    return total
+
+
+def _insert_sqlite_retirement_rows(connection, snapshot: Mapping[str, Any]) -> None:
+    """Recreate the V3 retirement domain in SQLite (tokens are never restored)."""
+    tables = snapshot.get("tables") or {}
+    for row in tables.get("retirement_operations") or []:
+        connection.execute(
+            "INSERT INTO version_retirements(operation_id, project_id, algorithm_id,"
+            " action, retirement_version_id, target_version_id,"
+            " expected_current_version_id, expected_algorithm_revision,"
+            " request_fingerprint, operator, stage, gate_state, fence_token,"
+            " lease_owner, lease_expires_at, plan_json, remote_receipts_json,"
+            " last_error, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(row["operation_id"]), str(row["project_id"]),
+                str(row["algorithm_id"]), str(row["action"]),
+                str(row["retirement_version_id"]),
+                str(row.get("target_version_id") or ""),
+                str(row.get("expected_current_version_id") or ""),
+                int(row.get("expected_algorithm_revision") or 0),
+                str(row["request_fingerprint"]), str(row.get("operator") or ""),
+                str(row["stage"]), str(row.get("gate_state") or ""),
+                str(row["fence_token"]), str(row.get("lease_owner") or ""),
+                str(row.get("lease_expires_at") or ""),
+                _json_text(row.get("plan_json"), "plan_json"),
+                _json_text(row.get("remote_receipts_json"), "remote_receipts_json"),
+                str(row.get("last_error") or ""),
+                _normalized_timestamp(row.get("created_at")),
+                _normalized_timestamp(row.get("updated_at")),
+            ),
+        )
+    for row in tables.get("retirement_reservations") or []:
+        connection.execute(
+            "INSERT INTO mutation_reservations(reservation_id, project_id, algorithm_id,"
+            " writer, kind, owner, token, state, steps_json, evidence_json,"
+            " expires_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(row["reservation_id"]), str(row["project_id"]),
+                str(row["algorithm_id"]), str(row["writer"]), str(row["kind"]),
+                str(row.get("owner") or ""), uuid.uuid4().hex, str(row["state"]),
+                _json_text(row.get("steps_json"), "steps_json"),
+                _json_text(row.get("evidence_json"), "evidence_json"),
+                _normalized_timestamp(row.get("expires_at")),
+                _normalized_timestamp(row.get("created_at")),
+                _normalized_timestamp(row.get("updated_at")),
+            ),
+        )
+    for row in tables.get("retirement_tombstones") or []:
+        connection.execute(
+            "INSERT INTO version_retirement_tombstones(project_id, algorithm_id,"
+            " version_id, state, external_algo_version_id, operation_id,"
+            " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                str(row["project_id"]), str(row["algorithm_id"]),
+                str(row["version_id"]), str(row["state"]),
+                str(row.get("external_algo_version_id") or ""),
+                str(row["operation_id"]),
+                _normalized_timestamp(row.get("created_at")),
+                _normalized_timestamp(row.get("updated_at")),
+            ),
+        )
+
+
 def _insert_sqlite_cleanup_rows(connection, rows: Sequence[Mapping[str, Any]]) -> None:
     for statement in _cleanup_ddl_statements():
         connection.execute(statement)
@@ -1981,6 +2241,7 @@ def _insert_sqlite_cleanup_rows(connection, rows: Sequence[Mapping[str, Any]]) -
 
 def _read_sqlite_tables(
     connection, project_id: str, *, include_cleanup: bool = False,
+    include_retirement: bool = False,
 ) -> dict[str, list[dict]]:
     tables: dict[str, list[dict]] = {}
     if include_cleanup:
@@ -2028,6 +2289,32 @@ def _read_sqlite_tables(
             statement += " WHERE algorithm_id IN (SELECT id FROM algorithms WHERE project_id=?)"
         statement += " " + _SQLITE_ORDER[name]
         tables[name] = [dict(row) for row in connection.execute(statement, (project_id,))]
+    if include_retirement:
+        tables["retirement_operations"] = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT * FROM version_retirements WHERE project_id=?"
+                " ORDER BY operation_id",
+                (str(project_id),),
+            )
+        ]
+        tables["retirement_reservations"] = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT reservation_id,project_id,algorithm_id,writer,kind,owner,"
+                "state,steps_json,evidence_json,expires_at,created_at,updated_at "
+                "FROM mutation_reservations WHERE project_id=? ORDER BY reservation_id",
+                (str(project_id),),
+            )
+        ]
+        tables["retirement_tombstones"] = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT * FROM version_retirement_tombstones WHERE project_id=?"
+                " ORDER BY algorithm_id, version_id",
+                (str(project_id),),
+            )
+        ]
     return tables
 
 
@@ -2036,8 +2323,11 @@ def _snapshot_from_tables(
     *, contract_version: str = SNAPSHOT_CONTRACT_V1,
     schema_version: int = SNAPSHOT_SCHEMA_V1,
     cleanup_capability: str | None = None,
+    retirement_capability: str | None = None,
 ) -> dict[str, Any]:
     names = tuple(TABLES) + (("cleanup",) if "cleanup" in tables else ())
+    if any(name in tables for name in RETIREMENT_TABLES):
+        names += RETIREMENT_TABLES
     normalized: dict[str, list[dict]] = {}
     for name in names:
         if name == "cleanup":
@@ -2052,6 +2342,7 @@ def _snapshot_from_tables(
         str(project_id), int(revision), normalized,
         contract_version=contract_version, schema_version=schema_version,
         cleanup_capability=cleanup_capability,
+        retirement_capability=retirement_capability,
     )
     body["snapshot_digest"] = _digest(body)
     body["captured_at"] = datetime.now(timezone.utc).isoformat()

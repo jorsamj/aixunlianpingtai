@@ -16,7 +16,7 @@ import hashlib
 from typing import Any
 
 SCHEMA_NAME = "w5_algorithm"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 LOCK_KEY = "w5_algorithm:schema"
 APPLIED_BY_DEFAULT = "algorithm-migration-cli"
 
@@ -333,9 +333,24 @@ _V4 = (
     ),
 )
 
+#: V5: a retirement operation that has never been prepared has no lease at all.
+#: SQLite already stores that as an empty value; PostgreSQL used NOT NULL, which
+#: made an honest V3 import impossible. The column becomes nullable and an absent
+#: lease is NULL (``_lease_alive`` already treats it as not alive).
+_V5 = (
+    5,
+    "retirement-lease-nullable-v5",
+    (
+        """
+        ALTER TABLE w5_algorithm.version_retirements
+            ALTER COLUMN lease_expires_at DROP NOT NULL
+        """,
+    ),
+)
+
 #: Ordered, append-only migration list.  Never edit an applied migration; add a
 #: new tuple entry and bump ``SCHEMA_VERSION``.
-MIGRATIONS = (_V1, _V2, _V3, _V4)
+MIGRATIONS = (_V1, _V2, _V3, _V4, _V5)
 _MIGRATIONS_BY_VERSION = {
     version: (name, statements) for version, name, statements in MIGRATIONS
 }

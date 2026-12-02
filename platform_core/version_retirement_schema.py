@@ -110,6 +110,11 @@ REQUIRED_COLUMNS = (
 )
 
 
+def ddl_statements() -> tuple[str, ...]:
+    """Every statement needed to create the complete retirement schema."""
+    return (*_V1_STATEMENTS, *_V3_STATEMENTS)
+
+
 def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
     rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
     return {str(row[1]) for row in rows}
