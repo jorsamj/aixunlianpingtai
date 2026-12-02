@@ -44,7 +44,7 @@ def _request(store: AlgorithmSqlStore, *, operation_id="op-1", fingerprint="fp-1
              target="", retirement=""):
     current = str(store.read_one("a")["current_version_id"] or "")
     versions = list(store.read_one("a")["versions"])
-    previous = authoritative_previous_version_id(versions)
+    previous = authoritative_previous_version_id(versions, current)
     retirement_store = RetirementStore(store.db_path, clock=lambda: CLOCK)
     retirement_store.ensure_ready()
     return retirement_store.request_operation(
@@ -152,7 +152,15 @@ def test_adjacent_previous_version_uses_business_numbers():
         {"id": "v1", "version_no": "5.0.0"}, {"id": "v2", "version_no": "3.0.0"},
         {"id": "v3", "version_no": "1.0.0"},
     ]
-    assert authoritative_previous_version_id(versions) == "v2"
+    assert authoritative_previous_version_id(versions, "v1") == "v2"
+    # Gaps are legal: V5's adjacent predecessor is V3, never V1.
+    assert authoritative_previous_version_id(versions, "v2") == "v3"
+    assert authoritative_previous_version_id(versions, "v3") == ""
+    # The persisted current decides the position, not the highest number.
+    assert authoritative_previous_version_id(versions, "v2") == "v3"
+    with pytest.raises(PlatformError) as missing:
+        authoritative_previous_version_id(versions, "v9")
+    assert missing.value.code == "ALGORITHM_CURRENT_VERSION_MISSING"
 
 
 def test_prepare_commits_gate_in_the_authority_transaction(tmp_path):

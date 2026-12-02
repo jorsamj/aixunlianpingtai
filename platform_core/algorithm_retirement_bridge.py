@@ -90,8 +90,18 @@ def _business_key(row: Mapping[str, Any]) -> tuple[int, ...] | None:
     return tuple(parts)
 
 
-def authoritative_previous_version_id(versions: Sequence[Mapping[str, Any]]) -> str:
-    """The adjacent surviving version below the current one, by business number."""
+def authoritative_previous_version_id(
+    versions: Sequence[Mapping[str, Any]], current_version_id: str,
+) -> str:
+    """The adjacent surviving version below the **persisted** current version.
+
+    The current version is the durable ``algorithms.current_version_id``, never
+    "the highest business number in the list": a project whose current pointer is
+    V3 may still hold V5 as history, and rolling V3 back must not jump to V5.
+    Versions are ordered by their business number, so gaps are legal (V1, V3, V5
+    makes V3 the adjacent predecessor of V5). A current pointer that names no
+    real row cannot be resolved and is refused instead of guessed.
+    """
     parsed: list[tuple[tuple[int, ...], str]] = []
     for row in versions:
         key = _business_key(row)
@@ -104,12 +114,21 @@ def authoritative_previous_version_id(versions: Sequence[Mapping[str, Any]]) -> 
     keys = [key for key, _ in parsed]
     if len(set(keys)) != len(keys):
         raise _conflict("VERSION_NUMBER_DUPLICATE", "业务版本号重复，无法判定上一版本", "")
-    parsed.sort(key=lambda item: item[0], reverse=True)
-    current = next(
-        (index for index, (_, version_id) in enumerate(parsed) if version_id),
-        None,
-    )
-    return parsed[current + 1][1] if current is not None and current + 1 < len(parsed) else ""
+    wanted = str(current_version_id or "")
+    if not wanted:
+        raise _conflict(
+            "ALGORITHM_CURRENT_VERSION_MISSING", "缺少持久化当前版本，无法判定上一版本", "",
+        )
+    current_key = next((key for key, version_id in parsed if version_id == wanted), None)
+    if current_key is None:
+        raise _conflict(
+            "ALGORITHM_CURRENT_VERSION_MISSING", "持久化当前版本不在版本列表中",
+            wanted,
+        )
+    below = [(key, version_id) for key, version_id in parsed if key < current_key]
+    if not below:
+        return ""
+    return max(below, key=lambda item: item[0])[1]
 
 
 def prepare_retirement(
@@ -193,7 +212,7 @@ def prepare_retirement(
     )
     version_names = [description[0] for description in version_cursor.description]
     versions = [dict(zip(version_names, row)) for row in version_cursor.fetchall()]
-    previous = authoritative_previous_version_id(versions)
+    previous = authoritative_previous_version_id(versions, persisted_current)
     if not previous:
         raise _conflict("NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本", persisted_current)
     if str(operation["action"]) == "rollback":
