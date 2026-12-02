@@ -1483,6 +1483,12 @@ class AlgorithmSqlStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                gated = {
+                    str(row["algorithm_id"]) for row in conn.execute(
+                        "SELECT algorithm_id FROM version_retirements WHERE project_id=? AND gate_state!=''",
+                        (self.project_id,),
+                    )
+                }
                 rows = conn.execute(
                     "SELECT id,external_product_id FROM algorithms WHERE project_id=? AND upper(COALESCE(source_type,''))='EXTERNAL' AND upper(COALESCE(provider_type,''))=?",
                     (self.project_id, provider),
@@ -1494,6 +1500,9 @@ class AlgorithmSqlStore:
                     master.update(external_deletion_status="NORMAL", external_deletion_since="",
                                   external_deletion_reason="", external_cleanup_operation_id="")
                     algorithm_id = existing.get(str(product_id))
+                    if algorithm_id in gated:
+                        unchanged += 1
+                        continue
                     if not algorithm_id:
                         item = {
                             **master,
@@ -1587,7 +1596,7 @@ class AlgorithmSqlStore:
                 new_suspicions = 0
                 for row in rows:
                     pid = str(row["external_product_id"] or "")
-                    if pid in incoming_ids:
+                    if pid in incoming_ids or str(row["id"]) in gated:
                         continue
                     current = self._read_one_conn(conn, str(row["id"]))
                     if current is None or current.get("external_delete_pending") is True:

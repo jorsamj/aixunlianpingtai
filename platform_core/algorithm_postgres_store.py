@@ -2511,6 +2511,12 @@ class PostgresAlgorithmRepository:
         provider = str(provider).upper()
         with self._write() as cursor:
             cursor.execute(
+                "SELECT algorithm_id FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND gate_state<>''",
+                (self.project_id,),
+            )
+            gated = {str(row["algorithm_id"]) for row in cursor.fetchall()}
+            cursor.execute(
                 "SELECT id,external_product_id FROM w5_algorithm.algorithm "
                 "WHERE project_id=%s AND upper(COALESCE(source_type,''))='EXTERNAL' "
                 "AND upper(COALESCE(provider_type,''))=%s",
@@ -2529,6 +2535,9 @@ class PostgresAlgorithmRepository:
                     external_deletion_reason="", external_cleanup_operation_id="",
                 )
                 algorithm_id = existing.get(str(product_id))
+                if algorithm_id in gated:
+                    unchanged += 1
+                    continue
                 if not algorithm_id:
                     item = {
                         **master,
@@ -2611,7 +2620,7 @@ class PostgresAlgorithmRepository:
             new_suspicions = 0
             for row in rows:
                 product_id = str(row["external_product_id"] or "")
-                if product_id in incoming_ids:
+                if product_id in incoming_ids or str(row["id"]) in gated:
                     continue
                 current = self._read_one(cursor, str(row["id"]))
                 if current is None or current.get("external_delete_pending") is True:

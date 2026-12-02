@@ -162,6 +162,29 @@ def test_bulk_replace_preserves_surviving_versions_and_retirement_guard(tmp_path
     assert store.read_all() == surviving
 
 
+def test_external_master_sync_preserves_active_retirement_and_updates_other_algorithms(tmp_path: Path):
+    store = _store(tmp_path)
+    store.patch_algorithm("a", {
+        "source_type": "EXTERNAL", "provider_type": "CHANG_LIAN", "external_product_id": "p-a",
+    })
+    store.patch_version("a", "v5", {
+        "external_version_id": "remote-v5",
+        "external_weights": [{"weight_id": "w5", "external_version_id": "remote-v5"}],
+    }, now="2026-12-02T00:00:00+00:00")
+    store.create_algorithm({
+        "id": "b", "name": "Other", "source_type": "EXTERNAL",
+        "provider_type": "CHANG_LIAN", "external_product_id": "p-b",
+    })
+    _prepare(store)
+    original = store.read_one("a")
+    store.sync_external_algorithms({
+        "p-a": {"name": "Changed during retirement"},
+        "p-b": {"name": "Updated other"},
+    }, provider="CHANG_LIAN", synced_at="2026-12-02T00:01:00+00:00")
+    assert store.read_one("a") == original
+    assert store.read_one("b")["name"] == "Updated other"
+
+
 def test_external_version_tombstone_blocks_rebinding_under_a_new_local_id(tmp_path: Path):
     import sqlite3
 
