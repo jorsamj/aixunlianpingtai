@@ -179,3 +179,31 @@ def test_operation_id_is_idempotent_and_a_second_retirement_is_refused(tmp_path:
     assert plan["contract"] == "algorithm-retirement-prepare-v1"
     assert plan["expected_algorithm_revision"] == 0
     assert tombstone["operation_id"] == "op-1"
+
+def test_replaying_an_operation_with_different_evidence_is_refused(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    prepare_from_confirmed_preflight(
+        store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        operation_id="op-1", now="2026-12-02T00:00:10+00:00",
+    )
+    changed = dict(preflight)
+    changed["plan_summary"] = {**dict(preflight.get("plan_summary") or {}), "tampered": True}
+    with pytest.raises(PlatformError) as conflict:
+        prepare_from_confirmed_preflight(
+            store, preflight=changed, operator="ops", lease_owner="worker-1",
+            operation_id="op-1", now="2026-12-02T00:00:20+00:00",
+        )
+    assert conflict.value.code == "RETIREMENT_IDEMPOTENCY_CONFLICT"
+
+
+def test_stale_expected_revision_is_refused(tmp_path: Path):
+    store = _store(tmp_path)
+    preflight = _preflight(store)
+    with pytest.raises(PlatformError) as stale:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+            expected_algorithm_revision=store.algorithm_revision("a") + 1,
+            now="2026-12-02T00:00:10+00:00",
+        )
+    assert stale.value.code == "ALGORITHM_REVISION_CONFLICT"
