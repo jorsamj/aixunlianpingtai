@@ -255,6 +255,15 @@ def open_default_storage_source_repository(
     )
 
 
+def list_default_storage_sources_readonly(data_dir: str | Path) -> list[StorageSource]:
+    """Read the admitted source owner without initializing a SQLite catalog."""
+    path = Path(data_dir) / "storage" / "storage_sources.sqlite3"
+    if resolve_provider() == PROVIDER_SQLITE:
+        _refuse_stale_sqlite(path)
+        return StorageSourceRepository.open_readonly(path).list()
+    return open_storage_source_repository(path).list()
+
+
 def open_storage_source_repository(
     path: str | Path,
     *,

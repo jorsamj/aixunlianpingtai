@@ -180,6 +180,14 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
             version["external_weights"] = [{"weight_id":"same-project-weight", "local_path":str(cache_file)}]
     save_algorithms(path, rows)
     artifacts = ModelArtifactRepository(app_module.DATA_DIR)
+    sources = app_module.storage_source_repository()
+    for sid, bucket, prefix in (
+        ("source-fixture", "fixture-bucket", "models"),
+        ("same-bucket-alias", "fixture-bucket", ""),
+        ("different-bucket", "different-bucket", ""),
+    ):
+        sources.create({"id":sid, "name":sid, "type":"oss",
+                        "config":{"endpoint":"https://fixture.invalid", "bucket":bucket, "prefix":prefix}})
     for version_id in ("v5", "v3"):
         artifacts.upsert({
             "artifact_id":f"artifact-{version_id}", "project_id":project_id, "algorithm_id":algorithm_id,
@@ -201,6 +209,13 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
         "version_id":"other-version", "artifact_kind":"original", "target":"original", "file_name":"weight.onnx",
         "source_path":cache_file.relative_to(app_module.DATA_DIR).as_posix(), "sha256":digest, "size_bytes":len(cache_bytes),
     })
+    artifacts.patch("other-cache-artifact", storage_source_id="same-bucket-alias", object_key="models/shared-key")
+    artifacts.upsert({
+        "artifact_id":"other-bucket-artifact", "project_id":other_project, "algorithm_id":"other-algorithm",
+        "version_id":"other-version", "artifact_kind":"original", "target":"last", "file_name":"other.onnx",
+        "source_path":"independent-storage-byte", "sha256":digest, "size_bytes":len(cache_bytes),
+    })
+    artifacts.patch("other-bucket-artifact", storage_source_id="different-bucket", object_key="models/shared-key")
     publications = ExternalPublicationRepository(app_module.DATA_DIR)
     legacy = publications.ensure_publication(project_id=project_id, algorithm=algorithm,
                                             version=next(row for row in algorithm["versions"] if row["id"] == "v5"))
@@ -213,6 +228,15 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
                    ?, ?, ?, 'source-fixture', 'shared-key', ?, ?)""",
             (legacy["publication_key"], project_id, algorithm_id, str(cache_file), digest, len(cache_bytes),
              app_module.now_iso(), app_module.now_iso()),
+        )
+        database.execute(
+            """INSERT INTO external_model_artifacts(
+                   artifact_id, publication_key, project_id, algorithm_id, version_id, target, file_name,
+                   source_path, source_sha256, size_bytes, storage_source_id, object_key, created_at, updated_at
+               ) SELECT 'historical-aliased-delivery', publication_key, project_id, algorithm_id, version_id, 'last',
+                    'alias.onnx', source_path, source_sha256, size_bytes, 'same-bucket-alias',
+                    'models/shared-key', created_at, updated_at
+                   FROM external_model_artifacts WHERE artifact_id='historical-delivery-record'"""
         )
         database.commit()
     task_artifacts = app_module.shared_task_artifacts()
@@ -235,6 +259,9 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     assert report["artifact_ids"] == ["artifact-v3"]
     assert report["unknown_object_evidence"][0]["catalog_candidates"] == 1
     assert report["unknown_object_evidence"][0]["legacy_publication_candidates"] == 1
+    assert report["unknown_object_evidence"][0]["aliased_catalog_candidates"] == 1
+    assert report["unknown_object_evidence"][0]["aliased_publication_candidates"] == 1
+    assert "same-bucket-alias" not in preflight.text and "fixture.invalid" not in preflight.text
     assert "historical-delivery-record" not in preflight.text
     assert report["cache_reference_state"] == "UNKNOWN"
     references = report["cache_references"]

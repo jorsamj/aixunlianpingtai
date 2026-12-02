@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 from fastapi import HTTPException
 from platform_core.algorithms import algorithm_store_revision, delete_algorithm_version, project_current_version, resolve_current_version_id, rollback_algorithm_version, retry_algorithm_version_cleanup, create_algorithm as create_algorithm_asset, list_algorithms as list_algorithm_assets, update_algorithm as update_algorithm_asset, update_algorithm_version
 from platform_core.errors import PlatformError
@@ -544,6 +545,7 @@ class AlgorithmCatalogService:
         """Collect known formal evidence and retain explicit blockers for missing owners."""
         from .algorithm_repository import open_retirement_mutation_store
         from .external_weight_download import download_lock_location
+        from .storage.source_repository import list_default_storage_sources_readonly
         from .task_runtime.payload_publications import EVIDENCE_REF, VERSION_REF
         from .training_tasks import _training_input_freeze_digest
         from .version_retirement_preflight import (
@@ -559,14 +561,63 @@ class AlgorithmCatalogService:
         publications = ExternalPublicationRepository(data_dir, read_only=True)
         cache_root = data_dir / "external_weight_downloads"
         publication_candidates = None
+        aliases_by_address = {}
+        aliased_catalog_counts = None
+
+        def oss_alias_addresses(addresses):
+            """Candidates from the current OSS namespace configuration."""
+            if not addresses:
+                return {}
+            namespaces = {}
+            for source in list_default_storage_sources_readonly(data_dir):
+                if source.type != StorageType.OSS.value:
+                    continue
+                config = source.config
+                try:
+                    endpoint = urlsplit(str(config.get("endpoint") or "").strip())
+                    port = endpoint.port
+                except ValueError:
+                    continue
+                bucket = str(config.get("bucket") or "").strip()
+                if (not bucket or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
+                        or endpoint.username is not None or endpoint.password is not None
+                        or endpoint.path not in {"", "/"} or endpoint.query or endpoint.fragment):
+                    continue
+                service = (endpoint.scheme, endpoint.hostname, port or (443 if endpoint.scheme == "https" else 80), bucket)
+                namespaces[source.id] = (service, str(config.get("prefix") or "").strip("/"))
+            groups = {}
+            for source_id, (service, prefix) in namespaces.items():
+                groups.setdefault(service, []).append((source_id, prefix))
+            aliases = {}
+            for source_id, key in addresses:
+                if source_id not in namespaces:
+                    continue
+                service, prefix = namespaces[source_id]
+                storage_key = "/".join(part for part in (prefix, key.replace("\\", "/").lstrip("/")) if part)
+                matches = []
+                for other_id, other_prefix in groups[service]:
+                    root = other_prefix + "/" if other_prefix else ""
+                    if other_id != source_id and storage_key.startswith(root):
+                        relative_key = storage_key[len(root):]
+                        if relative_key and not relative_key.startswith("/"):
+                            matches.append((other_id, relative_key))
+                aliases[(source_id, key)] = matches
+            return aliases
 
         def version_artifacts(pid, aid, vid):
-            nonlocal publication_candidates
+            nonlocal publication_candidates, aliases_by_address, aliased_catalog_counts
             rows = artifacts.retirement_version_artifacts(pid, aid, vid)
             addresses = {(str(row["storage_source_id"]), str(row["object_key"])) for row in rows
                          if row.get("storage_source_id") and row.get("object_key")}
             try:
-                publication_candidates = publications.retirement_legacy_object_candidates(pid, aid, vid, addresses)
+                aliases_by_address = oss_alias_addresses(addresses)
+                aliases = {alias for matches in aliases_by_address.values() for alias in matches}
+                aliased_catalog_counts = artifacts.retirement_object_address_counts(sorted(aliases))
+            except Exception:
+                # Current storage configuration is optional positive evidence.
+                aliases = set()
+            try:
+                publication_candidates = publications.retirement_legacy_object_candidates(pid, aid, vid, addresses | aliases)
             except (OSError, sqlite3.DatabaseError):
                 publication_candidates = None
             return rows
@@ -687,8 +738,13 @@ class AlgorithmCatalogService:
                 evidence["candidate_count"] = artifacts.retirement_object_candidates(key, artifact_id)
             if source_id and key and publication_candidates is not None:
                 evidence["legacy_publication_candidates"] = publication_candidates.get((source_id, key), 0)
+            aliases = aliases_by_address.get((source_id, key))
+            if aliases and aliased_catalog_counts is not None:
+                evidence["aliased_catalog_candidates"] = sum(aliased_catalog_counts.get(alias, 0) for alias in aliases)
+            if aliases and publication_candidates is not None:
+                evidence["aliased_publication_candidates"] = sum(publication_candidates.get(alias, 0) for alias in aliases)
             observations = [evidence] if evidence else []
-            return PartialReferences(observations, "制品仓库无法证明跨存储别名、发布和线上部署的完整对象引用")
+            return PartialReferences(observations, "现有存储配置可定位部分同址记录，历史配置、对象代际和线上部署的完整引用仍待核验")
 
         def cache(pid, version):
             paths, locks, targets = set(), set(), set()

@@ -1227,6 +1227,21 @@ class ModelArtifactRepository:
             ).fetchone()
         return int(row[0])
 
+    def retirement_object_address_counts(self, addresses: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        """Count catalog rows at exact source and storage-relative key pairs."""
+        if not addresses:
+            return {}
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT a.storage_source_id, a.object_key, COUNT(*) AS total
+                     FROM model_artifacts a JOIN json_each(?) AS wanted
+                       ON a.storage_source_id=json_extract(wanted.value, '$[0]')
+                      AND a.object_key=json_extract(wanted.value, '$[1]')
+                    GROUP BY a.storage_source_id, a.object_key""",
+                (json.dumps(sorted(set(addresses))),),
+            ).fetchall()
+        return {(row["storage_source_id"], row["object_key"]):int(row["total"]) for row in rows}
+
     def retirement_cache_candidates(self, project_id: str, file_paths: Sequence[str]) -> list[dict[str, Any]]:
         """Read exact catalog references while keeping other project identities private."""
         paths = tuple(dict.fromkeys(file_paths))

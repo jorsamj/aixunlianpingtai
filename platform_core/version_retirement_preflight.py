@@ -657,8 +657,9 @@ def retirement_preflight(
         classification = _classify_object(artifact, rows, failed=failed)
         if observed_candidates is not None:
             classification["catalog_candidates"] = observed_candidates.get("candidate_count", 0)
-            if "legacy_publication_candidates" in observed_candidates:
-                classification["legacy_publication_candidates"] = observed_candidates["legacy_publication_candidates"]
+            for field in ("legacy_publication_candidates", "aliased_catalog_candidates", "aliased_publication_candidates"):
+                if field in observed_candidates:
+                    classification[field] = observed_candidates[field]
         object_evidence.append({**classification, "artifact_id": str(artifact.get("artifact_id") or "")})
         if classification["state"] == SHARED:
             shared_objects.append(classification)
