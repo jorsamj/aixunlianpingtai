@@ -646,6 +646,20 @@ class PostgresRetirementStore:
                     "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态", str(operation_id),
                 )
             receipts = list(row.get("remote_receipts") or [])
+            plan = dict(row.get("plan") or {})
+            if expected_stage == "FAILED_RETRYABLE":
+                # Recovery returns to the exact stage that failed; an UNKNOWN or
+                # possibly-sent operation can never regain a send permission.
+                recorded = str(plan.get("failed_at_stage") or "")
+                if not recorded or next_stage != recorded:
+                    raise _conflict(
+                        "RETIREMENT_RECOVERY_STAGE_FORBIDDEN",
+                        "失败恢复只能回到失败发生的阶段",
+                        f"recorded={recorded or '<none>'}; requested={next_stage}",
+                    )
+                plan.pop("failed_at_stage", None)
+            elif next_stage == "FAILED_RETRYABLE":
+                plan["failed_at_stage"] = str(expected_stage)
             if evidence is not None:
                 receipts.append(dict(evidence))
             cursor.execute(
@@ -655,11 +669,12 @@ class PostgresRetirementStore:
                 # retired, not the gate.
                 "gate_state=CASE WHEN %s IN ('COMPLETED','CANCELLED') THEN '' "
                 "WHEN %s='' THEN gate_state ELSE %s END,"
-                "last_error=%s,remote_receipts=%s::jsonb,updated_at=%s "
+                "last_error=%s,remote_receipts=%s::jsonb,plan=%s::jsonb,updated_at=%s "
                 "WHERE project_id=%s AND operation_id=%s",
                 (
                     str(next_stage), str(next_stage), str(gate_state), str(gate_state),
-                    str(last_error), json.dumps(receipts, ensure_ascii=False), now,
+                    str(last_error), json.dumps(receipts, ensure_ascii=False),
+                    json.dumps(plan, ensure_ascii=False), now,
                     self.project_id, str(operation_id),
                 ),
             )

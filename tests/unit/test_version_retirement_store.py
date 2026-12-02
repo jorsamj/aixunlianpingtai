@@ -314,3 +314,24 @@ def test_v2_schema_upgrades_and_keeps_retirement_rows(store, clock):
         ).fetchone()[0]
     assert "version_retirement_tombstones" in tables
     assert stage == "REQUESTED", "existing operations survive the upgrade"
+
+def test_failed_retryable_only_returns_to_the_failed_stage(store, clock):
+    _prepared(store, clock)
+    clock.advance(1)
+    store.advance(
+        project_id="p", operation_id="op-1", expected_stage="PREPARED",
+        next_stage="FAILED_RETRYABLE", fence_token="tok-1", last_error="remote timeout",
+    )
+    clock.advance(1)
+    with pytest.raises(PlatformError) as wrong:
+        store.advance(
+            project_id="p", operation_id="op-1", expected_stage="FAILED_RETRYABLE",
+            next_stage="REMOTE_RETIRED", fence_token="tok-1",
+        )
+    assert wrong.value.code == "RETIREMENT_RECOVERY_STAGE_FORBIDDEN"
+    clock.advance(1)
+    recovered = store.advance(
+        project_id="p", operation_id="op-1", expected_stage="FAILED_RETRYABLE",
+        next_stage="PREPARED", fence_token="tok-1",
+    )
+    assert recovered["stage"] == "PREPARED"

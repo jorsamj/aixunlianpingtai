@@ -671,6 +671,25 @@ class RetirementStore:
                     raise self._conflict(
                         "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态", str(operation_id),
                     )
+                plan = {}
+                try:
+                    plan = json.loads(row["plan_json"] or "{}")
+                except ValueError:
+                    plan = {}
+                if expected_stage == "FAILED_RETRYABLE":
+                    # Recovery is not "pick any active stage": it must return to
+                    # the exact stage that failed. An UNKNOWN or possibly-sent
+                    # operation can therefore never regain a send permission.
+                    recorded = str(plan.get("failed_at_stage") or "")
+                    if not recorded or next_stage != recorded:
+                        raise self._conflict(
+                            "RETIREMENT_RECOVERY_STAGE_FORBIDDEN",
+                            "失败恢复只能回到失败发生的阶段",
+                            f"recorded={recorded or '<none>'}; requested={next_stage}",
+                        )
+                    plan.pop("failed_at_stage", None)
+                elif next_stage == "FAILED_RETRYABLE":
+                    plan["failed_at_stage"] = str(expected_stage)
                 if evidence is not None:
                     row_receipts = json.loads(row["remote_receipts_json"] or "[]")
                     row_receipts.append(dict(evidence))
@@ -687,10 +706,10 @@ class RetirementStore:
                     # a stale gate on a finished operation.
                     " gate_state=CASE WHEN ? IN ('COMPLETED','CANCELLED') THEN ''"
                     " WHEN ?='' THEN gate_state ELSE ? END,"
-                    " last_error=?, updated_at=?"
+                    " last_error=?, plan_json=?, updated_at=?"
                     " WHERE project_id=? AND operation_id=?",
                     (str(next_stage), str(next_stage), str(gate_state), str(gate_state),
-                     str(last_error), self._now(),
+                     str(last_error), json.dumps(plan, ensure_ascii=False), self._now(),
                      str(project_id), str(operation_id)),
                 )
                 if next_stage == "REMOTE_RETIRED":

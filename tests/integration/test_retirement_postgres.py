@@ -190,6 +190,22 @@ def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
         )
     assert fenced.value.code == "RETIREMENT_FENCED"
 
+    store.advance(
+        operation_id=operation["operation_id"], expected_stage="PREPARED",
+        next_stage="FAILED_RETRYABLE", fence_token="token-1", last_error="remote timeout",
+    )
+    with pytest.raises(PlatformError) as wrong_stage:
+        store.advance(
+            operation_id=operation["operation_id"], expected_stage="FAILED_RETRYABLE",
+            next_stage="REMOTE_RETIRED", fence_token="token-1",
+        )
+    assert wrong_stage.value.code == "RETIREMENT_RECOVERY_STAGE_FORBIDDEN"
+    recovered = store.advance(
+        operation_id=operation["operation_id"], expected_stage="FAILED_RETRYABLE",
+        next_stage="PREPARED", fence_token="token-1",
+    )
+    assert recovered["stage"] == "PREPARED"
+
 
 def test_tombstone_survives_the_terminal_state(pg):
     repository = _repository(pg, "retire-tombstone")
