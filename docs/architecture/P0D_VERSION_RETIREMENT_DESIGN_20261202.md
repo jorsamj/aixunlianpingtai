@@ -1,0 +1,258 @@
+# P0-D 算法版本回退与跨平台资产退役｜专项设计 v2（2026-12-02）
+
+> 基线：`a3a5125c2fcfdf0d189ac0a1f0183ff668ef38e7`｜分支：`feature/external-algorithm-publishing`｜VERSION：`42.24.592`
+> 状态：**D1 只读预检已实现**；D2–D12 未实施；HTTP 409 保持；真实新畅联/OSS/GPU/生产 = NOT_VERIFIED。
+
+## 0. 产品规则（2026-12-02 用户硬性追加，优先于早期示例）
+
+- **只允许逐级回退**：目标必须是「权威版本排序中的上一相邻存续版本」。V5→V4 允许；V5→V3/V2/V1 一律禁止。
+- 需要更早版本时必须**逐次**执行：先完成 V5→V4 的完整跨系统退役并确认完成，再单独发起 V4→V3。
+- 上一版本存在但不可用（模型不可用/安全资格不足/权重未就绪/身份无法证明）→ **阻止**，不得跳过它找更早版本。
+- 没有上一版本 → 禁止回退。排序歧义或完整性无法证明 → fail-closed。
+- 不得用版本号减一、字典序、列表展示顺序或推断 current 作为权威依据。
+- 标准示例（V1–V5，current=V5）：退役 V5、删新畅联 V5 及权重、清理 V5 专属 OSS、current 切 V4、V1–V4 与共享资产保留、审计保留。
+- 已退役版本的名称/编号/身份**不复用**（设计建议，待用户最终确认）。
+- 区分三个身份：`current_version_id`（持久化指针）、`latest_version_id`（最新创建）、`effective_training_base_version_id`（训练继承基座）。回退后是否默认继承 V4、可选 V3 的规则**待用户确认**，D1 不改变训练继承代码。
+
+## 1. 调用链（真实代码，`a3a5125c`）
+
+### 1.1 回退
+```
+POST /api/v12/projects/{p}/algorithms/{a}/versions/{v}/rollback
+ → AlgorithmCatalogService.v12_rollback_version                  L864 校验/409
+ → algorithms.rollback_algorithm_version                        L386
+    ├ CAS：expected_current != current → 409
+    ├ choose_iteration_base(strict_latest) + dependency_check
+    ├ remote_delete(...)                                        **L438（早于持久化）**
+    ├ operation 构造                                             L440
+    ├ store.rollback_version(...)                               L455（指针+版本行+operations 同事务）
+    └ purge_version(OSS 对象→行) → 发布记录 → 版本目录 → 转换产物退役
+```
+### 1.2 直接删除版本
+```
+DELETE /api/v12/projects/{p}/algorithms/{a}/versions/{v}
+ → v12_delete_version                                          L816 校验/409
+ → algorithms.delete_algorithm_version                         L462
+    ├ CAS 同上（`if persisted_current and persisted_current != expected`）
+    ├ remote_delete(...)                                        **L530（早于持久化）**
+    ├ operation 构造                                             L532
+    ├ store.delete_version(...)                                 L547
+    └ cleanup（同上）
+```
+### 1.3 远端调用者清单（不得绕过）
+`delete_version_for_rollback()` 仅被上述两个入口调用；`external_algorithm_publish` 的其他远端方法（list/get/publish）不删除。**新增任何远端删除必须走退役 Saga**。
+
+## 2. 既有能力与复用
+
+| 能力 | 位置 | 复用结论 |
+|---|---|---|
+| 外部退役 409 保护 | `algorithm_catalog_service` L795/816/864 | 保持，D12 才讨论解除 |
+| CAS 回退/删除 + 引用检查 | `algorithms.rollback_algorithm_version` / `delete_algorithm_version` | D4 复用并改指针来源 |
+| 操作审计数组 | `algorithm_sql_store` L1094 `version_operations` | D2 复用；长期 Owner 见 §9.4 |
+| OSS 清理 | `ModelArtifactService.purge_version` L2542、`retry` L2698 | D5 复用，不新建 |
+| 清理重试 | `retry_algorithm_version_cleanup` | D9 复用 |
+| 发布映射 | `ExternalPublicationRepository` | D3/D8 复用 |
+| 原子指针 CAS | `attach_version_if_current`（两库） | D4 复用 |
+
+**实施前必解缺陷**：①L438/L530 远端先删；②无算法级 revision/gate；③缓存无引用回收；④无 tombstone；⑤回退/删除仍用 `resolve_current_version_id` 推断（§6）。
+
+## 3. 新畅联接口合同（来源：仓库内 Apifox 汇总文档，非原始条目的逐字段复核）
+
+| # | 项目 | 结论 | 依据 |
+|---|---|---|---|
+| 1 | 删除版本接口 | **CONFIRMED** | `GET /internal/algorithm/algorithm-version/remove/{algoVersionIds}`（L112/L138） |
+| 2 | 删除 Weight 接口 | **CONFIRMED** | `GET /internal/algorithm/algorithm-weight/remove/{weightIds}`（L105/L169） |
+| 3 | 删版本级联删权重 | **CONFIRMED**（文档明示） | L160、L326 |
+| 4 | 必须先删权重再删版本 | **NOT_DOCUMENTED** | 级联已覆盖，无需前置 |
+| 5 | 稳定 ID | **CONFIRMED**：`algoVersionId` / `weightId` | 同上；平台已持久化 `external_algo_version_id` |
+| 6 | 重复删除行为 | **NOT_CONFIRMED / NOT_DOCUMENTED** | 不得假设幂等 |
+| 7 | 对象不存在语义 | **NOT_CONFIRMED / NOT_DOCUMENTED** | 不得以 200 判定成功 |
+| 8 | 删除后可查询 | **CONFIRMED 可查询**（`listByProduct`/`listByAnalysis`/`listAll`，L141-143） | 需平台保证分页完整性；`listByProduct` 与分页 `list` 不可混同 |
+| 9 | 幂等键/条件删除/并发保护 | **NOT_DOCUMENTED**（不据此断言服务器不支持） | 文档未见相关字段 |
+| 10 | 权限/状态/引用限制 | **NOT_CONFIRMED** | 异常一律 fail-closed |
+| 11 | 删除接口方法 | **CONFIRMED：GET 且有副作用** | 仅后端受控调用，禁止浏览器直连与自动重试 |
+
+**未证实**：删版本是否物理删除 OSS 对象（`filePath` 指向的字节）。对外必须区分「记录删除」与「物理删除」。
+
+## 4. revision 与 mutation gate 分离（D0-R2）
+
+| 机制 | 职责 | 生命周期 |
+|---|---|---|
+| 算法级 `algorithm_revision` | **检测**冲突（CAS 比较基准） | 每次聚合写入 +1，持久 |
+| 持久化 mutation gate（`gate` 记录：`operation_id/token/reason/created_at`） | **阻止**冲突写入与新引用准入 | PREPARED 创建，COMPLETED/人工关闭时释放 |
+| Worker lease + `fence_token` | 单写者所有权、接管 | 每次推进续租，过期可接管 |
+| Tombstone（§7） | 防重建 | PREPARED 建立，永久保留 |
+
+**revision 本身不能阻止写入**：必须先取 gate，再以 revision CAS 提交；只有 revision 没有 gate 等于"事后发现冲突"。
+
+### 4.1 必须参与 gate 的写入入口（真实清单，非七个代表函数）
+1. 训练创建 / 输入冻结（`training_create_service`、`TRAINING_PREPARE` 子任务写入）。
+2. Durable 训练归档（`training_tasks._finalize_completed_job`）。
+3. Legacy 训练归档（`app.py::_v48_archive_training_version_locked`）。
+4. 模型导入（`model_artifacts.upload/ensure_uploaded`，写 Artifact 行）。
+5. 手动外发发布（`external_algorithm_publish.publish`）。
+6. 自动外发发布（`request_external_auto_publish_*` 触发的后台任务）。
+7. 版本回退（`rollback_algorithm_version`）。
+8. 版本删除（`delete_algorithm_version`）。
+9. 外部同步（`external_algorithm_platform.sync_external_history`）。
+10. 转换创建（`conversion_management_service` 创建 job/写转换产物）。
+11. 转换产物归档/上传（Artifact 写入、`external_conversion_imports` 来源标记）。
+12. 上传重试与恢复 Worker（`ModelArtifactService.retry`、cleanup outbox、`retry_algorithm_version_cleanup`）。
+
+### 4.2 跨存储准入协议
+`TaskStore`、`ArtifactStore`、`PublicationStore` 各自是独立 Owner，算法 revision **不能**自动覆盖它们：
+- 写入前：读 gate（只读、无锁）→ 有 gate 且不属于本操作 → `RETIREMENT_IN_PROGRESS`，拒绝。
+- 本操作：取 lease → 写入各 Store（各 Store 自己的幂等/CAS 不变）→ 写算法聚合（revision CAS）→ 成功或回滚。
+- 恢复：以 `operation_id + stage` 重放；各 Store 写操作必须幂等或以 `artifact_id`/`publication_key` 为自然键。
+- 无法证明幂等的 Store 写入：只允许在 `PREPARED` 之前完成，或记录 `pending_steps` 由恢复 Worker 逐个确认。
+
+## 5. 远端不可撤销请求（D0-R3）
+
+```
+PREFLIGHTED
+→ PREPARED：持久化 {operation_id, fence_token, algorithm_revision, expected ids,
+   remote_target {version_id, weight_ids}, send_authorization {issued_at, nonce}, stage}
+→ SEND_AUTHORIZED：写"发送授权"并提交（此后崩溃也证明"可能已发出"）
+→ 发送远端删除（单次；HTTP 客户端与代理禁止自动重试）
+→ REMOTE_RETIRE_UNKNOWN：只读回验证（全量分页、按稳定 ID、连接身份匹配）
+→ 证明已删 → REMOTE_RETIRED；证明仍在 → 允许受控重试（仅当原请求不可能仍在执行）
+→ 无法判定 → 人工处理（不自动重发）
+```
+- **发送前崩溃**：未写 `SEND_AUTHORIZED` → 可安全重来。
+- **发送中/响应丢失**：`SEND_AUTHORIZED` 已持久化 → 视为"可能已发出"，只查询。
+- **租约过期/接管**：新 owner 先用旧 token 的 `SEND_AUTHORIZED` 做只读验证；**不得**重发。
+- **旧 Worker 仍可能发送**：新 owner 在 gate 内写入自己的 token 后，旧 Worker 的持久化写入被 token 拒绝；但**已发出的远端请求无法撤回**，只能靠查询收敛。
+- **远端查询不完整**（分页截断/连接失败）：不得判定"仍存在"，只能 `UNKNOWN`。
+- **迟到响应**：只追加到不可变审计证据（`remote_receipts[]`），不得改变权威状态。
+- 明确：本地 fencing **不能**约束新畅联服务器已收到的请求。
+
+## 6. 严格持久化指针（D0-R6）
+
+- `algorithms.rollback_algorithm_version` 仍用 `resolve_current_version_id()` 推断当前版本；SQLite/PG `rollback_version` 仍为 `if persisted_current and persisted_current != expected`（空指针时放行）。
+- **D2/D4 必须统一**为：`expected != persisted_current` 且 `expected` 只能来自持久化指针；推断值仅用于展示。
+- D1 已输出 `persisted_current_version_id` 与 `inferred_current_version_id`，并标注后者**不是 CAS 证据**；推断值不参与授权。
+
+## 7. Tombstone（D0-R4）
+
+| 状态 | 何时建立 | 行为 |
+|---|---|---|
+| `RETIRING` | `PREPARED` | 阻断该版本参与训练基座选择、发布、转换来源；同步不得重建为有效版本 |
+| `REMOTE_RETIRED` | 远端删除已证明 | 对外版本列表标记退役；仍阻断重建 |
+| `RETIRED` | 本地完成 | 长期保留；名称/编号/身份不再分配 |
+
+- UNKNOWN、部分失败、人工处理期间：**不得**自动撤销 tombstone。
+- 取消：仅在 `PREPARED` 之前允许（无副作用）；之后只能收敛或人工。
+- 永久证据：`operation_id / token / revision / 远端回执 / 删除对象清单 / 操作者 / 时间` 不可变保留。
+
+## 8. OSS 对象身份与共享安全（D0-R5）
+
+对象身份 = `storage_source_id + bucket + object_key + (object_version_id 若可用) + artifact_id`。
+- **SHA256 相同不能证明是同一物理对象**（不同 bucket/来源可同内容）。
+- 删除对象前需同时证明：①该对象的所有 Artifact 引用只剩本次退役版本；②无活动/冻结任务引用；③无「删除预约」冲突。
+- 并发三角风险（检查无引用 → 新引用建立 → 删除）：必须用**对象级引用准入**：新引用在建立前读退役 gate/tombstone 并登记 `object_reference_intent`；退役对同一 `(storage, bucket, object_key)` 持 `object_retire_lock`，两者互斥。
+- 任何一项无法证明 → **保留对象**，只解引用，并记录 `unproven_objects[]`。
+- 下载缓存 `external_weight_downloads/<scope>/<weight_id>/<content_key>/` 同样按引用计数回收，规则同上。
+
+## 9. 持久化退役状态机（D0-4 更新为逐级回退）
+
+```
+REQUESTED → PREFLIGHTED → PREPARED(gate+tombstone RETIRING) → REMOTE_SEND_AUTHORIZED
+ → REMOTE_RETIRE_UNKNOWN → REMOTE_RETIRED
+ → LOCAL_SWITCH_PENDING → LOCAL_SWITCHED(算法 revision CAS，current=Vprev)
+ → ASSET_CLEANUP_PENDING → CLEANED → COMPLETED
+异常：FAILED_RETRYABLE / BLOCKED(引用·共享·人工) / REMOTE_RETIRED_LOCAL_CONFLICT
+```
+| 场景 | 处理 |
+|---|---|
+| 远端已删、本地 CAS 失败 | `REMOTE_RETIRED_LOCAL_CONFLICT`；禁止重删；人工确认后推进或补偿 |
+| 远端超时但已删 | 查询证明后视为已删 |
+| 版本删、部分权重存在 | `weight_residue[]`，按 id 补偿（先证归属） |
+| OSS 部分失败 | 保留 Artifact 行 + `cleanup_pending`，可重试 |
+| Worker 任意阶段崩溃 | 按 stage 恢复；`PREPARED` 前无副作用可重来 |
+| 重复提交 | `operation_id` 幂等键 + `(algorithm, retired_version)` 唯一 |
+| 并发训练归档/发布/转换 | gate 拒绝或 revision CAS 冲突 → `FENCED` |
+| 共享文件 | 只解引用 |
+| 迟到上传/归档 | tombstone + revision 拒绝 |
+| 连续回退（V5→V4→V3） | 前一次 `COMPLETED` 前禁止下一次（§0） |
+
+### 9.4 `version_operations` 是否长期 Owner（方案比较）
+| 维度 | 算法聚合 JSON（现状） | 独立审计表（候选） |
+|---|---|---|
+| 事务一致性 | 与指针同事务 ✅ | 需跨表事务/两阶段 ❌ |
+| 恢复扫描 | 需读全算法聚合 ❌ | 索引扫描 ✅ |
+| 规模 | 随操作增长拉大算法读取 ❌ | 可控 ✅ |
+| 迁移成本 | 0 | 需迁移 + 双写窗口 ❌ |
+**结论**：D2–D9 用聚合 JSON + 索引字段；当单算法 operation 数 > 200 或聚合读取 p95 退化时，D11 评估独立表。本轮不新增表。
+
+## 10. 前端（后续阶段）
+
+当前版本仅提供「回退至上一版本」；确认框展示当前版本与**唯一**目标、将退役版本、外部 Weight 数、OSS 产物数、活动任务、共享引用、风险；不提供任意历史版本下拉。上一版本不可用 → 显示具体阻断原因并禁用；前一次退役未完成 → 禁用下一次回退。执行异步（`operation_id` 轮询持久化阶段），不做长阻塞请求。D1 不新增前端入口。
+
+## 11. D1–D12 阶段与依赖（D0-R9）
+
+```
+D1 只读预检 → D2 持久化意图(gate+tombstone) → D4 并发控制/指针 CAS ⇄ D8 退役闸门
+ → D3 远端 Mock 执行 + D9 故障恢复 → D5 资产清理 → D6 缓存回收 → D7 转换历史退役
+ → D10 前端 → D11 API/权限 → D12 解除 409（单独授权）
+```
+| 阶段 | 目标 | 主要文件 | 前置 | 测试 | 闸门 |
+|---|---|---|---|---|---|
+| D1 ✅ | 只读预检 + 逐级回退判定 | `version_retirement_preflight.py` | — | 22 条单测 | 无副作用 |
+| D2 | 意图持久化：gate/tombstone/`SEND_AUTHORIZED` | 两库 + `algorithms` | D1 | 崩溃点注入（未发远端） | 双库一致 |
+| D4 | 指针 CAS 统一（去掉推断） | 两库 + `algorithm_repository` | D2 | 空指针/冲突矩阵 | 双库 |
+| D8 | tombstone 防重建（同步/发布/训练基座） | 外部同步、发布、基座解析 | D2 | 重建拒绝矩阵 | 全链路 |
+| D3 | 远端删除 + 读回（Mock） | `external_algorithm_publish` | D2/D8 | 超时/已删/仍在/不完整 | 无真实调用 |
+| D9 | 故障恢复 12 场景 + 接管 | `algorithms`、cleanup | D2–D8 | 故障注入 | 双库 |
+| D5 | OSS/Artifact 清理 + 共享保护 | `model_artifacts` | D1/D4 | 共享/独占/失败重试 | 资产 |
+| D6 | 下载缓存引用回收 | 下载服务 | D5 | 共享保留/独占回收 | 资产 |
+| D7 | 转换历史退役标记 | `conversion_management_service` | D5 | 历史保留/产物不可用 | 转换 |
+| D10 | 前端「回退至上一版本」 | 算法库版本页 | D9 | Playwright | 前端 |
+| D11 | API/权限/幂等 | `algorithm_catalog_api` | D9 | 隔离/重复提交 | API |
+| D12 | 解除 409（灰度） | L795 改 Saga + feature gate | D1–D11 | 全链路 Mock | 全部 |
+
+## 12. D1 实现（本轮）
+
+`platform_core/version_retirement_preflight.py::retirement_preflight()`：纯只读，返回
+`persisted_current_version_id / inferred_current_version_id（非 CAS 证据）/ authoritative_previous_version_id /
+requested_target_version_id / rollback_target_is_previous / retirement_version_id / retirement_external_version_id /
+external_weight_ids / artifact_ids / object_keys / shared_object_evidence / active_references /
+evidence_complete / blockers / warnings / preflight_passed / execution_enabled=false / http_409_protection=true`。
+
+阻断码：`ALGORITHM_NOT_FOUND`、`PERSISTED_CURRENT_MISSING|INVALID`、`EXPECTED_CURRENT_MISMATCH`、
+`VERSION_ORDER_UNKNOWN`、`NO_PREVIOUS_VERSION`、`CROSS_VERSION_ROLLBACK_FORBIDDEN`、
+`PREVIOUS_VERSION_UNAVAILABLE`、`CURRENT_VERSION_DELETE_FORBIDDEN`、`RETIREMENT_VERSION_REQUIRED|NOT_FOUND`、
+`VERSION_IN_USE`、`ARTIFACT_OWNERSHIP_UNPROVEN`、`REMOTE_IDENTITY_MISSING`、
+`ASSET_EVIDENCE_UNAVAILABLE`、`REFERENCE_EVIDENCE_UNAVAILABLE`、`PUBLICATION_EVIDENCE_UNAVAILABLE`。
+**不写库、不建 gate/tombstone/lease、不改指针、不建删文件、不调用远端/OSS。**
+
+## 13. 验收矩阵（含逐级回退）
+
+| # | 场景 | 预期 |
+|---|---|---|
+| 1 | V5→V4 | 预检通过（execution_enabled=false） |
+| 2 | V5→V3 / V2 / V1 | `CROSS_VERSION_ROLLBACK_FORBIDDEN` |
+| 3 | 仅 V1 | `NO_PREVIOUS_VERSION` |
+| 4 | 上一版本不可用 | `PREVIOUS_VERSION_UNAVAILABLE`（不跳过） |
+| 5 | 版本号不连续 | 按权威排序判定上一版本 |
+| 6 | 排序歧义 | `VERSION_ORDER_UNKNOWN` |
+| 7 | expected 过期 | `EXPECTED_CURRENT_MISMATCH` |
+| 8 | 持久化 current=NULL | `PERSISTED_CURRENT_MISSING`，推断值不授权 |
+| 9 | 直接删除当前版本 | `CURRENT_VERSION_DELETE_FORBIDDEN` |
+| 10 | 活动训练/转换引用 | `VERSION_IN_USE` |
+| 11 | 共享 OSS 对象 | 记录证据，不清算对象 |
+| 12 | 归属不明资产 | `ARTIFACT_OWNERSHIP_UNPROVEN` |
+| 13 | 证据查询失败 | 对应 `*_UNAVAILABLE`，不当作无引用 |
+| 14 | 项目隔离 | `ALGORITHM_NOT_FOUND` |
+| 15 | 远端映射缺失 | `REMOTE_IDENTITY_MISSING` |
+| 16 | 无写入 | 业务数据与文件字节不变 |
+| 17 | 409 保持 | `http_409_protection=true` |
+| 18 | 任何预检 | `execution_enabled=false`，无操作 ID |
+
+## 14. 风险与未确认
+
+1. 删除接口 GET+副作用、无幂等键、无条件删除（NOT_DOCUMENTED）。
+2. OSS 物理删除语义未证实。
+3. 回退默认基座规则（继承 V4 还是可选 V3）待用户确认。
+4. `version_operations` 规模与读取成本（§9.4）。
+5. 跨 Store 准入需各 Store 提供幂等键；缺幂等的写入只能前置到 PREPARED 之前。
+6. 真实环境、硬件、生产部署引用核验：NOT_VERIFIED。
