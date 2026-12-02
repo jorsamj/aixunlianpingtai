@@ -1683,16 +1683,21 @@ def test_sophon_two_chip_assets_keep_frozen_template_and_local_identity(tmp_path
 @pytest.mark.parametrize("target,suffix,chip", [("original",".pt",""),("onnx",".onnx",""),("rockchip",".rknn","rk3568"),("sophon",".bmodel","bm1684x")])
 def test_local_model_metadata_persists_without_external_or_storage_config(tmp_path, monkeypatch, target, suffix, chip):
     from platform_core.model_artifacts import ModelArtifactRepository
+    from platform_core.algorithm_repository import open_algorithm_repository
     service = _service(tmp_path)
     service.repository.config_path.write_text('{}',encoding='utf-8')
     version = _metadata_model(tmp_path)
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    catalog.create_algorithm({"id": "a1", "name": "Local model"})
+    catalog.attach_version("a1", version)
     converted=tmp_path/("converted"+suffix);converted.write_bytes(b"target-model")
     jobs=[] if target=="original" else [{"id":"c1","status":"done","target":target,
         "params":{"chip":chip,"precision":"fp16","input_width":640,"input_height":384},
         "source_trace":{"sha256":hashlib.sha256(Path(version["stored_path"]).read_bytes()).hexdigest()},
         "outputs":[{"path":str(converted)}],"validation_status":"converted_unverified"}]
     monkeypatch.setattr(service,"_conversion_jobs",lambda *a:jobs)
-    algorithm={"id":"a1","versions":[version]}
+    algorithm = catalog.read_one("a1")
+    version = algorithm["versions"][0]
     for discovered in service.discover_version_artifacts("p1",algorithm,version):
         service.ensure_uploaded(discovered)
     rows=ModelArtifactRepository(tmp_path).list(project_id="p1")

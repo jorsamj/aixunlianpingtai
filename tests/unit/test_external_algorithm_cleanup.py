@@ -191,6 +191,9 @@ def test_recreated_product_has_new_cleanup_cycle_and_old_worker_is_fenced(tmp_pa
 def model_fixture(tmp_path, monkeypatch):
     import hashlib
     from platform_core.model_artifacts import ModelArtifactService, build_artifact_object_key
+    from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+    seed_artifact_owner(tmp_path, "p", "a", "v")
     service = ModelArtifactService(data_dir=tmp_path, project_dir=lambda p: tmp_path/'projects'/p,
         algorithms_file=lambda p: tmp_path/'projects'/p/'algorithms.json',
         storage_sources_factory=lambda: None, storage_credentials_factory=lambda: None)
@@ -238,7 +241,10 @@ def test_oss_failure_retains_rows_and_verified_backup_then_retries_same_task(tmp
 
 
 def test_shared_object_or_unverified_key_is_never_deleted(tmp_path, monkeypatch):
+    from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
     models, provider, row = model_fixture(tmp_path, monkeypatch)
+    seed_artifact_owner(tmp_path, "p", "other", "other-v")
     shared = models.repository.upsert({**row, 'artifact_id':'other-artifact', 'algorithm_id':'other', 'version_id':'other-v'})
     models.repository.patch(shared['artifact_id'], storage_source_id='oss', object_key=row['object_key'])
     with pytest.raises(PlatformError) as error:

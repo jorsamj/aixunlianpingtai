@@ -3736,6 +3736,7 @@ def test_mapping_config_rejects_wrong_parent_deleted_child_and_duplicate_chip_ke
 
 
 def test_existing_remote_weight_id_cannot_silently_move_to_new_chip_node(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     repo = ExternalPublicationRepository(tmp_path)
     publication = {"publication_key": "pub-mapping", "project_id": "p1", "algorithm_id": "a1", "version_id": "v1"}
     artifact = {
