@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 
 from filelock import FileLock
 
+from .algorithm_retirement_bridge import validate_retirement_replacement
 from .errors import PlatformError
 from .performance_diagnostics import connect_sqlite
 
@@ -996,6 +997,7 @@ class AlgorithmSqlStore:
                 existing = self._read_one_conn(conn, algorithm_id)
                 if existing is None:
                     raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
+                self._refuse_active_retirement(conn, algorithm_id)
                 merged = dict(existing)
                 merged.update(dict(patch))
                 proposed_name = str(merged.get("name") or "").strip()
@@ -1025,6 +1027,7 @@ class AlgorithmSqlStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._refuse_active_retirement(conn, str(algorithm_id))
                 cursor = conn.execute("DELETE FROM algorithms WHERE project_id=? AND id=?", (self.project_id, str(algorithm_id)))
                 if cursor.rowcount != 1:
                     raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
@@ -1658,6 +1661,20 @@ class AlgorithmSqlStore:
             payload.pop(key, None)
         return payload
 
+    def _refuse_active_retirement(self, conn: sqlite3.Connection, algorithm_id: str | None = None) -> None:
+        query = "SELECT operation_id,gate_state FROM version_retirements WHERE project_id=? AND gate_state!=''"
+        params = (self.project_id,)
+        if algorithm_id is not None:
+            query += " AND algorithm_id=?"
+            params += (algorithm_id,)
+        gate = conn.execute(query + " LIMIT 1", params).fetchone()
+        if gate is not None:
+            raise PlatformError(
+                "RETIREMENT_IN_PROGRESS", "算法版本正在退役",
+                f"{gate['operation_id']}:{gate['gate_state']}",
+                "请等待退役操作收敛后重试。", 409,
+            )
+
     def _refuse_retired_identity(self, conn: sqlite3.Connection, algorithm_id: str) -> None:
         """A retired stable identity is never reused, by any insert path."""
         try:
@@ -2218,12 +2235,21 @@ class AlgorithmSqlStore:
                 409,
             )
 
+        self._refuse_active_retirement(conn)
+        existing_ids = {
+            str(row["id"]) for row in conn.execute(
+                "SELECT id FROM algorithms WHERE project_id=?", (self.project_id,),
+            )
+        }
+        tombstones = conn.execute(
+            "SELECT algorithm_id,version_id,external_algo_version_id "
+            "FROM version_retirement_tombstones WHERE project_id=?", (self.project_id,),
+        ).fetchall()
+        validate_retirement_replacement(rows, existing_ids, tombstones)
+
         conn.execute("DELETE FROM algorithm_external_analyses")
         conn.execute("DELETE FROM algorithm_versions")
         conn.execute("DELETE FROM algorithms WHERE project_id=?", (self.project_id,))
-
-        for item in rows:
-            self._refuse_retired_identity(conn, str(item["id"]))
 
         version_ids: set[str] = set()
         for index, item in enumerate(rows):

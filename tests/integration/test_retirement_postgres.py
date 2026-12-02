@@ -221,12 +221,21 @@ def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
 
 def test_tombstone_survives_the_terminal_state(pg):
     repository = _repository(pg, "retire-tombstone")
+    stale = repository.read_all()
     store = PostgresRetirementStore(repository)
     operation = _preflight(store, _request(store))
     store.prepare(
         algorithm_id="a1", operation_id=operation["operation_id"],
         lease_owner="worker-1", fence_token="token-1",
     )
+    for mutation in (
+        lambda: repository.replace_all(stale),
+        lambda: repository.patch_algorithm("a1", {"name": "Changed"}),
+        lambda: repository.delete_algorithm("a1"),
+    ):
+        with pytest.raises(PlatformError) as gate:
+            mutation()
+        assert gate.value.code == "RETIREMENT_IN_PROGRESS"
     steps = [
         ("PREPARED", "REMOTE_SEND_AUTHORIZED", "RETIRING"),
         ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRED", "REMOTE_RETIRED"),
@@ -253,6 +262,18 @@ def test_tombstone_survives_the_terminal_state(pg):
     assert tombstone["state"] == "RETIRED"
     assert store.is_tombstoned(algorithm_id="a1", version_id="v3") is True
     assert store.active_operation(algorithm_id="a1") is None
+    repository.rollback_version(
+        "a1", "v2", expected_current_version_id="v3", operation={},
+        now="2026-12-02T00:00:00+00:00", delete_current_version=True,
+    )
+    surviving = repository.read_all()
+    revision = repository.algorithm_revision("a1")
+    repository.replace_all(surviving)
+    assert repository.algorithm_revision("a1") == revision
+    with pytest.raises(PlatformError) as retired:
+        repository.replace_all(stale)
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+    assert repository.read_all() == surviving
 
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
     from platform_core.version_retirement_preflight import (

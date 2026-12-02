@@ -130,6 +130,37 @@ def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(t
     stored = store.attach_version("a", _version(tmp_path, "v6", "6.0.0"))
     assert stored["id"] == "v6"
 
+
+def test_bulk_replace_preserves_surviving_versions_and_retirement_guard(tmp_path: Path):
+    store = _store(tmp_path)
+    stale = store.read_all()
+    prepared = _prepare(store)
+
+    for mutation in (
+        lambda: store.replace_all(stale),
+        lambda: store.patch_algorithm("a", {"name": "Changed"}),
+        lambda: store.delete_algorithm("a"),
+    ):
+        with pytest.raises(PlatformError) as gate:
+            mutation()
+        assert gate.value.code == "RETIREMENT_IN_PROGRESS"
+    assert store.read_all() == stale
+
+    _complete(store, prepared)
+    store.rollback_version(
+        "a", "v4", expected_current_version_id="v5", operation={},
+        now="2026-12-02T00:00:00+00:00", delete_current_version=True,
+    )
+    surviving = store.read_all()
+    revision = store.algorithm_revision("a")
+    store.replace_all(surviving)
+    assert store.algorithm_revision("a") == revision
+    with pytest.raises(PlatformError) as retired:
+        store.replace_all(stale)
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+    assert store.read_all() == surviving
+
+
 def test_a_retired_algorithm_identity_cannot_be_recreated(tmp_path: Path):
     import sqlite3
 

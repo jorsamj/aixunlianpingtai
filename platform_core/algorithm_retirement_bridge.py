@@ -27,6 +27,36 @@ def _conflict(code: str, message: str, detail: str = "") -> PlatformError:
     return PlatformError(code, message, detail, "请刷新后重试。", 409)
 
 
+def validate_retirement_replacement(
+    algorithms: Sequence[Mapping[str, Any]], existing_ids: set[str], tombstones: Sequence,
+) -> None:
+    """Validate the incoming graph against tombstones before replacing catalog rows."""
+    if not tombstones:
+        return
+    retired_algorithms = {row["algorithm_id"] for row in tombstones}
+    retired_versions = {row["version_id"] for row in tombstones}
+    retired_external_versions = {
+        row["external_algo_version_id"] for row in tombstones if row["external_algo_version_id"]
+    }
+    for algorithm in algorithms:
+        algorithm_id = str(algorithm["id"])
+        if algorithm_id not in existing_ids and algorithm_id in retired_algorithms:
+            raise _conflict("ALGORITHM_IDENTITY_RETIRED", "算法身份已退役，禁止重新创建", algorithm_id)
+        current = str(algorithm.get("current_version_id") or "").strip()
+        if current in retired_versions:
+            raise _conflict("ALGORITHM_VERSION_RETIRED", "算法版本已退役", current)
+        for version in algorithm.get("versions") or []:
+            if not isinstance(version, Mapping):
+                continue
+            version_id = str(version.get("id") or "").strip()
+            external_ids = {
+                str(version.get(key) or "").strip()
+                for key in ("external_version_id", "external_algo_version_id")
+            }
+            if version_id in retired_versions or external_ids & retired_external_versions:
+                raise _conflict("ALGORITHM_VERSION_RETIRED", "算法版本已退役", version_id)
+
+
 def ensure_authority_schema(connection: sqlite3.Connection, *, now: str) -> None:
     """Add the retirement tables and the per-algorithm revision column.
 

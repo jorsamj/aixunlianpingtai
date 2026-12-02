@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from typing import Any, Mapping, Sequence
 
 from .algorithm_postgres_schema import require_current_schema
+from .algorithm_retirement_bridge import validate_retirement_replacement
 from .algorithm_repository import (
     CLEANUP_OPERATIONS,
     CORE_OPERATIONS,
@@ -1531,6 +1532,24 @@ class PostgresAlgorithmRepository:
             payload.pop(key, None)
         return payload
 
+    def _refuse_active_retirement(self, cursor, algorithm_id: str | None = None) -> None:
+        query = (
+            "SELECT operation_id,gate_state FROM w5_algorithm.version_retirements"
+            " WHERE project_id=%s AND gate_state<>''"
+        )
+        params = (self.project_id,)
+        if algorithm_id is not None:
+            query += " AND algorithm_id=%s"
+            params += (algorithm_id,)
+        cursor.execute(query + " LIMIT 1", params)
+        gate = cursor.fetchone()
+        if gate is not None:
+            raise PlatformError(
+                "RETIREMENT_IN_PROGRESS", "算法版本正在退役",
+                f"{gate['operation_id']}:{gate['gate_state']}",
+                "请等待退役操作收敛后重试。", 409,
+            )
+
     def _refuse_retired_identity(self, cursor, algorithm_id: str) -> None:
         """A retired stable identity is never reused, by any insert path."""
         cursor.execute(
@@ -1721,6 +1740,7 @@ class PostgresAlgorithmRepository:
                 409,
             )
         with self._write() as cursor:
+            self._refuse_active_retirement(cursor)
             cursor.execute(
                 "SELECT id,external_algo_version_id,external_publish_status "
                 "FROM w5_algorithm.algorithm_version WHERE project_id=%s",
@@ -1741,6 +1761,14 @@ class PostgresAlgorithmRepository:
                 (self.project_id,),
             )
             existing_rows = [dict(row) for row in cursor.fetchall()]
+            cursor.execute(
+                "SELECT algorithm_id,version_id,external_algo_version_id "
+                "FROM w5_algorithm.version_retirement_tombstones WHERE project_id=%s",
+                (self.project_id,),
+            )
+            validate_retirement_replacement(
+                rows, {str(row["id"]) for row in existing_rows}, cursor.fetchall(),
+            )
             before = {
                 str(row["id"]): (
                     int(row["algorithm_revision"] or 0),
@@ -1821,7 +1849,6 @@ class PostgresAlgorithmRepository:
     def _insert_algorithm_row(
         self, cursor, item: Mapping[str, Any], payload: Mapping[str, Any], sort_index: int
     ) -> None:
-        self._refuse_retired_identity(cursor, str(item["id"]))
         cursor.execute(
             "INSERT INTO w5_algorithm.algorithm (id,project_id,name,remark,industry,"
             "algorithm_type,current_version_id,source_type,provider_type,external_product_id,"
@@ -1903,6 +1930,7 @@ class PostgresAlgorithmRepository:
                     "ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。",
                     "请刷新算法列表后重试。", 404,
                 )
+            self._refuse_active_retirement(cursor, algorithm_id)
             merged = dict(existing)
             merged.update(dict(patch))
             proposed_name = str(merged.get("name") or "").strip()
@@ -1930,6 +1958,7 @@ class PostgresAlgorithmRepository:
     def delete_algorithm(self, algorithm_id: str) -> None:
         self.ensure_ready()
         with self._write() as cursor:
+            self._refuse_active_retirement(cursor, str(algorithm_id))
             cursor.execute(
                 "DELETE FROM w5_algorithm.algorithm WHERE project_id=%s AND id=%s",
                 (self.project_id, str(algorithm_id)),
