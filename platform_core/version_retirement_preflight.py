@@ -59,6 +59,14 @@ def issued_preflight_snapshot(value: Mapping[str, Any]) -> dict[str, Any] | None
 
 
 @dataclass(frozen=True)
+class PartialReferences:
+    """Positive observations from a source that cannot prove completeness."""
+
+    references: Sequence[Mapping[str, Any]]
+    reason: str
+
+
+@dataclass(frozen=True)
 class PreflightDependencies:
     """Collaborators, resolved at use time so tests inject isolated stores.
 
@@ -71,14 +79,15 @@ class PreflightDependencies:
     active_references: Callable[[Mapping[str, Any], Mapping[str, Any]], Sequence[Mapping[str, Any]]]
     read_publication: Callable[[str, str, str], Mapping[str, Any] | None]
     now: Callable[[], str]
-    list_object_references: Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
-    list_frozen_task_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
+    list_object_references: Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]] | PartialReferences] | None = None
+    list_frozen_task_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]] | PartialReferences] | None = None
     list_incomplete_retirements: Callable[[str, str], Sequence[Mapping[str, Any]]] | None = None
-    list_cache_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
+    list_cache_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]] | PartialReferences] | None = None
     list_deployment_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
     file_exists: Callable[[str], bool] | None = None
     read_algorithm_revision: Callable[[str, str], int | None] | None = None
     read_reservation_watermark: Callable[[str, str], Mapping[str, int]] | None = None
+    isolated_cleanup_inventory: Callable[[str, str, str], Mapping[str, Any]] | None = None
 
 
 def _blocker(code: str, message: str, detail: str = "") -> dict[str, str]:
@@ -435,12 +444,18 @@ def retirement_preflight(
             blockers.append(_blocker(code, f"{what}（未提供证据适配器）", ""))
             return None
         try:
-            return list(fn())
+            result = fn()
+            if isinstance(result, PartialReferences):
+                evidence_complete = False
+                blockers.append(_blocker(code, what, result.reason))
+                return list(result.references)
+            return list(result)
         except Exception as error:  # noqa: BLE001 - any failure is missing evidence
             evidence_complete = False
             blockers.append(_blocker(code, what, str(error)[:200]))
             return None
 
+    frozen = None
     if retirement_row is not None:
         try:
             artifacts = list(dependencies.list_artifacts(str(project_id), str(algorithm_id), retired_id))
@@ -605,12 +620,20 @@ def retirement_preflight(
     for artifact in artifacts:
         rows = None
         failed = False
+        observed_candidates = None
         if dependencies.list_object_references is not None:
             try:
-                rows = list(dependencies.list_object_references(artifact))
+                facts = dependencies.list_object_references(artifact)
+                if isinstance(facts, PartialReferences):
+                    failed = True
+                    observed_candidates = dict(facts.references[0]) if facts.references else {}
+                else:
+                    rows = list(facts)
             except Exception:
                 failed = True
         classification = _classify_object(artifact, rows, failed=failed)
+        if observed_candidates is not None:
+            classification["catalog_candidates"] = observed_candidates.get("candidate_count", 0)
         object_evidence.append({**classification, "artifact_id": str(artifact.get("artifact_id") or "")})
         if classification["state"] == SHARED:
             shared_objects.append(classification)
@@ -630,11 +653,27 @@ def retirement_preflight(
             "ARTIFACT_OWNERSHIP_UNPROVEN", "存在无法证明归属的资产记录", "",
         ))
 
+    blockers_before_cache = len(blockers)
     cache_references = probe(
         (lambda: dependencies.list_cache_references(str(project_id), retirement_row))
         if dependencies.list_cache_references else None,
         "CACHE_EVIDENCE_UNAVAILABLE", "下载缓存引用查询失败",
-    )
+    ) if retirement_row is not None else None
+    cache_complete = len(blockers) == blockers_before_cache and cache_references is not None
+
+    cleanup = None
+    if retired_id and dependencies.isolated_cleanup_inventory is not None:
+        from .version_retirement_cleanup import cleanup_inventory
+
+        try:
+            cleanup = cleanup_inventory(dependencies.isolated_cleanup_inventory(str(project_id), str(algorithm_id), retired_id))
+            inventoried = {item["artifact_id"] for item in cleanup.values() if item["artifact_id"]}
+            if inventoried != {str(row.get("artifact_id") or "") for row in artifacts}:
+                raise ValueError("隔离清单与当前版本制品身份不一致")
+        except Exception as error:
+            evidence_complete = False
+            cleanup = None
+            blockers.append(_blocker("CLEANUP_INVENTORY_UNAVAILABLE", "隔离清理清单无法核验", str(error)[:200]))
 
     status_409 = {
         "protection": "active",
@@ -699,13 +738,15 @@ def retirement_preflight(
         "external_weight_ids": weight_ids if external_retirement else [],
         "artifact_count": len(artifacts),
         "artifact_ids": artifact_ids,
+        **({"isolated_cleanup_inventory": cleanup} if cleanup is not None else {}),
         "object_evidence": object_evidence,
         "shared_object_evidence": shared_objects,
         "exclusive_object_evidence": exclusive_objects,
         "unknown_object_evidence": unknown_objects,
         "cache_references": cache_references if cache_references is not None else [],
-        "cache_reference_state": UNKNOWN if cache_references is None else ("NONE" if not cache_references else "REFERENCED"),
+        "cache_reference_state": UNKNOWN if not cache_complete else ("NONE" if not cache_references else "REFERENCED"),
         "active_references": [dict(item) for item in references],
+        "frozen_task_references": frozen or [],
         "evidence_complete": bool(evidence_complete),
         "evidence_sources": {
             "algorithm": "PROVIDED",
@@ -720,10 +761,10 @@ def retirement_preflight(
                 "PROVIDED" if dependencies.list_deployment_references else "MISSING_ADAPTER"
             ),
             "object_references": (
-                "PROVIDED" if dependencies.list_object_references else "MISSING_ADAPTER"
+                ("PARTIAL" if unknown_objects else "PROVIDED") if dependencies.list_object_references else "MISSING_ADAPTER"
             ),
             "cache_references": (
-                "PROVIDED" if dependencies.list_cache_references else "MISSING_ADAPTER"
+                ("PROVIDED" if cache_complete else "PARTIAL") if dependencies.list_cache_references else "MISSING_ADAPTER"
             ),
         },
         "discovery_only": not confirmed,

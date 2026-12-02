@@ -8,6 +8,7 @@ import type {AlgorithmCategory,AlgorithmSummary,ModelVersion,Paged,VersionPage,V
 import {useReadScope} from '../composables/useReadScope';
 import AlgorithmLifecycleDialog from '../components/AlgorithmLifecycleDialog.vue';
 import AlgorithmCatalogOperations from '../components/AlgorithmCatalogOperations.vue';
+import AlgorithmRetirementDiagnostics from '../components/AlgorithmRetirementDiagnostics.vue';
 import AlgorithmReport from '../components/AlgorithmReport.vue';
 import ModelVersionDetails from '../components/ModelVersionDetails.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
@@ -108,6 +109,11 @@ const algorithms=ref<Paged<AlgorithmSummary>|null>(null),versions=ref<VersionPag
 const selected=computed(()=>String(route.query.algorithm||'')),versionPage=ref(1),drawer=ref(false),editing=ref(false),editingId=ref(''),saving=ref(false),writeError=ref('');
 const lifecycleTarget=ref<LifecycleTarget|null>(null);
 const catalogOperations=ref<{id:string;name:string;mode:'deletion'|'history'}>();
+const retirement=ref<{algorithmId:string;currentVersionId?:string;versionId?:string}>();
+function closeRetirement(){
+ retirement.value=undefined;
+ if(route.query.retirement)void router.replace({query:{...route.query,retirement:undefined}});
+}
 const reportTarget=ref<string>();
 const lifecycleKey='algorithm-lifecycle:'+JSON.stringify([useWorkspace().actorKey,projectId]);
 const lifecyclePending=ref<LifecycleTarget|null>(null),lifecycleStorageProblem=ref(false);
@@ -333,6 +339,11 @@ watch([selected,()=>route.query.version_page],()=>{
  versionPage.value=Number.isSafeInteger(page)&&page>0?page:1;
  loadVersions();
 },{immediate:true});
+watch([versions,selected,()=>route.query.retirement],([page,id,intent])=>{
+ if(!page||page.algorithm.id!==id||canRetireVersion(page.algorithm)||typeof intent!=='string'||!intent)return;
+ const current=page.algorithm.current_version_id||undefined;
+ retirement.value={algorithmId:id,currentVersionId:current,versionId:intent==='status'||intent===current?undefined:intent};
+});
 watch([selected,()=>route.query.version],([algorithm,version])=>{
  reads.cancel('detail');
  drawer.value=false;
@@ -414,6 +425,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     <header><div><h2>{{ versions?.algorithm.name||selected }}</h2><h3>模型版本</h3></div>
      <div v-if="versions"><span>共 {{ versions.total }} 个版本</span>
       <el-button link @click="catalogOperations={id:versions.algorithm.id,name:versions.algorithm.name,mode:'history'}">版本操作历史</el-button>
+      <el-button v-if="!canRetireVersion(versions.algorithm)" link @click="retirement={algorithmId:versions.algorithm.id}">外部退役诊断</el-button>
      </div>
     </header>
     <el-alert v-if="reads.errors.versions" :title="reads.errors.versions" type="error" :closable="false"/>
@@ -438,6 +450,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
         <el-button v-if="versions.algorithm.current_version_id" link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-button>
         <el-button link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('version-delete',row)">删除版本</el-button>
        </template>
+       <el-button v-else-if="versions&&!canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id"
+        link @click="retirement={algorithmId:selected,currentVersionId:versions.algorithm.current_version_id||undefined,versionId:row.id}">退役预检</el-button>
       </div>
      </template></el-table-column>
     </el-table>
@@ -463,6 +477,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   :recovering="!!lifecyclePending" :save-intent="saveLifecycle" @close="lifecycleTarget=null" @completed="lifecycleCompleted"/>
  <AlgorithmCatalogOperations v-if="catalogOperations" :key="catalogOperations.id+catalogOperations.mode" :project-id="projectId"
   :algorithm-id="catalogOperations.id" :algorithm-name="catalogOperations.name" :mode="catalogOperations.mode" @close="catalogOperations=undefined"/>
+ <AlgorithmRetirementDiagnostics v-if="retirement" :key="retirement.algorithmId+':'+(retirement.versionId||'')"
+  :project-id="projectId" v-bind="retirement" @close="closeRetirement"/>
  <AlgorithmReport v-if="reportTarget" :key="reportTarget" :project-id="projectId" :algorithm-id="reportTarget"
   :back="route.fullPath" :legacy-href="original(reportTarget,'algorithm-report')" @close="reportTarget=undefined"/>
 </section></template>

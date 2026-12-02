@@ -410,7 +410,8 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
     assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
 
 
-def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
+def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path):
+    from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,
         retirement_preflight,
@@ -418,9 +419,12 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
     from platform_core.version_retirement_service import (
         execute_prepared_retirement,
         prepare_from_confirmed_preflight_postgres,
+        recover_isolated_retirements,
     )
+    from tests.unit.test_algorithm_retirement_guard import IsolatedAssetFixture
 
     repository = _repository(pg, "retire-service")
+    assets = IsolatedAssetFixture(tmp_path / "pg-isolated-cleanup")
     repository.patch_version("a1", "v3", {"external_version_id": "fake-pg-v3",
         "external_weights": [{"weight_id": "fake-pg-w3", "external_version_id": "fake-pg-v3"}]}, now="2026-12-02T00:00:00+00:00")
     clock = "2026-12-02T00:00:10+00:00"
@@ -441,6 +445,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
         list_incomplete_retirements=lambda *_: [],
         list_cache_references=lambda *_: [],
         list_deployment_references=lambda *_: [],
+        isolated_cleanup_inventory=lambda *_: assets.inventory,
     )
     preflight = retirement_preflight(
         dependencies=deps, project_id=repository.project_id, algorithm_id="a1",
@@ -479,14 +484,23 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
     assert drive("worker-1", token)["stage"] == "REMOTE_RETIRE_UNKNOWN"
     assert repository.read_one("a1")["current_version_id"] == "v3"
     clock = "2026-12-02T00:02:00+00:00"
-    retirement.acquire_lease(operation_id="svc-op", owner="successor", fence_token="next-token")
+    assert recover_isolated_retirements(retirement, {}, owner="successor", send=send,
+                                        read=lambda *_: receipts[0]) == {"svc-op":{"stage":"ASSET_CLEANUP_PENDING"}}
     with pytest.raises(PlatformError) as fenced:
         drive("worker-1", token)
     assert fenced.value.code == "RETIREMENT_FENCED"
-    assert drive("successor", "next-token")["stage"] == "ASSET_CLEANUP_PENDING"
-    assert drive("successor", "next-token")["stage"] == "ASSET_CLEANUP_PENDING"
+    next_token = retirement.get_operation(operation_id="svc-op")["fence_token"]
+    assert drive("successor", next_token)["stage"] == "ASSET_CLEANUP_PENDING"
+    assert drive("successor", next_token)["stage"] == "ASSET_CLEANUP_PENDING"
     assert len(receipts) == 1 and repository.algorithm_revision("a1") == revision + 1
     assert repository.read_one("a1")["current_version_id"] == "v2"
+    assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
+    finished = execute_isolated_retirement_cleanup(retirement, {}, operation_id="svc-op", owner="successor",
+                                                    token=next_token, asset_owner=assets)
+    assert finished["stage"] == "COMPLETED"
+    assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
+    assert (assets.root / "shared-cache-file").is_file()
+    assert (assets.root / "historical-evidence").is_file()
     assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
 
 def test_normal_reservation_completion_requires_token_and_proof(pg):

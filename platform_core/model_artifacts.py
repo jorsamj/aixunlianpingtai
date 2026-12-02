@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 
 from filelock import FileLock, Timeout
@@ -1203,6 +1203,43 @@ class ModelArtifactRepository:
         with closing(self._connect()) as database:
             rows = database.execute(sql, args).fetchall()
         return [self._public(row) for row in rows]
+
+    def retirement_version_artifacts(self, project_id: str, algorithm_id: str, version_id: str) -> list[dict[str, Any]]:
+        """Read all records in the exact version scope from one SQLite snapshot."""
+        if not all((project_id, algorithm_id, version_id)):
+            raise ValueError("retirement asset lookup requires a complete version identity")
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT * FROM model_artifacts
+                    WHERE project_id = ? AND algorithm_id = ? AND version_id = ?
+                    ORDER BY artifact_id""", (project_id, algorithm_id, version_id),
+            ).fetchall()
+        return [self._public(row) for row in rows]
+
+    def retirement_object_candidates(self, object_key: str, artifact_id: str) -> int:
+        """Count other catalog records with the same key, including storage aliases."""
+        if not object_key or not artifact_id:
+            raise ValueError("object reference lookup requires the stored key and artifact ID")
+        with closing(self._connect()) as database:
+            row = database.execute(
+                "SELECT COUNT(*) FROM model_artifacts WHERE object_key = ? AND artifact_id <> ?",
+                (object_key, artifact_id),
+            ).fetchone()
+        return int(row[0])
+
+    def retirement_cache_candidates(self, project_id: str, file_paths: Sequence[str]) -> list[dict[str, Any]]:
+        """Read exact known file references without turning catalog absence into proof."""
+        paths = tuple(dict.fromkeys(file_paths))
+        if not project_id or not paths:
+            return []
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT artifact_id, algorithm_id, version_id
+                     FROM model_artifacts
+                    WHERE project_id = ? AND source_path IN (SELECT value FROM json_each(?))
+                    ORDER BY artifact_id""", (project_id, json.dumps(paths)),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
 
     def list_external_imports(

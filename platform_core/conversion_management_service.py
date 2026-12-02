@@ -679,7 +679,7 @@ class ConversionManagementService:
 
     def _reconcile_conversion_admission(self, project_id, job):
         from .algorithm_repository import open_retirement_mutation_store
-        from .version_retirement_store import issue_delivery_evidence
+        from .version_retirement_store import _parse_ts, issue_delivery_evidence
 
         algorithm_id, version_id = self.dependencies._deploy_job_version_identity(job)
         source_trace = job.get("source_trace") or {}
@@ -696,7 +696,8 @@ class ConversionManagementService:
         row, = rows
         if (job.get("resource") or {}).get("mode") == "remote" and job.get("target") != "sophon":
             return  # The legacy send is only settled by its actual terminal readback.
-        task = self.dependencies.shared_task_repository().get(job_id)
+        tasks = self.dependencies.shared_task_repository()
+        task = tasks.get(job_id)
         request = self.dependencies.shared_task_artifacts().read_json(job_id, "request.json", default={})
         if request.get("algorithm_id") != algorithm_id or request.get("version_id") != version_id:
             raise HTTPException(409, detail="转换受理结果未知，请核对原请求")
@@ -708,19 +709,28 @@ class ConversionManagementService:
         if any(not effects.get(step) or effects[step]["request_digest"] != bound_digest for step, bound_digest in digests.items()):
             raise HTTPException(409, detail="转换受理证据与原请求不一致")
         admission = retirement, scope, {**row, "version_id": version_id}, digest
-        if task is None:
+        def prove_frozen_source():
             source = Path(str(job.get("source_path") or ""))
-            if (row["state"] != "ACTIVE" or effects["create-task"]["state"] != "AUTHORIZED"
+            if (effects["create-task"]["state"] != "AUTHORIZED" or tasks.is_deleted(job_id, project_id=project_id)
                     or not source.is_file() or sha256_file(source) != source_trace["sha256"]):
                 raise HTTPException(409, detail="转换冻结证据不可安全恢复，请核对原请求")
-            task = self._queue_conversion_task(project_id, job, request, admission)
-        if task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION or task.payload_ref != "request.json":
-            raise HTTPException(409, detail="转换 Task 回执与原请求不一致")
-        receipt = {"task_id": task.task_id, "payload_ref": task.payload_ref}
+
+        def verify_task(value):
+            if value.project_id != project_id or value.kind is not TaskKind.MODEL_CONVERSION or value.payload_ref != "request.json":
+                raise HTTPException(409, detail="转换 Task 回执与原请求不一致")
+
+        if task is not None:
+            verify_task(task)
+        receipt = {"task_id":job_id, "payload_ref":"request.json"}
         observations = {"freeze-inputs": {"source_sha256": source_trace["sha256"]}, "create-task": receipt}
         try:
-            if row["state"] != "ACTIVE":
+            if (row["state"] != "ACTIVE" or
+                    _parse_ts(row["expires_at"], field="expires_at") <= _parse_ts(retirement._now(), field="clock")):
                 raise PlatformError("RESERVATION_EXPIRED", "预约已转入核对", job_id, status_code=409)
+            if task is None:
+                prove_frozen_source()
+                task = self._queue_conversion_task(project_id, job, request, admission)
+                verify_task(task)
             for step, observation in observations.items():
                 if effects[step]["state"] != "OBSERVED":
                     self._record_conversion_effect(admission, step, job_id, observation=observation, request_digest=digests[step])
@@ -730,11 +740,22 @@ class ConversionManagementService:
                 raise
             if row["state"] == "ACTIVE":
                 retirement.expire_reservation(**scope, reservation_id=row["reservation_id"])
+            if task is None:
+                prove_frozen_source()
             recovery = retirement.reconcile_reservation(**scope, reservation_id=row["reservation_id"], owner=owner)
+
+            def ensure_original_task():
+                existing = tasks.get(job_id)
+                if existing is None:
+                    prove_frozen_source()
+                    existing = self._queue_conversion_task(project_id, job, request, None)
+                verify_task(existing)
+
             for step, observation in observations.items():
                 retirement.observe_recovered_delivery_effect(
                     **scope, reservation={**recovery, "version_id": version_id}, effect_id=step, kind=effects[step]["kind"],
-                    natural_key=job_id, request_digest=digests[step], observation=observation, apply_local=lambda: None,
+                    natural_key=job_id, request_digest=digests[step], observation=observation,
+                    apply_local=ensure_original_task if step == "create-task" else lambda: None,
                 )
             proof = {**receipt, "verdict": "done", "natural_key": job_id, "project_id": project_id,
                      "algorithm_id": algorithm_id, "version_id": version_id}

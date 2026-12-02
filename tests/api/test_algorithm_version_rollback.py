@@ -92,6 +92,7 @@ def test_version_reference_fence_rechecks_live_version_and_current_truth(
 
 def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardware_parent(client, seeded_project):
     from platform_core.task_runtime import TaskKind, TaskRecord
+    from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
     from platform_core.version_retirement_service import prepare_from_confirmed_preflight
 
     project_id, _ = seeded_project
@@ -110,6 +111,13 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     put("isolated-board-parent", TaskKind.DEPLOYMENT_TEST, {"hardware_request": {"algorithm_id": algorithm_id, "version_id": "v5"}})
     tasks.request_cancel("isolated-board-parent")
     put("isolated-board-prepare", TaskKind.DEPLOYMENT_PREPARE, {"parent_task_id": "isolated-board-parent"})
+    identity = PayloadPublicationIdentity(
+        task_id="frozen-reference", project_id=project_id, kind="TRAINING", phase="create", expected_ref="",
+        expected_parent_attempt=0, intent={"fixture":"retirement-reference"},
+    )
+    frozen = artifacts.prepare_payload_publication(identity, {"algorithm_asset_id":algorithm_id, "base_version_id":"v5"})
+    tasks.create(TaskRecord.new("frozen-reference", project_id, TaskKind.TRAINING, frozen.version.payload_ref, "fixture"),
+                 artifacts=artifacts)
 
     service = app_module._algorithm_catalog_service()
     result = service.version_retirement_preflight(project_id, algorithm_id, action="rollback",
@@ -117,12 +125,84 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     references = {row["id"]: row["kind"] for row in result["active_references"]}
     assert references == {"unknown-active-training": "REFERENCE_IDENTITY_UNKNOWN",
                           "unknown-active-conversion": "REFERENCE_IDENTITY_UNKNOWN",
+                          "frozen-reference": "TRAINING",
                           "isolated-board-prepare": "DEPLOYMENT_TEST"}
     assert {row["code"] for row in result["blockers"]} >= {"VERSION_IN_USE", "REFERENCE_IDENTITY_UNKNOWN", "CACHE_EVIDENCE_UNAVAILABLE"}
     assert not result["preflight_passed"] and not result["evidence_complete"]
     with pytest.raises(app_module.PlatformError):
         prepare_from_confirmed_preflight(service.dependencies.repository(project_id).store,
                                          preflight=result, operator="fixture", lease_owner="fixture")
+    url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement"
+    response = client.get(url + "/preflight", params={"action":"rollback", "mode":"confirmed",
+                                                      "expected_current_version_id":"v5", "target_version_id":"v3"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["http_409_protection"] is True and payload["execution_enabled"] is False
+    assert payload["authoritative_previous_version_id"] == "v3"
+    assert payload["frozen_task_references"] == [{"id":"frozen-reference", "kind":"FROZEN_TRAINING"}]
+    assert {row["code"] for row in payload["blockers"]} >= {"FROZEN_REFERENCE_UNAVAILABLE", "DEPLOYMENT_REFERENCE_UNAVAILABLE"}
+    status = client.get(url + "/status")
+    assert status.status_code == 200 and status.json()["operation"] is None
+    assert client.get(url + "/status", params={"operation_id":"nonexistent"}).status_code == 404
+
+
+def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_blocked(client, seeded_project):
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    from platform_core.model_artifacts import ModelArtifactRepository
+
+    project_id, _ = seeded_project
+    algorithm_id = _create_algorithm(client, project_id)["id"]
+    _seed_versions(project_id, algorithm_id)
+    path = app_module.algorithms_file(project_id)
+    rows = app_module.list_algorithm_assets(path)
+    algorithm = next(row for row in rows if row["id"] == algorithm_id)
+    algorithm.update(source_type="EXTERNAL", provider_type="CHANG_LIAN")
+    cache_file = app_module.DATA_DIR / "external_weight_downloads" / "test-cache.bin"
+    cache_file.parent.mkdir(exist_ok=True)
+    cache_file.write_bytes(b"cache-fixture")
+    for version in algorithm["versions"]:
+        if version["id"] == "v3":
+            version["external_weights"] = [{"weight_id":"cache-weight","local_path":str(cache_file)}]
+    save_algorithms(path, rows)
+    artifacts = ModelArtifactRepository(app_module.DATA_DIR)
+    for version_id in ("v5", "v3"):
+        artifacts.upsert({
+            "artifact_id":f"artifact-{version_id}", "project_id":project_id, "algorithm_id":algorithm_id,
+            "version_id":version_id, "artifact_kind":"original", "target":"original", "file_name":"cache.bin",
+            "source_path":str(cache_file), "sha256":hashlib.sha256(cache_file.read_bytes()).hexdigest(),
+            "size_bytes":cache_file.stat().st_size,
+        })
+        artifacts.patch(f"artifact-{version_id}", storage_source_id="source-fixture", object_key="shared-key")
+
+    base = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}"
+    preflight = client.get(base + "/version-retirement/preflight", params={"action":"delete_version", "mode":"confirmed",
+                                                                             "retirement_version_id":"v3", "expected_current_version_id":"v5"})
+    assert preflight.status_code == 200, preflight.text
+    report = preflight.json()
+    assert report["retirement_version_id"] == "v3" and report["execution_enabled"] is False
+    assert report["artifact_ids"] == ["artifact-v3"]
+    assert report["unknown_object_evidence"][0]["catalog_candidates"] == 1
+    assert report["cache_reference_state"] == "UNKNOWN"
+    assert {row["version_id"] for row in report["cache_references"]} == {"v3","v5"}
+    assert client.delete(base + "/versions/v3").status_code == 409
+    assert client.post(base + "/versions/v3/rollback", json={"delete_current_version":True,
+                                                             "expected_current_version_id":"v5"}).status_code == 409
+    store, scope = open_retirement_mutation_store(path)
+    pending = store.request_operation(
+        **scope, algorithm_id=algorithm_id, action="delete_version", retirement_version_id="v3",
+        expected_current_version_id="v5", request_fingerprint="isolated-operation", operation_id="retirement-fixture",
+    )
+    status = client.get(base + "/version-retirement/status").json()
+    assert status["operation"]["operation_id"] == pending["operation_id"]
+    assert status["operation"]["stage"] == "REQUESTED"
+    assert "fence_token" not in status["operation"] and "lease_owner" not in status["operation"]
+    another = _create_algorithm(client, project_id)["id"]
+    foreign = client.get(f"/api/v12/projects/{project_id}/algorithms/{another}/version-retirement/status",
+                         params={"operation_id":pending["operation_id"]})
+    assert foreign.status_code == 404
+    unchanged = app_module._algorithm_catalog_service().dependencies.repository(project_id).read_one(algorithm_id)
+    assert unchanged["current_version_id"] == "v5"
+    assert {row["id"] for row in unchanged["versions"]} == {"v5", "v3"}
 
 
 def test_algorithm_list_projects_legacy_current_version_without_persisting_it(client, seeded_project):

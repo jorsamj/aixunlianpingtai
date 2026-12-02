@@ -41,7 +41,7 @@ def _store(tmp_path: Path) -> AlgorithmSqlStore:
     return store
 
 
-def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: [], **selection) -> dict:
+def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: [], cleanup_inventory=None, **selection) -> dict:
     deps = PreflightDependencies(
         read_algorithm=lambda project_id, algorithm_id: (
             store.read_one(algorithm_id) if project_id == store.project_id else None
@@ -59,9 +59,154 @@ def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: [], **s
         list_incomplete_retirements=lambda *_: [],
         list_cache_references=lambda *_: [],
         list_deployment_references=lambda *_: [],
+        isolated_cleanup_inventory=cleanup_inventory,
     )
     request = {"action": "rollback", "expected_current_version_id": "v5", "target_version_id": "v4", **selection}
     return retirement_preflight(dependencies=deps, project_id=store.project_id, algorithm_id="a", **request)
+
+
+class IsolatedAssetFixture:
+    def __init__(self, directory):
+        import hashlib
+
+        self.root = directory
+        self.root.mkdir()
+        self.calls = []
+        self.inventory = {"oss": [], "download_cache": [], "conversion": []}
+        self.live_states = {}
+        for kind, name, decision, state in (
+            ("oss", "isolated-oss-object", "DELETE_EXCLUSIVE", "EXCLUSIVE"),
+            ("download_cache", "shared-cache-file", "KEEP_SHARED", "SHARED"),
+            ("conversion", "conversion-output", "DELETE_EXCLUSIVE", "EXCLUSIVE"),
+            ("conversion", "historical-evidence", "KEEP_HISTORY", "HISTORY"),
+        ):
+            payload = name.encode()
+            (self.root / name).write_bytes(payload)
+            self.inventory[kind].append({"identity":name, "generation":"fixture-v1", "sha256":hashlib.sha256(payload).hexdigest(),
+                                        "size_bytes":len(payload), "decision":decision})
+            self.live_states[name] = state
+
+    def observe(self, request_id, asset):
+        import hashlib
+        import json
+
+        path = self.root / asset["identity"]
+        receipt = path.with_suffix(".receipt")
+        if receipt.is_file():
+            recorded = json.loads(receipt.read_text(encoding="utf-8"))
+            if recorded["request_id"] == request_id and not path.exists():
+                return recorded
+            return {"state":"UNKNOWN"}
+        if not path.is_file():
+            return {"state":"UNKNOWN"}
+        payload = path.read_bytes()
+        return {**asset, "sha256":hashlib.sha256(payload).hexdigest(), "size_bytes":len(payload),
+                "state":self.live_states[asset["identity"]], "request_state":"NOT_APPLIED"}
+
+    def conditional_delete(self, request_id, asset, assert_current):
+        import json
+
+        assert_current()
+        observed = self.observe(request_id, asset)
+        assert observed["state"] == "EXCLUSIVE" and observed["sha256"] == asset["sha256"]
+        path = self.root / asset["identity"]
+        self.calls.append(path.name)
+        path.unlink()
+        path.with_suffix(".receipt").write_text(
+            json.dumps({**asset, "request_id":request_id, "state":"DELETED"}), encoding="utf-8",
+        )
+        raise TimeoutError("isolated cleanup provider lost response")
+
+
+def test_isolated_cleanup_reconciles_durable_receipts_and_keeps_shared_assets(tmp_path, monkeypatch):
+    from platform_core.version_retirement_cleanup import EVENT, execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_service import execute_prepared_retirement, recover_isolated_retirements
+
+    catalog = _store(tmp_path)
+    assets = IsolatedAssetFixture(tmp_path / "cleanup-fixture")
+    preflight = _preflight(catalog, cleanup_inventory=lambda *_: assets.inventory)
+    assert preflight["preflight_passed"], preflight["blockers"]
+    prepared = prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="worker-1")
+    operation = prepared["operation"]
+    clock = utc_now()
+    store = RetirementStore(catalog.db_path, clock=lambda: clock)
+    scope = {"project_id":catalog.project_id}
+    args = dict(operation_id=operation["operation_id"], owner="worker-1", token=operation["fence_token"])
+    retirement = execute_prepared_retirement(store, scope, **args, send=None, read=None)
+    assert retirement["stage"] == "ASSET_CLEANUP_PENDING"
+    assets.live_states["isolated-oss-object"] = assets.live_states["conversion-output"] = "SHARED"
+    with pytest.raises(PlatformError) as new_reference:
+        execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert new_reference.value.code == "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN" and not assets.calls
+    assets.live_states["isolated-oss-object"] = assets.live_states["conversion-output"] = "EXCLUSIVE"
+    with pytest.raises(PlatformError) as forged:
+        store.record_receipt(**scope, operation_id=operation["operation_id"], receipt={"event":EVENT})
+    assert forged.value.code == "RETIREMENT_EXECUTION_EVIDENCE_REQUIRED"
+    with pytest.raises(PlatformError) as premature:
+        store.advance(**scope, operation_id=operation["operation_id"], expected_stage="ASSET_CLEANUP_PENDING",
+                      next_stage="CLEANED", owner="worker-1", fence_token=operation["fence_token"], evidence={})
+    assert premature.value.code == "RETIREMENT_EXECUTION_EVIDENCE_REQUIRED"
+    advance = store.advance
+
+    def drop_receipt(**kwargs):
+        proof = kwargs.get("evidence")
+        if proof and '"phase": "deleted"' in proof.receipt_json:
+            raise OSError("isolated local receipt commit unavailable")
+        return advance(**kwargs)
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(store, "advance", drop_receipt)
+        with pytest.raises(OSError, match="local receipt commit"):
+            execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert len(assets.calls) == 1
+    pending = store.get_operation(**scope, operation_id=operation["operation_id"])
+    assert pending["stage"] == "ASSET_CLEANUP_PENDING"
+    assert any(row.get("phase") == "authorized" for row in pending["remote_receipts_json"])
+    assert recover_isolated_retirements(store, scope, owner="successor", send=None, read=None, asset_owner=assets) == {}
+    clock = "2099-01-01T00:00:00+00:00"
+    assert recover_isolated_retirements(store, scope, owner="successor", send=None, read=None, asset_owner=assets) == {
+        operation["operation_id"]:{"stage":"COMPLETED"},
+    }
+    assert recover_isolated_retirements(store, scope, owner="successor", send=None, read=None, asset_owner=assets) == {}
+    assert execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)["stage"] == "COMPLETED"
+    assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
+    assert (assets.root / "shared-cache-file").is_file()
+    assert (assets.root / "historical-evidence").is_file()
+    assert catalog.read_one("a")["current_version_id"] == "v4"
+    with pytest.raises(PlatformError) as retired:
+        catalog.attach_version("a", {"id":"v5", "version_name":"M5"})
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+
+def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch):
+    from platform_core.version_retirement_service import execute_prepared_retirement, recover_isolated_retirements
+
+    catalog = _store(tmp_path)
+    catalog.patch_version("a", "v5", {"external_version_id":"fake-v5",
+        "external_weights":[{"weight_id":"fake-w5", "external_version_id":"fake-v5"}]}, now=utc_now())
+    prepared = _prepare(catalog)["operation"]
+    clock = utc_now()
+    store = RetirementStore(catalog.db_path, clock=lambda:clock)
+    advance = store.advance
+    scope = {"project_id":catalog.project_id}
+    sent = []
+
+    def pause(**kwargs):
+        nonlocal clock
+        result = advance(**kwargs)
+        if kwargs["next_stage"] == "REMOTE_SEND_AUTHORIZED":
+            clock = "2099-01-01T00:00:00+00:00"
+            resumed = recover_isolated_retirements(store, scope, owner="successor", send=lambda *args:sent.append(args),
+                                                  read=lambda *_:None)
+            assert resumed == {prepared["operation_id"]:{"stage":"REMOTE_RETIRE_UNKNOWN"}}
+        return result
+
+    monkeypatch.setattr(store, "advance", pause)
+    with pytest.raises(PlatformError) as fenced:
+        execute_prepared_retirement(store, scope, operation_id=prepared["operation_id"], owner="worker-1",
+                                    token=prepared["fence_token"], send=lambda *args:sent.append(args), read=lambda *_:None)
+    assert fenced.value.code == "RETIREMENT_FENCED"
+    assert sent == [] and catalog.read_one("a")["current_version_id"] == "v5"
 
 
 def _prepare(store: AlgorithmSqlStore) -> dict:
@@ -175,7 +320,11 @@ def test_isolated_retirement_reaches_asset_pending_through_fenced_evidence(tmp_p
             drive()
         assert conflict.value.code == "RETIREMENT_LOCAL_CAS_CONFLICT"
         assert catalog.read_one("a")["current_version_id"] == "v5"
-        assert store.get_operation(**scope, operation_id=op_id)["stage"] == "LOCAL_SWITCH_PENDING"
+        recorded = store.get_operation(**scope, operation_id=op_id)
+        assert recorded["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT"
+        assert recorded["remote_receipts_json"][-1]["code"] == "RETIREMENT_LOCAL_CAS_CONFLICT"
+        assert drive()["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT"
+        assert len(calls) == 1
         return
     else:
         advance = store.advance

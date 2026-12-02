@@ -38,6 +38,9 @@ ACTIVE_STAGES = (
     "BLOCKED", "MANUAL_INTERVENTION_REQUIRED", "REMOTE_RETIRED_LOCAL_CONFLICT",
 )
 TERMINAL_STAGES = ("COMPLETED", "CANCELLED")
+RECOVERABLE_EXECUTION_STAGES = ("PREPARED", "REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRE_UNKNOWN",
+                                "REMOTE_RETIRED", "LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED",
+                                "ASSET_CLEANUP_PENDING", "CLEANED")
 
 #: Stages whose *name* is not proof. Reaching them requires durable evidence
 #: written in the same transaction (remote receipt, local switch proof, cleanup).
@@ -61,7 +64,8 @@ def valid_stage_evidence(evidence: Any) -> bool:
 
 
 _EXECUTION_STAGES = frozenset({"REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED",
-                               "LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING"})
+                               "LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING",
+                               "REMOTE_RETIRED_LOCAL_CONFLICT"})
 _EXECUTION_IDENTITY = ("project_id", "algorithm_id", "operation_id", "request_fingerprint", "stage", "fence_token",
                        "lease_owner", "retirement_version_id", "target_version_id", "expected_current_version_id",
                        "expected_algorithm_revision")
@@ -79,17 +83,24 @@ def retirement_step_evidence(row, next_stage, receipt=None):
                            json.dumps(receipt or {}, sort_keys=True))
 
 
-def checked_retirement_step(row, plan, next_stage, evidence):
+def checked_retirement_step(row, plan, next_stage, evidence, *, receipts=()):
     if plan.get("contract") != PREPARE_CONTRACT:
+        if row["stage"] == next_stage == "ASSET_CLEANUP_PENDING":
+            raise PlatformError("RETIREMENT_CLEANUP_DISABLED", "资产清理阶段尚未启用", next_stage, status_code=409)
         return evidence
-    if next_stage in {"CLEANED", "COMPLETED"}:
+    cleanup_step = next_stage in {"CLEANED", "COMPLETED"} or row["stage"] == next_stage == "ASSET_CLEANUP_PENDING"
+    if cleanup_step and "isolated_cleanup_inventory" not in plan:
         raise PlatformError("RETIREMENT_CLEANUP_DISABLED", "资产清理阶段尚未启用", next_stage, status_code=409)
-    if next_stage not in _EXECUTION_STAGES:
+    if next_stage not in _EXECUTION_STAGES and not cleanup_step:
         return evidence
     if (type(evidence) is not _RetirementStep or evidence.next_stage != next_stage
             or evidence.identity != tuple(row[key] for key in _EXECUTION_IDENTITY)):
         raise PlatformError("RETIREMENT_EXECUTION_EVIDENCE_REQUIRED", "退役阶段需要权威执行证据", next_stage, status_code=409)
     receipt = json.loads(evidence.receipt_json)
+    if cleanup_step:
+        from .version_retirement_cleanup import validate_cleanup_step
+
+        validate_cleanup_step(row, plan, next_stage, receipt, receipts)
     if next_stage == "REMOTE_RETIRED" and (
         receipt.get("operation_id") != row["operation_id"] or receipt.get("retired") is not True
         or receipt.get("external_version_id") != plan.get("remote_version_id")
@@ -115,6 +126,21 @@ def retirement_switch_target(row, algorithm, versions):
         return current
     raise PlatformError("RETIREMENT_LOCAL_CAS_CONFLICT", "本地回退目标或历史版本身份已变化", row["operation_id"], status_code=409)
 
+
+def retirement_switch_conflict(row, algorithm, versions):
+    """Read the divergence under the same catalog lock used for the switch."""
+    try:
+        retirement_switch_target(row, algorithm, versions)
+    except PlatformError as error:
+        if error.code != "RETIREMENT_LOCAL_CAS_CONFLICT":
+            raise
+        return {"code": error.code, "current_version_id": (algorithm or {}).get("current_version_id"),
+                "algorithm_revision": (algorithm or {}).get("algorithm_revision"),
+                "expected_current_version_id": row["expected_current_version_id"],
+                "expected_algorithm_revision": row["expected_algorithm_revision"]}
+    raise PlatformError("RETIREMENT_LOCAL_CONFLICT_UNPROVEN", "原退役计划仍满足本地条件",
+                        row["operation_id"], status_code=409)
+
 # Cancellation is only legal before the first irreversible side effect.
 TRANSITIONS: dict[str, set[str]] = {
     "REQUESTED": {"PREFLIGHTED", "BLOCKED", "CANCELLED"},
@@ -130,9 +156,9 @@ TRANSITIONS: dict[str, set[str]] = {
         "LOCAL_SWITCH_PENDING", "REMOTE_RETIRED_LOCAL_CONFLICT", "FAILED_RETRYABLE",
     },
     "REMOTE_RETIRED_LOCAL_CONFLICT": {"MANUAL_INTERVENTION_REQUIRED"},
-    "LOCAL_SWITCH_PENDING": {"LOCAL_SWITCHED", "FAILED_RETRYABLE"},
+    "LOCAL_SWITCH_PENDING": {"LOCAL_SWITCHED", "REMOTE_RETIRED_LOCAL_CONFLICT", "FAILED_RETRYABLE"},
     "LOCAL_SWITCHED": {"ASSET_CLEANUP_PENDING", "FAILED_RETRYABLE"},
-    "ASSET_CLEANUP_PENDING": {"CLEANED", "FAILED_RETRYABLE"},
+    "ASSET_CLEANUP_PENDING": {"ASSET_CLEANUP_PENDING", "CLEANED", "FAILED_RETRYABLE"},
     "CLEANED": {"COMPLETED"},
     "FAILED_RETRYABLE": set(ACTIVE_STAGES) - {"COMPLETED", "CANCELLED"},
     "BLOCKED": {"MANUAL_INTERVENTION_REQUIRED", "PREFLIGHTED"},
@@ -459,10 +485,12 @@ class RetirementStore:
         *,
         clock: Callable[[], str] | None = None,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
+        read_only: bool = False,
     ):
         self.db_path = Path(db_path)
         self._clock = clock or utc_now
         self.lease_seconds = _normalize(lease_seconds)
+        self.read_only = read_only
 
     # -- plumbing ---------------------------------------------------------
     def _now(self) -> str:
@@ -473,6 +501,10 @@ class RetirementStore:
         return (_parse_ts(self._now(), field="clock") + timedelta(seconds=ttl)).isoformat()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            connection = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5, isolation_level=None)
+            connection.row_factory = sqlite3.Row
+            return connection
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
         connection.row_factory = sqlite3.Row
@@ -1187,9 +1219,14 @@ class RetirementStore:
                         "缺少 Confirmed 预检证据，不能进入 PREFLIGHTED",
                         str(operation_id),
                     )
-                evidence = checked_retirement_step(row, plan, next_stage, evidence)
-                if plan.get("contract") == PREPARE_CONTRACT and next_stage in {"REMOTE_SEND_AUTHORIZED", "LOCAL_SWITCHED"}:
-                    self._apply_execution_step(connection, row, plan, next_stage)
+                row_receipts = json.loads(row["remote_receipts_json"] or "[]")
+                evidence = checked_retirement_step(row, plan, next_stage, evidence, receipts=row_receipts)
+                if plan.get("contract") == PREPARE_CONTRACT and next_stage in {
+                    "REMOTE_SEND_AUTHORIZED", "LOCAL_SWITCHED", "REMOTE_RETIRED_LOCAL_CONFLICT",
+                }:
+                    observed = self._apply_execution_step(connection, row, plan, next_stage)
+                    if observed:
+                        evidence.update(observed)
                 if next_stage in EVIDENCE_STAGES and not valid_stage_evidence(evidence):
                     # "REMOTE_RETIRED"/"LOCAL_SWITCHED"/"COMPLETED" are claims until
                     # the caller supplies the receipt/proof that proves them.
@@ -1200,7 +1237,6 @@ class RetirementStore:
                     )
                 next_gate = gate_after_transition(str(row["gate_state"]), next_stage, gate_state)
                 if evidence is not None:
-                    row_receipts = json.loads(row["remote_receipts_json"] or "[]")
                     row_receipts.append(dict(evidence))
                     connection.execute(
                         "UPDATE version_retirements SET remote_receipts_json=?"
@@ -1242,6 +1278,9 @@ class RetirementStore:
     def record_receipt(
         self, *, project_id: str, operation_id: str, receipt: Mapping[str, Any],
     ) -> dict[str, Any]:
+        from .version_retirement_cleanup import EVENT
+        if receipt.get("event") == EVENT:
+            raise self._conflict("RETIREMENT_EXECUTION_EVIDENCE_REQUIRED", "清理回执需要受保护事务", operation_id)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -1283,7 +1322,11 @@ class RetirementStore:
             (project_id, algorithm_id),
         ).fetchone()
         versions = connection.execute("SELECT id, version_no FROM algorithm_versions WHERE algorithm_id=?", (algorithm_id,)).fetchall()
-        selected = retirement_switch_target(row, dict(algorithm) if algorithm else None, [dict(version) for version in versions])
+        current = dict(algorithm) if algorithm else None
+        version_rows = [dict(version) for version in versions]
+        if next_stage == "REMOTE_RETIRED_LOCAL_CONFLICT":
+            return retirement_switch_conflict(row, current, version_rows)
+        selected = retirement_switch_target(row, current, version_rows)
         if next_stage == "LOCAL_SWITCHED":
             connection.execute(
                 "UPDATE algorithms SET current_version_id=?, algorithm_revision=algorithm_revision+1, updated_at=? WHERE project_id=? AND id=?",
@@ -1310,6 +1353,20 @@ class RetirementStore:
                 (str(project_id), str(algorithm_id)),
             ).fetchone()
         return self._public(row) if row else None
+
+    def expired_execution_operations(self, *, project_id: str, limit: int = 20, cleanup: bool = False):
+        stages = RECOVERABLE_EXECUTION_STAGES if cleanup else RECOVERABLE_EXECUTION_STAGES[:-2]
+        placeholders = ",".join("?" for _ in stages)
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT operation_id FROM version_retirements WHERE project_id=?"
+                f" AND stage IN ({placeholders}) AND json_extract(plan_json,'$.contract')=?"
+                " AND julianday(lease_expires_at)<=julianday(?)"
+                " AND (stage NOT IN ('ASSET_CLEANUP_PENDING','CLEANED') OR json_type(plan_json,'$.isolated_cleanup_inventory')='object')"
+                " ORDER BY lease_expires_at,operation_id LIMIT ?",
+                (str(project_id), *stages, PREPARE_CONTRACT, self._now(), max(1,min(int(limit),50))),
+            ).fetchall()
+        return [str(row["operation_id"]) for row in rows]
 
     @staticmethod
     def _public(row: sqlite3.Row, *, include_internal: bool = True) -> dict[str, Any]:

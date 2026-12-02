@@ -27,8 +27,10 @@ from typing import Any, Mapping, Sequence
 from .errors import PlatformError
 from .version_retirement_store import (
     ACTIVE_STAGES,
+    RECOVERABLE_EXECUTION_STAGES,
     PREPARE_CONTRACT,
     checked_retirement_step,
+    retirement_switch_conflict,
     retirement_switch_target,
     DEFAULT_LEASE_SECONDS,
     EVIDENCE_STAGES,
@@ -228,6 +230,18 @@ class PostgresRetirementStore:
             )
             row = cursor.fetchone()
         return self._public(row) if row else None
+
+    def expired_execution_operations(self, *, limit: int = 20, cleanup: bool = False):
+        stages = RECOVERABLE_EXECUTION_STAGES if cleanup else RECOVERABLE_EXECUTION_STAGES[:-2]
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT operation_id FROM w5_algorithm.version_retirements WHERE project_id=%s"
+                " AND stage=ANY(%s) AND plan->>'contract'=%s AND lease_expires_at<=%s::timestamptz"
+                " AND (stage NOT IN ('ASSET_CLEANUP_PENDING','CLEANED') OR jsonb_typeof(plan->'isolated_cleanup_inventory')='object')"
+                " ORDER BY lease_expires_at,operation_id LIMIT %s",
+                (self.project_id, list(stages), PREPARE_CONTRACT, self._now(), max(1,min(int(limit),50))),
+            )
+            return [str(row["operation_id"]) for row in cursor.fetchall()]
 
     # -- gate -------------------------------------------------------------
     def prepare(
@@ -886,9 +900,13 @@ class PostgresRetirementStore:
                     "RETIREMENT_PREFLIGHT_EVIDENCE_MISSING",
                     "缺少 Confirmed 预检证据，不能进入 PREFLIGHTED", str(operation_id),
                 )
-            evidence = checked_retirement_step(row, plan, next_stage, evidence)
-            if plan.get("contract") == PREPARE_CONTRACT and next_stage in {"REMOTE_SEND_AUTHORIZED", "LOCAL_SWITCHED"}:
-                self._apply_execution_step(cursor, row, plan, next_stage, now)
+            evidence = checked_retirement_step(row, plan, next_stage, evidence, receipts=receipts)
+            if plan.get("contract") == PREPARE_CONTRACT and next_stage in {
+                "REMOTE_SEND_AUTHORIZED", "LOCAL_SWITCHED", "REMOTE_RETIRED_LOCAL_CONFLICT",
+            }:
+                observed = self._apply_execution_step(cursor, row, plan, next_stage, now)
+                if observed:
+                    evidence.update(observed)
             if next_stage in EVIDENCE_STAGES and not valid_stage_evidence(evidence):
                 raise _conflict(
                     "RETIREMENT_EVIDENCE_MISSING",
@@ -936,7 +954,10 @@ class PostgresRetirementStore:
         algorithm = cursor.fetchone()
         cursor.execute("SELECT id, version_no FROM w5_algorithm.algorithm_version WHERE project_id=%s AND algorithm_id=%s",
                        (self.project_id, algorithm_id))
-        selected = retirement_switch_target(row, algorithm, cursor.fetchall())
+        versions = cursor.fetchall()
+        if next_stage == "REMOTE_RETIRED_LOCAL_CONFLICT":
+            return retirement_switch_conflict(row, algorithm, versions)
+        selected = retirement_switch_target(row, algorithm, versions)
         if next_stage == "LOCAL_SWITCHED":
             cursor.execute("UPDATE w5_algorithm.algorithm SET current_version_id=%s, updated_at=%s WHERE project_id=%s AND id=%s",
                            (selected, now, self.project_id, algorithm_id))
@@ -953,6 +974,9 @@ class PostgresRetirementStore:
         )
 
     def record_receipt(self, *, operation_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
+        from .version_retirement_cleanup import EVENT
+        if receipt.get("event") == EVENT:
+            raise _conflict("RETIREMENT_EXECUTION_EVIDENCE_REQUIRED", "清理回执需要受保护事务", operation_id)
         now = self._now()
         with self._write() as cursor:
             cursor.execute(

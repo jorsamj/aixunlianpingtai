@@ -1,0 +1,50 @@
+import {expect, test} from '@playwright/test';
+import {resolve} from 'node:path';
+
+test('external retirement previews both operations and shows original CAS conflict without writes', async ({page}) => {
+  const base = '/api/v12/projects/p/algorithms';
+  const catalog = {id:'a',name:'算法 A',source_type:'EXTERNAL',provider_type:'CHANG_LIAN',current_version_id:'v5'};
+  const project_id = 'p', algorithm_id = 'a';
+  const requests: string[] = [];
+  await page.route('**/app/**', route => {
+    const asset = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app', asset),
+      contentType:asset.endsWith('.css') ? 'text/css' : asset.endsWith('.js') ? 'text/javascript' : 'text/html'});
+  });
+  await page.route('**/api/**', route => {
+    const request = route.request();
+    const {pathname, searchParams} = new URL(request.url());
+    expect(request.method()).toBe('GET');
+    if (pathname === '/api/auth/session') return route.fulfill({json:{authenticated:true,user:{username:'隔离验收'}}});
+    if (pathname === '/api/projects') return route.fulfill({json:[{id:project_id,name:'隔离项目'}]});
+    if (pathname === base) return route.fulfill({json:{project_id,ok:true,items:[catalog],page:1,page_size:10,total:1}});
+    if (pathname === base + '/a') return route.fulfill({json:{project_id,ok:true,algorithm:catalog,page:1,page_size:20,total:2,
+      items:[{id:'v5',algorithm_id,version_name:'V5'},{id:'v4',algorithm_id,version_name:'V4'}]}});
+    if (pathname === base + '/a/version-retirement/preflight') {
+      const action = searchParams.get('action');
+      requests.push(action || '');
+      expect(searchParams.get('expected_current_version_id')).toBe('v5');
+      expect(searchParams.get(action === 'rollback' ? 'target_version_id' : 'retirement_version_id')).toBe('v4');
+      return route.fulfill({json:{identity:{project_id,algorithm_id},execution_enabled:false,
+        retirement_version_id:action === 'rollback' ? 'v5' : 'v4',persisted_current_version_id:'v5',
+        authoritative_previous_version_id:'v4',artifact_count:1,cache_reference_state:'UNKNOWN',
+        preflight_passed:false,active_references:[],shared_object_evidence:[],exclusive_object_evidence:[],
+        unknown_object_evidence:[{}],blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
+    }
+    if (pathname === base + '/a/version-retirement/status') return route.fulfill({json:{project_id,algorithm_id,execution_enabled:false,
+      operation:{operation_id:'op-retire',stage:'REMOTE_RETIRED_LOCAL_CONFLICT',retirement_version_id:'v5',
+        target_version_id:'v4',local_cas_conflict:true,expected_current_version_id:'v5',current_version_id:'v5',
+        expected_algorithm_revision:7,algorithm_revision:8}}});
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  // The Legacy version row links to this same diagnostic surface.
+  await page.goto('/app/#/projects/p/algorithms?algorithm=a&retirement=v4');
+  const dialog = page.getByRole('dialog',{name:'外部版本退役预检'});
+  await expect(dialog.getByText('待退役 v4 · 已查制品 1',{exact:true})).toBeVisible();
+  await expect(dialog.getByText('部署引用查询失败',{exact:false})).toBeVisible();
+  await expect(dialog.getByText('远端已退役，本地版本冲突',{exact:false})).toBeVisible();
+  await dialog.getByText('相邻版本回退',{exact:true}).click();
+  await expect(dialog.getByText('待退役 v5 · 已查制品 1',{exact:true})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'执行退役'})).toHaveCount(0);
+  expect(requests).toEqual(['delete_version', 'rollback']);
+});

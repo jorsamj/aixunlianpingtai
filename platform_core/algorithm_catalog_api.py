@@ -1,7 +1,7 @@
 """HTTP surface of the algorithm catalog; business rules have one service owner."""
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Literal
 from fastapi import APIRouter, Query
 from .algorithm_catalog_contracts import AlgorithmReq, AlgorithmVersionReq, VersionPatchReq, AlgorithmVersionRollbackReq
 from .algorithm_catalog_service import AlgorithmCatalogService
@@ -38,6 +38,22 @@ def create_algorithm_catalog_router(service: Callable[[], AlgorithmCatalogServic
     def list_algorithm_version_operations(project_id: str, algorithm_id: str,
                                           offset: int=Query(default=0, ge=0), limit: int=Query(default=20, ge=1, le=50)):
         return service().list_algorithm_version_operations(project_id, algorithm_id, offset, limit)
+
+    @router.get('/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight')
+    def version_retirement_preflight(project_id: str, algorithm_id: str,
+                                     action: Literal['rollback', 'delete_version'],
+                                     mode: Literal['discovery', 'confirmed'] = 'discovery',
+                                     expected_current_version_id: str = Query('', max_length=128),
+                                     target_version_id: str = Query('', max_length=128),
+                                     retirement_version_id: str = Query('', max_length=128)):
+        return service().version_retirement_preflight(
+            project_id, algorithm_id, action=action, mode=mode, expected_current_version_id=expected_current_version_id,
+            target_version_id=target_version_id, retirement_version_id=retirement_version_id,
+        )
+
+    @router.get('/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status')
+    def version_retirement_status(project_id: str, algorithm_id: str, operation_id: str = Query('', max_length=128)):
+        return service().version_retirement_status(project_id, algorithm_id, operation_id)
 
     @router.get('/api/v12/projects/{project_id}/publish/pending')
     def v12_pending_models(project_id: str):

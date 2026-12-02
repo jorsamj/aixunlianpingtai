@@ -742,7 +742,7 @@ def refuse_retired_version_mutation(
     repository.refuse_retired_version_mutation(algorithm_id, version_id)
 
 
-def open_retirement_mutation_store(json_path: Path):
+def open_retirement_mutation_store(json_path: Path, *, read_only: bool = False):
     """Resolve reservations through the same provider as algorithm mutations."""
     repository = open_algorithm_repository(json_path)
     if isinstance(repository, SqliteAlgorithmRepository):
@@ -754,7 +754,7 @@ def open_retirement_mutation_store(json_path: Path):
                 "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法建立版本写入预约",
                 repository.project_id, "请恢复算法目录后重试。", 503,
             )
-        return RetirementStore(repository.db_path), {"project_id": repository.project_id}
+        return RetirementStore(repository.db_path, read_only=read_only), {"project_id": repository.project_id}
     from .version_retirement_postgres import PostgresRetirementStore
 
     return PostgresRetirementStore(repository), {}

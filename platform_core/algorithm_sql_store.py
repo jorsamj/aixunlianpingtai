@@ -831,7 +831,7 @@ class AlgorithmSqlStore:
 
     def read_one(self, algorithm_id: str) -> dict | None:
         self.ensure_ready()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             return self._read_one_conn(conn, str(algorithm_id))
 
     def training_display_refs(self, task_ids):

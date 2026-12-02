@@ -207,6 +207,8 @@ def prepare_from_confirmed_preflight(
                 "preflight_digest": _digest(preflight),
                 "remote_version_id": str(preflight.get("retirement_external_version_id") or ""),
                 "plan_summary": dict(preflight.get("plan_summary") or {}),
+                **({"isolated_cleanup_inventory":preflight["isolated_cleanup_inventory"]}
+                   if "isolated_cleanup_inventory" in preflight else {}),
             }
             fingerprint = request_fingerprint(
                 project_id=str(store.project_id),
@@ -391,6 +393,8 @@ def prepare_from_confirmed_preflight_postgres(
             "preflight_digest": _digest(preflight),
             "remote_version_id": str(preflight.get("retirement_external_version_id") or ""),
             "plan_summary": dict(preflight.get("plan_summary") or {}),
+            **({"isolated_cleanup_inventory":preflight["isolated_cleanup_inventory"]}
+               if "isolated_cleanup_inventory" in preflight else {}),
         }
         fingerprint = request_fingerprint(
             project_id=project_id, algorithm_id=algorithm_id, action=action,
@@ -482,10 +486,13 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
     plan = operation.get("plan") or operation.get("plan_json") or {}
     if plan.get("contract") != CONTRACT or "remote_version_id" not in plan:
         raise _conflict("RETIREMENT_EXECUTION_NOT_ADMITTED", "退役缺少执行计划", operation_id)
-    if operation["lease_owner"] != owner or operation["fence_token"] != token:
-        raise _conflict("RETIREMENT_FENCED", "退役操作已被其他 Worker 接管", operation_id)
-    if _parse_ts(operation["lease_expires_at"], field="lease_expires_at") <= _parse_ts(store._now(), field="clock"):
-        raise _conflict("RETIREMENT_LEASE_EXPIRED", "退役执行租约已过期", operation_id)
+    def assert_live(candidate):
+        if candidate["lease_owner"] != owner or candidate["fence_token"] != token:
+            raise _conflict("RETIREMENT_FENCED", "退役操作已被其他 Worker 接管", operation_id)
+        if _parse_ts(candidate["lease_expires_at"], field="lease_expires_at") <= _parse_ts(store._now(), field="clock"):
+            raise _conflict("RETIREMENT_LEASE_EXPIRED", "退役执行租约已过期", operation_id)
+
+    assert_live(operation)
 
     def advance(stage, receipt=None):
         nonlocal operation
@@ -499,6 +506,10 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
     if operation["stage"] == "PREPARED":
         advance("REMOTE_SEND_AUTHORIZED")
         if remote_id:
+            latest = store.get_operation(**scope, operation_id=operation_id)
+            assert_live(latest)
+            if latest["stage"] != "REMOTE_SEND_AUTHORIZED":
+                raise _conflict("RETIREMENT_STAGE_CONFLICT", "发送前退役阶段已变化", operation_id)
             try:
                 send(operation_id, remote_id)
             except (OSError, RuntimeError, PlatformError):
@@ -523,7 +534,35 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
     if operation["stage"] == "REMOTE_RETIRED":
         advance("LOCAL_SWITCH_PENDING")
     if operation["stage"] == "LOCAL_SWITCH_PENDING":
-        advance("LOCAL_SWITCHED")
+        try:
+            advance("LOCAL_SWITCHED")
+        except PlatformError as error:
+            if error.code == "RETIREMENT_LOCAL_CAS_CONFLICT":
+                advance("REMOTE_RETIRED_LOCAL_CONFLICT")
+            raise
     if operation["stage"] == "LOCAL_SWITCHED":
         advance("ASSET_CLEANUP_PENDING")
     return operation
+
+
+def recover_isolated_retirements(store, scope, *, owner, send, read, asset_owner=None, limit=20):
+    """Bounded recovery scan for an explicitly injected isolated worker."""
+    from .version_retirement_cleanup import execute_isolated_retirement_cleanup
+
+    outcomes = {}
+    for operation_id in store.expired_execution_operations(**scope, limit=limit, cleanup=asset_owner is not None):
+        token = uuid.uuid4().hex
+        try:
+            leased = store.acquire_lease(**scope, operation_id=operation_id, owner=owner, fence_token=token)
+            operation = execute_prepared_retirement(store, scope, operation_id=operation_id, owner=owner,
+                                                    token=leased["fence_token"], send=send, read=read)
+            if (asset_owner is not None and operation["stage"] in {"ASSET_CLEANUP_PENDING", "CLEANED"}
+                    and "isolated_cleanup_inventory" in (operation.get("plan") or operation.get("plan_json") or {})):
+                operation = execute_isolated_retirement_cleanup(store, scope, operation_id=operation_id,
+                                                                owner=owner, token=leased["fence_token"], asset_owner=asset_owner)
+            outcomes[operation_id] = {"stage":operation["stage"]}
+        except PlatformError as error:
+            outcomes[operation_id] = {"error":error.code}
+        except OSError:
+            outcomes[operation_id] = {"error":"RETIREMENT_OWNER_UNAVAILABLE"}
+    return outcomes

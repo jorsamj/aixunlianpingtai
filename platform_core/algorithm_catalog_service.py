@@ -541,33 +541,117 @@ class AlgorithmCatalogService:
     def version_retirement_preflight(self, project_id: str, algorithm_id: str, **selection):
         """Collect known formal evidence and retain explicit blockers for missing owners."""
         from .algorithm_repository import open_retirement_mutation_store
-        from .version_retirement_preflight import PreflightDependencies, retirement_preflight
+        from .version_retirement_preflight import PartialReferences, PreflightDependencies, retirement_preflight
 
-        self.dependencies.get_project(project_id)
+        self.dependencies.authorize_business_file_project(project_id)
         catalog = self.dependencies.repository(project_id)
-        store, scope = open_retirement_mutation_store(self.dependencies.algorithms_file(project_id))
+        store, scope = open_retirement_mutation_store(self.dependencies.algorithms_file(project_id), read_only=True)
         artifacts = ModelArtifactRepository(self.dependencies.data_dir(), read_only=True)
         publications = ExternalPublicationRepository(self.dependencies.data_dir(), read_only=True)
-
-        def list_artifacts(pid, aid, vid):
-            rows = artifacts.list(project_id=pid, algorithm_id=aid, version_id=vid, limit=500)
-            if len(rows) == 500:
-                raise ValueError("版本制品超过本次可完整核验的上限")
-            return rows
 
         def incomplete(_pid, aid):
             operation = store.active_operation(**scope, algorithm_id=aid)
             return [operation] if operation else []
 
+        def frozen(pid, version):
+            artifacts = self.dependencies.task_artifacts()
+            repository = self.dependencies.task_repository()
+            references, unknown = [], []
+            cursor = None
+            statuses = (*_ACTIVE_VERSION_REFERENCE_STATUSES, TaskStatus.BLOCKED_BY_ENVIRONMENT,
+                        TaskStatus.BLOCKED_BY_HARDWARE, TaskStatus.AWAITING_CONFIRMATION)
+            while True:
+                page = repository.list(project_id=pid, kinds=(TaskKind.TRAINING,), statuses=statuses,
+                                       limit=100, cursor=cursor)
+                for task in page.items:
+                    immutable = task.payload_ref.startswith("payload-versions/")
+                    payload = (artifacts.read_payload_version(task.task_id, task.payload_ref).data if immutable
+                               else artifacts.read_json(task.task_id, task.payload_ref, default=None))
+                    if not isinstance(payload, Mapping):
+                        unknown.append(task.task_id)
+                        continue
+                    source = payload.get("algorithm_asset_id") or payload.get("asset_algorithm_id")
+                    versions = {str(payload[key]) for key in ("base_version_id", "effective_base_version_id", "reference_version_id")
+                                if payload.get(key)}
+                    if source == algorithm_id and version["id"] in versions:
+                        references.append({"id":task.task_id, "kind":"FROZEN_TRAINING" if immutable else "LEGACY_TRAINING"})
+                    elif not immutable or not source or (source == algorithm_id and not versions):
+                        unknown.append(task.task_id)
+                cursor = page.next_cursor
+                if not cursor:
+                    break
+            if unknown:
+                return PartialReferences(references, "冻结训练请求身份无法完整核对：" + ",".join(unknown[:5]))
+            return references
+
+        def objects(artifact):
+            key = str(artifact.get("object_key") or "")
+            artifact_id = str(artifact.get("artifact_id") or "")
+            observations = [{"candidate_count":artifacts.retirement_object_candidates(key, artifact_id)}] if key and artifact_id else []
+            return PartialReferences(observations, "制品仓库无法证明跨存储别名、发布和线上部署的完整对象引用")
+
+        def cache(pid, version):
+            root = self.dependencies.data_dir().resolve() / "external_weight_downloads"
+            paths = set()
+            for weight in version.get("external_weights") or []:
+                raw = str(weight.get("local_path") or "")
+                if not raw:
+                    continue
+                target = (self.dependencies.data_dir() / raw).resolve()
+                if target.is_relative_to(root):
+                    paths.update((raw, str(target)))
+            observations = artifacts.retirement_cache_candidates(pid, sorted(paths))
+            return PartialReferences(observations, "下载缓存缺少活跃传输、跨项目 Weight 和冻结快照的完整引用证明")
+
         sources = PreflightDependencies(
-            read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=list_artifacts,
+            read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=artifacts.retirement_version_artifacts,
             active_references=lambda algorithm, version: self._algorithm_version_active_references(project_id, algorithm, version),
             read_publication=publications.publication, now=self.dependencies.now_iso,
-            list_incomplete_retirements=incomplete,
+            list_incomplete_retirements=incomplete, list_frozen_task_references=frozen,
+            list_object_references=objects, list_cache_references=cache,
             read_algorithm_revision=lambda _pid, aid: catalog.algorithm_revision(aid),
             read_reservation_watermark=lambda _pid, aid: store.reservation_watermark(**scope, algorithm_id=aid),
         )
         return retirement_preflight(dependencies=sources, project_id=project_id, algorithm_id=algorithm_id, **selection)
+
+    def version_retirement_status(self, project_id: str, algorithm_id: str, operation_id: str = ""):
+        """Read persisted operation status without exposing tokens or invoking an executor."""
+        from .algorithm_repository import open_retirement_mutation_store
+
+        self.dependencies.authorize_business_file_project(project_id)
+        catalog = self.dependencies.repository(project_id)
+        algorithm = catalog.read_one(algorithm_id)
+        if not algorithm:
+            raise HTTPException(status_code=404, detail="算法不存在")
+        store, scope = open_retirement_mutation_store(self.dependencies.algorithms_file(project_id), read_only=True)
+        if operation_id:
+            try:
+                operation = store.get_operation(**scope, operation_id=operation_id)
+            except PlatformError as error:
+                if error.code != "RETIREMENT_NOT_FOUND":
+                    raise
+                operation = None
+            if not operation or operation["algorithm_id"] != algorithm_id:
+                raise HTTPException(status_code=404, detail="退役操作不存在")
+        else:
+            operation = store.active_operation(**scope, algorithm_id=algorithm_id)
+
+        projection = None
+        if operation:
+            projection = {key: operation.get(key) for key in (
+                "operation_id", "action", "stage", "gate_state", "retirement_version_id",
+                "target_version_id", "expected_current_version_id", "expected_algorithm_revision", "updated_at",
+            )}
+            projection["current_version_id"] = str(algorithm.get("current_version_id") or "")
+            projection["algorithm_revision"] = catalog.algorithm_revision(algorithm_id)
+            projection["local_cas_conflict"] = (
+                operation["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT" or
+                (operation["stage"] == "LOCAL_SWITCH_PENDING" and
+                 (projection["current_version_id"] != operation["expected_current_version_id"]
+                  or projection["algorithm_revision"] != operation["expected_algorithm_revision"]))
+            )
+        return {"ok": True, "project_id": project_id, "algorithm_id": algorithm_id, "execution_enabled": False,
+                "operation": projection}
 
     def _cleanup_algorithm_version_artifacts(self,
         project_id: str,
