@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from fastapi import HTTPException
-from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
+from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, MotherModelVerifyReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
 import json
 import hashlib
@@ -12,7 +12,6 @@ import os
 import subprocess
 import sys
 import time
-import threading
 import uuid
 from pathlib import Path
 import requests
@@ -20,10 +19,10 @@ from fastapi import File, UploadFile
 from filelock import FileLock, Timeout
 from platform_core.annotations import atomic_write_json
 from platform_core.conversion import sha256_file
-from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, get_asset as _get_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_checkpoint_in_sandbox as _verify_mother_model_checkpoint, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status
+from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models, resolve_controller_scan_roots
 from platform_core.mother_model_assets import (MotherModelDiscoveryError, import_discovered_asset,
-                                                local_asset_status, local_training_runtime_status)
+                                                local_asset_status, local_training_runtime_status, verify_registered_asset)
 from platform_core.resource_discovery.request_scope import resolve_discovery_request_roots
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
@@ -314,41 +313,82 @@ class RuntimeCatalogService:
         report = self._controller_mother_scan_report(scan_id)
         if report.get("status") not in {"COMPLETED", "PARTIAL"}:
             raise HTTPException(409, "扫描没有可登记的结果")
+        def assemble():
+            rows = {row["candidate_id"]: row for row in report.get("items", []) if row.get("candidate_id")}
+            selected = self._mother_operation_items(rows, payload, payload.candidate_ids)
+            if payload.selection == "filtered":
+                registered = {origin for asset in _list_mother_model_assets(self.dependencies.DATA_DIR())
+                              for origin in asset.get("discovery_origins", [])}
+                selected = [row for row in selected if row["candidate_id"] not in registered]
+            return {"scan_id": scan_id, "items": selected, "roots": report["roots"]}
+
+        return self._create_mother_operation("mother_model_registration", scan_id, payload, assemble)
+
+    @staticmethod
+    def _mother_operation_items(rows, payload, selected_ids):
+        included, excluded = set(selected_ids), set(payload.excluded_ids)
+        if payload.selection == "explicit":
+            if excluded or not included or included - rows.keys():
+                raise HTTPException(422, "选择包含无效候选，请重新选择")
+            return [row for key, row in rows.items() if key in included]
+        if included or excluded - rows.keys():
+            raise HTTPException(422, "筛选排除项无效，请重新选择")
+        return [row for key, row in rows.items() if key not in excluded and payload.query.casefold() in row["name"].casefold()]
+
+    def _pending_mother_asset_rows(self, status: str = ""):
+        projected = [_public_mother_model_asset_status(row) for row in _list_mother_model_assets(self.dependencies.DATA_DIR())]
+        for row in projected:
+            if row["validation_status"] == "VERIFIED":
+                availability = local_asset_status(row, "UNVERIFIED")
+                if availability["status"].startswith("FILE_"):
+                    row.update(validation_status="INVALID", validation_error=availability["status"], trainable=False)
+            row["name"] = row.get("discovery_name") or row["name"]
+        return [row for row in projected if row["validation_status"] != "VERIFIED"
+                and (not status or row["validation_status"] == status)]
+
+    def list_pending_mother_assets(self, page: int, limit: int, query: str, status: str):
+        rows = [row for row in self._pending_mother_asset_rows(status) if query.casefold() in row["name"].casefold()]
+        rows.sort(key=lambda row: (row["name"].casefold(), row["asset_id"]))
+        start = (page - 1) * limit
+        fields = ("asset_id", "name", "source", "size_bytes", "sha256", "validation_status", "validation_error")
+        return {"items": [{key: row.get(key) for key in fields} for row in rows[start:start + limit]],
+                "total": len(rows), "has_next": start + limit < len(rows)}
+
+    def create_mother_verification(self, payload: MotherModelVerifyReq):
+        def assemble():
+            rows = {row["asset_id"]: {"asset_id": row["asset_id"], "name": row["name"], "sha256": row["sha256"]}
+                    for row in self._pending_mother_asset_rows(payload.status)}
+            return {"items": self._mother_operation_items(rows, payload, payload.asset_ids)}
+
+        return self._create_mother_operation("mother_model_verification", "assets", payload, assemble)
+
+    def _create_mother_operation(self, discovery_type: str, scope: str, payload, assemble):
         repository = self.dependencies.shared_task_repository()
         artifacts = self.dependencies.shared_task_artifacts()
-        task_id = "mother-register-" + hashlib.sha256(f"{scan_id}:{payload.idempotency_key}".encode()).hexdigest()[:36]
+        if discovery_type == "mother_model_registration":
+            task_id = "mother-register-" + hashlib.sha256(f"{scope}:{payload.idempotency_key}".encode()).hexdigest()[:36]
+        else:
+            task_id = "mother-verify-" + hashlib.sha256(payload.idempotency_key.encode()).hexdigest()[:36]
         selection = payload.model_dump(exclude={"idempotency_key"})
+        if selection.get("action") == "register":
+            del selection["action"]  # Older receipts did not include the default action.
         lock_path = artifacts.artifact_path(task_id, ".admission.lock")
         with FileLock(str(lock_path), timeout=10):
             existing = repository.get(task_id)
             if existing:
                 frozen = artifacts.read_json(task_id, existing.payload_ref, default={})
                 if frozen.get("selection") != selection:
-                    raise HTTPException(409, "同一操作编号已用于不同的登记范围")
+                    raise HTTPException(409, "同一操作编号已用于不同的操作范围")
                 return self.dependencies._public_discovery_task(existing)
-            rows = {row["candidate_id"]: row for row in report.get("items", []) if row.get("candidate_id")}
-            included, excluded = set(payload.candidate_ids), set(payload.excluded_ids)
-            if payload.selection == "explicit":
-                if excluded or not included or included - rows.keys():
-                    raise HTTPException(422, "选择包含无效候选，请重新选择")
-                selected = [row for key, row in rows.items() if key in included]
-            else:
-                if included or excluded - rows.keys():
-                    raise HTTPException(422, "筛选排除项无效，请重新选择")
-                registered = {origin for asset in _list_mother_model_assets(self.dependencies.DATA_DIR())
-                              for origin in asset.get("discovery_origins", [])}
-                selected = [row for key, row in rows.items()
-                            if key not in excluded and key not in registered
-                            and payload.query.casefold() in row["name"].casefold()]
-            if not selected:
-                raise HTTPException(422, "登记范围没有候选模型")
+            frozen = assemble()
+            if not 1 <= len(frozen["items"]) <= 64:
+                raise HTTPException(422, "每次操作需要选择 1 至 64 个候选模型")
             artifacts.atomic_write_json(task_id, "request.json", {
-                "discovery_type": "mother_model_registration", "scan_id": scan_id,
-                "selection": selection, "items": selected, "roots": report["roots"],
+                "discovery_type": discovery_type, "selection": selection, **frozen,
             })
             task = repository.create(TaskRecord.new(
                 task_id, "__system__", TaskKind.RESOURCE_DISCOVERY, "request.json",
-                "local-resource-discovery:mother-model-registration", required_capabilities=("resource.discovery",),
+                "local-resource-discovery:" + discovery_type.replace("_", "-"), required_capabilities=("resource.discovery",),
             ))
             return self.dependencies._public_discovery_task(task)
 
@@ -454,43 +494,10 @@ class RuntimeCatalogService:
 
     def verify_mother_model_asset(self, asset_id: str):
         """Trigger a fenced, local sandbox probe; never deserialize in Web."""
-        if not re.fullmatch(r"pt_[0-9a-f]{24}", asset_id):
-            raise HTTPException(status_code=422, detail="母模型资产编号格式不正确")
-        asset = _get_mother_model_asset(self.dependencies.DATA_DIR(), asset_id)
-        if not asset:
-            raise HTTPException(status_code=404, detail="母模型资产不存在")
-        path = Path(str(asset.get("path") or ""))
-        if not path.is_file() or path.stat().st_size != asset.get("size_bytes"):
-            raise HTTPException(status_code=409, detail="母模型文件已丢失或大小变化，请重新上传")
-        # The registry already uses FileLock. Keep the same asset owner and use a
-        # per-asset OS lock across Web workers, not a process-local _active set.
-        lock = FileLock(str(self.dependencies.DATA_DIR() / "models" / f".{asset_id}.verify.lock"), timeout=0, thread_local=False)
         try:
-            lock.acquire(timeout=0)
-        except Timeout:
-            return {"accepted": True, "asset_id": asset_id, "validation_status": "CHECKING", "deduplicated": True}
-
-        def run_probe():
-            try:
-                result = _verify_official_mother_model_checkpoint(path, release_name=str(asset.get("name") or "")) or _verify_mother_model_checkpoint(path)
-                if path.is_file() and sha256_file(path) == asset["sha256"]:
-                    _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, **result, "verified_at": time.time(),
-                                                                            "verified_mtime_ns": path.stat().st_mtime_ns})
-                else:
-                    _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, "validation_status": "INVALID", "trainable": False, "validation_error": "PT_SHA256_CHANGED"})
-            except Exception:
-                self.dependencies.logger().exception("Mother model sandbox probe failed for asset %s", asset_id)
-                _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, "validation_status": "FAILED", "trainable": False, "validation_error": "PT_PROBE_FAILED"})
-            finally:
-                lock.release()
-
-        try:
-            _update_mother_model_asset(self.dependencies.DATA_DIR(), {"asset_id": asset_id, "validation_status": "CHECKING", "trainable": False, "validation_started_at": time.time()})
-            threading.Thread(target=run_probe, name=f"mother-model-verify-{asset_id}", daemon=True).start()
-        except Exception:
-            lock.release()
-            raise
-        return {"accepted": True, "asset_id": asset_id, "validation_status": "CHECKING"}
+            return verify_registered_asset(self.dependencies.DATA_DIR(), asset_id, background=True)
+        except MotherModelDiscoveryError as error:
+            raise HTTPException(status_code=error.status, detail=str(error)) from error
 
     def list_base_models(self, project_id: Optional[str] = None):
         """训练页基础模型下拉框。区分 Ultralytics 可训练权重和飞桨模型源。"""

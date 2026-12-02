@@ -5876,6 +5876,8 @@ def _public_discovery_task(task: TaskRecord) -> Dict[str, Any]:
     response["discovery_scope"] = str(request_payload.get("scope") or "").strip().lower()
     response["scan_roots"] = scan_roots
     response["scan_root_count"] = len(scan_roots)
+    if request_payload.get("discovery_type") in {"mother_model_registration", "mother_model_verification"}:
+        response["operation_type"] = request_payload["discovery_type"]
     progress = shared_task_artifacts().read_json(
         task.task_id, RESOURCE_DISCOVERY_PROGRESS_REF, default={}
     )
@@ -5895,7 +5897,7 @@ def _public_discovery_task(task: TaskRecord) -> Dict[str, Any]:
         )
         if isinstance(result, dict):
             response["result"] = {key: value for key, value in result.items() if key != "items"} if request_payload.get("discovery_type") == "mother_models" else result
-    elif request_payload.get("discovery_type") == "mother_model_registration":
+    elif request_payload.get("discovery_type") in {"mother_model_registration", "mother_model_verification"}:
         report = shared_task_artifacts().read_json(task.task_id, "registration-progress.json", default={})
         if isinstance(report, dict):
             items = list(report.values())

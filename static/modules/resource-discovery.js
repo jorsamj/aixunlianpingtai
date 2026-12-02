@@ -538,7 +538,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     return runtime.scanModels({scope: 'directory', roots: [root]});
   };
   window.scanAllModels = () => runtime.scanModels({scope: 'full'});
-  const motherSelection = {ids:new Set(), filtered:false, query:'', page:1, admission:'', fingerprint:''};
+  const motherSelection = {ids:new Set(), filtered:false, query:'', validationStatus:'', pending:false, page:1, admission:'', fingerprint:''};
   function resetMotherSelection() {
     motherSelection.ids.clear();
     motherSelection.filtered = false;
@@ -551,11 +551,11 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     modal.querySelectorAll('[data-mother-candidate]').forEach(input => {
       input.checked = filtered !== ids.has(input.dataset.motherCandidate);
     });
-    const register = modal.querySelector('[data-mother-register]');
-    if (register) register.disabled = !modal.querySelector('[data-mother-confirm]')?.checked || !(filtered || ids.size);
+    const approved = motherSelection.pending || modal.querySelector('[data-mother-confirm]')?.checked;
+    modal.querySelectorAll('[data-mother-register]').forEach(button => { button.disabled = !approved || !(filtered || ids.size); });
   }
   window.openResourceMotherScan = () => {
-    showModal('本机母模型扫描', `<div id="resourceMotherScan"><div class="row"><input aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录"><button class="btn primary" onclick="createResourceMotherScan(this)">扫描授权目录</button><button class="btn" onclick="readResourceMotherScan(1)">刷新扫描结果</button></div><div data-scan-result role="status"></div><div data-mother-operation></div></div>`, true);
+    showModal('本机母模型扫描', `<div id="resourceMotherScan"><div class="row"><input aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录"><button class="btn primary" onclick="createResourceMotherScan(this)">扫描授权目录</button><button class="btn" onclick="switchResourceMotherCandidates(false)">扫描候选</button><button class="btn" onclick="switchResourceMotherCandidates(true)">已登记待校验</button><button class="btn" onclick="readResourceMotherScan(1)">刷新扫描结果</button></div><div data-scan-result role="status"></div><div data-mother-operation></div></div>`, true);
     if (sessionStorage.getItem(MOTHER_SCAN_TASK_KEY)) void window.readResourceMotherScan(1);
     if (sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) void window.readResourceMotherRegistration();
   };
@@ -573,6 +573,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       sessionStorage.setItem(MOTHER_SCAN_TASK_KEY, scan.task_id);
       resetMotherSelection();
       motherSelection.query = '';
+      motherSelection.pending = false;
       if (output.isConnected) await window.readResourceMotherScan(1);
     } catch (error) {
       output.textContent = error.message || '扫描受理结果未知';
@@ -583,37 +584,60 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
   window.readResourceMotherScan = async page => {
     page = Number(page) || 1;
     const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
+    const pending = motherSelection.pending;
     const output = document.querySelector('#resourceMotherScan [data-scan-result]');
-    if (!id || !output) return;
+    if (!output) return;
+    if (!id && !pending) { output.textContent = '尚未提交本机母模型扫描'; return; }
     const readId = String(Number(output.dataset.readId || 0) + 1);
     output.dataset.readId = readId;
     const isCurrent = () => output.isConnected && output.dataset.readId === readId
-      && id === sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
-    const key = encodeURIComponent(id);
+      && id === sessionStorage.getItem(MOTHER_SCAN_TASK_KEY) && pending === motherSelection.pending;
+    const key = encodeURIComponent(id || '');
     try {
-      const task = await request(`/api/resource-discovery/tasks/${key}`);
+      const task = pending ? null : await request(`/api/resource-discovery/tasks/${key}`);
       if (!isCurrent()) return;
-      const state = canonicalTaskStatus(task);
+      const state = task ? canonicalTaskStatus(task) : '';
       const labels = {QUEUED:'等待中心 Worker',RUNNING:'中心 Worker 扫描中',SUCCEEDED:'扫描完成',PARTIAL_SUCCESS:'扫描部分完成',FAILED:'扫描失败',CANCELLED:'扫描已取消',CANCEL_REQUESTED:'正在取消'};
       const label = labels[state] || state || '状态未知';
-      output.textContent = `中心 Worker · ${label}`;
-      if (!task.result) return;
-      const candidates = await request(`/api/v63/base-models/discovered/scans/${key}/items?page=${page}&q=${encodeURIComponent(motherSelection.query)}`);
+      if (task) output.textContent = `中心 Worker · ${label}`;
+      if (!pending && !task?.result) return;
+      const endpoint = pending ? '/api/v63/base-models/pending-assets' : `/api/v63/base-models/discovered/scans/${key}/items`;
+      const query = new URLSearchParams({page:String(page),q:motherSelection.query});
+      if (pending) query.set('status',motherSelection.validationStatus);
+      const candidates = await request(`${endpoint}?${query}`);
       if (!isCurrent()) return;
       motherSelection.page = page;
-      const diagnostics = (task.result.diagnostics || []).map(row => `<li>${escapeHtml(row.message)}${row.path ? ` · ${escapeHtml(row.path)}` : ''}</li>`).join('');
-      const models = candidates.items.map(row => `<li><label>${row.candidate_id ? `<input type="checkbox" data-mother-candidate="${escapeHtml(row.candidate_id)}" onchange="changeResourceMotherSelection(this)"> ` : ''}${escapeHtml(row.name)} · ${bytes(row.size_bytes)}</label></li>`).join('');
-      output.innerHTML = `<p>中心 Worker · ${escapeHtml(label)}${task.result.skipped_entries > 0 ? ` · 跳过 ${escapeHtml(task.result.skipped_entries)} 项` : ''}</p>${diagnostics ? `<ul>${diagnostics}</ul>` : ''}
-        <h3>待处理模型</h3><div class="row"><input data-mother-query maxlength="160" aria-label="查找待处理模型" value="${escapeHtml(motherSelection.query)}" placeholder="文件名"><button class="btn" onclick="filterResourceMotherCandidates(this)">查询</button></div>
-        <p>当前有 ${escapeHtml(candidates.total)} 个未登记候选。候选归属和安全资格待确认。</p>${models ? `<ul>${models}</ul>` : ''}${page > 1 ? `<button class="btn" onclick="readResourceMotherScan(${page-1})">上一页</button>` : ''}${candidates.has_next ? `<button class="btn" onclick="readResourceMotherScan(${page+1})">下一页</button>` : ''}
-        ${candidates.total ? '<div class="row"><button class="btn" onclick="selectResourceMotherCandidates(this,1)">选择本页</button><button class="btn" onclick="selectResourceMotherCandidates(this,2)">选择筛选结果</button><button class="btn" onclick="selectResourceMotherCandidates(this,0)">清除选择</button><span data-mother-selection></span></div><div class="row"><label><input type="checkbox" data-mother-confirm onchange="changeResourceMotherSelection(this)"> 确认所选权重属于通用母模型</label><button class="btn primary" data-mother-register disabled onclick="registerResourceMotherCandidates(this)">登记所选模型</button></div>' : ''}`;
+      const diagnostics = (task?.result?.diagnostics || []).map(row => `<li>${escapeHtml(row.message)}${row.path ? ` · ${escapeHtml(row.path)}` : ''}</li>`).join('');
+      const models = candidates.items.map(row => {
+        const key = row.asset_id || row.candidate_id;
+        const evidence = pending ? ` · ${escapeHtml(row.source)} · ${escapeHtml(row.sha256?.slice(0,12))} · ${escapeHtml(row.validation_status)}${row.validation_error?` · ${escapeHtml(row.validation_error)}`:''}` : '';
+        return `<li><label>${key ? `<input type="checkbox" data-mother-candidate="${escapeHtml(key)}" onchange="changeResourceMotherSelection(this)"> ` : ''}${escapeHtml(row.name)} · ${bytes(row.size_bytes)}${evidence}</label></li>`;
+      }).join('');
+      const statuses = [['','全部待处理状态'],['UNVERIFIED','待校验'],['FAILED','校验失败'],['INVALID','权重无效'],['INTERRUPTED','校验中断']];
+      const statusFilter = pending ? `<select data-mother-validation aria-label="校验状态">${statuses.map(([value,text])=>`<option value="${value}" ${value===motherSelection.validationStatus?'selected':''}>${text}</option>`).join('')}</select>` : '';
+      const actions = pending
+        ? '<button class="btn primary" data-mother-register disabled onclick="registerResourceMotherCandidates(this,\'verify\')">安全校验所选模型</button>'
+        : '<label><input type="checkbox" data-mother-confirm onchange="changeResourceMotherSelection(this)"> 确认所选权重属于通用母模型</label><button class="btn primary" data-mother-register disabled onclick="registerResourceMotherCandidates(this,\'register\')">登记所选模型</button><button class="btn" data-mother-register disabled onclick="registerResourceMotherCandidates(this,\'register_and_verify\')">登记并安全校验</button>';
+      output.innerHTML = `${task?`<p>中心 Worker · ${escapeHtml(label)}${task.result.skipped_entries > 0 ? ` · 跳过 ${escapeHtml(task.result.skipped_entries)} 项` : ''}</p>`:''}${diagnostics ? `<ul>${diagnostics}</ul>` : ''}
+        <h3>待处理模型</h3><div class="row"><input data-mother-query maxlength="160" aria-label="查找待处理模型" value="${escapeHtml(motherSelection.query)}" placeholder="文件名">${statusFilter}<button class="btn" onclick="filterResourceMotherCandidates(this)">查询</button></div>
+        <p>当前有 ${escapeHtml(candidates.total)} 个${pending?'已登记待校验模型。':'未登记候选。候选归属和安全资格待确认。'}</p>${models ? `<ul>${models}</ul>` : ''}${page > 1 ? `<button class="btn" onclick="readResourceMotherScan(${page-1})">上一页</button>` : ''}${candidates.has_next ? `<button class="btn" onclick="readResourceMotherScan(${page+1})">下一页</button>` : ''}
+        ${candidates.total ? `<div class="row"><button class="btn" onclick="selectResourceMotherCandidates(this,1)">选择本页</button><button class="btn" onclick="selectResourceMotherCandidates(this,2)">选择筛选结果</button><button class="btn" onclick="selectResourceMotherCandidates(this,0)">清除选择</button><span data-mother-selection></span></div><div class="row">${actions}</div>` : ''}`;
       renderMotherSelection(output);
     } catch (error) {
       if (isCurrent()) output.textContent = error.message || '读取扫描结果失败';
     }
   };
+  window.switchResourceMotherCandidates = pending => {
+    motherSelection.pending = pending;
+    motherSelection.query = '';
+    motherSelection.validationStatus = '';
+    resetMotherSelection();
+    void window.readResourceMotherScan(1);
+  };
   window.filterResourceMotherCandidates = button => {
-    motherSelection.query = button.closest('#resourceMotherScan').querySelector('[data-mother-query]').value.trim();
+    const modal = button.closest('#resourceMotherScan');
+    motherSelection.query = modal.querySelector('[data-mother-query]').value.trim();
+    motherSelection.validationStatus = modal.querySelector('[data-mother-validation]')?.value || '';
     resetMotherSelection();
     void window.readResourceMotherScan(1);
   };
@@ -636,25 +660,29 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       resetMotherSelection();
       motherSelection.filtered = mode === 2;
     }
-    modal.querySelector('[data-mother-confirm]').checked = false;
+    const confirmation = modal.querySelector('[data-mother-confirm]');
+    if (confirmation) confirmation.checked = false;
     renderMotherSelection(modal);
   };
-  window.registerResourceMotherCandidates = async button => {
+  window.registerResourceMotherCandidates = async (button, action) => {
     const modal = button.closest('#resourceMotherScan');
     const output = modal.querySelector('[data-mother-operation]');
     const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
-    if (!id || button.disabled || !modal.querySelector('[data-mother-confirm]').checked) return;
+    const verify = action === 'verify';
+    if (button.disabled || (!verify && (!id || !modal.querySelector('[data-mother-confirm]')?.checked))) return;
     const keys = [...motherSelection.ids].sort();
-    const payload = {ownership:'mother_model',selection:motherSelection.filtered?'filtered':'explicit',
-      candidate_ids:motherSelection.filtered?[]:keys,excluded_ids:motherSelection.filtered?keys:[],query:motherSelection.query};
-    const fingerprint = JSON.stringify([id,payload]);
+    const selected = motherSelection.filtered ? [] : keys;
+    const payload = {selection:motherSelection.filtered?'filtered':'explicit',excluded_ids:motherSelection.filtered?keys:[],query:motherSelection.query,
+      ...(verify?{asset_ids:selected,status:motherSelection.validationStatus}:{ownership:'mother_model',candidate_ids:selected,action})};
+    const endpoint = verify ? '/api/v63/base-models/pending-assets/verify' : `/api/v63/base-models/discovered/scans/${encodeURIComponent(id)}/register`;
+    const fingerprint = JSON.stringify([endpoint,payload]);
     if (motherSelection.fingerprint !== fingerprint) {
       motherSelection.fingerprint = fingerprint;
       motherSelection.admission = Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8,'0')).join('');
     }
     button.disabled = true;
     try {
-      const task = await request(`/api/v63/base-models/discovered/scans/${encodeURIComponent(id)}/register`, {
+      const task = await request(endpoint, {
         method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,idempotency_key:motherSelection.admission}),
       });
       if (!task.task_id) throw new Error('服务端未返回登记任务编号');
@@ -675,8 +703,10 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       const task = await request(`/api/resource-discovery/tasks/${encodeURIComponent(id)}`);
       if (!output.isConnected || id !== sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) return;
       const result = task.result || task.operation;
+      if (task.result) motherSelection.fingerprint = '';
+      const label = task.operation_type === 'mother_model_verification' ? '校验' : '登记';
       const details = (result?.items || []).map(row => `<li>${escapeHtml(row.name)} · ${escapeHtml(row.reason || (row.status==='SUCCEEDED'?'已登记':row.status))}</li>`).join('');
-      output.innerHTML = `<button class="btn" onclick="readResourceMotherRegistration(true)">刷新登记结果</button>${result ? `<p>登记成功 ${result.succeeded}，失败 ${result.failed}，跳过 ${result.skipped}，待处理 ${result.pending}</p>` : ''}${details ? `<ul>${details}</ul>` : ''}`;
+      output.innerHTML = `<button class="btn" onclick="readResourceMotherRegistration(true)">刷新${label}结果</button>${result ? `<p>${label}成功 ${escapeHtml(result.succeeded)}，失败 ${escapeHtml(result.failed)}，跳过 ${escapeHtml(result.skipped)}，待处理 ${escapeHtml(result.pending)}</p>` : ''}${details ? `<ul>${details}</ul>` : ''}`;
       if (reloadCandidates) await window.readResourceMotherScan(motherSelection.page);
     } catch (error) {
       if (output.isConnected && id === sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) output.textContent = error.message;

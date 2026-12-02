@@ -2,7 +2,7 @@
 from typing import Any, Callable, Dict, Optional
 from fastapi import APIRouter, Query
 from .runtime_catalog_service import RuntimeCatalogService
-from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
+from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, MotherModelVerifyReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
 from fastapi import File, UploadFile
 
@@ -106,6 +106,15 @@ def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]
     @router.post('/api/v63/base-models/discovered/scans/{task_id}/register', status_code=202)
     def register_controller_mother_scan_items(task_id: str, payload: MotherModelRegisterReq):
         return service().create_controller_mother_registration(task_id, payload)
+
+    @router.get('/api/v63/base-models/pending-assets')
+    def list_pending_mother_assets(page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=50),
+                                   q: str = Query("", max_length=160), status: str = Query("", max_length=32)):
+        return service().list_pending_mother_assets(page, limit, q, status)
+
+    @router.post('/api/v63/base-models/pending-assets/verify', status_code=202)
+    def verify_pending_mother_assets(payload: MotherModelVerifyReq):
+        return service().create_mother_verification(payload)
 
     @router.post('/api/v63/base-models/assets/{asset_id}/install', status_code=202)
     def install_mother_model_to_node(asset_id: str, payload: Dict[str, Any]):

@@ -550,6 +550,35 @@ def test_mother_scan_http_freezes_only_authorized_import_scope(client, tmp_path,
     assert outcomes["accepted.pt"]["validation_status"] == "UNVERIFIED"
     assert "已变化" in outcomes["changed.pt"]["reason"]
     assert [row["name"] for row in client.get(endpoint + "/items").json()["items"]] == ["changed.pt", "excluded.pt"]
+    pending_api = "/api/v63/base-models/pending-assets"
+    pending = client.get(pending_api, params={"q": "accepted.pt", "status": "UNVERIFIED"}).json()
+    assert pending["total"] == 1
+    asset_id = outcomes["accepted.pt"]["asset_id"]
+    assert pending["items"][0]["asset_id"] == asset_id
+    verification = {"idempotency_key": "verify-actual-mother-model", "selection": "explicit", "asset_ids": [asset_id]}
+    receipt = client.post(pending_api + "/verify", json=verification)
+    assert receipt.status_code == 202, receipt.text
+    verify_id = receipt.json()["task_id"]
+    assert worker.run_once()
+    failed = client.get(f"/api/resource-discovery/tasks/{verify_id}").json()
+    assert failed["result"]["failed"] == 1
+    assert failed["result"]["items"][0]["reason"] == "PT_ARCHIVE_UNSUPPORTED"
+    assert client.get(pending_api, params={"q": "accepted.pt", "status": "INVALID"}).json()["total"] == 1
+    assert client.post(pending_api + "/verify", json=verification).json()["task_id"] == verify_id
+    verification["idempotency_key"] = "retry-invalid-mother-model"
+    retry = client.post(pending_api + "/verify", json=verification)
+    assert retry.status_code == 202 and retry.json()["task_id"] != verify_id
+    assert worker.run_once()
+    chained = client.post(endpoint + "/register", json={
+        "idempotency_key": "register-and-verify-final", "selection": "explicit", "ownership": "mother_model",
+        "action": "register_and_verify", "candidate_ids": [excluded_id],
+    })
+    assert chained.status_code == 202, chained.text
+    assert worker.run_once()
+    chained_result = client.get(f"/api/resource-discovery/tasks/{chained.json()['task_id']}").json()["result"]["items"][0]
+    assert chained_result["status"] == "FAILED" and chained_result["validation_status"] == "INVALID"
+    assert chained_result["asset_id"]
+    assert client.get(pending_api, params={"q": "excluded.pt", "status": "INVALID"}).json()["total"] == 1
 
 
 def test_remaining_project_management_effective_http_contract():

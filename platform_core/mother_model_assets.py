@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import selectors
 import signal
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
@@ -308,6 +311,7 @@ def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official:
             origin = candidate.get("candidate_id")
             if origin and origin not in asset.get("discovery_origins", []):
                 asset = put_asset(data_dir, {"asset_id": asset["asset_id"],
+                                             "discovery_name": asset.get("discovery_name") or source.name,
                                              "discovery_origins": [*asset.get("discovery_origins", []), origin]})
             if verify_official and Path(asset["path"]) == destination.resolve():
                 official = verify_trusted_official_checkpoint(destination, release_name=source.name)
@@ -445,6 +449,66 @@ print("MODEL_PROBE_JSON:"+json.dumps({"task":task,"names":names,"nc":len(names),
         return {"validation_status": "INVALID", "validation_error": "PT_PROBE_OUTPUT_INVALID", "trainable": False}
 
 
+def _checkpoint_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(4 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_registered_asset(data_dir: Path, asset_id: str, *, background: bool = False) -> dict:
+    """Run the same fenced probe for the existing HTTP action and batch worker."""
+    if not re.fullmatch(r"pt_[0-9a-f]{24}", asset_id):
+        raise MotherModelDiscoveryError(422, "母模型资产编号格式不正确")
+    asset = get_asset(data_dir, asset_id)
+    if not asset:
+        raise MotherModelDiscoveryError(404, "母模型资产不存在")
+    path = Path(str(asset.get("path") or ""))
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != asset.get("size_bytes"):
+        raise MotherModelDiscoveryError(409, "母模型文件已丢失或大小变化，请重新上传")
+    lock = FileLock(str(Path(data_dir) / "models" / f".{asset_id}.verify.lock"), timeout=0, thread_local=False)
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return {"accepted": True, "asset_id": asset_id, "validation_status": "CHECKING", "deduplicated": True}
+
+    changed = {"validation_status": "INVALID", "validation_error": "PT_SHA256_CHANGED", "trainable": False}
+
+    def run_probe():
+        try:
+            before = _file_snapshot(path.lstat())
+            if path.is_symlink() or _checkpoint_sha256(path) != asset["sha256"]:
+                result = changed
+            else:
+                release_name = str(asset.get("discovery_name") or asset.get("name") or "")
+                result = verify_trusted_official_checkpoint(path, release_name=release_name) or verify_checkpoint_in_sandbox(path)
+                if (path.is_symlink() or _checkpoint_sha256(path) != asset["sha256"]
+                        or _file_snapshot(path.lstat()) != before):
+                    result = changed
+                else:
+                    result = {**result, "verified_at": time.time(), "verified_mtime_ns": before["modified_ns"]}
+            return put_asset(data_dir, {"asset_id": asset_id, **result})
+        except Exception:
+            logging.getLogger(__name__).exception("Mother model sandbox probe failed for asset %s", asset_id)
+            return put_asset(data_dir, {"asset_id": asset_id, "validation_status": "FAILED", "trainable": False,
+                                        "validation_error": "PT_PROBE_FAILED"})
+        finally:
+            lock.release()
+
+    try:
+        put_asset(data_dir, {"asset_id": asset_id, "validation_status": "CHECKING", "trainable": False,
+                             "validation_started_at": time.time()})
+        if not background:
+            return run_probe()
+        threading.Thread(target=run_probe, name=f"mother-model-verify-{asset_id}", daemon=True).start()
+    except BaseException:
+        if lock.is_locked:
+            lock.release()
+        raise
+    return {"accepted": True, "asset_id": asset_id, "validation_status": "CHECKING"}
+
+
 def asset_selection(data_dir: Path, asset_id: str) -> dict | None:
     row = get_asset(data_dir, asset_id)
     if not row or row.get("validation_status") != "VERIFIED" or row.get("trainable") is not True:
@@ -453,10 +517,6 @@ def asset_selection(data_dir: Path, asset_id: str) -> dict | None:
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size != row.get("size_bytes"):
             return None
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-                digest.update(chunk)
-        return row if digest.hexdigest() == row.get("sha256") else None
+        return row if _checkpoint_sha256(path) == row.get("sha256") else None
     except OSError:
         return None

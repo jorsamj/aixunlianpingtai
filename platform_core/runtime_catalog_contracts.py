@@ -20,10 +20,20 @@ class MotherModelScanReq(BaseModel):
 class MotherModelRegisterReq(BaseModel):
     idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     ownership: Literal["mother_model"]
+    action: Literal["register", "register_and_verify"] = "register"
     selection: Literal["explicit", "filtered"]
     candidate_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(default_factory=list, max_length=64)
     excluded_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(default_factory=list, max_length=64)
     query: str = Field(default="", max_length=160)
+
+
+class MotherModelVerifyReq(BaseModel):
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    selection: Literal["explicit", "filtered"]
+    asset_ids: list[Annotated[str, Field(pattern=r"^pt_[0-9a-f]{24}$")]] = Field(default_factory=list, max_length=64)
+    excluded_ids: list[Annotated[str, Field(pattern=r"^pt_[0-9a-f]{24}$")]] = Field(default_factory=list, max_length=64)
+    query: str = Field(default="", max_length=160)
+    status: Literal["", "UNVERIFIED", "CHECKING", "INVALID", "INCOMPATIBLE", "SANDBOX_UNAVAILABLE", "FAILED", "INTERRUPTED"] = ""
 
 
 class UltralyticsEnvDetectReq(BaseModel):
