@@ -1,7 +1,7 @@
 """HTTP adapters registered at their original positions to retain matching order."""
 from typing import Callable, Optional
 import json
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from .video_tasks_service import VideoTasksService
 
 from fastapi import File, Form, UploadFile
@@ -31,9 +31,19 @@ def create_video_tasks_router_1(service: Callable[[], VideoTasksService], actor_
     def v33_stop_video_task(project_id: str, task_id: str):
         return service().v33_stop_video_task(project_id, task_id)
 
+    @router.get('/api/v33/projects/{project_id}/video-tasks/{task_id}/staged-frames')
+    def v33_list_staged_frames(project_id: str, task_id: str, offset: int = Query(0, ge=0), limit: int = Query(24, ge=1, le=100)):
+        return service().v33_list_staged_frames(project_id, task_id, offset, limit)
+
+    @router.get('/api/v33/projects/{project_id}/video-tasks/{task_id}/staged-frames/{frame_index}/content')
+    def v33_staged_frame_content(project_id: str, task_id: str, frame_index: int, request: Request, download: bool = False):
+        actor_scope(request, project_id)
+        return service().v33_staged_frame_content(project_id, task_id, frame_index, download)
+
     @router.post('/api/v33/projects/{project_id}/video-tasks')
-    async def v33_create_video_task(project_id: str, request: Request, video: UploadFile=File(...), dataset_id: str=Form('default'), split: str=Form('unassigned'), mode: str=Form('interval_seconds'), interval_seconds: Optional[float]=Form(None), extract_fps: Optional[float]=Form(None), fixed_count: Optional[int]=Form(None), max_frames: Optional[int]=Form(None), backend: str=Form('auto'), priority: int=Form(50), request_id: str=Form('')):
+    async def v33_create_video_task(project_id: str, request: Request, video: UploadFile=File(...), dataset_id: str=Form('default'), split: str=Form('unassigned'), mode: str=Form('interval_seconds'), interval_seconds: Optional[float]=Form(None), extract_fps: Optional[float]=Form(None), fixed_count: Optional[int]=Form(None), max_frames: Optional[int]=Form(None), backend: str=Form('auto'), priority: int=Form(50), request_id: str=Form(''), ingestion_mode: str=Form('')):
         return await service().v33_create_video_task(project_id, video, dataset_id, split, mode, interval_seconds, extract_fps, fixed_count, max_frames, backend, priority,
-                                                    request_id=request_id, actor_id=actor_scope(request, project_id) if request_id else "")
+                                                    request_id=request_id, actor_id=actor_scope(request, project_id) if request_id else "",
+                                                    ingestion_mode=ingestion_mode)
 
     return router

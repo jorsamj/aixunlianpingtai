@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -16,6 +17,9 @@ from .material_repository import MaterialRepository
 from .materials import initial_processing_status
 from .storage import StorageManager
 from .task_runtime import TaskKind, TaskStatus
+from .video_frame_stage import MANIFEST_REF, publish_manifest, read_page
+
+MAX_PREVIEW_FRAMES = 5000
 
 
 class SamplingMode(str, Enum):
@@ -44,7 +48,7 @@ class VideoSampleRequest:
             SamplingMode.FPS: self.extract_fps,
             SamplingMode.FIXED_COUNT: self.fixed_count,
         }[self.mode]
-        if selected is None or float(selected) <= 0:
+        if selected is None or not math.isfinite(float(selected)) or float(selected) <= 0:
             raise ValueError("sampling value must be positive")
         if self.max_frames is not None and int(self.max_frames) <= 0:
             raise ValueError("max_frames must be positive")
@@ -96,17 +100,18 @@ def plan_frame_indices(
     if total == 0:
         return []
     fps = float(source_fps)
-    if fps <= 0:
+    if not math.isfinite(fps) or fps <= 0:
         raise ValueError("source video fps must be positive")
 
     if request.mode is SamplingMode.FIXED_COUNT:
         count = min(total, int(request.fixed_count or 0))
+        emitted_count = min(count, request.max_frames or count)
         if count == 1:
             indices = [0]
         elif count == total:
-            indices = list(range(total))
+            indices = list(range(emitted_count))
         else:
-            indices = [round(index * (total - 1) / (count - 1)) for index in range(count)]
+            indices = [round(index * (total - 1) / (count - 1)) for index in range(emitted_count)]
     else:
         if request.mode is SamplingMode.INTERVAL_SECONDS:
             step = fps * float(request.interval_seconds or 0)
@@ -119,6 +124,8 @@ def plan_frame_indices(
             frame_index = min(total - 1, round(position))
             if not indices or indices[-1] != frame_index:
                 indices.append(frame_index)
+                if request.max_frames and len(indices) == request.max_frames:
+                    break
             position += step
 
     if request.max_frames is not None:
@@ -325,12 +332,15 @@ class VideoFrameHandler:
 
     @staticmethod
     def _request(payload: dict) -> VideoSampleRequest:
+        max_frames = payload.get("max_frames")
+        if payload.get("ingestion_mode") == "preview":
+            max_frames = min(max_frames or MAX_PREVIEW_FRAMES, MAX_PREVIEW_FRAMES)
         return VideoSampleRequest(
             mode=SamplingMode(str(payload["mode"])),
             interval_seconds=payload.get("interval_seconds"),
             extract_fps=payload.get("extract_fps"),
             fixed_count=payload.get("fixed_count"),
-            max_frames=payload.get("max_frames"),
+            max_frames=max_frames,
         )
 
     @staticmethod
@@ -347,6 +357,13 @@ class VideoFrameHandler:
         )
         if not isinstance(result, dict):
             return None
+        if result.get("ingestion_mode") == "preview":
+            manifest = context.artifacts.artifact_path(context.task.task_id, MANIFEST_REF)
+            try:
+                _, total = read_page(manifest, result["manifest_revision"], offset=0, limit=1)
+            except (ValueError, OSError, KeyError):
+                return None
+            return "result.json" if total == result.get("extracted_frames") else None
         project_dir = self._project_dir(context.task.project_id)
         materials_repository = MaterialRepository(project_dir)
         manager = StorageManager(
@@ -426,6 +443,17 @@ class VideoFrameHandler:
                 "output_ref": "frames",
             }
         )
+        if payload.get("ingestion_mode") == "preview":
+            path = context.artifacts.artifact_path(context.task.task_id, MANIFEST_REF)
+            revision = publish_manifest(path, extraction.frames, check_execution=context.assert_current_execution)
+            ensure_active()
+            context.artifacts.atomic_write_json(context.task.task_id, "result.json", {
+                "schema_version": 2, "ingestion_mode": "preview", "ingestion_state": "PENDING_CONFIRMATION",
+                "backend": extraction.backend, "duration_seconds": extraction.duration_seconds,
+                "expected_frames": extraction.expected_frames, "extracted_frames": extraction.extracted_frames,
+                "manifest_ref": MANIFEST_REF, "manifest_revision": revision,
+            })
+            return TaskStatus.SUCCEEDED, "result.json"
         project_dir = self._project_dir(context.task.project_id)
         annotations = project_dir / "annotations"
         annotations.mkdir(parents=True, exist_ok=True)

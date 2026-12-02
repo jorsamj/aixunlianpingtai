@@ -8,16 +8,18 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import uuid
 from pathlib import Path
 from fastapi import File, Form, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from filelock import FileLock, Timeout
 from starlette.concurrency import run_in_threadpool
-from platform_core.task_runtime import TaskKind, TaskRecord, WorkerInstanceService
+from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
 from platform_core.task_runtime.repository import TERMINAL_STATUSES
-from platform_core.video_tasks import SamplingMode, VideoSampleRequest
+from platform_core.video_tasks import MAX_PREVIEW_FRAMES, SamplingMode, VideoSampleRequest
+from platform_core.video_frame_stage import MANIFEST_REF, read_frame, read_page
 
 @dataclass(frozen=True)
 class VideoTasksDependencies:
@@ -67,6 +69,50 @@ class VideoTasksService:
         self.dependencies.get_project(project_id)
         self.dependencies._require_shared_task(project_id, task_id, TaskKind.VIDEO_FRAMES)
         return self.dependencies._public_task(self.dependencies.shared_task_repository().request_cancel(task_id))
+
+    def _staged_video(self, project_id: str, task_id: str):
+        self.dependencies.get_project(project_id)
+        task = self.dependencies._require_shared_task(project_id, task_id, TaskKind.VIDEO_FRAMES)
+        artifacts = self.dependencies.shared_task_artifacts()
+        result = artifacts.read_json(task_id, task.result_ref, default={}) if task.result_ref else {}
+        if (task.status is not TaskStatus.SUCCEEDED or result.get('ingestion_mode') != 'preview'
+                or result.get('manifest_ref') != MANIFEST_REF):
+            raise HTTPException(409, detail='当前切帧任务没有可预览的暂存结果')
+        return task, artifacts, result, artifacts.artifact_path(task_id, MANIFEST_REF)
+
+    def v33_list_staged_frames(self, project_id: str, task_id: str, offset: int, limit: int):
+        _, _, result, manifest = self._staged_video(project_id, task_id)
+        revision = result['manifest_revision']
+        try:
+            rows, total = read_page(manifest, revision, offset=offset, limit=limit)
+        except (OSError, ValueError, sqlite3.DatabaseError) as error:
+            raise HTTPException(409, detail='暂存帧清单不可用或已变化') from error
+        return {"revision": revision, "total": total, "items": [
+            {"frame_index": row["frame_index"], "frame_time_seconds": row["frame_time_seconds"],
+             "size_bytes": row["size_bytes"], "state": "PENDING_CONFIRMATION"} for row in rows
+        ], "next_offset": offset + len(rows) if offset + len(rows) < total else None}
+
+    def v33_staged_frame_content(self, project_id: str, task_id: str, frame_index: int, download: bool):
+        _, artifacts, result, manifest = self._staged_video(project_id, task_id)
+        try:
+            row = read_frame(manifest, result['manifest_revision'], frame_index)
+            if row is None:
+                raise HTTPException(404, detail='暂存帧不存在')
+            if row['size_bytes'] > 32 * 1024 * 1024:
+                raise HTTPException(413, detail='暂存帧超出单文件预览及下载限制')
+            path = artifacts.artifact_path(task_id, f"frames/{row['name']}")
+            if path.is_symlink() or path.stat().st_size != row['size_bytes']:
+                raise ValueError('frame identity changed')
+            with path.open('rb') as source:
+                content = source.read(row['size_bytes'] + 1)
+            if hashlib.sha256(content).hexdigest() != row['sha256']:
+                raise ValueError('frame content changed')
+        except (OSError, ValueError, sqlite3.DatabaseError) as error:
+            raise HTTPException(409, detail='暂存帧文件缺失或摘要已变化') from error
+        headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="frame_{frame_index:09d}.jpg"'
+        return Response(content, media_type='image/jpeg', headers=headers)
 
     @staticmethod
     def _creation_task_id(project_id: str, actor_id: str, request_id: str) -> str:
@@ -150,6 +196,7 @@ class VideoTasksService:
         *,
         request_id: str = "",
         actor_id: str = "",
+        ingestion_mode: str = "",
     ):
         self.dependencies.get_project(project_id)
         self.dependencies.ensure_project_dirs(project_id)
@@ -157,6 +204,12 @@ class VideoTasksService:
         ext = Path(filename).suffix.lower()
         if ext not in self.dependencies.VIDEO_EXTS_V33():
             raise HTTPException(status_code=400, detail="仅支持 mp4、avi、mov、mkv、flv、wmv、webm 等常见视频格式")
+        if ingestion_mode not in {'', 'auto', 'preview'}:
+            raise HTTPException(422, detail='切帧入库方式不合法')
+        if ingestion_mode == 'preview' and ((fixed_count or 0) > MAX_PREVIEW_FRAMES or (max_frames or 0) > MAX_PREVIEW_FRAMES):
+            raise HTTPException(422, detail=f'暂存预览每次最多 {MAX_PREVIEW_FRAMES} 帧')
+        if ingestion_mode == 'preview' and sum(value is not None for value in (interval_seconds, extract_fps, fixed_count)) != 1:
+            raise HTTPException(422, detail='暂存任务只能提交一种抽帧参数')
         try:
             sampling_mode = SamplingMode(mode)
             request = VideoSampleRequest(
@@ -182,6 +235,8 @@ class VideoTasksService:
             "max_frames": request.max_frames,
             "backend": str(backend or "auto").lower(),
         }
+        if ingestion_mode == 'preview':
+            payload['ingestion_mode'] = 'preview'
         artifacts = self.dependencies.shared_task_artifacts()
         repository = self.dependencies.shared_task_repository()
         if request_id and repository.is_deleted(task_id):
@@ -242,7 +297,7 @@ class VideoTasksService:
                             temp_path.replace(video_path)
                     else:
                         temp_path.replace(video_path)
-                        artifacts.atomic_write_json(task_id, "payload.json", payload)
+                        artifacts.atomic_write_json(task_id, "payload.json", evidence if ingestion_mode == 'preview' else payload)
                     record = repository.create(proposed, artifacts=artifacts)
         except Timeout:
             raise HTTPException(409, detail="原切帧请求正在登记，请核对原请求") from None
@@ -274,6 +329,7 @@ class VideoTasksService:
                     "fixed_count": payload.get("fixed_count"),
                     "max_frames": payload.get("max_frames"),
                     "backend": payload.get("backend"),
+                    **({"ingestion_mode": payload["ingestion_mode"]} if payload.get("ingestion_mode") else {}),
                 }
             )
         if task.result_ref:

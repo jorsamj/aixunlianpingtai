@@ -167,3 +167,35 @@ def test_video_creation_recovers_published_input_after_task_insert_interruption(
     assert replay.status_code == 202, replay.text
     assert replay.json()["id"] == task_id
     assert published.stat().st_mtime_ns == original_mtime
+
+
+def test_preview_video_http_pages_and_downloads_real_staged_frames(client, seeded_project, tmp_path):
+    from platform_core.task_runtime import Scheduler
+    from platform_core.video_tasks import VideoFrameHandler
+
+    project, _ = seeded_project
+    endpoint = f'/api/v33/projects/{project}/video-tasks'
+    files = {'video': ('preview.avi', make_video_bytes(tmp_path), 'video/x-msvideo')}
+    assert client.post(endpoint, files=files, data={'mode': 'fixed_count', 'fixed_count': '5001', 'ingestion_mode': 'preview'}).status_code == 422
+    accepted = client.post(endpoint, files=files, data={'mode': 'fixed_count', 'fixed_count': '5', 'ingestion_mode': 'preview'})
+    assert accepted.status_code == 202, accepted.text
+    task_id = accepted.json()['task_id']
+    repository = app_module.shared_task_repository()
+    artifacts = app_module.shared_task_artifacts()
+    scheduler = Scheduler(repository, artifacts, 'video-api-fixture',
+                          {TaskKind.VIDEO_FRAMES: VideoFrameHandler(app_module.DATA_DIR)}, {'opencv'})
+    staged = f'{endpoint}/{task_id}/staged-frames'
+    assert client.get(staged).status_code == 409
+    assert scheduler.run_once()
+    page = client.get(staged, params={'limit': 2}).json()
+    assert page['total'] == 5 and page['next_offset'] == 2
+    next_page = client.get(staged, params={'limit': 2, 'offset': page['next_offset']}).json()
+    assert len(next_page['items']) == 2 and page['revision'] == next_page['revision']
+    assert next_page['items'][0]['frame_index'] > page['items'][-1]['frame_index']
+    index = page['items'][0]['frame_index']
+    image = client.get(f'{staged}/{index}/content?download=true')
+    assert image.status_code == 200 and image.headers['content-type'] == 'image/jpeg'
+    assert image.headers['content-disposition'].startswith('attachment;')
+    assert cv2.imdecode(np.frombuffer(image.content, dtype=np.uint8), cv2.IMREAD_COLOR) is not None
+    assert client.get(f'{staged}/12345/content').status_code == 404
+    assert len(app_module.material_store(project).read().rows) == 1

@@ -9,7 +9,7 @@
 | G0 当前 CI | CI_PENDING | `96883841`。基线 136 成功、5 失败、2 跳过；定向浏览器 8 通过，SQLite/清洗 API/存储诊断通过 | Linux 生命周期与完整矩阵由对应 SHA 的 CI 确认 |
 | W1 UAT-03/08 | LOCALLY_VERIFIED | 有界扫描 `a1b02bfc`，归属确认与批量登记 `8f9ef859`。已登记待校验分页、批量校验、登记并校验、失败重试均通过定向 HTTP/Worker 验证。Legacy 登记及 Vue 校验已通过真实浏览器 | 对应 SHA 的 CI 与生产部署证据待核实。批量一次最多 64 项，超出范围经服务端拒绝 |
 | W2 UAT-04 | LOCALLY_VERIFIED | YOLO 和原图 ZIP 使用同一标签统一弹窗。原始标签、分组用途与来源摘要冻结，实际 SQLite 入库、正负混合、重复及已有 GT 验证通过。Legacy 与 Vue 定向浏览器通过 | COCO/VOC 继续使用既有确认入口，对应 SHA 的 CI 与规模回归待核实 |
-| W3 UAT-06 | NOT_STARTED | — | 原视频 Task、暂存、分页与确认 |
+| W3 UAT-06 | PARTIAL | 原视频 Task 支持有界暂存，真实 AVI 的 Worker、分页与下载 API 通过。暂存不产生正式素材 | 实现冻结选择、幂等入库和实际 Legacy/Vue 确认入口 |
 | W4 EXT-01 | NOT_STARTED | — | 复用 W1/既有外部同步资格和后台任务 |
 | W5 P0-D | NOT_STARTED | — | 跨 Store 权威引用、隔离清理和诊断 |
 
