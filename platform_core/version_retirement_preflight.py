@@ -16,7 +16,6 @@ never used to claim "there is no reference".
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 from dataclasses import dataclass
@@ -24,12 +23,12 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .algorithms import is_trainable_version, resolve_current_version_id
+from .pt_model_inspection import verify_checkpoint_bytes
 
 EXECUTION_DISABLED = False
 HTTP_409_PROTECTION_ACTIVE = True
 
 _VERSION_NUMBER = re.compile(r"^\d+(?:\.\d+)*$")
-_MAX_HASH_BYTES = 64 * 1024 * 1024
 _LOCAL_MODEL_SUFFIXES = {".pt", ".pth"}
 
 EXCLUSIVE = "EXCLUSIVE"
@@ -77,8 +76,25 @@ def _brief(version: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _business_version_no(version: Mapping[str, Any]) -> str:
-    """The declared business number only. A display name is never a version."""
+    """The declared business number only.
+
+    A catalog projection may add ``version_no_source="index"``: that is a display
+    position, not a business version, and must never fill a missing number.
+    """
+    if str(version.get("version_no_source") or "") == "index":
+        return ""
     return str(version.get("version_no") or version.get("external_version_no") or "").strip()
+
+
+def _business_number_ambiguity(version: Mapping[str, Any]) -> str:
+    """Local and external numbers that cannot be related are ambiguous."""
+    if str(version.get("version_no_source") or "") == "index":
+        return ""
+    local = str(version.get("version_no") or "").strip()
+    external = str(version.get("external_version_no") or "").strip()
+    if local and external and local != external:
+        return f"{local}!={external}"
+    return ""
 
 
 def _normalize_key(parts: tuple[int, ...]) -> tuple[int, ...]:
@@ -106,7 +122,11 @@ def _authoritative_order(
     parsed: list[tuple[tuple[int, ...], Mapping[str, Any], str]] = []
     seen: dict[tuple[int, ...], list[str]] = {}
     unparseable: list[str] = []
+    ambiguous: list[str] = []
     for version in versions:
+        clash = _business_number_ambiguity(version)
+        if clash:
+            ambiguous.append(f"{version.get('id') or ''}:{clash}")
         status, key, code = _business_key(version)
         if status != "ok" or key is None:
             unparseable.append(f"{version.get('id') or ''}:{code}")
@@ -121,22 +141,16 @@ def _authoritative_order(
         blockers.append(_blocker(
             "VERSION_NUMBER_INVALID", "存在缺失或无法解析的业务版本号", ",".join(unparseable[:10]),
         ))
+    if ambiguous:
+        blockers.append(_blocker(
+            "VERSION_NUMBER_AMBIGUOUS", "本地与外部业务版本号无法关联", ",".join(ambiguous[:10]),
+        ))
     if duplicates:
         blockers.append(_blocker(
             "VERSION_NUMBER_DUPLICATE", "业务版本号重复，权威顺序不唯一", ",".join(duplicates[:10]),
         ))
     ordered = [item[1] for item in sorted(parsed, key=lambda item: item[0], reverse=True)]
     return ordered, blockers
-
-
-def _hash_matches(path: Path, expected_sha: str) -> bool:
-    if path.stat().st_size > _MAX_HASH_BYTES:
-        return False
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest() == expected_sha
 
 
 def _model_available(
@@ -150,17 +164,32 @@ def _model_available(
     if external:
         if version.get("pretrained_ready") is not True:
             return False, "EXTERNAL_PT_NOT_READY"
-        sha = str(version.get("pretrained_sha256") or "")
-        size = int(version.get("pretrained_size_bytes") or 0)
-        if len(sha) != 64 or size <= 0:
+        sha = str(version.get("pretrained_sha256") or "").strip().lower()
+        if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
             return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
-        path = str(version.get("stored_path") or version.get("pretrained_path") or "")
-        if path and file_exists(path):
-            local = Path(path)
-            if local.stat().st_size != size:
-                return False, "EXTERNAL_PT_SIZE_MISMATCH"
-            if not _hash_matches(local, sha):
-                return False, "EXTERNAL_PT_DIGEST_MISMATCH"
+        try:
+            size = int(version.get("pretrained_size_bytes") or 0)
+        except (TypeError, ValueError):
+            return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+        if size <= 0:
+            return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+        path = str(version.get("stored_path") or version.get("pretrained_path") or "").strip()
+        if not path:
+            return False, "EXTERNAL_PT_FILE_MISSING"
+        if not file_exists(path):
+            return False, "EXTERNAL_PT_FILE_MISSING"
+        try:
+            actual_size = Path(path).stat().st_size
+        except OSError:
+            return False, "EXTERNAL_PT_FILE_MISSING"
+        if actual_size != size:
+            return False, "EXTERNAL_PT_SIZE_MISMATCH"
+        # Same contract P0-A/P0-B use: streaming byte identity, never a load.
+        verdict = verify_checkpoint_bytes(
+            path, expected_sha256=sha, expected_size_bytes=size,
+        )
+        if not verdict.get("ok"):
+            return False, "EXTERNAL_PT_DIGEST_MISMATCH"
         return True, ""
     if not is_trainable_version(version, str(version.get("framework") or "ultralytics")):
         return False, "VERSION_NOT_TRAINABLE"
@@ -244,6 +273,16 @@ def retirement_preflight(
         blockers.append(_blocker("VERSION_RECORD_DUPLICATE", "版本 ID 重复", ""))
     by_id = {str(row.get("id") or ""): row for row in versions}
 
+    for label, value in (
+        ("project_id", project_id), ("algorithm_id", algorithm_id),
+        ("expected_current_version_id", expected_current_version_id),
+        ("target_version_id", target_version_id),
+        ("retirement_version_id", retirement_version_id),
+    ):
+        if not isinstance(value, str):
+            blockers.append(_blocker(
+                "REQUEST_IDENTITY_INVALID", "请求身份必须是字符串", f"{label}:{type(value).__name__}",
+            ))
     persisted_current = str(algorithm.get("current_version_id") or "").strip()
     try:
         inferred_current = str(resolve_current_version_id(algorithm) or "").strip()
@@ -416,23 +455,53 @@ def retirement_preflight(
     publication_external = str((publication or {}).get("external_algo_version_id") or "").strip()
     version_external = str((retirement_row or {}).get("external_version_id") or "").strip()
     external_state = "NOT_APPLICABLE"
+    external_source = ""
     if external_retirement:
-        if not publication_external or not version_external:
-            external_state = "MISSING"
-            evidence_complete = False
-            blockers.append(_blocker(
-                "REMOTE_IDENTITY_MISSING", "外部版本缺少可证明的新畅联版本映射",
-                f"publication={publication_external or '<none>'}; version={version_external or '<none>'}",
-            ))
-        elif publication_external != version_external:
+        if publication_external and version_external and publication_external != version_external:
             external_state = "CONFLICT"
             evidence_complete = False
             blockers.append(_blocker(
                 "REMOTE_IDENTITY_CONFLICT", "发布映射与版本记录的新畅联版本 ID 不一致",
                 f"publication={publication_external}; version={version_external}",
             ))
-        else:
+        elif publication_external:
             external_state = "CONFIRMED"
+            external_source = "publication"
+        elif version_external:
+            # An imported historical version may never have a local publication
+            # row; its own identity record is the trusted source in that case.
+            external_state = "CONFIRMED"
+            external_source = "import_record"
+        else:
+            external_state = "MISSING"
+            evidence_complete = False
+            blockers.append(_blocker(
+                "REMOTE_IDENTITY_MISSING", "外部版本缺少可证明的新畅联版本映射",
+                "publication 与导入版本记录都没有外部版本 ID",
+            ))
+        published_provider = str((publication or {}).get("provider") or "").strip().upper()
+        algorithm_provider = str(algorithm.get("provider_type") or "").strip().upper()
+        if published_provider and algorithm_provider and published_provider != algorithm_provider:
+            external_state = "CONFLICT"
+            blockers.append(_blocker(
+                "REMOTE_PROVIDER_CONFLICT", "发布映射的 provider 与算法不一致",
+                f"{published_provider}!={algorithm_provider}",
+            ))
+        published_fingerprint = str((publication or {}).get("connection_fingerprint") or "").strip()
+        algorithm_fingerprint = str(algorithm.get("connection_fingerprint") or "").strip()
+        if published_fingerprint and algorithm_fingerprint and published_fingerprint != algorithm_fingerprint:
+            external_state = "CONFLICT"
+            blockers.append(_blocker(
+                "REMOTE_CONNECTION_CONFLICT", "发布映射的连接身份与算法不一致", published_fingerprint,
+            ))
+        published_analysis = str((publication or {}).get("external_analysis_id") or "").strip()
+        version_analysis = str((retirement_row or {}).get("external_analysis_id") or "").strip()
+        if published_analysis and version_analysis and published_analysis != version_analysis:
+            external_state = "CONFLICT"
+            blockers.append(_blocker(
+                "REMOTE_ANALYSIS_CONFLICT", "发布映射的 analysis 与版本记录不一致",
+                f"{published_analysis}!={version_analysis}",
+            ))
         published_product = str((publication or {}).get("external_product_id") or "").strip()
         algorithm_product = str(algorithm.get("external_product_id") or "").strip()
         if publication and published_product and algorithm_product and published_product != algorithm_product:
@@ -441,14 +510,37 @@ def retirement_preflight(
                 "REMOTE_PRODUCT_CONFLICT", "发布映射的 product 与算法不一致", published_product,
             ))
         weight_ids: list[str] = []
-        for weight in (retirement_row or {}).get("external_weights") or []:
+        weights_status = str((retirement_row or {}).get("external_weights_status") or "").strip().upper()
+        weights_list = list((retirement_row or {}).get("external_weights") or [])
+        if weights_status in {"UNKNOWN", "INCOMPLETE"} or (retirement_row or {}).get("external_weights_complete") is False:
+            evidence_complete = False
+            blockers.append(_blocker(
+                "REMOTE_WEIGHTS_INCOMPLETE", "无法证明该外部版本的完整 Weight 清单",
+                weights_status or "external_weights_complete=False",
+            ))
+        elif not weights_list:
+            evidence_complete = False
+            blockers.append(_blocker(
+                "REMOTE_WEIGHTS_MISSING", "外部版本没有任何已证明的 Weight 记录", "",
+            ))
+        for weight in weights_list:
             if not isinstance(weight, Mapping):
+                evidence_complete = False
+                blockers.append(_blocker("REMOTE_WEIGHTS_INCOMPLETE", "Weight 记录结构异常", ""))
                 continue
             weight_id = str(weight.get("weight_id") or "").strip()
             owner = str(weight.get("external_version_id") or weight.get("algo_version_id") or "").strip()
             if not weight_id:
+                evidence_complete = False
+                blockers.append(_blocker("REMOTE_WEIGHTS_INCOMPLETE", "Weight 记录缺少 ID", ""))
                 continue
-            if owner and version_external and owner != version_external:
+            if not owner:
+                evidence_complete = False
+                blockers.append(_blocker(
+                    "REMOTE_WEIGHT_OWNERSHIP_UNPROVEN", "Weight 归属为空，不能视为已证明", weight_id,
+                ))
+                continue
+            if version_external and owner != version_external:
                 blockers.append(_blocker(
                     "REMOTE_WEIGHT_OWNERSHIP_CONFLICT", "Weight 不属于该外部版本",
                     f"{weight_id} -> {owner}",
@@ -503,7 +595,9 @@ def retirement_preflight(
         "scope": "EXTERNAL + CHANG_LIAN version delete/rollback",
     }
     artifact_ids = [str(row.get("artifact_id") or "") for row in artifacts]
-    passed = bool(retirement_row is not None and evidence_complete and not blockers)
+    passed = bool(
+        confirmed and retirement_row is not None and evidence_complete and not blockers
+    )
     return {
         "ok": True,
         "mode": mode,
@@ -535,6 +629,12 @@ def retirement_preflight(
         "retirement_version_id": retired_id,
         "retirement_version": _brief(retirement_row),
         "external_identity_state": external_state,
+        "external_identity_candidates": {
+            "publication_external_version_id": publication_external,
+            "version_external_version_id": version_external,
+            "publication_product_id": str((publication or {}).get("external_product_id") or ""),
+            "algorithm_product_id": str(algorithm.get("external_product_id") or ""),
+        },
         "retirement_external_version_id": publication_external or version_external,
         "external_weight_ids": weight_ids if external_retirement else [],
         "artifact_count": len(artifacts),
@@ -547,6 +647,26 @@ def retirement_preflight(
         "cache_reference_state": UNKNOWN if cache_references is None else ("NONE" if not cache_references else "REFERENCED"),
         "active_references": [dict(item) for item in references],
         "evidence_complete": bool(evidence_complete),
+        "evidence_sources": {
+            "algorithm": "PROVIDED",
+            "artifacts": "PROVIDED" if retirement_row is not None else "NOT_APPLICABLE",
+            "active_references": "PROVIDED" if retirement_row is not None else "NOT_APPLICABLE",
+            "publication": "PROVIDED" if retirement_row is not None else "NOT_APPLICABLE",
+            "frozen_tasks": "PROVIDED" if dependencies.list_frozen_task_references else "MISSING_ADAPTER",
+            "incomplete_retirements": (
+                "PROVIDED" if dependencies.list_incomplete_retirements else "MISSING_ADAPTER"
+            ),
+            "deployment_references": (
+                "PROVIDED" if dependencies.list_deployment_references else "MISSING_ADAPTER"
+            ),
+            "object_references": (
+                "PROVIDED" if dependencies.list_object_references else "MISSING_ADAPTER"
+            ),
+            "cache_references": (
+                "PROVIDED" if dependencies.list_cache_references else "MISSING_ADAPTER"
+            ),
+        },
+        "discovery_only": not confirmed,
         "blockers": blockers,
         "warnings": warnings,
         "preflight_passed": passed,
@@ -556,7 +676,10 @@ def retirement_preflight(
             "will_retire_external_weight_ids": weight_ids if external_retirement else [],
             "will_clean_exclusive_objects": len(exclusive_objects),
             "will_switch_current_to": str((previous_row or {}).get("id") or "") if action == "rollback" else "",
-            "delete_remote": action == "rollback" and external_state == "CONFIRMED",
+            "delete_remote": bool(
+                evidence_complete and not blockers and external_state == "CONFIRMED"
+            ),
+            "external_identity_source": external_source,
             "note": "只读计划；execution_enabled=false，不执行任何删除",
         },
     }

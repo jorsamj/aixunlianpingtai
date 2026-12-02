@@ -329,7 +329,7 @@ def test_shared_artifact_evidence_never_schedules_objects_for_deletion(tmp_path)
 def test_remote_identity_missing_blocks_an_external_retirement(tmp_path):
     repo, _ = _seed(tmp_path, [
         _version(tmp_path, "v4", "4.0.0"),
-        _version(tmp_path, "v5", "5.0.0", source_type="EXTERNAL", external_version_id="9001"),
+        _version(tmp_path, "v5", "5.0.0", source_type="EXTERNAL"),
     ], "v5")
     result = _run(repo, dep_kwargs={"publication": {}})
     assert "REMOTE_IDENTITY_MISSING" in _codes(result)
@@ -414,3 +414,117 @@ def test_preflight_never_grants_execution(tmp_path):
     assert result["http_409_protection"] is True
     assert result["http_409"]["protection"] == "active"
     assert "retirement_operation_id" not in result
+
+def test_external_import_record_is_a_trusted_source_without_a_publication(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0"),
+        _version(tmp_path, "v5", "5.0.0", source_type="EXTERNAL", external_version_id="9001",
+                 external_weights=[{"weight_id": "w1", "external_version_id": "9001"}]),
+    ], "v5")
+    result = _run(repo, dep_kwargs={"publication": {}})
+    assert result["external_identity_state"] == "CONFIRMED"
+    assert result["plan_summary"]["external_identity_source"] == "import_record"
+
+
+def test_incomplete_weight_snapshot_blocks(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0"),
+        _version(tmp_path, "v5", "5.0.0", source_type="EXTERNAL", external_version_id="9001",
+                 external_weights_status="UNKNOWN",
+                 external_weights=[{"weight_id": "w1", "external_version_id": "9001"}]),
+    ], "v5")
+    result = _run(repo, dep_kwargs={"publication": {}})
+    assert "REMOTE_WEIGHTS_INCOMPLETE" in _codes(result)
+
+
+def test_weight_without_owner_blocks(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0"),
+        _version(tmp_path, "v5", "5.0.0", source_type="EXTERNAL", external_version_id="9001",
+                 external_weights=[{"weight_id": "w1", "external_version_id": ""}]),
+    ], "v5")
+    result = _run(repo, dep_kwargs={"publication": {}})
+    assert "REMOTE_WEIGHT_OWNERSHIP_UNPROVEN" in _codes(result)
+
+
+def test_external_pt_missing_path_is_unavailable(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 pretrained_sha256="a" * 64, pretrained_size_bytes=4, stored_path=""),
+        _version(tmp_path, "v5", "5.0.0"),
+    ], "v5")
+    result = _run(repo)
+    detail = [item for item in result["blockers"] if item["code"] == "PREVIOUS_VERSION_UNAVAILABLE"][0]
+    assert detail["detail"] == "EXTERNAL_PT_FILE_MISSING"
+
+
+def test_external_pt_invalid_digest_is_unavailable(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 pretrained_sha256="not-a-digest", pretrained_size_bytes=4,
+                 stored_path=_model_file(tmp_path, "ext.pt")),
+        _version(tmp_path, "v5", "5.0.0"),
+    ], "v5")
+    result = _run(repo)
+    detail = [item for item in result["blockers"] if item["code"] == "PREVIOUS_VERSION_UNAVAILABLE"][0]
+    assert detail["detail"] == "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+
+
+def test_external_pt_digest_mismatch_blocks(tmp_path):
+    path = tmp_path / "ext.pt"
+    path.write_bytes(b"different-bytes")
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 pretrained_sha256="a" * 64, pretrained_size_bytes=len(b"different-bytes"),
+                 stored_path=str(path)),
+        _version(tmp_path, "v5", "5.0.0"),
+    ], "v5")
+    result = _run(repo)
+    detail = [item for item in result["blockers"] if item["code"] == "PREVIOUS_VERSION_UNAVAILABLE"][0]
+    assert detail["detail"] == "EXTERNAL_PT_DIGEST_MISMATCH"
+
+
+def test_external_pt_ready_flag_alone_is_not_enough(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0", model_origin="external_import",
+                 source_type="EXTERNAL_IMPORT", pretrained_ready=True,
+                 pretrained_sha256="", pretrained_size_bytes=0, stored_path=""),
+        _version(tmp_path, "v5", "5.0.0"),
+    ], "v5")
+    result = _run(repo)
+    detail = [item for item in result["blockers"] if item["code"] == "PREVIOUS_VERSION_UNAVAILABLE"][0]
+    assert detail["detail"] == "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+
+
+def test_index_display_number_never_fills_a_business_number(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "", version_no_source="index"),
+        _version(tmp_path, "v5", "5.0.0"),
+    ], "v5")
+    result = _run(repo)
+    assert "VERSION_NUMBER_INVALID" in _codes(result)
+
+
+def test_local_and_external_numbers_that_disagree_are_ambiguous(tmp_path):
+    repo, _ = _seed(tmp_path, [
+        _version(tmp_path, "v4", "4.0.0", external_version_no="4.1.0"),
+        _version(tmp_path, "v5", "5.0.0"),
+    ], "v5")
+    result = _run(repo)
+    assert "VERSION_NUMBER_AMBIGUOUS" in _codes(result)
+
+
+def test_discovery_mode_never_passes(tmp_path):
+    repo, _ = _seed(tmp_path, [_version(tmp_path, "v4", "4.0.0"), _version(tmp_path, "v5", "5.0.0")], "v5")
+    result = _run(repo, mode="discovery", expected_current_version_id="", target_version_id="")
+    assert result["preflight_passed"] is False
+    assert result["discovery_only"] is True
+
+
+def test_non_string_request_identity_is_invalid(tmp_path):
+    repo, _ = _seed(tmp_path, [_version(tmp_path, "v4", "4.0.0"), _version(tmp_path, "v5", "5.0.0")], "v5")
+    result = _run(repo, target_version_id=4)
+    assert "REQUEST_IDENTITY_INVALID" in _codes(result)
