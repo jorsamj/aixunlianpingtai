@@ -552,8 +552,11 @@ class PostgresRetirementStore:
             )
             return self._public(cursor.fetchone())
 
-    def reconcile_reservation(self, *, reservation_id: str, owner: str) -> dict[str, Any]:
-        now = self._now()
+    def reconcile_reservation(
+        self, *, reservation_id: str, owner: str, ttl_seconds: int = DEFAULT_LEASE_SECONDS,
+    ) -> dict[str, Any]:
+        if not owner.strip():
+            raise _conflict("RESERVATION_OWNER_REQUIRED", "核对预约必须绑定 Worker", reservation_id)
         with self._write() as cursor:
             cursor.execute(
                 "SELECT * FROM w5_algorithm.mutation_reservations "
@@ -563,7 +566,12 @@ class PostgresRetirementStore:
             row = cursor.fetchone()
             if row is None:
                 raise _conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
-            if str(row["state"]) != "EXPIRED_UNRESOLVED":
+            now = self._now()
+            expired_recovery = (
+                row["state"] == "RECONCILING"
+                and _parse_ts(_timestamp(row["expires_at"]), field="expires_at") <= _parse_ts(now, field="clock")
+            )
+            if row["state"] != "EXPIRED_UNRESOLVED" and not expired_recovery:
                 raise _conflict(
                     "RESERVATION_NOT_EXPIRED", "只有未收敛预约可以进入核对",
                     str(row["state"]),
@@ -572,9 +580,9 @@ class PostgresRetirementStore:
             # no longer release the reservation it lost.
             cursor.execute(
                 "UPDATE w5_algorithm.mutation_reservations "
-                "SET state='RECONCILING',owner=%s,token=%s,updated_at=%s "
+                "SET state='RECONCILING',owner=%s,token=%s,expires_at=%s,updated_at=%s "
                 "WHERE project_id=%s AND reservation_id=%s",
-                (str(owner), uuid.uuid4().hex, now, self.project_id, str(reservation_id)),
+                (owner, uuid.uuid4().hex, self._expiry(ttl_seconds), now, self.project_id, reservation_id),
             )
             cursor.execute(
                 "SELECT * FROM w5_algorithm.mutation_reservations WHERE reservation_id=%s",
@@ -658,6 +666,8 @@ class PostgresRetirementStore:
                 raise _conflict("RESERVATION_OWNER_MISMATCH", "预约由其他 Worker 持有", str(owner))
             if str(row["token"] or "") != str(token or ""):
                 raise _conflict("RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token))
+            if _parse_ts(_timestamp(row["expires_at"]), field="expires_at") <= _parse_ts(self._now(), field="clock"):
+                raise _conflict("RESERVATION_EXPIRED", "核对预约已过期", str(reservation_id))
             steps = list(row["steps"] or [])
             proofs = reservation_evidence(row, steps, evidence)
             missing = [

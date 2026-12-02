@@ -530,11 +530,14 @@ def test_admitted_postgres_effect_rechecks_live_lease_and_refuses_duplicate_send
         )
     assert expired.value.code == "RESERVATION_EXPIRED"
     store.expire_reservation(reservation_id=original["reservation_id"])
-    store.reconcile_reservation(reservation_id=original["reservation_id"], owner="recovery")
+    first_recovery = store.reconcile_reservation(reservation_id=original["reservation_id"], owner="recovery", ttl_seconds=1)
     retry = reserve("retry")
     with pytest.raises(PlatformError) as duplicate:
         store.record_delivery_effect(reservation={**retry, "version_id": "v1"}, effect_id="two", **request)
     assert duplicate.value.code == "RESERVATION_EFFECT_UNRESOLVED"
+    stamp = "2026-12-02T00:00:04+00:00"
+    second_recovery = store.reconcile_reservation(reservation_id=original["reservation_id"], owner="recovery-next")
+    assert first_recovery["token"] != second_recovery["token"]
 
 
 def test_cutover_admission_refuses_retirement_state(pg):

@@ -301,6 +301,29 @@ def test_expired_reservation_cannot_be_completed_by_its_old_token(store, clock):
     assert store.reservation_list(project_id="p", algorithm_id="a")[0]["state"] == "ACTIVE"
 
 
+def test_recovery_owner_is_fenced_after_reconciliation_lease_expires(store, clock):
+    reservation = store.reserve(
+        project_id="p", algorithm_id="a", writer="publication", kind="publication",
+        owner="original", steps=["publication"], ttl_seconds=1,
+    )
+    identity = {"project_id": "p", "reservation_id": reservation["reservation_id"]}
+    clock.advance(2)
+    store.expire_reservation(**identity)
+    recovery = store.reconcile_reservation(**identity, owner="recover-a", ttl_seconds=1)
+    with pytest.raises(PlatformError) as held:
+        store.reconcile_reservation(**identity, owner="recover-b")
+    assert held.value.code == "RESERVATION_NOT_EXPIRED"
+    clock.advance(2)
+    with pytest.raises(PlatformError) as expired:
+        store.release_reservation(
+            **identity, owner="recover-a", token=recovery["token"],
+            evidence={"publication": {"verdict": "done", "natural_key": "test"}},
+        )
+    assert expired.value.code == "RESERVATION_EXPIRED"
+    successor = store.reconcile_reservation(**identity, owner="recover-b")
+    assert successor["token"] != recovery["token"]
+
+
 def test_remote_send_authorization_survives_takeover_and_blocks_replay(store, clock):
     from platform_core.version_retirement_store import issue_delivery_evidence
 

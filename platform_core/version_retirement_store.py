@@ -725,22 +725,31 @@ class RetirementStore:
 
     def reconcile_reservation(
         self, *, project_id: str, reservation_id: str, owner: str,
+        ttl_seconds: int = DEFAULT_LEASE_SECONDS,
     ) -> dict[str, Any]:
-        now = self._now()
+        if not owner.strip():
+            raise self._conflict("RESERVATION_OWNER_REQUIRED", "核对预约必须绑定 Worker", reservation_id)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                cursor = connection.execute(
-                    "UPDATE mutation_reservations SET state='RECONCILING', owner=?, token=?,"
-                    " updated_at=? WHERE project_id=? AND reservation_id=?"
-                    " AND state='EXPIRED_UNRESOLVED'",
-                    (str(owner), uuid.uuid4().hex, now, str(project_id), str(reservation_id)),
+                now = self._now()
+                row = connection.execute(
+                    "SELECT state, expires_at FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
+                    (project_id, reservation_id),
+                ).fetchone()
+                expired_recovery = (
+                    row is not None and row["state"] == "RECONCILING"
+                    and _parse_ts(str(row["expires_at"]), field="expires_at") <= _parse_ts(now, field="clock")
                 )
-                if cursor.rowcount != 1:
+                if row is None or (row["state"] != "EXPIRED_UNRESOLVED" and not expired_recovery):
                     raise self._conflict(
-                        "RESERVATION_NOT_EXPIRED", "只有未收敛预约可以进入核对",
-                        str(reservation_id),
+                        "RESERVATION_NOT_EXPIRED", "只有未收敛预约可以进入核对", str(reservation_id),
                     )
+                connection.execute(
+                    "UPDATE mutation_reservations SET state='RECONCILING', owner=?, token=?,"
+                    " expires_at=?, updated_at=? WHERE project_id=? AND reservation_id=?",
+                    (owner, uuid.uuid4().hex, self._expiry(ttl_seconds), now, project_id, reservation_id),
+                )
                 # Reconciliation rotates ownership *and* the token: the previous
                 # worker can no longer release the reservation it lost.
                 updated = connection.execute(
@@ -847,6 +856,8 @@ class RetirementStore:
                     raise self._conflict(
                         "RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token),
                     )
+                if _parse_ts(str(row["expires_at"]), field="expires_at") <= _parse_ts(self._now(), field="clock"):
+                    raise self._conflict("RESERVATION_EXPIRED", "核对预约已过期", str(reservation_id))
                 steps = list(json.loads(row["steps_json"] or "[]"))
                 proofs = reservation_evidence(row, steps, evidence)
                 missing = [
