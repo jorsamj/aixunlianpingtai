@@ -452,10 +452,16 @@ def retirement_preflight(
         except Exception as error:
             evidence_complete = False
             blockers.append(_blocker("REFERENCE_EVIDENCE_UNAVAILABLE", "引用证据查询失败", str(error)[:200]))
-        if references:
+        unknown_references = [item for item in references if item.get("kind") == "REFERENCE_IDENTITY_UNKNOWN"]
+        if unknown_references:
+            evidence_complete = False
+            blockers.append(_blocker("REFERENCE_IDENTITY_UNKNOWN", "部分活动引用身份无法核对",
+                                     ",".join(str(item.get("id") or "") for item in unknown_references[:5])))
+        confirmed_references = [item for item in references if item.get("kind") != "REFERENCE_IDENTITY_UNKNOWN"]
+        if confirmed_references:
             blockers.append(_blocker(
                 "VERSION_IN_USE", "版本仍被活动业务引用",
-                ",".join(str(item.get("reason") or item.get("id") or "") for item in references[:5]),
+                ",".join(str(item.get("reason") or item.get("id") or "") for item in confirmed_references[:5]),
             ))
         try:
             publication = dependencies.read_publication(str(project_id), str(algorithm_id), retired_id)
@@ -492,11 +498,9 @@ def retirement_preflight(
         str((retirement_row or {}).get("source_type") or ""),
         str((retirement_row or {}).get("model_origin") or ""),
     ]).upper()
-    external_retirement = bool(
-        (retirement_row or {}).get("external_version_id") or "EXTERNAL" in provider_text
-    )
     publication_external = str((publication or {}).get("external_algo_version_id") or "").strip()
     version_external = str((retirement_row or {}).get("external_version_id") or "").strip()
+    external_retirement = bool(publication_external or version_external or "EXTERNAL" in provider_text)
     external_state = "NOT_APPLICABLE"
     external_source = ""
     if external_retirement:

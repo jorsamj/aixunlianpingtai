@@ -658,12 +658,15 @@ ON model_artifacts(storage_status, updated_at);
 
 
 class ModelArtifactRepository:
-    def __init__(self, data_dir: str | Path):
+    def __init__(self, data_dir: str | Path, *, read_only: bool = False):
         self.root = Path(data_dir) / "model_artifacts"
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
         self.db_path = self.root / "artifacts.sqlite3"
         self.config_path = self.root / "config.json"
         self.lock = FileLock(str(self.root / ".config.lock"), timeout=30)
+        if read_only:
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as database:
             database.executescript(_SCHEMA)
             self._migrate_schema(database)
@@ -720,6 +723,10 @@ class ModelArtifactRepository:
         )
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            database = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5, isolation_level=None)
+            database.row_factory = sqlite3.Row
+            return database
         database = sqlite3.connect(self.db_path, timeout=5, isolation_level=None)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA journal_mode=WAL")
@@ -2610,11 +2617,30 @@ class ModelArtifactService:
                 # is purging this version. Never recreate a canonical row after
                 # the version delivery lifecycle has retired it.
                 return []
-            rows: list[dict[str, Any]] = []
-            for item in self.discover_version_artifacts(project_id, algorithm, version):
-                if str(item.get("conversion_job_id") or "") != conversion_job_id:
-                    continue
-                rows.append(self.repository.upsert(item))
+            matches = [item for item in self.discover_version_artifacts(project_id, algorithm, version)
+                       if str(item.get("conversion_job_id") or "") == conversion_job_id]
+            if not matches:
+                return []
+            if model_delivery_is_reserved(self.data_dir, project_id, algorithm_id, version_id):
+                return [self.repository.upsert(item) for item in matches]
+            from .version_retirement_store import issue_delivery_evidence
+
+            store, scope = open_retirement_mutation_store(self.algorithms_file(project_id))
+            reservation = store.reserve(
+                **scope, algorithm_id=algorithm_id, version_id=version_id, writer="conversion_archive",
+                kind="conversion_archive", owner=conversion_job_id, steps=["artifacts"],
+            )
+            with model_delivery_reservation(self.data_dir, project_id, algorithm_id, version_id, reservation):
+                rows = [self.repository.upsert(item) for item in matches]
+            persisted = [self.repository.get(row["artifact_id"]) for row in rows]
+            if all(row and row["conversion_job_id"] == conversion_job_id and row["sha256"] == original["sha256"]
+                   and (row["project_id"], row["algorithm_id"], row["version_id"]) == (project_id, algorithm_id, version_id)
+                   for row, original in zip(persisted, rows)):
+                proof = {"verdict": "done", "natural_key": conversion_job_id, "project_id": project_id,
+                         "algorithm_id": algorithm_id, "version_id": version_id,
+                         "artifact_ids": [row["artifact_id"] for row in rows]}
+                store.complete_reservation(**scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                                           evidence=issue_delivery_evidence(reservation, {"artifacts": proof}))
             return rows
 
     def ingest_version(self, project_id: str, algorithm: Mapping[str, Any], version: Mapping[str, Any]) -> dict[str, int]:

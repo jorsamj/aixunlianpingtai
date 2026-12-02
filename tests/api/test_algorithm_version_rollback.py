@@ -90,6 +90,41 @@ def test_version_reference_fence_rechecks_live_version_and_current_truth(
     assert retired.value.code == "ALGORITHM_VERSION_REFERENCE_RETIRED"
 
 
+def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardware_parent(client, seeded_project):
+    from platform_core.task_runtime import TaskKind, TaskRecord
+    from platform_core.version_retirement_service import prepare_from_confirmed_preflight
+
+    project_id, _ = seeded_project
+    algorithm = _create_algorithm(client, project_id)
+    algorithm_id = algorithm["id"]
+    _seed_versions(project_id, algorithm_id)
+    tasks, artifacts = app_module.shared_task_repository(), app_module.shared_task_artifacts()
+
+    def put(task_id, kind, body):
+        artifacts.atomic_write_json(task_id, "request.json", body)
+        tasks.create(TaskRecord.new(task_id, project_id, kind, "request.json", "fixture"))
+
+    put("known-unbound-conversion", TaskKind.MODEL_CONVERSION, {"source_id": "model::standalone.pt"})
+    put("unknown-active-training", TaskKind.TRAINING, {})
+    put("unknown-active-conversion", TaskKind.MODEL_CONVERSION, {})
+    put("isolated-board-parent", TaskKind.DEPLOYMENT_TEST, {"hardware_request": {"algorithm_id": algorithm_id, "version_id": "v5"}})
+    tasks.request_cancel("isolated-board-parent")
+    put("isolated-board-prepare", TaskKind.DEPLOYMENT_PREPARE, {"parent_task_id": "isolated-board-parent"})
+
+    service = app_module._algorithm_catalog_service()
+    result = service.version_retirement_preflight(project_id, algorithm_id, action="rollback",
+                                                 expected_current_version_id="v5", target_version_id="v3")
+    references = {row["id"]: row["kind"] for row in result["active_references"]}
+    assert references == {"unknown-active-training": "REFERENCE_IDENTITY_UNKNOWN",
+                          "unknown-active-conversion": "REFERENCE_IDENTITY_UNKNOWN",
+                          "isolated-board-prepare": "DEPLOYMENT_TEST"}
+    assert {row["code"] for row in result["blockers"]} >= {"VERSION_IN_USE", "REFERENCE_IDENTITY_UNKNOWN", "CACHE_EVIDENCE_UNAVAILABLE"}
+    assert not result["preflight_passed"] and not result["evidence_complete"]
+    with pytest.raises(app_module.PlatformError):
+        prepare_from_confirmed_preflight(service.dependencies.repository(project_id).store,
+                                         preflight=result, operator="fixture", lease_owner="fixture")
+
+
 def test_algorithm_list_projects_legacy_current_version_without_persisting_it(client, seeded_project):
     project_id, _ = seeded_project
     algorithm = _create_algorithm(client, project_id)

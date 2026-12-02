@@ -589,6 +589,11 @@ def test_conversion_validation_promotes_on_same_canonical_artifact_identity(tmp_
     assert len(refreshed) == 1
     promoted = refreshed[0]
     assert promoted["artifact_id"] == first_row["artifact_id"]
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    store, scope = open_retirement_mutation_store(_algorithms_file(tmp_path, "p1"))
+    archives = [row for row in store.reservation_list(**scope, algorithm_id="local-a1") if row["kind"] == "conversion_archive"]
+    assert len(archives) == 1 and archives[0]["state"] == "RELEASED"
+    assert archives[0]["evidence_json"]["artifacts"]["artifact_ids"] == [promoted["artifact_id"]]
     assert promoted["sha256"] == first_row["sha256"]
     assert promoted["storage_status"] == "UPLOADED"
     assert promoted["object_key"] == "immutable/rknn/model.rknn"

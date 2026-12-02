@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from fastapi import HTTPException
 from platform_core.algorithms import algorithm_store_revision, delete_algorithm_version, project_current_version, resolve_current_version_id, rollback_algorithm_version, retry_algorithm_version_cleanup, create_algorithm as create_algorithm_asset, list_algorithms as list_algorithm_assets, update_algorithm as update_algorithm_asset, update_algorithm_version
 from platform_core.errors import PlatformError
-from platform_core.model_artifacts import ModelArtifactService, model_delivery_version_fence
+from platform_core.model_artifacts import ModelArtifactRepository, ModelArtifactService, model_delivery_version_fence
 from platform_core.storage import StorageProviderFactory, StorageType
 from platform_core.task_runtime import TaskKind, TaskStatus
 from platform_core.external_algorithm_platform import assert_algorithm_mutable
@@ -414,6 +414,7 @@ class AlgorithmCatalogService:
                     task_job.get("asset_algorithm_id")
                     or task_job.get("algorithm_asset_id")
                     or (request or {}).get("algorithm_asset_id")
+                    or (request or {}).get("asset_algorithm_id")
                     or ""
                 )
                 referenced_versions = {
@@ -423,8 +424,8 @@ class AlgorithmCatalogService:
                 }
                 if task_algorithm_id == algorithm_id and (not referenced_versions or version_id in referenced_versions):
                     add(task.kind.value, task.task_id, f"算法仍有活动训练任务 {task.task_id}")
-                elif not task_algorithm_id and task.kind is TaskKind.TRAINING_PREPARE:
-                    add("TRAINING_PREPARE", task.task_id, f"活动训练准备任务 {task.task_id} 缺少算法身份")
+                elif not task_algorithm_id:
+                    add("REFERENCE_IDENTITY_UNKNOWN", task.task_id, f"活动训练任务 {task.task_id} 缺少算法身份")
             elif task.kind is TaskKind.MODEL_CONVERSION:
                 request = request or {}
                 source_algorithm = str(request.get("algorithm_id") or "")
@@ -437,22 +438,31 @@ class AlgorithmCatalogService:
                 if request.get("execution_mode") == "numeric_verification":
                     source_job_id = str(request.get("conversion_job_id") or "")
                     if not source_job_id:
-                        add("MODEL_CONVERSION", task.task_id, f"活动数值验证任务 {task.task_id} 缺少来源身份")
+                        add("REFERENCE_IDENTITY_UNKNOWN", task.task_id, f"活动数值验证任务 {task.task_id} 缺少来源身份")
                         continue
                 job = self.dependencies.read_json(self.dependencies.deployment_job_dir(project_id, source_job_id) / "job.json", {})
                 if self._deploy_job_references_version(job, algorithm_id, version_id):
                     add("MODEL_CONVERSION", task.task_id, f"该版本仍有活动模型转换任务 {task.task_id}")
-                elif source_job_id != task.task_id and not job:
-                    add("MODEL_CONVERSION", task.task_id, f"无法核对活动数值验证任务 {task.task_id} 的来源")
+                else:
+                    stored_algorithm, stored_version = self._deploy_job_version_identity(job)
+                    source = job.get("source_meta") or {}
+                    source_id = str(job.get("source_id") or (request.get("source_id") if source_job_id == task.task_id else "") or "")
+                    non_version = source_id.startswith("model::") and bool(source_id.removeprefix("model::"))
+                    non_version = non_version and not (source_algorithm or source_version or source.get("algorithm_id") or source.get("version_id"))
+                    if not (stored_algorithm and stored_version) and not non_version:
+                        add("REFERENCE_IDENTITY_UNKNOWN", task.task_id, f"无法核对活动转换任务 {task.task_id} 的来源")
             elif task.kind in {TaskKind.DEPLOYMENT_TEST, TaskKind.DEPLOYMENT_PREPARE}:
                 identity = ((request or {}).get("model_identity") or (request or {}).get("hardware_request")
                             or (request or {}).get("retirement_admission") or {})
                 if task.kind is TaskKind.DEPLOYMENT_PREPARE:
                     parent_id = (request or {}).get("parent_task_id")
                     parent = self.dependencies.task_repository().get(parent_id) if parent_id else None
-                    if parent and parent.project_id == project_id:
-                        parent_request = self.dependencies.task_artifacts().read_json(parent.task_id, parent.payload_ref, default={})
-                        identity = parent_request.get("model_identity") or {}
+                    if parent is None or parent.project_id != project_id or parent.kind is not TaskKind.DEPLOYMENT_TEST:
+                        add("REFERENCE_IDENTITY_UNKNOWN", task.task_id, f"无法核对活动部署准备任务 {task.task_id} 的父任务")
+                        continue
+                    request = self.dependencies.task_artifacts().read_json(parent.task_id, parent.payload_ref, default={})
+                    identity = ((request or {}).get("model_identity") or (request or {}).get("hardware_request")
+                                or (request or {}).get("retirement_admission") or {})
                 if identity.get("algorithm_id") == algorithm_id and identity.get("version_id") == version_id:
                     add("DEPLOYMENT_TEST", task.task_id, f"该版本仍有活动检测或准备任务 {task.task_id}")
                     continue
@@ -527,6 +537,37 @@ class AlgorithmCatalogService:
             if self._deploy_job_references_version(job, algorithm_id, version_id):
                 add("MODEL_CONVERSION", str(job.get("id") or job_file.parent.name), f"该版本仍有活动模型转换任务 {job.get('id') or job_file.parent.name}")
         return references
+
+    def version_retirement_preflight(self, project_id: str, algorithm_id: str, **selection):
+        """Collect known formal evidence and retain explicit blockers for missing owners."""
+        from .algorithm_repository import open_retirement_mutation_store
+        from .version_retirement_preflight import PreflightDependencies, retirement_preflight
+
+        self.dependencies.get_project(project_id)
+        catalog = self.dependencies.repository(project_id)
+        store, scope = open_retirement_mutation_store(self.dependencies.algorithms_file(project_id))
+        artifacts = ModelArtifactRepository(self.dependencies.data_dir(), read_only=True)
+        publications = ExternalPublicationRepository(self.dependencies.data_dir(), read_only=True)
+
+        def list_artifacts(pid, aid, vid):
+            rows = artifacts.list(project_id=pid, algorithm_id=aid, version_id=vid, limit=500)
+            if len(rows) == 500:
+                raise ValueError("版本制品超过本次可完整核验的上限")
+            return rows
+
+        def incomplete(_pid, aid):
+            operation = store.active_operation(**scope, algorithm_id=aid)
+            return [operation] if operation else []
+
+        sources = PreflightDependencies(
+            read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=list_artifacts,
+            active_references=lambda algorithm, version: self._algorithm_version_active_references(project_id, algorithm, version),
+            read_publication=publications.publication, now=self.dependencies.now_iso,
+            list_incomplete_retirements=incomplete,
+            read_algorithm_revision=lambda _pid, aid: catalog.algorithm_revision(aid),
+            read_reservation_watermark=lambda _pid, aid: store.reservation_watermark(**scope, algorithm_id=aid),
+        )
+        return retirement_preflight(dependencies=sources, project_id=project_id, algorithm_id=algorithm_id, **selection)
 
     def _cleanup_algorithm_version_artifacts(self,
         project_id: str,
