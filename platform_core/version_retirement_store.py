@@ -558,6 +558,68 @@ class RetirementStore:
                 raise
         return self._public(updated)
 
+    def complete_reservation(
+        self, *, project_id: str, reservation_id: str, token: str,
+        evidence: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Normal completion: ACTIVE -> RELEASED, only with per-step proof.
+
+        The worker that declared the steps must prove every one of them
+        (``done`` or ``not_applied`` with the bound natural key) in the same
+        transaction that releases the reservation. A caller cannot simply claim
+        completion, and a failed write leaves the reservation ACTIVE so PREPARED
+        stays blocked until a reconciler converges it.
+        """
+        now = self._now()
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM mutation_reservations"
+                    " WHERE project_id=? AND reservation_id=?",
+                    (str(project_id), str(reservation_id)),
+                ).fetchone()
+                if row is None:
+                    raise self._conflict(
+                        "RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id),
+                    )
+                if str(row["state"]) != "ACTIVE":
+                    raise self._conflict(
+                        "RESERVATION_NOT_ACTIVE", "只有活动预约可以完成", str(row["state"]),
+                    )
+                if not str(token or "") or str(row["token"]) != str(token):
+                    raise self._conflict(
+                        "RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token),
+                    )
+                steps = list(json.loads(row["steps_json"] or "[]"))
+                proofs = dict(evidence or {})
+                missing = [
+                    step for step in steps
+                    if not isinstance(proofs.get(step), Mapping)
+                    or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
+                    or not str(proofs.get(step, {}).get("natural_key") or "").strip()
+                ]
+                if missing:
+                    raise self._conflict(
+                        "RESERVATION_EVIDENCE_INCOMPLETE", "仍有步骤未提供可核验证据",
+                        ",".join(missing[:5]),
+                    )
+                connection.execute(
+                    "UPDATE mutation_reservations SET state='RELEASED', evidence_json=?,"
+                    " updated_at=? WHERE project_id=? AND reservation_id=?",
+                    (json.dumps(proofs, ensure_ascii=False), now,
+                     str(project_id), str(reservation_id)),
+                )
+                updated = connection.execute(
+                    "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
+                    (str(project_id), str(reservation_id)),
+                ).fetchone()
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return self._public(updated)
+
     def release_reservation(
         self, *, project_id: str, reservation_id: str, evidence: Mapping[str, Any],
         owner: str = "", token: str = "",

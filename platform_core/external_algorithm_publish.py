@@ -702,6 +702,52 @@ class ExternalPublicationRepository:
                 409,
             )
 
+    def _retirement_store(self, project_id: str):
+        path = self._authority_db_path(project_id)
+        if not path.is_file():
+            return None
+        from .version_retirement_store import RetirementStore
+
+        store = RetirementStore(path)
+        store.ensure_ready()
+        return store
+
+    def _reserve_publication(self, project_id: str, algorithm_id: str):
+        """Trusted reservation before the publication write.
+
+        Returns ``None`` when the project has no authority database (the
+        publication store is then used on its own); a live retirement gate makes
+        ``reserve`` raise RETIREMENT_IN_PROGRESS, so the publish never writes
+        beside an in-flight retirement.
+        """
+        store = self._retirement_store(project_id)
+        if store is None:
+            return None
+        return store.reserve(
+            project_id=str(project_id), algorithm_id=str(algorithm_id),
+            writer="publication", kind="publication",
+            steps=["publication"], owner="publisher",
+        )
+
+    def _complete_publication_reservation(
+        self, project_id: str, reservation, publication_key: str,
+    ) -> None:
+        if not reservation:
+            return
+        store = self._retirement_store(project_id)
+        if store is None:
+            return
+        store.complete_reservation(
+            project_id=str(project_id),
+            reservation_id=str(reservation["reservation_id"]),
+            token=str(reservation["token"]),
+            evidence={
+                "publication": {
+                    "verdict": "done", "natural_key": str(publication_key),
+                }
+            },
+        )
+
     def ensure_publication(
         self,
         *,
@@ -720,6 +766,9 @@ class ExternalPublicationRepository:
         key = str(existing.get("publication_key") or "") if existing else self.publication_key(
             project_id, algorithm_id, version_id, provider=provider_id,
         )
+        # The trusted reservation is taken before the write, so an in-flight
+        # retirement (PREPARED gate) refuses the publish instead of racing it.
+        reservation = self._reserve_publication(project_id, algorithm_id)
         stamp = utc_now()
         legacy_remote_id = (
             str(version.get("external_algo_version_id") or "").strip()
@@ -750,6 +799,7 @@ class ExternalPublicationRepository:
                     str(version.get("version_no") or ""), legacy_remote_id, legacy_status, stamp, stamp,
                 ),
             )
+        self._complete_publication_reservation(project_id, reservation, key)
         current = self.publication(project_id, algorithm_id, version_id, provider=provider_id) or {}
         canonical_remote_id = str(current.get("external_algo_version_id") or "").strip()
         if legacy_remote_id and canonical_remote_id and legacy_remote_id != canonical_remote_id:
