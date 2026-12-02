@@ -162,6 +162,36 @@ def authoritative_previous_version_id(
     return max(below, key=lambda item: item[0])[1]
 
 
+def require_retirement_target(
+    versions: Sequence[Mapping[str, Any]], current: str, action: str,
+    retirement_version_id: str, target_version_id: str,
+) -> None:
+    version_ids = {str(version["id"]) for version in versions}
+    if not current or current not in version_ids or retirement_version_id not in version_ids:
+        raise _conflict("RETIREMENT_PLAN_STALE", "当前版本或退役版本不存在", retirement_version_id)
+    if action in ("delete_version", "delete"):
+        if retirement_version_id == current:
+            raise _conflict(
+                "ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本",
+                retirement_version_id,
+            )
+        if target_version_id:
+            raise _conflict("RETIREMENT_PLAN_STALE", "历史版本删除不能切换当前版本", target_version_id)
+        return
+    if action != "rollback":
+        raise _conflict("RETIREMENT_ACTION_INVALID", "退役动作非法", action)
+    if retirement_version_id != current:
+        raise _conflict("RETIREMENT_PLAN_STALE", "预检计划退役的不是当前版本", retirement_version_id)
+    previous = authoritative_previous_version_id(versions, current)
+    if not previous:
+        raise _conflict("NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本", current)
+    if target_version_id != previous:
+        raise _conflict(
+            "CROSS_VERSION_ROLLBACK_FORBIDDEN", "只允许回退到上一相邻存续版本",
+            f"target={target_version_id}; allowed={previous}",
+        )
+
+
 def retirement_tombstone(
     connection: sqlite3.Connection, *, project_id: str, algorithm_id: str, version_id: str,
 ) -> dict[str, Any] | None:
@@ -266,20 +296,10 @@ def prepare_retirement(
     )
     version_names = [description[0] for description in version_cursor.description]
     versions = [dict(zip(version_names, row)) for row in version_cursor.fetchall()]
-    previous = authoritative_previous_version_id(versions, persisted_current)
-    if not previous:
-        raise _conflict("NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本", persisted_current)
-    if str(operation["action"]) == "rollback":
-        if str(operation["retirement_version_id"]) != persisted_current:
-            raise _conflict(
-                "RETIREMENT_PLAN_STALE", "预检计划退役的不是当前版本",
-                str(operation["retirement_version_id"]),
-            )
-        if str(operation["target_version_id"] or "") != previous:
-            raise _conflict(
-                "CROSS_VERSION_ROLLBACK_FORBIDDEN", "只允许回退到上一相邻存续版本",
-                f"target={operation['target_version_id']}; allowed={previous}",
-            )
+    require_retirement_target(
+        versions, persisted_current, str(operation["action"]),
+        str(operation["retirement_version_id"]), str(operation["target_version_id"] or ""),
+    )
 
     connection.execute(
         "UPDATE version_retirements SET stage='PREPARED', gate_state='RETIRING',"

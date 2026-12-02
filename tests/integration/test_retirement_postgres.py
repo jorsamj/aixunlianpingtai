@@ -356,6 +356,19 @@ def test_advance_rejects_unprepared_admission_and_send_rearm(pg):
     )
     assert unknown["gate_state"] == "RETIRING"
 
+def test_postgres_prepared_rejects_a_cross_version_target(pg):
+    store = PostgresRetirementStore(_repository(pg, "retire-cross-version"))
+    operation = _preflight(store, _request(store, target_version_id="v1"))
+    with pytest.raises(PlatformError) as target:
+        store.prepare(
+            algorithm_id="a1", operation_id=operation["operation_id"],
+            lease_owner="worker-1", fence_token="token-1",
+        )
+    assert target.value.code == "CROSS_VERSION_ROLLBACK_FORBIDDEN"
+    assert store.get_operation(operation_id=operation["operation_id"])["stage"] == "PREFLIGHTED"
+    assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
+
+
 def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,

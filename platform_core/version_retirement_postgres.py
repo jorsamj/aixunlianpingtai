@@ -318,6 +318,17 @@ class PostgresRetirementStore:
                 "MUTATION_RESERVATION_ACTIVE", "存在未收敛的写入预约",
                 f"{blocking['reservation_id']}:{blocking['state']}",
             )
+        from .algorithm_retirement_bridge import require_retirement_target
+
+        cursor.execute(
+            "SELECT id,version_no FROM w5_algorithm.algorithm_version "
+            "WHERE project_id=%s AND algorithm_id=%s",
+            (self.project_id, str(algorithm_id)),
+        )
+        require_retirement_target(
+            cursor.fetchall(), persisted_current, str(row["action"]),
+            str(row["retirement_version_id"]), str(row["target_version_id"] or ""),
+        )
         cursor.execute(
             "UPDATE w5_algorithm.version_retirements SET stage='PREPARED',"
             "gate_state='RETIRING',fence_token=%s,lease_owner=%s,"

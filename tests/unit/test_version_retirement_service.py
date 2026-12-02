@@ -163,8 +163,10 @@ def test_cross_version_target_is_refused_even_if_the_evidence_claims_it(tmp_path
     with pytest.raises(PlatformError) as failure:
         prepare_from_confirmed_preflight(
             store, preflight=tampered, operator="ops", lease_owner="worker-1",
+            now="2026-12-02T00:00:10+00:00",
         )
     assert failure.value.code == "CROSS_VERSION_ROLLBACK_FORBIDDEN"
+    assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None
 
 
 def test_operation_id_is_idempotent_and_a_second_retirement_is_refused(tmp_path: Path):
@@ -270,3 +272,19 @@ def test_expired_preflight_cannot_create_an_operation(tmp_path: Path):
         )
     assert expired.value.code == "RETIREMENT_PREFLIGHT_EXPIRED"
     assert RetirementStore(store.db_path).active_operation(project_id=store.project_id, algorithm_id="a") is None
+
+
+def test_non_current_deletion_does_not_require_a_previous_version(tmp_path: Path):
+    store = _store(tmp_path, current="v1")
+    preflight = _preflight(
+        store, action="delete_version", retirement_version_id="v2",
+        expected_current_version_id="v1", target_version_id="",
+    )
+    assert preflight["preflight_passed"] is True, preflight["blockers"]
+    result = prepare_from_confirmed_preflight(
+        store, preflight=preflight, operator="ops", lease_owner="worker-1",
+        now="2026-12-02T00:00:10+00:00",
+    )
+    assert result["operation"]["action"] == "delete_version"
+    assert result["tombstone"]["version_id"] == "v2"
+    assert store.read_one("a")["current_version_id"] == "v1"

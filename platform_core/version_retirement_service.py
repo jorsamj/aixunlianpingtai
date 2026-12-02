@@ -29,7 +29,6 @@ from datetime import timedelta
 from typing import Any, Mapping
 
 from .algorithm_retirement_bridge import (
-    authoritative_previous_version_id,
     prepare_retirement,
     retirement_tombstone,
 )
@@ -38,7 +37,7 @@ from .errors import PlatformError
 from .version_retirement_store import _normalize, _parse_ts, utc_now
 
 CONTRACT = "algorithm-retirement-prepare-v1"
-ACTIONS = ("rollback", "delete")
+ACTIONS = ("rollback", "delete_version")
 PREFLIGHT_VALIDITY = timedelta(minutes=5)
 
 
@@ -175,37 +174,9 @@ def prepare_from_confirmed_preflight(
             retirement_version_id = str(preflight.get("retirement_version_id") or "")
             if not retirement_version_id:
                 raise _conflict("RETIREMENT_PLAN_STALE", "预检未确定退役版本", "")
-            requested_target = str(preflight.get("requested_target_version_id") or "")
-            if action == "rollback":
-                if retirement_version_id != persisted_current:
-                    raise _conflict(
-                        "RETIREMENT_PLAN_STALE", "回退必须退役当前版本",
-                        retirement_version_id,
-                    )
-                version_rows = connection.execute(
-                    "SELECT id, version_no FROM algorithm_versions WHERE algorithm_id=?",
-                    (algorithm_id,),
-                ).fetchall()
-                previous = authoritative_previous_version_id(
-                    [dict(row) for row in version_rows], persisted_current,
-                )
-                if not previous:
-                    raise _conflict(
-                        "NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本", persisted_current,
-                    )
-                if requested_target != previous:
-                    raise _conflict(
-                        "CROSS_VERSION_ROLLBACK_FORBIDDEN", "只允许回退到上一相邻存续版本",
-                        f"target={requested_target}; allowed={previous}",
-                    )
-                target_version_id = previous
-            else:
-                if retirement_version_id == persisted_current:
-                    raise _conflict(
-                        "ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本",
-                        retirement_version_id,
-                    )
-                target_version_id = ""
+            target_version_id = (
+                str(preflight.get("requested_target_version_id") or "") if action == "rollback" else ""
+            )
 
             plan = {
                 "contract": CONTRACT,
@@ -324,7 +295,6 @@ def prepare_from_confirmed_preflight_postgres(
     now: str | None = None,
 ) -> dict[str, Any]:
     """The same single entry, inside one admitted PostgreSQL transaction."""
-    from .algorithm_retirement_bridge import authoritative_previous_version_id
     from .version_retirement_store import _normalize, _parse_ts, utc_now
 
     project_id = str(retirement_store.project_id)
@@ -378,33 +348,9 @@ def prepare_from_confirmed_preflight_postgres(
         retirement_version_id = str(preflight.get("retirement_version_id") or "")
         if not retirement_version_id:
             raise _conflict("RETIREMENT_PLAN_STALE", "预检未确定退役版本", "")
-        requested_target = str(preflight.get("requested_target_version_id") or "")
-        if action == "rollback":
-            if retirement_version_id != persisted_current:
-                raise _conflict("RETIREMENT_PLAN_STALE", "回退必须退役当前版本", retirement_version_id)
-            cursor.execute(
-                "SELECT id,version_no FROM w5_algorithm.algorithm_version"
-                " WHERE project_id=%s AND algorithm_id=%s",
-                (project_id, algorithm_id),
-            )
-            previous = authoritative_previous_version_id(
-                [dict(row) for row in cursor.fetchall()], persisted_current,
-            )
-            if not previous:
-                raise _conflict("NO_PREVIOUS_VERSION", "没有可回退的上一相邻版本", persisted_current)
-            if requested_target != previous:
-                raise _conflict(
-                    "CROSS_VERSION_ROLLBACK_FORBIDDEN", "只允许回退到上一相邻存续版本",
-                    f"target={requested_target}; allowed={previous}",
-                )
-            target_version_id = previous
-        else:
-            if retirement_version_id == persisted_current:
-                raise _conflict(
-                    "ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本",
-                    retirement_version_id,
-                )
-            target_version_id = ""
+        target_version_id = (
+            str(preflight.get("requested_target_version_id") or "") if action == "rollback" else ""
+        )
 
         plan = {
             "contract": CONTRACT,
