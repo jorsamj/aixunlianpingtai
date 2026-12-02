@@ -1583,7 +1583,27 @@ class AlgorithmSqlStore:
             payload.pop(key, None)
         return payload
 
+    def _refuse_retired_identity(self, conn: sqlite3.Connection, algorithm_id: str) -> None:
+        """A retired stable identity is never reused, by any insert path."""
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM version_retirement_tombstones"
+                " WHERE project_id=? AND algorithm_id=? LIMIT 1",
+                (self.project_id, str(algorithm_id)),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return
+        if row is not None:
+            raise PlatformError(
+                "ALGORITHM_IDENTITY_RETIRED",
+                "算法身份已退役，禁止重新创建",
+                str(algorithm_id),
+                "退役身份不会被复用；请使用新的稳定身份。",
+                409,
+            )
+
     def _insert_algorithm_conn(self, conn: sqlite3.Connection, item: Mapping[str, Any], sort_index: int) -> None:
+        self._refuse_retired_identity(conn, str(item.get("id")))
         conn.execute(
             """INSERT INTO algorithms (id,project_id,name,remark,industry,algorithm_type,current_version_id,source_type,provider_type,external_product_id,external_product_code,external_category_id,external_analysis_id,external_active,master_data_readonly,external_last_synced_at,created_at,updated_at,sort_index,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(item.get("id")), self.project_id, str(item.get("name") or ""), str(item.get("remark") or ""), str(item.get("industry") or ""), str(item.get("algorithm_type") or ""), self._nullable_text(item.get("current_version_id")), self._nullable_text(item.get("source_type")), self._nullable_text(item.get("provider_type")), self._nullable_text(item.get("external_product_id")), self._nullable_text(item.get("external_product_code")), self._nullable_text(item.get("external_category_id")), self._nullable_text(item.get("external_analysis_id")), self._nullable_bool(item.get("external_active")), self._nullable_bool(item.get("master_data_readonly")), self._nullable_text(item.get("external_last_synced_at")), self._nullable_text(item.get("created_at")), self._nullable_text(item.get("updated_at")), int(sort_index), self._dumps(self._algorithm_payload(item))),
@@ -2126,6 +2146,9 @@ class AlgorithmSqlStore:
         conn.execute("DELETE FROM algorithm_external_analyses")
         conn.execute("DELETE FROM algorithm_versions")
         conn.execute("DELETE FROM algorithms WHERE project_id=?", (self.project_id,))
+
+        for item in rows:
+            self._refuse_retired_identity(conn, str(item["id"]))
 
         version_ids: set[str] = set()
         for index, item in enumerate(rows):

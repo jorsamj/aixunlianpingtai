@@ -1529,7 +1529,24 @@ class PostgresAlgorithmRepository:
             payload.pop(key, None)
         return payload
 
+    def _refuse_retired_identity(self, cursor, algorithm_id: str) -> None:
+        """A retired stable identity is never reused, by any insert path."""
+        cursor.execute(
+            "SELECT 1 FROM w5_algorithm.version_retirement_tombstones"
+            " WHERE project_id=%s AND algorithm_id=%s LIMIT 1",
+            (self.project_id, str(algorithm_id)),
+        )
+        if cursor.fetchone() is not None:
+            raise PlatformError(
+                "ALGORITHM_IDENTITY_RETIRED",
+                "算法身份已退役，禁止重新创建",
+                str(algorithm_id),
+                "退役身份不会被复用；请使用新的稳定身份。",
+                409,
+            )
+
     def _insert_algorithm(self, cursor, item: Mapping[str, Any], sort_index: int) -> None:
+        self._refuse_retired_identity(cursor, str(item.get("id")))
         cursor.execute(
             "INSERT INTO w5_algorithm.algorithm (id,project_id,name,remark,industry,"
             "algorithm_type,current_version_id,source_type,provider_type,external_product_id,"
@@ -1802,6 +1819,7 @@ class PostgresAlgorithmRepository:
     def _insert_algorithm_row(
         self, cursor, item: Mapping[str, Any], payload: Mapping[str, Any], sort_index: int
     ) -> None:
+        self._refuse_retired_identity(cursor, str(item["id"]))
         cursor.execute(
             "INSERT INTO w5_algorithm.algorithm (id,project_id,name,remark,industry,"
             "algorithm_type,current_version_id,source_type,provider_type,external_product_id,"

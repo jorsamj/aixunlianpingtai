@@ -69,6 +69,32 @@ def _prepare(store: AlgorithmSqlStore) -> dict:
     )
 
 
+_STEPS = [
+    ("PREPARED", "REMOTE_SEND_AUTHORIZED"),
+    ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRED"),
+    ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING"),
+    ("LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED"),
+    ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING"),
+    ("ASSET_CLEANUP_PENDING", "CLEANED"),
+    ("CLEANED", "COMPLETED"),
+]
+
+
+def _complete(store: AlgorithmSqlStore, prepared: dict) -> dict:
+    operation = prepared["operation"]
+    retirement = RetirementStore(store.db_path)
+    for expected, next_stage in _STEPS:
+        retirement.advance(
+            owner="worker-1", project_id=store.project_id,
+            operation_id=operation["operation_id"],
+            expected_stage=expected, next_stage=next_stage,
+            fence_token=operation["fence_token"],
+        )
+    return retirement.get_operation(
+        project_id=store.project_id, operation_id=operation["operation_id"],
+    )
+
+
 def test_an_active_gate_refuses_a_new_archive(tmp_path: Path):
     store = _store(tmp_path)
     prepared = _prepare(store)
@@ -86,28 +112,7 @@ def test_an_active_gate_refuses_a_new_archive(tmp_path: Path):
 
 def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(tmp_path: Path):
     store = _store(tmp_path)
-    prepared = _prepare(store)
-    operation = prepared["operation"]
-    retirement = RetirementStore(store.db_path)
-    steps = [
-        ("PREPARED", "REMOTE_SEND_AUTHORIZED"),
-        ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRED"),
-        ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING"),
-        ("LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED"),
-        ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING"),
-        ("ASSET_CLEANUP_PENDING", "CLEANED"),
-        ("CLEANED", "COMPLETED"),
-    ]
-    for expected, next_stage in steps:
-        retirement.advance(
-            owner="worker-1", project_id=store.project_id,
-            operation_id=operation["operation_id"],
-            expected_stage=expected, next_stage=next_stage,
-            fence_token=operation["fence_token"],
-        )
-    finished = retirement.get_operation(
-        project_id=store.project_id, operation_id=operation["operation_id"],
-    )
+    finished = _complete(store, _prepare(store))
     assert finished["stage"] == "COMPLETED" and finished["gate_state"] == ""
 
     # The gate is gone, the tombstone is not: the retired version stays retired.
@@ -117,3 +122,35 @@ def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(t
     # A genuinely new version is accepted again.
     stored = store.attach_version("a", _version(tmp_path, "v6", "6.0.0"))
     assert stored["id"] == "v6"
+
+def test_a_retired_algorithm_identity_cannot_be_recreated(tmp_path: Path):
+    import sqlite3
+
+    store = _store(tmp_path)
+    _complete(store, _prepare(store))
+    # The delete retirement removes the catalog row; the tombstone stays.
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("DELETE FROM algorithm_versions WHERE algorithm_id='a'")
+        connection.execute("DELETE FROM algorithm_external_analyses WHERE algorithm_id='a'")
+        connection.execute("DELETE FROM algorithms WHERE id='a'")
+        connection.commit()
+
+    with pytest.raises(PlatformError) as created:
+        store.create_algorithm({"id": "a", "name": "A again", "algorithm_type": "yolo"})
+    assert created.value.code == "ALGORITHM_IDENTITY_RETIRED"
+
+    with pytest.raises(PlatformError) as synced:
+        store.sync_external_algorithms(
+            {"p-1": {
+                "id": "a", "name": "A external", "source_type": "EXTERNAL",
+                "provider_type": "CHANG_LIAN", "external_product_id": "p-1",
+                "versions": [], "external_analyses": [],
+            }},
+            provider="CHANG_LIAN", synced_at="2026-12-02T01:00:00Z",
+        )
+    assert synced.value.code == "ALGORITHM_IDENTITY_RETIRED"
+
+    created_fresh = store.create_algorithm({
+        "id": "a2", "name": "A2", "algorithm_type": "yolo",
+    })
+    assert created_fresh["id"] == "a2"
