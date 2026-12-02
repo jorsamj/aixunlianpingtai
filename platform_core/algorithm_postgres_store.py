@@ -1944,6 +1944,31 @@ class PostgresAlgorithmRepository:
                     "ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。",
                     "请刷新算法列表后重试。", 404,
                 )
+            # A retired version keeps its tombstone forever: a late archive or a
+            # retry that arrives after the retirement must not resurrect it.
+            cursor.execute(
+                "SELECT 1 FROM w5_algorithm.version_retirement_tombstones "
+                "WHERE project_id=%s AND algorithm_id=%s AND version_id=%s",
+                (self.project_id, algorithm_id, version_id),
+            )
+            if cursor.fetchone() is not None:
+                raise PlatformError(
+                    "ALGORITHM_VERSION_RETIRED", "版本已退役，禁止重新归档", version_id,
+                    "该版本身份已永久退役，请基于当前版本重新训练。", 409,
+                )
+            cursor.execute(
+                "SELECT operation_id,gate_state FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND algorithm_id=%s AND gate_state<>'' "
+                "AND stage NOT IN ('COMPLETED','CANCELLED') LIMIT 1",
+                (self.project_id, algorithm_id),
+            )
+            gate = cursor.fetchone()
+            if gate is not None:
+                raise PlatformError(
+                    "RETIREMENT_IN_PROGRESS", "算法正在退役，禁止归档新版本",
+                    f"{gate['operation_id']}:{gate['gate_state']}",
+                    "请等待退役完成或处理该操作后再归档。", 409,
+                )
             if task_id:
                 cursor.execute(
                     "SELECT " + VERSION_COLUMNS + " FROM w5_algorithm.algorithm_version "

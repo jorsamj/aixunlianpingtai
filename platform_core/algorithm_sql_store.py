@@ -1047,6 +1047,36 @@ class AlgorithmSqlStore:
             try:
                 if conn.execute("SELECT 1 FROM algorithms WHERE project_id=? AND id=?", (self.project_id, algorithm_id)).fetchone() is None:
                     raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
+                # A retired version keeps its tombstone forever: a late training
+                # archive (or a retry that arrives after the retirement) must not
+                # resurrect it.
+                from .algorithm_retirement_bridge import is_version_retired
+
+                if is_version_retired(
+                    conn, project_id=self.project_id,
+                    algorithm_id=algorithm_id, version_id=version_id,
+                ):
+                    raise PlatformError(
+                        "ALGORITHM_VERSION_RETIRED",
+                        "版本已退役，禁止重新归档",
+                        version_id,
+                        "该版本身份已永久退役，请基于当前版本重新训练。",
+                        409,
+                    )
+                gate = conn.execute(
+                    "SELECT operation_id, gate_state FROM version_retirements"
+                    " WHERE project_id=? AND algorithm_id=? AND gate_state!=''"
+                    " AND stage NOT IN ('COMPLETED','CANCELLED') LIMIT 1",
+                    (self.project_id, algorithm_id),
+                ).fetchone()
+                if gate is not None:
+                    raise PlatformError(
+                        "RETIREMENT_IN_PROGRESS",
+                        "算法正在退役，禁止归档新版本",
+                        f"{gate['operation_id']}:{gate['gate_state']}",
+                        "请等待退役完成或处理该操作后再归档。",
+                        409,
+                    )
                 if task_id:
                     duplicate = conn.execute(
                         "SELECT * FROM algorithm_versions WHERE algorithm_id=? AND training_job_id=? LIMIT 1",
