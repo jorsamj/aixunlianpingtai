@@ -3486,6 +3486,10 @@ def test_rectangular_original_input_retains_height_width_order():
 
 
 def test_unknown_add_waits_for_unique_recovery_instead_of_recreating(tmp_path, monkeypatch):
+    from platform_core import version_retirement_store as retirement
+
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
     FakePublishingClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -3497,14 +3501,24 @@ def test_unknown_add_waits_for_unique_recovery_instead_of_recreating(tmp_path, m
         raise TimeoutError('isolated lost acknowledgement')
     monkeypatch.setattr(FakePublishingClient, 'create_weight', timeout_after_commit)
     monkeypatch.setattr(FakePublishingClient, 'list_version_weights', lambda *_: {'code': 200, 'data': []})
-    for _ in range(2):
+    for stamp in ("2026-12-02T00:00:00+00:00", "2026-12-02T02:00:00+00:00"):
         with pytest.raises(PlatformError):
             service.publish(project_id='p1', algorithm_id='a1', version_id='v1')
     assert FakePublishingClient.weight_creates == 1
+    stamp = "2026-12-02T02:02:00+00:00"
+    monkeypatch.setattr(FakePublishingClient, 'list_version_weights', lambda *_: {
+        'code': 200, 'data': {'rows': FakePublishingClient.weights, 'total': 2, 'hasNext': True},
+    })
+    with pytest.raises(PlatformError) as incomplete:
+        service.publish(project_id='p1', algorithm_id='a1', version_id='v1')
+    assert incomplete.value.code == 'EXTERNAL_WEIGHT_RECOVERY_INCOMPLETE'
+    stamp = "2026-12-02T02:04:00+00:00"
     monkeypatch.setattr(FakePublishingClient, 'list_version_weights', lambda *_: {'code': 200, 'data': FakePublishingClient.weights})
     recovered = service.publish(project_id='p1', algorithm_id='a1', version_id='v1')
     assert recovered['artifacts'][0]['external_weight_id'] == FakePublishingClient.weights[0]['weightId']
     assert FakePublishingClient.weight_creates == FakePublishingClient.version_creates == 1
+    store, scope = service.repository._retirement_store("p1")
+    assert not store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
 
 
 @pytest.mark.parametrize('chip,scale', [('rk3568','n'), ('rk3576','s')])
@@ -4536,6 +4550,10 @@ def test_http_success_without_weight_readback_never_marks_synced(tmp_path,monkey
 
 
 def test_unknown_replacement_recovers_by_existing_readonly_owner_without_rewriting(tmp_path,monkeypatch):
+    from platform_core import version_retirement_store as retirement
+
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
     FakePublishingClient.reset();memory=MemorySecretStore();_configure_external(tmp_path,memory);_seed_external_algorithm(tmp_path)
     _timed_conversion(tmp_path,job_id="old",completed="2026-10-20T01:00:00Z",content=b"old")
     service=_service(tmp_path,memory);service.publish(project_id="p1",algorithm_id="a1",version_id="v1")
@@ -4545,10 +4563,16 @@ def test_unknown_replacement_recovers_by_existing_readonly_owner_without_rewriti
     monkeypatch.setattr(FakePublishingClient,"edit_weight",delayed)
     result=service.publish(project_id="p1",algorithm_id="a1",version_id="v1")
     assert result["publication"]["status"]=="PARTIAL" and FakePublishingClient.weight_edits==1
+    store, scope = service.repository._retirement_store("p1")
+    before, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    stamp = "2026-12-02T02:00:00+00:00"
+    blocked = service.reconcile_published_remote(project_id="p1",algorithm_id="a1",version_id="v1",client=FakePublishingClient(),remote_versions=FakePublishingClient.versions)
+    assert blocked["blocked"] and FakePublishingClient.weight_edits == 1
     for row in FakePublishingClient.weights:
         if row["weightId"]==pending["weightId"]:row.update(pending)
     publication=service.repository.publication("p1","a1","v1")
     assert service.repository.remote_reconcile_due(publication,now=datetime.now(timezone.utc)+timedelta(hours=1))
+    stamp = "2026-12-02T02:02:00+00:00"
     reconciled=service.reconcile_published_remote(project_id="p1",algorithm_id="a1",version_id="v1",client=FakePublishingClient(),remote_versions=FakePublishingClient.versions)
     assert reconciled["checked"] and not reconciled.get("blocked"),reconciled
     assert service.repository.publication("p1","a1","v1")["status"]=="PUBLISHED"
@@ -4558,6 +4582,9 @@ def test_unknown_replacement_recovers_by_existing_readonly_owner_without_rewriti
     current=next(r for r in rows if r["target"]=="rockchip" and r["active"]==1)
     assert old["active"]==0 and old["sync_status"]=="SYNCED" and old["superseded_by_artifact_id"]==current["artifact_id"]
     assert old["external_weight_id"]==current["external_weight_id"]
+    original = next(row for row in store.reservation_list(**scope, algorithm_id="a1")
+                    if row["reservation_id"] == before["reservation_id"])
+    assert original["state"] == "RELEASED"
 
 
 def test_equal_completion_time_uses_deterministic_task_identity_and_invalid_manifest_stops(tmp_path):

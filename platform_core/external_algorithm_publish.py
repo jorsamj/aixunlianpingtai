@@ -153,6 +153,22 @@ def _remote_data(body: Any) -> Any:
     return body
 
 
+def _recovery_rows(response: Any) -> list[dict[str, Any]]:
+    rows = _remote_data(response)
+    envelope = rows if isinstance(rows, dict) else {}
+    if envelope:
+        rows = next((envelope[key] for key in ("items", "rows", "records", "list", "content") if key in envelope), None)
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("恢复查询缺少有效记录列表")
+    for evidence in (response, envelope):
+        if isinstance(evidence, dict) and (
+            evidence.get("hasNext") or evidence.get("has_next")
+            or (evidence.get("total") is not None and int(evidence["total"]) != len(rows))
+        ):
+            raise ValueError("恢复查询返回不完整的记录列表")
+    return rows
+
+
 def _remote_id(body: Any, keys: Iterable[str]) -> str:
     value = _remote_data(body)
     if isinstance(value, dict):
@@ -2408,13 +2424,14 @@ class ExternalAlgorithmPublishService:
     ) -> str:
         query_errors: list[str] = []
         combined: list[Dict[str, Any]] = []
+        read_rows = _recovery_rows if require_complete else extract_items
         try:
-            combined.extend(extract_items(client.list_product_versions(product_id)))
+            combined.extend(read_rows(client.list_product_versions(product_id)))
         except Exception as error:
             query_errors.append(f"listByProduct: {error}")
         if analysis_id:
             try:
-                combined.extend(extract_items(client.list_analysis_versions(analysis_id)))
+                combined.extend(read_rows(client.list_analysis_versions(analysis_id)))
             except Exception as error:
                 query_errors.append(f"listByAnalysis: {error}")
 
@@ -2940,7 +2957,7 @@ class ExternalAlgorithmPublishService:
             for key, value in expected.items()
         )
 
-    def _confirm_weight_readback(self, current, external_version_id, client, payload, weight_id, *, previous_artifact_ids=(), rows=None, remote=None, strict_metadata=False):
+    def _weight_readback_observation(self, current, external_version_id, client, payload, weight_id, *, rows=None, remote=None, strict_metadata=False):
         intent=json.loads(str(current.get("remote_metadata_json") or "{}"))
         strict_metadata=strict_metadata or bool(intent.get("metadata_only") and intent.get("write_error"))
         if rows is None: rows=extract_items(client.list_version_weights(external_version_id))
@@ -2958,6 +2975,13 @@ class ExternalAlgorithmPublishService:
             raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_AMBIGUOUS","同版本芯片远端Weight不唯一",str(weight_id),"停止自动写入，请管理员核对身份冲突。",409)
         observation=json.loads(str(current.get("remote_metadata_json") or "{}"))
         observation.update(weight_id=str(weight_id),write_pending=False,readback_confirmed=True,checked_at=utc_now(),source="getInfo" if callable(getattr(client,"weight_info",None)) else "listByVersion",tags_present="tags" in remote,tags=remote.get("tags"),remote=dict(remote))
+        return observation
+
+    def _confirm_weight_readback(self, current, external_version_id, client, payload, weight_id, *, previous_artifact_ids=(), rows=None, remote=None, strict_metadata=False):
+        observation = self._weight_readback_observation(
+            current, external_version_id, client, payload, weight_id,
+            rows=rows, remote=remote, strict_metadata=strict_metadata,
+        )
         record_writeback = None
         identity = tuple(str(current.get(key) or "") for key in ("project_id", "algorithm_id", "version_id"))
         if model_delivery_is_reserved(self.data_dir, *identity):
@@ -2968,6 +2992,91 @@ class ExternalAlgorithmPublishService:
         if record_writeback is not None:
             record_writeback({"artifact_id": current["artifact_id"], "external_weight_id": weight_id})
         return {**dict(current),**patched}
+
+    def _reconcile_weight_write(self, publication, client):
+        from .version_retirement_store import issue_delivery_evidence
+
+        project_id, algorithm_id, version_id = (
+            str(publication[field]) for field in ("project_id", "algorithm_id", "version_id")
+        )
+        key = str(publication["publication_key"])
+        external_id = str(publication.get("external_algo_version_id") or "")
+        if not external_id:
+            return 0
+        store, scope = self.repository._retirement_store(project_id)
+        recovered_count = 0
+        for prior in store.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True):
+            steps = prior.get("steps") or prior.get("steps_json") or []
+            if prior["kind"] != "publication_delivery" or f"version:{version_id}" not in steps:
+                continue
+            effects = (prior.get("evidence") or prior.get("evidence_json") or {}).get("delivery_effects", {})
+            candidates = [(effect_id, effect) for effect_id, effect in effects.items()
+                          if effect["kind"] in {"weight_create", "weight_edit"}
+                          and (effect["state"] == "AUTHORIZED" or effect.get("observation", {}).get("source") == "remote_readback")]
+            if not candidates:
+                continue
+            if len(candidates) != 1 or any(
+                other["state"] != "OBSERVED" for other_id, other in effects.items() if other_id != candidates[0][0]
+            ):
+                raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_INCOMPLETE", "原发布仍有多条副作用待核对", key,
+                                    "保留原预约和所有请求记录。", 409)
+            effect_id, effect = candidates[0]
+            is_edit = effect["kind"] == "weight_edit"
+            matched = []
+            for artifact in self._publication_artifacts(key):
+                intent = json.loads(str(artifact.get("remote_metadata_json") or "{}"))
+                payload = intent.get("desired")
+                if not isinstance(payload, dict) or intent.get("operation") != ("EDIT" if is_edit else "ADD"):
+                    continue
+                if str(payload.get("algoVersionId") or "") != external_id:
+                    continue
+                weight_id = str(artifact.get("external_weight_id") or "")
+                natural_key = weight_id if is_edit else f"{external_id}:{payload.get('computePlatformId', '')}:{payload.get('chipCode', '')}"
+                request = {"weightId": weight_id, **payload} if is_edit else payload
+                digest = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                if (natural_key, digest) == (effect["natural_key"], effect["request_digest"]):
+                    matched.append((artifact, intent, payload, weight_id))
+            if len(matched) != 1:
+                raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_IDENTITY_CHANGED", "无法唯一绑定原 Weight 请求", key,
+                                    "保留原请求，核对该权重的本地和远端身份。", 409)
+            artifact, intent, payload, weight_id = matched[0]
+            reservation_id = str(prior["reservation_id"])
+            try:
+                if prior["state"] == "ACTIVE":
+                    store.expire_reservation(**scope, reservation_id=reservation_id)
+                recovery = store.reconcile_reservation(
+                    **scope, reservation_id=reservation_id, owner=f"publisher-recovery:{uuid.uuid4().hex}",
+                )
+                rows = _recovery_rows(client.list_version_weights(external_id))
+                if not is_edit:
+                    discovered_id = self._recover_weight_from_rows(rows, {**artifact, "external_algo_version_id": external_id})
+                    if not discovered_id or (weight_id and weight_id != discovered_id):
+                        raise PlatformError("EXTERNAL_WEIGHT_READBACK_UNCONFIRMED", "无法唯一读回原权重", key, status_code=409)
+                    weight_id = discovered_id
+                observation = self._weight_readback_observation(
+                    artifact, external_id, client, payload, weight_id, rows=rows,
+                    strict_metadata=True,
+                )
+            except Exception as error:
+                raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_INCOMPLETE", "原 Weight 写入仍未确认", str(error),
+                                    "保留原预约，仅核对原请求。", 409) from error
+            receipt = {"artifact_id": artifact["artifact_id"], "external_weight_id": weight_id, "source": "remote_readback"}
+            store.observe_recovered_delivery_effect(
+                **scope, reservation={**recovery, "version_id": version_id}, effect_id=effect_id,
+                kind=effect["kind"], natural_key=effect["natural_key"], request_digest=effect["request_digest"],
+                observation=receipt,
+                apply_local=lambda: self.repository._write_confirmed_weight(
+                    artifact["artifact_id"], weight_id, payload, observation, tuple(intent.get("artifact_ids") or ()),
+                ),
+            )
+            proof = {**receipt, "verdict": "done", "natural_key": key, "project_id": project_id,
+                     "algorithm_id": algorithm_id, "version_id": version_id}
+            store.release_reservation(
+                **scope, reservation_id=reservation_id, owner=recovery["owner"], token=recovery["token"],
+                evidence=issue_delivery_evidence(recovery, {"publication": proof}),
+            )
+            recovered_count += 1
+        return recovered_count
 
     @staticmethod
     def _unconfirmed_weight_write(artifact):
@@ -3552,6 +3661,17 @@ class ExternalAlgorithmPublishService:
         if existing:
             self._reconcile_version_create(existing, algorithm, version)
             existing = self.repository.publication(project_id, algorithm_id, version_id)
+            try:
+                self._reconcile_weight_write(existing, self._external_client())
+            except PlatformError as error:
+                if existing.get("status") != "PARTIAL":
+                    raise
+                return {
+                    "ok": True, "publication": existing,
+                    "external_algo_version_id": existing["external_algo_version_id"],
+                    "artifacts": self._publication_artifacts(existing["publication_key"]),
+                    "deferred_conversions": [], "conversion_failures": [str(error)], "delivery_quality": [],
+                }
         if automatic and existing:
             self._assert_publication_reconciled(existing)
             if existing.get("status") != "PUBLISHED" and not self.repository.auto_retry_due(existing):
@@ -4130,7 +4250,18 @@ class ExternalAlgorithmPublishService:
         """
         with model_delivery_version_fence(
             self.data_dir, project_id, algorithm_id, version_id,
-        ), self.repository.publication_reconciliation(project_id, algorithm_id, version_id):
+        ):
+            publication = self.repository.publication(project_id, algorithm_id, version_id)
+            recovered = 0
+            if publication is not None:
+                try:
+                    recovered = self._reconcile_weight_write(publication, client)
+                except PlatformError as error:
+                    return {"checked": False, "drifted": 0, "blocked": True, "reason": error.code, "error": str(error)}
+            return self._reconcile_remote_snapshot(project_id, algorithm_id, version_id, client, remote_versions, recovered)
+
+    def _reconcile_remote_snapshot(self, project_id, algorithm_id, version_id, client, remote_versions, recovered):
+        with self.repository.publication_reconciliation(project_id, algorithm_id, version_id):
             algorithm, version = self._algorithm_version(
                 project_id, algorithm_id, version_id,
             )
@@ -4229,7 +4360,7 @@ class ExternalAlgorithmPublishService:
                 for row in weight_rows
                 if self._remote_weight_id(row)
             }
-            drifted = 0
+            drifted = recovered
             blocked = False
             blocked_errors: list[str] = []
             discovered = self.discover_artifacts(project_id, algorithm, version)
