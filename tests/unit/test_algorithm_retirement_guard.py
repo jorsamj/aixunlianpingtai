@@ -211,6 +211,60 @@ def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch)
     assert sent == [] and catalog.read_one("a")["current_version_id"] == "v5"
 
 
+@pytest.mark.parametrize("still_present", [True, False], ids=["present-with-unknown-outcome", "absent-without-receipt"])
+def test_isolated_cleanup_needs_exact_readback_or_explicit_non_execution(tmp_path, monkeypatch, still_present):
+    from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_service import execute_prepared_retirement
+
+    catalog = _store(tmp_path)
+    assets = IsolatedAssetFixture(tmp_path / "unknown-cleanup-fixture")
+    assets.inventory = {"oss":assets.inventory["oss"], "download_cache":[], "conversion":[]}
+    preflight = _preflight(catalog, cleanup_inventory=lambda *_:assets.inventory)
+    assert preflight["preflight_passed"], preflight["blockers"]
+    operation = prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops",
+                                                 lease_owner="worker")["operation"]
+    store = RetirementStore(catalog.db_path)
+    scope = {"project_id":catalog.project_id}
+    drive = {"operation_id":operation["operation_id"], "owner":"worker", "token":operation["fence_token"]}
+    assert execute_prepared_retirement(store, scope, **drive, send=None, read=None)["stage"] == "ASSET_CLEANUP_PENDING"
+    observe = assets.observe
+    attempts = []
+
+    def lose_result(request_id, asset, assert_current):
+        assert_current()
+        attempts.append(request_id)
+        if not still_present:
+            (assets.root / asset["identity"]).unlink()
+        raise TimeoutError("isolated owner result unavailable")
+
+    def no_confirmation(request_id, asset):
+        return {**asset, "state":"EXCLUSIVE" if still_present else "ABSENT", "request_state":"UNKNOWN"}
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(assets, "conditional_delete", lose_result)
+        isolated.setattr(assets, "observe", lambda request_id, asset:
+                         no_confirmation(request_id, asset) if attempts else observe(request_id, asset))
+        for _ in range(2):
+            with pytest.raises(PlatformError) as unknown:
+                execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+            assert unknown.value.code == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+        assert len(attempts) == 1
+        pending = store.get_operation(**scope, operation_id=operation["operation_id"])
+        assert pending["stage"] == "ASSET_CLEANUP_PENDING"
+        assert cleanup_progress(pending) == {"total":1, "deleted":0, "retained":0, "authorized_pending":1, "pending":0}
+
+    if still_present:
+        # The fixture owner can now prove NOT_APPLIED for the original request.
+        def prove_non_execution(request_id, asset, assert_current):
+            assert request_id == attempts[0]
+            return original_delete(request_id, asset, assert_current)
+
+        original_delete = assets.conditional_delete
+        monkeypatch.setattr(assets, "conditional_delete", prove_non_execution)
+        assert execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)["stage"] == "COMPLETED"
+        assert assets.calls == ["isolated-oss-object"]
+
+
 def _prepare(store: AlgorithmSqlStore) -> dict:
     preflight = _preflight(store)
     assert preflight["preflight_passed"] is True, preflight["blockers"]
