@@ -1195,6 +1195,11 @@ class AlgorithmSqlStore:
                         conn.rollback()
                         return self._version_from_row(duplicate)
 
+                for base_id in {str(value.get(key) or "").strip() for key in ("base_version_id", "parent_version_id")} - {""}:
+                    if is_version_retired(conn, project_id=self.project_id, algorithm_id=algorithm_id, version_id=base_id):
+                        raise PlatformError("ALGORITHM_VERSION_RETIRED", "训练基座版本已退役，禁止归档迟到结果", base_id,
+                                            "请基于当前有效版本重新训练。", 409)
+
                 persisted_current = str(
                     algorithm_row["current_version_id"] or ""
                 ).strip()

@@ -300,6 +300,12 @@ def test_tombstone_survives_the_terminal_state(pg):
             "id": "new-local-id", "version_no": "4.0.0", "external_version_id": "external-v3",
         })
     assert rebound.value.code == "ALGORITHM_VERSION_RETIRED"
+    with pytest.raises(PlatformError) as late_archive:
+        repository.attach_version_if_current("a1", {
+            "id": "late-archive", "version_name": "Late archive", "base_version_id": "v3", "job_id": "late-job",
+        }, expected_current_version_id="v2")
+    assert late_archive.value.code == "ALGORITHM_VERSION_RETIRED"
+    assert repository.read_one("a1")["current_version_id"] == "v2"
 
 
 def test_retirement_guard_uses_postgres_despite_conflicting_sqlite_state(pg, tmp_path, monkeypatch):

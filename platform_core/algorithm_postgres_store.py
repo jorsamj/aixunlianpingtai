@@ -2153,6 +2153,17 @@ class PostgresAlgorithmRepository:
                 duplicate = cursor.fetchone()
                 if duplicate is not None:
                     return _PROJECTION._version_from_row(dict(duplicate))
+            bases = sorted({str(value.get(key) or "").strip() for key in ("base_version_id", "parent_version_id")} - {""})
+            if bases:
+                cursor.execute(
+                    "SELECT version_id FROM w5_algorithm.version_retirement_tombstones "
+                    "WHERE project_id=%s AND algorithm_id=%s AND version_id=ANY(%s) LIMIT 1",
+                    (self.project_id, algorithm_id, bases),
+                )
+                retired_base = cursor.fetchone()
+                if retired_base is not None:
+                    raise PlatformError("ALGORITHM_VERSION_RETIRED", "训练基座版本已退役，禁止归档迟到结果", retired_base["version_id"],
+                                        "请基于当前有效版本重新训练。", 409)
             persisted_current = str(algorithm_row["current_version_id"] or "").strip()
             if expected:
                 if expected != persisted_current:

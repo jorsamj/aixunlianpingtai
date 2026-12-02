@@ -9165,6 +9165,9 @@ def _v48_archive_training_version_locked(project_id: str, job: Dict[str, Any]) -
         )
     expected_reference = reference_value or None
     version_id=uuid.uuid4().hex[:12]; stored_path=""; model_name=""; size_mb=0.0; model_type=""
+    from platform_core.algorithm_repository import refuse_retired_version_mutation
+    for identity in {version_id, reference_value, str(job.get("base_version_id") or "").strip()} - {""}:
+        refuse_retired_version_mutation(algorithms_file(project_id), algorithm_id, identity)
     vd=project_dir(project_id)/"algorithm_versions"/algorithm_id/version_id;vd.mkdir(parents=True,exist_ok=True)
     dst=vd/model_path.name;shutil.copy2(model_path,dst);stored_path=str(dst);model_name=dst.name;size_mb=round(dst.stat().st_size/1024/1024,2);model_type=dst.suffix.lower().lstrip('.')
     rep=job_report(project_id,str(job.get("id") or ""),Path(stored_path) if stored_path else None)

@@ -3054,6 +3054,11 @@ class TrainingHandler:
                 raise RuntimeError(
                     "TRAINING_VERSION_RECOVERY_MISMATCH: existing task version has another dataset revision"
                 )
+        else:
+            from .algorithm_repository import refuse_retired_version_mutation
+
+            for identity in {str(cas_expectation or ""), str(job.get("base_version_id") or "").strip()} - {""}:
+                refuse_retired_version_mutation(algorithms_path, algorithm_id, identity)
 
         source_values = list(job.get("verified_models") or [])
         if not source_values:

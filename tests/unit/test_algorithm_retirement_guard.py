@@ -135,6 +135,20 @@ def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(t
     assert stored["id"] == "v6"
 
 
+def test_training_archive_rejects_retired_training_base_even_when_current_cas_matches(tmp_path):
+    store = _store(tmp_path)
+    _complete(store, _prepare(store))
+    store.rollback_version("a", "v4", expected_current_version_id="v5", operation={},
+                           now="2026-12-02T00:00:00+00:00", delete_current_version=True)
+    with pytest.raises(PlatformError) as retired:
+        store.attach_version_if_current(
+            "a", {**_version(tmp_path, "late", "6.0.0"), "base_version_id": "v5", "job_id": "late-training"},
+            expected_current_version_id="v4",
+        )
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+    assert store.read_one("a")["current_version_id"] == "v4"
+
+
 def test_bulk_replace_preserves_surviving_versions_and_retirement_guard(tmp_path: Path):
     store = _store(tmp_path)
     stale = store.read_all()
