@@ -529,6 +529,7 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
     if(algorithm.versions_deferred)return '<div class="entity-empty compact">版本详情尚未读取，请等待当前刷新或重试。</div>';
     const versions = Array.isArray(algorithm?.versions) ? algorithm.versions : [];
     if (!versions.length) return '<div class="entity-empty compact">暂无版本，点击“训练”开始第一次迭代</div>';
+    const pid = encodeURIComponent(String(projectId?.() || ''));
     return versions.map(version => {
       const metric = algorithmVersionMap50(version);
       const current = String(algorithm.current_version_id || '') === String(version.id || '');
@@ -536,7 +537,6 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
       const retirementQuery = new URLSearchParams({algorithm:String(algorithm.id), retirement:current?'status':String(version.id)});
       const retirementLink = external ? `<a class="btn mini" href="/app/#/projects/${pid}/algorithms?${esc(retirementQuery.toString())}">${current?'外部退役诊断':'退役预检'}</a>` : '';
       const downloadable = Boolean(String(version.stored_path || '').trim());
-      const pid = encodeURIComponent(String(projectId?.() || ''));
       return `<div class="alg428-version-row"><div><b>${esc(version.version_name || '-')} ${current ? '<em>当前版本</em>' : ''}</b><span>${dateText(version.finished_at || version.created_at)}</span></div><div><span>mAP50</span><b>${metric == null ? '-' : `${metric.toFixed(1)}%`}</b></div><div class="alg428-version-actions"><button class="btn mini" onclick="openVersionReport429('${esc(algorithm.id)}','${esc(version.id)}')">训练报告</button>${version.training_lineage ? `<button class="btn mini" onclick="openVersionLineage429('${esc(algorithm.id)}','${esc(version.id)}')">训练溯源</button>` : ''}${version.evaluation ? `<button class="btn mini" onclick="openVersionEvaluation429('${esc(algorithm.id)}','${esc(version.id)}')">独立评测</button>` : ''}<button class="btn mini" onclick="openVersionConvert428('${esc(algorithm.id)}','${esc(version.id)}')">转换</button>${['vue_model_assets','vue_algorithm_manage'].some(key=>new URLSearchParams(window.location?.search||'').get(key)==='1')?`<button class="btn mini" data-vue-version-history data-vue-algorithm="${esc(algorithm.id)}" data-vue-version="${esc(version.id)}">Vue 只读历史</button>`:''}${downloadable ? `<a class="btn mini" href="/api/v12/projects/${pid}/algorithms/${encodeURIComponent(String(algorithm.id || ''))}/versions/${encodeURIComponent(String(version.id || ''))}/download">下载模型</a>` : ''}${external ? `<button class="btn mini" data-external-publish-action="${esc(algorithm.id)}:${esc(version.id)}" ${algorithm.external_deletion_status && algorithm.external_deletion_status !== 'NORMAL' ? 'disabled title="外部算法状态待核实或正在清理，新发布暂缓"' : ''} onclick="window.AlgorithmListRuntime.publishVersion('${esc(algorithm.id)}','${esc(version.id)}',this)"  title="查看新畅联模型交付状态或手动同步">新畅联交付</button>` : ''}${retirementLink}${current ? '' : `<button class="btn mini" onclick="openVersionRollback('${esc(algorithm.id)}','${esc(version.id)}')">回退</button>`}</div></div>`;
     }).join('');
   }

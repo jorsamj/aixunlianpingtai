@@ -33,7 +33,7 @@ test('ZIP source class offers real source image and box preview before manual ma
 test('ZIP category mapping preserves preview while user decides destination', () => {
   assert.match(zip,/oldPanel\.remove\(\)/);
   assert.match(zip,/replaceWith\(oldPanel\)/);
-  assert.match(zip,/buildManualLabelMapping\(review\)/);
+  assert.match(zip,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
   assert.match(zip,/data-zip-confirm-button/);
   assert.doesNotMatch(zip,/automaticLabelGuess/);
 });
@@ -65,7 +65,8 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   assert.match(zip,/一键使用原始标签/);
   assert.match(zip,/previewOriginalLabels/);
   assert.match(zip,/confirmOriginalLabels/);
-  assert.match(zip,/planOriginalLabelMappings\(review,labelItems\(\)\)/);
+  assert.match(zip,/planOriginalLabelMappings\(positiveReview\(job,review\),labelItems\(\)\)/);
+  assert.match(zip,/review\.rows\.filter\(row=>purposeForClass\(job,row\.classId\)\?\.purpose!=='negative'\)/);
   const previewStart=zip.indexOf('function previewOriginalLabels(jobId)');
   const previewEnd=zip.indexOf('function cancelOriginalLabels(jobId)',previewStart);
   assert.ok(previewStart>=0&&previewEnd>previewStart,'ZIP original-label selection must exist');
@@ -77,7 +78,8 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   const confirmEnd=zip.indexOf('async function maybeStart(project)',confirmStart);
   assert.ok(confirmStart>=0&&confirmEnd>confirmStart,'ZIP final confirmation must exist');
   const confirmation=zip.slice(confirmStart,confirmEnd);
-  assert.match(confirmation,/buildManualLabelMapping\(review\)/);
+  assert.match(confirmation,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
+  assert.match(confirmation,/for\(const row of positive\.rows\)/);
   const create=confirmation.indexOf('await createPlatformLabel(project,code,name)');
   const verify=confirmation.indexOf('verified.has(String(code))');
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');

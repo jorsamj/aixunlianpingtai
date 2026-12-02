@@ -274,6 +274,10 @@ test('changlian manual publish succeeds through the canonical algorithm version 
 
   const card = page.locator('.alg428-card', {hasText: '抽烟检测发布成功'});
   const versionRow = card.locator('.alg428-version-row', {hasText: '20260924073000'});
+  const retirementQuery = new URLSearchParams({algorithm:algorithmId, retirement:'status'});
+  await expect(versionRow.getByRole('link',{name:'外部退役诊断'})).toHaveAttribute(
+    'href', `/app/#/projects/${encodeURIComponent(project.id)}/algorithms?${retirementQuery}`,
+  );
   const publishButton = versionRow.locator('[data-external-publish-action]');
   await expect(publishButton).toBeVisible();
   await expect(publishButton).toHaveText('新畅联交付');

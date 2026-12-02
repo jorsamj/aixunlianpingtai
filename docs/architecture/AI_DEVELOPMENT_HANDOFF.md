@@ -13,6 +13,8 @@
 | W4 EXT-01 | LOCALLY_VERIFIED | 本包提交 | 平台对接迁移页、现有同步与 Weight Worker、范围预检、部分完成继续。Fake 新畅联和本地 HTTP 验证复用、变化重验、转换记录和退役保护。正式归档依赖既有存储配置，远端生产联调尚未核实 |
 | W5 P0-D | PARTIAL / LOCALLY_VERIFIED | `322bc976` 及隔离清单加固提交 | SQLite 与隔离 PostgreSQL 完成逐项清理及持久回执。隔离 OSS 清单与目录核对对象位置、大小、摘要和共享判定。只读预检与状态入口、冻结任务引用、CAS 冲突和普通转换半提交恢复已验证。正式 OSS／缓存／线上部署缺完整权威事实，PREPARED 继续阻断。保留 D12 禁用、HTTP 409 和 RETIREMENT_STATE_PRESENT |
 
+`176ad8a1` 的 CI 暴露 Legacy 外部版本行项目 ID 初始化顺序问题，以及 ZIP 用途确认变更后遗留的标签映射断言。修复后通过 4 项定向真浏览器测试和 38 项相关 ZIP 前端测试。
+
 正式预检使用与 PREPARED 一致的 UTC 时钟。隔离相邻回退完成后，实际训练 API 受理并由 TRAINING_PREPARE 冻结存续版本、路径和摘要。未运行 GPU 训练。
 
 下载缓存预检读取制品目录中的同路径引用并核对已知下载锁。跨项目引用只显示数量。本项目可继续运行的训练任务，从不可变 Task 载荷与实际 TRAINING_PREPARE 冻结文件核对缓存路径、摘要和大小。跨项目 Weight、跨项目及历史冻结快照与传输的完整证据仍待补齐，缓存状态继续为 UNKNOWN。
