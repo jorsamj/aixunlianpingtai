@@ -424,8 +424,10 @@ def test_read_and_write_parity_with_sqlite_store(pg):
     assert store.read_all() == repo.read_all()
     assert store.revision() == repo.revision()
     assert store.algorithm_revision("ext-9") == repo.algorithm_revision("ext-9") == 0
-    store.sync_external_algorithms(incoming, provider="changlian", synced_at="2026-03-04")
-    repo.sync_external_algorithms(incoming, provider="changlian", synced_at="2026-03-04")
+    # The stored provider identity is CHANG_LIAN; an unchanged observation must
+    # be recognised as such (no second insert, no revision move).
+    store.sync_external_algorithms(incoming, provider="CHANG_LIAN", synced_at="2026-03-04")
+    repo.sync_external_algorithms(incoming, provider="CHANG_LIAN", synced_at="2026-03-04")
     assert store.algorithm_revision("ext-9") == repo.algorithm_revision("ext-9") == 0
 
     store.replace_all(_rows())
