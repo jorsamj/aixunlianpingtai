@@ -12576,6 +12576,8 @@ def _video_tasks_service() -> VideoTasksService:
         _require_shared_task=lambda *args, **kwargs: _require_shared_task(*args, **kwargs),
         ensure_project_dirs=lambda *args, **kwargs: ensure_project_dirs(*args, **kwargs),
         get_project=lambda *args, **kwargs: get_project(*args, **kwargs),
+        material_store=lambda *args, **kwargs: material_store(*args, **kwargs),
+        project_label_items=lambda *args, **kwargs: project_label_items(*args, **kwargs),
         safe_filename=lambda *args, **kwargs: safe_filename(*args, **kwargs),
         shared_task_artifacts=lambda *args, **kwargs: shared_task_artifacts(*args, **kwargs),
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),

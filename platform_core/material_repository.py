@@ -986,6 +986,13 @@ class MaterialRepository:
             row = database.execute("SELECT payload_json FROM materials WHERE id = ?", (str(image_id),)).fetchone()
         return self._row_payload(row) if row else None
 
+    def has_retired_storage_identity(self, image_id: str, storage_source_id: str, object_key: str) -> bool:
+        with closing(self._connect()) as database:
+            return database.execute(
+                'SELECT 1 FROM material_retirements WHERE storage_source_id=? AND object_key=? AND image_id=? LIMIT 1',
+                (storage_source_id, object_key, image_id),
+            ).fetchone() is not None
+
     def find_by_stored_name(
         self, stored_name: str, *, limit: int = 2,
     ) -> list[dict[str, Any]]:

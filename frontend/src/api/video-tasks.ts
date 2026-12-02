@@ -15,7 +15,11 @@ interface VideoRecord {
   created_at?: string;
   finished_at?: string;
   error?: string;
-  result?: {output_ref?: string; extracted_frames?: number};
+  source_video_task_id?: string;
+  ingestion_mode?: 'preview';
+  operation?: 'ingest_staged_frames';
+  result?: {output_ref?: string; extracted_frames?: number; expected_frames?: number; ingestion_mode?: 'preview';
+    ingested_frames?: number; failed_frames?: number; excluded_frames?: number};
 }
 
 export function videoCreationRequestId() {

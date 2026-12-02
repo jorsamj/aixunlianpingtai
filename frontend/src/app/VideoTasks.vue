@@ -3,6 +3,7 @@ import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
 import {isActiveVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
 import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoRecovery, type VideoTask} from '../api/video-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
+import VideoStage from './VideoStage.vue';
 
 const {projectId} = defineProps<{projectId: string}>();
 const api = videoTasks(projectId);
@@ -83,7 +84,7 @@ const file = ref<File>();
 const duration = ref(0);
 const metadataUrl = ref('');
 const splits = {unassigned: '未处理', train: '训练集', val: '验证集', test: '试验集'};
-const initialForm = () => ({mode: 'interval_seconds', split: 'unassigned', intervalSeconds: 1, extractFps: 1, fixedCount: 50, maxFrames: 0});
+const initialForm = () => ({mode: 'interval_seconds', split: 'unassigned', intervalSeconds: 1, extractFps: 1, fixedCount: 50, maxFrames: 0, ingestionMode:'preview'});
 const form = reactive(initialForm());
 let timer: number | undefined;
 let pendingRefresh: Promise<void> | undefined;
@@ -112,7 +113,8 @@ const estimate = computed(() => {
   const count = form.mode === 'fixed_count' ? form.fixedCount
     : form.mode === 'fps' ? duration.value * form.extractFps
     : duration.value / Math.max(0.05, form.intervalSeconds);
-  return Math.ceil(form.maxFrames > 0 ? Math.min(form.maxFrames, count) : count);
+  const cap = form.ingestionMode==='preview' ? Math.min(form.maxFrames||5000,5000) : form.maxFrames;
+  return Math.ceil(cap > 0 ? Math.min(cap, count) : count);
 });
 
 function scheduleRefresh() {
@@ -364,28 +366,31 @@ async function stop(task: VideoTask) {
       <form id="video-task-form" class="video-form" @submit.prevent="create">
         <label class="wide">上传视频文件<input required type="file" accept="video/*" :disabled="busy" @change="chooseVideo"></label>
         <video v-if="metadataUrl" :key="metadataUrl" hidden preload="metadata" :src="metadataUrl" @loadedmetadata="captureDuration"/>
-        <label>切帧方式<select v-model="form.mode" :disabled="busy"><option value="interval_seconds">按时间间隔</option><option value="fps">按每秒帧数</option><option value="fixed_count">按固定帧数</option></select></label>
+        <label>切帧方式<select v-model="form.mode" :disabled="busy"><option value="interval_seconds">按时间间隔</option><option value="fixed_count">按固定帧数</option><optgroup label="高级"><option value="fps">按每秒帧数</option></optgroup></select></label>
+        <label>入库方式<select v-model="form.ingestionMode" :disabled="busy"><option value="preview">预览后确认入库</option><option value="auto">自动入库</option></select></label>
         <label>素材归属<select v-model="form.split" :disabled="busy"><option v-for="(label, key) in splits" :key="key" :value="key">{{ label }}</option></select></label>
         <label v-if="form.mode === 'interval_seconds'">切帧间隔（秒）<input v-model.number="form.intervalSeconds" type="number" required min="0.05" step="any" :disabled="busy"></label>
         <label v-else-if="form.mode === 'fps'">每秒抽取帧数<input v-model.number="form.extractFps" type="number" required min="0.1" step="any" :disabled="busy"></label>
         <label v-else>固定抽取帧数<input v-model.number="form.fixedCount" type="number" required min="1" step="1" :disabled="busy"></label>
         <label>最大切帧数量（可选）<input v-model.number="form.maxFrames" type="number" min="0" step="1" :disabled="busy"></label>
-        <span class="wide">{{ duration ? `视频约 ${duration.toFixed(1)} 秒 · 预计生成 ${estimate} 张` : file ? '正在读取视频时长，部分格式无法预估' : '选择视频后计算预计帧数' }}</span>
+        <span class="wide">{{ duration ? `视频约 ${duration.toFixed(1)} 秒 · 预计生成 ${estimate} 张` : file && form.mode==='fixed_count' ? `预计最多 ${estimate} 张，以实际有效帧为准` : file ? '正在读取视频时长，部分格式无法预估' : '选择视频后计算预计帧数' }}</span>
         <el-alert v-if="createError" class="wide" :title="createError" type="error" :closable="false"/>
       </form>
       <template #footer><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
-    <el-dialog v-model="showDetail" title="切帧任务详情" width="min(620px, 94vw)">
+    <el-dialog v-model="showDetail" title="切帧任务详情" :width="detail?.result?.ingestion_mode==='preview'?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
       <dl v-if="detail" class="readonly-facts">
         <dt>视频</dt><dd>{{ detail.video_name }}</dd>
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>
         <dt>素材归属</dt><dd>{{ splitLabel(detail.split) }}</dd>
         <dt>已生成</dt><dd>{{ detail.extractedFrames }} 张</dd>
         <dt>进度</dt><dd>{{ detail.progress }}%</dd>
-        <dt>输出目录</dt><dd>{{ detail.result?.output_ref || '—' }}</dd>
+        <template v-if="detail.result?.expected_frames"><dt>预计帧数</dt><dd>{{ detail.result.expected_frames }} 张</dd></template>
+        <template v-if="detail.result?.output_ref"><dt>输出目录</dt><dd>{{ detail.result.output_ref }}</dd></template>
       </dl>
       <el-alert v-if="detail?.error" :title="detail.error" type="error" :closable="false"/>
-      <template #footer><el-button tag="a" :href="$router.resolve({name:'materials', params:{projectId}}).href">查看素材库</el-button></template>
+      <VideoStage v-if="showDetail&&detail?.result?.ingestion_mode==='preview'" :key="detail.id" :project-id="projectId" :task-id="detail.id" :split="detail.split" />
+      <template #footer><el-button v-if="detail?.result?.ingestion_mode!=='preview'" tag="a" :href="$router.resolve({name:'materials', params:{projectId}, query:detail?.source_video_task_id?{source_batch_id:detail.source_video_task_id}:{}}).href">查看素材库</el-button></template>
     </el-dialog>
   </section>
 </template>

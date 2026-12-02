@@ -199,3 +199,66 @@ def test_preview_video_http_pages_and_downloads_real_staged_frames(client, seede
     assert cv2.imdecode(np.frombuffer(image.content, dtype=np.uint8), cv2.IMREAD_COLOR) is not None
     assert client.get(f'{staged}/12345/content').status_code == 404
     assert len(app_module.material_store(project).read().rows) == 1
+    excluded = page['items'][-1]['frame_index']
+    missing = next_page['items'][0]['frame_index']
+    frames = artifacts.artifact_path(task_id, 'frames')
+    path = next(frame for frame in frames.glob('*.jpg') if frame.name.endswith(f'_{missing:09d}.jpg'))
+    content = path.read_bytes()
+    path.unlink()
+    request = {'manifest_revision': page['revision'], 'purpose': 'unclassified',
+               'selection': {'mode': 'filtered', 'excluded_frame_indices': [excluded]}}
+    assert client.post(staged + '/confirm', json={**request, 'manifest_revision': 'a' * 64}).status_code == 409
+    accepted = client.post(staged + '/confirm', json=request)
+    assert accepted.status_code == 202, accepted.text
+    ingestion_id = accepted.json()['task_id']
+    assert client.post(staged + '/confirm', json=request).json()['task_id'] == ingestion_id
+    assert scheduler.run_once()
+    partial = client.get(staged).json()
+    states = {item['frame_index']: item['state'] for item in partial['items']}
+    assert states[excluded] == 'EXCLUDED' and states[missing] == 'FAILED'
+    assert partial['ingestion']['status'] == 'PARTIAL_SUCCESS'
+    assert partial['ingestion']['result']['ingested_frames'] == 3
+    path.write_bytes(content)
+    assert client.post(staged + '/retry').status_code == 202
+    assert scheduler.run_once()
+    final = client.get(staged).json()
+    assert final['ingestion']['status'] == 'SUCCEEDED'
+    assert final['ingestion']['result']['ingested_frames'] == 4
+    imported = [row for row in app_module.material_store(project).read().rows if row.get('video_task_id') == task_id]
+    assert len(imported) == 4 and excluded not in {row['frame_index'] for row in imported}
+    assert all(row['source_type'] == 'video_frame' and row['import_batch_id'] == task_id for row in imported)
+    batch = client.get(f'/api/v61/projects/{project}/materials', params={'source_batch_id': task_id})
+    assert batch.status_code == 200 and batch.json()['total'] == 4
+
+
+def test_video_preview_negative_pool_requires_affirmative_purpose(client, seeded_project, tmp_path):
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.task_runtime import Scheduler
+    from platform_core.video_tasks import VideoFrameHandler
+
+    project, _ = seeded_project
+    base = f'/api/v33/projects/{project}/video-tasks'
+    category = client.post(f'/api/v61/projects/{project}/negative-pool/categories', json={'name':'视频背景'}).json()['id']
+    upload = client.post(base, files={'video': ('preview.avi', make_video_bytes(tmp_path), 'video/x-msvideo')},
+                         data={'mode': 'fixed_count', 'fixed_count': '2', 'ingestion_mode': 'preview'})
+    assert upload.status_code == 202
+    task = upload.json()['task_id']
+    scheduler = Scheduler(app_module.shared_task_repository(), app_module.shared_task_artifacts(), 'video-purpose-fixture',
+                          {TaskKind.VIDEO_FRAMES: VideoFrameHandler(app_module.DATA_DIR)}, {'opencv'})
+    assert scheduler.run_once()
+    endpoint = f'{base}/{task}/staged-frames'
+    data = client.get(endpoint).json()
+    frame = data['items'][0]['frame_index']
+    payload = {'manifest_revision':data['revision'], 'purpose':'negative', 'category_ids':[category],
+               'selection':{'mode':'explicit','frame_indices':[frame]}}
+    assert client.post(endpoint + '/confirm', json=payload).status_code == 422
+    receipt = client.post(endpoint + '/confirm', json={**payload, 'affirmative_negative':True})
+    assert receipt.status_code == 202, receipt.text
+    assert scheduler.run_once()
+    imported = client.get(endpoint).json()['items'][0]
+    assert imported['state'] == 'IMPORTED'
+    repository = app_module.material_store(project)
+    assert open_negative_pool(repository).query(category_ids=[category], ids_only=True)['items'] == [imported['material_id']]
+    annotations = AnnotationRepository(app_module.DATA_DIR / 'projects' / project)
+    assert annotations.get(imported['material_id'])['annotation_state'] == 'unannotated'

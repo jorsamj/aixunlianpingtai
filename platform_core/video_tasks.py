@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from datetime import datetime, timezone
@@ -13,11 +14,13 @@ import cv2
 
 from .annotations import annotation_summary, atomic_write_json
 from .annotation_repository import AnnotationRepository
-from .material_repository import MaterialRepository
+from .material_repository import MaterialRepository, material_annotation_lifecycle_fence
 from .materials import initial_processing_status
+from .negative_pool import open_negative_pool
+from .labels import active_label_options, label_governance_fence
 from .storage import StorageManager
 from .task_runtime import TaskKind, TaskStatus
-from .video_frame_stage import MANIFEST_REF, publish_manifest, read_page
+from .video_frame_stage import MANIFEST_REF, publish_manifest, read_page, record_ingestion
 
 MAX_PREVIEW_FRAMES = 5000
 
@@ -349,6 +352,137 @@ class VideoFrameHandler:
             f"{task_id}:{int(source_frame_index)}".encode("utf-8")
         ).hexdigest()[:16]
 
+    @staticmethod
+    def _material_record(project_id, source_task_id, payload, frame, image_id, metadata, created_at):
+        original_stem = Path(str(payload.get("original_name") or "video")).stem
+        stored_name = f"{image_id}.jpg"
+        return {
+            "id": image_id, "filename": f"{original_stem}_frame_{frame.source_frame_index:09d}.jpg",
+            "stored_name": stored_name, "url": f"/api/v61/projects/{project_id}/materials/{image_id}/content",
+            "storage_source_id": "default_local", "storage_type": "local", "object_key": f"uploads/{stored_name}",
+            "width": 0, "height": 0, "source_type": "video_frame", "source_ref": source_task_id,
+            "video_task_id": source_task_id, "frame_index": frame.source_frame_index,
+            "frame_time_seconds": round(frame.timestamp_seconds, 6), "content_sha256": frame.sha256,
+            "dataset_id": str(payload.get("dataset_id") or "default"), "split": str(payload.get("split") or "unassigned"),
+            "processing_status": initial_processing_status(False), "size_bytes": metadata.size_bytes, "etag": metadata.etag,
+            "created_at": created_at, **annotation_summary([]),
+        }
+
+    def _confirmed_frame(self, context, source_task, source_payload, payload, frame, repository, annotations, manager):
+        image_id = self._material_id(source_task.task_id, frame.source_frame_index)
+        object_key = f'uploads/{image_id}.jpg'
+        project_dir = self._project_dir(context.task.project_id)
+        purpose = payload['purpose']
+        with label_governance_fence(project_dir), material_annotation_lifecycle_fence(project_dir):
+            context.assert_current_execution()
+            if context.cancel_requested():
+                raise InterruptedError('video frame ingestion cancelled')
+            dataset = str(source_payload.get('dataset_id') or 'default')
+            if repository.list_dataset_delete_claims(dataset) or repository.has_retired_storage_identity(image_id, 'default_local', object_key):
+                raise ValueError('DATASET_OR_FRAME_RETIRED')
+            datasets_file = project_dir / 'datasets.json'
+            if datasets_file.is_file():
+                datasets = json.loads(datasets_file.read_text(encoding='utf-8'))
+                if not any(row.get('id') == dataset for row in datasets):
+                    raise ValueError('DATASET_UNAVAILABLE')
+            elif dataset != 'default':
+                raise ValueError('DATASET_UNAVAILABLE')
+            if purpose == 'positive':
+                project = json.loads((project_dir / 'meta.json').read_text(encoding='utf-8'))
+                label_meta = project.get('label_meta') or []
+                labels = [{**(label_meta[index] if index < len(label_meta) and isinstance(label_meta[index], dict) else {}), 'code': code}
+                          for index, code in enumerate(project.get('labels') or [])]
+                if not set(payload['label_codes']) <= {row['code'] for row in active_label_options(labels)}:
+                    raise ValueError('POSITIVE_LABEL_UNAVAILABLE')
+            elif purpose == 'negative':
+                if source_payload.get('split') == 'test':
+                    raise ValueError('TEST_FRAME_CANNOT_JOIN_NEGATIVE_POOL')
+                categories = {row['id'] for row in open_negative_pool(repository).categories() if row['enabled']}
+                if not set(payload['category_ids']) <= categories:
+                    raise ValueError('NEGATIVE_CATEGORY_UNAVAILABLE')
+            existing = repository.get(image_id)
+            if existing:
+                if (existing.get('video_ingestion_id') != context.task.task_id or existing.get('content_sha256') != frame.sha256):
+                    raise ValueError('MATERIAL_IDENTITY_CONFLICT')
+                target = manager.materialize(existing).path
+                if _sha256(target) != frame.sha256:
+                    raise ValueError('MATERIAL_FILE_CHANGED')
+            else:
+                path = Path(frame.path)
+                if path.is_symlink() or path.stat().st_size != frame.size_bytes or _sha256(path) != frame.sha256:
+                    raise ValueError('STAGED_CONTENT_CHANGED')
+                decoded = cv2.imread(str(path))
+                if decoded is None:
+                    raise ValueError('STAGED_IMAGE_INVALID')
+                height, width = decoded.shape[:2]
+                metadata = manager.upload_object('default_local', object_key, path, content_type='image/jpeg')
+                context.assert_current_execution()
+                if metadata.sha256 != frame.sha256:
+                    raise ValueError('MATERIAL_FILE_CHANGED')
+                record = self._material_record(context.task.project_id, source_task.task_id, source_payload,
+                                               frame, image_id, metadata, source_task.created_at)
+                record.update(width=width, height=height, import_batch_id=source_task.task_id,
+                              source_task_id=source_task.task_id, video_ingestion_id=context.task.task_id,
+                              source_video_sha256=source_payload.get('input_sha256'), upload_sample_type=purpose)
+                if annotations.get(image_id)['version'] == 0:
+                    annotations.upsert(image_id, [], 'unannotated')
+                repository.upsert_many([record])
+            if purpose == 'positive':
+                open_negative_pool(repository).set_positive_upload_intent([image_id], payload['label_codes'])
+            elif purpose == 'negative':
+                open_negative_pool(repository).members([image_id], category_ids=payload['category_ids'], require_empty_gt=True)
+        return image_id
+
+    def _run_ingestion(self, context, payload):
+        source_task = context.repository.get(payload['video_task_id'])
+        if (source_task is None or source_task.project_id != context.task.project_id
+                or source_task.kind is not TaskKind.VIDEO_FRAMES or source_task.status is not TaskStatus.SUCCEEDED):
+            raise ValueError('video source task is unavailable')
+        source_payload = context.artifacts.read_json(source_task.task_id, source_task.payload_ref, default={})
+        source_result = context.artifacts.read_json(source_task.task_id, source_task.result_ref, default={})
+        revision = payload['manifest_revision']
+        if source_result.get('ingestion_mode') != 'preview' or source_result.get('manifest_revision') != revision:
+            raise ValueError('frozen frame manifest is unavailable')
+        manifest = context.artifacts.artifact_path(source_task.task_id, MANIFEST_REF)
+        rows, _ = read_page(manifest, revision, offset=0, limit=MAX_PREVIEW_FRAMES)
+        selected = set(payload['frame_indices'])
+        staged = [row for row in rows if row['frame_index'] in selected]
+        if len(staged) != len(selected) or not selected:
+            raise ValueError('frozen frame selection does not match the manifest')
+        repository = MaterialRepository(self._project_dir(source_task.project_id))
+        annotations = AnnotationRepository(self._project_dir(source_task.project_id))
+        manager = StorageManager(data_dir=self.data_dir, project_id=source_task.project_id, materials=repository)
+        imported = failed = 0
+        for number, row in enumerate(staged, 1):
+            if context.cancel_requested():
+                raise InterruptedError('video frame ingestion cancelled')
+            index = row['frame_index']
+            if row.get('status') == 'IMPORTED':
+                imported += 1
+                continue
+            frame = ExtractedFrame(str(context.artifacts.artifact_path(source_task.task_id, f"frames/{row['name']}")),
+                                   index, row['frame_time_seconds'], row['sha256'], row['size_bytes'])
+            try:
+                image_id = self._confirmed_frame(context, source_task, source_payload, payload, frame, repository, annotations, manager)
+            except (OSError, ValueError) as error:
+                if isinstance(error, InterruptedError):
+                    raise
+                context.assert_current_execution()
+                record_ingestion(manifest, revision, index, 'FAILED', '', str(error)[:160] if isinstance(error, ValueError) else 'STAGED_CONTENT_UNAVAILABLE')
+                failed += 1
+            else:
+                context.assert_current_execution()
+                record_ingestion(manifest, revision, index, 'IMPORTED', image_id)
+                imported += 1
+            context.heartbeat(progress=round(100 * number / len(staged), 2), stage='ingesting_video_frames', current_item=str(index))
+        context.artifacts.atomic_write_json(context.task.task_id, 'result.json', {
+            'source_video_task_id': source_task.task_id, 'ingested_frames': imported, 'failed_frames': failed,
+            'excluded_frames': len(rows) - len(selected),
+        })
+        if not imported:
+            return TaskStatus.FAILED, 'result.json', 'VIDEO_FRAME_INGESTION_FAILED'
+        return (TaskStatus.PARTIAL_SUCCESS if failed else TaskStatus.SUCCEEDED), 'result.json'
+
     def _already_committed(self, context) -> str | None:
         result = context.artifacts.read_json(
             context.task.task_id,
@@ -399,6 +533,8 @@ class VideoFrameHandler:
             context.task.payload_ref,
             default={},
         )
+        if payload.get('operation') == 'ingest_staged_frames':
+            return self._run_ingestion(context, payload)
         source_ref = str(payload.get("source_ref") or "")
         source = context.artifacts.artifact_path(context.task.task_id, source_ref)
         frames_dir = context.artifacts.artifact_path(context.task.task_id, "frames")
@@ -464,7 +600,6 @@ class VideoFrameHandler:
             project_id=context.task.project_id,
             materials=materials_repository,
         )
-        original_stem = Path(str(payload.get("original_name") or "video")).stem
         records = []
         result_materials = []
         created_at = context.task.created_at or datetime.now(timezone.utc).isoformat()
@@ -494,34 +629,8 @@ class VideoFrameHandler:
                 ensure_active()
                 annotation_repository.upsert(image_id, [], "unannotated")
                 ensure_active()
-            records.append(
-                {
-                    "id": image_id,
-                    "filename": (
-                        f"{original_stem}_frame_{extracted.source_frame_index:09d}.jpg"
-                    ),
-                    "stored_name": stored_name,
-                    "url": f"/api/v61/projects/{context.task.project_id}/materials/{image_id}/content",
-                    "storage_source_id": "default_local",
-                    "storage_type": "local",
-                    "object_key": object_key,
-                    "width": 0,
-                    "height": 0,
-                    "source_type": "video_frame",
-                    "source_ref": context.task.task_id,
-                    "video_task_id": context.task.task_id,
-                    "frame_index": extracted.source_frame_index,
-                    "frame_time_seconds": round(extracted.timestamp_seconds, 6),
-                    "content_sha256": extracted.sha256,
-                    "dataset_id": str(payload.get("dataset_id") or "default"),
-                    "split": str(payload.get("split") or "unassigned"),
-                    "processing_status": initial_processing_status(False),
-                    "size_bytes": metadata.size_bytes,
-                    "etag": metadata.etag,
-                    "created_at": created_at,
-                    **annotation_summary([]),
-                }
-            )
+            records.append(self._material_record(context.task.project_id, context.task.task_id,
+                                                payload, extracted, image_id, metadata, created_at))
             result_materials.append(
                 {
                     "image_id": image_id,

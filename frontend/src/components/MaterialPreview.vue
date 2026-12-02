@@ -2,9 +2,11 @@
 import {computed,ref,watch} from 'vue';
 import type {MaterialRow,MaterialBox} from '../types/materials';
 import {materialMediaUrl} from '../api/materials';
-const props=withDefaults(defineProps<{image:MaterialRow;projectId:string;boxes?:MaterialBox[];full?:boolean;showBoxes?:boolean;framed?:boolean}>(),{full:false,showBoxes:true,framed:false});
+const props=withDefaults(defineProps<{image:MaterialRow;projectId:string;boxes?:MaterialBox[];full?:boolean;showBoxes?:boolean;framed?:boolean;stagedFrame?:{taskId:string;frameIndex:number}}>(),{full:false,showBoxes:true,framed:false});
 const failed=ref(false),retry=ref(0),zoom=ref(1),natural=ref({width:0,height:0});
-const url=computed(()=>materialMediaUrl(props.full?props.image.content_url:props.image.thumbnail_url,props.projectId,props.image.id,props.full?'content':'thumbnail'));
+const url=computed(()=>props.stagedFrame
+  ?`/api/v33/projects/${encodeURIComponent(props.projectId)}/video-tasks/${encodeURIComponent(props.stagedFrame.taskId)}/staged-frames/${props.stagedFrame.frameIndex}/content${props.full?'':'?thumbnail=true'}`
+  :materialMediaUrl(props.full?props.image.content_url:props.image.thumbnail_url,props.projectId,props.image.id,props.full?'content':'thumbnail'));
 const width=computed(()=>props.full&&natural.value.width?natural.value.width:Number(props.image.width)||0),height=computed(()=>props.full&&natural.value.height?natural.value.height:Number(props.image.height)||0);
 const ratio=computed(()=>{
   const {width:w,height:h}=natural.value;

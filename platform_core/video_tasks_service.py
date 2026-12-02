@@ -5,6 +5,7 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import HTTPException
 
 import hashlib
+from io import BytesIO
 import json
 import os
 import re
@@ -14,12 +15,16 @@ import uuid
 from pathlib import Path
 from fastapi import File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response
+from PIL import Image
 from filelock import FileLock, Timeout
 from starlette.concurrency import run_in_threadpool
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
 from platform_core.task_runtime.repository import TERMINAL_STATUSES
 from platform_core.video_tasks import MAX_PREVIEW_FRAMES, SamplingMode, VideoSampleRequest
-from platform_core.video_frame_stage import MANIFEST_REF, read_frame, read_page
+from platform_core.video_frame_stage import MANIFEST_REF, import_task_id, read_frame, read_page
+from platform_core.negative_pool import open_negative_pool
+from platform_core.labels import active_label_options
+from .video_task_contracts import VideoFrameIngestion
 
 @dataclass(frozen=True)
 class VideoTasksDependencies:
@@ -28,6 +33,8 @@ class VideoTasksDependencies:
     _require_shared_task: Callable[..., Any]
     ensure_project_dirs: Callable[..., Any]
     get_project: Callable[..., Any]
+    material_store: Callable[..., Any]
+    project_label_items: Callable[..., Any]
     safe_filename: Callable[..., Any]
     shared_task_artifacts: Callable[..., Any]
     shared_task_repository: Callable[..., Any]
@@ -81,18 +88,105 @@ class VideoTasksService:
         return task, artifacts, result, artifacts.artifact_path(task_id, MANIFEST_REF)
 
     def v33_list_staged_frames(self, project_id: str, task_id: str, offset: int, limit: int):
-        _, _, result, manifest = self._staged_video(project_id, task_id)
+        _, artifacts, result, manifest = self._staged_video(project_id, task_id)
         revision = result['manifest_revision']
         try:
             rows, total = read_page(manifest, revision, offset=offset, limit=limit)
         except (OSError, ValueError, sqlite3.DatabaseError) as error:
             raise HTTPException(409, detail='暂存帧清单不可用或已变化') from error
-        return {"revision": revision, "total": total, "items": [
+        operation_id = import_task_id(project_id, task_id)
+        operation = self.dependencies.shared_task_repository().get(operation_id)
+        frozen = artifacts.read_json(operation_id, operation.payload_ref, default={}) if operation else {}
+        selected = set(frozen['frame_indices']) if frozen.get('manifest_revision') == revision else None
+        return {"revision": revision, "total": total, "ingestion": self._public_video_task(operation) if operation else None, "items": [
             {"frame_index": row["frame_index"], "frame_time_seconds": row["frame_time_seconds"],
-             "size_bytes": row["size_bytes"], "state": "PENDING_CONFIRMATION"} for row in rows
+             "size_bytes": row["size_bytes"], "state": (row.get('status') or ('EXCLUDED' if selected is not None and row['frame_index'] not in selected else 'PENDING_CONFIRMATION')),
+             "material_id": row.get('material_id'), "error": row.get('error')} for row in rows
         ], "next_offset": offset + len(rows) if offset + len(rows) < total else None}
 
-    def v33_staged_frame_content(self, project_id: str, task_id: str, frame_index: int, download: bool):
+    def v33_confirm_frames(self, project_id: str, task_id: str, request: VideoFrameIngestion, actor: str):
+        task, artifacts, result, manifest = self._staged_video(project_id, task_id)
+        revision = result['manifest_revision']
+        if request.manifest_revision != revision:
+            raise HTTPException(409, detail='暂存帧清单已变化，请重新打开结果')
+        operation_id = import_task_id(project_id, task_id)
+        repository = self.dependencies.shared_task_repository()
+        receipt_identity = request.model_dump()
+        for field in ('frame_indices','excluded_frame_indices'):
+            receipt_identity['selection'][field] = sorted(set(receipt_identity['selection'][field]))
+        for field in ('label_codes', 'category_ids'):
+            receipt_identity[field] = sorted(set(receipt_identity[field]))
+        lock_path = artifacts.artifact_path(task_id, 'ingestion-admission.lock')
+        try:
+            with FileLock(str(lock_path), timeout=0):
+                existing = repository.get(operation_id)
+                if existing:
+                    frozen = artifacts.read_json(operation_id, existing.payload_ref, default={})
+                    if frozen.get('actor') != actor or frozen.get('intent') != receipt_identity:
+                        raise HTTPException(409, detail='此视频的入库范围及用途已冻结')
+                    return self._public_video_task(existing)
+                rows, total = read_page(manifest, revision, offset=0, limit=MAX_PREVIEW_FRAMES)
+                if total != len(rows):
+                    raise HTTPException(409, detail='无法完整解析暂存选择范围')
+                available = {row['frame_index'] for row in rows}
+                included = set(request.selection.frame_indices)
+                excluded = set(request.selection.excluded_frame_indices)
+                if request.selection.mode == 'explicit' and not excluded and included and included <= available:
+                    selected = included
+                elif request.selection.mode == 'filtered' and not included and excluded <= available:
+                    selected = available - excluded
+                else:
+                    raise HTTPException(422, detail='选择包含无效帧或同时使用了两种选择方式')
+                if not selected:
+                    raise HTTPException(422, detail='至少选择一张暂存帧')
+                self._validate_ingestion_purpose(project_id, request)
+                source = artifacts.read_json(task_id, task.payload_ref, default={})
+                if request.purpose == 'negative' and source.get('split') == 'test':
+                    raise HTTPException(422, detail='试验集暂存帧不能直接进入负样本池')
+                artifacts.atomic_write_json(operation_id, 'payload.json', {
+                    'operation': 'ingest_staged_frames', 'video_task_id': task_id, 'manifest_revision': revision,
+                    'original_name': source.get('original_name'), 'dataset_id': source.get('dataset_id'),
+                    'split': source.get('split'), 'actor': actor, 'intent': receipt_identity,
+                    'frame_indices': sorted(selected), 'purpose': request.purpose,
+                    'label_codes': receipt_identity['label_codes'], 'category_ids': receipt_identity['category_ids'],
+                })
+                operation = repository.create(TaskRecord.new(operation_id, project_id, TaskKind.VIDEO_FRAMES,
+                    'payload.json', 'cpu:video', required_capabilities=('opencv',)), artifacts=artifacts)
+                return self._public_video_task(operation)
+        except Timeout:
+            raise HTTPException(409, detail='入库请求正在受理，请查询原视频任务状态') from None
+        except (ValueError, OSError, sqlite3.DatabaseError) as error:
+            raise HTTPException(409, detail='暂存帧清单不可用或已变化') from error
+
+    def _validate_ingestion_purpose(self, project_id, request):
+        labels, categories = set(request.label_codes), set(request.category_ids)
+        if request.purpose == 'positive' and labels and not categories and not request.affirmative_negative:
+            current = self.dependencies.project_label_items(self.dependencies.get_project(project_id))
+            active = {row['code'] for row in active_label_options(current)}
+            if labels <= active:
+                return
+        elif request.purpose == 'negative' and categories and not labels and request.affirmative_negative:
+            active = {row['id'] for row in open_negative_pool(self.dependencies.material_store(project_id)).categories() if row['enabled']}
+            if categories <= active:
+                return
+        elif request.purpose == 'unclassified' and not labels and not categories and not request.affirmative_negative:
+            return
+        raise HTTPException(422, detail='样本用途、标签或负样本类别尚未有效确认')
+
+    def v33_retry_frame_ingestion(self, project_id: str, task_id: str, actor: str):
+        self._staged_video(project_id, task_id)
+        operation_id = import_task_id(project_id, task_id)
+        repository = self.dependencies.shared_task_repository()
+        operation = repository.get(operation_id)
+        artifacts = self.dependencies.shared_task_artifacts()
+        frozen = artifacts.read_json(operation_id, operation.payload_ref, default={}) if operation else {}
+        if not operation or frozen.get('actor') != actor:
+            raise HTTPException(404, detail='没有可恢复的原入库任务')
+        if operation.status in {TaskStatus.FAILED, TaskStatus.PARTIAL_SUCCESS, TaskStatus.CANCELLED}:
+            operation = repository.retry(operation_id)
+        return self._public_video_task(operation)
+
+    def v33_staged_frame_content(self, project_id: str, task_id: str, frame_index: int, download: bool, thumbnail: bool):
         _, artifacts, result, manifest = self._staged_video(project_id, task_id)
         try:
             row = read_frame(manifest, result['manifest_revision'], frame_index)
@@ -107,6 +201,12 @@ class VideoTasksService:
                 content = source.read(row['size_bytes'] + 1)
             if hashlib.sha256(content).hexdigest() != row['sha256']:
                 raise ValueError('frame content changed')
+            if thumbnail and not download:
+                resized = BytesIO()
+                with Image.open(BytesIO(content)) as image:
+                    image.thumbnail((320, 320))
+                    image.save(resized, format='JPEG')
+                content = resized.getvalue()
         except (OSError, ValueError, sqlite3.DatabaseError) as error:
             raise HTTPException(409, detail='暂存帧文件缺失或摘要已变化') from error
         headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
@@ -330,6 +430,8 @@ class VideoTasksService:
                     "max_frames": payload.get("max_frames"),
                     "backend": payload.get("backend"),
                     **({"ingestion_mode": payload["ingestion_mode"]} if payload.get("ingestion_mode") else {}),
+                    **({"operation": payload['operation'], "source_video_task_id": payload['video_task_id']}
+                       if payload.get('operation') == 'ingest_staged_frames' else {}),
                 }
             )
         if task.result_ref:
