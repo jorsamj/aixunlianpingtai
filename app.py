@@ -10729,6 +10729,7 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
     annotated_paths = set()
     source_classes = {}
     nonempty_yolo_paths = set()
+    named_yolo_ids = None
     annotation_sources = set()
     mapping_conflict = False
     last_scan_checkpoint = 0.0
@@ -10948,6 +10949,8 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
                     for class_id, name in enumerate(dictionary):
                         if name:
                             mapping_conflict |= seen_names.setdefault(class_id, name) != name
+            if folder_confirmation and names:
+                named_yolo_ids = {index for index, name in enumerate(names) if name}
 
             counts: Dict[int, int] = {}
             image_sets: Dict[int, set] = {}
@@ -10957,6 +10960,8 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
                 if Path(low).suffix != ".txt":
                     continue
                 if Path(low).name in {"classes.txt", "obj.names", "_darknet.labels", "train.txt", "val.txt", "test.txt"}:
+                    continue
+                if folder_confirmation and info.file_size > 32 * 1024 * 1024:
                     continue
                 try:
                     lines = zf.read(info).decode("utf-8", errors="ignore").splitlines()
@@ -10976,7 +10981,7 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
                         class_id = int(float(parts[0]))
                     except Exception:
                         continue
-                    if class_id < 0:
+                    if class_id < 0 or (folder_confirmation and class_id > 9999):
                         continue
                     counts[class_id] = counts.get(class_id, 0) + 1
                     image_sets.setdefault(class_id, set()).add(Path(name).stem)
@@ -11050,23 +11055,52 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
 
         associated_stems = {Path(row["path"]).stem for row in images}
         annotated_count = len(associated_stems.intersection(annotated_image_stems))
+        valid_source_images = len(images)
         if folder_confirmation:
             mapping_conflict |= bool(annotation_sources - {detected_format})
-            if detected_format == 'YOLO':
+            matched = {}
+            if detected_format in {'YOLO', 'images'}:
                 label_paths = {name for name, _ in members if name.lower().endswith('.txt')
                                and Path(name).name.lower() not in {'classes.txt', 'obj.names', '_darknet.labels', 'train.txt', 'val.txt', 'test.txt'}}
                 label_stems = zip_folders.sources_by_stem(label_paths)
                 matched = {path: zip_folders.yolo_sidecar(path, label_paths, label_stems, image_stems) for path in image_paths}
-                annotated_paths = {path for path, sidecar in matched.items() if sidecar in nonempty_yolo_paths}
                 mapping_conflict |= bool(nonempty_yolo_paths - set(matched.values()))
             if annotation_sources:
                 nonempty_annotations = max(1, nonempty_annotations)
             else:
                 annotated_paths.clear()
-            annotated_count = len(annotated_paths)
+            member_info = dict(members)
+            class_ids = named_yolo_ids if named_yolo_ids is not None else {int(row['class_id']) for row in external_classes if detected_format == 'YOLO'}
+            yolo_boxes = {}
+            yolo_images = {}
+            valid_source_images = annotated_count = 0
             for row in images:
-                if row['path'] in annotated_paths:
+                path = row['path']
+                scan_checkpoint(path)
+                dimensions = zip_folders.inspect_image(zf, member_info[path])
+                if dimensions is None:
+                    row['annotation_state'] = 'INVALID_IMAGE'
+                    continue
+                valid_source_images += 1
+                if detected_format in {'YOLO', 'images'}:
+                    sidecar = matched.get(path)
+                    state, counts = zip_folders.inspect_yolo_sidecar(zf, member_info.get(sidecar), class_ids, dimensions)
+                    row.update(annotation_state=state, class_ids=sorted(counts))
+                    if sidecar:
+                        row['annotation_member'] = sidecar
+                    for class_id, box_count in counts.items():
+                        yolo_boxes[class_id] = yolo_boxes.get(class_id, 0) + box_count
+                        yolo_images[class_id] = yolo_images.get(class_id, 0) + 1
+                else:
+                    row['annotation_state'] = 'VALID_GT' if path in annotated_paths else 'MISSING_SIDECAR'
+                if row['annotation_state'] in {'VALID_GT', 'PARTIAL_ANNOTATION'}:
                     row['annotation_format'] = detected_format
+                    annotated_count += 1
+            if detected_format == 'YOLO':
+                for row in external_classes:
+                    class_id = int(row['class_id'])
+                    row.update(box_count=yolo_boxes.get(class_id, 0), image_count=yolo_images.get(class_id, 0))
+                annotation_box_count = sum(yolo_boxes.values())
         scan_kind = (
             "ANNOTATION_INVALID" if unreadable_annotations and not nonempty_annotations
             else "RAW_UNANNOTATED" if not nonempty_annotations
@@ -11093,7 +11127,7 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
 
     return {
         "class_samples": class_samples,
-        **({'folder_mapping_conflict': mapping_conflict} if folder_confirmation else {}),
+        **({'folder_mapping_conflict': mapping_conflict, 'valid_source_images': valid_source_images} if folder_confirmation else {}),
         "file_count": file_count,
         "image_count": len(images),
         "images": images,
@@ -11102,7 +11136,7 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
         "external_classes": external_classes,
         "annotation_box_count": annotation_box_count,
         "annotated_source_images": annotated_count,
-        "unannotated_source_images": max(0, len(images) - annotated_count),
+        "unannotated_source_images": max(0, valid_source_images - annotated_count),
         "scan_kind": scan_kind,
         "annotation_sidecars": annotation_sidecars,
         "nonempty_annotation_files": nonempty_annotations,

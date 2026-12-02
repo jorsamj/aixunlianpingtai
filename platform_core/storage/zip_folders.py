@@ -1,8 +1,13 @@
 """Folder confirmation for the existing v19 ZIP import owner."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from hashlib import sha256
 from pathlib import PurePosixPath
 import json
+from zipfile import BadZipFile
+
+from PIL import Image
+
+from .yolo_import import parse_detection_line
 
 
 _USAGE = {
@@ -10,6 +15,7 @@ _USAGE = {
     'val': 'val', 'valid': 'val', 'validation': 'val', '验证集': 'val',
     'test': 'test', 'testing': 'test', '测试集': 'test',
 }
+_LABEL_TEXT_LIMIT = 32 * 1024 * 1024
 
 
 def digest(value):
@@ -65,6 +71,48 @@ def yolo_sidecar(image_path, label_paths, label_stems, image_stems):
     return None
 
 
+def inspect_image(archive, member):
+    try:
+        with archive.open(member) as stream, Image.open(stream) as decoded:
+            width, height = decoded.size
+            if width < 1 or height < 1 or (Image.MAX_IMAGE_PIXELS and width * height > Image.MAX_IMAGE_PIXELS):
+                return None
+            decoded.load()
+            return width, height
+    except (OSError, ValueError, SyntaxError, BadZipFile, Image.DecompressionBombError):
+        return None
+
+
+def inspect_yolo_sidecar(archive, member, class_ids, dimensions):
+    if member is None:
+        return 'MISSING_SIDECAR', {}
+    if member.file_size > _LABEL_TEXT_LIMIT:
+        return 'INVALID_ANNOTATION', {}
+    width, height = dimensions
+    counts = Counter()
+    invalid = False
+    nonempty = False
+    try:
+        with archive.open(member) as source:
+            for raw in source:
+                line = raw.decode('utf-8-sig').strip()
+                if not line:
+                    continue
+                nonempty = True
+                box, _ = parse_detection_line(line, class_ids)
+                if box is None or box['w'] * width < 2 or box['h'] * height < 2:
+                    invalid = True
+                    continue
+                counts[box['class_id']] += 1
+    except (OSError, ValueError, BadZipFile):
+        return 'INVALID_ANNOTATION', {}
+    if not nonempty:
+        return 'EMPTY_SIDECAR', {}
+    if counts:
+        return ('PARTIAL_ANNOTATION' if invalid else 'VALID_GT'), dict(counts)
+    return 'INVALID_ANNOTATION', {}
+
+
 def folder_rows(images):
     result = {}
     for image in images:
@@ -84,14 +132,29 @@ def folder_rows(images):
         if image.get('annotation_format'):
             row['annotated_count'] += 1
             row['annotation_formats'].add(image['annotation_format'])
+        if state := image.get('annotation_state'):
+            counts = row.setdefault('annotation_states', {})
+            counts[state] = counts.get(state, 0) + 1
+            if state in {'MISSING_SIDECAR', 'EMPTY_SIDECAR', 'INVALID_ANNOTATION'}:
+                groups = row.setdefault('annotation_groups', {})
+                group = groups.setdefault(state, {'group_id': digest([key, state]), 'state': state,
+                                                   'image_count': 0, 'example_path': image['path']})
+                group['image_count'] += 1
+    for row in result.values():
+        if 'annotation_groups' in row:
+            row['annotation_groups'] = list(row['annotation_groups'].values())
     return [{**result[key], 'annotation_formats': sorted(result[key]['annotation_formats'])} for key in sorted(result)]
 
 
 def scan_identity(project_id, job_id, source_sha256, images, scan):
-    return digest({'project_id': project_id, 'job_id': job_id, 'source_sha256': source_sha256,
+    evidence = {'project_id': project_id, 'job_id': job_id, 'source_sha256': source_sha256,
                    'images': [(row['path'], row.get('annotation_format')) for row in images],
                    'classes': scan.get('external_classes'), 'scan_kind': scan.get('scan_kind'),
-                   'mapping_conflict': scan.get('folder_mapping_conflict')})
+                   'mapping_conflict': scan.get('folder_mapping_conflict')}
+    if any('annotation_state' in row for row in images):
+        evidence['annotation_evidence'] = [(row['path'], row.get('annotation_state'), row.get('class_ids'),
+                                            row.get('annotation_member')) for row in images]
+    return digest(evidence)
 
 
 def normalize_rules(images, selected_paths, rules, active_labels, categories):

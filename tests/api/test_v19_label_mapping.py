@@ -579,6 +579,38 @@ def test_v19_mapping_rejects_legacy_active_false_target(client):
     assert "当前有效标签" in rejected.text
 
 
+def test_v19_scan_distinguishes_real_yolo_evidence_for_every_image(tmp_path):
+    path = tmp_path / "evidence.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("data.yaml", "names: [person, car]\n")
+        for image in ("root.jpg", "images/train/mixed.jpg", "images/train/empty.jpg", "images/test/no-txt.jpg",
+                      "images/train/broken-label.jpg"):
+            archive.writestr(image, _jpg_bytes())
+        archive.writestr("images/test/broken.jpg", b"not image bytes")
+        archive.writestr("labels/train/mixed.txt", "0 .5 .5 .3 .3\n1 .5 .5 .4 .4\n")
+        archive.writestr("labels/train/empty.txt", "\n")
+        archive.writestr("labels/train/broken-label.txt", "0 nan .5 .3 .3\n")
+    scan = app_module.v19_scan_zip(path, folder_confirmation=True)
+    evidence = {row["path"]: row["annotation_state"] for row in scan["images"]}
+    assert evidence == {
+        "root.jpg": "MISSING_SIDECAR", "images/train/mixed.jpg": "VALID_GT",
+        "images/train/empty.jpg": "EMPTY_SIDECAR", "images/test/no-txt.jpg": "MISSING_SIDECAR",
+        "images/train/broken-label.jpg": "INVALID_ANNOTATION", "images/test/broken.jpg": "INVALID_IMAGE",
+    }
+    assert scan["valid_source_images"] == 5
+    assert scan["annotated_source_images"] == 1
+    assert scan["annotation_box_count"] == 2
+    from platform_core.storage.zip_folders import folder_rows, scan_identity
+    groups = {row["folder_path"]: row for row in folder_rows(scan["images"])}
+    train_groups = {group["state"]: group for group in groups["images/train"]["annotation_groups"]}
+    assert train_groups["EMPTY_SIDECAR"]["image_count"] == 1
+    assert train_groups["INVALID_ANNOTATION"]["example_path"] == "images/train/broken-label.jpg"
+    assert groups["images/test"]["annotation_states"] == {"MISSING_SIDECAR": 1, "INVALID_IMAGE": 1}
+    revision = scan_identity("p", "job", "archive", scan["images"], scan)
+    changed = [{**row, "annotation_state": "INVALID_ANNOTATION"} if row["path"] == "root.jpg" else row for row in scan["images"]]
+    assert scan_identity("p", "job", "archive", changed, scan) != revision
+
+
 def test_v19_confirmed_folders_bind_real_sources_and_recover_only_pool_association(client, monkeypatch):
     from hashlib import sha256
     from platform_core.storage.zip_folders import folder_rows

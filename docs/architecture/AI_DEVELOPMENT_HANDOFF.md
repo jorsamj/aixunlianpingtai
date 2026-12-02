@@ -8,7 +8,7 @@
 |---|---|---|---|
 | G0 当前 CI | CI_PENDING | `96883841`。基线 136 成功、5 失败、2 跳过；定向浏览器 8 通过，SQLite/清洗 API/存储诊断通过 | Linux 生命周期与完整矩阵由对应 SHA 的 CI 确认 |
 | W1 UAT-03/08 | LOCALLY_VERIFIED | 有界扫描 `a1b02bfc`，归属确认与批量登记 `8f9ef859`。已登记待校验分页、批量校验、登记并校验、失败重试均通过定向 HTTP/Worker 验证。Legacy 登记及 Vue 校验已通过真实浏览器 | 对应 SHA 的 CI 与生产部署证据待核实。批量一次最多 64 项，超出范围经服务端拒绝 |
-| W2 UAT-04 | NOT_STARTED | — | 现有 ZIP 标签统一、冻结及入库 |
+| W2 UAT-04 | PARTIAL | ZIP 扫描区分 YOLO 有效、混合异常、空标注、缺失、损坏标注和损坏图。真实扫描证据绑定 revision，旧文件夹确认回归通过 | 在原标签统一入口落实逐类/分组用途、唯一图片计划及真实入库 |
 | W3 UAT-06 | NOT_STARTED | — | 原视频 Task、暂存、分页与确认 |
 | W4 EXT-01 | NOT_STARTED | — | 复用 W1/既有外部同步资格和后台任务 |
 | W5 P0-D | NOT_STARTED | — | 跨 Store 权威引用、隔离清理和诊断 |
