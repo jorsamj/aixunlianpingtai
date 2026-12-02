@@ -74,7 +74,7 @@ def _request(store: PostgresRetirementStore, **overrides):
 
 
 def _preflight(store: PostgresRetirementStore, operation: dict) -> dict:
-    return store.advance(
+    return store.advance(owner="worker-1", 
         operation_id=operation["operation_id"],
         expected_stage="REQUESTED",
         next_stage="PREFLIGHTED",
@@ -182,30 +182,37 @@ def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
         lease_owner="worker-1", fence_token="token-1",
     )
     with pytest.raises(PlatformError) as forbidden:
-        store.advance(
+        store.advance(owner="worker-1", 
             operation_id=operation["operation_id"], expected_stage="PREPARED",
             next_stage="COMPLETED", fence_token="token-1",
         )
     assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
 
     with pytest.raises(PlatformError) as fenced:
-        store.advance(
+        store.advance(owner="worker-1", 
             operation_id=operation["operation_id"], expected_stage="PREPARED",
             next_stage="REMOTE_SEND_AUTHORIZED", fence_token="other-token",
         )
     assert fenced.value.code == "RETIREMENT_FENCED"
 
-    store.advance(
+    with pytest.raises(PlatformError) as wrong_owner:
+        store.advance(owner="worker-2",
+            operation_id=operation["operation_id"], expected_stage="PREPARED",
+            next_stage="REMOTE_SEND_AUTHORIZED", fence_token="token-1",
+        )
+    assert wrong_owner.value.code == "RETIREMENT_FENCED"
+
+    store.advance(owner="worker-1", 
         operation_id=operation["operation_id"], expected_stage="PREPARED",
         next_stage="FAILED_RETRYABLE", fence_token="token-1", last_error="remote timeout",
     )
     with pytest.raises(PlatformError) as wrong_stage:
-        store.advance(
+        store.advance(owner="worker-1", 
             operation_id=operation["operation_id"], expected_stage="FAILED_RETRYABLE",
             next_stage="REMOTE_RETIRED", fence_token="token-1",
         )
     assert wrong_stage.value.code == "RETIREMENT_RECOVERY_STAGE_FORBIDDEN"
-    recovered = store.advance(
+    recovered = store.advance(owner="worker-1", 
         operation_id=operation["operation_id"], expected_stage="FAILED_RETRYABLE",
         next_stage="PREPARED", fence_token="token-1",
     )
@@ -230,7 +237,7 @@ def test_tombstone_survives_the_terminal_state(pg):
         ("CLEANED", "COMPLETED", ""),
     ]
     for expected, next_stage, gate in steps:
-        store.advance(
+        store.advance(owner="worker-1", 
             operation_id=operation["operation_id"], expected_stage=expected,
             next_stage=next_stage, fence_token="token-1", gate_state=gate,
         )

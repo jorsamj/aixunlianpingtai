@@ -47,7 +47,7 @@ def _request(store, **overrides):
 
 def _preflight(store, clock, ops="op-1"):
     _request(store, operation_id=ops)
-    return store.advance(project_id="p", operation_id=ops, expected_stage="REQUESTED",
+    return store.advance(owner="w1", project_id="p", operation_id=ops, expected_stage="REQUESTED",
                          next_stage="PREFLIGHTED", fence_token=store.get_operation(
                              project_id="p", operation_id=ops)["fence_token"])
 
@@ -109,7 +109,7 @@ def test_prepare_establishes_gate_tombstone_and_live_lease(store, clock):
 def test_illegal_stage_jumps_are_refused(store, clock):
     _prepared(store, clock)
     with pytest.raises(PlatformError) as captured:
-        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+        store.advance(owner="w1", project_id="p", operation_id="op-1", expected_stage="PREPARED",
                       next_stage="COMPLETED", fence_token="tok-1")
     assert captured.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
 
@@ -117,7 +117,7 @@ def test_illegal_stage_jumps_are_refused(store, clock):
 def test_cancellation_is_refused_after_the_gate_exists(store, clock):
     _prepared(store, clock)
     with pytest.raises(PlatformError):
-        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+        store.advance(owner="w1", project_id="p", operation_id="op-1", expected_stage="PREPARED",
                       next_stage="CANCELLED", fence_token="tok-1")
 
 
@@ -125,7 +125,7 @@ def test_an_expired_lease_cannot_advance_state(store, clock):
     _prepared(store, clock, token="tok-1")
     clock.advance(600)
     with pytest.raises(PlatformError) as captured:
-        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+        store.advance(owner="w1", project_id="p", operation_id="op-1", expected_stage="PREPARED",
                       next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1")
     assert captured.value.code == "RETIREMENT_LEASE_EXPIRED"
 
@@ -231,7 +231,7 @@ def test_full_legal_path_reaches_completed(store, clock):
         ("CLEANED", "COMPLETED"),
     ]
     for current, nxt in path:
-        record = store.advance(project_id="p", operation_id="op-1", expected_stage=current,
+        record = store.advance(owner="w1", project_id="p", operation_id="op-1", expected_stage=current,
                                next_stage=nxt, fence_token="tok-1")
     assert record["stage"] == "COMPLETED"
     _request(store, operation_id="op-2", request_fingerprint="fp-2")
@@ -241,7 +241,7 @@ def test_full_legal_path_reaches_completed(store, clock):
 def test_fencing_rejects_a_stale_worker(store, clock):
     _prepared(store, clock, token="tok-1")
     with pytest.raises(PlatformError) as fenced:
-        store.advance(project_id="p", operation_id="op-1", expected_stage="PREPARED",
+        store.advance(owner="w1", project_id="p", operation_id="op-1", expected_stage="PREPARED",
                       next_stage="REMOTE_SEND_AUTHORIZED", fence_token="other")
     assert fenced.value.code == "RETIREMENT_FENCED"
 
@@ -257,7 +257,7 @@ def test_receipts_are_immutable_appends(store, clock):
 def test_operations_are_project_scoped(store, clock):
     _prepared(store, clock)
     with pytest.raises(PlatformError):
-        store.advance(project_id="other", operation_id="op-1", expected_stage="PREPARED",
+        store.advance(owner="w1", project_id="other", operation_id="op-1", expected_stage="PREPARED",
                       next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1")
 
 
@@ -280,7 +280,7 @@ def test_terminal_stage_keeps_the_permanent_tombstone(store, clock):
     ]
     for expected, next_stage, gate in steps:
         clock.advance(1)
-        store.advance(
+        store.advance(owner="w1", 
             project_id="p", operation_id="op-1", expected_stage=expected,
             next_stage=next_stage, fence_token="tok-1", gate_state=gate,
         )
@@ -318,20 +318,53 @@ def test_v2_schema_upgrades_and_keeps_retirement_rows(store, clock):
 def test_failed_retryable_only_returns_to_the_failed_stage(store, clock):
     _prepared(store, clock)
     clock.advance(1)
-    store.advance(
+    store.advance(owner="w1", 
         project_id="p", operation_id="op-1", expected_stage="PREPARED",
         next_stage="FAILED_RETRYABLE", fence_token="tok-1", last_error="remote timeout",
     )
     clock.advance(1)
     with pytest.raises(PlatformError) as wrong:
-        store.advance(
+        store.advance(owner="w1", 
             project_id="p", operation_id="op-1", expected_stage="FAILED_RETRYABLE",
             next_stage="REMOTE_RETIRED", fence_token="tok-1",
         )
     assert wrong.value.code == "RETIREMENT_RECOVERY_STAGE_FORBIDDEN"
     clock.advance(1)
-    recovered = store.advance(
+    recovered = store.advance(owner="w1", 
         project_id="p", operation_id="op-1", expected_stage="FAILED_RETRYABLE",
         next_stage="PREPARED", fence_token="tok-1",
     )
     assert recovered["stage"] == "PREPARED"
+
+def test_advance_requires_the_lease_owner_not_just_the_token(store, clock):
+    _prepared(store, clock)
+    clock.advance(1)
+    with pytest.raises(PlatformError) as other_owner:
+        store.advance(
+            owner="w2", project_id="p", operation_id="op-1",
+            expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED",
+            fence_token="tok-1",
+        )
+    assert other_owner.value.code == "RETIREMENT_FENCED"
+    with pytest.raises(PlatformError) as missing_owner:
+        store.advance(
+            owner="", project_id="p", operation_id="op-1",
+            expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED",
+            fence_token="tok-1",
+        )
+    assert missing_owner.value.code == "RETIREMENT_OWNER_REQUIRED"
+    advanced = store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED",
+        fence_token="tok-1",
+    )
+    assert advanced["stage"] == "REMOTE_SEND_AUTHORIZED"
+
+
+def test_a_live_lease_cannot_be_replaced_even_by_the_same_owner(store, clock):
+    _prepared(store, clock)
+    with pytest.raises(PlatformError) as held:
+        store.acquire_lease(
+            project_id="p", operation_id="op-1", owner="w1", fence_token="tok-9",
+        )
+    assert held.value.code == "RETIREMENT_LEASE_HELD"

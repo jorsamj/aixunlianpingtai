@@ -276,6 +276,17 @@ class PostgresRetirementStore:
                 "RETIREMENT_STAGE_CONFLICT", "只有通过预检的操作可以进入退役",
                 str(row["stage"]),
             )
+        if str(row["lease_owner"] or "") and self._lease_alive(row):
+            if (
+                str(row["lease_owner"]) != str(lease_owner)
+                or str(row["fence_token"]) != str(fence_token)
+            ):
+                # A new PREPARED must not overwrite a live lease; takeover is an
+                # explicit acquire_lease after expiry.
+                raise _conflict(
+                    "RETIREMENT_LEASE_HELD", "退役操作仍有有效租约",
+                    f"{row['lease_owner']} until {_timestamp(row['lease_expires_at'])}",
+                )
         persisted_current = str(algorithm["current_version_id"] or "")
         if str(row["expected_current_version_id"] or "") not in ("", persisted_current):
             raise _conflict(
@@ -577,9 +588,10 @@ class PostgresRetirementStore:
             if str(row["stage"]) in TERMINAL_STAGES:
                 raise _conflict("RETIREMENT_TERMINAL", "退役操作已结束", str(row["stage"]))
             current_owner = str(row["lease_owner"] or "")
-            if current_owner and current_owner != str(owner) and self._lease_alive(row):
+            if self._lease_alive(row):
+                # Even the same owner must not silently replace a live lease.
                 raise _conflict(
-                    "RETIREMENT_LEASE_HELD", "退役操作由其他 Worker 持有",
+                    "RETIREMENT_LEASE_HELD", "退役操作仍有有效租约，必须先到期",
                     f"{current_owner} until {_timestamp(row['lease_expires_at'])}",
                 )
             cursor.execute(
@@ -638,6 +650,7 @@ class PostgresRetirementStore:
         expected_stage: str,
         next_stage: str,
         fence_token: str,
+        owner: str,
         gate_state: str = "",
         last_error: str = "",
         evidence: Mapping[str, Any] | None = None,
@@ -664,10 +677,23 @@ class PostgresRetirementStore:
                 )
             if str(row["fence_token"]) != str(fence_token):
                 raise _conflict("RETIREMENT_FENCED", "操作已被新的 Worker 接管", str(operation_id))
-            if str(expected_stage) not in ("REQUESTED", "PREFLIGHTED") and not self._lease_alive(row):
+            if not str(owner or "").strip():
                 raise _conflict(
-                    "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态", str(operation_id),
+                    "RETIREMENT_OWNER_REQUIRED", "推进退役必须携带 Worker 身份", str(operation_id),
                 )
+            if str(expected_stage) not in ("REQUESTED", "PREFLIGHTED"):
+                lease_owner = str(row["lease_owner"] or "")
+                if lease_owner != str(owner):
+                    # A token alone is not authority: the lease holder advances.
+                    raise _conflict(
+                        "RETIREMENT_FENCED", "操作由其他 Worker 持有",
+                        f"{lease_owner or '<none>'}!={owner}",
+                    )
+                if not self._lease_alive(row):
+                    raise _conflict(
+                        "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态",
+                        str(operation_id),
+                    )
             receipts = list(row.get("remote_receipts") or [])
             plan = dict(row.get("plan") or {})
             if expected_stage == "FAILED_RETRYABLE":

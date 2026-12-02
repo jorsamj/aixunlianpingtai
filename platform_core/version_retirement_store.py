@@ -373,6 +373,17 @@ class RetirementStore:
                         "RETIREMENT_STAGE_CONFLICT", "只有通过预检的操作可以进入退役",
                         str(row["stage"]),
                     )
+                if str(row["lease_owner"] or "") and self._lease_alive(row):
+                    if (
+                        str(row["lease_owner"]) != str(lease_owner)
+                        or str(row["fence_token"]) != str(fence_token)
+                    ):
+                        # A new PREPARED must not overwrite a live lease; takeover
+                        # is an explicit acquire_lease after expiry.
+                        raise self._conflict(
+                            "RETIREMENT_LEASE_HELD", "退役操作仍有有效租约",
+                            f"{row['lease_owner']} until {row['lease_expires_at']}",
+                        )
                 blocking = connection.execute(
                     "SELECT reservation_id, state FROM mutation_reservations "
                     "WHERE project_id=? AND algorithm_id=? AND state!='RELEASED' LIMIT 1",
@@ -582,9 +593,12 @@ class RetirementStore:
                 if str(row["stage"]) in TERMINAL_STAGES:
                     raise self._conflict("RETIREMENT_TERMINAL", "退役操作已结束", str(row["stage"]))
                 current_owner = str(row["lease_owner"] or "")
-                if current_owner and current_owner != str(owner) and self._lease_alive(row):
+                if self._lease_alive(row):
+                    # Even the same owner must not silently replace a live lease;
+                    # renewal is renew_lease, takeover needs an expired lease and a
+                    # new token.
                     raise self._conflict(
-                        "RETIREMENT_LEASE_HELD", "退役操作由其他 Worker 持有",
+                        "RETIREMENT_LEASE_HELD", "退役操作仍有有效租约，必须先到期",
                         f"{current_owner} until {row['lease_expires_at']}",
                     )
                 connection.execute(
@@ -641,7 +655,7 @@ class RetirementStore:
     # -- stages / receipts ------------------------------------------------
     def advance(
         self, *, project_id: str, operation_id: str, expected_stage: str, next_stage: str,
-        fence_token: str, gate_state: str = "", last_error: str = "",
+        fence_token: str, owner: str, gate_state: str = "", last_error: str = "",
         evidence: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if next_stage not in TRANSITIONS.get(str(expected_stage), set()):
@@ -667,10 +681,25 @@ class RetirementStore:
                     raise self._conflict(
                         "RETIREMENT_FENCED", "操作已被新的 Worker 接管", str(operation_id),
                     )
-                if str(expected_stage) not in ("REQUESTED", "PREFLIGHTED") and not self._lease_alive(row):
+                if not str(owner or "").strip():
                     raise self._conflict(
-                        "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态", str(operation_id),
+                        "RETIREMENT_OWNER_REQUIRED", "推进退役必须携带 Worker 身份",
+                        str(operation_id),
                     )
+                if str(expected_stage) not in ("REQUESTED", "PREFLIGHTED"):
+                    lease_owner = str(row["lease_owner"] or "")
+                    if lease_owner != str(owner):
+                        # A token alone is not authority: the worker that holds the
+                        # lease must be the worker advancing the state.
+                        raise self._conflict(
+                            "RETIREMENT_FENCED", "操作由其他 Worker 持有",
+                            f"{lease_owner or '<none>'}!={owner}",
+                        )
+                    if not self._lease_alive(row):
+                        raise self._conflict(
+                            "RETIREMENT_LEASE_EXPIRED", "租约已过期，不能推进权威状态",
+                            str(operation_id),
+                        )
                 plan = {}
                 try:
                     plan = json.loads(row["plan_json"] or "{}")
