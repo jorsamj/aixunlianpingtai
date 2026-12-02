@@ -1324,6 +1324,44 @@ def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Pat
     assert result["publication"]["external_algo_version_id"] == "av-1"
 
 
+def test_late_remote_create_response_cannot_advance_publication_after_takeover(tmp_path: Path, monkeypatch):
+    from platform_core import version_retirement_store as retirement
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    service = _service(tmp_path, memory)
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
+    store = retirement.RetirementStore(catalog.db_path)
+    original_create = FakePublishingClient.create_algorithm_version
+
+    def create_and_take_over(client, payload):
+        nonlocal stamp
+        response = original_create(client, payload)
+        pending = store.reservation_list(project_id="p1", algorithm_id="a1")
+        assert len(pending) == 1
+        stamp = "2026-12-02T02:00:00+00:00"
+        store.expire_reservation(project_id="p1", reservation_id=pending[0]["reservation_id"])
+        store.reconcile_reservation(project_id="p1", reservation_id=pending[0]["reservation_id"], owner="recovery")
+        return response
+
+    monkeypatch.setattr(FakePublishingClient, "create_algorithm_version", create_and_take_over)
+    with pytest.raises(PlatformError) as stale:
+        service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert stale.value.code == "RESERVATION_TOKEN_MISMATCH"
+    assert FakePublishingClient.version_creates == 1
+    assert FakePublishingClient.weight_creates == 0
+    assert service.repository.publication("p1", "a1", "v1")["external_algo_version_id"] == ""
+    pending = store.reservation_list(project_id="p1", algorithm_id="a1")[0]
+    assert pending["state"] == "RECONCILING"
+    assert any(effect["kind"] == "external_version_create" and effect["state"] == "AUTHORIZED"
+               for effect in pending["evidence_json"]["delivery_effects"].values())
+
+
 def test_recovered_weight_missing_file_path_is_repaired_without_duplicate_create(tmp_path: Path):
     FakePublishingClient.reset()
     memory = MemorySecretStore()
@@ -2140,6 +2178,8 @@ def test_legacy_contract_failed_publication_is_rearmed_once_without_losing_attem
 
 
 def test_blocked_config_does_not_auto_retry_until_publish_config_changes(tmp_path: Path):
+    from platform_core.version_retirement_store import RetirementStore
+
     FakePublishingClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -2159,10 +2199,13 @@ def test_blocked_config_does_not_auto_retry_until_publish_config_changes(tmp_pat
     attempts = publication["attempts"]
     assert service.repository.auto_retry_due(publication) is False
 
+    store = RetirementStore(_algorithms_file(tmp_path, "p1").with_suffix(".sqlite3"))
+    before = store.reservation_list(project_id="p1", algorithm_id="a1")
     skipped = service.publish(
         project_id="p1", algorithm_id="a1", version_id="v1", automatic=True,
     )
     assert skipped["skipped"] is True
+    assert store.reservation_list(project_id="p1", algorithm_id="a1") == before
     assert service.repository.publication("p1", "a1", "v1")["attempts"] == attempts
 
     service.save_config(ExternalPublishConfigPayload(

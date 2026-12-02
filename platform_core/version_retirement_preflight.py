@@ -78,6 +78,7 @@ class PreflightDependencies:
     list_deployment_references: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]] | None = None
     file_exists: Callable[[str], bool] | None = None
     read_algorithm_revision: Callable[[str, str], int | None] | None = None
+    read_reservation_watermark: Callable[[str, str], Mapping[str, int]] | None = None
 
 
 def _blocker(code: str, message: str, detail: str = "") -> dict[str, str]:
@@ -290,8 +291,10 @@ def retirement_preflight(
     blockers: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     read_revision = dependencies.read_algorithm_revision if mode == "confirmed" else None
+    read_watermark = dependencies.read_reservation_watermark if mode == "confirmed" else None
     scope = (str(project_id), str(algorithm_id))
     revision = read_revision(*scope) if read_revision is not None else None
+    watermark = dict(read_watermark(*scope)) if read_watermark is not None else None
     algorithm = dependencies.read_algorithm(str(project_id), str(algorithm_id))
     if not isinstance(algorithm, Mapping):
         return {
@@ -641,6 +644,11 @@ def retirement_preflight(
         blockers.append(_blocker(
             "ALGORITHM_REVISION_CONFLICT", "收集预检证据期间算法版本发生变化", str(algorithm_id),
         ))
+    if read_watermark is not None:
+        if not watermark or watermark.get("unresolved") != 0:
+            blockers.append(_blocker("MUTATION_RESERVATION_ACTIVE", "存在未收敛的版本业务写入", str(algorithm_id)))
+        elif watermark != read_watermark(*scope):
+            blockers.append(_blocker("RETIREMENT_RESERVATION_WATERMARK_CHANGED", "采集预检期间版本业务写入已变化", str(algorithm_id)))
     passed = bool(
         confirmed and retirement_row is not None and evidence_complete and not blockers
     )
@@ -653,6 +661,7 @@ def retirement_preflight(
         "action": action,
         "checked_at": dependencies.now(),
         "algorithm_revision": revision,
+        "reservation_watermark": watermark,
         "identity": {
             "project_id": str(project_id),
             "algorithm_id": str(algorithm_id),
@@ -730,4 +739,4 @@ def retirement_preflight(
             "note": "只读计划；execution_enabled=false，不执行任何删除",
         },
     }
-    return _IssuedRetirementPreflight(result) if passed and read_revision is not None else result
+    return _IssuedRetirementPreflight(result) if passed and read_revision is not None and read_watermark is not None else result

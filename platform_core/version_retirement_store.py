@@ -120,14 +120,13 @@ class _IssuedDeliveryEvidence:
     payload: str
 
 
-def issue_delivery_evidence(reservation: Mapping[str, Any], proof: Mapping[str, Any]) -> _IssuedDeliveryEvidence:
+def issue_delivery_evidence(reservation: Mapping[str, Any], proofs: Mapping[str, Mapping[str, Any]]) -> _IssuedDeliveryEvidence:
     """Used by business owners after reading their persisted delivery record."""
     reservation_id = str(reservation["reservation_id"])
-    steps = reservation.get("steps") or reservation.get("steps_json") or []
-    bound = {**proof, "reservation_id": reservation_id}
+    bound = {step: {**proof, "reservation_id": reservation_id} for step, proof in proofs.items()}
     return _IssuedDeliveryEvidence(
         reservation_id, str(reservation["token"]),
-        json.dumps({step: bound for step in steps}, ensure_ascii=False),
+        json.dumps(bound, ensure_ascii=False),
     )
 
 
@@ -164,6 +163,10 @@ def reservation_evidence(row, steps, evidence) -> dict[str, Any]:
     if effect_log:
         proofs["delivery_effects"] = effect_log
     return proofs
+
+
+def reservation_business_steps(steps):
+    return (step for step in steps if not step.startswith("version:"))
 
 
 def _delivery_effect_log(row):
@@ -791,7 +794,7 @@ class RetirementStore:
                 steps = list(json.loads(row["steps_json"] or "[]"))
                 proofs = reservation_evidence(row, steps, evidence)
                 missing = [
-                    step for step in steps
+                    step for step in reservation_business_steps(steps)
                     if not isinstance(proofs.get(step), Mapping)
                     or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
                     or not str(proofs.get(step, {}).get("natural_key") or "").strip()
@@ -847,7 +850,7 @@ class RetirementStore:
                 steps = list(json.loads(row["steps_json"] or "[]"))
                 proofs = reservation_evidence(row, steps, evidence)
                 missing = [
-                    step for step in steps
+                    step for step in reservation_business_steps(steps)
                     if not isinstance(proofs.get(step), Mapping)
                     or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
                     or not str(proofs.get(step, {}).get("natural_key") or "").strip()
@@ -881,6 +884,19 @@ class RetirementStore:
                 (str(project_id), str(algorithm_id)),
             ).fetchall()
         return [self._public(row, include_internal=False) for row in rows]
+
+    @staticmethod
+    def reservation_watermark_in_transaction(connection, project_id, algorithm_id) -> dict[str, int]:
+        row = connection.execute(
+            "SELECT COUNT(*) AS total, COUNT(CASE WHEN state!='RELEASED' THEN 1 END) AS unresolved"
+            " FROM mutation_reservations WHERE project_id=? AND algorithm_id=?",
+            (project_id, algorithm_id),
+        ).fetchone()
+        return {"total": int(row["total"]), "unresolved": int(row["unresolved"])}
+
+    def reservation_watermark(self, *, project_id: str, algorithm_id: str) -> dict[str, int]:
+        with self._connection() as connection:
+            return self.reservation_watermark_in_transaction(connection, project_id, algorithm_id)
 
     # -- lease ------------------------------------------------------------
     def _lease_alive(self, row: Mapping[str, Any]) -> bool:

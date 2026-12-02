@@ -994,7 +994,7 @@ class ModelArtifactRepository:
             }
             store.complete_reservation(
                 **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
-                evidence=issue_delivery_evidence(reservation, proof),
+                evidence=issue_delivery_evidence(reservation, {"index": proof}),
             )
         return result
 
@@ -2296,7 +2296,7 @@ class ModelArtifactService:
             }
             store.complete_reservation(
                 **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
-                evidence=issue_delivery_evidence(reservation, proof),
+                evidence=issue_delivery_evidence(reservation, {"upload": proof}),
             )
         return result
 

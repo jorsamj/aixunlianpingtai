@@ -721,7 +721,7 @@ class ExternalPublicationRepository:
             **scope,
             reservation_id=str(reservation["reservation_id"]),
             token=str(reservation["token"]),
-            evidence=issue_delivery_evidence(reservation, proof),
+            evidence=issue_delivery_evidence(reservation, {"publication": proof}),
         )
 
     def _refuse_retired_publication_key(self, publication_key: str) -> None:
@@ -758,7 +758,21 @@ class ExternalPublicationRepository:
         # The trusted reservation is taken before the write, so an in-flight
         # retirement (PREPARED gate) refuses the publish instead of racing it.
         delivery = model_delivery_is_reserved(self.root.parent, project_id, algorithm_id, version_id)
-        reservation = None if delivery else self._reserve_publication(project_id, algorithm_id, version_id)
+        if delivery:
+            return self._write_publication(project_id, algorithm, version, provider_id, key)
+        reservation = self._reserve_publication(project_id, algorithm_id, version_id)
+        with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
+            current = self._write_publication(project_id, algorithm, version, provider_id, key)
+        if current.get("publication_key") == key:
+            self._complete_publication_reservation(project_id, algorithm_id, version_id, reservation, provider_id)
+        return current
+
+    def _write_publication(self, project_id, algorithm, version, provider_id, key):
+        algorithm_id = str(algorithm.get("id") or "")
+        version_id = str(version.get("id") or "")
+        observe = authorize_model_delivery_effect(
+            self.root.parent, project_id, algorithm_id, version_id, "publication_index", key,
+        )
         stamp = utc_now()
         legacy_remote_id = (
             str(version.get("external_algo_version_id") or "").strip()
@@ -808,7 +822,7 @@ class ExternalPublicationRepository:
                 last_error="",
             )
         if current.get("publication_key") == key:
-            self._complete_publication_reservation(project_id, algorithm_id, version_id, reservation, provider_id)
+            observe({"publication_key": key, "status": current["status"]})
         return current
 
     def delete_version(
@@ -2404,12 +2418,7 @@ class ExternalAlgorithmPublishService:
             )
             raise
         if recovered:
-            self.repository.patch_publication(
-                str(publication["publication_key"]),
-                external_algo_version_id=recovered,
-                status="VERSION_READY",
-                last_error="",
-            )
+            self._write_confirmed_external_version(publication, recovered)
             return recovered
 
         payload: Dict[str, Any] = {
@@ -2431,12 +2440,7 @@ class ExternalAlgorithmPublishService:
             except PlatformError:
                 recovered = ""
             if recovered:
-                self.repository.patch_publication(
-                    str(publication["publication_key"]),
-                    external_algo_version_id=recovered,
-                    status="VERSION_READY",
-                    last_error="",
-                )
+                self._write_confirmed_external_version(publication, recovered)
                 observe({"external_algo_version_id": recovered, "publication_key": publication["publication_key"]})
                 return recovered
             self.repository.patch_publication(
@@ -2473,14 +2477,18 @@ class ExternalAlgorithmPublishService:
                 "请让新畅联创建版本接口直接返回 algoVersionId，或确认版本列表接口路径可用于反查。",
                 502,
             )
-        self.repository.patch_publication(
-            str(publication["publication_key"]),
-            external_algo_version_id=version_id,
-            status="VERSION_READY",
-            last_error="",
-        )
+        self._write_confirmed_external_version(publication, version_id)
         observe({"external_algo_version_id": version_id, "publication_key": publication["publication_key"]})
         return version_id
+
+    def _write_confirmed_external_version(self, publication, version_id):
+        key = str(publication["publication_key"])
+        proof = {"external_algo_version_id": version_id, "publication_key": key}
+        observe = self._authorize_publication_effect(publication, "external_version_writeback", key, proof)
+        self.repository.patch_publication(
+            key, external_algo_version_id=version_id, status="VERSION_READY", last_error="",
+        )
+        observe(proof)
 
     def _authorize_publication_effect(self, row, kind, natural_key, payload):
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
@@ -2825,7 +2833,15 @@ class ExternalAlgorithmPublishService:
             raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_AMBIGUOUS","同版本芯片远端Weight不唯一",str(weight_id),"停止自动写入，请管理员核对身份冲突。",409)
         observation=json.loads(str(current.get("remote_metadata_json") or "{}"))
         observation.update(weight_id=str(weight_id),write_pending=False,readback_confirmed=True,checked_at=utc_now(),source="getInfo" if callable(getattr(client,"weight_info",None)) else "listByVersion",tags_present="tags" in remote,tags=remote.get("tags"),remote=dict(remote))
+        record_writeback = None
+        identity = tuple(str(current.get(key) or "") for key in ("project_id", "algorithm_id", "version_id"))
+        if model_delivery_is_reserved(self.data_dir, *identity):
+            record_writeback = self._authorize_publication_effect(
+                current, "weight_writeback", str(current["artifact_id"]), payload,
+            )
         patched=self.repository.confirm_weight_publication(current["artifact_id"],weight_id,payload,observation,previous_artifact_ids=previous_artifact_ids)
+        if record_writeback is not None:
+            record_writeback({"artifact_id": current["artifact_id"], "external_weight_id": weight_id})
         return {**dict(current),**patched}
 
     @staticmethod
@@ -3407,16 +3423,18 @@ class ExternalAlgorithmPublishService:
             )
 
         self._assert_publish_transport_ready()
+        existing = self.repository.publication(project_id, algorithm_id, version_id)
+        if automatic and existing:
+            self._assert_publication_reconciled(existing)
+            if existing.get("status") != "PUBLISHED" and not self.repository.auto_retry_due(existing):
+                return {"ok": True, "skipped": True, "reason": "retry_not_due", "publication": existing}
         with self.repository.publication_delivery(project_id, algorithm_id, version_id) as reservation:
             result = self._publish_reserved(
                 project_id, algorithm_id, version_id, algorithm, version,
                 automatic=automatic, request_id=request_id,
             )
             publication = self.repository.publication(project_id, algorithm_id, version_id)
-            if publication and (
-                result.get("reason") == "retry_not_due"
-                or self._has_confirmed_delivery(publication)
-            ):
+            if publication and self._has_confirmed_delivery(publication):
                 self.repository._complete_publication_reservation(
                     project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
                 )

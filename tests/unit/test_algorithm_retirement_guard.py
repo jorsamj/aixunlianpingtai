@@ -50,6 +50,9 @@ def _preflight(store: AlgorithmSqlStore) -> dict:
         active_references=lambda *_: [],
         read_publication=lambda *_: None,
         read_algorithm_revision=lambda _, algorithm_id: store.algorithm_revision(algorithm_id),
+        read_reservation_watermark=lambda pid, aid: RetirementStore(store.db_path).reservation_watermark(
+            project_id=pid, algorithm_id=aid,
+        ),
         now=utc_now,
         list_object_references=lambda *_: [],
         list_frozen_task_references=lambda *_: [],

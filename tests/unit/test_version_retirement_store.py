@@ -335,7 +335,9 @@ def test_remote_send_authorization_survives_takeover_and_blocks_replay(store, cl
     with pytest.raises(PlatformError) as release:
         store.release_reservation(
             project_id="p", reservation_id=successor["reservation_id"], owner="recovery", token=successor["token"],
-            evidence=issue_delivery_evidence(successor, {**scope, "verdict": "done", "natural_key": "made-up"}),
+            evidence=issue_delivery_evidence(successor, {
+                "publication": {**scope, "verdict": "done", "natural_key": "made-up"},
+            }),
         )
     assert release.value.code == "RESERVATION_EFFECT_UNRESOLVED"
 

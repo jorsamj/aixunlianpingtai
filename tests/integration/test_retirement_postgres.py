@@ -414,6 +414,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
         active_references=lambda *_: [],
         read_publication=lambda *_: None,
         read_algorithm_revision=lambda _, algorithm_id: repository.algorithm_revision(algorithm_id),
+        read_reservation_watermark=lambda _, aid: retirement.reservation_watermark(algorithm_id=aid),
         now=lambda: "2026-12-02T00:00:00+00:00",
         list_object_references=lambda *_: [],
         list_frozen_task_references=lambda *_: [],
@@ -504,7 +505,7 @@ def test_version_scoped_postgres_completion_checks_issued_evidence(pg):
         store.complete_reservation(**keys, evidence={"publication": proof, "version:v1": proof})
     assert unissued.value.code == "RESERVATION_EVIDENCE_UNISSUED"
     with pytest.raises(PlatformError) as wrong_scope:
-        store.complete_reservation(**keys, evidence=issue_delivery_evidence(reservation, proof))
+        store.complete_reservation(**keys, evidence=issue_delivery_evidence(reservation, {"publication": proof}))
     assert wrong_scope.value.code == "RESERVATION_EVIDENCE_SCOPE_MISMATCH"
     assert store.reservation_list(algorithm_id="a1")[0]["state"] == "ACTIVE"
 

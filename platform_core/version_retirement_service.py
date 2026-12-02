@@ -35,7 +35,7 @@ from .algorithm_retirement_bridge import (
 from .algorithm_sql_store import AlgorithmSqlStore
 from .errors import PlatformError
 from .version_retirement_preflight import issued_preflight_snapshot
-from .version_retirement_store import _normalize, _parse_ts, utc_now
+from .version_retirement_store import RetirementStore, _normalize, _parse_ts, utc_now
 
 CONTRACT = "algorithm-retirement-prepare-v1"
 ACTIONS = ("rollback", "delete_version")
@@ -88,6 +88,13 @@ def _require_issued_preflight(snapshot: dict[str, Any] | None) -> dict[str, Any]
     if snapshot is None:
         raise _conflict("RETIREMENT_PREFLIGHT_UNISSUED", "退役预检缺少服务端签发事实")
     return snapshot
+
+
+def _require_reservation_watermark(preflight, current, algorithm_id):
+    if current["unresolved"]:
+        raise _conflict("MUTATION_RESERVATION_ACTIVE", "存在未收敛的版本业务写入", algorithm_id)
+    if preflight.get("reservation_watermark") != current:
+        raise _conflict("RETIREMENT_RESERVATION_WATERMARK_CHANGED", "预检之后版本业务写入已变化", algorithm_id)
 
 
 def _require_confirmed(preflight: Mapping[str, Any], store: AlgorithmSqlStore):
@@ -236,6 +243,11 @@ def prepare_from_confirmed_preflight(
                 }
 
             _require_fresh_preflight(_require_issued_preflight(issued_snapshot), stamp)
+            _require_reservation_watermark(
+                preflight,
+                RetirementStore.reservation_watermark_in_transaction(connection, store.project_id, algorithm_id),
+                algorithm_id,
+            )
             active = connection.execute(
                 "SELECT operation_id, stage FROM version_retirements"
                 " WHERE project_id=? AND algorithm_id=? AND stage NOT IN ('COMPLETED','CANCELLED')",
@@ -411,6 +423,9 @@ def prepare_from_confirmed_preflight_postgres(
                 "request_fingerprint": fingerprint, "plan": plan, "idempotent": True,
             }
         _require_fresh_preflight(_require_issued_preflight(issued_snapshot), stamp)
+        _require_reservation_watermark(
+            preflight, retirement_store.reservation_watermark_in_transaction(cursor, algorithm_id), algorithm_id,
+        )
         cursor.execute(
             "SELECT operation_id,stage FROM w5_algorithm.version_retirements"
             " WHERE project_id=%s AND algorithm_id=%s "

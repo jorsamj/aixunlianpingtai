@@ -54,6 +54,9 @@ def _preflight(store: AlgorithmSqlStore, **overrides) -> dict:
         active_references=lambda *_: [],
         read_publication=lambda *_: None,
         read_algorithm_revision=lambda _, algorithm_id: store.algorithm_revision(algorithm_id),
+        read_reservation_watermark=lambda pid, aid: RetirementStore(store.db_path).reservation_watermark(
+            project_id=pid, algorithm_id=aid,
+        ),
         now=lambda: "2026-12-02T00:00:00+00:00",
         list_object_references=lambda *_: [],
         list_frozen_task_references=lambda *_: [],
@@ -310,3 +313,26 @@ def test_non_current_deletion_does_not_require_a_previous_version(tmp_path: Path
     assert result["operation"]["action"] == "delete_version"
     assert result["tombstone"]["version_id"] == "v2"
     assert store.read_one("a")["current_version_id"] == "v1"
+
+
+def test_completed_asset_write_after_preflight_invalidates_gate_admission(tmp_path: Path):
+    from platform_core.model_artifacts import ModelArtifactRepository
+
+    project = tmp_path / "projects" / "p"
+    project.mkdir(parents=True)
+    store = _store(project)
+    preflight = _preflight(store)
+    version = next(row for row in store.read_one("a")["versions"] if row["id"] == "v5")
+    ModelArtifactRepository(tmp_path).upsert({
+        "artifact_id": "late-v5", "project_id": "p", "algorithm_id": "a", "version_id": "v5",
+        "artifact_kind": "original", "target": "original", "file_name": "model.pt",
+        "source_path": version["stored_path"], "sha256": "a" * 64, "size_bytes": 10,
+    })
+    assert store.algorithm_revision("a") == preflight["algorithm_revision"]
+    with pytest.raises(PlatformError) as conflict:
+        prepare_from_confirmed_preflight(
+            store, preflight=preflight, operator="ops", lease_owner="worker-1",
+            now="2026-12-02T00:00:10+00:00",
+        )
+    assert conflict.value.code == "RETIREMENT_RESERVATION_WATERMARK_CHANGED"
+    assert RetirementStore(store.db_path).active_operation(project_id="p", algorithm_id="a") is None

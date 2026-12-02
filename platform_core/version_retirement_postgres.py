@@ -37,6 +37,7 @@ from .version_retirement_store import (
     _parse_ts,
     gate_after_transition,
     plan_has_preflight_evidence,
+    reservation_business_steps,
     reservation_evidence,
     transition_delivery_effect,
     unresolved_delivery_effect,
@@ -473,6 +474,19 @@ class PostgresRetirementStore:
                 self._public(row, include_internal=False) for row in cursor.fetchall()
             ]
 
+    def reservation_watermark_in_transaction(self, cursor, algorithm_id) -> dict[str, int]:
+        cursor.execute(
+            "SELECT COUNT(*) AS total, COUNT(CASE WHEN state<>'RELEASED' THEN 1 END) AS unresolved "
+            "FROM w5_algorithm.mutation_reservations WHERE project_id=%s AND algorithm_id=%s",
+            (self.project_id, algorithm_id),
+        )
+        row = cursor.fetchone()
+        return {"total": int(row["total"]), "unresolved": int(row["unresolved"])}
+
+    def reservation_watermark(self, *, algorithm_id: str) -> dict[str, int]:
+        with self._write() as cursor:
+            return self.reservation_watermark_in_transaction(cursor, algorithm_id)
+
     def record_delivery_effect(self, *, reservation, effect_id, kind, natural_key, request_digest="", observation=None):
         reservation_id = reservation["reservation_id"]
         with self._write() as cursor:
@@ -593,7 +607,7 @@ class PostgresRetirementStore:
             steps = list(row["steps"] or [])
             proofs = reservation_evidence(row, steps, evidence)
             missing = [
-                step for step in steps
+                step for step in reservation_business_steps(steps)
                 if not isinstance(proofs.get(step), Mapping)
                 or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
                 or not str(proofs.get(step, {}).get("natural_key") or "").strip()
@@ -647,7 +661,7 @@ class PostgresRetirementStore:
             steps = list(row["steps"] or [])
             proofs = reservation_evidence(row, steps, evidence)
             missing = [
-                step for step in steps
+                step for step in reservation_business_steps(steps)
                 if not isinstance(proofs.get(step), Mapping)
                 or str(proofs.get(step, {}).get("verdict") or "") not in ("done", "not_applied")
                 or not str(proofs.get(step, {}).get("natural_key") or "").strip()
