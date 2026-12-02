@@ -24,7 +24,9 @@ def trained(seeded_project, monkeypatch, tmp_path, request):
     artifacts = ArtifactStore(tmp_path / 'runtime' / 'artifacts')
     monkeypatch.setattr(api, 'shared_task_repository', lambda: repository)
     monkeypatch.setattr(api, 'shared_task_artifacts', lambda: artifacts)
-    payload = {'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id, 'epochs': 1}
+    # Modern task body: the creation-time fence recorded "no current version".
+    payload = {'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
+               'epochs': 1, 'reference_version_id': ''}
     artifacts.atomic_write_json(task_id, 'payload.json', payload)
     snapshot = ensure_dataset_revision({'schema_version': 3, 'snapshot_id': task_id,
         'counts': {'train': 0, 'validation': 0, 'test': 0, 'total': 0},
