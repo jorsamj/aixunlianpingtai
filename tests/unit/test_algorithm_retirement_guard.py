@@ -221,8 +221,8 @@ def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch,
     assert sent == [] and catalog.read_one("a")["current_version_id"] == "v5"
 
 
-@pytest.mark.parametrize("scenario", ["original-operation", "wrong-fingerprint", "wrong-lease-owner"])
-def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_path, scenario):
+@pytest.mark.parametrize("scenario", ["original-operation", "cleanup-readback-unknown", "wrong-fingerprint", "wrong-lease-owner"])
+def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_path, monkeypatch, scenario):
     from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRecord, TaskRepository, TaskStatus
     from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
     from platform_core.version_retirement_service import recover_isolated_retirements
@@ -244,6 +244,7 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
                      else IsolatedVersionRetirementHandler.lease_owner(task_id, 1)),
     )["operation"]
     receipts = []
+    invalid_request = scenario in {"wrong-fingerprint", "wrong-lease-owner"}
 
     def send(op_id, remote_id, authorize):
         authorize()
@@ -253,7 +254,7 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
     tasks = TaskRepository(tmp_path / "scheduler-tasks.sqlite3")
     artifacts = ArtifactStore(tmp_path / "scheduler-artifacts")
     handler = IsolatedVersionRetirementHandler(store, scope, send=send, read=lambda *_:receipts[0], asset_owner=assets)
-    if scenario != "original-operation":
+    if invalid_request:
         request = artifacts.prepare_payload_publication(
             PayloadPublicationIdentity(task_id=task_id, project_id=catalog.project_id, kind=TaskKind.EXTERNAL_ALGORITHM_CLEANUP.value,
                                        phase="create", expected_ref="", expected_parent_attempt=0, intent={"operation_id":operation_id}),
@@ -270,7 +271,7 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
     scheduler = Scheduler(tasks, artifacts, "isolated-worker", {TaskKind.EXTERNAL_ALGORITHM_CLEANUP:handler}, set())
     assert scheduler.run_once()
     first = tasks.get(task_id)
-    if scenario != "original-operation":
+    if invalid_request:
         assert first.status is TaskStatus.FAILED
         assert ("PREPARED plan do not match" if scenario == "wrong-fingerprint" else "not assigned to this Task") in first.error
         assert store.get_operation(**scope, operation_id=operation_id)["stage"] == "PREPARED"
@@ -279,6 +280,7 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
     assert first.status is TaskStatus.PARTIAL_SUCCESS
     assert artifacts.read_json(task_id, first.result_ref)["stage"] == "REMOTE_RETIRE_UNKNOWN"
     assert catalog.read_one("a")["current_version_id"] == "v5" and len(receipts) == 1
+    assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == []
 
     tasks.retry(task_id)
     assert scheduler.run_once()
@@ -289,10 +291,29 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
     clock = "2099-01-01T00:00:00+00:00"
     assert recover_isolated_retirements(store, scope, owner="scanner", send=send, read=lambda *_:receipts[0],
                                         asset_owner=assets) == {}
-    tasks.retry(task_id)
+    assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == [task_id]
+    assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == []
+    final_attempt = 3
+    if scenario == "cleanup-readback-unknown":
+        def unavailable(_request_id, _asset, authorize):
+            authorize()
+            raise TimeoutError("isolated cleanup owner result lost")
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(assets, "conditional_delete", unavailable)
+            assert scheduler.run_once()
+            incomplete = tasks.get(task_id)
+            assert incomplete.status is TaskStatus.PARTIAL_SUCCESS
+            assert incomplete.error == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+            assert artifacts.read_json(task_id, incomplete.result_ref)["stage"] == "ASSET_CLEANUP_PENDING"
+            assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == []
+            assert not assets.calls and len(receipts) == 1
+        clock = "2100-01-01T00:00:00+00:00"
+        assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == [task_id]
+        final_attempt = 4
     assert scheduler.run_once()
     final = tasks.get(task_id)
-    assert final.status is TaskStatus.SUCCEEDED and final.attempt == 3
+    assert final.status is TaskStatus.SUCCEEDED and final.attempt == final_attempt
     outcome = artifacts.read_json(task_id, final.result_ref)
     assert outcome["operation_id"] == operation_id and outcome["stage"] == "COMPLETED"
     assert handler.enqueue(tasks, artifacts, project_id=catalog.project_id, operation_id=operation_id) == final

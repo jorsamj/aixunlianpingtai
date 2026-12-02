@@ -13,7 +13,7 @@ from .task_runtime import TaskKind, TaskRecord, TaskStatus
 from .task_runtime.payload_publications import PayloadPublicationIdentity, VERSION_REF
 from .version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
 from .version_retirement_service import execute_prepared_retirement
-from .version_retirement_store import ISOLATED_TASK_OWNER_PREFIX, PREPARE_CONTRACT, _parse_ts
+from .version_retirement_store import ISOLATED_TASK_OWNER_PREFIX, PREPARE_CONTRACT, RECOVERABLE_EXECUTION_STAGES, _parse_ts
 
 
 class IsolatedVersionRetirementHandler:
@@ -55,11 +55,14 @@ class IsolatedVersionRetirementHandler:
             raise ValueError("isolated retirement operation identity is invalid")
         return request
 
+    @staticmethod
+    def _admission_lock(artifacts, task_id: str):
+        return FileLock(str(artifacts.artifact_path(task_id, "retirement-admission.lock")), timeout=5)
+
     def enqueue(self, repository, artifacts, *, project_id: str, operation_id: str):
         """Submit one immutable request for an explicitly prepared isolated operation."""
         task_id = self.task_id(project_id, operation_id)
-        lock = artifacts.artifact_path(task_id, "retirement-admission.lock")
-        with FileLock(str(lock), timeout=5):
+        with self._admission_lock(artifacts, task_id):
             operation, _ = self._bound_operation(project_id, operation_id)
             request = {"operation_id":operation_id, "request_fingerprint":operation["request_fingerprint"]}
             existing = repository.get(task_id)
@@ -77,6 +80,53 @@ class IsolatedVersionRetirementHandler:
             return repository.create(TaskRecord.new(task_id, project_id, TaskKind.EXTERNAL_ALGORITHM_CLEANUP,
                                                     payload.version.payload_ref, self.resource_key), artifacts=artifacts)
 
+    def requeue_expired(self, repository, artifacts, *, project_id: str, limit: int = 20) -> list[str]:
+        """Requeue partially completed isolated Tasks after their operation lease expires."""
+        limit = max(1, min(int(limit), 50))
+        requeued = []
+        cursor = None
+        while len(requeued) < limit:
+            page = repository.list(project_id=project_id, kinds=(TaskKind.EXTERNAL_ALGORITHM_CLEANUP,),
+                                   statuses=(TaskStatus.PARTIAL_SUCCESS,), task_query=ISOLATED_TASK_OWNER_PREFIX,
+                                   limit=limit, cursor=cursor)
+            for candidate in page.items:
+                if candidate.resource_key != self.resource_key:
+                    continue
+                with self._admission_lock(artifacts, candidate.task_id):
+                    task = repository.get(candidate.task_id)
+                    if task is None or task.status is not TaskStatus.PARTIAL_SUCCESS or task.project_id != project_id:
+                        continue
+                    try:
+                        request = self._request(task, artifacts)
+                        operation, plan = self._bound_operation(project_id, request["operation_id"])
+                        stage = operation["stage"]
+                        if (operation["request_fingerprint"] != request.get("request_fingerprint")
+                                or not operation["lease_owner"].startswith(f"{task.task_id}:attempt-")):
+                            continue
+                        if stage != "COMPLETED":
+                            if stage not in RECOVERABLE_EXECUTION_STAGES:
+                                continue
+                            if (stage in {"ASSET_CLEANUP_PENDING", "CLEANED"} and
+                                    (self.asset_owner is None or "isolated_cleanup_inventory" not in plan)):
+                                continue
+                            if _parse_ts(operation["lease_expires_at"], field="lease_expires_at") > _parse_ts(self.store._now(), field="clock"):
+                                continue
+                    except (PlatformError, OSError, ValueError):
+                        # Missing or corrupt evidence must not re-admit the task.
+                        continue
+                    try:
+                        repository.retry(task.task_id)
+                    except ValueError:
+                        # A concurrent claim or retry already took ownership.
+                        continue
+                    requeued.append(task.task_id)
+                    if len(requeued) == limit:
+                        break
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        return requeued
+
     def run(self, context):
         task = context.task
 
@@ -85,12 +135,13 @@ class IsolatedVersionRetirementHandler:
             if current is not None and current.status is TaskStatus.CANCEL_REQUESTED:
                 raise InterruptedError("isolated retirement task cancelled")
 
-        assert_execution()
-        request = self._request(task, context.artifacts)
-        operation_id = request["operation_id"]
-        operation, plan = self._bound_operation(task.project_id, operation_id)
-        if operation["request_fingerprint"] != request.get("request_fingerprint"):
-            raise ValueError("isolated retirement Task and PREPARED plan do not match")
+        with self._admission_lock(context.artifacts, task.task_id):
+            assert_execution()
+            request = self._request(task, context.artifacts)
+            operation_id = request["operation_id"]
+            operation, plan = self._bound_operation(task.project_id, operation_id)
+            if operation["request_fingerprint"] != request.get("request_fingerprint"):
+                raise ValueError("isolated retirement Task and PREPARED plan do not match")
 
         blocker = None
         if operation["stage"] not in {"COMPLETED", "CANCELLED"}:
@@ -112,7 +163,13 @@ class IsolatedVersionRetirementHandler:
                 operation = execute_prepared_retirement(self.store, self.scope, **execution, send=self.send, read=self.read)
                 if (operation["stage"] in {"ASSET_CLEANUP_PENDING", "CLEANED"} and self.asset_owner is not None
                         and "isolated_cleanup_inventory" in plan):
-                    operation = execute_isolated_retirement_cleanup(self.store, self.scope, **execution, asset_owner=self.asset_owner)
+                    try:
+                        operation = execute_isolated_retirement_cleanup(self.store, self.scope, **execution, asset_owner=self.asset_owner)
+                    except PlatformError as error:
+                        if error.code != "RETIREMENT_CLEANUP_RESULT_UNKNOWN":
+                            raise
+                        blocker = error.code
+                        operation = self.store.get_operation(**self.scope, operation_id=operation_id)
 
         assert_execution()
         stage = operation["stage"]

@@ -506,7 +506,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
         clock = "2026-12-02T00:02:00+00:00"
         assert recover_isolated_retirements(retirement, {}, owner="scanner", send=send,
                                             read=lambda *_:receipts[0], asset_owner=assets) == {}
-        tasks.retry(task_id)
+        assert handler.requeue_expired(tasks, task_artifacts, project_id=repository.project_id) == [task_id]
         assert scheduler.run_once() and tasks.get(task_id).status is TaskStatus.SUCCEEDED
         finished = retirement.get_operation(operation_id="svc-op")
         assert finished["stage"] == "COMPLETED"
