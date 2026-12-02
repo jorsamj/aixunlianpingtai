@@ -112,3 +112,34 @@ def test_publish_is_refused_while_a_retirement_gate_is_active(tmp_path: Path):
             project_id="p", algorithm={"id": "a"}, version={"id": "v4"},
         )
     assert gate.value.code == "RETIREMENT_IN_PROGRESS"
+
+def test_weight_confirmation_is_refused_for_a_retired_version(tmp_path: Path):
+    store = _authority(tmp_path)
+    repository = ExternalPublicationRepository(tmp_path)
+    publication = repository.ensure_publication(
+        project_id="p", algorithm={"id": "a"}, version={"id": "v4"},
+    )
+    repository.ensure_artifact_publication(
+        publication["publication_key"], {"artifact_id": "artifact-1"},
+        {"compute_platform_id": "cpu"},
+    )
+    _tombstone(store, "v4")
+    with pytest.raises(PlatformError) as retired:
+        repository.confirm_weight_publication("artifact-1", "weight-1", {}, {})
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+
+def test_rebind_is_refused_for_a_retired_version(tmp_path: Path):
+    store = _authority(tmp_path)
+    repository = ExternalPublicationRepository(tmp_path)
+    publication = repository.ensure_publication(
+        project_id="p", algorithm={"id": "a"}, version={"id": "v4"},
+    )
+    repository.ensure_artifact_publication(
+        publication["publication_key"], {"artifact_id": "artifact-old"},
+        {"compute_platform_id": "cpu"},
+    )
+    _tombstone(store, "v4")
+    with pytest.raises(PlatformError) as retired:
+        repository.rebind_artifact_publication("artifact-old", "artifact-new")
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"

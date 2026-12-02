@@ -748,6 +748,19 @@ class ExternalPublicationRepository:
             },
         )
 
+    def _refuse_retired_publication_key(self, publication_key: str) -> None:
+        """Resolve a publication's version and refuse a retired identity."""
+        with closing(self._connect()) as database:
+            owner = database.execute(
+                "SELECT project_id, algorithm_id, version_id "
+                "FROM external_version_publications WHERE publication_key=?",
+                (str(publication_key),),
+            ).fetchone()
+        if owner is not None:
+            self._refuse_retired_version(
+                owner["project_id"], owner["algorithm_id"], owner["version_id"],
+            )
+
     def ensure_publication(
         self,
         *,
@@ -1085,6 +1098,15 @@ class ExternalPublicationRepository:
     def confirm_weight_publication(self, artifact_id, weight_id, payload, observation, *, previous_artifact_ids=()):
         """Commit one active owner only after remote readback; retain historical receipts."""
         with closing(self._connect()) as database:
+            owner_row = database.execute(
+                "SELECT publication_key FROM external_artifact_publications"
+                " WHERE provider=? AND artifact_id=? AND active=1",
+                (PROVIDER_CHANGLIAN, str(artifact_id)),
+            ).fetchone()
+        if owner_row is not None:
+            # A late weight confirmation must not touch a retired version.
+            self._refuse_retired_publication_key(owner_row["publication_key"])
+        with closing(self._connect()) as database:
             database.execute("BEGIN IMMEDIATE")
             current=database.execute("SELECT * FROM external_artifact_publications WHERE provider=? AND artifact_id=? AND active=1",
                                      (PROVIDER_CHANGLIAN,str(artifact_id))).fetchone()
@@ -1119,6 +1141,7 @@ class ExternalPublicationRepository:
         source = self.artifact_publication(old_id, provider=provider_id)
         if source is None:
             return self.artifact_publication(new_id, provider=provider_id)
+        self._refuse_retired_publication_key(source["publication_key"])
         target = self.artifact_publication(new_id, provider=provider_id)
         stamp = utc_now()
         with closing(self._connect()) as database:
