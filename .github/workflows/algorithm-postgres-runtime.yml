@@ -20,6 +20,7 @@ on:
       - 'platform_core/training_report_api.py'
       - 'tests/integration/test_algorithm_migration_postgres.py'
       - 'tests/integration/test_algorithm_shadow_postgres.py'
+      - 'tests/integration/test_algorithm_cas_postgres.py'
       - 'tests/unit/test_algorithm_provider_boundary.py'
       - '.github/workflows/algorithm-postgres-runtime.yml'
   push:
@@ -29,6 +30,7 @@ on:
       - 'platform_core/training_report_api.py'
       - 'tests/integration/test_algorithm_migration_postgres.py'
       - 'tests/integration/test_algorithm_shadow_postgres.py'
+      - 'tests/integration/test_algorithm_cas_postgres.py'
       - 'tests/unit/test_algorithm_provider_boundary.py'
       - '.github/workflows/algorithm-postgres-runtime.yml'
   workflow_dispatch:
@@ -96,7 +98,8 @@ jobs:
             --confcutdir=tests/integration \
             --junitxml=postgres-contracts.xml \
             tests/integration/test_algorithm_shadow_postgres.py \
-            tests/integration/test_algorithm_migration_postgres.py
+            tests/integration/test_algorithm_migration_postgres.py \
+            tests/integration/test_algorithm_cas_postgres.py
       - name: Static migration-surface checks
         if: always()
         run: |
