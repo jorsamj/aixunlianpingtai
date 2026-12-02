@@ -37,6 +37,26 @@ ACTIVE_STAGES = (
 )
 TERMINAL_STAGES = ("COMPLETED", "CANCELLED")
 
+#: Stages whose *name* is not proof. Reaching them requires durable evidence
+#: written in the same transaction (remote receipt, local switch proof, cleanup).
+EVIDENCE_STAGES = frozenset({"REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED"})
+_EVIDENCE_VERDICTS = frozenset({"applied", "done", "not_applied"})
+
+
+def plan_has_preflight_evidence(plan: Mapping[str, Any]) -> bool:
+    """Whether the immutable plan is bound to a real Confirmed preflight."""
+    digest = str((plan or {}).get("preflight_digest") or "").strip().lower()
+    return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+
+
+def valid_stage_evidence(evidence: Any) -> bool:
+    """A stage proof needs a verdict and the natural key it applies to."""
+    if not isinstance(evidence, Mapping):
+        return False
+    if str(evidence.get("verdict") or "") not in _EVIDENCE_VERDICTS:
+        return False
+    return bool(str(evidence.get("natural_key") or "").strip())
+
 # Cancellation is only legal before the first irreversible side effect.
 TRANSITIONS: dict[str, set[str]] = {
     "REQUESTED": {"PREFLIGHTED", "BLOCKED", "CANCELLED"},
@@ -719,6 +739,22 @@ class RetirementStore:
                     plan.pop("failed_at_stage", None)
                 elif next_stage == "FAILED_RETRYABLE":
                     plan["failed_at_stage"] = str(expected_stage)
+                if next_stage == "PREFLIGHTED" and not plan_has_preflight_evidence(plan):
+                    # A stage value is not evidence: PREFLIGHTED must be bound to
+                    # the Confirmed preflight the plan was built from.
+                    raise self._conflict(
+                        "RETIREMENT_PREFLIGHT_EVIDENCE_MISSING",
+                        "缺少 Confirmed 预检证据，不能进入 PREFLIGHTED",
+                        str(operation_id),
+                    )
+                if next_stage in EVIDENCE_STAGES and not valid_stage_evidence(evidence):
+                    # "REMOTE_RETIRED"/"LOCAL_SWITCHED"/"COMPLETED" are claims until
+                    # the caller supplies the receipt/proof that proves them.
+                    raise self._conflict(
+                        "RETIREMENT_EVIDENCE_MISSING",
+                        "该阶段必须携带可核验的持久化证据",
+                        str(next_stage),
+                    )
                 if evidence is not None:
                     row_receipts = json.loads(row["remote_receipts_json"] or "[]")
                     row_receipts.append(dict(evidence))

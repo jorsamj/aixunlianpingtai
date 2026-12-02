@@ -28,10 +28,13 @@ from .errors import PlatformError
 from .version_retirement_store import (
     ACTIVE_STAGES,
     DEFAULT_LEASE_SECONDS,
+    EVIDENCE_STAGES,
     TERMINAL_STAGES,
     TRANSITIONS,
     _normalize,
     _parse_ts,
+    plan_has_preflight_evidence,
+    valid_stage_evidence,
 )
 
 #: The stage each tombstone state is proven by.
@@ -709,6 +712,16 @@ class PostgresRetirementStore:
                 plan.pop("failed_at_stage", None)
             elif next_stage == "FAILED_RETRYABLE":
                 plan["failed_at_stage"] = str(expected_stage)
+            if next_stage == "PREFLIGHTED" and not plan_has_preflight_evidence(plan):
+                raise _conflict(
+                    "RETIREMENT_PREFLIGHT_EVIDENCE_MISSING",
+                    "缺少 Confirmed 预检证据，不能进入 PREFLIGHTED", str(operation_id),
+                )
+            if next_stage in EVIDENCE_STAGES and not valid_stage_evidence(evidence):
+                raise _conflict(
+                    "RETIREMENT_EVIDENCE_MISSING",
+                    "该阶段必须携带可核验的持久化证据", str(next_stage),
+                )
             if evidence is not None:
                 receipts.append(dict(evidence))
             cursor.execute(

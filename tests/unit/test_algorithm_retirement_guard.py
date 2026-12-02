@@ -89,6 +89,11 @@ def _complete(store: AlgorithmSqlStore, prepared: dict) -> dict:
             operation_id=operation["operation_id"],
             expected_stage=expected, next_stage=next_stage,
             fence_token=operation["fence_token"],
+            evidence=(
+                {"verdict": "applied", "natural_key": next_stage.lower()}
+                if next_stage in ("REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED")
+                else None
+            ),
         )
     return retirement.get_operation(
         project_id=store.project_id, operation_id=operation["operation_id"],

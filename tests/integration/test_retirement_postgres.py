@@ -240,6 +240,11 @@ def test_tombstone_survives_the_terminal_state(pg):
         store.advance(owner="worker-1", 
             operation_id=operation["operation_id"], expected_stage=expected,
             next_stage=next_stage, fence_token="token-1", gate_state=gate,
+            evidence=(
+                {"verdict": "applied", "natural_key": next_stage.lower()}
+                if next_stage in ("REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED")
+                else None
+            ),
         )
     completed = store.get_operation(operation_id=operation["operation_id"])
     assert completed["stage"] == "COMPLETED" and completed["gate_state"] == ""

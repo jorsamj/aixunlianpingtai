@@ -46,7 +46,7 @@ def _request(store, **overrides):
 
 
 def _preflight(store, clock, ops="op-1"):
-    _request(store, operation_id=ops)
+    _request(store, operation_id=ops, plan={"preflight_digest": "a" * 64})
     return store.advance(owner="w1", project_id="p", operation_id=ops, expected_stage="REQUESTED",
                          next_stage="PREFLIGHTED", fence_token=store.get_operation(
                              project_id="p", operation_id=ops)["fence_token"])
@@ -232,9 +232,15 @@ def test_full_legal_path_reaches_completed(store, clock):
     ]
     for current, nxt in path:
         record = store.advance(owner="w1", project_id="p", operation_id="op-1", expected_stage=current,
-                               next_stage=nxt, fence_token="tok-1")
+                               next_stage=nxt, fence_token="tok-1",
+                               evidence=(
+                                   {"verdict": "applied", "natural_key": nxt.lower()}
+                                   if nxt in ("REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED")
+                                   else None
+                               ))
     assert record["stage"] == "COMPLETED"
-    _request(store, operation_id="op-2", request_fingerprint="fp-2")
+    _request(store, operation_id="op-2", request_fingerprint="fp-2",
+             plan={"preflight_digest": "b" * 64})
     assert store.active_operation(project_id="p", algorithm_id="a")["operation_id"] == "op-2"
 
 
@@ -283,6 +289,11 @@ def test_terminal_stage_keeps_the_permanent_tombstone(store, clock):
         store.advance(owner="w1", 
             project_id="p", operation_id="op-1", expected_stage=expected,
             next_stage=next_stage, fence_token="tok-1", gate_state=gate,
+            evidence=(
+                {"verdict": "applied", "natural_key": next_stage.lower()}
+                if next_stage in ("REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED")
+                else None
+            ),
         )
     finished = store.get_operation(project_id="p", operation_id="op-1")
     assert finished["stage"] == "COMPLETED"
@@ -368,3 +379,41 @@ def test_a_live_lease_cannot_be_replaced_even_by_the_same_owner(store, clock):
             project_id="p", operation_id="op-1", owner="w1", fence_token="tok-9",
         )
     assert held.value.code == "RETIREMENT_LEASE_HELD"
+
+def test_preflight_stage_requires_bound_preflight_evidence(store, clock):
+    _request(store, operation_id="op-1")  # no preflight digest in the plan
+    token = store.get_operation(project_id="p", operation_id="op-1")["fence_token"]
+    with pytest.raises(PlatformError) as missing:
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-1",
+            expected_stage="REQUESTED", next_stage="PREFLIGHTED", fence_token=token,
+        )
+    assert missing.value.code == "RETIREMENT_PREFLIGHT_EVIDENCE_MISSING"
+    assert store.get_operation(project_id="p", operation_id="op-1")["stage"] == "REQUESTED"
+
+
+def test_remote_retired_requires_a_durable_receipt(store, clock):
+    _prepared(store, clock)
+    for current, nxt in (
+        ("PREPARED", "REMOTE_SEND_AUTHORIZED"),
+        ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRE_UNKNOWN"),
+    ):
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-1",
+            expected_stage=current, next_stage=nxt, fence_token="tok-1",
+        )
+    with pytest.raises(PlatformError) as missing:
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-1",
+            expected_stage="REMOTE_RETIRE_UNKNOWN", next_stage="REMOTE_RETIRED",
+            fence_token="tok-1",
+        )
+    assert missing.value.code == "RETIREMENT_EVIDENCE_MISSING"
+    assert store.get_operation(project_id="p", operation_id="op-1")["stage"] == "REMOTE_RETIRE_UNKNOWN"
+    proven = store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="REMOTE_RETIRE_UNKNOWN", next_stage="REMOTE_RETIRED",
+        fence_token="tok-1",
+        evidence={"verdict": "applied", "natural_key": "remote:v5"},
+    )
+    assert proven["stage"] == "REMOTE_RETIRED"
