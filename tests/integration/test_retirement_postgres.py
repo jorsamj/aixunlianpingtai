@@ -410,7 +410,8 @@ def test_postgres_prepared_rejects_a_cross_version_target(pg):
     assert store.tombstone_for(algorithm_id="a1", version_id="v3") is None
 
 
-def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path):
+@pytest.mark.parametrize("cas_conflict", [False, True], ids=["cleanup", "local-cas-conflict"])
+def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, cas_conflict):
     from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
     from platform_core.version_retirement_preflight import (
         PreflightDependencies,
@@ -483,13 +484,34 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path):
 
     assert drive("worker-1", token)["stage"] == "REMOTE_RETIRE_UNKNOWN"
     assert repository.read_one("a1")["current_version_id"] == "v3"
+    if cas_conflict:
+        # Fault injection in the disposable PostgreSQL: emulate catalog drift
+        # after the remote receipt, without advancing any retirement state.
+        with _connect(pg) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE w5_algorithm.algorithm SET algorithm_revision=algorithm_revision+1 WHERE project_id=%s AND id=%s",
+                (repository.project_id, "a1"),
+            )
+            assert cursor.rowcount == 1
     clock = "2026-12-02T00:02:00+00:00"
-    assert recover_isolated_retirements(retirement, {}, owner="successor", send=send,
-                                        read=lambda *_: receipts[0]) == {"svc-op":{"stage":"ASSET_CLEANUP_PENDING"}}
+    recovered = recover_isolated_retirements(retirement, {}, owner="successor", send=send, read=lambda *_: receipts[0])
     with pytest.raises(PlatformError) as fenced:
         drive("worker-1", token)
     assert fenced.value.code == "RETIREMENT_FENCED"
-    next_token = retirement.get_operation(operation_id="svc-op")["fence_token"]
+    persisted = retirement.get_operation(operation_id="svc-op")
+    next_token = persisted["fence_token"]
+    if cas_conflict:
+        assert recovered == {"svc-op":{"error":"RETIREMENT_LOCAL_CAS_CONFLICT"}}
+        assert persisted["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT"
+        receipt = persisted["remote_receipts"][-1]
+        assert receipt["code"] == "RETIREMENT_LOCAL_CAS_CONFLICT"
+        assert receipt["expected_algorithm_revision"] == revision and receipt["algorithm_revision"] == revision + 1
+        assert repository.read_one("a1")["current_version_id"] == "v3"
+        assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "REMOTE_RETIRED"
+        assert drive("successor", next_token)["stage"] == "REMOTE_RETIRED_LOCAL_CONFLICT"
+        assert len(receipts) == 1 and not assets.calls
+        return
+    assert recovered == {"svc-op":{"stage":"ASSET_CLEANUP_PENDING"}}
     assert drive("successor", next_token)["stage"] == "ASSET_CLEANUP_PENDING"
     assert drive("successor", next_token)["stage"] == "ASSET_CLEANUP_PENDING"
     assert len(receipts) == 1 and repository.algorithm_revision("a1") == revision + 1
