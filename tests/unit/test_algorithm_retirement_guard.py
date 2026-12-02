@@ -159,3 +159,23 @@ def test_a_retired_algorithm_identity_cannot_be_recreated(tmp_path: Path):
         "id": "a2", "name": "A2", "algorithm_type": "yolo",
     })
     assert created_fresh["id"] == "a2"
+
+def test_patch_version_is_refused_while_the_gate_is_active(tmp_path: Path):
+    store = _store(tmp_path)
+    _prepare(store)
+    # The retired identity itself is already tombstoned while RETIRING.
+    with pytest.raises(PlatformError) as retired:
+        store.patch_version("a", "v5", {"map50": 0.5}, now="2026-12-02T00:10:00+00:00")
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+    # Any other version of the algorithm is blocked by the active gate.
+    with pytest.raises(PlatformError) as gate:
+        store.patch_version("a", "v4", {"map50": 0.5}, now="2026-12-02T00:10:00+00:00")
+    assert gate.value.code == "RETIREMENT_IN_PROGRESS"
+
+
+def test_patch_version_is_refused_after_retirement(tmp_path: Path):
+    store = _store(tmp_path)
+    _complete(store, _prepare(store))
+    with pytest.raises(PlatformError) as retired:
+        store.patch_version("a", "v5", {"map50": 0.5}, now="2026-12-02T00:10:00+00:00")
+    assert retired.value.code == "ALGORITHM_VERSION_RETIRED"

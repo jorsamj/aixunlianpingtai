@@ -2135,6 +2135,31 @@ class PostgresAlgorithmRepository:
         version_id = str(version_id)
         AlgorithmSqlStore._reject_legacy_remote_field_mutation(patch)
         with self._write() as cursor:
+            # A version under retirement (or already retired) must not be mutated
+            # by a normal patch: the plan is bound to the content it saw.
+            cursor.execute(
+                "SELECT 1 FROM w5_algorithm.version_retirement_tombstones "
+                "WHERE project_id=%s AND algorithm_id=%s AND version_id=%s",
+                (self.project_id, algorithm_id, version_id),
+            )
+            if cursor.fetchone() is not None:
+                raise PlatformError(
+                    "ALGORITHM_VERSION_RETIRED", "版本已退役，禁止修改",
+                    version_id, "退役版本保持不可变。", 409,
+                )
+            cursor.execute(
+                "SELECT operation_id,gate_state FROM w5_algorithm.version_retirements "
+                "WHERE project_id=%s AND algorithm_id=%s AND gate_state<>'' "
+                "AND stage NOT IN ('COMPLETED','CANCELLED') LIMIT 1",
+                (self.project_id, algorithm_id),
+            )
+            gate = cursor.fetchone()
+            if gate is not None:
+                raise PlatformError(
+                    "RETIREMENT_IN_PROGRESS", "算法正在退役，禁止修改版本",
+                    f"{gate['operation_id']}:{gate['gate_state']}",
+                    "请等待退役完成或处理该操作后再修改。", 409,
+                )
             cursor.execute(
                 "SELECT " + VERSION_COLUMNS + " FROM w5_algorithm.algorithm_version "
                 "WHERE algorithm_id=%s AND id=%s",

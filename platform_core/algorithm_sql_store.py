@@ -1252,6 +1252,31 @@ class AlgorithmSqlStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                # A version under retirement (or already retired) must not be
+                # mutated by a normal patch: the retirement plan is bound to the
+                # revision and the content it saw.
+                from .algorithm_retirement_bridge import is_version_retired
+
+                if is_version_retired(
+                    conn, project_id=self.project_id,
+                    algorithm_id=algorithm_id, version_id=version_id,
+                ):
+                    raise PlatformError(
+                        "ALGORITHM_VERSION_RETIRED", "版本已退役，禁止修改",
+                        version_id, "退役版本保持不可变。", 409,
+                    )
+                gate = conn.execute(
+                    "SELECT operation_id, gate_state FROM version_retirements"
+                    " WHERE project_id=? AND algorithm_id=? AND gate_state!=''"
+                    " AND stage NOT IN ('COMPLETED','CANCELLED') LIMIT 1",
+                    (self.project_id, algorithm_id),
+                ).fetchone()
+                if gate is not None:
+                    raise PlatformError(
+                        "RETIREMENT_IN_PROGRESS", "算法正在退役，禁止修改版本",
+                        f"{gate['operation_id']}:{gate['gate_state']}",
+                        "请等待退役完成或处理该操作后再修改。", 409,
+                    )
                 row = conn.execute("SELECT * FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, version_id)).fetchone()
                 if row is None:
                     if conn.execute("SELECT 1 FROM algorithms WHERE project_id=? AND id=?", (self.project_id, algorithm_id)).fetchone() is None:
