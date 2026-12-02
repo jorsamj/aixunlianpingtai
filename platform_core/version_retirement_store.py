@@ -727,6 +727,21 @@ class RetirementStore:
                 connection.execute("ROLLBACK")
                 raise
 
+    def handoff_weight_recovery(self, *, project_id, reservation):
+        """An orderly exit gives up its own write lease and keeps every effect."""
+        now = self._now()
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE mutation_reservations SET state='EXPIRED_UNRESOLVED', token=?, expires_at=?, updated_at=?"
+                " WHERE project_id=? AND reservation_id=? AND kind='publication_delivery'"
+                " AND owner=? AND token=? AND state IN ('ACTIVE','RECONCILING')"
+                " AND EXISTS (SELECT 1 FROM json_each(evidence_json, '$.delivery_effects') e"
+                " WHERE json_extract(e.value,'$.kind') IN ('weight_create','weight_edit')"
+                " AND json_extract(e.value,'$.state')='AUTHORIZED')",
+                (uuid.uuid4().hex, now, now, project_id, reservation["reservation_id"],
+                 reservation["owner"], reservation["token"]),
+            )
+
     def expire_reservation(self, *, project_id: str, reservation_id: str) -> dict[str, Any]:
         """TTL pass: ACTIVE -> EXPIRED_UNRESOLVED only after the real expiry."""
         now = self._now()

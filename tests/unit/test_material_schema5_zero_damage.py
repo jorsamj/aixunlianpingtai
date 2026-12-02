@@ -117,6 +117,14 @@ def make_historical_fixture(root):
     tasks = TaskRepository(root / "task_runtime/tasks.sqlite3")
     task = TaskRecord.new("historical-training", "p", TaskKind.TRAINING, "payload.json", "training")
     tasks.create(replace(task, status=TaskStatus.SUCCEEDED, result_ref="result.json"), artifacts=artifacts)
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    catalog = open_algorithm_repository(root / "projects" / "p" / "algorithms.json")
+    catalog.create_algorithm({"id": "historical-algorithm", "name": "Historical algorithm", "algorithm_type": "yolo_ultralytics"})
+    catalog.attach_version("historical-algorithm", {
+        "id": "historical-version", "version_name": "Historical version", "job_id": task.task_id,
+        "snapshot_id": snapshot["snapshot_id"], "stored_path": str(checkpoint),
+    })
     ModelArtifactRepository(root).upsert({
         "artifact_id": "historical-artifact", "project_id": "p", "algorithm_id": "historical-algorithm",
         "version_id": "historical-version", "artifact_kind": "training", "target": "original",

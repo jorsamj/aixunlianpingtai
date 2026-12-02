@@ -4719,6 +4719,45 @@ def test_absent_old_id_then_add_timeout_recovers_new_id_without_second_write(tmp
     assert len(requests)==1 and FakePublishingClient.weight_edits==0
 
 
+def test_multiple_unknown_weight_effects_settle_one_at_a_time(tmp_path, monkeypatch):
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    service = _service(tmp_path, memory)
+    service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    for chip in ("rk3568", "rk3576"):
+        _timed_conversion(tmp_path, job_id=f"conversion-{chip}", completed="2026-10-20T02:00:00Z", content=chip.encode(), chip=chip)
+    pending = []
+
+    def delayed_add(_client, payload):
+        pending.append({"weightId": f"delayed-{len(pending)}", **payload})
+        raise TimeoutError("isolated acknowledgement unavailable")
+
+    monkeypatch.setattr(FakePublishingClient, "create_weight", delayed_add)
+    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert result["publication"]["status"] == "PARTIAL" and len(pending) == 2
+    store, scope = service.repository._retirement_store("p1")
+    original, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    assert original["state"] == "EXPIRED_UNRESOLVED"
+
+    def reconcile():
+        return service.reconcile_published_remote(project_id="p1", algorithm_id="a1", version_id="v1",
+                                                  client=FakePublishingClient(), remote_versions=FakePublishingClient.versions)
+
+    FakePublishingClient.weights.append(pending[0])
+    assert reconcile()["blocked"]
+    current, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    assert current["reservation_id"] == original["reservation_id"]
+    assert {effect["state"] for effect in current["evidence_json"]["delivery_effects"].values()
+            if effect["kind"] == "weight_create"} == {"AUTHORIZED", "OBSERVED"}
+    FakePublishingClient.weights.append(pending[1])
+    assert reconcile()["checked"]
+    assert not store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    assert service.repository.publication("p1", "a1", "v1")["status"] == "PUBLISHED"
+    assert len(pending) == 2
+
+
 def test_canonical_verified_tags_survive_empty_prepared_metadata():
     artifact = {"size_bytes": 32, "sha256": "a" * 64,
                 "metadata": {"tags": ["smoke", "fire"]}, "weight_metadata": {}}

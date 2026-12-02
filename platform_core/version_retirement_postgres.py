@@ -398,8 +398,8 @@ class PostgresRetirementStore:
         with self._repository._read() as cursor:
             cursor.execute(
                 "SELECT * FROM w5_algorithm.version_retirement_tombstones "
-                "WHERE project_id=%s AND algorithm_id=%s AND (NOT %s OR state<>'RELEASED') ORDER BY created_at",
-                (self.project_id, str(algorithm_id), unresolved_only),
+                "WHERE project_id=%s AND algorithm_id=%s ORDER BY created_at",
+                (self.project_id, str(algorithm_id)),
             )
             return [self._public(row) for row in cursor.fetchall()]
 
@@ -468,8 +468,8 @@ class PostgresRetirementStore:
         with self._repository._read() as cursor:
             cursor.execute(
                 "SELECT * FROM w5_algorithm.mutation_reservations "
-                "WHERE project_id=%s AND algorithm_id=%s ORDER BY created_at",
-                (self.project_id, str(algorithm_id)),
+                "WHERE project_id=%s AND algorithm_id=%s AND (NOT %s OR state<>'RELEASED') ORDER BY created_at",
+                (self.project_id, str(algorithm_id), unresolved_only),
             )
             return [
                 self._public(row, include_internal=False) for row in cursor.fetchall()
@@ -539,6 +539,19 @@ class PostgresRetirementStore:
                 "UPDATE w5_algorithm.mutation_reservations SET evidence=%s::jsonb, updated_at=%s "
                 "WHERE project_id=%s AND reservation_id=%s",
                 (value, now, self.project_id, reservation_id),
+            )
+
+    def handoff_weight_recovery(self, *, reservation):
+        now = self._now()
+        with self._write() as cursor:
+            cursor.execute(
+                "UPDATE w5_algorithm.mutation_reservations SET state='EXPIRED_UNRESOLVED', token=%s, expires_at=%s, updated_at=%s"
+                " WHERE project_id=%s AND reservation_id=%s AND kind='publication_delivery'"
+                " AND owner=%s AND token=%s AND state IN ('ACTIVE','RECONCILING')"
+                " AND EXISTS (SELECT 1 FROM jsonb_each(evidence->'delivery_effects') e"
+                " WHERE e.value->>'kind' IN ('weight_create','weight_edit') AND e.value->>'state'='AUTHORIZED')",
+                (uuid.uuid4().hex, now, now, self.project_id, reservation["reservation_id"],
+                 reservation["owner"], reservation["token"]),
             )
 
     def expire_reservation(self, *, reservation_id: str) -> dict[str, Any]:
