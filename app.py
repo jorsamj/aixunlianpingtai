@@ -5895,6 +5895,15 @@ def _public_discovery_task(task: TaskRecord) -> Dict[str, Any]:
         )
         if isinstance(result, dict):
             response["result"] = {key: value for key, value in result.items() if key != "items"} if request_payload.get("discovery_type") == "mother_models" else result
+    elif request_payload.get("discovery_type") == "mother_model_registration":
+        report = shared_task_artifacts().read_json(task.task_id, "registration-progress.json", default={})
+        if isinstance(report, dict):
+            items = list(report.values())
+            response["operation"] = {
+                **{status.lower(): sum(item.get("status") == status for item in items)
+                   for status in ("SUCCEEDED", "FAILED", "SKIPPED")},
+                "pending": max(0, len(request_payload["items"]) - len(items)), "items": items,
+            }
     return response
 
 

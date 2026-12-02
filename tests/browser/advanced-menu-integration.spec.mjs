@@ -1,4 +1,8 @@
 import {test, expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync, writeFileSync} from 'node:fs';
+import {basename, dirname, join, relative} from 'node:path';
+import {tmpdir} from 'node:os';
 
 async function ready(page) {
   await page.addInitScript(() => localStorage.setItem('cl_v427_advanced', '1'));
@@ -6,7 +10,7 @@ async function ready(page) {
   await expect.poll(() => page.evaluate(() => Boolean(window.state?.uiReady || (typeof state !== 'undefined' && state.uiReady)))).toBe(true);
 }
 
-test('mother-model scan submits the real bounded task and restores its receipt after reload', async ({page}) => {
+test('mother-model scan submits the real bounded task and restores its receipt after reload', async ({page, request}) => {
   await ready(page);
   await page.evaluate(() => setPage('训练资源'));
   await page.getByRole('tab', {name:'母模型管理', exact:true}).click();
@@ -20,6 +24,36 @@ test('mother-model scan submits the real bounded task and restores its receipt a
   const {task_id: taskId, scan_roots: roots} = await accepted.json();
   expect(roots).toHaveLength(1);
   expect(roots[0]).toMatch(/[\\/]models$/);
+  const data = dirname(roots[0]);
+  expect(basename(data)).toMatch(/^xjalgo-browser-/);
+  expect(relative(tmpdir(), data)).toBe(basename(data));
+  mkdirSync(roots[0], {recursive:true});
+  writeFileSync(join(roots[0], 'browser-candidate.pt'), Buffer.alloc(2048, 1));
+  const runWorker = () => execFileSync('python', ['-c', `
+import sys
+from pathlib import Path
+from platform_core.resource_discovery.tasks import ResourceDiscoveryHandler
+from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+data = Path(sys.argv[1])
+root = data / 'task_runtime'
+scheduler = Scheduler(TaskRepository(root / 'tasks.sqlite3'), ArtifactStore(root / 'artifacts'), 'browser-scan-fixture',
+                      {TaskKind.RESOURCE_DISCOVERY: ResourceDiscoveryHandler(data)}, {'resource.discovery'})
+assert scheduler.run_once()
+`, data], {timeout:20_000});
+  runWorker();
+  await modal.getByRole('button', {name:'刷新扫描结果'}).click();
+  await expect(modal.getByText('待处理模型', {exact:true})).toBeVisible();
+  await modal.getByRole('checkbox', {name:/browser-candidate.pt/}).check();
+  await expect(modal.getByRole('button', {name:'登记所选模型'})).toBeDisabled();
+  await modal.getByRole('checkbox', {name:'确认所选权重属于通用母模型'}).check();
+  const registrationReceipt = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === `/api/v63/base-models/discovered/scans/${taskId}/register`);
+  await modal.getByRole('button', {name:'登记所选模型'}).click();
+  const submitted = await registrationReceipt;
+  expect(submitted.status()).toBe(202);
+  runWorker();
+  await modal.getByRole('button', {name:'刷新登记结果'}).click();
+  await expect(modal.getByText(/登记成功 1，失败 0/)).toBeVisible();
   await expect(modal.getByRole('status')).toContainText('中心 Worker');
   await page.reload();
   await expect.poll(() => page.evaluate(() => typeof window.openResourceMotherScan)).toBe('function');
@@ -29,6 +63,15 @@ test('mother-model scan submits the real bounded task and restores its receipt a
   await page.getByRole('button', {name:'本机母模型扫描', exact:true}).click();
   expect((await restored).ok()).toBe(true);
   await expect(modal.getByRole('status')).toContainText('中心 Worker');
+  await expect(modal.getByText(/登记成功 1，失败 0/)).toBeVisible();
+  const projectResponse = await request.post('/api/projects', {data:{name:'mother-model-scan-browser',labels:[]}});
+  expect(projectResponse.ok()).toBe(true);
+  const {id: projectId} = await projectResponse.json();
+  await page.goto(`/app/#/projects/${projectId}/nodes/environments`);
+  const native = page.getByRole('region', {name:'本机母模型扫描'});
+  await expect(native.getByRole('status')).toContainText('中心 Worker · 扫描完成');
+  await expect(native.getByText(/登记成功 1，失败 0/)).toBeVisible();
+  await expect(native.getByText(/有 0 个未登记候选/)).toBeVisible();
 });
 
 test('four advanced menus retain existing owners, sections, forms and refresh state', async ({page}, info) => {

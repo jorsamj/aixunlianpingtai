@@ -2,7 +2,7 @@
 from typing import Any, Callable, Dict, Optional
 from fastapi import APIRouter, Query
 from .runtime_catalog_service import RuntimeCatalogService
-from .runtime_catalog_contracts import LocalModelScanReq, MotherModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
+from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
 from fastapi import File, UploadFile
 
@@ -100,8 +100,12 @@ def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]
         return service().scan_controller_mother_models(payload)
 
     @router.get('/api/v63/base-models/discovered/scans/{task_id}/items')
-    def list_controller_mother_scan_items(task_id: str, page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=50)):
-        return service().list_controller_mother_scan_items(task_id, page, limit)
+    def list_controller_mother_scan_items(task_id: str, page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=50), q: str = Query("", max_length=160)):
+        return service().list_controller_mother_scan_items(task_id, page, limit, q)
+
+    @router.post('/api/v63/base-models/discovered/scans/{task_id}/register', status_code=202)
+    def register_controller_mother_scan_items(task_id: str, payload: MotherModelRegisterReq):
+        return service().create_controller_mother_registration(task_id, payload)
 
     @router.post('/api/v63/base-models/assets/{asset_id}/install', status_code=202)
     def install_mother_model_to_node(asset_id: str, payload: Dict[str, Any]):

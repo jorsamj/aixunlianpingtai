@@ -492,30 +492,64 @@ def test_legacy_secret_reference_and_new_configs_share_real_account_domain(clien
 
 def test_mother_scan_http_freezes_only_authorized_import_scope(client, tmp_path, monkeypatch):
     import app as platform
-    from platform_core.task_runtime import TaskKind
+    from platform_core.resource_discovery.tasks import ResourceDiscoveryHandler
+    from platform_core.task_runtime import Scheduler, TaskKind, TaskStatus
 
     import_root = tmp_path / "configured"
     import_root.mkdir()
+    for name in ("accepted.pt", "changed.pt", "excluded.pt"):
+        (import_root / name).write_bytes(bytes(name[0], "ascii") * 2048)
+    data_dir = platform.DATA_DIR
+    repository = platform.shared_task_repository()
+    artifacts = platform.shared_task_artifacts()
     monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(import_root))
     url = "/api/v63/base-models/discovered/scan"
     assert client.post(url, json={"roots": [str(tmp_path)]}).status_code == 422
     monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(platform.DATA_DIR))
     assert client.post(url, json={"roots": [str(platform.DATA_DIR / "task_runtime")]}).status_code == 422
     monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(import_root))
-    response = client.post(url, json={"roots": [str(import_root / "missing")]})
+    response = client.post(url, json={"roots": [str(import_root / "missing"), str(import_root)]})
     assert response.status_code == 202, response.text
     task_id = response.json()["task_id"]
     task = platform.shared_task_repository().get(task_id)
     assert task.kind is TaskKind.RESOURCE_DISCOVERY
     assert task.project_id == "__system__"
     request = platform.shared_task_artifacts().read_json(task_id, task.payload_ref)
-    assert request["roots"] == [str(import_root / "missing")]
+    assert request["roots"] == [str(import_root / "missing"), str(import_root)]
     assert request["discovery_type"] == "mother_models"
     restored = client.get(f"/api/resource-discovery/tasks/{task_id}")
     assert restored.status_code == 200 and restored.json()["task_id"] == task_id
     assert client.get(f"/api/v63/base-models/discovered/scans/{task_id}/items").json() == {
         "items": [], "total": 0, "has_next": False,
     }
+    worker = Scheduler(repository, artifacts, "mother-model-test-worker",
+                       {TaskKind.RESOURCE_DISCOVERY: ResourceDiscoveryHandler(data_dir)}, {"resource.discovery"})
+    assert worker.run_once()
+    assert repository.get(task_id).status is TaskStatus.PARTIAL_SUCCESS
+    endpoint = f"/api/v63/base-models/discovered/scans/{task_id}"
+    first = client.get(endpoint + "/items?limit=1").json()
+    assert first["total"] == 3 and first["has_next"] is True
+    assert first["items"][0]["ownership"] == "UNKNOWN"
+    assert first["items"][0]["digest_status"] == "NOT_COMPUTED"
+    assert first["items"][0]["trainable"] is False
+    excluded_id = client.get(endpoint + "/items?page=3&limit=1").json()["items"][0]["candidate_id"]
+    (import_root / "changed.pt").write_bytes(b"different".ljust(2048, b" "))
+    payload = {"idempotency_key": "mother-test-registration", "selection": "filtered", "excluded_ids": [excluded_id]}
+    assert client.post(endpoint + "/register", json=payload).status_code == 422
+    payload["ownership"] = "mother_model"
+    accepted = client.post(endpoint + "/register", json=payload)
+    assert accepted.status_code == 202, accepted.text
+    operation_id = accepted.json()["task_id"]
+    assert client.post(endpoint + "/register", json=payload).json()["task_id"] == operation_id
+    assert client.post(endpoint + "/register", json={**payload, "excluded_ids": []}).status_code == 409
+    assert worker.run_once()
+    operation = client.get(f"/api/resource-discovery/tasks/{operation_id}").json()
+    assert operation["status"] == "PARTIAL_SUCCESS"
+    assert operation["result"]["succeeded"] == operation["result"]["failed"] == 1
+    outcomes = {row["name"]: row for row in operation["result"]["items"]}
+    assert outcomes["accepted.pt"]["validation_status"] == "UNVERIFIED"
+    assert "已变化" in outcomes["changed.pt"]["reason"]
+    assert [row["name"] for row in client.get(endpoint + "/items").json()["items"]] == ["changed.pt", "excluded.pt"]
 
 
 def test_remaining_project_management_effective_http_contract():

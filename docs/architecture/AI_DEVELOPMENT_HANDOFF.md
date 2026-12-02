@@ -7,7 +7,7 @@
 | 工作包 | 当前状态 | 候选与证据 | 下一步 |
 |---|---|---|---|
 | G0 当前 CI | CI_PENDING | `96883841`。基线 136 成功、5 失败、2 跳过；定向浏览器 8 通过，SQLite/清洗 API/存储诊断通过 | Linux 生命周期与完整矩阵由对应 SHA 的 CI 确认 |
-| W1 UAT-03/08 | PARTIAL | 中心 Worker 有界扫描、Agent 诊断、实际 HTTP 及 Legacy 回执恢复已定向核验。Vue 类型检查通过 | 完成 UAT-03 归属确认、登记与资格操作、跨页批量及恢复，并核实 Vue 实页 |
+| W1 UAT-03/08 | PARTIAL | 有界扫描 `a1b02bfc`。归属确认、跨页筛选和排除、后台登记及逐项回执已走通实际 HTTP 与 Worker。真实 Legacy/Vue 浏览器读取同一操作回执 | 完成已登记待校验列表、批量资格校验、登记并校验及失败重试 |
 | W2 UAT-04 | NOT_STARTED | — | 现有 ZIP 标签统一、冻结及入库 |
 | W3 UAT-06 | NOT_STARTED | — | 原视频 Task、暂存、分页与确认 |
 | W4 EXT-01 | NOT_STARTED | — | 复用 W1/既有外部同步资格和后台任务 |

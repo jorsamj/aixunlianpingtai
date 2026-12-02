@@ -13,12 +13,13 @@ from pathlib import Path
 import selectors
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import zipfile
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 
 _VERIFY_HIDDEN_ROOTS = ("/root", "/home", "/data", "/workspace", "/tmp", "/var", "/mnt", "/run")
@@ -180,12 +181,14 @@ def list_assets(data_dir: Path) -> list[dict]:
     return list(body.get("items", [])) if isinstance(body, dict) else []
 
 
-def put_asset(data_dir: Path, row: dict) -> dict:
+def put_asset(data_dir: Path, row: dict, *, create_only: bool = False) -> dict:
     path = registry_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(path) + ".lock", timeout=30):
         rows = list_assets(data_dir)
         index = next((i for i, item in enumerate(rows) if item.get("asset_id") == row["asset_id"]), -1)
+        if create_only and index >= 0:
+            return rows[index]
         merged = {**(rows[index] if index >= 0 else {}), **row}
         if index < 0:
             rows.append(merged)
@@ -227,7 +230,98 @@ def initial_asset(data_dir: Path, path: Path, sha256: str, *, source: str = "upl
         "task": "unknown",
         "framework": "unknown",
         "created_at": time.time(),
-    })
+    }, create_only=True)
+
+
+class MotherModelDiscoveryError(ValueError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _file_snapshot(info: os.stat_result) -> dict[str, int]:
+    return {
+        "size_bytes": info.st_size, "modified_ns": info.st_mtime_ns, "changed_ns": info.st_ctime_ns,
+        "device": info.st_dev, "inode": info.st_ino,
+    }
+
+
+def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official: bool) -> dict:
+    """Copy one server-owned discovery result into the existing asset registry."""
+    source = Path(candidate["path"])
+    try:
+        info = source.lstat()
+        if (not stat.S_ISREG(info.st_mode) or source.resolve(strict=True) != source
+                or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+            raise MotherModelDiscoveryError(409, "发现的母模型已移动或不是普通文件，请重新扫描")
+    except (OSError, RuntimeError) as error:
+        raise MotherModelDiscoveryError(409, "发现的母模型无法读取，请重新扫描") from error
+    snapshot = _file_snapshot(info)
+    if not 1024 <= info.st_size <= 1024**3 or candidate.get("size_bytes") != info.st_size:
+        raise MotherModelDiscoveryError(409, "模型大小已变化或超出 1GiB 限制，请重新扫描")
+    if any(key in candidate and candidate[key] != value for key, value in snapshot.items()):
+        raise MotherModelDiscoveryError(409, "扫描后模型内容已变化，请重新扫描")
+
+    root = Path(data_dir) / "models"
+    root.mkdir(parents=True, exist_ok=True)
+    temporary = root / f".{os.urandom(16).hex()}.discovered-model"
+    digest = hashlib.sha256()
+    copied = 0
+    try:
+        with source.open("rb") as reader, temporary.open("xb") as writer:
+            opened = _file_snapshot(os.fstat(reader.fileno()))
+            # Windows reports creation time for lstat and may report change time for fstat.
+            compared = {key: value for key, value in opened.items() if os.name != "nt" or key != "changed_ns"}
+            if any(snapshot[key] != value for key, value in compared.items()):
+                raise MotherModelDiscoveryError(409, "扫描后模型内容已变化，请重新扫描")
+            while chunk := reader.read(4 * 1024 * 1024):
+                copied += len(chunk)
+                if copied > 1024**3:
+                    raise MotherModelDiscoveryError(413, "发现的母模型超过 1GiB")
+                digest.update(chunk)
+                writer.write(chunk)
+            writer.flush()
+            os.fsync(writer.fileno())
+            if (copied != info.st_size or _file_snapshot(os.fstat(reader.fileno())) != opened
+                    or _file_snapshot(source.lstat()) != snapshot or source.resolve(strict=True) != source):
+                raise MotherModelDiscoveryError(409, "扫描后模型内容已变化，请重新扫描")
+
+        sha256 = digest.hexdigest()
+        suffix = sha256[:16]
+        destination = root / f"discovered-{suffix}.pt"
+        with FileLock(str(root / f".discovered-{suffix}.lock"), timeout=30):
+            reused = destination.exists()
+            if reused:
+                if destination.is_symlink() or destination.stat().st_size != copied:
+                    raise MotherModelDiscoveryError(409, "已存在同名但内容不同的母模型")
+                with destination.open("rb") as stream:
+                    existing_digest = hashlib.sha256()
+                    while chunk := stream.read(4 * 1024 * 1024):
+                        existing_digest.update(chunk)
+                    if existing_digest.hexdigest() != sha256:
+                        raise MotherModelDiscoveryError(409, "已存在同名但内容不同的母模型")
+            else:
+                os.replace(temporary, destination)
+            asset = initial_asset(data_dir, destination, sha256, source="controller_discovery")
+            if asset["sha256"] != sha256:
+                raise MotherModelDiscoveryError(409, "已存在摘要冲突的母模型资产")
+            origin = candidate.get("candidate_id")
+            if origin and origin not in asset.get("discovery_origins", []):
+                asset = put_asset(data_dir, {"asset_id": asset["asset_id"],
+                                             "discovery_origins": [*asset.get("discovery_origins", []), origin]})
+            if verify_official and Path(asset["path"]) == destination.resolve():
+                official = verify_trusted_official_checkpoint(destination, release_name=source.name)
+                if official:
+                    asset = put_asset(data_dir, {"asset_id": asset["asset_id"], "name": source.name, **official,
+                                                 "verified_at": time.time(), "verified_mtime_ns": destination.stat().st_mtime_ns})
+        return {"ok": True, "reused": reused, "asset_id": asset["asset_id"],
+                "validation_status": asset["validation_status"], "sha256": sha256}
+    except Timeout as error:
+        raise MotherModelDiscoveryError(409, "模型正在登记，请稍后重试") from error
+    except OSError as error:
+        raise MotherModelDiscoveryError(409, "母模型读取或保存失败，请检查文件后重试") from error
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _check_torch_container(path: Path) -> tuple[bool, str]:

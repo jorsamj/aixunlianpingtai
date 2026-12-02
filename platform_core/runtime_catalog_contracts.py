@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 class TrainingRobustnessPolicyReq(BaseModel):
@@ -15,6 +15,15 @@ class LocalModelScanReq(BaseModel):
 
 class MotherModelScanReq(BaseModel):
     roots: list[str] = Field(default_factory=list, max_length=8)
+
+
+class MotherModelRegisterReq(BaseModel):
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    ownership: Literal["mother_model"]
+    selection: Literal["explicit", "filtered"]
+    candidate_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(default_factory=list, max_length=64)
+    excluded_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(default_factory=list, max_length=64)
+    query: str = Field(default="", max_length=160)
 
 
 class UltralyticsEnvDetectReq(BaseModel):

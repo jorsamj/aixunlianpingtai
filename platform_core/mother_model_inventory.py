@@ -6,6 +6,8 @@ evidence that a remote model can be loaded, transferred, or trained.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
 import threading
@@ -224,6 +226,9 @@ def scan_mother_models(
                                 "path": str(Path(entry.path)),
                                 "size_bytes": int(model.st_size),
                                 "modified_ns": int(model.st_mtime_ns),
+                                "changed_ns": int(model.st_ctime_ns),
+                                "device": int(model.st_dev),
+                                "inode": int(model.st_ino),
                                 "status": "DISCOVERED_UNVERIFIED",
                                 "trainable": False,
                             })
@@ -242,6 +247,11 @@ def scan_diagnostics(report: Mapping[str, Any]) -> list[dict[str, str]]:
         for row in (raw[:_DIAGNOSTIC_LIMIT] if isinstance(raw, list) else [])
         if isinstance(row, Mapping) and str(row.get("code")) in _SCAN_DIAGNOSTICS
     ]
+
+
+def candidate_identity(item: Mapping[str, Any]) -> str:
+    identity = [item[key] for key in ("path", "size_bytes", "modified_ns", "changed_ns", "device", "inode")]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
 class AgentMotherModelInventory:
