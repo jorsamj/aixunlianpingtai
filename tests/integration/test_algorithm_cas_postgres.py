@@ -45,7 +45,8 @@ def test_postgres_pointer_cas_matrix():
     _requires_pg()
     from platform_core.algorithm_cutover import admit_cutover
     from platform_core.algorithm_migration import export_source_snapshot, import_snapshot
-    from platform_core.algorithm_repository import PostgresAlgorithmRepository
+    from platform_core.algorithm_postgres_schema import ensure_schema
+    from platform_core.algorithm_postgres_store import PostgresAlgorithmRepository
     from platform_core.algorithm_sql_store import AlgorithmSqlStore
     from platform_core.errors import PlatformError
 
@@ -63,6 +64,9 @@ def test_postgres_pointer_cas_matrix():
     snapshot = export_source_snapshot(store.db_path, "cas")
     connection = psycopg.connect(dsn, autocommit=False)
     try:
+        # The case must initialise its own schema; it may not rely on another
+        # test having run first in the same database.
+        ensure_schema(connection, allow_upgrade=True)
         import_snapshot(connection, snapshot)
         admitted = admit_cutover(
             connection, db_path=store.db_path, project_id="cas",
@@ -74,6 +78,9 @@ def test_postgres_pointer_cas_matrix():
         connection.close()
     assert admitted["admitted"] is True, admitted
     repository = PostgresAlgorithmRepository(dsn, "cas", admission=admitted["admission"])
+    # The imported projection really starts with no pointer, so the NULL branch
+    # below is exercised rather than assumed.
+    assert repository.read_one("a")["current_version_id"] in (None, "")
     version = {"training_status": "SUCCEEDED", "artifact_verified": True,
                "trainable": True, "framework": "ultralytics"}
 
@@ -83,18 +90,25 @@ def test_postgres_pointer_cas_matrix():
     )
     assert repository.read_one("a")["current_version_id"] == "n1"
 
-    # expected=v5 while the pointer is n1: refused.
-    with pytest.raises(PlatformError):
+    # expected=v5 while the pointer is n1: refused with the CAS code, and neither
+    # the pointer nor the version table changes.
+    with pytest.raises(PlatformError) as captured:
         repository.attach_version_if_current(
             "a", {"id": "n2", "task_id": "t2", **version}, expected_current_version_id="v5",
         )
+    assert captured.value.code == "ALGORITHM_VERSION_CONFLICT"
+    after = repository.read_one("a")
+    assert after["current_version_id"] == "n1"
+    assert "n2" not in {row["id"] for row in after["versions"]}
 
     # Move the pointer through the repository, then expected=NULL must be refused.
     repository.patch_algorithm("a", {"current_version_id": "v5"})
-    with pytest.raises(PlatformError):
+    with pytest.raises(PlatformError) as captured_null:
         repository.attach_version_if_current(
             "a", {"id": "n3", "task_id": "t3", **version}, expected_current_version_id=None,
         )
+    assert captured_null.value.code == "ALGORITHM_VERSION_CONFLICT"
+    assert repository.read_one("a")["current_version_id"] == "v5"
 
     # expected equals the stored pointer: allowed.
     repository.attach_version_if_current(
