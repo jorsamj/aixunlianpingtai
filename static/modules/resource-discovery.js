@@ -2,6 +2,7 @@ import {canonicalTaskPhase, canonicalTaskStatus, isCanonicalTaskActive} from './
 
 const SUCCESS_TASK_STATUSES = new Set(['SUCCEEDED', 'PARTIAL_SUCCESS']);
 const RESOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MOTHER_SCAN_TASK_KEY = 'mother-model-scan-task';
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -230,11 +231,11 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     }).join('');
     const remoteNodes=(runtime.nodeInventories||[]).map(node=>{
       const online=node.online===true;
-      const pending=String(node.status||'')==='SCANNING';
       const discovered=Array.isArray(node.items)?node.items:[];
       const models=discovered.map(model=>`<div class="mother-model-node-file"><div><b>${escapeHtml(model.name||'')}</b><small title="${escapeHtml(model.path||'')}">${escapeHtml(model.path||'')}</small></div><span>${bytes(model.size_bytes)}</span><span class="pill warn">待验证</span></div>`).join('');
-      const message=!online?'节点离线，显示最近一次发现结果':pending?'正在后台扫描授权目录':node.status==='NOT_CONFIGURED'?'节点尚未配置模型扫描目录':node.status==='NOT_REPORTED'?'节点 Agent 尚未上报模型清单':discovered.length?'扫描完成 · 当前发现结果仅供登记参考':'扫描完成 · 授权目录中暂无 .pt';
-      return `<article class="mother-model-node"><header><div><strong>${escapeHtml(node.display_name||node.node_id)}</strong><small>${escapeHtml(node.node_id||'')} · ${escapeHtml(node.scanned_at||'未扫描')}</small></div><span class="pill ${online?'ok':'warn'}">${online?'在线':'离线'}</span></header><p>${escapeHtml(message)}${node.truncated?' · 结果达到安全扫描上限':''}</p>${models?`<div class="mother-model-node-files">${models}</div>`:''}</article>`;
+      const message=node.status_message||'扫描状态未知';
+      const diagnostics=(node.diagnostics||[]).map(row=>`<li>${escapeHtml(row.message)}${row.path?` · ${escapeHtml(row.path)}`:''}</li>`).join('');
+      return `<article class="mother-model-node"><header><div><strong>${escapeHtml(node.display_name||node.node_id)}</strong><small>Agent · ${escapeHtml(node.node_id||'')} · ${escapeHtml(node.scanned_at||'未扫描')}</small></div><span class="pill ${online?'ok':'warn'}">${online?'在线':'离线'}</span></header><p>${escapeHtml(message)}${node.truncated?' · 清单已截断':''}${node.skipped_entries>0?` · 跳过 ${escapeHtml(String(node.skipped_entries))} 项`:''}</p>${diagnostics?`<ul>${diagnostics}</ul>`:''}${models?`<div class="mother-model-node-files">${models}</div>`:''}</article>`;
     }).join('');
     const localDiscovered=(runtime.models||[]).filter(row=>String(row.format||'').toLowerCase()==='pt').slice(0,12);
     const controllerDiscovery=localDiscovered.map(row=>`<div class="mother-model-node-file"><div><b>${escapeHtml(row.name||'')}</b><small title="${escapeHtml(row.path||'')}">${escapeHtml(row.path||'')}</small></div><span>${bytes(row.size_bytes)}</span><button class="btn mini" data-model-path="${escapeHtml(row.path||'')}" onclick="registerDiscoveredResourceModel(this)">登记</button></div>`).join('');
@@ -242,6 +243,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       <div class="mother-model-summary"><strong>${rows.length} <small>个已登记模型</small></strong><span>隔离检验不会在 Web 进程执行不可信 PyTorch 反序列化；不同哈希不会覆盖同名权重。</span></div>
       ${verifierNotice}<div class="mother-model-list">${items||'<div class="empty">尚无已登记的母模型。点击右上角上传已有 YOLO .pt；上传后先安全校验，再在算法首次训练选择。</div>'}</div>
       <div class="mother-model-discovery"><b>管理端已发现</b><span>仅展示上次目录扫描缓存中的 .pt，手动登记后进入上述资产列表；检测不会自动上传。</span></div>
+      <button class="btn mini" onclick="openResourceMotherScan()">本机母模型扫描</button>
       <div class="mother-model-node-files">${controllerDiscovery||'<div class="empty">当前页暂无发现的 .pt。可在训练资源的本机模型区域扫描指定目录。</div>'}</div>
       <div class="mother-model-discovery"><b>节点模型发现</b><span>管理端可在“训练环境”使用已有目录检测。远程 Agent 仅后台扫描它被授权的模型目录，发现不代表安装或可训练。</span></div>
       <div class="mother-model-node-list">${remoteNodes||'<div class="empty">还没有已登记的远程 Agent 节点。请先在“算力与节点”配置服务器。</div>'}</div></section>`;
@@ -535,6 +537,55 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     return runtime.scanModels({scope: 'directory', roots: [root]});
   };
   window.scanAllModels = () => runtime.scanModels({scope: 'full'});
+  window.openResourceMotherScan = () => {
+    showModal('本机母模型扫描', `<div id="resourceMotherScan"><div class="row"><input aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录"><button class="btn primary" onclick="createResourceMotherScan(this)">扫描授权目录</button><button class="btn" onclick="readResourceMotherScan(1)">刷新扫描结果</button></div><div data-scan-result role="status"></div></div>`, true);
+    if (sessionStorage.getItem(MOTHER_SCAN_TASK_KEY)) void window.readResourceMotherScan(1);
+  };
+  window.createResourceMotherScan = async button => {
+    const modal = button.closest('#resourceMotherScan');
+    const output = modal?.querySelector('[data-scan-result]');
+    if (!output || button.disabled) return;
+    const root = modal.querySelector('input')?.value.trim() || '';
+    button.disabled = true;
+    try {
+      const scan = await request('/api/v63/base-models/discovered/scan', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({roots: root ? [root] : []}),
+      });
+      if (!scan.task_id) throw new Error('服务端未返回扫描任务编号');
+      sessionStorage.setItem(MOTHER_SCAN_TASK_KEY, scan.task_id);
+      if (output.isConnected) await window.readResourceMotherScan(1);
+    } catch (error) {
+      output.textContent = error.message || '扫描受理结果未知';
+    } finally {
+      button.disabled = false;
+    }
+  };
+  window.readResourceMotherScan = async page => {
+    const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
+    const output = document.querySelector('#resourceMotherScan [data-scan-result]');
+    if (!id || !output) return;
+    const readId = String(Number(output.dataset.readId || 0) + 1);
+    output.dataset.readId = readId;
+    const isCurrent = () => output.isConnected && output.dataset.readId === readId
+      && id === sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
+    const key = encodeURIComponent(id);
+    try {
+      const task = await request(`/api/resource-discovery/tasks/${key}`);
+      if (!isCurrent()) return;
+      const state = canonicalTaskStatus(task);
+      const labels = {QUEUED:'等待中心 Worker',RUNNING:'中心 Worker 扫描中',SUCCEEDED:'扫描完成',PARTIAL_SUCCESS:'扫描部分完成',FAILED:'扫描失败',CANCELLED:'扫描已取消',CANCEL_REQUESTED:'正在取消'};
+      const label = labels[state] || state || '状态未知';
+      output.textContent = `中心 Worker · ${label}`;
+      if (!task.result) return;
+      const candidates = await request(`/api/v63/base-models/discovered/scans/${key}/items?page=${page}`);
+      if (!isCurrent()) return;
+      const diagnostics = (task.result.diagnostics || []).map(row => `<li>${escapeHtml(row.message)}${row.path ? ` · ${escapeHtml(row.path)}` : ''}</li>`).join('');
+      const models = candidates.items.map(row => `<li>${escapeHtml(row.name)} · ${bytes(row.size_bytes)}</li>`).join('');
+      output.innerHTML = `<p>中心 Worker · ${escapeHtml(label)}${task.result.skipped_entries > 0 ? ` · 跳过 ${escapeHtml(task.result.skipped_entries)} 项` : ''}</p>${diagnostics ? `<ul>${diagnostics}</ul>` : ''}<p>共发现 ${escapeHtml(candidates.total)} 个未登记候选。候选归属和安全资格待确认。</p>${models ? `<ul>${models}</ul>` : ''}${page > 1 ? `<button class="btn" onclick="readResourceMotherScan(${page-1})">上一页</button>` : ''}${candidates.has_next ? `<button class="btn" onclick="readResourceMotherScan(${page+1})">下一页</button>` : ''}`;
+    } catch (error) {
+      if (isCurrent()) output.textContent = error.message || '读取扫描结果失败';
+    }
+  };
   window.refreshResourceDiscoveryCache = () => refreshCache(true, {force: true});
   window.selectResourceEnvironment = async index => {
     const candidate = runtime.environments[Number(index)];

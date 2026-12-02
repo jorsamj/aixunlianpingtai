@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class TrainingRobustnessPolicyReq(BaseModel):
     policy: Dict[str, Any]
@@ -11,6 +11,10 @@ class LocalModelScanReq(BaseModel):
     roots: Optional[List[str]] = None
     max_results: int = 3000
     scope: Optional[Literal["directory", "full"]] = None
+
+
+class MotherModelScanReq(BaseModel):
+    roots: list[str] = Field(default_factory=list, max_length=8)
 
 
 class UltralyticsEnvDetectReq(BaseModel):

@@ -1,8 +1,8 @@
 """HTTP adapters registered at their original positions to retain matching order."""
 from typing import Any, Callable, Dict, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from .runtime_catalog_service import RuntimeCatalogService
-from .runtime_catalog_contracts import LocalModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
+from .runtime_catalog_contracts import LocalModelScanReq, MotherModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
 from fastapi import File, UploadFile
 
@@ -94,6 +94,14 @@ def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]
     def list_mother_model_node_inventory():
         """Show bounded Agent-discovered paths; never infer verified/installed PT."""
         return service().list_mother_model_node_inventory()
+
+    @router.post('/api/v63/base-models/discovered/scan', status_code=202)
+    def scan_controller_mother_models(payload: MotherModelScanReq):
+        return service().scan_controller_mother_models(payload)
+
+    @router.get('/api/v63/base-models/discovered/scans/{task_id}/items')
+    def list_controller_mother_scan_items(task_id: str, page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=50)):
+        return service().list_controller_mother_scan_items(task_id, page, limit)
 
     @router.post('/api/v63/base-models/assets/{asset_id}/install', status_code=202)
     def install_mother_model_to_node(asset_id: str, payload: Dict[str, Any]):

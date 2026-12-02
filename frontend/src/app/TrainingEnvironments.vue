@@ -3,6 +3,7 @@ import {computed,onBeforeUnmount,ref} from 'vue';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {legacyUrl} from './navigation';
+import MotherModelScan from './MotherModelScan.vue';
 
 const {projectId}=defineProps<{projectId:string}>();
 const controller=new AbortController(),reads=useReadScope(controller);
@@ -24,7 +25,8 @@ interface AssetPage {items?:MotherAsset[];verification_environment?:Record<strin
 interface NodeWeight {name?:string;path?:string;size_bytes?:number;status?:string;trainable?:boolean}
 interface NodeInventoryRow {
   node_id?:string;display_name?:string;online?:boolean;install_available?:boolean;status?:string;
-  scanned_at?:string;truncated?:boolean;items?:NodeWeight[];
+  status_message?:string;scanned_at?:string;truncated?:boolean;items?:NodeWeight[];
+  diagnostics?:{code:string;message:string}[];skipped_entries?:number|null;
 }
 interface InstallRow {
   task_id?:string;asset_id?:string;node_id?:string;status?:string;progress?:number;stage?:string;
@@ -218,14 +220,16 @@ loadAll();
    </el-table>
   </section>
 
+  <MotherModelScan />
+
   <section class="env-card" aria-label="节点母模型清单">
    <header class="env-card-head"><h3>节点已发现母模型</h3><el-button size="small" :loading="reads.busy.inventory" @click="loadInventory">刷新</el-button></header>
    <p class="env-note">{{ distributionStatus }}。本机可用的母模型可直接用于本机训练。</p>
    <el-alert v-if="reads.errors.inventory" :title="reads.errors.inventory" type="error" :closable="false"/>
    <el-table :data="inventory" row-key="node_id" size="small" :empty-text="inventoryLoaded?'没有 Agent 上报母模型路径':'尚未读取节点清单'">
-    <el-table-column label="节点" min-width="170"><template #default="{row}">{{row.display_name||row.node_id}}<small>{{row.node_id}}</small></template></el-table-column>
+    <el-table-column label="节点" min-width="170"><template #default="{row}">{{row.display_name||row.node_id}}<small>Agent · {{row.node_id}}</small></template></el-table-column>
     <el-table-column label="在线" width="80"><template #default="{row}">{{row.online?'在线':'离线'}}</template></el-table-column>
-    <el-table-column label="清单状态" min-width="140"><template #default="{row}">{{row.status||'未上报'}}<small v-if="row.scanned_at">扫描 {{row.scanned_at}}</small><small v-if="row.truncated">清单已截断</small></template></el-table-column>
+    <el-table-column label="清单状态" min-width="180"><template #default="{row}">{{row.status_message||'扫描状态未知'}}<small v-if="row.scanned_at">扫描 {{row.scanned_at}}</small><small v-if="row.truncated">清单已截断</small><small v-if="row.skipped_entries>0">跳过 {{row.skipped_entries}} 项</small><small v-for="(entry,index) in row.diagnostics" :key="`${entry.code}-${index}`">{{entry.message}}</small></template></el-table-column>
     <el-table-column label="已发现权重" min-width="240"><template #default="{row}"><template v-if="row.items?.length"><p v-for="weight in row.items" :key="weight.path">{{weight.name}} · {{sizeText(weight.size_bytes)}} · 未校验</p></template><span v-else>未发现</span></template></el-table-column>
    </el-table>
   </section>

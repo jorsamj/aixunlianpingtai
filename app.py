@@ -5894,15 +5894,14 @@ def _public_discovery_task(task: TaskRecord) -> Dict[str, Any]:
             task.task_id, task.result_ref, default=None
         )
         if isinstance(result, dict):
-            response["result"] = result
+            response["result"] = {key: value for key, value in result.items() if key != "items"} if request_payload.get("discovery_type") == "mother_models" else result
     return response
 
 
 def _create_discovery_task(
     discovery_type: str, scope: str, roots: Optional[List[str]]
 ) -> TaskRecord:
-    cache = _discovery_cache()
-    generation = cache.next_generation(discovery_type)
+    generation = None if discovery_type == "mother_models" else _discovery_cache().next_generation(discovery_type)
     task_id = uuid.uuid4().hex[:12]
     request_payload = {
         "discovery_type": discovery_type,
@@ -5911,7 +5910,7 @@ def _create_discovery_task(
         "generation": generation,
     }
     shared_task_artifacts().atomic_write_json(task_id, "request.json", request_payload)
-    resource_name = "environment" if discovery_type == "ultralytics_environment" else "models"
+    resource_name = {"ultralytics_environment": "environment", "mother_models": "mother-models"}.get(discovery_type, "models")
     return shared_task_repository().create(
         TaskRecord.new(
             task_id,

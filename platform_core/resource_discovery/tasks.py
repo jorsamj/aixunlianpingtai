@@ -16,6 +16,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from ..mother_model_assets import list_assets
+from ..mother_model_inventory import resolve_controller_scan_roots, scan_diagnostics, scan_mother_models
 from ..task_runtime import TaskKind, TaskStatus
 from .cache import DiscoveryCache
 from .candidates import DiscoveryContext, discover_fast_python_candidates
@@ -402,6 +404,28 @@ class ResourceDiscoveryHandler:
         )
         return TaskStatus.SUCCEEDED, RESULT_REF
 
+    def _mother_models(self, context, request: Mapping[str, Any]):
+        roots = _explicit_roots(request)
+        if request.get("scope") != "directory" or not roots:
+            raise ValueError("mother model discovery requires frozen import directories")
+        authorized = resolve_controller_scan_roots(self.data_dir, (str(root) for root in roots))
+        self._publish_progress(context, discovery_type="mother_models", stage="scanning_models", counters={})
+        report = scan_mother_models(authorized, excluded_paths=(str(row.get("path") or "") for row in list_assets(self.data_dir)))
+        self._publish_progress(
+            context, discovery_type="mother_models", stage="completed",
+            counters={**report, "models_found": len(report["items"])},
+        )
+        context.artifacts.atomic_write_json(context.task.task_id, RESULT_REF, {
+            **report, "scan_source": "central_worker", "discovery_type": "mother_models",
+            "diagnostics": scan_diagnostics(report),
+            "ok": report["status"] in {"COMPLETED", "PARTIAL"},
+        })
+        if report["status"] == "FAILED":
+            return TaskStatus.FAILED, RESULT_REF, "MOTHER_MODEL_SCAN_FAILED"
+        if report["status"] == "PARTIAL":
+            return TaskStatus.PARTIAL_SUCCESS, RESULT_REF
+        return TaskStatus.SUCCEEDED, RESULT_REF
+
     def run(self, context):
         request = self._request(context)
         discovery_type = str(request.get("discovery_type") or "").strip()
@@ -409,6 +433,8 @@ class ResourceDiscoveryHandler:
             return self._environment(context, request)
         if discovery_type == "local_models":
             return self._models(context, request)
+        if discovery_type == "mother_models":
+            return self._mother_models(context, request)
         raise ValueError("unsupported resource discovery type")
 
     def recover(self, context):

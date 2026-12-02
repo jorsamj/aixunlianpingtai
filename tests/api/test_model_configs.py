@@ -490,6 +490,34 @@ def test_legacy_secret_reference_and_new_configs_share_real_account_domain(clien
     assert "inference_account_identity" not in listed.text
 
 
+def test_mother_scan_http_freezes_only_authorized_import_scope(client, tmp_path, monkeypatch):
+    import app as platform
+    from platform_core.task_runtime import TaskKind
+
+    import_root = tmp_path / "configured"
+    import_root.mkdir()
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(import_root))
+    url = "/api/v63/base-models/discovered/scan"
+    assert client.post(url, json={"roots": [str(tmp_path)]}).status_code == 422
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(platform.DATA_DIR))
+    assert client.post(url, json={"roots": [str(platform.DATA_DIR / "task_runtime")]}).status_code == 422
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(import_root))
+    response = client.post(url, json={"roots": [str(import_root / "missing")]})
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task_id"]
+    task = platform.shared_task_repository().get(task_id)
+    assert task.kind is TaskKind.RESOURCE_DISCOVERY
+    assert task.project_id == "__system__"
+    request = platform.shared_task_artifacts().read_json(task_id, task.payload_ref)
+    assert request["roots"] == [str(import_root / "missing")]
+    assert request["discovery_type"] == "mother_models"
+    restored = client.get(f"/api/resource-discovery/tasks/{task_id}")
+    assert restored.status_code == 200 and restored.json()["task_id"] == task_id
+    assert client.get(f"/api/v63/base-models/discovered/scans/{task_id}/items").json() == {
+        "items": [], "total": 0, "has_next": False,
+    }
+
+
 def test_remaining_project_management_effective_http_contract():
     import re
     import app as application

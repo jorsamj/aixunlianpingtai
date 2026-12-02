@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from fastapi import HTTPException
-from .runtime_catalog_contracts import LocalModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
+from .runtime_catalog_contracts import LocalModelScanReq, MotherModelScanReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
 import json
 import hashlib
@@ -21,7 +21,7 @@ from filelock import FileLock, Timeout
 from platform_core.annotations import atomic_write_json
 from platform_core.conversion import sha256_file
 from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, get_asset as _get_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_checkpoint_in_sandbox as _verify_mother_model_checkpoint, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status
-from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models
+from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models, resolve_controller_scan_roots
 from platform_core.mother_model_assets import local_asset_status, local_training_runtime_status
 from platform_core.resource_discovery.request_scope import resolve_discovery_request_roots
 from platform_core.service_nodes import ServiceNodeRepository
@@ -274,6 +274,31 @@ class RuntimeCatalogService:
         """Show bounded Agent-discovered paths; never infer verified/installed PT."""
         nodes = ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public()
         return {"items": _project_node_mother_models(nodes)}
+
+    def scan_controller_mother_models(self, payload: MotherModelScanReq):
+        try:
+            roots = resolve_controller_scan_roots(self.dependencies.DATA_DIR(), payload.roots)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        task = self.dependencies._create_discovery_task("mother_models", "directory", roots)
+        return self.dependencies._public_discovery_task(task)
+
+    def list_controller_mother_scan_items(self, task_id: str, page: int, limit: int):
+        task = self.dependencies.shared_task_repository().get(task_id)
+        if task is None or task.project_id != "__system__" or task.kind is not TaskKind.RESOURCE_DISCOVERY:
+            raise HTTPException(status_code=404, detail="母模型扫描任务不存在")
+        artifacts = self.dependencies.shared_task_artifacts()
+        request = artifacts.read_json(task_id, task.payload_ref, default={})
+        if not isinstance(request, dict) or request.get("discovery_type") != "mother_models":
+            raise HTTPException(status_code=404, detail="母模型扫描任务不存在")
+        report = artifacts.read_json(task_id, task.result_ref, default={}) if task.result_ref else {}
+        rows = sorted(report.get("items", []), key=lambda row: (row["name"].casefold(), row["path"]))
+        start = (page - 1) * limit
+        return {
+            "items": [{"name": row["name"], "size_bytes": row["size_bytes"], "status": row["status"],
+                       "trainable": False} for row in rows[start:start + limit]],
+            "total": len(rows), "has_next": start + limit < len(rows),
+        }
 
     def install_mother_model_to_node(self, asset_id: str, payload: Dict[str, Any]):
         """Queue an Agent-owned installation; never write to a remote path in Web."""

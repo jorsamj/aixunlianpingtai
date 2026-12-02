@@ -6,6 +6,31 @@ async function ready(page) {
   await expect.poll(() => page.evaluate(() => Boolean(window.state?.uiReady || (typeof state !== 'undefined' && state.uiReady)))).toBe(true);
 }
 
+test('mother-model scan submits the real bounded task and restores its receipt after reload', async ({page}) => {
+  await ready(page);
+  await page.evaluate(() => setPage('训练资源'));
+  await page.getByRole('tab', {name:'母模型管理', exact:true}).click();
+  await page.getByRole('button', {name:'本机母模型扫描', exact:true}).click();
+  const modal = page.locator('#resourceMotherScan');
+  const receipt = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/v63/base-models/discovered/scan');
+  await modal.getByRole('button', {name:'扫描授权目录', exact:true}).click();
+  const accepted = await receipt;
+  expect(accepted.status()).toBe(202);
+  const {task_id: taskId, scan_roots: roots} = await accepted.json();
+  expect(roots).toHaveLength(1);
+  expect(roots[0]).toMatch(/[\\/]models$/);
+  await expect(modal.getByRole('status')).toContainText('中心 Worker');
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => typeof window.openResourceMotherScan)).toBe('function');
+  await page.evaluate(() => setPage('训练资源'));
+  await page.getByRole('tab', {name:'母模型管理', exact:true}).click();
+  const restored = page.waitForResponse(response => new URL(response.url()).pathname === `/api/resource-discovery/tasks/${taskId}`);
+  await page.getByRole('button', {name:'本机母模型扫描', exact:true}).click();
+  expect((await restored).ok()).toBe(true);
+  await expect(modal.getByRole('status')).toContainText('中心 Worker');
+});
+
 test('four advanced menus retain existing owners, sections, forms and refresh state', async ({page}, info) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({width:1920,height:1080});
