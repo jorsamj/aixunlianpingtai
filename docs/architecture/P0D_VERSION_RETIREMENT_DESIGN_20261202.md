@@ -256,3 +256,63 @@ evidence_complete / blockers / warnings / preflight_passed / execution_enabled=f
 4. `version_operations` 规模与读取成本（§9.4）。
 5. 跨 Store 准入需各 Store 提供幂等键；缺幂等的写入只能前置到 PREPARED 之前。
 6. 真实环境、硬件、生产部署引用核验：NOT_VERIFIED。
+
+---
+
+## 15. 第二轮审计修正（2026-12-02，以下条目覆盖上文对应段落）
+
+### 15.1 跨 Store mutation admission（覆盖 §4.2）
+
+**问题**：§4.2 的"只读 gate + 事后 revision CAS"仍有 TOCTOU——写入方读到无 gate 后、落库前，退役方进入 PREPARED。
+
+**修正：预约（reservation）与 gate 在同一持久化 Owner 上原子互斥**
+1. 普通写入：先在算法聚合事务内插入 `mutation_reservation{reservation_id, writer, kind, steps[], expires_at}`，
+   同事务做 revision CAS；发现 `RETIRING` gate 或退役操作 → `RETIREMENT_IN_PROGRESS`。
+2. 退役 PREPARED：**同一事务**内写 gate + tombstone，并校验不存在未过期预约；存在则 BLOCKED 或等待其完成/过期。
+3. 双方都在同一算法行上做条件写入（SQLite `BEGIN IMMEDIATE`，PostgreSQL `SELECT ... FOR UPDATE`），
+   因此不存在"先读后写"窗口；revision CAS 只是第二道检测闸，不是互斥手段。
+4. 预约必须声明目标 Store 与自然键（`artifact_id`/`publication_key`/`job_id`）；跨 Store 失败按 `steps[]` 幂等重放，
+   全部 done 才释放；无法证明幂等的写入必须前置到 PREPARED 之前。
+5. 已存在未过期预约 → `MUTATION_RESERVATION_ACTIVE` 阻止进入 PREPARED。
+
+### 15.2 对象身份（覆盖 §8 首段）
+
+**物理对象身份** = `storage_source_id + bucket + object_key + (object_version_id 若可用)`；
+**引用身份** = `artifact_id`（不进入物理身份）；`sha256` 是内容属性，**不是**对象身份。
+未来对象级准入以物理身份为键，可跨算法、跨项目识别共享；artifact 仅是引用之一。
+
+### 15.3 操作持久化 Owner（覆盖 §9.4）
+
+**修正错误前提**：同一 SQLite/PostgreSQL 数据库中的操作表与算法表**可以同事务提交**，不存在必然的两阶段提交。
+
+| 维度 | 算法聚合 JSON（现状） | 同库独立操作表（候选） |
+|---|---|---|
+| 事务原子性 | 同事务 ✅ | 同库同事务 ✅ |
+| 唯一约束 | JSON 内自校验 ⚠️ | `UNIQUE(algorithm_id, retired_version_id)` ✅ |
+| 恢复扫描 | 读全聚合 ⚠️ | `WHERE stage IN (...)` 索引 ✅ |
+| lease CAS | 读改写整个 JSON ⚠️ | `WHERE lease_token=? AND lease_expires_at<?` ✅ |
+| tombstone 长期保留 | 与算法同生命周期 ⚠️ | 独立保留/可归档 ✅ |
+| 聚合读取性能 | 随操作增长 ⚠️ | 不影响 ✅ |
+| SQLite/PG 对等 | 同一 JSON 语义 ✅ | 同构 DDL + 合同测试 ⚠️ |
+| 迁移兼容性 | 无需迁移 ✅ | 一次性新增表 + 回填（非破坏性）⚠️ |
+
+**结论**：D2 引入同库 `version_operations` 表并与算法表同事务；JSON 数组保留为只读历史。
+判据不是"200 条"，而是恢复扫描、lease CAS 与唯一约束是否需要索引支持。本轮不实施迁移。
+
+### 15.4 D1 实现与第二轮整改对应
+
+- 权威排序：仅用声明的业务版本号（`version_no`/`external_version_no`），严格数值点分格式；
+  尾零归一（`4.0 == 4.0.0`）；缺失、不可解析、重复 → `VERSION_NUMBER_INVALID|DUPLICATE`；
+  **不使用**名称、展示顺序、创建/完成时间消除歧义。
+- 请求身份：`mode=confirmed` 必须提供 `expected_current_version_id` 与 `target_version_id`（回退）或
+  `retirement_version_id`（删除）；缺失/空白 → `REQUEST_IDENTITY_INCOMPLETE`；算法身份不符 →
+  `ALGORITHM_ID_MISMATCH`；版本记录缺 ID 或 ID 重复 → `VERSION_RECORD_INVALID|DUPLICATE`。
+- 模型可用性：本地目标必须真实存在、可训练、后缀为 `.pt/.pth`、大小 > 0；外部 PT 必须
+  `pretrained_ready` + 64 位 SHA256 + 大小 > 0，若本地有文件则校验大小与摘要（≤64MB 才计算摘要）。
+- 共享对象：注入 `list_object_references`，按**物理身份**（storage+bucket+key）比对，
+  区分 `EXCLUSIVE/SHARED/UNKNOWN`；未提供适配器或查询失败 → `UNKNOWN` + `OBJECT_REFERENCE_UNKNOWN` 阻断。
+- 外部身份：版本 `external_version_id` 与 publication `external_algo_version_id` 必须一致，product 一致性、
+  Weight 所属版本一致性均校验；缺失/冲突阻断，不算入可清理对象。
+- 证据适配器：`list_frozen_task_references`、`list_incomplete_retirements`、`list_cache_references`、
+  `list_deployment_references` 缺失即阻断（`*_UNAVAILABLE`），空列表才表示"已检查且无引用"。
+
