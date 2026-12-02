@@ -1638,8 +1638,8 @@ class ConversionManagementService:
                         version_id=str(query.get('version_id') or ''),
                         target=str(query.get('target') or ''),
                         chip=str(query.get('chip') or ''),
-                        page=int(query.get('page') or 1),
-                        page_size=int(query.get('page_size') or 20),
+                        page=int(query.get('import_page') or 1),
+                        page_size=int(query.get('import_page_size') or 20),
                     )
             except Exception as error:
                 # Additive partition: the local history must still render, but the
@@ -2222,14 +2222,15 @@ class ConversionManagementService:
 
     def v423_version_deployments(self, project_id: str, algorithm_id: str, version_id: str,
         page: int=1, page_size: int=100, status: str='', target: str='', chip: str='',
-        precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False):
+        precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False,
+        import_page: int=1, import_page_size: int=20):
         self.dependencies.get_project(project_id)
         if asset_view:
             from platform_core.model_asset_views import conversion_record, text
             from platform_core.algorithm_sql_store import AlgorithmSqlStore
             store=self.dependencies.algorithm_presentation_store(project_id)
             version=store.asset_version(algorithm_id,version_id,detail=False)
-            history=self._conversion_history_page(project_id,algorithm_id=algorithm_id,version_id=version_id,page=page,page_size=page_size,status=status,target=target,chip=chip,precision=precision,csc=csc,created_from=created_from,created_to=created_to,force=force,include_facets=True)
+            history=self._conversion_history_page(project_id,algorithm_id=algorithm_id,version_id=version_id,page=page,page_size=page_size,status=status,target=target,chip=chip,precision=precision,csc=csc,created_from=created_from,created_to=created_to,force=force,include_facets=True, import_page=import_page, import_page_size=import_page_size)
             rows=[conversion_record(job,self.dependencies.deploy_root(project_id)) for job in history['items']]
             for row in rows:row['target_name']=self.dependencies.V423_DEPLOY_TARGET_NAMES().get(row.get('target'),row.get('target'))
             history['filter_options']={key:[value for value in values if isinstance(value,str) and text(value)==value] for key,values in history.get('filter_options',{}).items()}

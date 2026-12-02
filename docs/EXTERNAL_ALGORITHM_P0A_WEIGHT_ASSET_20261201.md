@@ -630,3 +630,14 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
   `draft.baseVersionId`：权威基座→强制覆盖；阻断→清空；`NO_HISTORY`→清空并回到母模型规则，不再保留旧草稿里的失效版本 ID。
 - 新增 Playwright 用例 `native training: a saved draft cannot keep an invalid base under NO_HISTORY`：预置含 `v4` 的旧草稿 +
   服务端 NO_HISTORY，断言基座区域不再出现 `v4`、母模型入口可见、无阻断警告。全量 spec **7 passed**；`vue-tsc` exit 0。
+
+### 第三轮精确整改（3）：转换历史独立分页与真实 SQL 验证（已实现）
+
+- 后端：`/api/v42/.../deployments` 新增 `import_page/import_page_size`，`_conversion_history_page()` 把导入分区
+  与本地分页**彻底分离**（本地 `page/page_size`、导入 `import_page/import_page_size`），导入分区不再依赖本地 `total`。
+- 前端：新增 `importPage` 与「上一页 / 第 x / y 页 / 下一页」控件；`status` 筛选下拉新增 `imported` 选项
+  （通过 `filterValues()` 合并，不伪装成本地 job 状态）。
+- 真实 SQL 验证：新增 `tests/unit/test_model_artifact_external_imports.py`，用临时 SQLite 插入 **520 条**导入记录，
+  断言 `COUNT=520`、`LIMIT/OFFSET` 跨页不重不漏、越界页为空、`algorithm/version/target/chip` 过滤在 SQL 生效、
+  非导入/非 conversion/其他项目行被排除；`test_external_conversion_imports.py` 9 passed。
+- 未做：把导入条目并入本地单表混排（保持两类身份分离，符合既定产品规则）。
