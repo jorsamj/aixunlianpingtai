@@ -2971,7 +2971,8 @@ def test_fixed_zip_public_create_binds_all_roles_to_the_prepare_task(client, see
     assert pending['validation_percent'] is None and pending['experiment_percent'] is None
     assert client.post(f'/api/v12/projects/{project}/train/start',json=create).json()['idempotent'] is True
 
-def test_uat02_external_base_reaches_training_prepare(client, seeded_project, monkeypatch):
+@pytest.mark.parametrize("after_retirement", [False, True], ids=["sync", "isolated-adjacent-rollback"])
+def test_uat02_external_base_reaches_training_prepare(client, seeded_project, monkeypatch, after_retirement):
     from functools import partial
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
@@ -3019,6 +3020,40 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
                                         version_id="imported-latest", weight_id="weight-latest", allow_private=True)
         assert ready["version"]["pretrained_ready"] is True
         assert ready["weight"]["pretrained_security_source"] == "trusted_official"
+        expected_reference = "published-older"
+        if after_retirement:
+            from platform_core.algorithm_repository import open_retirement_mutation_store
+            from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
+            from platform_core.version_retirement_preflight import PreflightDependencies, retirement_preflight
+            from platform_core.version_retirement_service import execute_prepared_retirement, prepare_from_confirmed_preflight
+            from platform_core.version_retirement_store import utc_now
+
+            repo.attach_version(algorithm_id, {"id":"retiring-current", "version_no":"2.11"}, make_current=True)
+            store, scope = open_retirement_mutation_store(platform.algorithms_file(project_id))
+            preflight = retirement_preflight(
+                project_id=project_id, algorithm_id=algorithm_id, action="rollback",
+                expected_current_version_id="retiring-current", target_version_id="imported-latest",
+                dependencies=PreflightDependencies(
+                    read_algorithm=lambda _pid, aid:repo.read_one(aid), list_artifacts=inventory.retirement_version_artifacts,
+                    active_references=lambda *_:[], read_publication=lambda *_:None, now=utc_now,
+                    list_object_references=lambda *_:[], list_frozen_task_references=lambda *_:[],
+                    list_incomplete_retirements=lambda *_:[], list_cache_references=lambda *_:[],
+                    list_deployment_references=lambda *_:[],
+                    read_algorithm_revision=lambda _pid, aid:repo.algorithm_revision(aid),
+                    read_reservation_watermark=lambda _pid, aid:store.reservation_watermark(**scope, algorithm_id=aid),
+                    isolated_cleanup_inventory=lambda *_:{"oss":[], "download_cache":[], "conversion":[]},
+                ),
+            )
+            assert preflight["preflight_passed"], preflight["blockers"]
+            prepared = prepare_from_confirmed_preflight(repo.store, preflight=preflight, operator="test",
+                                                        lease_owner="isolated-retirement-worker")["operation"]
+            drive = {"operation_id":prepared["operation_id"], "owner":prepared["lease_owner"], "token":prepared["fence_token"]}
+            assert execute_prepared_retirement(store, scope, **drive, send=None, read=None)["stage"] == "ASSET_CLEANUP_PENDING"
+            assert execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=None)["stage"] == "COMPLETED"
+            current = repo.read_one(algorithm_id)
+            assert current["current_version_id"] == "imported-latest"
+            assert {row["id"] for row in current["versions"]} == {"imported-latest", "published-older"}
+            expected_reference = "imported-latest"
         legacy = client.get(f"/api/v54/projects/{project_id}/algorithms/{algorithm_id}/iteration-base")
         assert legacy.status_code == 200, legacy.text
         assert legacy.json()["base"]["version_id"] == "imported-latest"
@@ -3027,7 +3062,7 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         assert response.status_code == 202, response.text
         frozen = _freeze_admitted_training(platform, payload["task_id"])
         assert frozen["base_version_id"] == "imported-latest"
-        assert frozen["reference_version_id"] == "published-older"
+        assert frozen["reference_version_id"] == expected_reference
         assert frozen["base_model_sha256"] == digest
         assert frozen["base_model_reference"] == ready["version"]["pretrained_model_path"]
         assert frozen["base_selection_reason"] == "latest_external_pretrained_version"

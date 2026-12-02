@@ -138,6 +138,7 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["http_409_protection"] is True and payload["execution_enabled"] is False
+    assert payload["checked_at"].endswith("+00:00")
     assert payload["authoritative_previous_version_id"] == "v3"
     assert payload["frozen_task_references"] == [{"id":"frozen-reference", "kind":"FROZEN_TRAINING"}]
     assert {row["code"] for row in payload["blockers"]} >= {"FROZEN_REFERENCE_UNAVAILABLE", "DEPLOYMENT_REFERENCE_UNAVAILABLE"}

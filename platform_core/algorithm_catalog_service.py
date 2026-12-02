@@ -542,6 +542,7 @@ class AlgorithmCatalogService:
         """Collect known formal evidence and retain explicit blockers for missing owners."""
         from .algorithm_repository import open_retirement_mutation_store
         from .version_retirement_preflight import PartialReferences, PreflightDependencies, retirement_preflight
+        from .version_retirement_store import utc_now
 
         self.dependencies.authorize_business_file_project(project_id)
         catalog = self.dependencies.repository(project_id)
@@ -606,7 +607,7 @@ class AlgorithmCatalogService:
         sources = PreflightDependencies(
             read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=artifacts.retirement_version_artifacts,
             active_references=lambda algorithm, version: self._algorithm_version_active_references(project_id, algorithm, version),
-            read_publication=publications.publication, now=self.dependencies.now_iso,
+            read_publication=publications.publication, now=utc_now,
             list_incomplete_retirements=incomplete, list_frozen_task_references=frozen,
             list_object_references=objects, list_cache_references=cache,
             read_algorithm_revision=lambda _pid, aid: catalog.algorithm_revision(aid),

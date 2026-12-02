@@ -13,6 +13,8 @@
 | W4 EXT-01 | LOCALLY_VERIFIED | 本包提交 | 平台对接迁移页、现有同步与 Weight Worker、范围预检、部分完成继续。Fake 新畅联和本地 HTTP 验证复用、变化重验、转换记录和退役保护。正式归档依赖既有存储配置，远端生产联调尚未核实 |
 | W5 P0-D | PARTIAL / LOCALLY_VERIFIED | `322bc976` 及隔离清单加固提交 | SQLite 与隔离 PostgreSQL 完成逐项清理及持久回执。隔离 OSS 清单与目录核对对象位置、大小、摘要和共享判定。只读预检与状态入口、冻结任务引用、CAS 冲突和普通转换半提交恢复已验证。正式 OSS／缓存／线上部署缺完整权威事实，PREPARED 继续阻断。保留 D12 禁用、HTTP 409 和 RETIREMENT_STATE_PRESENT |
 
+正式预检使用与 PREPARED 一致的 UTC 时钟。隔离相邻回退完成后，实际训练 API 受理并由 TRAINING_PREPARE 冻结存续版本、路径和摘要。未运行 GPU 训练。
+
 ## 2026-12-02 · UAT-02 CI 收口与 UAT-05 / UAT-07
 
 - 基线 `a1131df2`，本轮代码候选 `a0de5986`。五类 CI 回归已定向修复。转换历史服务分别传递本地页和外部页，训练血缘共用无 Web 依赖的 Weight 分类，真实 PostgreSQL Job 补齐现有运行依赖，下载取消以持久 checkpoint 区分进度和完成，Legacy 母模型回归覆盖实际下拉行为。
