@@ -27,6 +27,9 @@ from typing import Any, Mapping, Sequence
 from .errors import PlatformError
 from .version_retirement_store import (
     ACTIVE_STAGES,
+    PREPARE_CONTRACT,
+    checked_retirement_step,
+    retirement_switch_target,
     DEFAULT_LEASE_SECONDS,
     EVIDENCE_STAGES,
     IRREVERSIBLE_DELIVERY_EFFECTS,
@@ -883,6 +886,9 @@ class PostgresRetirementStore:
                     "RETIREMENT_PREFLIGHT_EVIDENCE_MISSING",
                     "缺少 Confirmed 预检证据，不能进入 PREFLIGHTED", str(operation_id),
                 )
+            evidence = checked_retirement_step(row, plan, next_stage, evidence)
+            if plan.get("contract") == PREPARE_CONTRACT and next_stage in {"REMOTE_SEND_AUTHORIZED", "LOCAL_SWITCHED"}:
+                self._apply_execution_step(cursor, row, plan, next_stage, now)
             if next_stage in EVIDENCE_STAGES and not valid_stage_evidence(evidence):
                 raise _conflict(
                     "RETIREMENT_EVIDENCE_MISSING",
@@ -915,6 +921,29 @@ class PostgresRetirementStore:
                 (str(operation_id),),
             )
             return self._public(cursor.fetchone())
+
+    def _apply_execution_step(self, cursor, row, plan, next_stage, now):
+        algorithm_id = row["algorithm_id"]
+        cursor.execute("SELECT * FROM w5_algorithm.version_retirement_tombstones WHERE project_id=%s AND algorithm_id=%s AND version_id=%s FOR UPDATE",
+                       (self.project_id, algorithm_id, row["retirement_version_id"]))
+        tombstone = cursor.fetchone()
+        expected_state = "RETIRING" if next_stage == "REMOTE_SEND_AUTHORIZED" else "REMOTE_RETIRED"
+        if (tombstone is None or tombstone["operation_id"] != row["operation_id"] or tombstone["state"] != expected_state
+                or tombstone["external_algo_version_id"] != plan.get("remote_version_id")):
+            raise _conflict("RETIREMENT_TOMBSTONE_CONFLICT", "退役墓碑身份已变化", row["operation_id"])
+        cursor.execute("SELECT current_version_id, algorithm_revision FROM w5_algorithm.algorithm WHERE project_id=%s AND id=%s FOR UPDATE",
+                       (self.project_id, algorithm_id))
+        algorithm = cursor.fetchone()
+        cursor.execute("SELECT id, version_no FROM w5_algorithm.algorithm_version WHERE project_id=%s AND algorithm_id=%s",
+                       (self.project_id, algorithm_id))
+        selected = retirement_switch_target(row, algorithm, cursor.fetchall())
+        if next_stage == "LOCAL_SWITCHED":
+            cursor.execute("UPDATE w5_algorithm.algorithm SET current_version_id=%s, updated_at=%s WHERE project_id=%s AND id=%s",
+                           (selected, now, self.project_id, algorithm_id))
+            cursor.execute("DELETE FROM w5_algorithm.algorithm_version WHERE project_id=%s AND algorithm_id=%s AND id=%s",
+                           (self.project_id, algorithm_id, row["retirement_version_id"]))
+            self._repository._bump_revision(cursor)
+            self._repository._bump_algorithm_revision(cursor, algorithm_id)
 
     def _set_tombstone_state(self, cursor, *, operation_id: str, state: str, now: str) -> None:
         cursor.execute(

@@ -14,9 +14,8 @@ one place that turns the former into the latter:
    ``prepare_retirement`` so PREPARED, the gate and the RETIRING tombstone commit
    together - or nothing commits at all.
 
-The global HTTP 409 protection and ``execution_enabled=false`` are untouched:
-this module never sends a remote request, never deletes an object and never moves
-the pointer.
+The HTTP 409 protection and ``execution_enabled=false`` remain in force.
+The internal driver takes an injected remote owner and has no HTTP wiring.
 """
 from __future__ import annotations
 
@@ -35,9 +34,9 @@ from .algorithm_retirement_bridge import (
 from .algorithm_sql_store import AlgorithmSqlStore
 from .errors import PlatformError
 from .version_retirement_preflight import issued_preflight_snapshot
-from .version_retirement_store import RetirementStore, _normalize, _parse_ts, utc_now
+from .version_retirement_store import PREPARE_CONTRACT, RetirementStore, _normalize, _parse_ts, retirement_step_evidence, utc_now
 
-CONTRACT = "algorithm-retirement-prepare-v1"
+CONTRACT = PREPARE_CONTRACT
 ACTIONS = ("rollback", "delete_version")
 PREFLIGHT_VALIDITY = timedelta(minutes=5)
 
@@ -206,6 +205,7 @@ def prepare_from_confirmed_preflight(
                 "expected_algorithm_revision": revision,
                 "preflight_checked_at": str(preflight.get("checked_at") or ""),
                 "preflight_digest": _digest(preflight),
+                "remote_version_id": str(preflight.get("retirement_external_version_id") or ""),
                 "plan_summary": dict(preflight.get("plan_summary") or {}),
             }
             fingerprint = request_fingerprint(
@@ -389,6 +389,7 @@ def prepare_from_confirmed_preflight_postgres(
             "expected_algorithm_revision": revision,
             "preflight_checked_at": str(preflight.get("checked_at") or ""),
             "preflight_digest": _digest(preflight),
+            "remote_version_id": str(preflight.get("retirement_external_version_id") or ""),
             "plan_summary": dict(preflight.get("plan_summary") or {}),
         }
         fingerprint = request_fingerprint(
@@ -473,3 +474,56 @@ def prepare_from_confirmed_preflight_postgres(
             "tombstone": retirement_store._public(tombstone) if tombstone else None,
             "request_fingerprint": fingerprint, "plan": plan, "idempotent": False,
         }
+
+
+def execute_prepared_retirement(store, scope, *, operation_id, owner, token, send, read):
+    """Drive one authoritative retirement. A replay of a send authorization is read-only."""
+    operation = store.get_operation(**scope, operation_id=operation_id)
+    plan = operation.get("plan") or operation.get("plan_json") or {}
+    if plan.get("contract") != CONTRACT or "remote_version_id" not in plan:
+        raise _conflict("RETIREMENT_EXECUTION_NOT_ADMITTED", "退役缺少执行计划", operation_id)
+    if operation["lease_owner"] != owner or operation["fence_token"] != token:
+        raise _conflict("RETIREMENT_FENCED", "退役操作已被其他 Worker 接管", operation_id)
+    if _parse_ts(operation["lease_expires_at"], field="lease_expires_at") <= _parse_ts(store._now(), field="clock"):
+        raise _conflict("RETIREMENT_LEASE_EXPIRED", "退役执行租约已过期", operation_id)
+
+    def advance(stage, receipt=None):
+        nonlocal operation
+        operation = store.advance(
+            **scope, operation_id=operation_id, expected_stage=operation["stage"], next_stage=stage,
+            owner=owner, fence_token=token, evidence=retirement_step_evidence(operation, stage, receipt),
+        )
+
+    remote_id = plan["remote_version_id"]
+    receipt = None
+    if operation["stage"] == "PREPARED":
+        advance("REMOTE_SEND_AUTHORIZED")
+        if remote_id:
+            try:
+                send(operation_id, remote_id)
+            except (OSError, RuntimeError, PlatformError):
+                advance("REMOTE_RETIRE_UNKNOWN")
+                return operation
+    if operation["stage"] == "REMOTE_SEND_AUTHORIZED" and not remote_id:
+        receipt = {"operation_id": operation_id, "external_version_id": "", "retired": True, "local_only": True}
+    if operation["stage"] == "REMOTE_SEND_AUTHORIZED" and remote_id:
+        advance("REMOTE_RETIRE_UNKNOWN")
+    if operation["stage"] == "REMOTE_RETIRE_UNKNOWN":
+        try:
+            observed = read(operation_id, remote_id)
+        except (OSError, RuntimeError, PlatformError):
+            return operation
+        if (not isinstance(observed, Mapping) or observed.get("retired") is not True
+                or observed.get("operation_id") != operation_id
+                or observed.get("external_version_id") != remote_id or observed.get("local_only")):
+            return operation
+        receipt = {"operation_id": operation_id, "external_version_id": remote_id, "retired": True}
+    if receipt is not None:
+        advance("REMOTE_RETIRED", receipt)
+    if operation["stage"] == "REMOTE_RETIRED":
+        advance("LOCAL_SWITCH_PENDING")
+    if operation["stage"] == "LOCAL_SWITCH_PENDING":
+        advance("LOCAL_SWITCHED")
+    if operation["stage"] == "LOCAL_SWITCHED":
+        advance("ASSET_CLEANUP_PENDING")
+    return operation

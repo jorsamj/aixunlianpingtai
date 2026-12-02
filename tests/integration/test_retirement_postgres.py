@@ -111,6 +111,7 @@ def test_prepare_commits_gate_and_retiring_tombstone(pg):
     )
     assert prepared["stage"] == "PREPARED" and prepared["gate_state"] == "RETIRING"
     tombstone = store.tombstone_for(algorithm_id="a1", version_id="v3")
+    assert [row["version_id"] for row in store.tombstones(algorithm_id="a1")] == ["v3"]
     assert tombstone is not None and tombstone["state"] == "RETIRING"
     assert store.is_tombstoned(algorithm_id="a1", version_id="v3") is True
 
@@ -187,6 +188,10 @@ def test_reservation_expiry_needs_real_expiry_and_rotates_ownership(pg):
         owner="worker-2", token=reconciled["token"],
     )
     assert released["state"] == "RELEASED"
+    assert {row["reservation_id"] for row in store.reservation_list(algorithm_id="a1")} == {
+        original["reservation_id"], retry["reservation_id"],
+    }
+    assert [row["reservation_id"] for row in store.reservation_list(algorithm_id="a1", unresolved_only=True)] == [retry["reservation_id"]]
 
 
 def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
@@ -406,11 +411,15 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
         retirement_preflight,
     )
     from platform_core.version_retirement_service import (
+        execute_prepared_retirement,
         prepare_from_confirmed_preflight_postgres,
     )
 
     repository = _repository(pg, "retire-service")
-    retirement = PostgresRetirementStore(repository)
+    repository.patch_version("a1", "v3", {"external_version_id": "fake-pg-v3",
+        "external_weights": [{"weight_id": "fake-pg-w3", "external_version_id": "fake-pg-v3"}]}, now="2026-12-02T00:00:00+00:00")
+    clock = "2026-12-02T00:00:10+00:00"
+    retirement = PostgresRetirementStore(repository, clock=lambda: clock)
     deps = PreflightDependencies(
         read_algorithm=lambda project_id, algorithm_id: (
             repository.read_one(algorithm_id)
@@ -443,7 +452,7 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
     assert result["operation"]["target_version_id"] == "v2"
     assert result["tombstone"]["state"] == "RETIRING"
     assert result["tombstone"]["version_id"] == "v3"
-    assert repository.algorithm_revision("a1") == 3
+    revision = repository.algorithm_revision("a1")
 
     with pytest.raises(PlatformError) as failure:
         prepare_from_confirmed_preflight_postgres(
@@ -451,6 +460,29 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg):
             operation_id="svc-op-2", now="2026-12-02T00:00:20+00:00",
         )
     assert failure.value.code == "RETIREMENT_ALREADY_IN_PROGRESS"
+    token = result["operation"]["fence_token"]
+    receipts = []
+
+    def send(operation_id, external_id):
+        receipts.append({"operation_id": operation_id, "external_version_id": external_id, "retired": True})
+        raise TimeoutError("isolated remote commit acknowledgement lost")
+
+    def drive(owner, fence_token):
+        return execute_prepared_retirement(retirement, {}, operation_id="svc-op", owner=owner, token=fence_token,
+                                           send=send, read=lambda *_: receipts[0] if receipts else None)
+
+    assert drive("worker-1", token)["stage"] == "REMOTE_RETIRE_UNKNOWN"
+    assert repository.read_one("a1")["current_version_id"] == "v3"
+    clock = "2026-12-02T00:02:00+00:00"
+    retirement.acquire_lease(operation_id="svc-op", owner="successor", fence_token="next-token")
+    with pytest.raises(PlatformError) as fenced:
+        drive("worker-1", token)
+    assert fenced.value.code == "RETIREMENT_FENCED"
+    assert drive("successor", "next-token")["stage"] == "ASSET_CLEANUP_PENDING"
+    assert drive("successor", "next-token")["stage"] == "ASSET_CLEANUP_PENDING"
+    assert len(receipts) == 1 and repository.algorithm_revision("a1") == revision + 1
+    assert repository.read_one("a1")["current_version_id"] == "v2"
+    assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
 
 def test_normal_reservation_completion_requires_token_and_proof(pg):
     repository = _repository(pg, "retire-complete")

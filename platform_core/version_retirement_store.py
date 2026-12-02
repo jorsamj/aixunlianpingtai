@@ -29,6 +29,7 @@ from .errors import PlatformError
 SCHEMA_VERSION = "2"
 DEFAULT_LEASE_SECONDS = 60
 MAX_LEASE_SECONDS = 3600
+PREPARE_CONTRACT = "algorithm-retirement-prepare-v1"
 
 ACTIVE_STAGES = (
     "REQUESTED", "PREFLIGHTED", "PREPARED", "REMOTE_SEND_AUTHORIZED",
@@ -57,6 +58,62 @@ def valid_stage_evidence(evidence: Any) -> bool:
     if str(evidence.get("verdict") or "") not in _EVIDENCE_VERDICTS:
         return False
     return bool(str(evidence.get("natural_key") or "").strip())
+
+
+_EXECUTION_STAGES = frozenset({"REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRE_UNKNOWN", "REMOTE_RETIRED",
+                               "LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING"})
+_EXECUTION_IDENTITY = ("project_id", "algorithm_id", "operation_id", "request_fingerprint", "stage", "fence_token",
+                       "lease_owner", "retirement_version_id", "target_version_id", "expected_current_version_id",
+                       "expected_algorithm_revision")
+
+
+@dataclass(frozen=True)
+class _RetirementStep:
+    identity: tuple
+    next_stage: str
+    receipt_json: str
+
+
+def retirement_step_evidence(row, next_stage, receipt=None):
+    return _RetirementStep(tuple(row[key] for key in _EXECUTION_IDENTITY), next_stage,
+                           json.dumps(receipt or {}, sort_keys=True))
+
+
+def checked_retirement_step(row, plan, next_stage, evidence):
+    if plan.get("contract") != PREPARE_CONTRACT:
+        return evidence
+    if next_stage in {"CLEANED", "COMPLETED"}:
+        raise PlatformError("RETIREMENT_CLEANUP_DISABLED", "资产清理阶段尚未启用", next_stage, status_code=409)
+    if next_stage not in _EXECUTION_STAGES:
+        return evidence
+    if (type(evidence) is not _RetirementStep or evidence.next_stage != next_stage
+            or evidence.identity != tuple(row[key] for key in _EXECUTION_IDENTITY)):
+        raise PlatformError("RETIREMENT_EXECUTION_EVIDENCE_REQUIRED", "退役阶段需要权威执行证据", next_stage, status_code=409)
+    receipt = json.loads(evidence.receipt_json)
+    if next_stage == "REMOTE_RETIRED" and (
+        receipt.get("operation_id") != row["operation_id"] or receipt.get("retired") is not True
+        or receipt.get("external_version_id") != plan.get("remote_version_id")
+        or bool(receipt.get("local_only")) != (plan.get("remote_version_id") == "")
+    ):
+        raise PlatformError("RETIREMENT_REMOTE_RECEIPT_MISMATCH", "远端退役回执身份不一致", row["operation_id"], status_code=409)
+    return {**receipt, "verdict": "applied", "natural_key": row["operation_id"], "retirement_stage": next_stage}
+
+
+def retirement_switch_target(row, algorithm, versions):
+    from .algorithm_retirement_bridge import authoritative_previous_version_id
+
+    current = str((algorithm or {}).get("current_version_id") or "")
+    retired = row["retirement_version_id"]
+    target = row["target_version_id"]
+    if (algorithm is None or current != row["expected_current_version_id"]
+            or int(algorithm["algorithm_revision"]) != int(row["expected_algorithm_revision"])
+            or retired not in {version["id"] for version in versions}):
+        raise PlatformError("RETIREMENT_LOCAL_CAS_CONFLICT", "本地退役版本或修订已变化", row["operation_id"], status_code=409)
+    if row["action"] == "rollback" and current == retired and target and authoritative_previous_version_id(versions, current) == target:
+        return target
+    if row["action"] == "delete_version" and current != retired and not target:
+        return current
+    raise PlatformError("RETIREMENT_LOCAL_CAS_CONFLICT", "本地回退目标或历史版本身份已变化", row["operation_id"], status_code=409)
 
 # Cancellation is only legal before the first irreversible side effect.
 TRANSITIONS: dict[str, set[str]] = {
@@ -1130,6 +1187,9 @@ class RetirementStore:
                         "缺少 Confirmed 预检证据，不能进入 PREFLIGHTED",
                         str(operation_id),
                     )
+                evidence = checked_retirement_step(row, plan, next_stage, evidence)
+                if plan.get("contract") == PREPARE_CONTRACT and next_stage in {"REMOTE_SEND_AUTHORIZED", "LOCAL_SWITCHED"}:
+                    self._apply_execution_step(connection, row, plan, next_stage)
                 if next_stage in EVIDENCE_STAGES and not valid_stage_evidence(evidence):
                     # "REMOTE_RETIRED"/"LOCAL_SWITCHED"/"COMPLETED" are claims until
                     # the caller supplies the receipt/proof that proves them.
@@ -1205,6 +1265,32 @@ class RetirementStore:
                 connection.execute("ROLLBACK")
                 raise
         return {"operation_id": str(operation_id), "receipt_count": len(receipts)}
+
+    def _apply_execution_step(self, connection, row, plan, next_stage):
+        from .algorithm_sql_store import AlgorithmSqlStore
+
+        project_id, algorithm_id = row["project_id"], row["algorithm_id"]
+        tombstone = connection.execute(
+            "SELECT * FROM version_retirement_tombstones WHERE project_id=? AND algorithm_id=? AND version_id=?",
+            (project_id, algorithm_id, row["retirement_version_id"]),
+        ).fetchone()
+        expected_state = "RETIRING" if next_stage == "REMOTE_SEND_AUTHORIZED" else "REMOTE_RETIRED"
+        if (tombstone is None or tombstone["operation_id"] != row["operation_id"] or tombstone["state"] != expected_state
+                or tombstone["external_algo_version_id"] != plan.get("remote_version_id")):
+            raise self._conflict("RETIREMENT_TOMBSTONE_CONFLICT", "退役墓碑身份已变化", row["operation_id"])
+        algorithm = connection.execute(
+            "SELECT current_version_id, algorithm_revision FROM algorithms WHERE project_id=? AND id=?",
+            (project_id, algorithm_id),
+        ).fetchone()
+        versions = connection.execute("SELECT id, version_no FROM algorithm_versions WHERE algorithm_id=?", (algorithm_id,)).fetchall()
+        selected = retirement_switch_target(row, dict(algorithm) if algorithm else None, [dict(version) for version in versions])
+        if next_stage == "LOCAL_SWITCHED":
+            connection.execute(
+                "UPDATE algorithms SET current_version_id=?, algorithm_revision=algorithm_revision+1, updated_at=? WHERE project_id=? AND id=?",
+                (selected, self._now(), project_id, algorithm_id),
+            )
+            connection.execute("DELETE FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, row["retirement_version_id"]))
+            AlgorithmSqlStore._bump_revision(connection)
 
     def get_operation(self, *, project_id: str, operation_id: str) -> dict[str, Any]:
         with self._connection() as connection:

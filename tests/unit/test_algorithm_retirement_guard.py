@@ -41,7 +41,7 @@ def _store(tmp_path: Path) -> AlgorithmSqlStore:
     return store
 
 
-def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: []) -> dict:
+def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: [], **selection) -> dict:
     deps = PreflightDependencies(
         read_algorithm=lambda project_id, algorithm_id: (
             store.read_one(algorithm_id) if project_id == store.project_id else None
@@ -60,10 +60,8 @@ def _preflight(store: AlgorithmSqlStore, *, active_references=lambda *_: []) -> 
         list_cache_references=lambda *_: [],
         list_deployment_references=lambda *_: [],
     )
-    return retirement_preflight(
-        dependencies=deps, project_id=store.project_id, algorithm_id="a",
-        action="rollback", expected_current_version_id="v5", target_version_id="v4",
-    )
+    request = {"action": "rollback", "expected_current_version_id": "v5", "target_version_id": "v4", **selection}
+    return retirement_preflight(dependencies=deps, project_id=store.project_id, algorithm_id="a", **request)
 
 
 def _prepare(store: AlgorithmSqlStore) -> dict:
@@ -75,35 +73,28 @@ def _prepare(store: AlgorithmSqlStore) -> dict:
     )
 
 
-_STEPS = [
-    ("PREPARED", "REMOTE_SEND_AUTHORIZED"),
-    ("REMOTE_SEND_AUTHORIZED", "REMOTE_RETIRED"),
-    ("REMOTE_RETIRED", "LOCAL_SWITCH_PENDING"),
-    ("LOCAL_SWITCH_PENDING", "LOCAL_SWITCHED"),
-    ("LOCAL_SWITCHED", "ASSET_CLEANUP_PENDING"),
-    ("ASSET_CLEANUP_PENDING", "CLEANED"),
-    ("CLEANED", "COMPLETED"),
-]
-
-
 def _complete(store: AlgorithmSqlStore, prepared: dict) -> dict:
+    from platform_core.version_retirement_service import execute_prepared_retirement
+
     operation = prepared["operation"]
     retirement = RetirementStore(store.db_path)
-    for expected, next_stage in _STEPS:
-        retirement.advance(
-            owner="worker-1", project_id=store.project_id,
-            operation_id=operation["operation_id"],
-            expected_stage=expected, next_stage=next_stage,
-            fence_token=operation["fence_token"],
-            evidence=(
-                {"verdict": "applied", "natural_key": next_stage.lower()}
-                if next_stage in ("REMOTE_RETIRED", "LOCAL_SWITCHED", "COMPLETED")
-                else None
-            ),
-        )
-    return retirement.get_operation(
-        project_id=store.project_id, operation_id=operation["operation_id"],
+    scope = {"project_id": store.project_id}
+    remote_receipts = {}
+
+    def send(operation_id, external_id):
+        remote_receipts[operation_id] = {"operation_id": operation_id, "external_version_id": external_id, "retired": True}
+
+    result = execute_prepared_retirement(
+        retirement, scope, operation_id=operation["operation_id"], owner="worker-1",
+        token=operation["fence_token"], send=send, read=lambda operation_id, _: remote_receipts.get(operation_id),
     )
+    assert result["stage"] == "ASSET_CLEANUP_PENDING"
+    # These guard fixtures need a past operation whose gate has cleared. D5-D7
+    # are outside the production driver tested above.
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("UPDATE version_retirements SET stage='COMPLETED', gate_state='' WHERE operation_id=?",
+                           (operation["operation_id"],))
+    return retirement.get_operation(**scope, operation_id=operation["operation_id"])
 
 
 def test_an_active_gate_refuses_a_new_archive(tmp_path: Path):
@@ -119,6 +110,125 @@ def test_an_active_gate_refuses_a_new_archive(tmp_path: Path):
     with pytest.raises(PlatformError) as retired:
         store.attach_version("a", {"id": "v5", "version_name": "M5"})
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+
+@pytest.mark.parametrize("interruption", ["before_send", "after_authorization", "lost_reply", "local_cas", "local_commit_reply"])
+def test_isolated_retirement_reaches_asset_pending_through_fenced_evidence(tmp_path, monkeypatch, interruption):
+    from platform_core.version_retirement_service import execute_prepared_retirement
+
+    catalog = _store(tmp_path)
+    catalog.patch_version("a", "v5", {
+        "external_version_id": "fake-v5", "external_weights": [{"weight_id": "fake-w5", "external_version_id": "fake-v5"}],
+    }, now=utc_now())
+    prepared = _prepare(catalog)["operation"]
+    scope = {"project_id": catalog.project_id}
+    stamp = utc_now()
+    store = RetirementStore(catalog.db_path, clock=lambda: stamp)
+    op_id = prepared["operation_id"]
+    token = prepared["fence_token"]
+    calls = []
+    receipts = {}
+
+    def send(operation_id, external_id):
+        calls.append((operation_id, external_id))
+        assert store.get_operation(**scope, operation_id=op_id)["stage"] == "REMOTE_SEND_AUTHORIZED"
+        if interruption == "after_authorization":
+            raise SystemExit("isolated worker terminated")
+        receipts[operation_id] = {"operation_id": operation_id, "external_version_id": external_id, "retired": True}
+        if interruption == "lost_reply":
+            raise TimeoutError("isolated send acknowledgement lost")
+
+    def drive(owner="worker-1", fence_token=token):
+        return execute_prepared_retirement(store, scope, operation_id=op_id, owner=owner, token=fence_token,
+                                           send=send, read=lambda operation_id, _: receipts.get(operation_id))
+
+    with pytest.raises(PlatformError) as forged:
+        store.advance(**scope, operation_id=op_id, expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED",
+                      owner="worker-1", fence_token=token, evidence={"verdict": "applied", "natural_key": op_id})
+    assert forged.value.code == "RETIREMENT_EXECUTION_EVIDENCE_REQUIRED"
+    if interruption == "before_send":
+        stamp = "2099-01-01T00:00:00+00:00"
+        store.acquire_lease(**scope, operation_id=op_id, owner="successor", fence_token="successor-token")
+    elif interruption == "after_authorization":
+        with pytest.raises(SystemExit):
+            drive()
+        stamp = "2099-01-01T00:00:00+00:00"
+        store.acquire_lease(**scope, operation_id=op_id, owner="successor", fence_token="successor-token")
+        assert drive("successor", "successor-token")["stage"] == "REMOTE_RETIRE_UNKNOWN"
+        receipts[op_id] = {"operation_id": op_id, "external_version_id": "fake-v5", "retired": True}
+    elif interruption == "lost_reply":
+        assert drive()["stage"] == "REMOTE_RETIRE_UNKNOWN"
+        assert catalog.read_one("a")["current_version_id"] == "v5"
+        stamp = "2099-01-01T00:00:00+00:00"
+        store.acquire_lease(**scope, operation_id=op_id, owner="successor", fence_token="successor-token")
+    elif interruption == "local_cas":
+        advance = store.advance
+
+        def diverge(**args):
+            if args["next_stage"] == "LOCAL_SWITCHED":
+                with sqlite3.connect(catalog.db_path) as connection:
+                    connection.execute("UPDATE algorithms SET algorithm_revision=algorithm_revision+1 WHERE id='a'")
+            return advance(**args)
+
+        monkeypatch.setattr(store, "advance", diverge)
+        with pytest.raises(PlatformError) as conflict:
+            drive()
+        assert conflict.value.code == "RETIREMENT_LOCAL_CAS_CONFLICT"
+        assert catalog.read_one("a")["current_version_id"] == "v5"
+        assert store.get_operation(**scope, operation_id=op_id)["stage"] == "LOCAL_SWITCH_PENDING"
+        return
+    else:
+        advance = store.advance
+
+        def lose_local_reply(**args):
+            result = advance(**args)
+            if args["next_stage"] == "LOCAL_SWITCHED":
+                raise TimeoutError("isolated local commit acknowledgement lost")
+            return result
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(store, "advance", lose_local_reply)
+            with pytest.raises(TimeoutError):
+                drive()
+        assert store.get_operation(**scope, operation_id=op_id)["stage"] == "LOCAL_SWITCHED"
+    if interruption in {"before_send", "after_authorization", "lost_reply"}:
+        with pytest.raises(PlatformError) as stale:
+            drive()
+        assert stale.value.code == "RETIREMENT_FENCED"
+        final = drive("successor", "successor-token")
+    else:
+        final = drive()
+    assert calls == [(op_id, "fake-v5")]
+    assert final["stage"] == "ASSET_CLEANUP_PENDING" and final["gate_state"] == "RETIRED"
+    assert catalog.read_one("a")["current_version_id"] == "v4"
+    assert catalog.algorithm_revision("a") == prepared["expected_algorithm_revision"] + 1
+    from platform_core.version_retirement_store import read_tombstone
+    with sqlite3.connect(catalog.db_path) as connection:
+        connection.row_factory = sqlite3.Row
+        assert read_tombstone(connection, **scope, algorithm_id="a", version_id="v5")["state"] == "RETIRED"
+
+
+def test_isolated_history_delete_preserves_current_and_rejects_generic_switch(tmp_path):
+    from platform_core.version_retirement_service import execute_prepared_retirement
+
+    catalog = _store(tmp_path)
+    preflight = _preflight(catalog, action="delete_version", retirement_version_id="v2", target_version_id="")
+    operation = prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="fixture", lease_owner="worker")["operation"]
+    store = RetirementStore(catalog.db_path)
+    scope = {"project_id": catalog.project_id}
+    calls = []
+    result = execute_prepared_retirement(
+        store, scope, operation_id=operation["operation_id"], owner="worker", token=operation["fence_token"],
+        send=lambda *args: calls.append(args), read=lambda *args: calls.append(args),
+    )
+    assert result["stage"] == "ASSET_CLEANUP_PENDING" and not calls
+    algorithm = catalog.read_one("a")
+    assert algorithm["current_version_id"] == "v5"
+    assert {version["id"] for version in algorithm["versions"]} == {"v1", "v3", "v4", "v5"}
+    with pytest.raises(PlatformError) as cleanup:
+        store.advance(**scope, operation_id=operation["operation_id"], expected_stage="ASSET_CLEANUP_PENDING",
+                      next_stage="CLEANED", owner="worker", fence_token=operation["fence_token"])
+    assert cleanup.value.code == "RETIREMENT_CLEANUP_DISABLED"
 
 
 def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(tmp_path: Path):
@@ -138,8 +248,6 @@ def test_the_tombstone_still_refuses_the_version_after_the_operation_completes(t
 def test_training_archive_rejects_retired_training_base_even_when_current_cas_matches(tmp_path):
     store = _store(tmp_path)
     _complete(store, _prepare(store))
-    store.rollback_version("a", "v4", expected_current_version_id="v5", operation={},
-                           now="2026-12-02T00:00:00+00:00", delete_current_version=True)
     with pytest.raises(PlatformError) as retired:
         store.attach_version_if_current(
             "a", {**_version(tmp_path, "late", "6.0.0"), "base_version_id": "v5", "job_id": "late-training"},
@@ -165,10 +273,6 @@ def test_bulk_replace_preserves_surviving_versions_and_retirement_guard(tmp_path
     assert store.read_all() == stale
 
     _complete(store, prepared)
-    store.rollback_version(
-        "a", "v4", expected_current_version_id="v5", operation={},
-        now="2026-12-02T00:00:00+00:00", delete_current_version=True,
-    )
     surviving = store.read_all()
     revision = store.algorithm_revision("a")
     store.replace_all(surviving)
@@ -330,7 +434,7 @@ def test_attach_if_current_works_again_after_the_operation_completes(tmp_path: P
     _complete(store, _prepare(store))
     stored = store.attach_version_if_current(
         "a", {"id": "v6", "version_name": "M6", "version_no": "6.0.0"},
-        expected_current_version_id="v5",
+        expected_current_version_id="v4",
     )
     assert stored["id"] == "v6"
 
