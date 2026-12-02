@@ -1362,6 +1362,32 @@ def test_late_remote_create_response_cannot_advance_publication_after_takeover(t
                for effect in pending["evidence_json"]["delivery_effects"].values())
 
 
+def test_expired_publication_worker_cannot_begin_weight_request(tmp_path: Path, monkeypatch):
+    from platform_core import version_retirement_store as retirement
+
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    service = _service(tmp_path, memory)
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
+    authorize = service._authorize_publication_effect
+
+    def expire_before_weight(row, kind, natural_key, payload):
+        nonlocal stamp
+        if kind == "weight_create":
+            stamp = "2026-12-02T02:00:00+00:00"
+        return authorize(row, kind, natural_key, payload)
+
+    monkeypatch.setattr(service, "_authorize_publication_effect", expire_before_weight)
+    with pytest.raises(PlatformError) as expired:
+        service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert expired.value.code == "RESERVATION_EXPIRED"
+    assert FakePublishingClient.version_creates == 1
+    assert FakePublishingClient.weight_creates == 0
+
+
 def test_recovered_weight_missing_file_path_is_repaired_without_duplicate_create(tmp_path: Path):
     FakePublishingClient.reset()
     memory = MemorySecretStore()
