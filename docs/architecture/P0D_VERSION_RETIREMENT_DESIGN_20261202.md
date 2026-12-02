@@ -469,3 +469,10 @@ CREATE INDEX ix_ret_lease ON algorithm_version_retirements(lease_expires_at);
 
 转换普通请求在 `_v39_create_deploy_job_under_version_fence` 受理前可以发生可移植物化，旧远程分支还启动独立线程。板端路径 `_create_rknn_hardware_test` 存在 `publish=False` 后单独入队，数值验证另有 `v39_create_numeric_validation`。这些入口需要覆盖准备写入、可选存储物化和真实 Task 记录之间的预约与核对，不能仅在任务入队前读一次 Gate。本轮保持既有 Task 安全核心。独立 Weight 审查与远端主动核对需要同等生命周期保护，且不能把正在核对的旧请求合并成新的发送许可。
 
+## 20. G0-R2 与 R-FINAL 接续（2026-12-02）
+
+- 起点 `37ce745d`，代码候选 `34a868b2`。原 9 个回归为权威夹具缺失。修复同时保留本地资产 PENDING、共享对象、路径/链接、删除失败重试及芯片映射审查断言。中间 SHA `c7e613a5` 的两个 Contract Job 暴露共享夹具重复建算法，已在 `c8ba6632` 修正。定向本地 10 通过、1 个已有 Windows 符号链接权限跳过。
+- 发布、资产登记和上传在副作用前持久化预约授权，并核验 owner、token、版本和有效期。迟到版本回执无法回写权威版本，过期 Worker 无法发起 Weight。未核验授权阻止重复发送和释放。重新接管核对租约会轮换 token。逐步骤日志继续使用已有 evidence 字段。
+- PREPARED 在权威事务比对预约水位。测试证明已完成的资产与数值验证任务会使旧预检失效，即使算法 revision 未变。数值验证受理绑定输入冻结、持久 Task 和 request 回执，未改 Task 安全核心。跨 Store 未受预约保护的变化仍待接入。
+- 剩余门槛为独立 Weight/远端主动核验和旧 UNKNOWN 的实际读回释放、危险阶段的可信证据，以及训练冻结、普通/旧远程转换、板端和下载归档等受理链。D3/D9 为 NOT_STARTED，D12 为 DISABLED。
+
