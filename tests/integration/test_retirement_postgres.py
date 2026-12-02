@@ -154,7 +154,8 @@ def test_active_reservation_blocks_prepare(pg):
 
 def test_reservation_expiry_needs_real_expiry_and_rotates_ownership(pg):
     repository = _repository(pg, "retire-expire")
-    store = PostgresRetirementStore(repository)
+    now = "2026-12-02T00:00:00+00:00"
+    store = PostgresRetirementStore(repository, clock=lambda: now)
     reservation = store.reserve(
         algorithm_id="a1", writer="training", kind="archive",
         steps=["versions"], ttl_seconds=1, owner="worker-1",
@@ -163,7 +164,7 @@ def test_reservation_expiry_needs_real_expiry_and_rotates_ownership(pg):
         store.expire_reservation(reservation_id=reservation["reservation_id"])
     assert failure.value.code == "RESERVATION_NOT_EXPIRED"
 
-    time.sleep(1.2)
+    now = "2026-12-02T00:00:02+00:00"
     expired = store.expire_reservation(reservation_id=reservation["reservation_id"])
     assert expired["state"] == "EXPIRED_UNRESOLVED"
 
@@ -188,10 +189,14 @@ def test_reservation_expiry_needs_real_expiry_and_rotates_ownership(pg):
         owner="worker-2", token=reconciled["token"],
     )
     assert released["state"] == "RELEASED"
+    pending = store.reserve(algorithm_id="a1", writer="training", kind="archive",
+                            steps=["versions"], owner="pending-worker")
+    assert pending["state"] == "ACTIVE"
     assert {row["reservation_id"] for row in store.reservation_list(algorithm_id="a1")} == {
-        original["reservation_id"], retry["reservation_id"],
+        reservation["reservation_id"], pending["reservation_id"],
     }
-    assert [row["reservation_id"] for row in store.reservation_list(algorithm_id="a1", unresolved_only=True)] == [retry["reservation_id"]]
+    assert [row["reservation_id"] for row in store.reservation_list(algorithm_id="a1", unresolved_only=True)] == [pending["reservation_id"]]
+    assert store.tombstones(algorithm_id="a1") == []
 
 
 def test_advance_requires_a_live_fenced_lease_and_legal_stage(pg):
