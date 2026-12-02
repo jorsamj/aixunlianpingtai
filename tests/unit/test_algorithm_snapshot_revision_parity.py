@@ -87,11 +87,11 @@ def test_snapshot_row_shapes_match_the_postgres_export(tmp_path):
 def test_algorithm_revision_is_part_of_the_snapshot_content(tmp_path):
     snapshot = _snapshot(tmp_path)
     row = snapshot["tables"]["algorithms"][0]
-    assert row["algorithm_revision"] == 0
+    assert row["algorithm_revision"] == 1, "the archived version moved the revision"
     assert asserts_algorithm_revisions(normalized_tables(snapshot)) is True
 
     bumped_tables = copy.deepcopy(snapshot["tables"])
-    bumped_tables["algorithms"][0]["algorithm_revision"] = 1
+    bumped_tables["algorithms"][0]["algorithm_revision"] = 2
     bumped = {**snapshot, "tables": bumped_tables}
     # The revision is business state, not decoration: it changes the digest.
     assert content_digest(bumped) != content_digest(snapshot)
@@ -100,7 +100,16 @@ def test_algorithm_revision_is_part_of_the_snapshot_content(tmp_path):
 
 
 def test_legacy_snapshot_only_compares_the_initial_revision(tmp_path):
-    snapshot = _snapshot(tmp_path)
+    directory = tmp_path / "projects" / "p-legacy"
+    directory.mkdir(parents=True)
+    store = AlgorithmSqlStore(directory / "algorithms.json")
+    store.ensure_ready()
+    # No version is archived, so the only revision a legacy document can imply
+    # (0) is exactly the state on the target.
+    store.create_algorithm({"id": "a1", "name": "A1", "algorithm_type": "yolo_ultralytics"})
+    snapshot = export_source_snapshot_v2(store.db_path, store.project_id)
+    assert snapshot["tables"]["algorithms"][0]["algorithm_revision"] == 0
+
     legacy = _without_revisions(snapshot)
     assert asserts_algorithm_revisions(normalized_tables(legacy)) is False
 

@@ -346,6 +346,7 @@ def test_read_and_write_parity_with_sqlite_store(pg):
     store.attach_version("x1", {"id": "v1", "version_name": "1", "created_at": "2026-01-01"})
     repo.attach_version("x1", {"id": "v1", "version_name": "1", "created_at": "2026-01-01"})
     assert store.read_all() == repo.read_all()
+    assert store.algorithm_revision("x1") == repo.algorithm_revision("x1") == 1
 
     store.attach_version_if_current(
         "x1", {"id": "v2", "version_name": "2", "created_at": "2026-02-01"},
@@ -364,6 +365,11 @@ def test_read_and_write_parity_with_sqlite_store(pg):
     store.patch_algorithm("x1", {"remark": "note"})
     repo.patch_algorithm("x1", {"remark": "note"})
     assert store.read_all() == repo.read_all()
+    assert store.algorithm_revision("x1") == repo.algorithm_revision("x1")
+    revision_before_noop = store.algorithm_revision("x1")
+    store.patch_algorithm("x1", {"remark": "note"})
+    repo.patch_algorithm("x1", {"remark": "note"})
+    assert store.algorithm_revision("x1") == repo.algorithm_revision("x1") == revision_before_noop
 
     operation = {"id": "op-1", "action": "ROLLBACK"}
     removed = store.rollback_version(
@@ -417,12 +423,54 @@ def test_read_and_write_parity_with_sqlite_store(pg):
         incoming, provider="changlian", synced_at="2026-03-03")
     assert store.read_all() == repo.read_all()
     assert store.revision() == repo.revision()
+    assert store.algorithm_revision("ext-9") == repo.algorithm_revision("ext-9") == 0
+    store.sync_external_algorithms(incoming, provider="changlian", synced_at="2026-03-04")
+    repo.sync_external_algorithms(incoming, provider="changlian", synced_at="2026-03-04")
+    assert store.algorithm_revision("ext-9") == repo.algorithm_revision("ext-9") == 0
 
     store.replace_all(_rows())
     repo.replace_all(_rows())
     assert store.read_all() == repo.read_all()
     assert store.read_one("algo-a") == repo.read_one("algo-a")
     assert store.read_all(summary_only=True) == repo.read_all(summary_only=True)
+
+
+def test_per_algorithm_revision_parity_and_bulk_preservation(pg):
+    """D4: both engines move the same algorithm's revision for the same calls."""
+    _initialized(pg)
+    root = pathlib.Path(tempfile.mkdtemp(prefix="t8revpar-"))
+    store = AlgorithmSqlStore(root / "revpar" / "algorithms.json")
+    store.ensure_ready()
+    repo = _admitted_repository(pg, store, "revpar")
+
+    def pair(algorithm_id: str) -> tuple[int, int]:
+        return store.algorithm_revision(algorithm_id), repo.algorithm_revision(algorithm_id)
+
+    store.create_algorithm({"id": "a", "name": "A", "algorithm_type": "yolo_ultralytics"})
+    repo.create_algorithm({"id": "a", "name": "A", "algorithm_type": "yolo_ultralytics"})
+    store.create_algorithm({"id": "b", "name": "B", "algorithm_type": "yolo_ultralytics"})
+    repo.create_algorithm({"id": "b", "name": "B", "algorithm_type": "yolo_ultralytics"})
+    assert pair("a") == (0, 0) and pair("b") == (0, 0)
+
+    store.attach_version("a", {"id": "v1", "version_name": "1"})
+    repo.attach_version("a", {"id": "v1", "version_name": "1"})
+    assert pair("a") == (1, 1)
+    assert pair("b") == (0, 0)
+
+    # A no-op patch only moves updated_at, on both engines.
+    store.patch_version("a", "v1", {}, now="2026-04-01")
+    repo.patch_version("a", "v1", {}, now="2026-04-01")
+    assert pair("a") == (1, 1)
+    store.patch_version("a", "v1", {"map50": 0.5}, now="2026-04-02")
+    repo.patch_version("a", "v1", {"map50": 0.5}, now="2026-04-02")
+    assert pair("a") == (2, 2)
+
+    # A bulk replacement must not reset a surviving algorithm's revision.
+    unchanged = store.read_all()
+    store.replace_all(unchanged)
+    repo.replace_all(unchanged)
+    assert pair("a") == (2, 2)
+    assert store.read_all() == repo.read_all()
 
 
 def test_cutover_admission_gates_single_writer_and_stale_sqlite(pg):

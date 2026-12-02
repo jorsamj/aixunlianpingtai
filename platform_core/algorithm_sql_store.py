@@ -39,6 +39,26 @@ def _ddl_statements(script: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in script.split(";") if part.strip())
 
 
+def _canonical_record(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _business_change(
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+    *,
+    ignored: tuple[str, ...] = ("updated_at",),
+) -> bool:
+    """Whether a write changed business content (never a timestamp-only touch)."""
+    if before is None or after is None:
+        return before is not after
+
+    def comparable(value: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: item for key, item in value.items() if key not in ignored}
+
+    return _canonical_record(comparable(before)) != _canonical_record(comparable(after))
+
+
 _LEGACY_REMOTE_VERSION_FIELDS = frozenset({
     "external_algo_version_id",
     "external_publish_status",
@@ -728,17 +748,53 @@ class AlgorithmSqlStore:
                         field: current.get(field)
                         for field in _LEGACY_REMOTE_VERSION_FIELDS
                     }
+                # D4: a bulk replacement must not reset an existing algorithm's
+                # revision. Capture both the revision and the content so a
+                # changed row still moves forward instead of silently keeping a
+                # revision that no longer describes it.
+                before = {
+                    str(row["id"]): (
+                        int(row["algorithm_revision"] or 0),
+                        self._read_one_conn(conn, str(row["id"])),
+                    )
+                    for row in conn.execute(
+                        "SELECT id, algorithm_revision FROM algorithms WHERE project_id=?",
+                        (self.project_id,),
+                    ).fetchall()
+                }
                 self._replace_all(
                     conn,
                     algorithms,
                     preserved_legacy_remote_fields=preserved_legacy_remote_fields,
                 )
+                self._restore_algorithm_revisions(conn, before)
                 self._set_meta(conn, "schema_version", str(SCHEMA_VERSION))
                 self._bump_revision(conn)
                 conn.commit()
             except Exception:
                 conn.rollback()
                 raise
+
+    def _restore_algorithm_revisions(
+        self,
+        conn: sqlite3.Connection,
+        before: Mapping[str, tuple[int, Mapping[str, Any] | None]],
+    ) -> None:
+        for algorithm_id, (revision, previous) in before.items():
+            still_exists = conn.execute(
+                "SELECT 1 FROM algorithms WHERE project_id=? AND id=?",
+                (self.project_id, algorithm_id),
+            ).fetchone()
+            if still_exists is None:
+                # The algorithm was removed by the replacement; its stable
+                # identity is not reused, so there is no revision to keep.
+                continue
+            current = self._read_one_conn(conn, algorithm_id)
+            moved = revision + (1 if _business_change(previous, current) else 0)
+            conn.execute(
+                "UPDATE algorithms SET algorithm_revision=? WHERE project_id=? AND id=?",
+                (moved, self.project_id, algorithm_id),
+            )
 
     def revision(self) -> int:
         """Return the durable algorithm graph revision for cache invalidation."""
@@ -748,6 +804,26 @@ class AlgorithmSqlStore:
                 return max(0, int(self._meta(conn, "algorithm_revision") or 0))
             except (TypeError, ValueError):
                 return 0
+
+    def algorithm_revision(self, algorithm_id: str) -> int:
+        """D4: the per-algorithm revision a rollback plan must name."""
+        self.ensure_ready()
+        from .algorithm_retirement_bridge import algorithm_revision
+
+        with closing(self._connect()) as conn:
+            return algorithm_revision(conn, self.project_id, str(algorithm_id))
+
+    def _bump_algorithm_revision(
+        self, conn: sqlite3.Connection, algorithm_id: str,
+    ) -> int:
+        """Move one algorithm's revision inside the caller's transaction.
+
+        Never called outside a write transaction: the revision must roll back
+        together with the business change it describes.
+        """
+        from .algorithm_retirement_bridge import bump_algorithm_revision
+
+        return bump_algorithm_revision(conn, self.project_id, str(algorithm_id))
 
     def read_one(self, algorithm_id: str) -> dict | None:
         self.ensure_ready()
@@ -930,6 +1006,11 @@ class AlgorithmSqlStore:
                 if replace_analyses:
                     self._replace_analyses_conn(conn, algorithm_id, merged)
                 self._bump_revision(conn)
+                stored = self._read_one_conn(conn, algorithm_id)
+                # A timestamp-only or no-op patch is not a business change and
+                # must not invalidate a concurrent rollback plan.
+                if _business_change(existing, stored):
+                    self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -985,6 +1066,7 @@ class AlgorithmSqlStore:
                         (version_id, updated_at, self.project_id, algorithm_id),
                     )
                 self._bump_revision(conn)
+                self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -1122,6 +1204,7 @@ class AlgorithmSqlStore:
                     (version_id, updated_at, self.project_id, algorithm_id),
                 )
                 self._bump_revision(conn)
+                self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -1141,6 +1224,7 @@ class AlgorithmSqlStore:
                     if conn.execute("SELECT 1 FROM algorithms WHERE project_id=? AND id=?", (self.project_id, algorithm_id)).fetchone() is None:
                         raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
                     raise PlatformError("ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在", f"找不到版本 {version_id}。", "请刷新版本列表后重试。", 404)
+                before_record = self._version_from_row(row)
                 value = self._version_from_row(row)
                 value.update(dict(patch))
                 value["updated_at"] = now
@@ -1156,6 +1240,14 @@ class AlgorithmSqlStore:
                 )
                 conn.execute("UPDATE algorithms SET updated_at=? WHERE project_id=? AND id=?", (now, self.project_id, algorithm_id))
                 self._bump_revision(conn)
+                stored_row = conn.execute(
+                    "SELECT * FROM algorithm_versions WHERE algorithm_id=? AND id=?",
+                    (algorithm_id, version_id),
+                ).fetchone()
+                stored = self._version_from_row(stored_row) if stored_row is not None else None
+                if stored is not None and _business_change(before_record, stored):
+                    # ``updated_at`` is the only difference a no-op patch makes.
+                    self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -1203,6 +1295,7 @@ class AlgorithmSqlStore:
                 if delete_current_version:
                     conn.execute("DELETE FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, expected_current_version_id))
                 self._bump_revision(conn)
+                self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -1242,6 +1335,7 @@ class AlgorithmSqlStore:
                 conn.execute("DELETE FROM algorithm_versions WHERE algorithm_id=? AND id=?", (algorithm_id, version_id))
                 conn.execute("UPDATE algorithms SET updated_at=?, payload_json=? WHERE project_id=? AND id=?", (now, self._dumps(payload), self.project_id, algorithm_id))
                 self._bump_revision(conn)
+                self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -1266,6 +1360,7 @@ class AlgorithmSqlStore:
                 payload["version_operations"] = operations
                 conn.execute("UPDATE algorithms SET payload_json=? WHERE project_id=? AND id=?", (self._dumps(payload), self.project_id, algorithm_id))
                 self._bump_revision(conn)
+                self._bump_algorithm_revision(conn, algorithm_id)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -1365,6 +1460,7 @@ class AlgorithmSqlStore:
                         merged["updated_at"] = synced_at
                         self._update_algorithm_conn(conn, merged)
                         self._replace_analyses_conn(conn, algorithm_id, merged)
+                        self._bump_algorithm_revision(conn, algorithm_id)
                         updated += 1
                     else:
                         # Freshness metadata is durable but intentionally does
@@ -1385,8 +1481,10 @@ class AlgorithmSqlStore:
                     current = self._read_one_conn(conn, str(row["id"]))
                     if current is None or current.get("external_delete_pending") is True:
                         continue
+                    suspicion_changed = False
                     if current.get("external_deletion_status") != "SUSPECTED_DELETED":
                         new_suspicions += 1
+                        suspicion_changed = True
                         current.update(external_deletion_status="SUSPECTED_DELETED",
                                        external_deletion_since=synced_at,
                                        external_deletion_reason="本次产品列表未包含该产品；缺少权威删除证据，保留全部成果")
@@ -1397,6 +1495,10 @@ class AlgorithmSqlStore:
                     # business graph/revision or repeating the suspicion event.
                     current["external_deletion_checked_at"] = synced_at
                     self._update_algorithm_conn(conn, current)
+                    if suspicion_changed:
+                        # The deletion suspicion is business state: a rollback plan
+                        # prepared before it must not compare equal afterwards.
+                        self._bump_algorithm_revision(conn, str(row["id"]))
                     suspected += 1
                 if added or updated or deleted or new_suspicions:
                     self._bump_revision(conn)
@@ -1440,6 +1542,10 @@ class AlgorithmSqlStore:
         payload = dict(item)
         payload.pop("versions", None)
         payload.pop("external_analyses", None)
+        # The per-algorithm revision is authoritative column state. A caller may
+        # never smuggle its own value into the payload and have it read back as
+        # if the server had issued it.
+        payload.pop("algorithm_revision", None)
         for key in ("id", "name", "remark", "industry", "algorithm_type", "current_version_id", "source_type", "provider_type", "external_product_id", "external_product_code", "external_category_id", "external_analysis_id", "external_active", "master_data_readonly", "external_last_synced_at", "created_at", "updated_at"):
             payload.pop(key, None)
         return payload

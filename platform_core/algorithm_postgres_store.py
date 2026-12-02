@@ -34,7 +34,7 @@ from .algorithm_shadow import (
     _digest,
     _snapshot_body,
 )
-from .algorithm_sql_store import AlgorithmSqlStore
+from .algorithm_sql_store import AlgorithmSqlStore, _business_change
 from .errors import PlatformError
 
 ALGORITHM_COLUMNS = (
@@ -1299,6 +1299,39 @@ class PostgresAlgorithmRepository:
         )
         return int(cursor.fetchone()["algorithm_revision"])
 
+    def algorithm_revision(self, algorithm_id: str) -> int:
+        """D4: the per-algorithm revision, identical to the SQLite authority."""
+        self.ensure_ready()
+        with self._read() as cursor:
+            cursor.execute(
+                "SELECT algorithm_revision FROM w5_algorithm.algorithm "
+                "WHERE project_id=%s AND id=%s",
+                (self.project_id, str(algorithm_id)),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            raise PlatformError(
+                "ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。",
+                "请刷新算法列表后重试。", 404,
+            )
+        return int(row["algorithm_revision"])
+
+    def _bump_algorithm_revision(self, cursor, algorithm_id: str) -> int:
+        """Move one algorithm's revision inside the caller's write transaction."""
+        cursor.execute(
+            "UPDATE w5_algorithm.algorithm "
+            "SET algorithm_revision = algorithm_revision + 1 "
+            "WHERE project_id=%s AND id=%s RETURNING algorithm_revision",
+            (self.project_id, str(algorithm_id)),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise PlatformError(
+                "ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。",
+                "请刷新算法列表后重试。", 404,
+            )
+        return int(row["algorithm_revision"])
+
     def migration_status(self) -> dict[str, Any]:
         with self._read() as cursor:
             cursor.execute(
@@ -1484,6 +1517,9 @@ class PostgresAlgorithmRepository:
         payload = dict(item)
         payload.pop("versions", None)
         payload.pop("external_analyses", None)
+        # The per-algorithm revision is authoritative column state; a caller may
+        # never smuggle its own value into the stored payload.
+        payload.pop("algorithm_revision", None)
         for key in (
             "id", "name", "remark", "industry", "algorithm_type", "current_version_id",
             "source_type", "provider_type", "external_product_id", "external_product_code",
@@ -1677,6 +1713,22 @@ class PostgresAlgorithmRepository:
                 }
                 for row in cursor.fetchall()
             }
+            # D4: a bulk replacement must not reset an existing algorithm's
+            # revision. The prior content is kept so a changed row still moves
+            # forward instead of keeping a revision that no longer describes it.
+            cursor.execute(
+                "SELECT id,algorithm_revision FROM w5_algorithm.algorithm "
+                "WHERE project_id=%s",
+                (self.project_id,),
+            )
+            existing_rows = [dict(row) for row in cursor.fetchall()]
+            before = {
+                str(row["id"]): (
+                    int(row["algorithm_revision"] or 0),
+                    self._read_one(cursor, str(row["id"])),
+                )
+                for row in existing_rows
+            }
             self._delete_graph(cursor)
             version_ids: set[str] = set()
             for index, item in enumerate(rows):
@@ -1727,7 +1779,25 @@ class PostgresAlgorithmRepository:
                 self._replace_analyses(
                     cursor, algorithm_id, {**item, "external_analyses": analyses}
                 )
+            self._restore_algorithm_revisions(cursor, before)
             self._bump_revision(cursor)
+
+    def _restore_algorithm_revisions(self, cursor, before) -> None:
+        for algorithm_id, (revision, previous) in before.items():
+            cursor.execute(
+                "SELECT 1 FROM w5_algorithm.algorithm WHERE project_id=%s AND id=%s",
+                (self.project_id, algorithm_id),
+            )
+            if cursor.fetchone() is None:
+                # Removed by the replacement; its stable identity is not reused.
+                continue
+            current = self._read_one(cursor, algorithm_id)
+            moved = revision + (1 if _business_change(previous, current) else 0)
+            cursor.execute(
+                "UPDATE w5_algorithm.algorithm SET algorithm_revision=%s "
+                "WHERE project_id=%s AND id=%s",
+                (moved, self.project_id, algorithm_id),
+            )
 
     def _insert_algorithm_row(
         self, cursor, item: Mapping[str, Any], payload: Mapping[str, Any], sort_index: int
@@ -1830,6 +1900,11 @@ class PostgresAlgorithmRepository:
             if replace_analyses:
                 self._replace_analyses(cursor, algorithm_id, merged)
             self._bump_revision(cursor)
+            stored = self._read_one(cursor, algorithm_id)
+            # A timestamp-only or no-op patch is not a business change and must
+            # not invalidate a concurrent rollback plan.
+            if _business_change(existing, stored):
+                self._bump_algorithm_revision(cursor, algorithm_id)
         return merged
 
     def delete_algorithm(self, algorithm_id: str) -> None:
@@ -1904,6 +1979,7 @@ class PostgresAlgorithmRepository:
                     (version_id, updated_at, self.project_id, algorithm_id),
                 )
             self._bump_revision(cursor)
+            self._bump_algorithm_revision(cursor, algorithm_id)
         return value
 
     def attach_version_if_current(
@@ -2005,6 +2081,7 @@ class PostgresAlgorithmRepository:
                 (version_id, updated_at, self.project_id, algorithm_id),
             )
             self._bump_revision(cursor)
+            self._bump_algorithm_revision(cursor, algorithm_id)
         return value
 
     def patch_version(
@@ -2036,6 +2113,7 @@ class PostgresAlgorithmRepository:
                     "请刷新版本列表后重试。", 404,
                 )
             row = dict(raw)
+            before_record = _PROJECTION._version_from_row(row)
             value = _PROJECTION._version_from_row(row)
             value.update(dict(patch))
             value["updated_at"] = now
@@ -2050,6 +2128,19 @@ class PostgresAlgorithmRepository:
                 (now, self.project_id, algorithm_id),
             )
             self._bump_revision(cursor)
+            cursor.execute(
+                "SELECT " + VERSION_COLUMNS + " FROM w5_algorithm.algorithm_version "
+                "WHERE algorithm_id=%s AND id=%s",
+                (algorithm_id, version_id),
+            )
+            stored_row = cursor.fetchone()
+            stored = (
+                _PROJECTION._version_from_row(dict(stored_row))
+                if stored_row is not None else None
+            )
+            if stored is not None and _business_change(before_record, stored):
+                # ``updated_at`` is the only difference a no-op patch makes.
+                self._bump_algorithm_revision(cursor, algorithm_id)
         return value
 
     def rollback_version(
@@ -2126,6 +2217,7 @@ class PostgresAlgorithmRepository:
                     (self.project_id, algorithm_id, expected_current_version_id),
                 )
             self._bump_revision(cursor)
+            self._bump_algorithm_revision(cursor, algorithm_id)
         return removed
 
     def delete_version_with_operation(
@@ -2192,6 +2284,7 @@ class PostgresAlgorithmRepository:
                 (now, _dumps(payload), self.project_id, algorithm_id),
             )
             self._bump_revision(cursor)
+            self._bump_algorithm_revision(cursor, algorithm_id)
         return _PROJECTION._version_from_row(row)
 
     def update_version_operation(
@@ -2230,6 +2323,7 @@ class PostgresAlgorithmRepository:
                 (_dumps(payload), self.project_id, algorithm_id),
             )
             self._bump_revision(cursor)
+            self._bump_algorithm_revision(cursor, algorithm_id)
 
     def sync_external_algorithms(
         self, incoming: Mapping[str, Mapping[str, Any]], *, provider: str, synced_at: str
@@ -2324,6 +2418,7 @@ class PostgresAlgorithmRepository:
                     merged["updated_at"] = synced_at
                     self._update_algorithm(cursor, merged)
                     self._replace_analyses(cursor, algorithm_id, merged)
+                    self._bump_algorithm_revision(cursor, algorithm_id)
                     updated += 1
                 else:
                     cursor.execute(
@@ -2342,8 +2437,10 @@ class PostgresAlgorithmRepository:
                 current = self._read_one(cursor, str(row["id"]))
                 if current is None or current.get("external_delete_pending") is True:
                     continue
+                suspicion_changed = False
                 if current.get("external_deletion_status") != "SUSPECTED_DELETED":
                     new_suspicions += 1
+                    suspicion_changed = True
                     current.update(
                         external_deletion_status="SUSPECTED_DELETED",
                         external_deletion_since=synced_at,
@@ -2360,6 +2457,9 @@ class PostgresAlgorithmRepository:
                     ]
                 current["external_deletion_checked_at"] = synced_at
                 self._update_algorithm(cursor, current)
+                if suspicion_changed:
+                    # The suspicion is business state, not observation metadata.
+                    self._bump_algorithm_revision(cursor, str(row["id"]))
                 suspected += 1
             if added or updated or new_suspicions:
                 self._bump_revision(cursor)
