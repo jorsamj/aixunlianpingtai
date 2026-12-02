@@ -432,3 +432,53 @@ def test_remote_retired_requires_a_durable_receipt(store, clock):
         evidence={"verdict": "applied", "natural_key": "remote:v5"},
     )
     assert proven["stage"] == "REMOTE_RETIRED"
+
+def test_cancellation_is_only_legal_before_preparation(store, clock):
+    _request(store, operation_id="op-1", plan={"preflight_digest": "a" * 64})
+    cancelled = store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="REQUESTED", next_stage="PREFLIGHTED",
+        fence_token=store.get_operation(project_id="p", operation_id="op-1")["fence_token"],
+    )
+    assert cancelled["stage"] == "PREFLIGHTED"
+    cancelled = store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="PREFLIGHTED", next_stage="CANCELLED",
+        fence_token=store.get_operation(project_id="p", operation_id="op-1")["fence_token"],
+    )
+    assert cancelled["stage"] == "CANCELLED"
+    _prepared(store, clock, ops="op-2")
+    with pytest.raises(PlatformError) as forbidden:
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-2",
+            expected_stage="PREPARED", next_stage="CANCELLED", fence_token="tok-1",
+        )
+    assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
+    assert store.get_operation(project_id="p", operation_id="op-2")["gate_state"] == "RETIRING"
+
+
+def test_manual_intervention_keeps_the_gate_open(store, clock):
+    _prepared(store, clock)
+    store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="PREPARED", next_stage="REMOTE_SEND_AUTHORIZED", fence_token="tok-1",
+    )
+    store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="REMOTE_SEND_AUTHORIZED", next_stage="REMOTE_RETIRE_UNKNOWN",
+        fence_token="tok-1",
+    )
+    manual = store.advance(
+        owner="w1", project_id="p", operation_id="op-1",
+        expected_stage="REMOTE_RETIRE_UNKNOWN", next_stage="MANUAL_INTERVENTION_REQUIRED",
+        fence_token="tok-1",
+    )
+    assert manual["stage"] == "MANUAL_INTERVENTION_REQUIRED"
+    assert manual["gate_state"] == "RETIRING", "manual handling keeps the gate unconverged"
+    with pytest.raises(PlatformError) as forbidden:
+        store.advance(
+            owner="w1", project_id="p", operation_id="op-1",
+            expected_stage="MANUAL_INTERVENTION_REQUIRED", next_stage="COMPLETED",
+            fence_token="tok-1", evidence={"verdict": "done", "natural_key": "x"},
+        )
+    assert forbidden.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
