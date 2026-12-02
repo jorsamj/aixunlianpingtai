@@ -3,10 +3,15 @@
 from pathlib import Path
 
 from platform_core.model_artifacts import ModelArtifactRepository
+from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
 
 
 def _repo(tmp_path: Path) -> ModelArtifactRepository:
-    return ModelArtifactRepository(tmp_path / "artifacts.sqlite3")
+    data_dir = tmp_path / "artifacts.sqlite3"
+    seed_artifact_owner(data_dir, "p", "a", "v4")
+    seed_artifact_owner(data_dir, "p", "b", "v5")
+    seed_artifact_owner(data_dir, "other", "a", "v4")
+    return ModelArtifactRepository(data_dir)
 
 
 def _add(repository, index, **overrides):

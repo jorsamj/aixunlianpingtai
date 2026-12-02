@@ -1671,11 +1671,7 @@ class AlgorithmSqlStore:
         return payload
 
     def refuse_retired_version_mutation(self, algorithm_id: str, version_id: str) -> None:
-        # Legacy callers may run before the catalog is initialized. An existing
-        # catalog must provide a valid retirement state.
         if not self.db_path.is_file():
-            if not self.json_path.is_file() and not self.json_path.with_name("meta.json").is_file():
-                return
             raise PlatformError(
                 "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
                 str(self.project_id), "请恢复算法目录后重试。", 503,

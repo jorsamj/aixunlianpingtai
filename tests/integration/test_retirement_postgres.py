@@ -487,6 +487,28 @@ def test_expired_reservation_cannot_be_completed_by_its_old_token(pg):
     assert store.reservation_list(algorithm_id="a1")[0]["state"] == "ACTIVE"
 
 
+def test_version_scoped_postgres_completion_checks_issued_evidence(pg):
+    from platform_core.version_retirement_store import issue_delivery_evidence
+
+    store = PostgresRetirementStore(_repository(pg, "retire-bound-delivery-evidence"))
+    reservation = store.reserve(
+        algorithm_id="a1", version_id="v1", writer="publication", kind="publication_delivery",
+        steps=["publication", "version:v1"], owner="worker",
+    )
+    proof = {
+        "verdict": "done", "natural_key": "publication-test",
+        "project_id": store.project_id, "algorithm_id": "a1", "version_id": "v2",
+    }
+    keys = {"reservation_id": reservation["reservation_id"], "token": reservation["token"]}
+    with pytest.raises(PlatformError) as unissued:
+        store.complete_reservation(**keys, evidence={"publication": proof, "version:v1": proof})
+    assert unissued.value.code == "RESERVATION_EVIDENCE_UNISSUED"
+    with pytest.raises(PlatformError) as wrong_scope:
+        store.complete_reservation(**keys, evidence=issue_delivery_evidence(reservation, proof))
+    assert wrong_scope.value.code == "RESERVATION_EVIDENCE_SCOPE_MISMATCH"
+    assert store.reservation_list(algorithm_id="a1")[0]["state"] == "ACTIVE"
+
+
 def test_cutover_admission_refuses_retirement_state(pg):
     import sqlite3
 

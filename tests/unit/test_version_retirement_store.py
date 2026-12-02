@@ -301,6 +301,25 @@ def test_expired_reservation_cannot_be_completed_by_its_old_token(store, clock):
     assert store.reservation_list(project_id="p", algorithm_id="a")[0]["state"] == "ACTIVE"
 
 
+def test_version_scoped_reservation_refuses_unissued_completion(store):
+    reservation = store.reserve(
+        project_id="p", algorithm_id="a", version_id="v5", writer="publication",
+        kind="publication_delivery", owner="worker", steps=["publication", "version:v5"],
+    )
+    forged = {
+        "verdict": "done", "natural_key": "made-up",
+        "project_id": "p", "algorithm_id": "a", "version_id": "v5",
+        "reservation_id": reservation["reservation_id"],
+    }
+    with pytest.raises(PlatformError) as evidence:
+        store.complete_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"], token=reservation["token"],
+            evidence={"publication": forged, "version:v5": forged},
+        )
+    assert evidence.value.code == "RESERVATION_EVIDENCE_UNISSUED"
+    assert store.reservation_list(project_id="p", algorithm_id="a")[0]["state"] == "ACTIVE"
+
+
 def test_reservation_requires_declared_steps(store):
     with pytest.raises(PlatformError) as captured:
         store.reserve(project_id="p", algorithm_id="a", writer="durable", kind="archive")

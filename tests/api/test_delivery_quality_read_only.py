@@ -210,7 +210,10 @@ def test_version_delivery_quality_is_opt_in_read_only_projection(tmp_path, monke
 def test_conversion_job_read_projects_delivery_quality_and_keeps_attachment_delivery(
     tmp_path, monkeypatch,
 ):
+    from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
     _wire_app(tmp_path, monkeypatch)
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     project = _project_dir(tmp_path, "p1")
     job_dir = project / "deployment" / "jobs" / "j1"
     artifacts_dir = job_dir / "artifacts"

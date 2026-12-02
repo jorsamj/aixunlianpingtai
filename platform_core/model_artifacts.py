@@ -40,7 +40,12 @@ def model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
 
 @contextmanager
 def model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, reservation):
-    if not reservation.get("reservation_id") or reservation.get("state") != "ACTIVE":
+    steps = reservation.get("steps") or reservation.get("steps_json") or []
+    if (
+        not reservation.get("reservation_id") or reservation.get("state") != "ACTIVE"
+        or reservation.get("project_id") != project_id or reservation.get("algorithm_id") != algorithm_id
+        or f"version:{version_id}" not in steps
+    ):
         raise ValueError("Model delivery requires an active retirement reservation")
     marker = _active_model_delivery.set((Path(data_dir).resolve(), project_id, algorithm_id, version_id))
     try:
@@ -923,6 +928,41 @@ class ModelArtifactRepository:
         refuse_retired_version_mutation(json_path, str(algorithm_id), str(version_id))
 
     def upsert(self, discovered: Mapping[str, Any]) -> dict[str, Any]:
+        return self._mutate_index(
+            str(discovered["project_id"]), str(discovered["algorithm_id"]), str(discovered["version_id"]),
+            lambda: self._upsert(discovered),
+        )
+
+    def _mutate_index(self, project_id: str, algorithm_id: str, version_id: str, mutate):
+        from .version_retirement_store import issue_delivery_evidence
+
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
+        if model_delivery_is_reserved(self.root.parent, project_id, algorithm_id, version_id):
+            return mutate()
+        path = self.root.parent / "projects" / project_id / "algorithms.json"
+        store, scope = open_retirement_mutation_store(path)
+        reservation = store.reserve(
+            **scope, algorithm_id=algorithm_id, version_id=version_id,
+            writer="model_artifact", kind="artifact_index", owner="model_artifact",
+            steps=["index", f"version:{version_id}"],
+        )
+        result = mutate()
+        persisted = self.get(str(result.get("artifact_id") or ""))
+        if persisted and persisted == result and (
+            persisted["project_id"], persisted["algorithm_id"], persisted["version_id"],
+        ) == (project_id, algorithm_id, version_id):
+            proof = {
+                "verdict": "done", "natural_key": persisted["artifact_id"],
+                "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+                "sha256": persisted["sha256"], "storage_status": persisted["storage_status"],
+            }
+            store.complete_reservation(
+                **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                evidence=issue_delivery_evidence(reservation, proof),
+            )
+        return result
+
+    def _upsert(self, discovered: Mapping[str, Any]) -> dict[str, Any]:
         stamp = utc_now()
         metadata = dict(discovered.get("metadata") or {})
         chip_code = str(
@@ -936,7 +976,6 @@ class ModelArtifactRepository:
         project_id = str(discovered["project_id"])
         algorithm_id = str(discovered["algorithm_id"])
         version_id = str(discovered["version_id"])
-        self._refuse_retired_version(project_id, algorithm_id, version_id)
         target = str(discovered.get("target") or "unknown")
         digest = str(discovered["sha256"])
         with closing(self._connect()) as database:
@@ -1051,11 +1090,14 @@ class ModelArtifactRepository:
         if not values:
             return self.get(artifact_id) or {}
         owner = self.get(artifact_id)
-        if owner is not None:
-            # An upload retry must not rewrite storage state for a retired version.
-            self._refuse_retired_version(
-                owner["project_id"], owner["algorithm_id"], owner["version_id"],
-            )
+        if owner is None:
+            raise KeyError(artifact_id)
+        return self._mutate_index(
+            owner["project_id"], owner["algorithm_id"], owner["version_id"],
+            lambda: self._patch(artifact_id, values),
+        )
+
+    def _patch(self, artifact_id: str, values: Mapping[str, Any]) -> dict[str, Any]:
         sql = "UPDATE model_artifacts SET " + ", ".join(f"{key} = ?" for key in values) + " WHERE artifact_id = ?"
         with closing(self._connect()) as database:
             database.execute(sql, (*values.values(), str(artifact_id)))
@@ -2181,6 +2223,8 @@ class ModelArtifactService:
         return rows
 
     def ensure_uploaded(self, discovered: Mapping[str, Any], *, force: bool = False) -> dict[str, Any]:
+        from .version_retirement_store import issue_delivery_evidence
+
         project_id = str(discovered["project_id"])
         algorithm_id = str(discovered["algorithm_id"])
         version_id = str(discovered["version_id"])
@@ -2193,7 +2237,8 @@ class ModelArtifactService:
             writer="model_artifact", kind="artifact_upload", owner="model_artifact",
             steps=["upload", f"version:{version_id}"], ttl_seconds=3600,
         )
-        result = self._ensure_uploaded_reserved(discovered, force=force)
+        with model_delivery_reservation(self.data_dir, project_id, algorithm_id, version_id, reservation):
+            result = self._ensure_uploaded_reserved(discovered, force=force)
         persisted = self.repository.get(str(result["artifact_id"]))
         status = result.get("storage_status")
         if (
@@ -2215,7 +2260,7 @@ class ModelArtifactService:
             }
             store.complete_reservation(
                 **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
-                evidence={"upload": proof, f"version:{version_id}": proof},
+                evidence=issue_delivery_evidence(reservation, proof),
             )
         return result
 

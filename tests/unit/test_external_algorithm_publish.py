@@ -36,6 +36,9 @@ from platform_core.storage.source_repository import StorageSourceRepository
 
 
 
+from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+
 def test_remote_id_accepts_official_scalar_data_ids():
     assert _remote_id({"code": 0, "data": 501}, ("algoVersionId",)) == "501"
     assert _remote_id({"code": 0, "data": 701}, ("weightId",)) == "701"
@@ -71,6 +74,7 @@ def test_publish_endpoint_defaults_and_legacy_config_use_internal_algorithm_name
 
 
 def test_publication_repository_delete_algorithm_cascades_version_and_weight_mappings(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "project-1", "a1", "v1")
     repository = ExternalPublicationRepository(tmp_path)
     algorithm = {"id": "a1", "external_product_id": "p1"}
     version = {
@@ -107,6 +111,7 @@ def test_publication_repository_delete_algorithm_cascades_version_and_weight_map
 def test_publication_repository_delete_version_cascades_only_target_version(
     tmp_path: Path,
 ):
+    seed_artifact_owner(tmp_path, "project-1", "a1", "v1", "v2")
     repository = ExternalPublicationRepository(tmp_path)
     algorithm = {"id": "a1", "external_product_id": "p1"}
 
@@ -4111,6 +4116,7 @@ def test_synced_tags_backfill_requires_unique_remote_identity_before_edit(tmp_pa
 
 
 def test_ensure_publication_does_not_reset_partial_retry_clock(tmp_path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     repo=ExternalPublicationRepository(tmp_path)
     algorithm={"id":"a1","external_product_id":"product-1"};version={"id":"v1","version_name":"v1"}
     publication=repo.ensure_publication(project_id="p1",algorithm=algorithm,version=version)
@@ -4265,6 +4271,7 @@ def test_historical_parent_mapping_requires_separate_review_and_preserves_receip
 
 
 def test_conversion_provenance_survives_sparse_publication_metadata(tmp_path):
+    seed_artifact_owner(tmp_path, "p", "a", "v")
     from platform_core.model_artifacts import ModelArtifactRepository
     repo=ModelArtifactRepository(tmp_path)
     value={"artifact_id":"converted","project_id":"p","algorithm_id":"a","version_id":"v","artifact_kind":"conversion","target":"rockchip","chip_code":"rk3568","conversion_job_id":"job1","file_name":"a.rknn","source_path":str(tmp_path/"a.rknn"),"sha256":"a"*64,"size_bytes":4,

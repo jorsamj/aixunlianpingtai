@@ -676,25 +676,17 @@ class ExternalPublicationRepository:
         json_path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
         refuse_retired_version_mutation(json_path, str(algorithm_id), str(version_id))
 
-    def _retirement_store(self, project_id: str, *, required: bool = True):
+    def _retirement_store(self, project_id: str):
         from .algorithm_repository import open_retirement_mutation_store
 
         path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
-        return open_retirement_mutation_store(path, required=required)
+        return open_retirement_mutation_store(path)
 
     def _reserve_publication(
         self, project_id: str, algorithm_id: str, version_id: str, *, delivery: bool = False,
     ):
-        """Trusted reservation before the publication write.
-
-        Returns ``None`` when the project has no authority database (the
-        publication store is then used on its own); a live retirement gate makes
-        ``reserve`` raise RETIREMENT_IN_PROGRESS, so the publish never writes
-        beside an in-flight retirement.
-        """
-        store, scope = self._retirement_store(project_id, required=delivery)
-        if store is None:
-            return None
+        """Protect a publication write with the authoritative version reservation."""
+        store, scope = self._retirement_store(project_id)
         return store.reserve(
             **scope, algorithm_id=str(algorithm_id), version_id=str(version_id),
             writer="publication", kind="publication_delivery" if delivery else "publication",
@@ -712,6 +704,8 @@ class ExternalPublicationRepository:
     def _complete_publication_reservation(
         self, project_id: str, algorithm_id: str, version_id: str, reservation, provider: str,
     ) -> None:
+        from .version_retirement_store import issue_delivery_evidence
+
         if not reservation:
             return
         publication = self.publication(project_id, algorithm_id, version_id, provider=provider)
@@ -726,7 +720,7 @@ class ExternalPublicationRepository:
             **scope,
             reservation_id=str(reservation["reservation_id"]),
             token=str(reservation["token"]),
-            evidence={"publication": proof, f"version:{version_id}": proof},
+            evidence=issue_delivery_evidence(reservation, proof),
         )
 
     def _refuse_retired_publication_key(self, publication_key: str) -> None:

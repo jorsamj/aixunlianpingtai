@@ -31,10 +31,12 @@ from .version_retirement_store import (
     EVIDENCE_STAGES,
     TERMINAL_STAGES,
     TRANSITIONS,
+    _IssuedDeliveryEvidence,
     _normalize,
     _parse_ts,
     gate_after_transition,
     plan_has_preflight_evidence,
+    reservation_evidence,
     valid_retry_recovery,
     valid_stage_evidence,
 )
@@ -413,6 +415,8 @@ class PostgresRetirementStore:
             raise _conflict(
                 "RESERVATION_STEPS_REQUIRED", "预约必须声明它将产生的写入步骤", kind,
             )
+        if version_id and f"version:{version_id}" not in declared:
+            declared.append(f"version:{version_id}")
         expiry = self._expiry(ttl_seconds)
         now = self._now()
         reservation_id = uuid.uuid4().hex
@@ -532,7 +536,7 @@ class PostgresRetirementStore:
             return self._public(cursor.fetchone())
 
     def complete_reservation(
-        self, *, reservation_id: str, token: str, evidence: Mapping[str, Any],
+        self, *, reservation_id: str, token: str, evidence: Mapping[str, Any] | _IssuedDeliveryEvidence,
     ) -> dict[str, Any]:
         """Normal completion: ACTIVE -> RELEASED with the worker's token + proof."""
         now = self._now()
@@ -554,7 +558,7 @@ class PostgresRetirementStore:
             if _parse_ts(_timestamp(row["expires_at"]), field="expires_at") <= _parse_ts(self._now(), field="clock"):
                 raise _conflict("RESERVATION_EXPIRED", "预约已到期，必须先核对副作用", str(reservation_id))
             steps = list(row["steps"] or [])
-            proofs = dict(evidence or {})
+            proofs = reservation_evidence(row, steps, evidence)
             missing = [
                 step for step in steps
                 if not isinstance(proofs.get(step), Mapping)
@@ -583,7 +587,7 @@ class PostgresRetirementStore:
         self,
         *,
         reservation_id: str,
-        evidence: Mapping[str, Any],
+        evidence: Mapping[str, Any] | _IssuedDeliveryEvidence,
         owner: str = "",
         token: str = "",
     ) -> dict[str, Any]:
@@ -608,7 +612,7 @@ class PostgresRetirementStore:
             if str(row["token"] or "") != str(token or ""):
                 raise _conflict("RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token))
             steps = list(row["steps"] or [])
-            proofs = dict(evidence or {})
+            proofs = reservation_evidence(row, steps, evidence)
             missing = [
                 step for step in steps
                 if not isinstance(proofs.get(step), Mapping)

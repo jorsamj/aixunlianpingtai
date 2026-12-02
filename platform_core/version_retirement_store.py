@@ -19,6 +19,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -110,6 +111,51 @@ def gate_after_transition(current: str, next_stage: str, requested: str) -> str:
             next_stage, "请按退役阶段推进操作。", 409,
         )
     return gate
+
+
+@dataclass(frozen=True)
+class _IssuedDeliveryEvidence:
+    reservation_id: str
+    token: str
+    payload: str
+
+
+def issue_delivery_evidence(reservation: Mapping[str, Any], proof: Mapping[str, Any]) -> _IssuedDeliveryEvidence:
+    """Used by business owners after reading their persisted delivery record."""
+    reservation_id = str(reservation["reservation_id"])
+    steps = reservation.get("steps") or reservation.get("steps_json") or []
+    bound = {**proof, "reservation_id": reservation_id}
+    return _IssuedDeliveryEvidence(
+        reservation_id, str(reservation["token"]),
+        json.dumps({step: bound for step in steps}, ensure_ascii=False),
+    )
+
+
+def reservation_evidence(row, steps, evidence) -> dict[str, Any]:
+    version_steps = [step for step in steps if step.startswith("version:")]
+    if not version_steps:
+        return dict(evidence or {})
+    if not isinstance(evidence, _IssuedDeliveryEvidence) or (
+        evidence.reservation_id != str(row["reservation_id"]) or evidence.token != str(row["token"])
+    ):
+        raise PlatformError(
+            "RESERVATION_EVIDENCE_UNISSUED", "写入预约缺少业务方签发的证据",
+            str(row["reservation_id"]), "请重新核对对应业务记录。", 409,
+        )
+    proofs = json.loads(evidence.payload)
+    version_id = version_steps[0].removeprefix("version:")
+    if len(version_steps) != 1 or any(
+        proof.get("project_id") != str(row["project_id"])
+        or proof.get("algorithm_id") != str(row["algorithm_id"])
+        or proof.get("version_id") != version_id
+        or proof.get("reservation_id") != evidence.reservation_id
+        for proof in proofs.values()
+    ):
+        raise PlatformError(
+            "RESERVATION_EVIDENCE_SCOPE_MISMATCH", "业务证据与预约身份不一致",
+            str(row["reservation_id"]), "请重新核对对应业务记录。", 409,
+        )
+    return proofs
 
 
 _SQLITE_DDL = """
@@ -496,10 +542,13 @@ class RetirementStore:
         steps: Sequence[str] = (), ttl_seconds: int = DEFAULT_LEASE_SECONDS,
         owner: str = "", version_id: str = "",
     ) -> dict[str, Any]:
-        if not list(steps):
+        declared = list(steps)
+        if not declared:
             raise self._conflict(
                 "RESERVATION_STEPS_REQUIRED", "预约必须声明它将产生的写入步骤", kind,
             )
+        if version_id and f"version:{version_id}" not in declared:
+            declared.append(f"version:{version_id}")
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -527,7 +576,7 @@ class RetirementStore:
                     (
                         reservation_id, str(project_id), str(algorithm_id), str(writer),
                         str(kind), str(owner), uuid.uuid4().hex,
-                        json.dumps(list(steps)), self._expiry(ttl_seconds), now, now,
+                        json.dumps(declared), self._expiry(ttl_seconds), now, now,
                     ),
                 )
                 row = connection.execute(
@@ -613,7 +662,7 @@ class RetirementStore:
 
     def complete_reservation(
         self, *, project_id: str, reservation_id: str, token: str,
-        evidence: Mapping[str, Any],
+        evidence: Mapping[str, Any] | _IssuedDeliveryEvidence,
     ) -> dict[str, Any]:
         """Normal completion: ACTIVE -> RELEASED, only with per-step proof.
 
@@ -650,7 +699,7 @@ class RetirementStore:
                         str(reservation_id),
                     )
                 steps = list(json.loads(row["steps_json"] or "[]"))
-                proofs = dict(evidence or {})
+                proofs = reservation_evidence(row, steps, evidence)
                 missing = [
                     step for step in steps
                     if not isinstance(proofs.get(step), Mapping)
@@ -679,7 +728,7 @@ class RetirementStore:
         return self._public(updated)
 
     def release_reservation(
-        self, *, project_id: str, reservation_id: str, evidence: Mapping[str, Any],
+        self, *, project_id: str, reservation_id: str, evidence: Mapping[str, Any] | _IssuedDeliveryEvidence,
         owner: str = "", token: str = "",
     ) -> dict[str, Any]:
         """RELEASED requires per-step proof bound to the reservation identity."""
@@ -706,7 +755,7 @@ class RetirementStore:
                         "RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token),
                     )
                 steps = list(json.loads(row["steps_json"] or "[]"))
-                proofs = dict(evidence or {})
+                proofs = reservation_evidence(row, steps, evidence)
                 missing = [
                     step for step in steps
                     if not isinstance(proofs.get(step), Mapping)

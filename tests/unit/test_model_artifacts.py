@@ -24,6 +24,9 @@ from platform_core.storage.models import ObjectMetadata, StorageHealth
 from platform_core.storage.source_repository import StorageSourceRepository
 
 
+from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+
 def _project_dir(root: Path, project_id: str) -> Path:
     path = root / "projects" / project_id
     path.mkdir(parents=True, exist_ok=True)
@@ -70,6 +73,7 @@ def _service(root: Path):
 
 
 def test_purge_algorithm_deletes_remote_objects_and_canonical_rows(tmp_path: Path, monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service = _service(tmp_path)
     source = tmp_path / "projects" / "p1" / "algorithm_versions" / "a1" / "v1" / "best.pt"
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +125,7 @@ def test_purge_algorithm_deletes_remote_objects_and_canonical_rows(tmp_path: Pat
 def test_purge_version_deletes_only_target_version_objects_and_rows(
     tmp_path: Path, monkeypatch,
 ):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1", "v2")
     service = _service(tmp_path)
 
     def add(artifact_id: str, version_id: str, object_key: str):
@@ -180,6 +185,7 @@ def test_purge_version_deletes_only_target_version_objects_and_rows(
 def test_purge_version_keeps_canonical_rows_when_remote_delete_fails(
     tmp_path: Path, monkeypatch,
 ):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service = _service(tmp_path)
     source = (
         tmp_path / "projects" / "p1" / "algorithm_versions"
@@ -807,6 +813,7 @@ def test_same_sha_rockchip_artifacts_remain_distinct_by_chip(tmp_path: Path):
 
 
 def test_repository_migrates_legacy_identity_index_to_chip_scope(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     root = tmp_path / "model_artifacts"
     root.mkdir(parents=True, exist_ok=True)
     database_path = root / "artifacts.sqlite3"
@@ -910,6 +917,7 @@ def test_missing_storage_config_keeps_artifact_pending_instead_of_failing_traini
 
 
 def test_register_verified_remote_artifact_restats_object_before_marking_uploaded(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "p1", "local-a1", "remote-v1")
     service = _service(tmp_path)
     project = _project_dir(tmp_path, "p1")
     object_key = "models-central/p1/local-a1/remote-v1/best/best.pt"
@@ -1607,6 +1615,7 @@ def _metadata_model(tmp_path):
 @pytest.mark.parametrize("execution", [{"compiler_precision":"F32","artifact_precision":None}, "bad optional evidence"], ids=["valid_optional","invalid_optional"])
 @pytest.mark.parametrize("manifest_matches",[True,False])
 def test_model_artifact_persists_only_manifest_io_bound_to_actual_output(tmp_path,monkeypatch,manifest_matches,execution):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     path=tmp_path/"model_bm1684_fp32.bmodel";path.write_bytes(b"compiled-fixture")
     manifest=tmp_path/"manifest.json"
@@ -1639,6 +1648,7 @@ def test_model_artifact_persists_only_manifest_io_bound_to_actual_output(tmp_pat
 
 
 def test_sophon_two_chip_assets_keep_frozen_template_and_local_identity(tmp_path,monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     original_sha=hashlib.sha256(Path(version["stored_path"]).read_bytes()).hexdigest()
     jobs=[]
@@ -1699,6 +1709,7 @@ def test_local_model_metadata_persists_without_external_or_storage_config(tmp_pa
 
 
 def test_model_artifact_upsert_does_not_erase_verified_metadata_and_reports_conflict(tmp_path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     item=service.discover_version_artifacts("p1",{"id":"a1"},version)[0]
     item["metadata"].update(tags=["smoke","fire"],label_validation_status="VERIFIED",label_source="version_frozen")
@@ -1823,6 +1834,7 @@ def test_reused_onnx_metadata_uses_verified_graph_shape_without_export_defaults(
 
 
 def test_same_file_cannot_overwrite_stable_local_business_identity(tmp_path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     item=service.discover_version_artifacts("p1",{"id":"a1"},version)[0]
     item['metadata'].update(local_vendor_id='vendor-a',local_chip_id='chip-a')
@@ -1948,6 +1960,7 @@ def _digest_bound_manifest(path, source_sha, *, tamper=False, legacy=False):
 
 
 def test_artifact_metadata_recomputes_source_manifest_digest_and_projects_status(tmp_path, monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     import hashlib as _hashlib
     service = _service(tmp_path)
     version = _metadata_model(tmp_path)
@@ -2052,6 +2065,7 @@ def _numeric_bound_job(tmp_path, version, *, identity_overrides=None):
 
 
 def test_artifact_metadata_promotes_numeric_evidence_bound_to_current_artifact(tmp_path, monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service = _service(tmp_path)
     version = _metadata_model(tmp_path)
     job, _, manifest = _numeric_bound_job(tmp_path, version)

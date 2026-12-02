@@ -7,9 +7,18 @@ from pathlib import Path
 import pytest
 
 from platform_core.algorithm_sql_store import AlgorithmSqlStore
+from platform_core.algorithm_repository import open_algorithm_repository
 from platform_core.errors import PlatformError
 from platform_core.model_artifacts import ModelArtifactRepository
 from platform_core.version_retirement_store import upsert_tombstone
+
+
+def seed_artifact_owner(data_dir, project_id, algorithm_id, *version_ids):
+    path = data_dir / "projects" / project_id / "algorithms.json"
+    catalog = open_algorithm_repository(path)
+    catalog.create_algorithm({"id": algorithm_id, "name": f"Fixture {algorithm_id}"})
+    for version_id in version_ids:
+        catalog.attach_version(algorithm_id, {"id": version_id, "version_name": version_id})
 
 
 def _authority(tmp_path: Path) -> AlgorithmSqlStore:
@@ -38,6 +47,8 @@ def _artifact(version_id: str) -> dict:
 
 
 def test_upsert_refuses_artifacts_for_a_retired_version(tmp_path: Path):
+    from platform_core.version_retirement_store import RetirementStore
+
     store = _authority(tmp_path)
     with sqlite3.connect(store.db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -55,6 +66,11 @@ def test_upsert_refuses_artifacts_for_a_retired_version(tmp_path: Path):
 
     # A version without a tombstone still archives normally.
     saved = repository.upsert(_artifact("v4"))
+    repository.patch(saved["artifact_id"], storage_status="PENDING")
+    reservations = RetirementStore(store.db_path).reservation_list(
+        project_id=store.project_id, algorithm_id="a1",
+    )
+    assert [item["state"] for item in reservations] == ["RELEASED", "RELEASED"]
     assert saved["artifact_id"] == "artifact-v4"
 
 def test_upsert_fails_closed_when_retirement_table_is_unreadable(tmp_path: Path):
@@ -71,6 +87,13 @@ def test_upsert_fails_closed_when_the_project_catalog_is_missing(tmp_path: Path)
     project = tmp_path / "projects" / "p1"
     project.mkdir(parents=True)
     (project / "meta.json").write_text("{}", encoding="utf-8")
+    repository = ModelArtifactRepository(tmp_path)
+    with pytest.raises(PlatformError) as unavailable:
+        repository.upsert(_artifact("v1"))
+    assert unavailable.value.code == "RETIREMENT_AUTHORITY_UNAVAILABLE"
+
+
+def test_upsert_fails_closed_without_any_project_catalog_files(tmp_path: Path):
     repository = ModelArtifactRepository(tmp_path)
     with pytest.raises(PlatformError) as unavailable:
         repository.upsert(_artifact("v1"))
