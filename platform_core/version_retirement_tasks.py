@@ -209,7 +209,10 @@ class IsolatedVersionRetirementHandler:
                     try:
                         operation = execute_isolated_retirement_cleanup(self.store, self.scope, **execution, asset_owner=self.asset_owner)
                     except PlatformError as error:
-                        if error.code != "RETIREMENT_CLEANUP_RESULT_UNKNOWN":
+                        if error.code not in {
+                            "RETIREMENT_CLEANUP_RESULT_UNKNOWN", "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN",
+                            "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN", "RETIREMENT_CLEANUP_RETENTION_UNPROVEN",
+                        }:
                             raise
                         blocker = error.code
                         operation = self.store.get_operation(**self.scope, operation_id=operation_id)

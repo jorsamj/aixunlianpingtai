@@ -187,12 +187,17 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
             if phase in {"deleted", "kept_shared", "kept_history"}:
                 continue
             request_id = f"{operation_id}:{key}"
-            observed = asset_owner.observe(request_id, asset)
             identity = ("identity", "generation", "sha256", "size_bytes")
             if asset["kind"] == "oss":
                 identity += OSS_LOCATION
-            if any(observed.get(field) != asset[field] for field in identity):
-                raise _conflict("RETIREMENT_CLEANUP_IDENTITY_UNKNOWN", key)
+
+            def observe_exact():
+                value = asset_owner.observe(request_id, asset)
+                if any(value.get(field) != asset[field] for field in identity):
+                    raise _conflict("RETIREMENT_CLEANUP_IDENTITY_UNKNOWN", key)
+                return value
+
+            observed = observe_exact()
             decision = asset["decision"]
             if decision in {"KEEP_SHARED", "KEEP_HISTORY"}:
                 expected = {"KEEP_SHARED":"SHARED", "KEEP_HISTORY":"HISTORY"}[decision]
@@ -203,11 +208,16 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
             if phase is None:
                 if observed.get("state") != "EXCLUSIVE":
                     raise _conflict("RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN", key)
+                if observed.get("request_state") != "NOT_APPLIED":
+                    raise _conflict("RETIREMENT_CLEANUP_RESULT_UNKNOWN", key)
                 record(key, "authorized")
+                # Authorization is durable before the last independent read.
+                # The owner must still compare identity and references atomically at delete time.
+                observed = observe_exact()
+            if observed.get("state") in {"SHARED", "HISTORY"}:
+                raise _conflict("RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN", key)
             if observed.get("state") == "EXCLUSIVE":
-                # A previously authorized request may resume only when the
-                # owner can prove non-execution for this exact request.
-                if phase is not None and observed.get("request_state") != "NOT_APPLIED":
+                if observed.get("request_state") != "NOT_APPLIED":
                     raise _conflict("RETIREMENT_CLEANUP_RESULT_UNKNOWN", key)
                 assert_current()
                 try:

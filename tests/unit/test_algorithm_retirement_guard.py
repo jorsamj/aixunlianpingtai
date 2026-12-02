@@ -223,7 +223,7 @@ def test_paused_worker_is_fenced_after_send_authorization(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("scenario", [
     "original-operation", "cleanup-readback-unknown", "wrong-fingerprint", "wrong-lease-owner", "missing-admission",
-    "deleted-task",
+    "deleted-task", "cleanup-shared",
 ])
 def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_path, monkeypatch, scenario):
     from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRecord, TaskRepository, TaskStatus
@@ -325,17 +325,22 @@ def test_isolated_scheduler_retries_retirement_by_its_original_operation(tmp_pat
     assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == [task_id]
     assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == []
     final_attempt = 3
-    if scenario == "cleanup-readback-unknown":
+    if scenario in {"cleanup-readback-unknown", "cleanup-shared"}:
         def unavailable(_request_id, _asset, authorize):
             authorize()
             raise TimeoutError("isolated cleanup owner result lost")
 
         with monkeypatch.context() as isolated:
-            isolated.setattr(assets, "conditional_delete", unavailable)
+            if scenario == "cleanup-shared":
+                isolated.setitem(assets.live_states, "isolated-oss-object", "SHARED")
+                isolated.setitem(assets.live_states, "conversion-output", "SHARED")
+            else:
+                isolated.setattr(assets, "conditional_delete", unavailable)
             assert scheduler.run_once()
             incomplete = tasks.get(task_id)
             assert incomplete.status is TaskStatus.PARTIAL_SUCCESS
-            assert incomplete.error == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+            assert incomplete.error == ("RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN" if scenario == "cleanup-shared"
+                                        else "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
             assert artifacts.read_json(task_id, incomplete.result_ref)["stage"] == "ASSET_CLEANUP_PENDING"
             assert handler.requeue_expired(tasks, artifacts, project_id=catalog.project_id) == []
             assert not assets.calls and len(receipts) == 1
@@ -404,6 +409,54 @@ def test_isolated_cleanup_needs_exact_readback_or_explicit_non_execution(tmp_pat
         monkeypatch.setattr(assets, "conditional_delete", prove_non_execution)
         assert execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)["stage"] == "COMPLETED"
         assert assets.calls == ["isolated-oss-object"]
+
+
+@pytest.mark.parametrize("change", ["unknown-before-authorization", "shared-after-authorization", "bytes-after-authorization"])
+def test_isolated_conversion_cleanup_rechecks_exact_request_before_sending(tmp_path, monkeypatch, change):
+    from platform_core.version_retirement_cleanup import cleanup_progress, execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_service import execute_prepared_retirement
+
+    catalog = _store(tmp_path)
+    assets = IsolatedAssetFixture(tmp_path / "conversion-cleanup")
+    assets.inventory = {"oss":[], "download_cache":[], "conversion":assets.inventory["conversion"][:1]}
+    output = assets.root / "conversion-output"
+    original_bytes = output.read_bytes()
+    preflight = _preflight(catalog, cleanup_inventory=lambda *_:assets.inventory)
+    prepared = prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="worker")["operation"]
+    store = RetirementStore(catalog.db_path)
+    scope = {"project_id":catalog.project_id}
+    drive = {"operation_id":prepared["operation_id"], "owner":"worker", "token":prepared["fence_token"]}
+    assert execute_prepared_retirement(store, scope, **drive, send=None, read=None)["stage"] == "ASSET_CLEANUP_PENDING"
+    observe = assets.observe
+    advance = store.advance
+
+    def change_after_authorization(**kwargs):
+        result = advance(**kwargs)
+        if '"phase": "authorized"' in kwargs["evidence"].receipt_json:
+            if change == "shared-after-authorization":
+                assets.live_states["conversion-output"] = "SHARED"
+            else:
+                output.write_bytes(b"replacement conversion bytes")
+        return result
+
+    with monkeypatch.context() as isolated:
+        if change == "unknown-before-authorization":
+            isolated.setattr(assets, "observe", lambda request_id, asset: {**observe(request_id, asset), "request_state":"UNKNOWN"})
+        else:
+            isolated.setattr(store, "advance", change_after_authorization)
+        with pytest.raises(PlatformError) as blocked:
+            execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+    expected = {
+        "unknown-before-authorization":"RETIREMENT_CLEANUP_RESULT_UNKNOWN",
+        "shared-after-authorization":"RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN",
+        "bytes-after-authorization":"RETIREMENT_CLEANUP_IDENTITY_UNKNOWN",
+    }
+    assert blocked.value.code == expected[change]
+    assert not assets.calls
+    assert output.read_bytes() == (b"replacement conversion bytes" if change == "bytes-after-authorization" else original_bytes)
+    operation = store.get_operation(**scope, operation_id=prepared["operation_id"])
+    assert operation["stage"] == "ASSET_CLEANUP_PENDING"
+    assert cleanup_progress(operation)["authorized_pending"] == int(change != "unknown-before-authorization")
 
 
 def _prepare(store: AlgorithmSqlStore, *, with_cleanup: bool = False) -> dict:
