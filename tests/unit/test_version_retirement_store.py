@@ -181,24 +181,39 @@ def test_an_expired_but_unresolved_reservation_still_blocks_prepare(store, clock
 def test_reservation_release_requires_keyed_evidence(store, clock):
     reservation = store.reserve(project_id="p", algorithm_id="a", writer="durable",
                                 kind="training_archive", steps=["artifact"], owner="w1")
+    with pytest.raises(PlatformError) as early:
+        store.expire_reservation(project_id="p", reservation_id=reservation["reservation_id"])
+    assert early.value.code == "RESERVATION_NOT_EXPIRED"
     clock.advance(600)
     store.expire_reservation(project_id="p", reservation_id=reservation["reservation_id"])
-    store.reconcile_reservation(project_id="p", reservation_id=reservation["reservation_id"],
-                                owner="reconciler")
+    reconciled = store.reconcile_reservation(
+        project_id="p", reservation_id=reservation["reservation_id"], owner="reconciler",
+    )
+    token = reconciled["token"]
+    assert token != reservation["token"], "reconciliation rotates the token"
     with pytest.raises(PlatformError) as unproven:
         store.release_reservation(
             project_id="p", reservation_id=reservation["reservation_id"], owner="reconciler",
-            evidence={"artifact": "done"},
+            token=token, evidence={"artifact": "done"},
         )
     assert unproven.value.code == "RESERVATION_EVIDENCE_INCOMPLETE"
     with pytest.raises(PlatformError) as wrong_owner:
         store.release_reservation(
             project_id="p", reservation_id=reservation["reservation_id"], owner="intruder",
+            token=token,
             evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
         )
     assert wrong_owner.value.code == "RESERVATION_OWNER_MISMATCH"
+    with pytest.raises(PlatformError) as stale_token:
+        store.release_reservation(
+            project_id="p", reservation_id=reservation["reservation_id"], owner="reconciler",
+            token=reservation["token"],
+            evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
+        )
+    assert stale_token.value.code == "RESERVATION_TOKEN_MISMATCH"
     released = store.release_reservation(
         project_id="p", reservation_id=reservation["reservation_id"], owner="reconciler",
+        token=token,
         evidence={"artifact": {"verdict": "done", "natural_key": "artifact:1"}},
     )
     assert released["state"] == "RELEASED"

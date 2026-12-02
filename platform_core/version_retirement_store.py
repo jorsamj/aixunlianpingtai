@@ -488,41 +488,75 @@ class RetirementStore:
                 raise
 
     def expire_reservation(self, *, project_id: str, reservation_id: str) -> dict[str, Any]:
-        """TTL pass: ACTIVE -> EXPIRED_UNRESOLVED. Never deletes, never releases."""
+        """TTL pass: ACTIVE -> EXPIRED_UNRESOLVED only after the real expiry."""
+        now = self._now()
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE mutation_reservations SET state='EXPIRED_UNRESOLVED', updated_at=?"
-                " WHERE project_id=? AND reservation_id=? AND state='ACTIVE'",
-                (self._now(), str(project_id), str(reservation_id)),
-            )
-            row = connection.execute(
-                "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
-                (str(project_id), str(reservation_id)),
-            ).fetchone()
-            connection.execute("COMMIT")
-        if row is None:
-            raise self._conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
-        return self._public(row)
+            try:
+                row = connection.execute(
+                    "SELECT * FROM mutation_reservations"
+                    " WHERE project_id=? AND reservation_id=?",
+                    (str(project_id), str(reservation_id)),
+                ).fetchone()
+                if row is None:
+                    raise self._conflict(
+                        "RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id),
+                    )
+                if str(row["state"]) != "ACTIVE":
+                    raise self._conflict(
+                        "RESERVATION_NOT_ACTIVE", "只有活动预约可以过期", str(row["state"]),
+                    )
+                if _parse_ts(str(row["expires_at"]), field="expires_at") > _parse_ts(
+                    now, field="clock"
+                ):
+                    raise self._conflict(
+                        "RESERVATION_NOT_EXPIRED", "预约尚未到期，不能标记为未收敛",
+                        str(reservation_id),
+                    )
+                connection.execute(
+                    "UPDATE mutation_reservations SET state='EXPIRED_UNRESOLVED', updated_at=?"
+                    " WHERE project_id=? AND reservation_id=? AND state='ACTIVE'",
+                    (now, str(project_id), str(reservation_id)),
+                )
+                updated = connection.execute(
+                    "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
+                    (str(project_id), str(reservation_id)),
+                ).fetchone()
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return self._public(updated)
 
     def reconcile_reservation(
         self, *, project_id: str, reservation_id: str, owner: str,
     ) -> dict[str, Any]:
+        now = self._now()
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE mutation_reservations SET state='RECONCILING', owner=?, updated_at=?"
-                " WHERE project_id=? AND reservation_id=? AND state='EXPIRED_UNRESOLVED'",
-                (str(owner), self._now(), str(project_id), str(reservation_id)),
-            )
-            row = connection.execute(
-                "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
-                (str(project_id), str(reservation_id)),
-            ).fetchone()
-            connection.execute("COMMIT")
-        if row is None:
-            raise self._conflict("RESERVATION_NOT_FOUND", "写入预约不存在", str(reservation_id))
-        return self._public(row)
+            try:
+                cursor = connection.execute(
+                    "UPDATE mutation_reservations SET state='RECONCILING', owner=?, token=?,"
+                    " updated_at=? WHERE project_id=? AND reservation_id=?"
+                    " AND state='EXPIRED_UNRESOLVED'",
+                    (str(owner), uuid.uuid4().hex, now, str(project_id), str(reservation_id)),
+                )
+                if cursor.rowcount != 1:
+                    raise self._conflict(
+                        "RESERVATION_NOT_EXPIRED", "只有未收敛预约可以进入核对",
+                        str(reservation_id),
+                    )
+                # Reconciliation rotates ownership *and* the token: the previous
+                # worker can no longer release the reservation it lost.
+                updated = connection.execute(
+                    "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
+                    (str(project_id), str(reservation_id)),
+                ).fetchone()
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return self._public(updated)
 
     def release_reservation(
         self, *, project_id: str, reservation_id: str, evidence: Mapping[str, Any],
@@ -547,7 +581,7 @@ class RetirementStore:
                     raise self._conflict(
                         "RESERVATION_OWNER_MISMATCH", "预约由其他 Worker 持有", str(owner),
                     )
-                if token and str(row["token"]) != str(token):
+                if not str(token or "") or str(row["token"]) != str(token):
                     raise self._conflict(
                         "RESERVATION_TOKEN_MISMATCH", "预约令牌不匹配", str(token),
                     )
