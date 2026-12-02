@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-02 · UAT-01 收尾与 UAT-02
+
+- 基线 `81f1042c`，本轮代码候选 `9aa8e47c`。基线 CI 为 145 项成功、1 项跳过。UAT-01 旧文件名及绝对路径必须走已登记资产的资格校验。历史未登记预置兼容限于平台既有母模型目录。Legacy 和 Vue 训练入口使用本机环境和资产可用性事实。
+- UAT-02 沿现有同步、下载需求、外部下载 Task、Worker、ModelArtifact 和 PT 资格链路运转。远端指纹失效或多 PT 无法确定训练角色时暂停版本资格。训练准备分别冻结外部 Weight 身份及摘要、归档 CAS 当前指针。缺失外部训练历史保留为未知，沿用现有 Test 隔离口径。
+- 隔离验证包含真实 SQLite、PostgreSQL 回写、回环下载、现有任务与资产归档、520 条分页和实际训练受理及 TRAINING_PREPARE 合同阶段。远端 API 用 Fake，PT 资格使用测试摘要白名单及结构校验。生产新畅联、真实 PT 加载、GPU、A800 Agent 和生产命名空间仍待各自环境验收，完整 CI 按最终远端 SHA 查询。
+- P0-D 保持 `PARTIAL`，D3/D9 为 `ISOLATED_IMPLEMENTED` 并止于 `ASSET_CLEANUP_PENDING`。正式 PREPARED 的 OSS 共享对象、冻结、缓存和部署引用证据缺口继续保留。HTTP 409、`RETIREMENT_STATE_PRESENT` 和 D12 禁用保持。UAT-03～08、EXT-01、D5–D7、D10/D11 继续保留。
+
 ## 2026-12-02 · P0-D 阶段收口与 UAT-01
 
 - D3/D9 为 `ISOLATED_IMPLEMENTED`。SQLite 和真实隔离 PostgreSQL 已验证至 `ASSET_CLEANUP_PENDING`，正式安全验收仍为 `PARTIAL`。内部执行器未接正式 HTTP 或真实远端。HTTP 409、`RETIREMENT_STATE_PRESENT` 和 D12 禁用保持。
