@@ -1754,6 +1754,27 @@ def restore_source_snapshot(
                 for statement in _cleanup_ddl_statements():
                     connection.execute(statement)
                 connection.execute("DELETE FROM external_algorithm_cleanup")
+            # A historical snapshot can contain a version that has been retired
+            # since it was captured. Re-inserting it would resurrect the stable
+            # identity, which the permanent tombstone forbids.
+            from .algorithm_retirement_bridge import is_version_retired
+
+            resurrected = sorted(
+                str(row.get("id"))
+                for row in normalized["versions"]
+                if is_version_retired(
+                    connection,
+                    project_id=str(project_id),
+                    algorithm_id=str(row.get("algorithm_id") or ""),
+                    version_id=str(row.get("id") or ""),
+                )
+            )
+            if resurrected:
+                raise AlgorithmMigrationError(
+                    "ALGORITHM_ROLLBACK_RETIRED_VERSION_CONFLICT",
+                    "快照包含已退役版本，禁止通过恢复复活",
+                    detail=",".join(resurrected[:5]),
+                )
             _insert_sqlite_rows(connection, "algorithms", normalized["algorithms"])
             _insert_sqlite_rows(connection, "versions", normalized["versions"])
             _insert_sqlite_rows(connection, "analyses", normalized["analyses"])

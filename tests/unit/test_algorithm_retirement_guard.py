@@ -1,6 +1,8 @@
 """F1/F5: the real archive entry honours the gate and the permanent tombstone."""
 from __future__ import annotations
 
+import sqlite3
+
 from pathlib import Path
 
 import pytest
@@ -179,3 +181,34 @@ def test_patch_version_is_refused_after_retirement(tmp_path: Path):
     with pytest.raises(PlatformError) as retired:
         store.patch_version("a", "v5", {"map50": 0.5}, now="2026-12-02T00:10:00+00:00")
     assert retired.value.code == "ALGORITHM_VERSION_RETIRED"
+
+def test_restore_refuses_a_snapshot_that_would_resurrect_a_retired_version(tmp_path: Path):
+    from platform_core.algorithm_migration import (
+        AlgorithmMigrationError,
+        content_digest,
+        export_source_snapshot_v2,
+        restore_source_snapshot,
+    )
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    store = _store(tmp_path)
+    snapshot = export_source_snapshot_v2(store.db_path, store.project_id)
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        upsert_tombstone(
+            connection, project_id=store.project_id, algorithm_id="a",
+            version_id="v5", state="RETIRED", operation_id="op-1",
+            now="2026-12-02T00:00:00+00:00",
+        )
+        connection.commit()
+
+    with pytest.raises(AlgorithmMigrationError) as conflict:
+        restore_source_snapshot(
+            store.db_path, store.project_id, snapshot,
+            assessment={
+                "allowed": True, "blocking": [],
+                "restore_content_digest": content_digest(snapshot),
+            },
+            confirmed=True,
+        )
+    assert conflict.value.code == "ALGORITHM_ROLLBACK_RETIRED_VERSION_CONFLICT"
