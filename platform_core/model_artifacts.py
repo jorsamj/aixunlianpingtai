@@ -39,6 +39,15 @@ def model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
     return bool(active and active[0] == (Path(data_dir).resolve(), project_id, algorithm_id, version_id))
 
 
+def apply_model_delivery_writeback(data_dir, project_id, algorithm_id, version_id, write):
+    if not model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+        raise PlatformError("RESERVATION_REQUIRED", "状态回写需要当前版本预约", version_id, "请通过正式业务入口重试。", 409)
+    _, reservation = _active_model_delivery.get()
+    path = Path(data_dir) / "projects" / project_id / "algorithms.json"
+    store, scope = open_retirement_mutation_store(path)
+    return store.apply_delivery_writeback(**scope, reservation=reservation, write=write)
+
+
 def authorize_model_delivery_effect(data_dir, project_id, algorithm_id, version_id, kind, natural_key, *, request_digest=""):
     if not model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
         raise PlatformError(

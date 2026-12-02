@@ -188,7 +188,7 @@ def unresolved_delivery_effect(natural_key):
     )
 
 
-def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation, *, recovery=False):
+def validate_delivery_lease(row, steps, reservation, now, *, recovery=False):
     def refuse(code, message):
         raise PlatformError(code, message, reservation["reservation_id"], "请核对原预约。", 409)
 
@@ -197,7 +197,7 @@ def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, na
     if row["token"] != reservation["token"] or row["owner"] != reservation["owner"]:
         refuse("RESERVATION_TOKEN_MISMATCH", "预约已被其他 Worker 接管")
     if recovery:
-        if row["state"] != "RECONCILING" or observation is None:
+        if row["state"] != "RECONCILING":
             refuse("RESERVATION_NOT_RECONCILING", "核对只能确认已有发送授权")
     elif row["state"] != "ACTIVE":
         refuse("RESERVATION_NOT_ACTIVE", "预约当前不可发起副作用")
@@ -205,6 +205,15 @@ def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, na
         refuse("RESERVATION_EXPIRED", "预约已过期，须核对原请求")
     if row["algorithm_id"] != reservation["algorithm_id"] or f"version:{reservation['version_id']}" not in steps:
         refuse("RESERVATION_EVIDENCE_SCOPE_MISMATCH", "副作用身份不属于当前预约")
+
+
+def transition_delivery_effect(row, steps, reservation, now, effect_id, kind, natural_key, request_digest, observation, *, recovery=False):
+    def refuse(code, message):
+        raise PlatformError(code, message, reservation["reservation_id"], "请核对原预约。", 409)
+
+    validate_delivery_lease(row, steps, reservation, now, recovery=recovery)
+    if recovery and observation is None:
+        refuse("RESERVATION_EFFECT_MISMATCH", "恢复核对必须提供原请求的观察结果")
     effects = _delivery_effect_log(row)
     if observation is None:
         if effect_id in effects:
@@ -659,6 +668,22 @@ class RetirementStore:
         return self._record_delivery_effect(
             project_id, reservation, effect_id, kind, natural_key, request_digest, observation,
         )
+
+    def apply_delivery_writeback(self, *, project_id, reservation, write):
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM mutation_reservations WHERE project_id=? AND reservation_id=?",
+                    (project_id, reservation["reservation_id"]),
+                ).fetchone()
+                validate_delivery_lease(row, json.loads(row["steps_json"]) if row else [], reservation, self._now())
+                result = write()
+                connection.execute("COMMIT")
+                return result
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
 
     def observe_recovered_delivery_effect(self, *, project_id, reservation, effect_id, kind, natural_key,
                                           request_digest, observation, apply_local):

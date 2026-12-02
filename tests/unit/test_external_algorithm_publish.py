@@ -1347,6 +1347,11 @@ def test_late_remote_create_response_cannot_advance_publication_after_takeover(t
         stamp = "2026-12-02T02:00:00+00:00"
         store.expire_reservation(project_id="p1", reservation_id=pending[0]["reservation_id"])
         store.reconcile_reservation(project_id="p1", reservation_id=pending[0]["reservation_id"], owner="recovery")
+        current = service.repository.publication("p1", "a1", "v1")
+        with pytest.raises(PlatformError) as stale_error:
+            service.repository.patch_publication(current["publication_key"], status="FAILED", last_error="late error")
+        assert stale_error.value.code == "RESERVATION_TOKEN_MISMATCH"
+        assert service.repository.publication("p1", "a1", "v1") == current
         return response
 
     monkeypatch.setattr(FakePublishingClient, "create_algorithm_version", create_and_take_over)

@@ -48,6 +48,7 @@ from .model_artifacts import (
     model_delivery_is_reserved,
     model_delivery_reservation,
     authorize_model_delivery_effect,
+    apply_model_delivery_writeback,
     conversion_completion_rank,
 )
 from .external_algorithm_platform import (
@@ -703,6 +704,17 @@ class ExternalPublicationRepository:
         with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
             yield reservation
 
+    @contextmanager
+    def publication_reconciliation(self, project_id: str, algorithm_id: str, version_id: str):
+        if self.publication(project_id, algorithm_id, version_id) is None:
+            yield
+            return
+        with self.publication_delivery(project_id, algorithm_id, version_id) as reservation:
+            yield
+            self._complete_publication_reservation(
+                project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
+            )
+
     def _complete_publication_reservation(
         self, project_id: str, algorithm_id: str, version_id: str, reservation, provider: str,
     ) -> None:
@@ -727,16 +739,26 @@ class ExternalPublicationRepository:
 
     def _refuse_retired_publication_key(self, publication_key: str) -> None:
         """Resolve a publication's version and refuse a retired identity."""
+        owner = self._publication_scope(publication_key)
+        if owner is not None:
+            self._refuse_retired_version(*owner)
+
+    def _publication_scope(self, publication_key: str):
         with closing(self._connect()) as database:
             owner = database.execute(
                 "SELECT project_id, algorithm_id, version_id "
                 "FROM external_version_publications WHERE publication_key=?",
                 (str(publication_key),),
             ).fetchone()
-        if owner is not None:
-            self._refuse_retired_version(
-                owner["project_id"], owner["algorithm_id"], owner["version_id"],
-            )
+        return tuple(owner) if owner is not None else None
+
+    def _apply_publication_writeback(self, publication_key, write):
+        scope = self._publication_scope(publication_key)
+        if scope is not None:
+            if model_delivery_is_reserved(self.root.parent, *scope):
+                return apply_model_delivery_writeback(self.root.parent, *scope, write)
+            self._refuse_retired_version(*scope)
+        return write()
 
     def ensure_publication(
         self,
@@ -940,12 +962,16 @@ class ExternalPublicationRepository:
         if not values:
             raise ValueError("no publication changes")
         sql = "UPDATE external_version_publications SET " + ", ".join(f"{key} = ?" for key in values) + " WHERE publication_key = ?"
-        with closing(self._connect()) as database:
-            database.execute(sql, (*values.values(), publication_key))
-            row = database.execute("SELECT * FROM external_version_publications WHERE publication_key = ?", (publication_key,)).fetchone()
-        if not row:
-            raise KeyError(publication_key)
-        return dict(row)
+
+        def write():
+            with closing(self._connect()) as database:
+                database.execute(sql, (*values.values(), publication_key))
+                row = database.execute("SELECT * FROM external_version_publications WHERE publication_key = ?", (publication_key,)).fetchone()
+            if row is None:
+                raise KeyError(publication_key)
+            return dict(row)
+
+        return self._apply_publication_writeback(publication_key, write)
 
     def legacy_artifact(self, artifact_id: str) -> Dict[str, Any] | None:
         with closing(self._connect()) as database:
@@ -1097,15 +1123,16 @@ class ExternalPublicationRepository:
             + ", ".join(f"{key} = ?" for key in values)
             + " WHERE provider = ? AND artifact_id = ?"
         )
-        with closing(self._connect()) as database:
-            database.execute(
-                sql,
-                (*values.values(), self._provider(provider), str(artifact_id)),
-            )
         row = self.artifact_publication(artifact_id, provider=provider)
         if row is None:
             raise KeyError(artifact_id)
-        return row
+
+        def write():
+            with closing(self._connect()) as database:
+                database.execute(sql, (*values.values(), self._provider(provider), str(artifact_id)))
+            return self.artifact_publication(artifact_id, provider=provider)
+
+        return self._apply_publication_writeback(row["publication_key"], write)
 
     def confirm_weight_publication(self, artifact_id, weight_id, payload, observation, *, previous_artifact_ids=()):
         """Commit one active owner only after remote readback; retain historical receipts."""
@@ -1116,8 +1143,13 @@ class ExternalPublicationRepository:
                 (PROVIDER_CHANGLIAN, str(artifact_id)),
             ).fetchone()
         if owner_row is not None:
-            # A late weight confirmation must not touch a retired version.
-            self._refuse_retired_publication_key(owner_row["publication_key"])
+            return self._apply_publication_writeback(
+                owner_row["publication_key"],
+                lambda: self._write_confirmed_weight(artifact_id, weight_id, payload, observation, previous_artifact_ids),
+            )
+        raise KeyError(artifact_id)
+
+    def _write_confirmed_weight(self, artifact_id, weight_id, payload, observation, previous_artifact_ids):
         with closing(self._connect()) as database:
             database.execute("BEGIN IMMEDIATE")
             current=database.execute("SELECT * FROM external_artifact_publications WHERE provider=? AND artifact_id=? AND active=1",
@@ -4098,7 +4130,7 @@ class ExternalAlgorithmPublishService:
         """
         with model_delivery_version_fence(
             self.data_dir, project_id, algorithm_id, version_id,
-        ):
+        ), self.repository.publication_reconciliation(project_id, algorithm_id, version_id):
             algorithm, version = self._algorithm_version(
                 project_id, algorithm_id, version_id,
             )

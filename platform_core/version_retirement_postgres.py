@@ -40,6 +40,7 @@ from .version_retirement_store import (
     reservation_business_steps,
     reservation_evidence,
     transition_delivery_effect,
+    validate_delivery_lease,
     unresolved_delivery_effect,
     valid_retry_recovery,
     valid_stage_evidence,
@@ -489,6 +490,16 @@ class PostgresRetirementStore:
 
     def record_delivery_effect(self, *, reservation, effect_id, kind, natural_key, request_digest="", observation=None):
         return self._record_delivery_effect(reservation, effect_id, kind, natural_key, request_digest, observation)
+
+    def apply_delivery_writeback(self, *, reservation, write):
+        with self._write() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.mutation_reservations WHERE project_id=%s AND reservation_id=%s FOR UPDATE",
+                (self.project_id, reservation["reservation_id"]),
+            )
+            row = cursor.fetchone()
+            validate_delivery_lease(row, row["steps"] if row else [], reservation, self._now())
+            return write()
 
     def observe_recovered_delivery_effect(self, *, reservation, effect_id, kind, natural_key,
                                           request_digest, observation, apply_local):
