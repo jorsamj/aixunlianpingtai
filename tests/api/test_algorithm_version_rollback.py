@@ -151,6 +151,7 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
     from platform_core.external_weight_download import cache_root, content_identity
     from platform_core.model_artifacts import ModelArtifactRepository
+    from platform_core.task_runtime import TaskKind, TaskRecord
 
     project_id, _ = seeded_project
     algorithm_id = _create_algorithm(client, project_id)["id"]
@@ -192,6 +193,15 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
         "version_id":"other-version", "artifact_kind":"original", "target":"original", "file_name":"weight.onnx",
         "source_path":cache_file.relative_to(app_module.DATA_DIR).as_posix(), "sha256":digest, "size_bytes":len(cache_bytes),
     })
+    task_artifacts = app_module.shared_task_artifacts()
+    task_artifacts.atomic_write_json("unfrozen-cache-reference", "request.json", {
+        "algorithm_asset_id":algorithm_id, "base_model_reference":str(cache_file),
+        "base_model_sha256":digest, "base_model_size_bytes":len(cache_bytes),
+    })
+    app_module.shared_task_repository().create(
+        TaskRecord.new("unfrozen-cache-reference", project_id, TaskKind.TRAINING, "request.json", "fixture"),
+        artifacts=task_artifacts,
+    )
 
     base = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}"
     preflight = client.get(base + "/version-retirement/preflight", params={"action":"delete_version", "mode":"confirmed",
@@ -206,6 +216,7 @@ def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_bl
     assert {row["version_id"] for row in references if "version_id" in row} == {"v3","v5"}
     assert {"kind":"CROSS_PROJECT_ARTIFACT", "count":1} in references
     assert {"kind":"DOWNLOAD_LOCK_PRESENT", "count":1} in references
+    assert not any(row.get("kind") == "FROZEN_TRAINING_CACHE" for row in references)
     assert other_project not in preflight.text and "other-cache-artifact" not in preflight.text
     assert cache_file.read_bytes() == cache_bytes and lock.read_text(encoding="utf-8") == "fixture-held-lock"
     assert client.delete(base + "/versions/v3").status_code == 409

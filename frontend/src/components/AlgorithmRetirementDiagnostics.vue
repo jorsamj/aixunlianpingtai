@@ -83,6 +83,7 @@ onMounted(() => { void refreshPlan(); void refreshStatus(); });
           <template v-for="item in plan.cache_references" :key="item.kind">
             <li v-if="item.kind === 'CROSS_PROJECT_ARTIFACT'">跨项目制品引用 {{ item.count }}</li>
             <li v-else-if="item.kind === 'DOWNLOAD_LOCK_PRESENT'">已发现下载锁 {{ item.count }}</li>
+            <li v-else-if="item.kind === 'FROZEN_TRAINING_CACHE'">本项目冻结训练缓存引用 {{ item.count }}</li>
           </template>
         </ul>
         <p v-if="plan.preflight_passed">预检已通过</p>

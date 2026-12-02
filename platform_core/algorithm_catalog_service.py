@@ -541,23 +541,40 @@ class AlgorithmCatalogService:
     def version_retirement_preflight(self, project_id: str, algorithm_id: str, **selection):
         """Collect known formal evidence and retain explicit blockers for missing owners."""
         from .algorithm_repository import open_retirement_mutation_store
+        from .external_weight_download import download_lock_location
+        from .task_runtime.payload_publications import EVIDENCE_REF, VERSION_REF
+        from .training_tasks import _training_input_freeze_digest
         from .version_retirement_preflight import PartialReferences, PreflightDependencies, retirement_preflight
         from .version_retirement_store import utc_now
 
         self.dependencies.authorize_business_file_project(project_id)
         catalog = self.dependencies.repository(project_id)
         store, scope = open_retirement_mutation_store(self.dependencies.algorithms_file(project_id), read_only=True)
-        artifacts = ModelArtifactRepository(self.dependencies.data_dir(), read_only=True)
-        publications = ExternalPublicationRepository(self.dependencies.data_dir(), read_only=True)
+        data_dir = self.dependencies.data_dir().resolve()
+        artifacts = ModelArtifactRepository(data_dir, read_only=True)
+        publications = ExternalPublicationRepository(data_dir, read_only=True)
+        cache_root = data_dir / "external_weight_downloads"
 
         def incomplete(_pid, aid):
             operation = store.active_operation(**scope, algorithm_id=aid)
             return [operation] if operation else []
 
-        def frozen(pid, version):
-            artifacts = self.dependencies.task_artifacts()
+        def cache_path(raw):
+            if not isinstance(raw, str) or not raw.strip():
+                return None
+            try:
+                target = (data_dir / raw).resolve()
+            except (OSError, ValueError, RuntimeError):
+                return None
+            return target if cache_root in target.parents else None
+
+        def frozen_scan(pid, version):
+            task_artifacts = self.dependencies.task_artifacts()
             repository = self.dependencies.task_repository()
             references, unknown = [], []
+            frozen_cache_count = 0
+            target_paths = {cache_path(weight.get("local_path")) for weight in version.get("external_weights") or []}
+            target_paths.discard(None)
             cursor = None
             statuses = (*_ACTIVE_VERSION_REFERENCE_STATUSES, TaskStatus.BLOCKED_BY_ENVIRONMENT,
                         TaskStatus.BLOCKED_BY_HARDWARE, TaskStatus.AWAITING_CONFIRMATION)
@@ -565,9 +582,13 @@ class AlgorithmCatalogService:
                 page = repository.list(project_id=pid, kinds=(TaskKind.TRAINING,), statuses=statuses,
                                        limit=100, cursor=cursor)
                 for task in page.items:
-                    immutable = task.payload_ref.startswith("payload-versions/")
-                    payload = (artifacts.read_payload_version(task.task_id, task.payload_ref).data if immutable
-                               else artifacts.read_json(task.task_id, task.payload_ref, default=None))
+                    immutable = VERSION_REF.fullmatch(str(task.payload_ref)) is not None
+                    try:
+                        payload = (task_artifacts.read_payload_version(task.task_id, task.payload_ref).data if immutable
+                                   else task_artifacts.read_json(task.task_id, task.payload_ref, default=None))
+                    except (OSError, ValueError):
+                        unknown.append(task.task_id)
+                        continue
                     if not isinstance(payload, Mapping):
                         unknown.append(task.task_id)
                         continue
@@ -578,12 +599,37 @@ class AlgorithmCatalogService:
                         references.append({"id":task.task_id, "kind":"FROZEN_TRAINING" if immutable else "LEGACY_TRAINING"})
                     elif not immutable or not source or (source == algorithm_id and not versions):
                         unknown.append(task.task_id)
+                    if immutable and target_paths and cache_path(payload.get("base_model_reference")) in target_paths:
+                        ref = str(payload.get("input_freeze_ref") or "")
+                        try:
+                            contract = task_artifacts.read_json(task.task_id, ref) if EVIDENCE_REF.fullmatch(ref) else None
+                            labels = contract.get("label_contract") if isinstance(contract, Mapping) else None
+                            size = payload.get("base_model_size_bytes")
+                            if (isinstance(labels, Mapping)
+                                    and _training_input_freeze_digest(contract) == contract.get("input_freeze_id") == payload.get("input_freeze_id")
+                                    and re.fullmatch(r"[0-9a-f]{64}", str(payload.get("base_model_sha256") or ""))
+                                    and type(size) is int and size > 0
+                                    and all(labels.get(field) == payload.get(field) for field in
+                                            ("base_version_id", "base_model_reference", "base_model_sha256", "base_model_size_bytes"))):
+                                frozen_cache_count += 1
+                        except (OSError, ValueError):
+                            # No positive cache claim from unreadable or corrupt evidence.
+                            pass
                 cursor = page.next_cursor
                 if not cursor:
                     break
-            if unknown:
-                return PartialReferences(references, "冻结训练请求身份无法完整核对：" + ",".join(unknown[:5]))
-            return references
+            reference_evidence = (PartialReferences(references, "冻结训练请求身份无法完整核对：" + ",".join(unknown[:5]))
+                                  if unknown else references)
+            return reference_evidence, frozen_cache_count
+
+        # Both probes inspect the same Task rows and immutable documents in this request.
+        frozen_evidence = {}
+
+        def training_references(pid, version):
+            key = (pid, str(version["id"]))
+            if key not in frozen_evidence:
+                frozen_evidence[key] = frozen_scan(pid, version)
+            return frozen_evidence[key]
 
         def objects(artifact):
             key = str(artifact.get("object_key") or "")
@@ -592,17 +638,11 @@ class AlgorithmCatalogService:
             return PartialReferences(observations, "制品仓库无法证明跨存储别名、发布和线上部署的完整对象引用")
 
         def cache(pid, version):
-            from .external_weight_download import download_lock_location
-
-            data_dir = self.dependencies.data_dir().resolve()
-            root = data_dir / "external_weight_downloads"
             paths, locks = set(), set()
             for weight in version.get("external_weights") or []:
-                raw = str(weight.get("local_path") or "")
-                if not raw:
-                    continue
-                target = (data_dir / raw).resolve()
-                if target.is_relative_to(root):
+                raw = weight.get("local_path")
+                target = cache_path(raw)
+                if target is not None:
                     relative = target.relative_to(data_dir)
                     paths.update((raw, str(target), target.as_posix(), str(relative), relative.as_posix()))
                     lock = download_lock_location(data_dir=data_dir, weight=weight, downloaded_path=target)
@@ -611,13 +651,17 @@ class AlgorithmCatalogService:
             observations = artifacts.retirement_cache_candidates(pid, sorted(paths))
             if locks:
                 observations.append({"kind":"DOWNLOAD_LOCK_PRESENT", "count":len(locks)})
-            return PartialReferences(observations, "下载缓存仍缺跨项目 Weight、冻结快照及传输的完整引用证明")
+            _, frozen_cache_count = training_references(pid, version)
+            if frozen_cache_count:
+                observations.append({"kind":"FROZEN_TRAINING_CACHE", "count":frozen_cache_count})
+            return PartialReferences(observations, "下载缓存仍缺跨项目 Weight、跨项目及历史冻结快照和传输的完整引用证明")
 
         sources = PreflightDependencies(
             read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=artifacts.retirement_version_artifacts,
             active_references=lambda algorithm, version: self._algorithm_version_active_references(project_id, algorithm, version),
             read_publication=publications.publication, now=utc_now,
-            list_incomplete_retirements=incomplete, list_frozen_task_references=frozen,
+            list_incomplete_retirements=incomplete,
+            list_frozen_task_references=lambda pid, version:training_references(pid, version)[0],
             list_object_references=objects, list_cache_references=cache,
             read_algorithm_revision=lambda _pid, aid: catalog.algorithm_revision(aid),
             read_reservation_watermark=lambda _pid, aid: store.reservation_watermark(**scope, algorithm_id=aid),

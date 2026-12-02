@@ -3066,6 +3066,17 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         assert frozen["base_model_sha256"] == digest
         assert frozen["base_model_reference"] == ready["version"]["pretrained_model_path"]
         assert frozen["base_selection_reason"] == "latest_external_pretrained_version"
+        if not after_retirement:
+            cache_report = client.get(
+                f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight",
+                params={"action":"delete_version", "mode":"confirmed", "retirement_version_id":"imported-latest",
+                        "expected_current_version_id":"published-older"},
+            )
+            assert cache_report.status_code == 200, cache_report.text
+            retirement = cache_report.json()
+            assert {"kind":"FROZEN_TRAINING_CACHE", "count":1} in retirement["cache_references"]
+            assert retirement["cache_reference_state"] == "UNKNOWN"
+            assert "VERSION_FROZEN_BY_TASK" in {item["code"] for item in retirement["blockers"]}
         history = frozen["history_admission"]
         assert not history["parent_task_ids"]
         assert history["historical_independence"] == "assumed_unseen"
