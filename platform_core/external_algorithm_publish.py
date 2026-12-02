@@ -9,7 +9,8 @@ import re
 import sqlite3
 import threading
 import requests
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Literal, Mapping, Optional
@@ -341,6 +342,7 @@ class ExternalPublicationRepository:
         self.config_path = self.root / "config.json"
         self.db_path = self.root / "publications.sqlite3"
         self.lock = FileLock(str(self.root / ".config.lock"), timeout=30)
+        self._active_delivery = ContextVar("active_external_publication_delivery", default=None)
         with closing(self._connect()) as database:
             database.executescript(_SCHEMA)
             self._migrate_schema(database)
@@ -688,7 +690,9 @@ class ExternalPublicationRepository:
 
         return PostgresRetirementStore(repository), {}
 
-    def _reserve_publication(self, project_id: str, algorithm_id: str):
+    def _reserve_publication(
+        self, project_id: str, algorithm_id: str, version_id: str, *, delivery: bool = False,
+    ):
         """Trusted reservation before the publication write.
 
         Returns ``None`` when the project has no authority database (the
@@ -698,17 +702,37 @@ class ExternalPublicationRepository:
         """
         store, scope = self._retirement_store(project_id)
         if store is None:
+            if delivery:
+                raise PlatformError(
+                    "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法建立发布预约",
+                    project_id, "请恢复算法目录后重试。", 503,
+                )
             return None
         return store.reserve(
-            **scope, algorithm_id=str(algorithm_id),
-            writer="publication", kind="publication",
-            steps=["publication"], owner="publisher",
+            **scope, algorithm_id=str(algorithm_id), version_id=str(version_id),
+            writer="publication", kind="publication_delivery" if delivery else "publication",
+            steps=["publication", f"version:{version_id}"], owner="publisher",
+            ttl_seconds=3600 if delivery else 60,
         )
 
+    @contextmanager
+    def publication_delivery(self, project_id: str, algorithm_id: str, version_id: str):
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
+        reservation = self._reserve_publication(project_id, algorithm_id, version_id, delivery=True)
+        marker = self._active_delivery.set((project_id, algorithm_id, version_id) if reservation else None)
+        try:
+            yield reservation
+        finally:
+            # The reservation is durable. An exception cannot clear the block.
+            self._active_delivery.reset(marker)
+
     def _complete_publication_reservation(
-        self, project_id: str, reservation, publication_key: str,
+        self, project_id: str, algorithm_id: str, version_id: str, reservation, provider: str,
     ) -> None:
         if not reservation:
+            return
+        publication = self.publication(project_id, algorithm_id, version_id, provider=provider)
+        if not publication or reservation["algorithm_id"] != algorithm_id:
             return
         store, scope = self._retirement_store(project_id)
         if store is None:
@@ -716,15 +740,15 @@ class ExternalPublicationRepository:
                 "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
                 str(project_id), "请恢复算法目录后核对预约。", 503,
             )
+        proof = {
+            "verdict": "done", "natural_key": str(publication["publication_key"]),
+            "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+        }
         store.complete_reservation(
             **scope,
             reservation_id=str(reservation["reservation_id"]),
             token=str(reservation["token"]),
-            evidence={
-                "publication": {
-                    "verdict": "done", "natural_key": str(publication_key),
-                }
-            },
+            evidence={"publication": proof, f"version:{version_id}": proof},
         )
 
     def _refuse_retired_publication_key(self, publication_key: str) -> None:
@@ -760,7 +784,8 @@ class ExternalPublicationRepository:
         )
         # The trusted reservation is taken before the write, so an in-flight
         # retirement (PREPARED gate) refuses the publish instead of racing it.
-        reservation = self._reserve_publication(project_id, algorithm_id)
+        delivery = self._active_delivery.get() == (project_id, algorithm_id, version_id)
+        reservation = None if delivery else self._reserve_publication(project_id, algorithm_id, version_id)
         stamp = utc_now()
         legacy_remote_id = (
             str(version.get("external_algo_version_id") or "").strip()
@@ -791,11 +816,10 @@ class ExternalPublicationRepository:
                     str(version.get("version_no") or ""), legacy_remote_id, legacy_status, stamp, stamp,
                 ),
             )
-        self._complete_publication_reservation(project_id, reservation, key)
         current = self.publication(project_id, algorithm_id, version_id, provider=provider_id) or {}
         canonical_remote_id = str(current.get("external_algo_version_id") or "").strip()
         if legacy_remote_id and canonical_remote_id and legacy_remote_id != canonical_remote_id:
-            return self.patch_publication(
+            current = self.patch_publication(
                 str(current["publication_key"]),
                 status="UNKNOWN",
                 last_error=(
@@ -803,13 +827,15 @@ class ExternalPublicationRepository:
                     f"{legacy_remote_id}; external_version_publications.external_algo_version_id={canonical_remote_id}"
                 ),
             )
-        if legacy_remote_id and not canonical_remote_id:
-            return self.patch_publication(
+        elif legacy_remote_id and not canonical_remote_id:
+            current = self.patch_publication(
                 str(current["publication_key"]),
                 external_algo_version_id=legacy_remote_id,
                 status=legacy_status,
                 last_error="",
             )
+        if current.get("publication_key") == key:
+            self._complete_publication_reservation(project_id, algorithm_id, version_id, reservation, provider_id)
         return current
 
     def delete_version(
@@ -3384,6 +3410,46 @@ class ExternalAlgorithmPublishService:
             )
 
         self._assert_publish_transport_ready()
+        with self.repository.publication_delivery(project_id, algorithm_id, version_id) as reservation:
+            result = self._publish_reserved(
+                project_id, algorithm_id, version_id, algorithm, version,
+                automatic=automatic, request_id=request_id,
+            )
+            publication = self.repository.publication(project_id, algorithm_id, version_id)
+            if publication and (
+                result.get("reason") == "retry_not_due"
+                or self._has_confirmed_delivery(publication)
+            ):
+                self.repository._complete_publication_reservation(
+                    project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
+                )
+            return result
+
+    def _has_confirmed_delivery(self, publication: Mapping[str, Any]) -> bool:
+        external_id = str(publication.get("external_algo_version_id") or "")
+        if publication.get("status") != "PUBLISHED" or not external_id:
+            return False
+        for artifact in self._publication_artifacts(str(publication["publication_key"])):
+            if (
+                _artifact_target_identity(artifact.get("target")) == "training"
+                and artifact.get("sync_status") == "SYNCED"
+                and artifact.get("storage_status") == "UPLOADED"
+                and artifact.get("external_weight_id")
+                and all(artifact.get(key) == publication.get(key) for key in ("project_id", "algorithm_id", "version_id"))
+            ):
+                try:
+                    payload = json.loads(str(artifact.get("synced_payload_json") or "{}"))
+                except ValueError:
+                    continue
+                if isinstance(payload, dict) and payload.get("algoVersionId") == external_id and payload.get("filePath") == artifact.get("public_url"):
+                    return True
+        return False
+
+    def _publish_reserved(
+        self, project_id: str, algorithm_id: str, version_id: str,
+        algorithm: Mapping[str, Any], version: Mapping[str, Any], *,
+        automatic: bool, request_id: str,
+    ) -> Dict[str, Any]:
         publication = self._version_publication(
             project_id, algorithm, version, create=True,
         ) or {}

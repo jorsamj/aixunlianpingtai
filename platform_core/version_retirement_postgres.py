@@ -412,6 +412,7 @@ class PostgresRetirementStore:
         steps: Sequence[str],
         ttl_seconds: int = DEFAULT_LEASE_SECONDS,
         owner: str = "",
+        version_id: str = "",
     ) -> dict[str, Any]:
         declared = [str(step) for step in steps if str(step or "").strip()]
         if not declared:
@@ -434,6 +435,14 @@ class PostgresRetirementStore:
                     "RETIREMENT_IN_PROGRESS", "算法正在退役，禁止新的写入预约",
                     f"{gate['operation_id']}:{gate['gate_state']}",
                 )
+            if version_id:
+                cursor.execute(
+                    "SELECT 1 FROM w5_algorithm.version_retirement_tombstones "
+                    "WHERE project_id=%s AND algorithm_id=%s AND version_id=%s",
+                    (self.project_id, str(algorithm_id), str(version_id)),
+                )
+                if cursor.fetchone() is not None:
+                    raise _conflict("ALGORITHM_VERSION_RETIRED", "算法版本已退役", version_id)
             cursor.execute(
                 "INSERT INTO w5_algorithm.mutation_reservations("
                 "reservation_id,project_id,algorithm_id,writer,kind,owner,token,state,"

@@ -1260,7 +1260,10 @@ def test_legacy_publish_storage_cannot_overwrite_canonical_model_asset_storage(t
     assert canonical["storage_source_id"] == "archive_local"
 
 
-def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Path):
+def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Path, monkeypatch):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.version_retirement_store import RetirementStore
+
     FakePublishingClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -1268,7 +1271,17 @@ def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Pat
     _seed_conversion(tmp_path)
     service = _service(tmp_path, memory)
 
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    store = RetirementStore(catalog.db_path)
+    create_version = FakePublishingClient.create_algorithm_version
+    def check_reservation(client, payload):
+        rows = store.reservation_list(project_id="p1", algorithm_id="a1")
+        assert len(rows) == 1 and rows[0]["state"] == "ACTIVE"
+        return create_version(client, payload)
+
+    monkeypatch.setattr(FakePublishingClient, "create_algorithm_version", check_reservation)
     result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert [row["state"] for row in store.reservation_list(project_id="p1", algorithm_id="a1")] == ["RELEASED"]
 
     assert result["ok"] is True
     assert result["publication"]["status"] == "PUBLISHED"
@@ -2375,6 +2388,9 @@ def test_multi_analysis_version_recovery_matches_analysis_identity(tmp_path: Pat
 
 
 def test_multi_analysis_timeout_does_not_recover_version_without_analysis_identity(tmp_path: Path):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.version_retirement_store import RetirementStore
+
     AmbiguousAnalysisRecoveringClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -2401,6 +2417,9 @@ def test_multi_analysis_timeout_does_not_recover_version_without_analysis_identi
     publication = service.repository.publication("p1", "a1", "v1")
     assert publication["status"] == "UNKNOWN"
     assert publication["external_algo_version_id"] == ""
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    rows = RetirementStore(catalog.db_path).reservation_list(project_id="p1", algorithm_id="a1")
+    assert len(rows) == 1 and rows[0]["state"] == "ACTIVE"
 
 
 

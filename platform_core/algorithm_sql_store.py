@@ -1712,8 +1712,11 @@ class AlgorithmSqlStore:
                 " WHERE project_id=? AND algorithm_id=? LIMIT 1",
                 (self.project_id, str(algorithm_id)),
             ).fetchone()
-        except sqlite3.OperationalError:
-            return
+        except sqlite3.OperationalError as error:
+            raise PlatformError(
+                "RETIREMENT_AUTHORITY_UNAVAILABLE", "无法读取权威退役状态",
+                str(self.project_id), "请恢复算法目录后重试。", 503,
+            ) from error
         if row is not None:
             raise PlatformError(
                 "ALGORITHM_IDENTITY_RETIRED",

@@ -245,15 +245,12 @@ def set_tombstone_state(
 def read_tombstone(
     connection: sqlite3.Connection, *, project_id: str, algorithm_id: str, version_id: str,
 ) -> dict[str, Any] | None:
-    try:
-        cursor = connection.execute(
-            "SELECT * FROM version_retirement_tombstones "
-            "WHERE project_id=? AND algorithm_id=? AND version_id=?",
-            (str(project_id), str(algorithm_id), str(version_id)),
-        )
-        row = cursor.fetchone()
-    except sqlite3.OperationalError:
-        return None
+    cursor = connection.execute(
+        "SELECT * FROM version_retirement_tombstones "
+        "WHERE project_id=? AND algorithm_id=? AND version_id=?",
+        (str(project_id), str(algorithm_id), str(version_id)),
+    )
+    row = cursor.fetchone()
     if row is None:
         return None
     if isinstance(row, sqlite3.Row):
@@ -483,7 +480,7 @@ class RetirementStore:
     def reserve(
         self, *, project_id: str, algorithm_id: str, writer: str, kind: str,
         steps: Sequence[str] = (), ttl_seconds: int = DEFAULT_LEASE_SECONDS,
-        owner: str = "",
+        owner: str = "", version_id: str = "",
     ) -> dict[str, Any]:
         if not list(steps):
             raise self._conflict(
@@ -503,6 +500,10 @@ class RetirementStore:
                         "RETIREMENT_IN_PROGRESS", "算法正在退役，禁止新的写入预约",
                         f"{gate['operation_id']}:{gate['gate_state']}",
                     )
+                if version_id and read_tombstone(
+                    connection, project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+                ) is not None:
+                    raise self._conflict("ALGORITHM_VERSION_RETIRED", "算法版本已退役", version_id)
                 reservation_id = uuid.uuid4().hex
                 now = self._now()
                 connection.execute(
