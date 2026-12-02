@@ -6,6 +6,8 @@ test('external retirement previews both operations and shows original CAS confli
   const catalog = {id:'a',name:'算法 A',source_type:'EXTERNAL',provider_type:'CHANG_LIAN',current_version_id:'v5'};
   const project_id = 'p', algorithm_id = 'a';
   const requests: string[] = [];
+  const receiptQueries: string[] = [];
+  let completed = false;
   await page.route('**/app/**', route => {
     const asset = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
     return route.fulfill({path:resolve('../static/vue-app', asset),
@@ -33,10 +35,13 @@ test('external retirement previews both operations and shows original CAS confli
         preflight_passed:false,active_references:[],shared_object_evidence:[],exclusive_object_evidence:[],
         unknown_object_evidence:[{}],blockers:[{code:'DEPLOYMENT_REFERENCE_UNAVAILABLE',message:'部署引用查询失败'}],warnings:[]}});
     }
-    if (pathname === base + '/a/version-retirement/status') return route.fulfill({json:{project_id,algorithm_id,execution_enabled:false,
-      operation:{operation_id:'op-retire',stage:'REMOTE_RETIRED_LOCAL_CONFLICT',retirement_version_id:'v5',
-        target_version_id:'v4',local_cas_conflict:true,expected_current_version_id:'v5',current_version_id:'v5',
-        expected_algorithm_revision:7,algorithm_revision:8}}});
+    if (pathname === base + '/a/version-retirement/status') {
+      receiptQueries.push(searchParams.toString());
+      return route.fulfill({json:{project_id,algorithm_id,execution_enabled:false,
+        operation:{operation_id:'op-retire',stage:completed ? 'COMPLETED' : 'REMOTE_RETIRED_LOCAL_CONFLICT',retirement_version_id:'v5',
+          target_version_id:'v4',local_cas_conflict:!completed,expected_current_version_id:'v5',current_version_id:'v5',
+          expected_algorithm_revision:7,algorithm_revision:8}}});
+    }
     return route.fulfill({json:{ok:true,items:[]}});
   });
   // The Legacy version row links to this same diagnostic surface.
@@ -53,4 +58,9 @@ test('external retirement previews both operations and shows original CAS confli
   await expect(dialog.getByText('待退役 v5 · 已查制品 1',{exact:true})).toBeVisible();
   await expect(dialog.getByRole('button',{name:'执行退役'})).toHaveCount(0);
   expect(requests).toEqual(['delete_version', 'rollback']);
+  completed = true;
+  await page.reload();
+  await expect(dialog.getByText('op-retire · 完成',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'查询退役状态'}).click();
+  await expect.poll(() => receiptQueries).toEqual(['include_latest=true','include_latest=true','operation_id=op-retire']);
 });

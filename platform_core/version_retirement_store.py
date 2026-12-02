@@ -1354,6 +1354,16 @@ class RetirementStore:
             ).fetchone()
         return self._public(row) if row else None
 
+    def latest_operation(self, *, project_id: str, algorithm_id: str) -> dict[str, Any] | None:
+        """Return the unresolved operation, or the most recent retained receipt."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM version_retirements WHERE project_id=? AND algorithm_id=?"
+                " ORDER BY stage IN ('COMPLETED','CANCELLED'), created_at DESC, operation_id DESC LIMIT 1",
+                (str(project_id), str(algorithm_id)),
+            ).fetchone()
+        return self._public(row) if row else None
+
     def expired_execution_operations(self, *, project_id: str, limit: int = 20, cleanup: bool = False):
         stages = RECOVERABLE_EXECUTION_STAGES if cleanup else RECOVERABLE_EXECUTION_STAGES[:-2]
         placeholders = ",".join("?" for _ in stages)

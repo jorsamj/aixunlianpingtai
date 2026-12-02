@@ -498,6 +498,9 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path):
     finished = execute_isolated_retirement_cleanup(retirement, {}, operation_id="svc-op", owner="successor",
                                                     token=next_token, asset_owner=assets)
     assert finished["stage"] == "COMPLETED"
+    assert retirement.active_operation(algorithm_id="a1") is None
+    assert retirement.latest_operation(algorithm_id="a1") == finished
+    assert retirement.latest_operation(algorithm_id="unrelated") is None
     assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
     assert (assets.root / "shared-cache-file").is_file()
     assert (assets.root / "historical-evidence").is_file()

@@ -668,7 +668,8 @@ class AlgorithmCatalogService:
         )
         return retirement_preflight(dependencies=sources, project_id=project_id, algorithm_id=algorithm_id, **selection)
 
-    def version_retirement_status(self, project_id: str, algorithm_id: str, operation_id: str = ""):
+    def version_retirement_status(self, project_id: str, algorithm_id: str, operation_id: str = "", *,
+                                  include_latest: bool = False):
         """Read persisted operation status without exposing tokens or invoking an executor."""
         from .algorithm_repository import open_retirement_mutation_store
 
@@ -687,6 +688,8 @@ class AlgorithmCatalogService:
                 operation = None
             if not operation or operation["algorithm_id"] != algorithm_id:
                 raise HTTPException(status_code=404, detail="退役操作不存在")
+        elif include_latest:
+            operation = store.latest_operation(**scope, algorithm_id=algorithm_id)
         else:
             operation = store.active_operation(**scope, algorithm_id=algorithm_id)
 

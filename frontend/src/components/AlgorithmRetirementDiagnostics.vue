@@ -41,7 +41,7 @@ function check(identity:Identity, enabled:boolean) {
 }
 function refreshStatus() {
   const id = diagnosis.value?.operation?.operation_id;
-  const query = id ? '?' + new URLSearchParams({operation_id:id}) : '';
+  const query = '?' + new URLSearchParams(id ? {operation_id:id} : {include_latest:'true'});
   return reads.run('status', signal => request<Diagnosis>(base + '/status' + query, {signal}), value => {
     check(value, value.execution_enabled);
     diagnosis.value = value;

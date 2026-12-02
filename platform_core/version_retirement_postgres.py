@@ -231,6 +231,17 @@ class PostgresRetirementStore:
             row = cursor.fetchone()
         return self._public(row) if row else None
 
+    def latest_operation(self, *, algorithm_id: str) -> dict[str, Any] | None:
+        """Return the unresolved operation, or the most recent retained receipt."""
+        with self._repository._read() as cursor:
+            cursor.execute(
+                "SELECT * FROM w5_algorithm.version_retirements WHERE project_id=%s AND algorithm_id=%s"
+                " ORDER BY stage IN ('COMPLETED','CANCELLED'), created_at DESC, operation_id DESC LIMIT 1",
+                (self.project_id, str(algorithm_id)),
+            )
+            row = cursor.fetchone()
+        return self._public(row) if row else None
+
     def expired_execution_operations(self, *, limit: int = 20, cleanup: bool = False):
         stages = RECOVERABLE_EXECUTION_STAGES if cleanup else RECOVERABLE_EXECUTION_STAGES[:-2]
         with self._repository._read() as cursor:

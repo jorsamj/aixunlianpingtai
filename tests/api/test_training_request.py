@@ -3053,6 +3053,14 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
             current = repo.read_one(algorithm_id)
             assert current["current_version_id"] == "imported-latest"
             assert {row["id"] for row in current["versions"]} == {"imported-latest", "published-older"}
+            status_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status"
+            assert client.get(status_url).json()["operation"] is None
+            reloaded = client.get(status_url, params={"include_latest":True})
+            assert reloaded.status_code == 200, reloaded.text
+            saved_receipt = reloaded.json()["operation"]
+            assert saved_receipt["operation_id"] == prepared["operation_id"] and saved_receipt["stage"] == "COMPLETED"
+            assert client.get(status_url, params={"operation_id":prepared["operation_id"]}).json()["operation"] == saved_receipt
+            assert "fence_token" not in saved_receipt and "lease_owner" not in saved_receipt
             expected_reference = "imported-latest"
         legacy = client.get(f"/api/v54/projects/{project_id}/algorithms/{algorithm_id}/iteration-base")
         assert legacy.status_code == 200, legacy.text

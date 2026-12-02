@@ -52,8 +52,9 @@ def create_algorithm_catalog_router(service: Callable[[], AlgorithmCatalogServic
         )
 
     @router.get('/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status')
-    def version_retirement_status(project_id: str, algorithm_id: str, operation_id: str = Query('', max_length=128)):
-        return service().version_retirement_status(project_id, algorithm_id, operation_id)
+    def version_retirement_status(project_id: str, algorithm_id: str, operation_id: str = Query('', max_length=128),
+                                  include_latest: bool = False):
+        return service().version_retirement_status(project_id, algorithm_id, operation_id, include_latest=include_latest)
 
     @router.get('/api/v12/projects/{project_id}/publish/pending')
     def v12_pending_models(project_id: str):
