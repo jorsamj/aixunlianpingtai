@@ -42,8 +42,24 @@ _CLEANUP_SQL = (
 )
 _PROJECT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _SENSITIVE_KEYS = {"password", "secret", "token", "credential", "api_key", "access_key", "secret_key"}
+#: The algorithms projection is explicit (not ``SELECT *``) so the exported row
+#: shape is exactly the one PostgreSQL exports. A column added to only one engine
+#: would otherwise silently change one side's content digest and make every
+#: project look divergent at the same revision.
+_ALGORITHM_EXPORT_COLUMNS = (
+    "id, project_id, name, remark, industry, algorithm_type, current_version_id, "
+    "source_type, provider_type, external_product_id, external_product_code, "
+    "external_category_id, external_analysis_id, external_active, master_data_readonly, "
+    "external_last_synced_at, created_at, updated_at, sort_index, payload_json, "
+    "algorithm_revision"
+)
+#: The retirement domain (operations, mutation gate, reservations, tombstones) is
+#: authoritative business state that the current snapshot contracts cannot carry.
+#: Exporting a project that owns such state would drop it on the way to PostgreSQL,
+#: so the export refuses instead of producing an incomplete document.
+_RETIREMENT_TABLES = ("version_retirements", "mutation_reservations")
 _TABLES = (
-    ("algorithms", "SELECT * FROM algorithms ORDER BY project_id,id"),
+    ("algorithms", f"SELECT {_ALGORITHM_EXPORT_COLUMNS} FROM algorithms ORDER BY project_id,id"),
     ("versions", "SELECT * FROM algorithm_versions ORDER BY algorithm_id,id"),
     ("analyses", "SELECT * FROM algorithm_external_analyses "
                  "ORDER BY algorithm_id,external_analysis_id"),
@@ -130,6 +146,23 @@ def _read_rows(database: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
     return [dict(row) for row in database.execute(sql).fetchall()]
 
 
+def _refuse_unsupported_retirement_state(database: sqlite3.Connection) -> None:
+    """Fail closed when a project owns retirement state the snapshot cannot carry."""
+    for table in _RETIREMENT_TABLES:
+        present = database.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,),
+        ).fetchone()
+        if present is None:
+            continue
+        if database.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+            raise AlgorithmShadowError(
+                "ALGORITHM_SHADOW_RETIREMENT_DOMAIN_UNSUPPORTED",
+                "the project owns retirement state that this snapshot contract "
+                "cannot carry; refusing to export an incomplete snapshot",
+                detail=table,
+            )
+
+
 def export_snapshot(store: AlgorithmSqlStore, *, include_cleanup: bool = False) -> dict[str, Any]:
     """Export one consistent SQLite read transaction without initialization.
 
@@ -154,9 +187,18 @@ def export_snapshot(store: AlgorithmSqlStore, *, include_cleanup: bool = False) 
                 "SELECT key,value FROM algorithm_store_meta"
             ).fetchall()}
             revision = max(0, int(meta.get("algorithm_revision") or 0))
+            _refuse_unsupported_retirement_state(database)
             tables: dict[str, list[dict]] = {}
             for name, sql in _TABLES:
-                tables[name] = _read_rows(database, sql)
+                try:
+                    tables[name] = _read_rows(database, sql)
+                except sqlite3.OperationalError as error:
+                    raise AlgorithmShadowError(
+                        "ALGORITHM_SHADOW_SOURCE_SCHEMA_OUTDATED",
+                        "the SQLite authority database has not been upgraded to the "
+                        "current algorithm schema; open it with this build first",
+                        detail=f"{name}: {error}",
+                    ) from error
             cleanup_capability = None
             if include_cleanup:
                 present = database.execute(

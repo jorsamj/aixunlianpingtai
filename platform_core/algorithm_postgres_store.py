@@ -44,6 +44,10 @@ ALGORITHM_COLUMNS = (
     "master_data_readonly::int AS master_data_readonly, external_last_synced_at, "
     "created_at, updated_at, sort_index, payload::text AS payload_json"
 )
+#: Snapshot/migration projection only. The per-algorithm revision (D4) is part of
+#: the project's exported content, but it is deliberately not added to the
+#: request/response read paths that use ``ALGORITHM_COLUMNS`` above.
+SNAPSHOT_ALGORITHM_COLUMNS = ALGORITHM_COLUMNS + ", algorithm_revision"
 VERSION_COLUMNS = (
     "id, algorithm_id, version_name, version_no, training_job_id, framework, "
     "training_status, stored_path, model_name, artifact_verified::int AS artifact_verified, "
@@ -2440,7 +2444,7 @@ def export_target_snapshot(
             return None
         revision = int(meta["algorithm_revision"])
         cursor.execute(
-            f"SELECT {ALGORITHM_COLUMNS} FROM w5_algorithm.algorithm "
+            f"SELECT {SNAPSHOT_ALGORITHM_COLUMNS} FROM w5_algorithm.algorithm "
             "WHERE project_id=%s ORDER BY project_id, id",
             (project_id,),
         )

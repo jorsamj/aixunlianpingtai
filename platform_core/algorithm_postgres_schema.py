@@ -16,7 +16,7 @@ import hashlib
 from typing import Any
 
 SCHEMA_NAME = "w5_algorithm"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 LOCK_KEY = "w5_algorithm:schema"
 APPLIED_BY_DEFAULT = "algorithm-migration-cli"
 
@@ -228,9 +228,26 @@ _V2 = (
     ),
 )
 
+#: V3 adds the per-algorithm ``algorithm_revision`` (D4). The SQLite authority
+#: already carries this column (added together with the retirement schema); the
+#: PostgreSQL mirror must hold the same value or the two engines can never agree
+#: on one project's content digest. ``DEFAULT 0`` is the truthful initial state of
+#: every row written before this column existed, and the column is intentionally
+#: *not* part of the global ``store_revision``/``cutover_state`` revisions.
+_V3 = (
+    3,
+    "algorithm-domain-revision-v3",
+    (
+        """
+        ALTER TABLE w5_algorithm.algorithm
+            ADD COLUMN IF NOT EXISTS algorithm_revision BIGINT NOT NULL DEFAULT 0
+        """,
+    ),
+)
+
 #: Ordered, append-only migration list.  Never edit an applied migration; add a
 #: new tuple entry and bump ``SCHEMA_VERSION``.
-MIGRATIONS = (_V1, _V2)
+MIGRATIONS = (_V1, _V2, _V3)
 _MIGRATIONS_BY_VERSION = {
     version: (name, statements) for version, name, statements in MIGRATIONS
 }

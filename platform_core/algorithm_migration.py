@@ -84,7 +84,8 @@ _SQLITE_COLUMNS = {
         "id, project_id, name, remark, industry, algorithm_type, current_version_id, "
         "source_type, provider_type, external_product_id, external_product_code, "
         "external_category_id, external_analysis_id, external_active, master_data_readonly, "
-        "external_last_synced_at, created_at, updated_at, sort_index, payload_json"
+        "external_last_synced_at, created_at, updated_at, sort_index, payload_json, "
+        "algorithm_revision"
     ),
     "versions": (
         "id, algorithm_id, version_name, version_no, training_job_id, framework, "
@@ -107,6 +108,10 @@ _SQLITE_TABLES = {
     "versions": "algorithm_versions",
     "analyses": "algorithm_external_analyses",
 }
+#: D4 per-algorithm revision. It is authoritative business state: a snapshot that
+#: can see it must carry it, and a snapshot that predates the column can only be
+#: compared against a target whose revisions are still the initial 0.
+_ALGORITHM_REVISION_COLUMN = "algorithm_revision"
 
 
 class AlgorithmMigrationError(RuntimeError):
@@ -144,6 +149,16 @@ def normalize_row(name: str, row: Mapping[str, Any]) -> dict[str, Any]:
         if field in value:
             raw = value[field]
             value[field] = None if raw is None else (1 if bool(raw) else 0)
+    if name == "algorithms" and _ALGORITHM_REVISION_COLUMN in value:
+        raw = value[_ALGORITHM_REVISION_COLUMN]
+        try:
+            value[_ALGORITHM_REVISION_COLUMN] = 0 if raw is None else int(raw)
+        except (TypeError, ValueError) as error:
+            raise AlgorithmMigrationError(
+                "ALGORITHM_MIGRATION_REVISION_INVALID",
+                "algorithm_revision is not an integer",
+                detail=f"{value.get('id')}:{raw!r}",
+            ) from error
     return value
 
 
@@ -232,6 +247,51 @@ def content_digest(snapshot: Mapping[str, Any]) -> str:
         "algorithm_revision": int(snapshot["algorithm_revision"]),
         "tables": normalized_tables(snapshot),
     })
+
+
+def asserts_algorithm_revisions(tables: Mapping[str, Any]) -> bool:
+    """Whether this document's algorithm rows assert the per-algorithm revision.
+
+    ``False`` is the truthful legacy answer: a document captured before the column
+    existed cannot describe any revision, and the only value it implies is the
+    column default 0. A document mixing both shapes is corrupt and is refused
+    rather than half-read.
+    """
+    rows = tables.get("algorithms") or []
+    flags = [_ALGORITHM_REVISION_COLUMN in row for row in rows]
+    if flags and len(set(flags)) != 1:
+        raise AlgorithmMigrationError(
+            "ALGORITHM_MIGRATION_REVISION_DOMAIN_INCONSISTENT",
+            "the snapshot mixes rows with and without the per-algorithm revision",
+            detail=f"rows={len(rows)}",
+        )
+    return bool(flags and flags[0])
+
+
+def align_algorithm_revisions(
+    tables: Mapping[str, Any], *, source_asserts: bool,
+) -> tuple[dict[str, list[dict]], list[str]]:
+    """Project a target export onto the revision domain the source asserts.
+
+    Only what the source document actually asserts can be compared. A legacy
+    (revision-less) source may only be compared against a target whose
+    per-algorithm revisions are still the initial 0; the algorithms that carry a
+    newer revision are returned as unsupported evidence so every caller can block
+    instead of comparing real state away.
+    """
+    aligned = {name: list(rows) for name, rows in tables.items()}
+    if source_asserts:
+        return aligned, []
+    algorithms = aligned.get("algorithms") or []
+    unsupported = sorted(
+        str(row.get("id")) for row in algorithms
+        if int(row.get(_ALGORITHM_REVISION_COLUMN) or 0) != 0
+    )
+    aligned["algorithms"] = [
+        {key: value for key, value in row.items() if key != _ALGORITHM_REVISION_COLUMN}
+        for row in algorithms
+    ]
+    return aligned, unsupported
 
 
 def _natural_key(name: str, row: Mapping[str, Any]) -> str:
@@ -410,6 +470,7 @@ def import_snapshot(
         })
     )
     mode = "DRY_RUN" if dry_run else "APPLY"
+    source_asserts_revisions = asserts_algorithm_revisions(normalized_tables(snapshot))
     if maintenance_operation is not None:
         # The final import is an APPLY step of one frozen window and one run id:
         # a dry run or an unnamed run must never stand in for it.
@@ -537,11 +598,15 @@ def import_snapshot(
                     target, revision, content,
                     source_is_v2=is_v2, legacy_content=legacy_content,
                     target_legacy_content=(
-                        None if target is None else _legacy_content(target)
+                        None if target is None
+                        else _legacy_content(
+                            _aligned_target(target, source_asserts_revisions)[0]
+                        )
                     ),
                     target_v2_evidence=_v2_completed_evidence(
                         connection, project_id,
                     ),
+                    source_asserts_revisions=source_asserts_revisions,
                 )
                 result["action"] = action
                 if is_v2 and not dry_run and action == "noop":
@@ -702,9 +767,19 @@ def _import_action(
     legacy_content: str | None = None,
     target_legacy_content: str | None = None,
     target_v2_evidence: bool = False,
+    source_asserts_revisions: bool = True,
 ) -> str:
     if target is None:
         return "apply"
+    target, unsupported_revisions = _aligned_target(target, source_asserts_revisions)
+    if unsupported_revisions:
+        # The document cannot describe this state, so no comparison it makes is
+        # evidence that the write is safe.
+        raise AlgorithmMigrationError(
+            "ALGORITHM_MIGRATION_REVISION_EVIDENCE_MISSING",
+            "the snapshot cannot describe the target's per-algorithm revisions",
+            detail=f"algorithms={unsupported_revisions}",
+        )
     target_revision = int(target["algorithm_revision"])
     if target_revision > revision:
         raise AlgorithmMigrationError(
@@ -746,6 +821,15 @@ def _import_action(
             detail="refusing to overwrite a divergent target at the same revision",
         )
     return "apply"
+
+
+def _aligned_target(
+    snapshot: Mapping[str, Any], source_asserts_revisions: bool,
+) -> tuple[dict[str, Any], list[str]]:
+    tables, unsupported = align_algorithm_revisions(
+        snapshot.get("tables") or {}, source_asserts=source_asserts_revisions,
+    )
+    return {**snapshot, "tables": tables}, unsupported
 
 
 def _delete_target_graph(cursor, project_id: str, *, include_cleanup: bool = False) -> None:
@@ -817,8 +901,9 @@ def _write_target_rows(cursor, snapshot: Mapping[str, Any]) -> None:
             "INSERT INTO w5_algorithm.algorithm (id,project_id,name,remark,industry,"
             "algorithm_type,current_version_id,source_type,provider_type,external_product_id,"
             "external_product_code,external_category_id,external_analysis_id,external_active,"
-            "master_data_readonly,external_last_synced_at,created_at,updated_at,sort_index,payload)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)",
+            "master_data_readonly,external_last_synced_at,created_at,updated_at,sort_index,"
+            "algorithm_revision,payload)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)",
             [
                 (
                     str(row["id"]), project_id, str(row.get("name") or ""),
@@ -832,6 +917,7 @@ def _write_target_rows(cursor, snapshot: Mapping[str, Any]) -> None:
                     _bool(row.get("master_data_readonly")),
                     row.get("external_last_synced_at"), row.get("created_at"),
                     row.get("updated_at"), int(row.get("sort_index") or 0),
+                    int(row.get(_ALGORITHM_REVISION_COLUMN) or 0),
                     _json_text(row.get("payload_json"), "payload_json"),
                 )
                 for row in algorithms
@@ -1195,6 +1281,21 @@ def build_report(
     source_tables = normalized_tables(source)
     target_tables = normalized_tables(target) if target is not None else None
     checks: dict[str, dict[str, Any]] = {}
+    source_asserts_revisions = asserts_algorithm_revisions(source_tables)
+    unsupported_target_revisions: list[str] = []
+    if target_tables is not None:
+        target_tables, unsupported_target_revisions = align_algorithm_revisions(
+            target_tables, source_asserts=source_asserts_revisions,
+        )
+    # A legacy document cannot describe a target that already holds newer
+    # per-algorithm revisions. The comparison below is therefore only over what
+    # the document asserts; this check records the state it cannot assert instead
+    # of hiding it inside a digest.
+    checks["algorithm_revision_evidence"] = _check(
+        not unsupported_target_revisions,
+        source_asserts=source_asserts_revisions,
+        unsupported_target=unsupported_target_revisions,
+    )
 
     # project isolation -----------------------------------------------------
     foreign: list[str] = []
@@ -1619,6 +1720,7 @@ def restore_source_snapshot(
         )
     expected = str(assessment.get("restore_content_digest") or "")
     normalized = normalized_tables(snapshot)
+    source_asserts_revisions = asserts_algorithm_revisions(normalized)
     if not expected or content_digest(snapshot) != expected:
         raise AlgorithmMigrationError(
             "ALGORITHM_ROLLBACK_SNAPSHOT_CHANGED",
@@ -1670,6 +1772,28 @@ def restore_source_snapshot(
             restored = _read_sqlite_tables(
                 connection, str(project_id), include_cleanup=is_v2,
             )
+            if not source_asserts_revisions:
+                # The document predates the column, so it can only describe the
+                # initial revision 0. Prove that is what the database now holds
+                # instead of dropping whatever the restore produced.
+                unexpected = sorted(
+                    str(row.get("id")) for row in restored["algorithms"]
+                    if int(row.get(_ALGORITHM_REVISION_COLUMN) or 0) != 0
+                )
+                if unexpected:
+                    raise AlgorithmMigrationError(
+                        "ALGORITHM_ROLLBACK_REVISION_EVIDENCE_MISSING",
+                        "the restored database holds per-algorithm revisions the "
+                        "snapshot cannot describe",
+                        detail=f"algorithms={unexpected}",
+                    )
+                restored["algorithms"] = [
+                    {
+                        key: value for key, value in row.items()
+                        if key != _ALGORITHM_REVISION_COLUMN
+                    }
+                    for row in restored["algorithms"]
+                ]
             restored_snapshot = _snapshot_from_tables(
                 str(project_id), int(snapshot["algorithm_revision"]), restored,
                 contract_version=SNAPSHOT_CONTRACT_V2 if is_v2 else SNAPSHOT_CONTRACT_V1,
@@ -1718,6 +1842,11 @@ def _insert_sqlite_rows(connection, name: str, rows: Sequence[Mapping[str, Any]]
             value = row.get(column)
             if column in {"payload_json", "compute_platform_ids_json"}:
                 value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            elif column == _ALGORITHM_REVISION_COLUMN:
+                # A legacy document asserts no revision; the column default 0 is
+                # the only value it can imply, and the round-trip check below
+                # proves the database really holds 0 afterwards.
+                value = 0 if value is None else int(value)
             elif column in {"external_active", "master_data_readonly", "artifact_verified",
                             "trainable", "is_default", "active"}:
                 value = None if value is None else (1 if bool(value) else 0)

@@ -51,6 +51,12 @@ on:
       - platform_core/algorithm_shadow.py
       - platform_core/algorithm_shadow_cli.py
       - tests/unit/test_algorithm_shadow.py
+      - tests/unit/test_algorithm_snapshot_revision_parity.py
+      - platform_core/algorithm_retirement_bridge.py
+      - platform_core/version_retirement_store.py
+      - platform_core/version_retirement_schema.py
+      - tests/unit/test_algorithm_retirement_bridge.py
+      - tests/unit/test_version_retirement_store.py
       - tests/integration/test_algorithm_shadow_postgres.py
       - docs/architecture/w5_algorithm_shadow_schema.sql
       - tests/unit/test_training_lineage.py
@@ -96,6 +102,8 @@ jobs:
         run: |
           python -c "import psycopg, pgserver"
           PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_algorithm_shadow.py
+          PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_algorithm_snapshot_revision_parity.py
+          PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_algorithm_retirement_bridge.py tests/unit/test_version_retirement_store.py
           PYTHONPATH=. pytest -q --confcutdir=tests/integration tests/integration/test_algorithm_shadow_postgres.py
           PYTHONPATH=. pytest -q --confcutdir=tests/integration tests/integration/test_storage_source_postgres.py
       - name: Read-only model and conversion display contracts
