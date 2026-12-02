@@ -6888,6 +6888,7 @@ def _reconcile_training_create_replay(
         and str(parent.error or "").startswith("TRAINING_PREP_TASK_CREATE_FAILED:")
     )
     if not queued and not create_failed:
+        _complete_training_version_admission(project_id, parent, stored_payload)
         return parent
     repository = shared_task_repository()
     child = repository.get(prepare_id)
@@ -6910,7 +6911,74 @@ def _reconcile_training_create_replay(
             stage="training_input_preparation_failed",
         )
         raise
-    return repository.get(task_id) or parent
+    current = repository.get(task_id) or parent
+    _complete_training_version_admission(project_id, current, stored_payload)
+    return current
+
+
+def _complete_training_version_admission(project_id: str, parent: TaskRecord, payload: Mapping[str, Any]):
+    algorithm_id = str(payload.get("algorithm_asset_id") or "")
+    request_identity = str(payload.get("request_identity") or "")
+    if not algorithm_id or not request_identity or not any(
+        payload.get(key) for key in ("reference_version_id", "base_version_id", "effective_base_version_id")
+    ):
+        return
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    from platform_core.version_retirement_store import issue_delivery_evidence
+
+    retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
+    task_id = parent.task_id
+    rows = [row for row in retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+            if row["kind"] == "training_admission" and row["owner"] == f"training-create:{task_id}"]
+    if not rows:
+        return
+    child = shared_task_repository().get(f"trainprep_{task_id}")
+    if (parent.project_id != project_id or parent.kind is not TaskKind.TRAINING
+            or child is None or child.project_id != project_id or child.kind is not TaskKind.TRAINING_PREPARE
+            or shared_task_artifacts().read_json(child.task_id, child.payload_ref, default={}) != {
+                "schema_version": 2, "training_task_id": task_id, "project_id": project_id,
+            }):
+        raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理回执尚待核对", task_id,
+                            "请按原任务 ID 查询结果。", 409)
+    for row in rows:
+        steps = row.get("steps") or row.get("steps_json") or []
+        version_id = next(step.removeprefix("version:") for step in steps if step.startswith("version:"))
+        proof = {"verdict": "done", "natural_key": task_id, "project_id": project_id,
+                 "algorithm_id": algorithm_id, "version_id": version_id, "preparation_task_id": child.task_id}
+        effect = (row.get("evidence") or row.get("evidence_json") or {}).get("delivery_effects", {}).get("create-task")
+        if not effect or (effect["kind"], effect["natural_key"], effect["request_digest"]) != (
+            "task_admission", task_id, request_identity,
+        ):
+            raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理身份尚待核对", task_id,
+                                "请按原任务 ID 查询结果。", 409)
+        try:
+            if row["state"] != "ACTIVE":
+                raise PlatformError("RESERVATION_EXPIRED", "预约已转入核对", task_id, status_code=409)
+            if effect["state"] != "OBSERVED":
+                retirement.record_delivery_effect(
+                    **scope, reservation={**row, "version_id": version_id}, effect_id="create-task", kind="task_admission",
+                    natural_key=task_id, request_digest=request_identity, observation=proof,
+                )
+            retirement.complete_reservation(
+                **scope, reservation_id=row["reservation_id"], token=row["token"],
+                evidence=issue_delivery_evidence(row, {"task": proof}),
+            )
+        except PlatformError as error:
+            if error.code != "RESERVATION_EXPIRED":
+                raise
+            if row["state"] == "ACTIVE":
+                retirement.expire_reservation(**scope, reservation_id=row["reservation_id"])
+            recovery = retirement.reconcile_reservation(
+                **scope, reservation_id=row["reservation_id"], owner=row["owner"],
+            )
+            retirement.observe_recovered_delivery_effect(
+                **scope, reservation={**recovery, "version_id": version_id}, effect_id="create-task", kind="task_admission",
+                natural_key=task_id, request_digest=request_identity, observation=proof, apply_local=lambda: None,
+            )
+            retirement.release_reservation(
+                **scope, reservation_id=recovery["reservation_id"], owner=recovery["owner"], token=recovery["token"],
+                evidence=issue_delivery_evidence(recovery, {"task": proof}),
+            )
 
 
 # Split/role resolution collaborators: dataset selection references and the
@@ -7103,6 +7171,7 @@ def _enqueue_explicit_training_locked(
         prepare_task_id=prepare_task_id, frozen_robustness=frozen_robustness,
         framework=framework, target=target, resource_key=resource_key,
     )
+    version_reservations = []
     with _storage_source_fence(), _algorithm_version_reference_fence(
         project_id,
         str(asset_algorithm.get("id") or ""),
@@ -7124,6 +7193,32 @@ def _enqueue_explicit_training_locked(
             )
             if confirmation_block:
                 request_payload["training_background_confirmation"] = confirmation_block
+            algorithm_id = str(asset_algorithm.get("id") or "")
+            version_ids = tuple(dict.fromkeys(
+                str(request_payload[key]) for key in ("reference_version_id", "base_version_id", "effective_base_version_id")
+                if request_payload.get(key)
+            ))
+            if algorithm_id and version_ids:
+                from platform_core.algorithm_repository import open_retirement_mutation_store
+
+                retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
+                owner = f"training-create:{task_id}"
+                if any(row["owner"] == owner for row in retirement.reservation_list(
+                    **scope, algorithm_id=algorithm_id, unresolved_only=True,
+                )):
+                    raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理结果尚待核对", task_id,
+                                        "请按原任务 ID 查询结果。", 409)
+                for version_id in version_ids:
+                    reservation = retirement.reserve(
+                        **scope, algorithm_id=algorithm_id, version_id=version_id, writer="training",
+                        kind="training_admission", owner=owner, steps=["task"], ttl_seconds=300,
+                    )
+                    bound = {**reservation, "version_id": version_id}
+                    retirement.record_delivery_effect(
+                        **scope, reservation=bound, effect_id="create-task", kind="task_admission",
+                        natural_key=task_id, request_digest=request_identity,
+                    )
+                    version_reservations.append(bound)
             from platform_core.training_selection_reference import mark_selection_submitted
             for reference in (payload.train_selection_ref,payload.validation_selection_ref,payload.test_selection_ref):
                 if reference:mark_selection_submitted(DATA_DIR,reference,task_id)
@@ -7167,6 +7262,13 @@ def _enqueue_explicit_training_locked(
             stage="training_input_preparation_failed",
         )
         raise
+    if version_reservations:
+        parent = shared_task_repository().get(task_id)
+        stored = shared_task_artifacts().read_json(task_id, initial_payload.version.payload_ref, default={})
+        if parent is None or stored != request_payload:
+            raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理回执尚待核对", task_id,
+                                "请按原任务 ID 查询结果。", 409)
+        _complete_training_version_admission(project_id, parent, stored)
     return JSONResponse(
         status_code=202,
         content={

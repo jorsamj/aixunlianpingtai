@@ -1981,6 +1981,68 @@ def test_explicit_training_rejects_cleaned_unannotated_selection_before_snapshot
     assert pending_issue["missing_label_codes"] == ["fire"]
 
 
+@pytest.mark.parametrize("response_lost", [False, True])
+def test_iteration_training_admission_hands_off_to_real_task_reference(client, seeded_project, monkeypatch, response_lost):
+    import app as platform
+    from platform_core import version_retirement_store
+    from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    algorithm_id = payload["algorithm_asset_id"]
+    path = platform.algorithms_file(project_id)
+    catalog = open_algorithm_repository(path)
+    model = platform.project_dir(project_id) / "iteration-base.pt"
+    model.write_bytes(b"iteration-base")
+    catalog.attach_version(algorithm_id, {
+        "id": "base-v1", "version_name": "base-v1", "version_no": "1.0.0",
+        "training_status": "SUCCEEDED", "artifact_verified": True, "trainable": True,
+        "stored_path": str(model), "framework": "ultralytics", "train_labels": ["fire"],
+        "label_schema": [{"code": "fire", "name": "fire", "class_id": 0}],
+    })
+    retirement, scope = open_retirement_mutation_store(path)
+    artifacts = platform.shared_task_artifacts()
+    original = artifacts.prepare_payload_publication
+
+    def prepare(identity, body):
+        if identity.task_id == payload["task_id"]:
+            row, = retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+            assert row["state"] == "ACTIVE"
+            assert platform.shared_task_repository().get(identity.task_id) is None
+        return original(identity, body)
+
+    monkeypatch.setattr(artifacts, "prepare_payload_publication", prepare)
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(version_retirement_store, "utc_now", lambda: stamp)
+    if response_lost:
+        tasks = platform.shared_task_repository()
+        create = tasks.create
+
+        def create_and_lose_response(record):
+            persisted = create(record)
+            if record.task_id == payload["task_id"]:
+                raise RuntimeError("isolated parent commit response lost")
+            return persisted
+
+        monkeypatch.setattr(tasks, "create", create_and_lose_response)
+        with pytest.raises(RuntimeError, match="isolated parent commit response lost"):
+            client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert tasks.get(payload["task_id"]) is not None
+        row, = retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+        assert row["state"] == "ACTIVE"
+        stamp = "2026-12-02T00:06:00+00:00"
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+    assert response.status_code == 202, response.text
+    if response_lost:
+        assert response.json()["idempotent"] is True
+    assert not retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+    algorithm = catalog.read_one(algorithm_id)
+    version = next(row for row in algorithm["versions"] if row["id"] == "base-v1")
+    refs = platform._algorithm_catalog_service()._algorithm_version_active_references(project_id, algorithm, version)
+    assert any(ref["kind"] == "TRAINING" and ref["id"] == payload["task_id"] for ref in refs)
+    replay = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+    assert replay.status_code == 202 and replay.json()["idempotent"] is True, replay.text
+
+
 def _training_create_replay_fixture(client, seeded_project):
     """One real project and an admitted material selection; no training worker is started."""
     project_id, first = seeded_project
