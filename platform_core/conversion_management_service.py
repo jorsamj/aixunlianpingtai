@@ -1377,7 +1377,12 @@ class ConversionManagementService:
                         or self._rknn_input_size(context["job"]) != frozen["input_size"]
                         or str(context["manifest"]["target"].get("precision") or "") != frozen["precision"]):
                     raise HTTPException(409, detail="原验证模型、目标或板端条件已变化")
-                record = repository.retry(record.task_id)
+                pending = self._rknn_admission(project_id, *identity, record.task_id, freeze=frozen, resume=True)
+                retirement, scope, reservation, _digest = pending
+                record = retirement.apply_delivery_writeback(
+                    **scope, reservation=reservation, write=lambda: repository.retry(record.task_id),
+                )
+                self._finish_rknn_admission(pending, record, artifacts.read_json(record.task_id, record.payload_ref))
                 return self._rknn_hardware_receipt(record, frozen, status_code=202)
 
     def _create_rknn_hardware_request(self, project_id, job_id, task_id, request_id, model_sha, input_sha, image, filename):
@@ -1401,6 +1406,9 @@ class ConversionManagementService:
                 if (not prior.get("hardware_request") or record.project_id != project_id
                         or record.kind is not TaskKind.DEPLOYMENT_TEST):
                     raise HTTPException(409, detail="板端验证任务编号已被占用")
+                pending = self._rknn_admission(project_id, frozen["algorithm_id"], frozen["version_id"], task_id)
+                if pending:
+                    self._finish_rknn_admission(pending, record, prior)
                 return self._rknn_hardware_receipt(record, frozen, status_code=202)
             context = self._rknn_hardware_validation_context(project_id, job_id)
             algorithm, version = self.dependencies._deploy_job_version_identity(context["job"])
@@ -1426,6 +1434,10 @@ class ConversionManagementService:
             with self.dependencies._algorithm_version_reference_fence(project_id, algorithm, version):
                 context, current_identity = validated_context(frozen)
                 frozen = frozen or current_identity
+                self._require_rknn_board_nodes(context)
+                admission = self._rknn_admission(
+                    project_id, algorithm, version, task_id, freeze=frozen, resume=bool(prior),
+                )
                 if not intent:
                     artifacts.atomic_write_json(task_id, "hardware-intent.json", frozen)
             if not prior:
@@ -1433,8 +1445,62 @@ class ConversionManagementService:
                                                 task_id=task_id, hardware_request=frozen, publish=False)
             with self.dependencies._algorithm_version_reference_fence(project_id, algorithm, version):
                 validated_context(frozen)
-                record = self._publish_rknn_hardware_task(project_id, task_id, frozen["chip"])
+                retirement, scope, reservation, _digest = admission
+                record = retirement.apply_delivery_writeback(
+                    **scope, reservation=reservation,
+                    write=lambda: self._publish_rknn_hardware_task(project_id, task_id, frozen["chip"]),
+                )
+                self._finish_rknn_admission(admission, record, artifacts.read_json(task_id, "request.json"))
                 return self._rknn_hardware_receipt(record, frozen, status_code=202)
+
+    def _rknn_admission(self, project_id, algorithm_id, version_id, task_id, *, freeze=None, resume=False):
+        from .algorithm_repository import open_retirement_mutation_store
+
+        path = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
+        retirement, scope = open_retirement_mutation_store(path)
+        owner = f"rknn-admission:{task_id}"
+        rows = [row for row in retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+                if row["kind"] == "rknn_admission" and row["owner"] == owner]
+        if rows:
+            if len(rows) != 1 or (freeze is not None and not resume):
+                raise HTTPException(409, detail="板端验证准备结果未知，请核对原请求")
+            row = rows[0]
+            effect = (row.get("evidence") or row.get("evidence_json") or {}).get("delivery_effects", {}).get("create-task", {})
+            digest = effect.get("request_digest")
+            if not digest or (freeze is not None and digest != self._rknn_admission_digest(freeze)):
+                raise HTTPException(409, detail="板端验证原请求身份与预约不一致")
+            return retirement, scope, {**row, "version_id": version_id}, digest
+        if freeze is None:
+            return None
+        digest = self._rknn_admission_digest(freeze)
+        reservation = retirement.reserve(**scope, algorithm_id=algorithm_id, version_id=version_id,
+                                         writer="rknn_board", kind="rknn_admission", owner=owner, steps=["task"], ttl_seconds=3600)
+        bound = {**reservation, "version_id": version_id}
+        retirement.record_delivery_effect(**scope, reservation=bound, effect_id="create-task", kind="task_admission",
+                                          natural_key=task_id, request_digest=digest)
+        return retirement, scope, bound, digest
+
+    @staticmethod
+    def _rknn_admission_digest(freeze):
+        return hashlib.sha256(json.dumps(freeze, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def _finish_rknn_admission(self, admission, record, request):
+        from .version_retirement_store import issue_delivery_evidence
+
+        retirement, scope, reservation, digest = admission
+        frozen = request.get("hardware_request") or request.get("retirement_admission") or {}
+        if (record.kind is not TaskKind.DEPLOYMENT_TEST or record.project_id != reservation["project_id"]
+                or record.payload_ref != "request.json" or self._rknn_admission_digest(frozen) != digest):
+            raise HTTPException(409, detail="板端验证受理回执与原请求不一致")
+        proof = {"verdict": "done", "natural_key": record.task_id, "project_id": record.project_id,
+                 "algorithm_id": reservation["algorithm_id"], "version_id": reservation["version_id"],
+                 "conversion_job_id": frozen["source_conversion_job_id"]}
+        effect = (reservation.get("evidence") or reservation.get("evidence_json") or {}).get("delivery_effects", {}).get("create-task", {})
+        if effect.get("state") != "OBSERVED":
+            retirement.record_delivery_effect(**scope, reservation=reservation, effect_id="create-task", kind="task_admission",
+                                              natural_key=record.task_id, request_digest=digest, observation=proof)
+        retirement.complete_reservation(**scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                                        evidence=issue_delivery_evidence(reservation, {"task": proof}))
 
     async def _v39_create_rknn_hardware_test_under_version_fence(self,
         project_id: str,
@@ -1463,18 +1529,17 @@ class ConversionManagementService:
         if context["hardware_verified"]:
             raise HTTPException(status_code=409, detail="该 RKNN 产物已完成板端 Runtime 验证")
 
-        nodes = list(context["board_nodes"])
-        if not nodes:
-            raise PlatformError(
-                code="RKNN_BOARD_NODE_UNAVAILABLE",
-                message="没有可用的瑞芯微板端验证节点",
-                detail=f"需要在线、已授权 deployment-test.rknn 且真实识别为 {chip.upper()} 的 RKNNLite Agent",
-                solution="请在对应 RK3566/RK3568/RK3576/RK3588 设备部署 Node Agent，并安装可用的 RKNN-Toolkit-Lite2 后重试。",
-                status_code=409,
-            )
-
+        nodes = self._require_rknn_board_nodes(context)
         extension = self._rknn_input_extension(filename)
         task_id = task_id or uuid.uuid4().hex[:12]
+        admission = None
+        if publish and hardware_request is None and image:
+            algorithm_id, version_id = self.dependencies._deploy_job_version_identity(context["job"])
+            if algorithm_id and version_id:
+                freeze = {"source_conversion_job_id": job_id, "algorithm_id": algorithm_id, "version_id": version_id,
+                          "model_sha256": context["model_sha256"], "input_sha256": hashlib.sha256(image).hexdigest(),
+                          "input_extension": extension, "chip": chip, "input_size": self._rknn_input_size(context["job"])}
+                admission = self._rknn_admission(project_id, algorithm_id, version_id, task_id, freeze=freeze)
         prediction_dir = self.dependencies.project_dir(project_id) / "predictions" / task_id
         prediction_dir.mkdir(parents=True, exist_ok=True)
         input_path = prediction_dir / f"input{extension}"
@@ -1522,16 +1587,38 @@ class ConversionManagementService:
         }
         if hardware_request:
             request["hardware_request"] = hardware_request
+        elif admission:
+            request["retirement_admission"] = freeze
         self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", request)
         if not publish:
             return None
-        record = self._publish_rknn_hardware_task(project_id, task_id, chip)
+        if admission:
+            retirement, scope, reservation, _digest = admission
+            record = retirement.apply_delivery_writeback(
+                **scope, reservation=reservation, write=lambda: self._publish_rknn_hardware_task(project_id, task_id, chip),
+            )
+            self._finish_rknn_admission(admission, record, self.dependencies.shared_task_artifacts().read_json(task_id, "request.json"))
+        else:
+            record = self._publish_rknn_hardware_task(project_id, task_id, chip)
         return JSONResponse(status_code=202, content={
             **self.dependencies.public_deployment_test(record),
             "board_nodes": nodes,
             "source_conversion_job_id": job_id,
             "chip": chip,
         })
+
+    @staticmethod
+    def _require_rknn_board_nodes(context):
+        nodes = list(context["board_nodes"])
+        if not nodes:
+            chip = str(context["chip"])
+            raise PlatformError(
+                code="RKNN_BOARD_NODE_UNAVAILABLE", message="没有可用的瑞芯微板端验证节点",
+                detail=f"需要在线、已授权 deployment-test.rknn 且真实识别为 {chip.upper()} 的 RKNNLite Agent",
+                solution="请在对应 RK3566/RK3568/RK3576/RK3588 设备部署 Node Agent，并安装可用的 RKNN-Toolkit-Lite2 后重试。",
+                status_code=409,
+            )
+        return nodes
 
     def _publish_rknn_hardware_task(self, project_id, task_id, chip):
         return self.dependencies.shared_task_repository().create(TaskRecord.new(

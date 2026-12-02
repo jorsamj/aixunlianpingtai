@@ -4,6 +4,7 @@ import platform_core.conversion_management_service as conversion_management_owne
 
 import hashlib
 import json
+import pytest
 
 import app as app_module
 from platform_core.task_runtime import TaskKind, TaskStatus
@@ -166,8 +167,10 @@ def test_rknn_hardware_test_creates_agent_only_deployment_task(
     assert body["board_nodes"][0]["node_id"] == "rk3568-board"
 
 
-def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_claim(client, seeded_project, monkeypatch):
+@pytest.mark.parametrize("interruption", [None, "after_freeze", "after_task_commit"])
+def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_claim(client, seeded_project, monkeypatch, interruption):
     import uuid
+    from platform_core.algorithm_repository import open_retirement_mutation_store
     from platform_core.algorithms import attach_version
 
     project_id, _ = seeded_project
@@ -181,6 +184,16 @@ def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_cl
     row["source_id"] = f"version::{algorithm['id']}::v1"
     file.write_text(json.dumps(row), encoding="utf-8")
     transport = FakeBoardTransport()
+    retirement, scope = open_retirement_mutation_store(app_module.algorithms_file(project_id))
+    stage = transport.stage_rknn_board_validation
+
+    def protected_stage(**kwargs):
+        row, = retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
+        assert row["state"] == "ACTIVE"
+        assert app_module.shared_task_repository().get(kwargs["task_id"]) is None
+        return stage(**kwargs)
+
+    monkeypatch.setattr(transport, "stage_rknn_board_validation", protected_stage)
     monkeypatch.setattr(conversion_management_owner, "ServiceNodeRepository", ReadyBoardNodes)
     monkeypatch.setattr(app_module, "_remote_execution_transport_service", lambda: transport)
     upload = b"board-request-image"
@@ -190,12 +203,31 @@ def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_cl
     lookup = base + "/by-request/" + identity["request_id"]
     assert client.get(lookup).status_code == 404
     files = {"file": ("verify.jpg", upload, "image/jpeg")}
+    if interruption:
+        tasks = app_module.shared_task_repository()
+        create = tasks.create
+
+        def interrupt(record):
+            if interruption == "after_task_commit":
+                create(record)
+            raise RuntimeError("isolated board admission interruption")
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(tasks, "create", interrupt)
+            with pytest.raises(RuntimeError, match="isolated board admission interruption"):
+                client.post(base, data=identity, files=files)
+        active, = retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
+        assert active["state"] == "ACTIVE"
+        assert len(transport.calls) == 1
     first = client.post(base, data=identity, files=files)
     assert first.status_code == 202, first.text
     task_id = first.json()["task_id"]
     assert client.get(lookup).json()["input_sha256"] == identity["input_sha256"]
     assert client.post(base, data=identity, files=files).json()["task_id"] == task_id
     assert len(transport.calls) == 1
+    rows = retirement.reservation_list(**scope, algorithm_id=algorithm["id"])
+    assert len(rows) == 1 and rows[0]["state"] == "RELEASED"
+    assert rows[0]["evidence_json"]["task"]["natural_key"] == task_id
     assert client.post(base, data={**identity, "model_sha256": "d" * 64}, files=files).status_code == 409
     repository = app_module.shared_task_repository()
     assert repository.request_cancel(task_id).status is TaskStatus.CANCELLED

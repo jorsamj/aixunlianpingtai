@@ -401,14 +401,18 @@ class AlgorithmCatalogService:
             request = self.dependencies.task_artifacts().read_json(task.task_id, task.payload_ref, default={})
             if task.kind is TaskKind.TRAINING:
                 task_job = self.dependencies.read_json(self.dependencies.project_dir(project_id) / "jobs" / task.task_id / "job.json", {})
-                base_id = str(task_job.get("base_version_id") or (request or {}).get("base_version_id") or "")
                 task_algorithm_id = str(
                     task_job.get("asset_algorithm_id")
                     or task_job.get("algorithm_asset_id")
                     or (request or {}).get("algorithm_asset_id")
                     or ""
                 )
-                if task_algorithm_id == algorithm_id and (not base_id or base_id == version_id):
+                referenced_versions = {
+                    str(source[field]) for source in (task_job, request or {})
+                    for field in ("base_version_id", "effective_base_version_id", "reference_version_id")
+                    if source.get(field)
+                }
+                if task_algorithm_id == algorithm_id and (not referenced_versions or version_id in referenced_versions):
                     add("TRAINING", task.task_id, f"算法仍有活动训练任务 {task.task_id}")
             elif task.kind is TaskKind.MODEL_CONVERSION:
                 request = request or {}
@@ -430,7 +434,8 @@ class AlgorithmCatalogService:
                 elif source_job_id != task.task_id and not job:
                     add("MODEL_CONVERSION", task.task_id, f"无法核对活动数值验证任务 {task.task_id} 的来源")
             elif task.kind in {TaskKind.DEPLOYMENT_TEST, TaskKind.DEPLOYMENT_PREPARE}:
-                identity = (request or {}).get("model_identity") or {}
+                identity = ((request or {}).get("model_identity") or (request or {}).get("hardware_request")
+                            or (request or {}).get("retirement_admission") or {})
                 if task.kind is TaskKind.DEPLOYMENT_PREPARE:
                     parent_id = (request or {}).get("parent_task_id")
                     parent = self.dependencies.task_repository().get(parent_id) if parent_id else None
