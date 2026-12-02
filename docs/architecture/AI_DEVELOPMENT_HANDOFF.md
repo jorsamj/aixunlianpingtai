@@ -1,6 +1,14 @@
 # AI 开发接续入口
 
 
+> **2026-12-02 / P0-B/P0-C 第三轮精确整改（本批）**：B1 CAS 身份统一到**持久化** `current_version_id`
+> （创建 reference 与归档前检查都不再用 `resolve_current_version_id()` 推断；旧版 fixed-version 归档
+> 改用 `reference_version_id`）；修复 `test_scenario_model_eligibility` 夹具（补 `reference_version_id`）；
+> B3 恢复草稿后按 `authoritative/blocked/mother` 三态**无条件**重置基座，新增 NO_HISTORY Playwright 用例；
+> C4 本地与导入**独立分页**（`import_page/import_page_size`）+ `imported` 状态选项 + 520 条真实 SQLite
+> SQL 验证；B4 文档 `versionNo=string`；D0 修正 `revision()` 为 Store 级、明确 D1–D12 前需设计算法级
+> fence。**P0-D 未启动、HTTP 409 保持**；CI 待按准确 SHA 核验。
+
 > **2026-12-02 / P0-B/P0-C 验收补缺（本批）**：B1 归档 CAS 改为**只比较指针**（三态：有值/空/缺失），
 > 缺失 `reference_version_id` 的历史任务 fail-closed（不再用 `base_version_id` 猜测），SQLite 与
 > PostgreSQL 同合同；`native-training` Playwright 夹具补 `base-resolution`（NO_HISTORY）并断言页面消费；

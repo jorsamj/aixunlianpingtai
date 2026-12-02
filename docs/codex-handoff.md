@@ -5744,3 +5744,11 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
   空/有数据 + has_more）。
 - 文档：专项文档顶部加权威状态摘要；versionNo 合同核实与 D0 并发设计已记录。
 - 未完成：CI 按准确 SHA 核验；P0-D D1–D12 未启动；409 保持。
+
+### 2026-12-02 第三轮精确整改
+
+- CAS：`persisted_current_version_id()` 成为唯一 CAS 身份来源（创建、归档前检查、旧版归档）。
+- 夹具：`test_scenario_model_eligibility` 补 `reference_version_id`，`TRAINING_CAS_EVIDENCE_MISSING` 保留。
+- B3：`baseMode` 三态重置草稿基座 + NO_HISTORY Playwright 用例。
+- C4：`import_page/import_page_size` 独立分页、`imported` 选项、520 条真实 SQLite 验证。
+- 文档：`versionNo=string`；D0 `revision()` = Store 级，需先设计算法级 fence。

@@ -567,7 +567,7 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 | # | 问题 | 文档/代码结论 |
 |---|---|---|
 | 1 | 新增版本 versionNo 是否必填 | **否**：合同 L151「可选；有值则发送，无值不阻断创建」 |
-| 2 | versionNo 数据类型 | 文档未声明强类型；平台按字符串持久化（`str(...)`），不假设数值语义 |
+| 2 | versionNo 数据类型 | 原始 OpenAPI DTO 为 **string**；平台按字符串持久化（`str(...)`），不假设数值语义 |
 | 3 | versionNo 格式规则 | 文档未给格式；平台**不生成、不解析、不回填**，只透传与记录 |
 | 4 | versionName 与 versionNo 是否分别唯一 | 文档未声明唯一；平台以 `versionName(+versionNo)+analysisId` 作为恢复身份 |
 | 5 | 同一 product 下是否允许相同 versionNo | 文档未声明；平台不依赖其唯一性，冲突按多条候选 fail-closed |
@@ -586,13 +586,15 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 
 设计补充：
 
-1. **算法级退役 mutation fence（跨进程、可恢复）**：退役操作在 `version_operations` 写入
+1. **算法级退役 mutation fence（跨进程、可恢复，*尚需设计*）**：退役操作在 `version_operations` 写入
    `fence_token`（随机 128bit）+ `expected_current_version_id` + `external_algo_version_id`；
-   以 `model_delivery_version_fence(data_dir, project, algorithm, retired_version)` 之外再加
-   算法级锁文件 `version-retire-<algorithm_id>.lock`（跨进程，不是 Python Lock）。
-2. **epoch 语义**：训练归档、发布、同步在读取算法聚合时携带 `algorithm_revision`
-   （既有 `AlgorithmSqlStore.revision()`）作为 epoch；退役提交时要求 revision 未变，否则
-   `RETIRE_EPOCH_STALE` 并**不执行后续步骤**。
+   以 `model_delivery_version_fence(...)` 之外再加算法级锁文件
+   `version-retire-<algorithm_id>.lock`（跨进程，不是 Python Lock）。
+2. **epoch 语义（*已修正*）**：`AlgorithmSqlStore.revision()` 是 **Store 级**（整个项目算法图）
+   的 revision，**不是** algorithm_id 独立的 revision，不能直接当作算法级 epoch。D1–D12 启动前
+   必须另行设计算法级 revision / mutation fence，并证明**所有** `current_version_id` 写入路径
+   （训练归档、回退、直接删除、同步修复、PG 写入）都参与同一并发协调机制；在此之前 `revision`
+   只能作为“整体图是否变化”的粗粒度证据。
 3. **远端删除前的二次确认**：删除前在 fence 内重新读取 `current_version_id`、revision、
    publication 映射与活动引用；任一变化即中止（此时尚未破坏远端）。
 4. **远端删除后的 CAS 失败处理**：状态置 `REMOTE_RETIRED_LOCAL_CONFLICT`，保留
