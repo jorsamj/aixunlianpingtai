@@ -670,3 +670,7 @@ GitHub CI 状态（`e00b64fb` 刚触发，未查询）与真实环境验证（�
 - **D 未完成**：`ConversionHistory.vue` 的 `search()` 已重置 `importPage`，但新增的 Playwright 用例在本地未通过
   （页面上下文/夹具与既有 `historyPage` 不一致，section 未渲染），为避免向 CI 提交红色测试，已回退该 spec 文件。
   该项记为 **NOT_VERIFIED / 未交付**，待下一轮按真实夹具重写。
+- **D 已补（2026-12-02 后续提交）**：`frontend/tests/native-conversion-history.spec.ts` 新增用例
+  `imported external conversion pages reset to page one when the filter is submitted`，复用既有 `assets()` 与
+  `historyPage` 夹具：加载 40 条导入记录 → 点「下一页」断言请求 `page=1&import_page=2` → 填日期筛选并提交 →
+  断言请求回到 `page=1&import_page=1` 且分区显示「第 1」。该 spec 全量 **7 passed**，`vue-tsc` exit 0。

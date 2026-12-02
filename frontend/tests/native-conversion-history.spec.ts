@@ -252,3 +252,44 @@ test('algorithm library keeps the old conversion entry and adds the native conve
  await expect(page.locator('.catalog-preview h1')).toHaveText('转换记录与诊断');
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
 });
+
+
+test('imported external conversion pages reset to page one when the filter is submitted',async({page})=>{
+ await assets(page);
+ const imports=Array.from({length:40},(_,index)=>({
+  id:`ext-${index+1}`,source:'changlian_import',status:'imported',algorithm_id:'a',version_id:'v',
+  target:'onnx',chip_code:'',file_name:`m${index+1}.onnx`,sha256:'a'.repeat(64),size_bytes:10,
+  storage_status:'UPLOADED',available:true,external_version_id:'9001',external_weight_id:`w${index+1}`,
+  created_at:`2026-12-01T00:${String(index%60).padStart(2,'0')}:00+00:00`,
+ }));
+ const requested:string[]=[];
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){
+   const importPage=Number(url.searchParams.get('import_page')||'1');
+   requested.push(`${url.searchParams.get('page')}|${url.searchParams.get('import_page')}`);
+   const start=(importPage-1)*20;
+   return route.fulfill({json:{...historyPage,
+    page:Number(url.searchParams.get('page')||'1'),
+    external_imports:{items:imports.slice(start,start+20),total:imports.length,
+     page:importPage,page_size:20,complete:true,has_more:start+20<imports.length}}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ const section=page.locator('.conversion-imports');
+ await expect(section).toBeVisible();
+ await expect.poll(()=>requested.at(-1)).toBe('1|1');
+ // Walk to the second page of imported artifacts.
+ await section.getByRole('button',{name:'下一页'}).click();
+ await expect.poll(()=>requested.at(-1)).toBe('1|2');
+ await expect(section).toContainText('第 2');
+ // Submitting a filter must reset both pagers, not only the local one.
+ await page.locator('.history-filters input[type=date]').first().fill('2026-12-01');
+ await page.locator('.history-filters button[type=submit]').click();
+ await expect.poll(()=>requested.at(-1)).toBe('1|1');
+ await expect(section).toContainText('第 1');
+});
+
