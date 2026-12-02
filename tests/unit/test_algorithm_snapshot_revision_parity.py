@@ -26,7 +26,12 @@ from platform_core.algorithm_migration import (
     normalized_tables,
 )
 from platform_core.algorithm_postgres_store import SNAPSHOT_ALGORITHM_COLUMNS
-from platform_core.algorithm_shadow import AlgorithmShadowError, _snapshot_body
+from platform_core.algorithm_shadow import (
+    AlgorithmShadowError,
+    _snapshot_body,
+    export_snapshot_from_path,
+    validate_snapshot,
+)
 from platform_core.algorithm_sql_store import AlgorithmSqlStore
 
 
@@ -155,3 +160,33 @@ def test_snapshot_export_refuses_unlisted_retirement_state(tmp_path):
         export_source_snapshot_v2(store.db_path, store.project_id)
     assert failure.value.code == "ALGORITHM_SHADOW_RETIREMENT_DOMAIN_UNSUPPORTED"
     assert failure.value.detail == "mutation_reservations"
+
+def test_v3_snapshot_carries_the_retirement_domain(tmp_path):
+    from platform_core.version_retirement_store import upsert_tombstone
+
+    store = _store(tmp_path)
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        upsert_tombstone(
+            connection, project_id=store.project_id, algorithm_id="a1",
+            version_id="v1", state="RETIRING", operation_id="op-1",
+            now="2026-12-02T00:00:00+00:00",
+        )
+        connection.commit()
+
+    # The V2 contract cannot carry retirement evidence and still refuses.
+    with pytest.raises(AlgorithmShadowError):
+        export_source_snapshot_v2(store.db_path, store.project_id)
+
+    snapshot = export_snapshot_from_path(
+        store.db_path, store.project_id,
+        include_cleanup=True, include_retirement=True,
+    )
+    validated = validate_snapshot(snapshot)
+    assert validated["contract_version"] == "w5-algorithm-shadow-v3"
+    assert validated["schema_version"] == 3
+    assert validated["retirement_capability"] == "PRESENT"
+    assert {
+        "retirement_operations", "retirement_reservations", "retirement_tombstones",
+    } <= set(validated["tables"])
+    assert validated["tables"]["retirement_tombstones"][0]["version_id"] == "v1"

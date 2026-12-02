@@ -27,9 +27,22 @@ SCHEMA_VERSION = 1
 #: the cleanup domain and is never silently upgraded.
 CONTRACT_VERSION_V2 = "w5-algorithm-shadow-v2"
 SCHEMA_VERSION_V2 = 2
-_SUPPORTED_CONTRACTS = {CONTRACT_VERSION, CONTRACT_VERSION_V2}
+#: V3 carries the retirement domain (operations, reservations and the permanent
+#: tombstones) so a project that owns retirement evidence can be exported without
+#: dropping it. V1/V2 stay byte-compatible: their validation never sees this.
+CONTRACT_VERSION_V3 = "w5-algorithm-shadow-v3"
+SCHEMA_VERSION_V3 = 3
+_SUPPORTED_CONTRACTS = {CONTRACT_VERSION, CONTRACT_VERSION_V2, CONTRACT_VERSION_V3}
 _V1_TABLES = frozenset({"algorithms", "versions", "analyses"})
 _V2_TABLES = _V1_TABLES | {"cleanup"}
+_RETIREMENT_TABLES = frozenset({
+    "retirement_operations", "retirement_reservations", "retirement_tombstones",
+})
+_V3_TABLES = _V2_TABLES | _RETIREMENT_TABLES
+#: The SQLite tables behind the V3 retirement domain.
+_RETIREMENT_DB_TABLES = (
+    "version_retirements", "mutation_reservations", "version_retirement_tombstones",
+)
 _CLEANUP_STATES = frozenset({
     "CONFIRMED_DELETED", "CLEANUP_PENDING", "CLEANUP_RUNNING",
     "CLEANUP_FAILED", "CLEANUP_COMPLETED",
@@ -112,6 +125,7 @@ def _snapshot_body(
     contract_version: str = CONTRACT_VERSION,
     schema_version: int = SCHEMA_VERSION,
     cleanup_capability: str | None = None,
+    retirement_capability: str | None = None,
 ) -> dict:
     body = {
         "contract_version": contract_version,
@@ -125,6 +139,8 @@ def _snapshot_body(
         # "ABSENT" is an observed fact (the source has no ledger), not an empty
         # cleanup array pretending to be complete evidence.
         body["cleanup_capability"] = str(cleanup_capability)
+    if retirement_capability is not None:
+        body["retirement_capability"] = str(retirement_capability)
     return body
 
 
@@ -142,13 +158,15 @@ def _cleanup_timestamp(value: Any) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
-def _read_rows(database: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
-    return [dict(row) for row in database.execute(sql).fetchall()]
+def _read_rows(
+    database: sqlite3.Connection, sql: str, params: tuple[Any, ...] = (),
+) -> list[dict[str, Any]]:
+    return [dict(row) for row in database.execute(sql, params).fetchall()]
 
 
 def _refuse_unsupported_retirement_state(database: sqlite3.Connection) -> None:
     """Fail closed when a project owns retirement state the snapshot cannot carry."""
-    for table in _RETIREMENT_TABLES:
+    for table in _RETIREMENT_DB_TABLES:
         present = database.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,),
         ).fetchone()
@@ -163,13 +181,22 @@ def _refuse_unsupported_retirement_state(database: sqlite3.Connection) -> None:
             )
 
 
-def export_snapshot(store: AlgorithmSqlStore, *, include_cleanup: bool = False) -> dict[str, Any]:
+def export_snapshot(
+    store: AlgorithmSqlStore, *, include_cleanup: bool = False,
+    include_retirement: bool = False,
+) -> dict[str, Any]:
     """Export one consistent SQLite read transaction without initialization.
 
     ``include_cleanup`` produces the V2 contract: the ledger is read inside the
     same transaction, and a source without the ledger table is recorded as
     ``cleanup_capability = "ABSENT"`` rather than filled with an empty array.
+
+    ``include_retirement`` produces the V3 contract (V2 plus the retirement
+    operations, reservations and permanent tombstones), read inside the same
+    transaction. A source that has not created those tables cannot claim V3.
     """
+    if include_retirement and not include_cleanup:
+        raise ValueError("the V3 contract includes the V2 cleanup domain")
     path = Path(store.db_path)
     if not path.is_file():
         raise AlgorithmShadowError("ALGORITHM_SHADOW_SOURCE_MISSING", "algorithm source database is missing")
@@ -187,7 +214,8 @@ def export_snapshot(store: AlgorithmSqlStore, *, include_cleanup: bool = False) 
                 "SELECT key,value FROM algorithm_store_meta"
             ).fetchall()}
             revision = max(0, int(meta.get("algorithm_revision") or 0))
-            _refuse_unsupported_retirement_state(database)
+            if not include_retirement:
+                _refuse_unsupported_retirement_state(database)
             tables: dict[str, list[dict]] = {}
             for name, sql in _TABLES:
                 try:
@@ -236,6 +264,41 @@ def export_snapshot(store: AlgorithmSqlStore, *, include_cleanup: bool = False) 
                     # The ledger column does not exist in SQLite: the real
                     # generation comes from the persisted payload, never "".
                     row["generation"] = generation
+            retirement_capability = None
+            if include_retirement:
+                present = {
+                    str(row["name"])
+                    for row in database.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                missing = sorted(set(_RETIREMENT_DB_TABLES) - present)
+                if missing:
+                    raise AlgorithmShadowError(
+                        "ALGORITHM_SHADOW_RETIREMENT_TABLES_MISSING",
+                        "the project database has not been upgraded to the "
+                        "retirement schema; a V3 snapshot cannot be produced",
+                        detail=",".join(missing),
+                    )
+                retirement_capability = "PRESENT"
+                tables["retirement_operations"] = _read_rows(
+                    database,
+                    "SELECT * FROM version_retirements WHERE project_id=?"
+                    " ORDER BY operation_id",
+                    (str(store.project_id),),
+                )
+                tables["retirement_reservations"] = _read_rows(
+                    database,
+                    "SELECT * FROM mutation_reservations WHERE project_id=?"
+                    " ORDER BY reservation_id",
+                    (str(store.project_id),),
+                )
+                tables["retirement_tombstones"] = _read_rows(
+                    database,
+                    "SELECT * FROM version_retirement_tombstones WHERE project_id=?"
+                    " ORDER BY algorithm_id, version_id",
+                    (str(store.project_id),),
+                )
         finally:
             database.execute("ROLLBACK")
     except sqlite3.Error as error:
@@ -258,9 +321,18 @@ def export_snapshot(store: AlgorithmSqlStore, *, include_cleanup: bool = False) 
             )
     body = _snapshot_body(
         project_id, revision, tables,
-        contract_version=CONTRACT_VERSION_V2 if include_cleanup else CONTRACT_VERSION,
-        schema_version=SCHEMA_VERSION_V2 if include_cleanup else SCHEMA_VERSION,
+        contract_version=(
+            CONTRACT_VERSION_V3 if include_retirement
+            else CONTRACT_VERSION_V2 if include_cleanup
+            else CONTRACT_VERSION
+        ),
+        schema_version=(
+            SCHEMA_VERSION_V3 if include_retirement
+            else SCHEMA_VERSION_V2 if include_cleanup
+            else SCHEMA_VERSION
+        ),
         cleanup_capability=cleanup_capability,
+        retirement_capability=retirement_capability,
     )
     body["snapshot_digest"] = _digest(body)
     body["captured_at"] = datetime.now(timezone.utc).isoformat()
@@ -284,8 +356,11 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     contract_version = str(snapshot.get("contract_version") or "")
     if contract_version not in _SUPPORTED_CONTRACTS:
         raise _invalid("unsupported snapshot contract_version")
-    is_v2 = contract_version == CONTRACT_VERSION_V2
-    expected_schema = SCHEMA_VERSION_V2 if is_v2 else SCHEMA_VERSION
+    is_v3 = contract_version == CONTRACT_VERSION_V3
+    is_v2 = contract_version in {CONTRACT_VERSION_V2, CONTRACT_VERSION_V3}
+    expected_schema = (
+        SCHEMA_VERSION_V3 if is_v3 else SCHEMA_VERSION_V2 if is_v2 else SCHEMA_VERSION
+    )
     if _integer(snapshot.get("schema_version")) != expected_schema:
         raise _invalid("unsupported snapshot schema_version")
     project_id = str(snapshot.get("project_id") or "")
@@ -298,7 +373,7 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError
     except ValueError as error:
         raise _invalid("snapshot captured_at is invalid") from error
-    expected_tables = _V2_TABLES if is_v2 else _V1_TABLES
+    expected_tables = _V3_TABLES if is_v3 else _V2_TABLES if is_v2 else _V1_TABLES
     tables = snapshot.get("tables")
     if not isinstance(tables, Mapping) or set(tables) != set(expected_tables):
         raise _invalid("snapshot tables are incomplete or contain unrelated data")
@@ -311,10 +386,52 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             raise _invalid("snapshot cleanup capability is missing")
         if capability == "ABSENT" and tables["cleanup"]:
             raise _invalid("an absent cleanup domain cannot carry rows")
+        if is_v3:
+            retirement_capability = str(snapshot.get("retirement_capability") or "")
+            if retirement_capability != "PRESENT":
+                raise _invalid("a V3 snapshot requires a present retirement domain")
+        elif "retirement_capability" in snapshot or any(
+            name in tables for name in _RETIREMENT_TABLES
+        ):
+            raise _invalid("a V1/V2 snapshot cannot claim retirement evidence")
     elif "cleanup_capability" in snapshot or "cleanup" in tables:
         # V1 carries no cleanup evidence: an empty array must not impersonate a
         # complete V2 document.
         raise _invalid("a V1 snapshot cannot claim cleanup evidence")
+    if is_v3:
+        operation_ids: set[str] = set()
+        for row in tables["retirement_operations"]:
+            operation_id = str(row.get("operation_id") or "").strip()
+            if not operation_id or operation_id in operation_ids:
+                raise _invalid("retirement operation key is empty or duplicated")
+            operation_ids.add(operation_id)
+            if str(row.get("project_id") or "") != project_id:
+                raise _invalid("retirement operation project ownership mismatch")
+            if str(row.get("algorithm_id") or "") not in algorithms:
+                raise _invalid("retirement operation references an unknown algorithm")
+        reservation_ids: set[str] = set()
+        for row in tables["retirement_reservations"]:
+            reservation_id = str(row.get("reservation_id") or "").strip()
+            if not reservation_id or reservation_id in reservation_ids:
+                raise _invalid("retirement reservation key is empty or duplicated")
+            reservation_ids.add(reservation_id)
+            if str(row.get("project_id") or "") != project_id:
+                raise _invalid("retirement reservation project ownership mismatch")
+        tombstone_keys: set[tuple[str, str]] = set()
+        for row in tables["retirement_tombstones"]:
+            key = (
+                str(row.get("algorithm_id") or "").strip(),
+                str(row.get("version_id") or "").strip(),
+            )
+            if not all(key) or key in tombstone_keys:
+                raise _invalid("retirement tombstone key is empty or duplicated")
+            tombstone_keys.add(key)
+            if str(row.get("project_id") or "") != project_id:
+                raise _invalid("retirement tombstone project ownership mismatch")
+            if str(row.get("state") or "") not in {
+                "RETIRING", "REMOTE_RETIRED", "RETIRED",
+            }:
+                raise _invalid("retirement tombstone state is not recognised")
     for name in expected_tables:
         values = tables.get(name)
         if not isinstance(values, list):
@@ -457,13 +574,14 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
                     raise _invalid("an absent cleanup domain cannot hide a pending deletion")
     body_tables = {
         name: [dict(row) for row in tables[name]]
-        for name in (expected_tables if is_v2 else _V1_TABLES)
+        for name in expected_tables
     }
     body = _snapshot_body(
         project_id, revision, body_tables,
-        contract_version=CONTRACT_VERSION_V2 if is_v2 else CONTRACT_VERSION,
-        schema_version=SCHEMA_VERSION_V2 if is_v2 else SCHEMA_VERSION,
+        contract_version=contract_version,
+        schema_version=expected_schema,
         cleanup_capability=str(snapshot.get("cleanup_capability") or "") or None,
+        retirement_capability=str(snapshot.get("retirement_capability") or "") or None,
     )
     expected = _digest(body)
     supplied = str(snapshot.get("snapshot_digest") or "")
@@ -478,6 +596,7 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
 
 def export_snapshot_from_path(
     db_path: str | Path, project_id: str, *, include_cleanup: bool = False,
+    include_retirement: bool = False,
 ) -> dict[str, Any]:
     """Export without constructing AlgorithmSqlStore (no mkdir/initialization)."""
     database_path = Path(db_path)
@@ -486,7 +605,9 @@ def export_snapshot_from_path(
     probe.project_dir = database_path.parent
     probe.db_path = database_path
     probe.project_id = str(project_id)
-    return export_snapshot(probe, include_cleanup=include_cleanup)
+    return export_snapshot(
+        probe, include_cleanup=include_cleanup, include_retirement=include_retirement,
+    )
 
 
 def write_snapshot(snapshot: Mapping[str, Any], destination: str | Path) -> Path:
