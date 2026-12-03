@@ -164,7 +164,10 @@ TRANSITIONS: dict[str, set[str]] = {
     "LOCAL_SWITCH_PENDING": {"LOCAL_SWITCHED", "REMOTE_RETIRED_LOCAL_CONFLICT", "FAILED_RETRYABLE"},
     "LOCAL_SWITCHED": {"ASSET_CLEANUP_PENDING", "FAILED_RETRYABLE"},
     "ASSET_CLEANUP_PENDING": {"ASSET_CLEANUP_PENDING", "CLEANED", "FAILED_RETRYABLE"},
-    "CLEANED": {"COMPLETED"},
+    # CLEANED keeps accepting journal evidence (never a different stage): a
+    # recovery that re-reads the owner appends its verification before COMPLETED,
+    # exactly like ASSET_CLEANUP_PENDING does for per-asset receipts.
+    "CLEANED": {"CLEANED", "COMPLETED"},
     "FAILED_RETRYABLE": set(ACTIVE_STAGES) - {"COMPLETED", "CANCELLED"},
     "BLOCKED": {"MANUAL_INTERVENTION_REQUIRED", "PREFLIGHTED"},
     "MANUAL_INTERVENTION_REQUIRED": set(),

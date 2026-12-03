@@ -15,6 +15,7 @@ from .errors import PlatformError
 
 DOMAINS = {"oss", "download_cache", "conversion"}
 EVENT = "isolated_asset_cleanup"
+VERIFIED_EVENT = "isolated_asset_cleanup_verified"
 BLOCKER_EVENT = "isolated_asset_cleanup_blocked"
 PENDING = "ASSET_CLEANUP_PENDING"
 OSS_LOCATION = ("storage_source_id", "bucket", "object_key")
@@ -25,6 +26,7 @@ CLEANUP_BLOCKERS = {
     "RETIREMENT_CLEANUP_RETENTION_UNPROVEN": "无法核实清单中的资产保留依据",
 }
 OBSERVED_STATES = {"authorized":"EXCLUSIVE", "deleted":"DELETED", "kept_shared":"SHARED", "kept_history":"HISTORY"}
+TERMINAL_PHASES = frozenset({"deleted", "kept_shared", "kept_history"})
 
 
 class IsolatedCleanupOwner(Protocol):
@@ -173,28 +175,56 @@ def _expected_observation(receipt, asset, phase):
     return expected
 
 
+def _terminal_proof_position(receipts, asset_key, phase, request_id, asset):
+    """Last position whose observation proves this terminal decision.
+
+    A fresh decision written with its observation proves itself; a historical
+    decision that only carries a label is proven by a later VERIFIED_EVENT.
+    """
+    position = None
+    for index, recorded in enumerate(receipts):
+        if (recorded.get("event") in {EVENT, VERIFIED_EVENT} and recorded.get("asset_key") == asset_key
+                and recorded.get("phase") == phase and recorded.get("request_id") == request_id
+                and recorded.get("observation") == _expected_observation(recorded, asset, phase)):
+            position = index
+    return position
+
+
 def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
     """Validate the journal transition again while holding either database lock."""
     inventory = plan.get("isolated_cleanup_inventory")
     if not isinstance(inventory, dict):
         raise _conflict("RETIREMENT_CLEANUP_DISABLED", next_stage)
     previous = journal_from(receipts)
-    if next_stage == PENDING:
+    # PENDING collects per-asset decisions; CLEANED only accepts the live
+    # re-verification records a recovery writes before COMPLETED. Neither is a
+    # stage jump, so both share the append rules below.
+    appending = next_stage == PENDING or row["stage"] == next_stage == "CLEANED"
+    if appending:
         key, phase = receipt.get("asset_key"), receipt.get("phase")
         asset = inventory.get(key)
         expected = previous.get(key)
+        request_id = f"{row['operation_id']}:{key}"
         if receipt.get("event") == BLOCKER_EVENT:
             # A blocker is a diagnostic receipt, not a state transition: it may be
             # recorded whatever phase the journal currently holds (including a
             # terminal label that the live owner just contradicted).
             if (asset is None or expected not in {None, *OBSERVED_STATES} or receipt.get("code") not in CLEANUP_BLOCKERS
-                    or receipt.get("request_id") != f"{row['operation_id']}:{key}"):
+                    or receipt.get("request_id") != request_id):
+                raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
+            return
+        if receipt.get("event") == VERIFIED_EVENT:
+            # Records the executor's live re-read of an already-decided asset.
+            # It never changes the decision, and it must name the recorded phase.
+            if (asset is None or expected not in TERMINAL_PHASES or phase != expected
+                    or receipt.get("request_id") != request_id
+                    or receipt.get("observation") != _expected_observation(receipt, asset, phase)):
                 raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
             return
         allowed = {"authorized": (None, "DELETE_EXCLUSIVE"), "deleted": ("authorized", "DELETE_EXCLUSIVE"),
                    "kept_shared": (None, "KEEP_SHARED"), "kept_history": (None, "KEEP_HISTORY")}
         if (receipt.get("event") != EVENT or asset is None or phase not in allowed
-                or receipt.get("request_id") != f"{row['operation_id']}:{key}"
+                or receipt.get("request_id") != request_id
                 or (expected, asset["decision"]) != allowed[phase]):
             raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
         expected_observation = _expected_observation(receipt, asset, phase)
@@ -219,6 +249,20 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
             continue
         if observation != _expected_observation(recorded, asset, phase):
             raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
+    # Terminal evidence cannot be a label: each asset must carry a live
+    # re-verification recorded after its terminal decision. A legacy receipt
+    # without observation is therefore recovered only after the owner is read
+    # again, and a persisted blocker (which records no verification) cannot be
+    # masked by advancing on the old labels.
+    for key, asset in inventory.items():
+        phase = terminal[asset["decision"]]
+        request_id = f"{row['operation_id']}:{key}"
+        decisions = [index for index, recorded in enumerate(receipts)
+                     if recorded.get("event") == EVENT and recorded.get("asset_key") == key
+                     and recorded.get("phase") == phase]
+        verified = _terminal_proof_position(receipts, key, phase, request_id, asset)
+        if not decisions or verified is None or verified < max(decisions):
+            raise _conflict("RETIREMENT_CLEANUP_TERMINAL_EVIDENCE_REQUIRED", str(key))
 
 
 def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, token, asset_owner: IsolatedCleanupOwner,
@@ -260,8 +304,22 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
         receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
         proof = {"event":BLOCKER_EVENT, "asset_key":key, "code":code, "request_id":f"{operation_id}:{key}"}
         if not receipts or any(receipts[-1].get(field) != value for field, value in proof.items()):
-            advance(PENDING, proof)
+            advance(operation["stage"], proof)
         raise _conflict(code, key)
+
+    def verify_terminal(key, asset, phase):
+        """Live re-read of an already-decided asset, persisted as its own record."""
+        request_id = f"{operation_id}:{key}"
+        observed = asset_owner.observe(request_id, asset)
+        if any(observed.get(field) != asset[field] for field in _asset_identity_fields(asset)):
+            block(key, "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN")
+        if observed.get("state") != OBSERVED_STATES[phase]:
+            block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
+        if phase == "deleted" and observed.get("request_id") != request_id:
+            block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
+        observation = {field: observed.get(field) for field in _receipt_observation_fields(asset, phase)}
+        advance(operation["stage"], {"event":VERIFIED_EVENT, "asset_key":key, "phase":phase,
+                                     "request_id":request_id, "observation":observation})
 
     if operation["stage"] == "COMPLETED":
         return operation
@@ -284,15 +342,12 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
                     block(key, "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN")
                 return value
 
-            if phase in {"deleted", "kept_shared", "kept_history"}:
+            if phase in TERMINAL_PHASES:
                 # A historical receipt is a label until the owner's live state
-                # proves it. Re-observe (never delete again) so a forged or stale
-                # terminal receipt cannot reach CLEANED/COMPLETED.
-                observed = observe_exact()
-                if observed.get("state") != OBSERVED_STATES[phase]:
-                    block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
-                if phase == "deleted" and observed.get("request_id") != request_id:
-                    block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
+                # proves it. Re-observe (never delete again) and persist the
+                # verification; a forged or stale terminal receipt cannot reach
+                # CLEANED/COMPLETED.
+                verify_terminal(key, asset, phase)
                 continue
             observed = observe_exact()
             decision = asset["decision"]
@@ -328,5 +383,14 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
             record(key, "deleted", observed)
         advance("CLEANED", {"asset_count":len(inventory)})
     if operation["stage"] == "CLEANED":
+        # Recovery from CLEANED must prove the assets again before COMPLETED: a
+        # label written earlier is not evidence that the owner still reports it.
+        receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
+        phases = journal_from(receipts)
+        for key, asset in inventory.items():
+            phase = phases.get(key)
+            if phase not in TERMINAL_PHASES:
+                block(key, "RETIREMENT_CLEANUP_INCOMPLETE")
+            verify_terminal(key, asset, phase)
         advance("COMPLETED", {"asset_count":len(inventory)})
     return operation
