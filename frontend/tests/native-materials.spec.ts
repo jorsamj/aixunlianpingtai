@@ -5,7 +5,7 @@ test('native material library keeps scoped browsing, selection and original work
   await page.setViewportSize({width:1920,height:1080});
   const queries:URL[]=[];
   const names=new Map<string,string>();
-  let renameRequests=0;
+  let renameRequests=0,annotationCountsReads=0;
   const sha='a'.repeat(64);
   const written:Record<string,unknown>[]=[];
   const originalBox={id:'existing',class_id:1,label:'person',x1:2,y1:2,x2:6,y2:6,source:'manual'};
@@ -34,6 +34,7 @@ test('native material library keeps scoped browsing, selection and original work
       return route.abort('failed');
     }
     if(path.endsWith('/annotation-counts')){
+      annotationCountsReads++;
       const term=url.searchParams.get('query');
       if(term==='慢查询'){await slowGate;return route.fulfill({json:{total:100,annotated:100,unannotated:0,confirmed_empty:0,unknown:0}}).catch(()=>{});}
       if(term==='新查询')return route.fulfill({status:503,json:{detail:'统计服务暂不可用'}});
@@ -98,6 +99,7 @@ test('native material library keeps scoped browsing, selection and original work
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.getByRole('button',{name:'下一页',exact:true}).click();
   await expect(page.getByRole('img',{name:'p2.png',exact:true})).toBeVisible();
+  expect(annotationCountsReads).toBe(1);
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.getByRole('button',{name:'列表',exact:true}).click();
   await expect(page.locator('.material-results')).toHaveClass(/list/);
@@ -131,6 +133,11 @@ test('native material library keeps scoped browsing, selection and original work
   // Annotorious 3.9.5 accepts quick drags only when the image-space area exceeds 100 px².
   await page.mouse.move(x(10),y(10));await page.mouse.down();await page.mouse.move(x(24),y(20),{steps:8});await page.mouse.up();
   await expect(boxes).toHaveCount(1);
+  await page.reload();
+  await expect(editor.getByText('已恢复此标签页的未保存草稿。')).toBeVisible();
+  await expect(editor.getByRole('button',{name:'选择第2个框'})).toBeVisible();
+  expect(written).toHaveLength(0);
+  await editor.getByLabel('显示类别').selectOption('smoke');
   await editor.getByRole('button',{name:'保存标注',exact:true}).click();
   await expect(editor.getByRole('button',{name:'核对保存结果'})).toBeVisible();
   await editor.getByRole('button',{name:'核对保存结果'}).click();

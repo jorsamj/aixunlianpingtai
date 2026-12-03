@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
 import AnnotationEditor from '../components/AnnotationEditor.vue';
 import type {AiEditorBox,AiEditorContext,AiEditorSnapshot} from '../types/ai-editor';
 import type {ReviewLabel} from '../api/ai-review';
@@ -8,14 +8,21 @@ import {createAnnotoriousEditor} from '../../../static/modules/annotorious-edito
 import {withLegacyBoxIdentities} from '../../../static/modules/annotation-geometry-adapter.js';
 import {annotationSavePayload} from '../../../static/modules/annotation-workbench.js';
 import {browseError} from '../api/model-browse';
+import {useWorkspace} from './main';
 
 const props=defineProps<{projectId:string;imageId:string;labels:ReviewLabel[];hasNext:boolean}>();
 const emit=defineEmits<{back:[];navigate:[delta:number];settled:[imageId:string,advance:boolean]}>();
 const controller=new AbortController();
+const actorKey=useWorkspace().actorKey;
+const draftKey=actorKey?'formal-annotation-draft:'+JSON.stringify([actorKey,props.projectId,props.imageId]):'';
 const row=shallowRef<Awaited<ReturnType<typeof readFormalAnnotation>>>();
 const boxes=shallowRef<AiEditorBox[]>([]),baseline=shallowRef<AiEditorBox[]>([]);
 const busy=ref(false),saving=ref(false),error=ref(''),notice=ref(''),conflict=ref(false),epoch=ref(0);
-const pending=shallowRef<{payload:FormalPayload;scope:string[];advance:boolean}>();
+type PendingSave={payload:FormalPayload;scope:string[];advance:boolean};
+type LocalDraft={sha:string;version:number;boxes:AiEditorBox[];reviewed:string[];pending?:PendingSave};
+const pending=shallowRef<PendingSave>();
+let inFlight:PendingSave|undefined;
+const draftMessage=ref('');
 const active=ref<string|null>(null),selectedLabel=ref(props.labels[0]?.code||''),filter=ref(''),reviewed=ref<string[]>([]);
 const view=ref({mode:'draw',visible:true,scale:1});
 const dirty=computed(()=>JSON.stringify(boxes.value)!==JSON.stringify(baseline.value)||reviewed.value.length>0);
@@ -62,13 +69,50 @@ function mayLeave(){
   kernel?.flush();
   return !(dirty.value||pending.value)||confirm('当前标注有未保存或待核对的修改。确定离开？');
 }
-async function load(){
+function rememberDraft(){
+  const current=row.value;
+  if(!draftKey||!current)return;
+  try{
+    const packet=inFlight||pending.value;
+    if(!dirty.value&&!packet){sessionStorage.removeItem(draftKey);return}
+    const draft:LocalDraft={sha:current.image.content_sha256,
+      version:packet?.payload.expected_version??current.annotation.version,
+      boxes:packet?.payload.boxes??boxes.value,reviewed:reviewed.value,pending:packet};
+    sessionStorage.setItem(draftKey,JSON.stringify(draft));
+  }catch{draftMessage.value='浏览器无法保留草稿，离开前请先保存。'}
+}
+function restoreDraft(current:NonNullable<typeof row.value>){
+  if(!draftKey)return;
+  try{
+    const draft=JSON.parse(sessionStorage.getItem(draftKey)||'null') as LocalDraft|null;
+    if(!draft)return;
+    if(draft.sha!==current.image.content_sha256||!Array.isArray(draft.boxes)||!Array.isArray(draft.reviewed)){
+      draftMessage.value='原图已变化或草稿不可读取，请以当前正式标注为准。';return;
+    }
+    const packet=draft.pending;
+    if(packet&&packet.payload.expected_version===draft.version&&packet.payload.source_content_sha256===draft.sha){
+      pending.value=packet;
+      boxes.value=draft.boxes;
+      reviewed.value=draft.reviewed.filter(code=>props.labels.some(item=>item.code===code));
+      draftMessage.value='已恢复待核对请求，请确认原保存结果。';return;
+    }
+    if(draft.version!==current.annotation.version){
+      draftMessage.value='正式版本已更新。旧草稿未应用，请核对当前标注。';return;
+    }
+    boxes.value=draft.boxes;
+    reviewed.value=draft.reviewed.filter(code=>props.labels.some(item=>item.code===code));
+    draftMessage.value='已恢复此标签页的未保存草稿。';
+  }catch{draftMessage.value='浏览器草稿无法读取。'}
+}
+watch([boxes,reviewed,pending],rememberDraft);
+async function load(restore=false){
   if(saving.value||busy.value)return;
   busy.value=true;error.value='';sync();
   try{
     const fresh=await readFormalAnnotation(props.projectId,props.imageId,controller.signal);
     if(controller.signal.aborted)return;
-    apply(fresh);pending.value=undefined;conflict.value=false;geometryError=false;notice.value='';epoch.value++;
+    apply(fresh);pending.value=undefined;conflict.value=false;geometryError=false;notice.value='';draftMessage.value='';epoch.value++;
+    if(restore)restoreDraft(fresh);
   }catch(cause){if(!controller.signal.aborted)error.value=browseError(cause)}
   finally{busy.value=false;sync()}
 }
@@ -86,6 +130,7 @@ async function verify(){
     if(annotation.version===packet.payload.expected_version){
       notice.value='当前版本未变化。请核对保留的修改，再决定是否保存。';
       pending.value=undefined;
+      draftMessage.value='';
       return;
     }
     const scope=[...new Set(annotation.annotation_scope||[])].sort();
@@ -93,7 +138,7 @@ async function verify(){
       ||JSON.stringify(scope)!==JSON.stringify(packet.scope)||!sameFormalBoxes(annotation.boxes,packet.payload.boxes)){
       conflict.value=true;throw new Error('服务端标注已变化。当前修改仍保留，请重新载入核对');
     }
-    apply(fresh);pending.value=undefined;notice.value='已核对当前正式标注';
+    apply(fresh);pending.value=undefined;draftMessage.value='';notice.value='已核对当前正式标注';
     emit('settled',props.imageId,packet.advance);
   }catch(cause){if(!controller.signal.aborted)error.value=browseError(cause)}
   finally{busy.value=false;sync()}
@@ -113,11 +158,13 @@ async function save(confirmReview=false,advance=false){
     reviewedLabelCodes:confirmReview?reviewed.value:[],confirmEmpty:confirmReview});
   const prior=payload.annotation_state==='annotated'?current.annotation.annotation_scope||[]:[];
   const scope=[...new Set([...prior,...payload.reviewed_label_codes])].sort();
+  inFlight={payload,scope,advance};
+  rememberDraft();
   saving.value=true;sync();
   try{
     const result=await writeFormalAnnotation(props.projectId,props.imageId,payload);
     if(controller.signal.aborted)return;
-    apply(result);notice.value='正式标注已保存';
+    inFlight=undefined;apply(result);notice.value='正式标注已保存';draftMessage.value='';
     saving.value=false;
     emit('settled',props.imageId,advance);
   }catch(cause){
@@ -125,8 +172,8 @@ async function save(confirmReview=false,advance=false){
     const status=(cause as {httpStatus?:number}).httpStatus;
     if(status===409){conflict.value=true;error.value=browseError(cause)}
     else if(status&&[400,401,403,404,422].includes(status))error.value=browseError(cause);
-    else{pending.value={payload,scope,advance};error.value='保存结果待核对，请读取当前正式标注。'}
-  }finally{saving.value=false;sync()}
+    else{pending.value=inFlight;error.value='保存结果待核对，请读取当前正式标注。'}
+  }finally{inFlight=undefined;if(!controller.signal.aborted)rememberDraft();saving.value=false;sync()}
 }
 const context:AiEditorContext={
   async mount(refs){
@@ -171,9 +218,10 @@ const snapshot=computed<AiEditorSnapshot|undefined>(()=>{
 const states:Record<string,string>={annotated:'已标注',unannotated:'待标注',confirmed_empty:'已确认无目标',partial:'部分已复核',needs_review:'待审核'};
 function beforeUnload(event:BeforeUnloadEvent){
   kernel?.flush();
+  rememberDraft();
   if(dirty.value||saving.value||pending.value){event.preventDefault();event.returnValue=''}
 }
-onMounted(()=>{window.addEventListener('beforeunload',beforeUnload);void load()});
+onMounted(()=>{window.addEventListener('beforeunload',beforeUnload);void load(true)});
 onBeforeUnmount(()=>{window.removeEventListener('beforeunload',beforeUnload);controller.abort();context.release()});
 defineExpose({mayLeave});
 </script>
@@ -185,15 +233,17 @@ defineExpose({mayLeave});
         <strong>{{ states[row?.image.annotation_state||row?.annotation.annotation_state||'']||'状态待核对' }}</strong>
         <small>已确认范围：{{ row?.annotation.annotation_scope?.join('、')||'无' }}</small>
         <small v-if="!usable">缺少可验证的原图身份，当前只读。</small>
-        <small v-else-if="dirty">有未保存修改</small>
-        <span v-if="error" role="alert">{{ error }}</span><span v-else-if="notice" role="status">{{ notice }}</span>
+        <small v-else-if="dirty" class="formal-unsaved">有未保存修改</small>
+        <small v-if="draftMessage" role="status">{{draftMessage}}</small>
+        <span v-if="conflict" class="formal-unsaved">已检测到并发修改，请重新载入后核对。</span><span v-if="error" role="alert">{{ error }}</span><span v-else-if="notice" role="status">{{ notice }}</span>
       </div>
       <div class="formal-save">
         <el-select v-model="reviewed" multiple filterable collapse-tags placeholder="选择实际核对的标签"
-          aria-label="已核对标签" :disabled="locked||!ready">
+          aria-label="已核对标签" :teleported="false" :disabled="locked||!ready">
           <el-option v-for="item in labels" :key="item.code" :label="item.display_name||item.code" :value="item.code"/>
         </el-select>
         <el-button v-if="pending&&!conflict" :loading="busy" @click="verify">核对保存结果</el-button>
+        <el-button v-if="dirty&&!pending&&!error&&!conflict" :disabled="locked" @click="context.actions.reload()">放弃草稿</el-button>
         <el-button v-if="conflict||error" :disabled="saving||busy" @click="context.actions.reload()">重新载入</el-button>
         <el-button :disabled="locked||!ready" @click="save()">保存标注</el-button>
         <el-button v-if="hasNext" :disabled="locked||!ready" @click="save(false,true)">保存并继续</el-button>
@@ -205,11 +255,11 @@ defineExpose({mayLeave});
   </AnnotationEditor>
   <section v-else class="opening">
     <p v-if="error" role="alert">{{ error }}</p><p v-else role="status">正在读取正式标注…</p>
-    <el-button v-if="error" :disabled="busy" @click="load">重试读取</el-button>
+    <el-button v-if="error" :disabled="busy" @click="load(true)">重试读取</el-button>
   </section>
 </template>
 
 <style scoped>
-.opening{padding:24px}.formal-save{display:flex;gap:6px;flex-wrap:wrap}.formal-save .el-select{width:200px}
+.opening{padding:24px}.formal-review{display:flex;flex-direction:column;gap:3px}.formal-unsaved{color:var(--el-color-warning-dark-2,#854d0e);font-weight:600}.formal-save{display:flex;gap:6px;flex-wrap:wrap}.formal-save .el-select{width:200px}
 .formal-save :deep(.el-button){margin:0}.formal-review span{max-width:460px;overflow-wrap:anywhere}
 </style>

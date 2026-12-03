@@ -2,6 +2,7 @@
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
 import {onBeforeRouteLeave,onBeforeRouteUpdate,useRoute,useRouter} from 'vue-router';
 import FormalAnnotationEditor from './FormalAnnotationEditor.vue';
+import MaterialPreview from '../components/MaterialPreview.vue';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {materialsApi} from '../api/materials';
 import {useReadScope} from '../composables/useReadScope';
@@ -16,15 +17,18 @@ for(const key of Object.keys(filters) as (keyof MaterialFilters)[]){
   const value=route.query[key];
   if(typeof value==='string')filters[key]=value;
 }
+if(typeof route.query.queue_query==='string')filters.query=route.query.queue_query;
+if(typeof route.query.queue_state==='string')filters.annotation_state=route.query.queue_state;
 const search=ref(filters.query),annotationState=ref(filters.annotation_state);
 const active=computed(()=>typeof route.query.image==='string'?route.query.image:'');
-const start=Number(route.query.page);
+const start=Number(route.query.queue_page??route.query.page);
 const pageNumber=ref(Number.isSafeInteger(start)&&start>0?start:1);
 const queueSettling=ref(false);
 const page=shallowRef<MaterialPage>(),labels=shallowRef<ReviewLabel[]>();
 const editor=ref<InstanceType<typeof FormalAnnotationEditor>>();
 const index=computed(()=>page.value?.items.findIndex(row=>row.id===active.value)??-1);
 const hasNext=computed(()=>index.value>=0&&!!page.value&&(index.value+1<page.value.items.length||page.value.has_next));
+const queueStatus:Record<string,string>={annotated:'已标注',unannotated:'待标注',confirmed_empty:'已确认无目标',partial:'范围不完整',needs_review:'待审核'};
 const originals=computed(()=>{
   const query=new URLSearchParams(returnQuery());
   if(active.value)query.set('detail',active.value);
@@ -46,7 +50,9 @@ async function loadPage(number:number,edge?:'first'|'last',nextFilters=filters){
   await reads.run('page',signal=>api.listAtOrBefore(nextFilters,number,signal),result=>{loaded=result});
   if(!loaded||controller.signal.aborted)return;
   const target=edge==='last'?loaded.items.at(-1):(edge||!active.value?loaded.items[0]:undefined);
-  if((target||edge)&&await select(target?.id||''))return;
+  const queueQuery={...route.query,image:target?.id??(edge?'':active.value),
+    queue_query:nextFilters.query,queue_state:nextFilters.annotation_state,queue_page:String(loaded.page)};
+  if(await router.replace({query:queueQuery})&&String(route.query.image||'')!==queueQuery.image)return;
   if(controller.signal.aborted)return;
   page.value=loaded;pageNumber.value=loaded.page;Object.assign(filters,nextFilters);
 }
@@ -114,8 +120,8 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 <template>
   <div class="formal-workbench">
     <aside class="formal-queue">
-      <div class="queue-tools"><el-button v-if="!active||!labels" @click="back">返回素材库</el-button><el-button link @click="exitToLegacy">原标注台</el-button></div>
-      <h2>素材队列</h2>
+      <div class="queue-title"><h2>素材队列</h2><span v-if="page">{{page.total}} 张</span></div>
+      <div class="queue-tools"><el-button v-if="!active||!labels" link @click="back">返回素材库</el-button><el-button link @click="exitToLegacy">完整标注台</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
       <form class="queue-filter" @submit.prevent="searchQueue">
         <el-input v-model="search" aria-label="队列名称" placeholder="搜索图片"/>
         <el-select v-model="annotationState" aria-label="队列标注状态">
@@ -127,9 +133,12 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
       </form>
       <el-alert v-if="reads.errors.page" :title="reads.errors.page" type="error" :closable="false"/>
       <el-skeleton v-if="!page&&reads.busy.page" :rows="4" animated/>
-      <div class="queue-list" v-else>
+      <div class="queue-list" v-else aria-label="可标注素材">
         <button v-for="item in page?.items" :key="item.id" type="button" :aria-current="item.id===active?'true':undefined"
-          :disabled="reads.busy.page||queueSettling" @click="select(item.id)">{{ item.filename }}</button>
+          :aria-label="item.filename" :disabled="reads.busy.page||queueSettling" @click="select(item.id)">
+          <MaterialPreview class="queue-thumb" framed passive :image="item" :project-id="projectId" :show-boxes="false" aria-hidden="true"/>
+          <span><strong :title="item.filename">{{item.filename}}</strong><small>{{queueStatus[item.annotation_state||'']||'状态待核对'}}</small></span>
+        </button>
       </div>
       <div class="queue-tools">
         <el-button :disabled="index<0||reads.busy.page||(index===0&&pageNumber===1)" @click="navigate(-1)">上一张</el-button>
@@ -155,10 +164,15 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 </template>
 
 <style scoped>
-.formal-workbench{display:grid;grid-template-columns:clamp(160px,15vw,212px) minmax(0,1fr);gap:10px;height:calc(100dvh - 104px);min-height:560px}
-.formal-stage,.formal-queue{min-height:0;min-width:0;background:var(--workspace-surface);border-radius:var(--workspace-radius);overflow:hidden}
-.formal-queue{display:flex;flex-direction:column;gap:8px;padding:12px}.formal-queue h2{font-size:15px;margin:0}.formal-queue p{font-size:12px;color:var(--workspace-muted);margin:0}
-.queue-list{flex:1;overflow:auto}.queue-list button{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;width:100%;padding:7px 8px;text-align:left;border:0;border-radius:5px;background:transparent;color:inherit;cursor:pointer}
-.queue-list button[aria-current=true],.queue-list button:hover:not(:disabled){background:var(--workspace-hover)}.queue-list button[aria-current=true]{font-weight:650}.queue-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.queue-tools :deep(.el-button){margin:0}.queue-tools span{font-size:12px}
+.formal-workbench{display:grid;grid-template-columns:clamp(160px,16vw,232px) minmax(0,1fr);gap:10px;height:calc(100dvh - 88px);min-height:520px}
+.formal-stage,.formal-queue{min-height:0;min-width:0;background:var(--workspace-surface);border:1px solid var(--ui-border,#e2e8f0);border-radius:var(--workspace-radius);overflow:hidden}
+.formal-queue{display:flex;flex-direction:column;gap:8px;padding:10px}.formal-queue h2{font-size:15px;margin:0}.queue-title{display:flex;align-items:center;justify-content:space-between}.queue-title span,.queue-list small{font-size:12px;color:var(--workspace-muted)}
+.queue-list{flex:1;overflow:auto;scrollbar-gutter:stable}.queue-list button{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:7px;width:100%;min-height:46px;margin-block:1px;padding:4px;text-align:left;border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.queue-list button:focus-visible{outline:2px solid var(--ui-focus,#2563eb);outline-offset:-2px}.queue-list button:hover:not(:disabled){background:var(--workspace-hover)}
+.queue-list button[aria-current=true]{background:var(--ui-primary-soft,#eff6ff);border-color:var(--ui-primary,#2563eb);color:var(--ui-primary-strong,#1d4ed8)}
+.queue-list strong,.queue-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queue-thumb{--media-frame:1;border-radius:4px}
+.queue-thumb :deep(.media-failed){padding:0;font-size:0}.queue-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.queue-tools :deep(.el-button){margin:0}.queue-tools span{font-size:12px}
+.queue-link{font-size:12px;color:var(--ui-primary-strong,#1d4ed8)}
+.queue-tools:last-child{justify-content:space-between;border-top:1px solid var(--ui-border,#e2e8f0);padding-top:4px}
 .queue-filter{display:grid;gap:6px}.queue-empty{padding:20px}.formal-stage :deep(.editor-canvas){background:#ededed}
 </style>
