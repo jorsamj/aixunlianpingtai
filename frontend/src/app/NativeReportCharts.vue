@@ -13,6 +13,14 @@ const number = (x: unknown): number | null => typeof x === 'number' && Number.is
 type Row = Record<string, unknown>
 const obj = (x: unknown): Row => x && typeof x === 'object' ? x as Row : {}
 const rowsOf = (x: unknown): Row[] => Array.isArray(x) ? x.map(obj) : []
+const seriesColors=['#2563EB','#0f766e','#a16207','#7e22ce'];
+const seriesStyles=['solid','dashed','dotted','solid'];
+const seriesSymbols=['circle','rect','diamond','triangle'];
+const lineStyle=(index:number)=>({lineStyle:{type:seriesStyles[index%seriesStyles.length],width:2},
+  symbol:seriesSymbols[index%seriesSymbols.length],symbolSize:6});
+const plotFrame={color:seriesColors,animation:false,
+  tooltip:{trigger:'axis',confine:true,axisPointer:{type:'line'}},legend:{type:'scroll',top:0,left:10,right:10},
+  grid:{top:48,bottom:48,left:68,right:70}};
 const classes = computed(() => rowsOf(props.evaluation.per_class))
 const curveClasses = computed(() => rowsOf(props.evaluation.confidence_curves).flatMap(row => {
   const id = number(row.class_id)
@@ -27,8 +35,11 @@ const groups = computed(() => {
     ['val','验证损失', [['val_box_loss','Box','metrics','val/box_loss'],['val_cls_loss','Class','metrics','val/cls_loss'],['val_dfl_loss','DFL','metrics','val/dfl_loss']]],
   ] as const
   for (const [key,title,fields] of definitions) {
-    const series = fields.map(([field,name,container,alias]) => ({ name, type:'line', connectNulls:false, data: rows.map(r => number(r[field]) ?? (field==='map50_95'?number(r.mAP50_95)??number(r.map5095):null) ?? number(obj(r[container])[field]) ?? number(obj(r[container])[alias])) })).filter(s => s.data.some(v => v !== null))
-    if (series.length) result.push({key,title,options:{animation:false,tooltip:{trigger:'axis'},legend:{top:0},grid:{top:55,bottom:45},xAxis:{type:'category',name:'Epoch',data:rows.map(r=>r.epoch)},yAxis:{type:'value',scale:true},series}})
+    const series = fields.map(([field,name,container,alias],index) => ({ name, type:'line', connectNulls:false,...lineStyle(index),
+      data: rows.map(r => number(r[field]) ?? (field==='map50_95'?number(r.mAP50_95)??number(r.map5095):null)
+        ?? number(obj(r[container])[field]) ?? number(obj(r[container])[alias])) })).filter(s => s.data.some(v => v !== null))
+    if (series.length) result.push({key,title,options:{...plotFrame,xAxis:{type:'category',name:'Epoch',data:rows.map(r=>r.epoch)},
+      yAxis:{type:'value',scale:true,splitLine:{lineStyle:{color:'#e2e8f0'}}},series}})
   }
   const e = props.evaluation
   const label = (id: number | null) => id === null ? '背景（无目标）' : `${classes.value.find(c=>c.class_id===id)?.label || '类别'} [${id}]`
@@ -45,8 +56,8 @@ const groups = computed(() => {
     const curve = rowsOf(e.confidence_curves).find(c=>c.class_id===selected.id)
     const score = (v:unknown) => { const n=number(v); return n!==null && n>=0 && n<=1 ? n : null }
     const points = rowsOf(curve?.points).filter(p=>score(p.confidence)!==null).sort((a,b)=>Number(a.confidence)-Number(b.confidence))
-    const series = ['precision','recall','f1'].map(field=>({name:field,type:'line',connectNulls:false,data:points.map(p=>[p.confidence,score(p[field])])})).filter(s=>s.data.some(p=>p[1]!==null))
-    const common = {animation:false,tooltip:{trigger:'axis'},legend:{top:0},grid:{top:55,bottom:50},xAxis:{type:'value',min:0,max:1,name:'Confidence'},yAxis:{type:'value',min:0,max:1}}
+    const series = ['precision','recall','f1'].map((field,index)=>({name:field,type:'line',connectNulls:false,...lineStyle(index),data:points.map(p=>[p.confidence,score(p[field])])})).filter(s=>s.data.some(p=>p[1]!==null))
+    const common = {...plotFrame,xAxis:{type:'value',min:0,max:1,name:'Confidence'},yAxis:{type:'value',min:0,max:1}}
     if(series.length) result.push({key:'threshold',title:`${label(selected.id)} · Confidence 阈值采样`,options:{...common,series}})
     const pr=points.filter(p=>score(p.precision)!==null&&score(p.recall)!==null).map(p=>[p.recall,p.precision,p.confidence])
     if(pr.length) result.push({key:'pr',title:`${label(selected.id)} · PR 阈值采样（非 AP 积分曲线）`,options:{...common,xAxis:{type:'value',min:0,max:1,name:'Recall'},yAxis:{type:'value',min:0,max:1,name:'Precision'},series:[{type:'scatter',data:pr}]}})
@@ -87,9 +98,11 @@ onBeforeUnmount(()=>{ generation++; dispose() })
 <template>
   <div ref="root" class="native-report-charts">
     <p v-if="error" role="alert">{{error}}</p>
-    <label v-if="curveClasses.length>1">曲线类别
-      <select v-model="selectedClass"><option :value="undefined">当前页首个类别</option><option v-for="row in curveClasses" :key="row.id" :value="row.id">{{row.label}}</option></select>
-    </label>
+    <div v-if="curveClasses.length>1" class="chart-filters">
+      <el-select v-model="selectedClass" aria-label="曲线类别" placeholder="当前页首个类别" filterable clearable>
+        <el-option v-for="row in curveClasses" :key="row.id" :value="row.id" :label="row.label"/>
+      </el-select>
+    </div>
     <p v-if="!groups.length">暂无已记录的图表数据</p>
     <section v-for="group in groups" :key="group.key">
       <h3>{{ group.title }}</h3>
@@ -100,6 +113,8 @@ onBeforeUnmount(()=>{ generation++; dispose() })
 
 <style scoped>
 .native-report-charts { display: grid; gap: 1rem; }
+.chart-filters {width:min(100%,320px);}
+.native-report-charts section {padding:12px;border:1px solid var(--ui-border);border-radius:8px;}
 .chart { width: 100%; height: 340px; }
 h3 { font-size: 1rem; margin: 0 0 .5rem; }
 </style>

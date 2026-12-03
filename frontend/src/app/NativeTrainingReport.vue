@@ -42,7 +42,7 @@ const pane=computed(()=>PANES.includes(query('tab') as typeof PANES[number])?que
 // it never scans the version history or infers relationships from names. Every
 // value and error is stored with the algorithm/version scope it was read for, so a
 // late response or a route change can never show another version's lineage.
-type TraceVersion={base_version_id?:string;parent_version_id?:string;training_lineage?:Record<string,unknown>;training_parameters?:Record<string,unknown>;snapshot_id?:string;dataset_revision_id?:string};
+type TraceVersion={base_version_id?:string;parent_version_id?:string;training_lineage?:Record<string,unknown>;training_parameters?:Record<string,unknown>;snapshot_id?:string;dataset_revision_id?:string;metrics?:Record<string,unknown>};
 type TraceDetail={scope:string;version:TraceVersion};
 const traceDetail=ref<TraceDetail|null>(null),traceFailure=ref<{scope:string;message:string}|null>(null),traceBusy=ref(false);
 let traceToken=0;
@@ -101,7 +101,6 @@ const originalReport=computed(()=>canonical.value
   :legacyUrl(projectId,'训练任务','','','task-report')+'&'+new URLSearchParams({task_id:selection.value?.jobId||String(route.params.jobId||'')}));
 const states:Record<string,string>={AVAILABLE:'报告已记录',PARTIAL:'仅有部分训练结果',NOT_GENERATED:'报告尚未生成',NOT_FOUND:'报告或任务记录不存在',ERROR:'报告读取异常',DEFERRED:'报告超出读取边界'};
 const metricFields=[['Precision','precision'],['Recall','recall'],['mAP50','map50'],['mAP50-95','map50_95']] as const;
-const metricDelta=computed(()=>{const val=report.value?.val_metrics,test=report.value?.test_metrics;return metricFields.flatMap(([label,key])=>{const left=val?.[key],right=test?.[key];return typeof left==='number'&&typeof right==='number'?[[`Test - Val · ${label}`,Number((right-left).toFixed(6))]]:[]})});
 
 function tab(name:string){
   void router.replace({query:{...route.query,tab:name==='overview'?undefined:name}});
@@ -182,8 +181,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
     </header>
     <nav class="report-actions report-tabs" aria-label="报告内容">
       <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" :type="pane===key?'primary':'default'" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
-      <a v-if="selection" :href="originalReport">完整旧报告 · LEGACY_BRIDGE</a>
-      <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">训练溯源 · 原工作台</a>
+      <a v-if="selection" :href="originalReport">完整训练报告</a>
+      <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">完整训练溯源</a>
     </nav>
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
     <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
@@ -218,6 +217,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <section class="report-panel"><h3>独立 Test 指标</h3><ReadOnlyFacts :fields="[['正式评测状态',report.test_status],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
         <section class="report-panel"><h3>训练参数</h3><h4>请求配置</h4><ReadOnlyFacts :fields="Object.keys(report.configuration||{}).length?Object.entries(report.configuration||{}):[['参数记录',null]]"/><h4>实际执行参数</h4><ReadOnlyFacts :fields="Object.keys(report.actual_parameters||{}).length?Object.entries(report.actual_parameters||{}):[['参数记录',null]]"/><template v-if="Object.keys(report.historical_parameters||{}).length"><h4>历史参数（来源未标注）</h4><ReadOnlyFacts :fields="Object.entries(report.historical_parameters||{})"/></template></section>
         <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts :fields="[['质量状态',report.quality_status],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
+        <section v-if="trace?.version.metrics&&Object.keys(trace.version.metrics).length" class="report-panel"><h3>版本保存指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,trace?.version.metrics?.[key]])"/></section>
         <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel"><h3>已记录最佳结果<template v-if="report.result?.best_epoch!=null">（Epoch {{report.result.best_epoch}}）</template></h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
         <section v-if="report.result" class="report-panel"><h3>最终训练结果</h3><ReadOnlyFacts :fields="[['状态',report.result.status],['完成原因',report.result.completion_reason],['完成 Epoch',report.result.completed_epochs],['请求 Epoch',report.result.requested_epochs],['最佳 Epoch',report.result.best_epoch],['错误',report.result.error]]"/><p>这里是最终训练结果，不是最终 epoch 的指标快照；最终 epoch 指标以下方训练过程记录为准。</p></section>
       </div>
@@ -241,7 +241,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
           <el-button :disabled="!canonical" @click="openSamples('tp')">查看 TP 正确识别样本</el-button>
           <el-button :disabled="!canonical" @click="openSamples('fp')">查看 FP 误检样本</el-button>
           <el-button :disabled="!canonical" @click="openSamples('fn')">查看 FN 漏检样本</el-button>
-          <a v-if="canonical" :href="originalEvaluation">原高级评测与样本证据</a>
+          <a v-if="canonical" :href="originalEvaluation">完整评测与样本证据</a>
         </div>
         <p v-if="report.test_status==='not_generated'" class="report-note">该任务没有独立 Test 评测记录，因此没有 Test 侧的 FP/FN 证据；正式 Test 不会因困难样本被重新用于训练。</p>
       </section>
