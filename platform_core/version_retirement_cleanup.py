@@ -163,6 +163,16 @@ def _receipt_observation_fields(asset, phase):
     return fields
 
 
+def _expected_observation(receipt, asset, phase):
+    expected = {field: asset[field] for field in _asset_identity_fields(asset)}
+    expected["state"] = OBSERVED_STATES[phase]
+    if phase == "authorized":
+        expected["request_state"] = "NOT_APPLIED"
+    elif phase == "deleted":
+        expected["request_id"] = receipt.get("request_id")
+    return expected
+
+
 def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
     """Validate the journal transition again while holding either database lock."""
     inventory = plan.get("isolated_cleanup_inventory")
@@ -174,7 +184,10 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
         asset = inventory.get(key)
         expected = previous.get(key)
         if receipt.get("event") == BLOCKER_EVENT:
-            if (asset is None or expected not in {None, "authorized"} or receipt.get("code") not in CLEANUP_BLOCKERS
+            # A blocker is a diagnostic receipt, not a state transition: it may be
+            # recorded whatever phase the journal currently holds (including a
+            # terminal label that the live owner just contradicted).
+            if (asset is None or expected not in {None, *OBSERVED_STATES} or receipt.get("code") not in CLEANUP_BLOCKERS
                     or receipt.get("request_id") != f"{row['operation_id']}:{key}"):
                 raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
             return
@@ -184,12 +197,7 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
                 or receipt.get("request_id") != f"{row['operation_id']}:{key}"
                 or (expected, asset["decision"]) != allowed[phase]):
             raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
-        expected_observation = {field:asset[field] for field in _asset_identity_fields(asset)}
-        expected_observation["state"] = OBSERVED_STATES[phase]
-        if phase == "authorized":
-            expected_observation["request_state"] = "NOT_APPLIED"
-        elif phase == "deleted":
-            expected_observation["request_id"] = receipt["request_id"]
+        expected_observation = _expected_observation(receipt, asset, phase)
         if receipt.get("observation") != expected_observation:
             raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
         return
@@ -198,6 +206,19 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
             or any(previous.get(key) != terminal[asset["decision"]] for key, asset in inventory.items())
             or (next_stage == "COMPLETED" and row["stage"] != "CLEANED")):
         raise _conflict("RETIREMENT_CLEANUP_INCOMPLETE", next_stage)
+    # A historical receipt is not trusted because of its label: whenever it
+    # carries the observation evidence, the identity it bound must still be the
+    # planned asset and the state must still be the one that phase proves.
+    for recorded in receipts:
+        if recorded.get("event") != EVENT:
+            continue
+        key, phase = recorded.get("asset_key"), recorded.get("phase")
+        asset = inventory.get(key)
+        observation = recorded.get("observation")
+        if asset is None or phase not in OBSERVED_STATES or observation is None:
+            continue
+        if observation != _expected_observation(recorded, asset, phase):
+            raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
 
 
 def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, token, asset_owner: IsolatedCleanupOwner,
@@ -254,8 +275,6 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
         phases = journal_from(receipts)
         for key, asset in inventory.items():
             phase = phases.get(key)
-            if phase in {"deleted", "kept_shared", "kept_history"}:
-                continue
             request_id = f"{operation_id}:{key}"
             identity = _asset_identity_fields(asset)
 
@@ -265,6 +284,16 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
                     block(key, "RETIREMENT_CLEANUP_IDENTITY_UNKNOWN")
                 return value
 
+            if phase in {"deleted", "kept_shared", "kept_history"}:
+                # A historical receipt is a label until the owner's live state
+                # proves it. Re-observe (never delete again) so a forged or stale
+                # terminal receipt cannot reach CLEANED/COMPLETED.
+                observed = observe_exact()
+                if observed.get("state") != OBSERVED_STATES[phase]:
+                    block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
+                if phase == "deleted" and observed.get("request_id") != request_id:
+                    block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
+                continue
             observed = observe_exact()
             decision = asset["decision"]
             if decision in {"KEEP_SHARED", "KEEP_HISTORY"}:

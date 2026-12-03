@@ -902,3 +902,137 @@ def test_cutover_state_counts_reports_retirement_rows(tmp_path: Path):
     counts = retirement_state_counts(store.db_path, store.project_id)
     assert counts["version_retirements"] == 1
     assert counts["version_retirement_tombstones"] == 1
+
+def _isolated_pending(tmp_path):
+    from platform_core.version_retirement_service import execute_prepared_retirement
+    from platform_core.version_retirement_store import RetirementStore, utc_now
+
+    catalog = _store(tmp_path)
+    assets = IsolatedAssetFixture(tmp_path / "cleanup-fixture")
+    preflight = _preflight(catalog, cleanup_inventory=lambda *_: assets.inventory)
+    assert preflight["preflight_passed"], preflight["blockers"]
+    prepared = prepare_from_confirmed_preflight(catalog, preflight=preflight, operator="ops", lease_owner="worker-1")
+    operation = prepared["operation"]
+    store = RetirementStore(catalog.db_path, clock=lambda: utc_now())
+    scope = {"project_id": catalog.project_id}
+    args = dict(operation_id=operation["operation_id"], owner="worker-1", token=operation["fence_token"])
+    retirement = execute_prepared_retirement(store, scope, **args, send=None, read=None)
+    assert retirement["stage"] == "ASSET_CLEANUP_PENDING"
+    return store, scope, args, retirement, assets
+
+
+def _authorized_receipt(operation_id, key, asset):
+    from platform_core.version_retirement_cleanup import EVENT
+
+    request_id = f"{operation_id}:{key}"
+    fields = ["identity", "generation", "sha256", "size_bytes"]
+    if asset["kind"] == "oss":
+        fields += ["storage_source_id", "bucket", "object_key"]
+    observation = {field: asset[field] for field in fields}
+    observation["state"] = "EXCLUSIVE"
+    observation["request_state"] = "NOT_APPLIED"
+    return {"event":EVENT, "asset_key":key, "phase":"authorized", "request_id":request_id, "observation":observation}
+
+
+def _terminal_receipt(operation_id, key, asset, phase="deleted"):
+    from platform_core.version_retirement_cleanup import EVENT
+
+    request_id = f"{operation_id}:{key}"
+    fields = ["identity", "generation", "sha256", "size_bytes"]
+    if asset["kind"] == "oss":
+        fields += ["storage_source_id", "bucket", "object_key"]
+    observation = {field: asset[field] for field in fields}
+    observation["state"] = {"deleted":"DELETED", "kept_shared":"SHARED", "kept_history":"HISTORY"}[phase]
+    if phase == "deleted":
+        observation["request_id"] = request_id
+    return {"event":EVENT, "asset_key":key, "phase":phase, "request_id":request_id, "observation":observation}
+
+
+def test_stale_deleted_receipt_is_reverified_and_never_re_deleted(tmp_path):
+    from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_store import retirement_step_evidence
+
+    store, scope, args, retirement, assets = _isolated_pending(tmp_path)
+    inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
+    key = next(key for key, asset in inventory.items() if asset["kind"] == "oss")
+    asset = inventory[key]
+    retirement = store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                               expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                               evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING",
+                                                                 _authorized_receipt(args["operation_id"], key, asset)))
+    receipt = _terminal_receipt(args["operation_id"], key, asset)
+    store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                  expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                  evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING", receipt))
+    # The receipt says deleted but the asset is still present: the label alone
+    # must never reach COMPLETED, and the executor must not delete it again.
+    with pytest.raises(PlatformError) as stale:
+        execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert stale.value.code == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+    assert "isolated-oss-object" not in assets.calls
+    assert store.get_operation(**scope, operation_id=args["operation_id"])["stage"] == "ASSET_CLEANUP_PENDING"
+
+
+def test_legacy_label_only_receipt_is_reverified_against_live_state(tmp_path):
+    import json
+
+    from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_store import retirement_step_evidence
+
+    store, scope, args, retirement, assets = _isolated_pending(tmp_path)
+    inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
+    key = next(key for key, asset in inventory.items() if asset["kind"] == "oss")
+    asset = inventory[key]
+    request_id = f"{args['operation_id']}:{key}"
+    retirement = store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                               expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                               evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING",
+                                                                 _authorized_receipt(args["operation_id"], key, asset)))
+    receipt = _terminal_receipt(args["operation_id"], key, asset)
+    store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                  expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                  evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING", receipt))
+    # Simulate a receipt written before the observation contract existed.
+    with sqlite3.connect(store.db_path) as connection:
+        raw = connection.execute("SELECT remote_receipts_json FROM version_retirements WHERE operation_id=?",
+                                 (args["operation_id"],)).fetchone()[0]
+        rows = json.loads(raw)
+        for row in rows:
+            if row.get("phase") == "deleted" and row.get("asset_key") == key:
+                row.pop("observation", None)
+        connection.execute("UPDATE version_retirements SET remote_receipts_json=? WHERE operation_id=?",
+                           (json.dumps(rows), args["operation_id"]))
+        connection.commit()
+    with pytest.raises(PlatformError) as stale:
+        execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert stale.value.code == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+    assert "isolated-oss-object" not in assets.calls
+    # The same legacy receipt is accepted once the owner really reports the
+    # deletion, and the already-deleted asset is never deleted again.
+    path = assets.root / "isolated-oss-object"
+    path.unlink()
+    path.with_suffix(".receipt").write_text(
+        json.dumps({**asset, "request_id":request_id, "state":"DELETED"}), encoding="utf-8",
+    )
+    finished = execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert finished["stage"] == "COMPLETED"
+    assert "isolated-oss-object" not in assets.calls
+
+def test_unknown_live_state_blocks_without_repeating_the_delete(tmp_path):
+    from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
+    from platform_core.version_retirement_store import retirement_step_evidence
+
+    store, scope, args, retirement, assets = _isolated_pending(tmp_path)
+    inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
+    key = next(key for key, asset in inventory.items() if asset["kind"] == "oss")
+    asset = inventory[key]
+    store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                  expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                  evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING",
+                                                    _authorized_receipt(args["operation_id"], key, asset)))
+    assets.live_states["isolated-oss-object"] = "UNKNOWN"
+    with pytest.raises(PlatformError) as unknown:
+        execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert unknown.value.code == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+    assert "isolated-oss-object" not in assets.calls
+    assert store.get_operation(**scope, operation_id=args["operation_id"])["stage"] == "ASSET_CLEANUP_PENDING"
