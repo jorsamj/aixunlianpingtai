@@ -7685,50 +7685,21 @@ def sync_jobs_index(project_id: str, *, history_context=None, read_only: bool = 
         return index
 
 
-_MODEL_JOB_MAP_CACHE: "Dict[str, tuple[tuple[int, int], Dict[str, Dict[str, Any]]]]" = {}
-_MODEL_JOB_MAP_LIMIT = 64
-_MODEL_JOB_MAP_LOCK = threading.Lock()
-
-
-def _model_job_map(project_dir_path: Path) -> Dict[str, Dict[str, Any]]:
-    """Model-file -> training job map, cached by the jobs directory signature.
-
-    The pending list is paged, so the same scan runs on every page. The signature
-    is the entry count plus the newest job.json mtime: any add/remove/update
-    invalidates it without re-reading every job file on an unchanged request.
-    """
-    jobs_dir = project_dir_path / "jobs"
-    if not jobs_dir.exists():
-        return {}
-    files = list(jobs_dir.glob("*/job.json"))
-    signature = (len(files), max((f.stat().st_mtime_ns for f in files), default=0))
-    key = str(project_dir_path)
-    with _MODEL_JOB_MAP_LOCK:
-        cached = _MODEL_JOB_MAP_CACHE.get(key)
-        if cached is not None and cached[0] == signature:
-            return cached[1]
-    mapping: Dict[str, Dict[str, Any]] = {}
-    for jf in files:
-        job = read_json(jf, {})
-        for m in job.get("models", []) or []:
-            try:
-                mapping[str(Path(m).resolve()).lower()] = job
-                mapping[Path(m).name.lower()] = job
-            except Exception:
-                pass
-    with _MODEL_JOB_MAP_LOCK:
-        _MODEL_JOB_MAP_CACHE[key] = (signature, mapping)
-        while len(_MODEL_JOB_MAP_CACHE) > _MODEL_JOB_MAP_LIMIT:
-            _MODEL_JOB_MAP_CACHE.pop(next(iter(_MODEL_JOB_MAP_CACHE)), None)
-    return mapping
-
-
 def list_models_internal(project_id: str) -> List[Dict[str, Any]]:
     p = project_dir(project_id)
     models_dir = p / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
     # 建立模型文件 -> 训练任务映射，便于发布为算法版本时自动绑定训练报告。
-    model_to_job = _model_job_map(p)
+    model_to_job: Dict[str, Dict[str, Any]] = {}
+    jobs_dir = p / "jobs"
+    for jf in jobs_dir.glob("*/job.json") if jobs_dir.exists() else []:
+        job = read_json(jf, {})
+        for m in job.get("models", []) or []:
+            try:
+                model_to_job[str(Path(m).resolve()).lower()] = job
+                model_to_job[Path(m).name.lower()] = job
+            except Exception:
+                pass
     rows = []
     for f in sorted([x for x in models_dir.iterdir() if x.is_file() and x.suffix.lower() in MODEL_EXTS], key=lambda x: x.stat().st_mtime, reverse=True):
         job = model_to_job.get(str(f.resolve()).lower()) or model_to_job.get(f.name.lower()) or {}
