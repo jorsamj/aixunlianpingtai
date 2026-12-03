@@ -146,8 +146,7 @@ async function pauseTransfer(){
   if(!runtime||!current.uploadId)return;
   busy.value=true;
   try{
-    const confirmed=await runtime.pauseUpload?.(current.uploadId);
-    if(confirmed!==false&&transfer.value.uploadId===current.uploadId&&transfer.value.paused)notice.value='已暂停传输。';
+    await runtime.pauseUpload?.(current.uploadId);
   }catch(cause){error.value=cause instanceof Error?cause.message:'暂停 ZIP 传输失败'}
   finally{busy.value=false}
 }
