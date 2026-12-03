@@ -213,7 +213,9 @@ test('ZIP runtime renders server phase counter and ETA instead of inventing anot
 test('ZIP class mapping review uses the single shared numeric pagination presentation',()=>{
   const source=readFileSync(new URL('../../static/modules/zip-import-runtime.js',import.meta.url),'utf8');
   assert.match(source,/data-zip-label-pagination/);
-  assert.match(source,/pagination\?\.mountPagination\?\./);
+  assert.match(source,/import \{mountPagination\} from '\.\/pagination\.js/);
+  assert.match(source,/mountPagination\(pager,/);
+  assert.ok(source.indexOf('data-zip-label-pagination')<source.indexOf('<details class="zip-label-advanced"'));
   assert.match(source,/onPageChange:nextPage=>setReviewPage/);
   assert.match(source,/onPageSizeChange:size=>/);
   assert.doesNotMatch(source,/class="row between label-mapping-review-pager"><button/);

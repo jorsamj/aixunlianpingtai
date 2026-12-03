@@ -1,3 +1,4 @@
+import {mountPagination} from './pagination.js?v=4226509';
 import {withRequestDeadline} from './api.js?v=20261021s';
 import {unverifiedUploadTask} from './upload-task-center.js?v=66014';
 import {applyExactLabelCodeMatches, bulkSetLabelMapping, buildManualLabelMapping, createLabelMappingReview, filterCanonicalLabels, labelMappingReviewPage, labelMappingReviewSummary, labelSampleOverlay, reconcileLabelMappingReview, setLabelMapping, setLabelMappingReviewPage, setLabelMappingReviewSearch, setLabelMappingSelected, setLabelMappingTargetSearch, planOriginalLabelMappings} from './label-mapping-review.js?v=4226356';
@@ -719,7 +720,9 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         <span class="zip-label-arrow">→</span><div class="zip-label-destination">
         ${modern?`<select class="select" aria-label="${esc(source)} 用途" onchange="window.ZipImportRuntime?.setZipPurpose(${jsArg(id)},${jsArg(row.classId)},'class',this.value)">${folderOptions({positive:'正样本',negative:'负样本'},purpose.purpose,'选择用途')}</select>`:''}
         ${negative?purposeCategories(id,row.classId,'class',purpose.category_id):`<b>${codeLabel}</b><select class="select zip-label-target-select" aria-label="${esc(source)} 平台标签" data-zip-target onchange="window.ZipImportRuntime?.setLabelMapping(${jsArg(id)},${jsArg(row.classId)},this.value)">${options(row.code,row.classId)}</select>`}
-        </div><div class="zip-label-row-actions">${negative?'':`<button type="button" class="btn mini" onclick="window.ZipImportRuntime?.useSourceLabel(${jsArg(id)},${jsArg(row.classId)})">使用原标签</button><button type="button" class="btn mini" onclick="window.openInlineLabelCreate414?.('zip',${jsArg(encodeURIComponent(String(row.classId)))})">新建平台标签</button>`}
+        </div><div class="zip-label-row-actions">${negative?'':`<button type="button" class="btn mini" onclick="window.ZipImportRuntime?.useSourceLabel(${jsArg(id)},${jsArg(row.classId)})">使用原标签</button>${typeof window.openInlineLabelCreate414==='function'
+          ?`<button type="button" class="btn mini" onclick="window.openInlineLabelCreate414?.('zip',${jsArg(encodeURIComponent(String(row.classId)))})">新建平台标签</button>`
+          :`<details class="zip-new-label"><summary>新建平台标签</summary><form onsubmit="event.preventDefault(); window.ZipImportRuntime?.stageNewLabel(${jsArg(id)},${jsArg(row.classId)},this.elements.code.value)"><label>英文标签编码 <input class="input" name="code" required pattern="[A-Za-z][A-Za-z0-9_\\-]*"></label><button class="btn mini" type="submit">加入待创建</button></form></details>`}`}
         <label class="label-mapping-review-check"><input type="checkbox" ${row.selected?'checked':''} onchange="window.ZipImportRuntime?.toggleLabelRow(${jsArg(id)},${jsArg(row.classId)},this.checked)">批量选择</label></div></div>`;
     }).join('');
     const activeCodes=new Set(labels.map(label=>String(label.code)));
@@ -732,14 +735,18 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       <header class="zip-label-heading"><div><h2>${modern?'标签统一':folderMode?'确认 ZIP 导入':'确认素材标签'}</h2><p>${esc(job.file_name||'ZIP 素材')}</p><small data-zip-review-order>待确认第 ${Math.max(1,orderZipJobs(jobs).filter(row=>zipNeedsLabelConfirmation(row)&&!acceptedReview(String(row.id))).findIndex(row=>String(row.id)===id)+1)} / ${orderZipJobs(jobs).filter(row=>zipNeedsLabelConfirmation(row)&&!acceptedReview(String(row.id))).length} 个</small></div></header>
       ${modern?'':kindMarkup}
       <div class="zip-label-metrics"><span>图片 <b>${Number(job.image_count||0)}</b></span><span>原始标签 <b>${review.rows.length}</b></span><span>已匹配 <b>${summary.mapped}</b></span><span>待确认 <b>${summary.unmapped}</b></span></div>
-      <div class="zip-label-actions"><button class="btn" onclick="window.ZipImportRuntime?.matchExistingLabels('${esc(id)}')">匹配已有标签</button></div>
+      <form class="label-mapping-review-tools zip-label-search" onsubmit="event.preventDefault(); window.ZipImportRuntime?.setReviewFilters(${jsArg(id)},this.elements.source.value,this.elements.target.value)">
+        <input class="input" name="source" aria-label="搜索原始标签" value="${esc(review.query)}" placeholder="搜索原始标签或类别编号">
+        <input class="input" name="target" aria-label="搜索平台标签" value="${esc(review.targetQuery)}" placeholder="搜索平台编码或名称">
+        <button class="btn" type="submit">搜索</button><button class="btn" type="button" onclick="window.ZipImportRuntime?.matchExistingLabels(${jsArg(id)})">匹配已有标签</button>
+      </form>
       ${planned}
       <div class="zip-label-workspace"><div class="zip-label-source-column"><div class="zip-label-column-head"><b>原始标签 → 平台标签</b><small>点击名称查看图片</small></div><div class="label-mapping-review-rows">${rows||'<div class="empty">暂无外部标签</div>'}</div></div>
       <div class="zip-label-preview-column"><div class="zip-label-column-head"><b>真实图片与标注框</b></div><div class="label-mapping-sample-panel" data-zip-class-samples>点击左侧原始标签查看对应图片及真实标注框</div></div></div>
-      <details class="zip-label-advanced" ${review.advancedExpanded?'open':''} ontoggle="window.ZipImportRuntime?.setAdvancedExpanded('${esc(id)}',this.open)"><summary>高级筛选与批量映射</summary>
-        <div class="label-mapping-review-tools"><input class="input" aria-label="搜索原始标签" value="${esc(review.query)}" placeholder="搜索原始标签或类别编号" onchange="window.ZipImportRuntime?.setReviewSearch('${esc(id)}',this.value)"><input class="input" aria-label="搜索平台标签" value="${esc(review.targetQuery)}" placeholder="搜索平台编码或名称" onchange="window.ZipImportRuntime?.setTargetSearch('${esc(id)}',this.value)"><select class="select" aria-label="批量映射目标" data-zip-bulk-target>${bulkOptions}</select><button class="btn mini" onclick="window.ZipImportRuntime?.bulkMapLabels('${esc(id)}')">映射选中项</button></div>
-        <div class="label-mapping-review-page-info">当前 ${page.rows.length} / ${page.filtered} 条 · 第 ${page.page}/${page.pageCount} 页</div><div data-zip-label-pagination></div>
-        ${modern?`<button class="btn mini" onclick="window.ZipImportRuntime?.setSelectedZipPurpose(${jsArg(id)},'positive')">将选中项设为正样本</button><button class="btn mini" onclick="window.ZipImportRuntime?.setSelectedZipPurpose(${jsArg(id)},'negative')">将选中项设为负样本</button>`:''}
+      <div class="zip-label-pagination" data-zip-label-pagination></div>
+      <details class="zip-label-advanced" ${review.advancedExpanded?'open':''} ontoggle="window.ZipImportRuntime?.setAdvancedExpanded('${esc(id)}',this.open)"><summary>批量操作</summary>
+        <div class="label-mapping-review-tools"><select class="select" aria-label="批量映射目标" data-zip-bulk-target>${bulkOptions}</select><button class="btn mini" onclick="window.ZipImportRuntime?.bulkMapLabels('${esc(id)}')">映射选中项</button>
+        ${modern?`<button class="btn mini" onclick="window.ZipImportRuntime?.setSelectedZipPurpose(${jsArg(id)},'positive')">将选中项设为正样本</button><button class="btn mini" onclick="window.ZipImportRuntime?.setSelectedZipPurpose(${jsArg(id)},'negative')">将选中项设为负样本</button>`:''}</div>
       </details>
       ${modern?kindMarkup:''}
       <div class="zip-label-footer"><small data-zip-confirm-status>${!kindValid?(modern?'请确认所选负样本分类':folderMode?'请确认全部文件夹':'请选择正样本标签或负样本分类'):summary.unmapped?'还剩 '+summary.unmapped+' 个标签需人工确认':'用途及标签已确认'}</small><div class="zip-label-footer-actions"><button type="button" class="btn" aria-label="关闭窗口" onclick="closeModal()">稍后处理</button><button class="btn danger zip-label-cancel" data-zip-cancel-button aria-label="取消当前 ZIP 导入任务" ${cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.cancelJob('${esc(id)}')">${cancellingJobs.has(id)||job.cancel_requested?'正在取消…':'取消此 ZIP 任务'}</button><button class="btn" ${cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.previewOriginalLabels('${esc(id)}')">一键使用原始标签</button><button class="btn primary" data-zip-confirm-button ${!kindValid||summary.unmapped||cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.confirmLabels('${esc(id)}')">${pendingCodes.length?'创建标签并导入':modern?'确认用途并导入':folderMode?'确认文件夹并导入':'确认类型并导入'}</button></div></div>
@@ -820,7 +827,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     const pager=root.querySelector('[data-zip-label-pagination]');
     if(!pager)return false;
     const review=mappingReview(reviewJob(id)),page=labelMappingReviewPage(review);
-    window.PlatformCore?.pagination?.mountPagination?.(pager,{
+    mountPagination(pager,{
       page:page.page,pageSize:page.pageSize,total:page.filtered,totalPages:page.pageCount,
     },{
       label:'ZIP 外部标签映射分页',showPageSize:true,pageSizes:[10,20,50,100],
@@ -1066,6 +1073,24 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
   function setAdvancedExpanded(jobId,expanded){
     const review=mappingReview(reviewJob(jobId));review.advancedExpanded=Boolean(expanded);
+  }
+  function setReviewFilters(jobId,source,target){
+    const review=mappingReview(reviewJob(jobId));
+    setLabelMappingReviewSearch(review,source);
+    setLabelMappingTargetSearch(review,target);
+    rerenderLabelMapping(jobId);
+    document.querySelector('.zip-label-search [name="source"]')?.focus({preventScroll:true});
+  }
+  function stageNewLabel(jobId,classId,value){
+    const job=reviewJob(jobId),code=String(value||'').trim();
+    if(!job||!zipNeedsLabelConfirmation(job)||acceptedReview(String(jobId))||purposeForClass(job,classId)?.purpose==='negative')return;
+    const review=mappingReview(job);
+    if(!review.rows.some(row=>row.classId===String(classId))||!PLATFORM_LABEL_CODE_RE.test(code))return;
+    setLabelMapping(review,classId,code);
+    if(labelItems().some(label=>String(label.code)===code))delete review.pendingCreate[String(classId)];
+    else review.pendingCreate[String(classId)]=code;
+    review.sourcePlan=null;
+    rerenderLabelMapping(jobId);
   }
   function setReviewSearch(jobId,value){const review=mappingReview(reviewJob(jobId));setLabelMappingReviewSearch(review,value);rerenderLabelMapping(jobId)}
   function setTargetSearch(jobId,value){const review=mappingReview(reviewJob(jobId));setLabelMappingTargetSearch(review,value);rerenderLabelMapping(jobId)}
@@ -1558,7 +1583,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
 
   const reportUploadBatchError=error=>{notify?.(`ZIP 批次处理失败：${error?.message||error}`);return null};
-  const runtime={registerUploadView,beforeModalClose,upload,uploadBatch,subscribeTransfers,resumeTransfer,getProjectId:pid,previewOriginalLabels,confirmOriginalLabels,cancelOriginalLabels,matchExistingLabels,toggleManualLabels,setAdvancedExpanded,setSampleKind,toggleSampleChoice,createNegativeCategory,loadFolderPage,selectFolder,changeFolder,filterFolderOptions,applyFolderBatch,createFolderCategory,setZipPurpose,setZipPurposeCategory,createZipPurposeCategory,setSelectedZipPurpose,retryFolderClassification,pauseUpload,cancelUpload,cancelQueuedUpload,stopImport,cancelJob,cancelAllActive,promptResume,resumeFromFile,reconcile,open,openTask,confirmLabels,startBatchAction,forgetTerminal,forgetInvalid,showLabelSamples,useSourceLabel,setReviewSearch,setTargetSearch,setReviewPage,toggleLabelRow,setLabelMapping:setReviewLabelMapping,bulkMapLabels,snapshot:()=>({jobs:[...jobs],current,labelReviews,busy}),destroy(){destroyed=true;presentation=null;activeUploadView=null;uploadViews.clear();autoReviewCandidates.clear();shownReviews.clear();transferObservers.clear();clearPoll();document.getElementById('zipImportDurableDock')?.remove()}};
+  const runtime={registerUploadView,beforeModalClose,upload,uploadBatch,subscribeTransfers,resumeTransfer,getProjectId:pid,previewOriginalLabels,confirmOriginalLabels,cancelOriginalLabels,matchExistingLabels,toggleManualLabels,setAdvancedExpanded,setSampleKind,toggleSampleChoice,createNegativeCategory,loadFolderPage,selectFolder,changeFolder,filterFolderOptions,applyFolderBatch,createFolderCategory,setZipPurpose,setZipPurposeCategory,createZipPurposeCategory,setSelectedZipPurpose,retryFolderClassification,pauseUpload,cancelUpload,cancelQueuedUpload,stopImport,cancelJob,cancelAllActive,promptResume,resumeFromFile,reconcile,open,openTask,confirmLabels,stageNewLabel,setReviewFilters,startBatchAction,forgetTerminal,forgetInvalid,showLabelSamples,useSourceLabel,setReviewSearch,setTargetSearch,setReviewPage,toggleLabelRow,setLabelMapping:setReviewLabelMapping,bulkMapLabels,snapshot:()=>({jobs:[...jobs],current,labelReviews,busy}),destroy(){destroyed=true;presentation=null;activeUploadView=null;uploadViews.clear();autoReviewCandidates.clear();shownReviews.clear();transferObservers.clear();clearPoll();document.getElementById('zipImportDurableDock')?.remove()}};
   window.ZipImportRuntime=runtime;
   window.doUploadZip426=input=>uploadBatch(input).catch(reportUploadBatchError);
   window.doImportData=()=>{const input=document.getElementById('importFile');if(!input?.files?.length){notify?.('请选择 ZIP 压缩包');return null}return uploadBatch(input).catch(reportUploadBatchError)};

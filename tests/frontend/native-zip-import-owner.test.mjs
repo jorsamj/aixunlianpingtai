@@ -39,8 +39,9 @@ test('native ZIP page cancels its polling and destroys its runtime on unmount',(
 
 test('Uppy chunked upload, resume and pause owners remain intact on the native page',()=>{
   assert.match(page,/mountUppyZipAdapter\(\{target:target\.value,runtime:runtime!/);
-  assert.match(page,/await runtime\.pauseUpload\?\.\(current\.uploadId\)/);
-  assert.match(page,/await runtime\.resumeTransfer\?\.\(current\.file,current\.uploadId\)/);
+  assert.doesNotMatch(page,/const transfer\s*=/,'Vue must not shadow Uppy’s per-file transfer state');
+  assert.match(adapter,/runtime\.pauseUpload\(record\.uploadId\)/);
+  assert.match(adapter,/runtime\.resumeTransfer\(record\.file, record\.uploadId\)/);
   assert.match(page,/resumeFromFile\?\.\(input,String\(job\.upload_id\|\|job\.id\)\)/);
   assert.match(page,/await runtime\.cancelJob\?\.\(job\.id\);syncJobs\(\)/);
   assert.match(page,/const legacy=legacyUrl\(projectId,'数据集','','','material-zip'\)\+'&'/);

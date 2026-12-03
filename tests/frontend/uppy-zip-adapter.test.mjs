@@ -58,6 +58,24 @@ test('paused upload waits, official individual and global controls resume the ex
   h.emit({type:'success',file,response:{status:'running'}});await pending;h.destroy();
 });
 
+test('a later same-name ZIP cannot replace the first file’s pause and resume identity',async()=>{
+  const h=await harness(),first=h.add('a'),second=h.add('b');
+  const pending=h.uppy.uploader(['a','b']);
+  h.emit({type:'session',file:first,uploadId:'upload-a'});
+  h.emit({type:'session',file:second,uploadId:'upload-b'});
+  h.uppy.emit('upload-pause',h.uppy.getFile('a'),true);
+  h.emit({type:'paused',file:first,uploadId:'upload-a'});
+  h.emit({type:'progress',file:second,loaded:12,total:20});
+  assert.deepEqual(h.calls.at(-1),['pause','upload-a']);
+  assert.equal(h.uppy.log.find(e=>e[0]==='upload-progress')[1].id,'b');
+  assert.equal(h.uppy.getFile('a').isPaused,true);
+  assert.equal(h.uppy.getFile('b').isPaused,false);
+  h.uppy.emit('upload-pause',h.uppy.getFile('a'),false);
+  assert.deepEqual(h.calls.at(-1),['resume',first,'upload-a']);
+  h.emit({type:'success',file:first});h.emit({type:'success',file:second});
+  await pending;h.destroy();
+});
+
 test('per-file failure settles uploader and retry resumes original session without a new batch',async()=>{
   const h=await harness(),file=h.add('a');const first=h.uppy.uploader(['a']);h.emit({type:'session',file,uploadId:'id'});h.emit({type:'error',file,error:new Error('offline')});await first;
   assert.equal(h.uppy.log.filter(e=>e[0]==='upload-error').length,1);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
+import {nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import '../../../static/zip-review-presentation.css';
 import {legacyUrl} from './navigation';
@@ -16,7 +16,6 @@ const route=useRoute(),router=useRouter(),projectId=String(route.params.projectI
 const target=ref<HTMLElement|null>(null),modalRoot=ref<HTMLElement|null>(null);
 const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
 const labels=ref<{code:string;display_name?:string;name?:string}[]>([]);
-const transfer=ref<{uploadId:string;file:File|null;paused:boolean;active:boolean}>({uploadId:'',file:null,paused:false,active:false});
 const returnKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to','page','layout','detail'] as const;
 const materialQuery=Object.fromEntries(returnKeys.flatMap(key=>typeof route.query[key]==='string'?[[key,route.query[key]]]:[]));
 const materialTarget={name:'materials',params:{projectId},query:materialQuery};
@@ -33,7 +32,6 @@ const GLOBAL_KEYS=['modal','closeModal','setPage','refreshLabels414','reloadMate
   'ZipImportRuntime','doUploadZip426','doImportData'];
 const STATUS:Record<string,string>={uploading:'正在上传',paused:'已暂停',merging:'服务端合并',validating:'校验与扫描',selecting:'等待标签确认',queued:'后台排队',waiting:'等待处理',running:'正在解压与入库',done:'导入完成',failed:'失败',cancelled:'已取消',unknown:'状态待核验'};
 const legacy=legacyUrl(projectId,'数据集','','','material-zip')+'&'+new URLSearchParams({return_query:new URLSearchParams(materialQuery).toString()});
-const activeTransfer=computed(()=>transfer.value.active||transfer.value.paused);
 
 let restoreFocus:HTMLElement|null=null;
 function closeModal(){
@@ -141,25 +139,6 @@ function restoreShims(){
     delete globalWindow.doImportData;
   }
 }
-async function pauseTransfer(){
-  const current=transfer.value;
-  if(!runtime||!current.uploadId)return;
-  busy.value=true;
-  try{
-    await runtime.pauseUpload?.(current.uploadId);
-  }catch(cause){error.value=cause instanceof Error?cause.message:'暂停 ZIP 传输失败'}
-  finally{busy.value=false}
-}
-async function resumeTransfer(){
-  const current=transfer.value;
-  if(!runtime||!current.uploadId)return;
-  if(!current.file){error.value='请从任务列表重新选择原 ZIP 文件。';return}
-  busy.value=true;
-  try{
-    await runtime.resumeTransfer?.(current.file,current.uploadId);
-  }catch(cause){error.value=cause instanceof Error?cause.message:'继续 ZIP 传输失败'}
-  finally{busy.value=false}
-}
 async function resumeJob(job:ZipJob,event:Event){  const input=event.target as HTMLInputElement;
   if(!input.files?.length)return;
   const owner=runtime as unknown as {resumeFromFile?:(input:HTMLInputElement,id:string)=>Promise<unknown>};
@@ -187,13 +166,6 @@ onMounted(async()=>{
   if(!alive()){handle?.destroy();handle=null;return}
   runtime?.subscribeTransfers?.((event:Record<string,unknown>)=>{
     if(String(event.projectId||'')!==projectId)return;
-    const uploadId=String(event.uploadId||'');
-    if(event.type==='session'&&uploadId)transfer.value={uploadId,file:event.file instanceof File?event.file:null,paused:false,active:true};
-    if(uploadId&&transfer.value.uploadId===uploadId){
-      if(event.type==='paused')transfer.value={...transfer.value,active:false,paused:true};
-      if(['processing','error','success','cancelled'].includes(String(event.type)))
-        transfer.value={...transfer.value,active:false,paused:false};
-    }
     if(event.type==='success')syncJobs();
     if(event.type==='error')error.value=String((event.error as Error)?.message||event.message||'ZIP 上传失败');
   });
@@ -221,11 +193,6 @@ onBeforeUnmount(()=>{
   <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
   <section class="zip-upload-shell" aria-label="添加 ZIP 文件">
    <div ref="target" class="zip-uppy" aria-label="ZIP 上传" tabindex="-1"></div>
-   <div v-if="activeTransfer" class="zip-transfer" aria-live="polite">
-    <span>{{ transfer.file?.name || '当前文件' }}<template v-if="transfer.paused"> · 已暂停</template></span>
-    <el-button v-if="!transfer.paused" data-zip-pause size="small" :loading="busy" @click="pauseTransfer">暂停传输</el-button>
-    <el-button v-else data-zip-resume size="small" type="primary" :loading="busy" @click="resumeTransfer">继续传输</el-button>
-   </div>
   </section>
   <section class="zip-jobs">
    <header><h2>导入任务</h2><el-button size="small" :loading="busy" @click="loadJobs('native-page-manual')">刷新任务</el-button></header>
@@ -274,13 +241,12 @@ onBeforeUnmount(()=>{
 </template>
 <style scoped>
 .zip-native { min-width: 0; }
-.zip-head, .zip-jobs header, .zip-transfer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--ui-space-2); }
+.zip-head, .zip-jobs header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--ui-space-2); }
 .zip-head { margin-bottom: var(--ui-space-3); }
 .back { color: var(--ui-primary-strong); }
 .zip-upload-shell, .zip-jobs { padding: var(--ui-space-3); background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); }
 .zip-upload-shell { margin-block: 12px; }
 .zip-upload-shell :deep(.uppy-Dashboard-inner) { border-radius: var(--ui-radius-control); }
-.zip-transfer { margin-top: 8px; padding: 6px 2px 0; font-size: 13px; overflow-wrap: anywhere; }
 .zip-jobs header { padding: 0 4px 8px; }
 .zip-jobs h2 { margin: 0; font-size: 16px; }
 .zip-jobs small, .zip-note { display: block; color: var(--ui-text-secondary); font-size: 12px; overflow-wrap: anywhere; }

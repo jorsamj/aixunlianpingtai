@@ -73,3 +73,14 @@
   .zip411 .zip-label-footer-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
   .zip411 .zip-label-footer-actions .btn { width: 100%; }
 }
+
+.zip411 .zip-label-search, .zip411 .zip-label-pagination { margin-block: 8px; }
+.zip411 .zip-label-pagination .platform-pagination { display: grid; gap: 4px; margin: 0; padding: 6px; border: 1px solid var(--zip-line); border-radius: 6px; background: var(--zip-surface); box-shadow: none; }
+.zip411 .zip-label-pagination :is(.platform-pagination__controls,.platform-pagination__pages,.platform-pagination__size,.platform-pagination__jump) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.zip411 .zip-label-pagination .platform-pagination__controls { justify-content: start; }
+.zip411 .zip-label-pagination :is(button,select,input) { min-height: 28px; padding: 3px 7px; border: 1px solid var(--zip-line); border-radius: 5px; background: var(--zip-surface); color: var(--zip-ink); font: inherit; font-size: 12px; }
+.zip411 .zip-label-pagination button[aria-current] { background: var(--zip-primary); color: white; }
+.zip411 .zip-label-pagination button:disabled { opacity: .5; }
+.zip411 .zip-label-pagination input { width: 48px; }
+.zip411 .zip-label-pagination .platform-pagination__footer { font-size: 12px; color: var(--zip-muted); }
+.zip411 .zip-new-label form { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-block: 4px; }

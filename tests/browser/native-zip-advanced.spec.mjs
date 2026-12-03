@@ -108,6 +108,15 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     const vehicle = modal.locator('[data-zip-class]').filter({hasText: 'vehicle'});
     await vehicle.locator('select[data-zip-target]').selectOption('smoke');
     await expect(vehicle.getByRole('combobox',{name:'vehicle 用途'})).toHaveValue('positive');
+    const review = modal.locator('[data-review-key]');
+    const originalJobId = await review.getAttribute('data-review-key');
+    await modal.getByRole('button',{name:'关闭窗口',exact:true}).click();
+    await page.evaluate(()=>window.ZipImportRuntime.reconcile('test-dismissed'));
+    await expect(review).toHaveCount(0);
+    await page.getByRole('row').filter({hasText:'annotated.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
+    await expect(review).toHaveAttribute('data-review-key',originalJobId);
+    await expect(vehicle.locator('select[data-zip-target]')).toHaveValue('smoke');
+
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled({timeout: 15000});
     await confirm.click();
@@ -140,6 +149,67 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     const projectDetail = await (await request.get(`${origin}/api/projects/${project.id}`)).json();
     expect(projectDetail.project.labels.map(label => String(label.code || label)).sort())
       .toEqual(['fire', 'smoke']);
+  } finally { child.kill(); }
+});
+
+test('ZIP label pager, search and staged creation work before mixed-purpose import', async ({page,request}) => {
+  const data = mkdtempSync(join(tmpdir(),'xjalgo-zip-review-audit-'));
+  const env = {...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
+  const {origin,child}=await startIsolated(env);
+  try {
+    const codes=Array.from({length:11},(_,i)=>`object_${i}`);
+    const project=(await (await request.post(origin+'/api/projects',{data:{
+      name:'ZIP 映射审计',labels:codes.map(code=>({code,display_name:code})),
+    }})).json());
+    const archive=storedZip([
+      {name:'images/train/detection.jpg',buffer:zipFixtureImage('detection')},
+      {name:'labels/train/detection.txt',buffer:codes.map((_,i)=>`${i} 0.5 0.5 0.2 0.2`).join('\n')},
+      {name:'images/test/unlabeled.jpg',buffer:zipFixtureImage('unlabeled')},
+      {name:'labels/test/unlabeled.txt',buffer:''},
+      {name:'classes.txt',buffer:codes.join('\n')},
+    ]);
+    await openZip(page,origin,project.id);
+    await choose(page,[{name:'mixed-review.zip',mimeType:'application/zip',buffer:archive}]);
+    const review=page.locator('#native-zip-modal-root [data-review-key]');
+    await expect(review).toBeVisible({timeout:30000});
+    const pager=review.getByRole('navigation',{name:'ZIP 外部标签映射分页'});
+    await pager.getByRole('combobox',{name:'每页条数'}).selectOption('10');
+    await expect(review.locator('[data-zip-class]')).toHaveCount(10);
+    await pager.getByRole('button',{name:'下一页'}).click();
+    await expect(review.locator('[data-zip-class]')).toHaveCount(1);
+    await review.getByRole('textbox',{name:'搜索原始标签'}).fill('object_10');
+    await review.getByRole('button',{name:'搜索',exact:true}).click();
+    const target=review.locator('[data-source-name="object_10"]');
+    await expect(target).toBeVisible();
+    await target.getByText('新建平台标签',{exact:true}).click();
+    await target.getByRole('textbox',{name:'英文标签编码'}).fill('audit_new');
+    await target.getByRole('button',{name:'加入待创建'}).click();
+    await expect(review.getByRole('status').filter({hasText:'确认导入时将新建'})).toContainText('audit_new');
+    const readLabels=async()=> (await (await request.get(origin+'/api/projects/'+project.id)).json()).project.labels;
+    expect((await readLabels()).map(label=>label.code||label)).not.toContain('audit_new');
+
+    await review.getByRole('textbox',{name:'搜索原始标签'}).fill('object_0');
+    await review.getByRole('button',{name:'搜索',exact:true}).click();
+    const negative=review.locator('[data-source-name="object_0"]');
+    await negative.getByRole('checkbox',{name:'批量选择'}).check();
+    await review.getByText('批量操作',{exact:true}).click();
+    await review.getByRole('button',{name:'将选中项设为负样本',exact:true}).click();
+    await expect(negative.locator('[data-zip-target]')).toHaveCount(0);
+    await expect(review.locator('[data-zip-confirm-button]')).toBeDisabled();
+    await negative.getByRole('textbox',{name:'新分类名称'}).fill('审计负样本');
+    await negative.getByRole('button',{name:'新建负样本分类'}).click();
+    await expect(negative.getByRole('option',{name:'审计负样本'})).toHaveJSProperty('selected',true);
+    await expect(review.locator('[data-zip-unannotated-group]')).toContainText('空 TXT');
+
+    const id=await review.getAttribute('data-review-key');
+    const confirm=review.locator('[data-zip-confirm-button]');
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    const job=async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`)).json());
+    await expect.poll(async()=>(await job()).status).toBe('done');
+    expect((await job()).report).toMatchObject({imported_images:2,boxes:10});
+    expect((await readLabels()).map(label=>label.code||label)).toContain('audit_new');
   } finally { child.kill(); }
 });
 
@@ -186,9 +256,9 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
     const startUpload = page.locator('.uppy-StatusBar-actionBtn--upload');
     await expect(startUpload).toBeVisible({timeout: 15000});
     await startUpload.click();
-    await expect(page.locator('[data-zip-pause]')).toBeVisible({timeout: 30000});
-    await page.locator('[data-zip-pause]').click();
-    await expect(page.locator('[data-zip-resume]')).toBeVisible({timeout: 60000});
+    const reopenFile = page.locator('.uppy-Dashboard-Item').filter({hasText:'reopen.zip'});
+    await reopenFile.getByRole('button',{name:'暂停上传',exact:true}).click();
+    await expect(reopenFile.getByRole('button',{name:'恢复上传',exact:true})).toBeVisible({timeout: 60000});
 
     await page.route('**/resume-fixture.zip', route => route.fulfill({
       contentType: 'application/zip', body: archive,
@@ -249,12 +319,11 @@ test('a paused ZIP resumes the original upload session without a second import j
     ]);
     await openZip(page, origin, project.id);
     await choose(page, [{name: 'pause.zip', mimeType: 'application/zip', buffer: archive}]);
-    const pause = page.locator('[data-zip-pause]');
-    await expect(pause).toBeVisible({timeout: 30000});
-    await pause.click();
-    await expect(page.locator('[data-zip-resume]')).toBeVisible({timeout: 60000});
-    await expect(page.locator('.zip-transfer')).toContainText('已暂停');
-    await page.locator('[data-zip-resume]').click();
+    const file = page.locator('.uppy-Dashboard-Item').filter({hasText:'pause.zip'});
+    await file.getByRole('button',{name:'暂停上传',exact:true}).click();
+    const resume = file.getByRole('button',{name:'恢复上传',exact:true});
+    await expect(resume).toBeVisible({timeout: 60000});
+    await resume.click();
     const modal = page.locator('#native-zip-modal-root');
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeVisible({timeout: 90000});
