@@ -595,6 +595,23 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     assert (assets.root / "shared-cache-file").is_file()
     assert (assets.root / "historical-evidence").is_file()
     assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
+    if scenario == "cleanup":
+        # A terminal operation is immutable: repeated recovery is a no-op and no
+        # further cleanup evidence or stage change can be appended.
+        before = len(finished["remote_receipts"])
+        again = execute_isolated_retirement_cleanup(
+            retirement, {}, operation_id="svc-op", owner="successor",
+            token=next_token, asset_owner=assets,
+        )
+        assert again["stage"] == "COMPLETED"
+        assert len(again["remote_receipts"]) == before
+        with pytest.raises(PlatformError) as terminal:
+            retirement.advance(
+                operation_id="svc-op", expected_stage="COMPLETED",
+                next_stage="ASSET_CLEANUP_PENDING",
+                fence_token=next_token, owner="successor",
+            )
+        assert terminal.value.code == "RETIREMENT_TRANSITION_FORBIDDEN"
 
 def test_retirement_cache_weight_query_counts_only_matching_other_versions(pg, tmp_path):
     repository = _repository(pg, "retire-weight-cache", root=tmp_path)
