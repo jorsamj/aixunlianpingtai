@@ -82,5 +82,5 @@ jobs:
           fastapi httpx python-multipart orjson ujson chardet
       - name: Video API contracts (7 cases)
         run: >-
-          python -m pytest --confcutdir=tests/api -q
+          python -m pytest --confcutdir=tests -q
           tests/api/test_video_tasks.py
