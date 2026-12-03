@@ -398,7 +398,7 @@ def test_test_reserved_browse_is_token_indexed_and_equivalent_to_usage_projectio
         assert result['total']==len(expected_ids)
         assert set(result['items'])==expected_ids
         clauses,params=_picker_filter_sql(filters)
-        with sqlite3.connect(repo.path) as db:
+        with sqlite3.connect(repo.path.resolve().as_uri(), uri=True) as db:
             _attach_usage_exclusion(db,filters)
             plan=[row[3] for row in db.execute(
                 'EXPLAIN QUERY PLAN SELECT m.id FROM materials m WHERE '+ ' AND '.join(clauses),params)]

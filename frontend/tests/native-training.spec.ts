@@ -135,6 +135,21 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  }
  if(variant==='negative-first')await selectBackground();
  await page.getByRole('button',{name:/选择训练素材/}).click();
+ if(variant==='ordinary'){
+  const full=picker.getByRole('link',{name:'完整训练选材工作台'});
+  const target=new URL((await full.getAttribute('href'))!,page.url());
+  expect(Object.fromEntries(target.searchParams)).toMatchObject({project_id:'p',algorithm_id:'a',action:'train'});
+  if(process.env.MC_UI3B_EVIDENCE){
+   const status=picker.getByRole('combobox',{name:'标注状态'});
+   for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    await status.press('ArrowDown');
+    await expect(page.getByRole('option',{name:'正式确认零框'})).toBeVisible();
+    await page.screenshot({path:`${process.env.MC_UI3B_EVIDENCE}/training-picker-open-${width}x${height}.png`,animations:'disabled'});
+    await page.keyboard.press('Escape');
+   }
+  }
+ }
  if(frozen){
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
   await freeze.click();await expect(picker).toContainText('暂时无法冻结');await freeze.click();
