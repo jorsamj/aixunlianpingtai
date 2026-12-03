@@ -619,8 +619,18 @@ class AlgorithmSqlStore:
             # Newest created identity is a whole-algorithm fact; one bounded row
             # keeps it independent from the requested page and stable on ties.
             latest=conn.execute('SELECT id,version_name FROM algorithm_versions WHERE algorithm_id=? ORDER BY created_at DESC,sort_index,id LIMIT 1',(str(algorithm_id),)).fetchone()
+            numbers=conn.execute('SELECT id,version_no FROM algorithm_versions WHERE algorithm_id=?',(str(algorithm_id),)).fetchall()
             revision=int(self._meta(conn,'algorithm_revision') or 0);conn.commit()
-        return {'project_id':self.project_id,'algorithm':{key:text(value) for key,value in dict(row).items()},'items':[version_record(row,self._json_object) for row in rows],'total':total,'page':page,'page_size':page_size,'algorithm_revision':revision,'versions_deferred':False,
+        from .algorithm_retirement_bridge import authoritative_previous_version_id
+        algorithm_payload={key:text(value) for key,value in dict(row).items()}
+        try:
+            algorithm_payload['rollback_target_version_id']=authoritative_previous_version_id(
+                [{'id':text(item['id']),'version_no':text(item['version_no'])} for item in numbers],
+                text(row['current_version_id']),
+            ) if text(row['current_version_id']) else ''
+        except PlatformError:
+            algorithm_payload['rollback_target_version_id']=''
+        return {'project_id':self.project_id,'algorithm':algorithm_payload,'items':[version_record(row,self._json_object) for row in rows],'total':total,'page':page,'page_size':page_size,'algorithm_revision':revision,'versions_deferred':False,
                 'latest_created_version':({'id':text(latest['id']),'version_name':text(latest['version_name'])} if latest is not None else None)}
 
     def asset_version(self, algorithm_id, version_id, *, detail=True):

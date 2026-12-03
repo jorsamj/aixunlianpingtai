@@ -447,7 +447,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <router-link :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付</router-link> <a class="legacy-action" :href="original(selected,'delivery',row.id)">交付 · 原流程</a>
        <a v-if="row.has_model" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a>
        <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
-        <el-button v-if="versions.algorithm.current_version_id" link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-button>
+        <el-button v-if="versions.algorithm.rollback_target_version_id===row.id" link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-button>
         <el-button link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('version-delete',row)">删除版本</el-button>
        </template>
        <el-button v-else-if="versions&&!canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id"
