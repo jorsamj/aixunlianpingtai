@@ -4,7 +4,11 @@
 
 | 功能 | 正式 Vue 入口 | Owner / API | 状态 | 备注 |
 |---|---|---|---|---|
-| 算法库 | `/algorithms` | Algorithm catalog / v12 | 原生 | 卡片布局；版本、报告、下载、转换、交付、训练任务跳转 |
+| 算法库 | `/algorithms` | Algorithm catalog / v12 | 原生 | 全宽横向卡片，卡片内展开版本；保留报告、下载、转换、交付及训练任务入口 |
+| 工作台导航 | 应用页头与主导航 | Vue Router / 现有 Handoff | 原生 | 侧栏、项目切换和来源返回；保留历史数据迁移中心及 AI 算法底座 |
+| 素材库操作入口 | `/materials` | MaterialLibrary / Materials | 原生 | 标注台、图片上传和 ZIP 导入各有正式入口，保留相应完整工作台 |
+| ZIP 导入与标签统一 | `/materials/zip` | Uppy / ZipImportRuntime / v19 | 原生 | 单一任务表；标签统一、正负样本、无标注分组及文件夹沿用共享 Runtime |
+| 算法跨工作台操作 | 版本详情与更多操作 | 原转换、交付、报告和同步 Owner | 部分 | 未证明写入和诊断能力全等价的完整入口继续可达 |
 | 训练创建 | `/training/create` | TrainReq / v12 | 原生 | 正负引用、继承、固定 Test、补数、诊断、恢复 |
 | 训练任务 | `/training/tasks` | task runtime / v62 | 原生 | 状态、进度、ETA、日志、暂停/恢复/停止、删除 |
 | 训练报告 | `/training/reports/:jobId` | report / v44 | 原生 | 概况、历史、独立评测、样本、溯源、重读、滚动复位 |

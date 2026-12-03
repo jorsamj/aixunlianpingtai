@@ -1,66 +1,21 @@
 # AI 开发接续入口
 
-## 2026-12-03 · UI/UX 产品化专项安全交接（Codex 接续）
+## 2026-12-03 · UI/UX 产品化（UI-0、UI-1A、UI-1B）
 
-状态：`PARTIAL / HANDOFF`。用户要求立即安全收尾，Goal 已停止自动续跑；本轮只完成 UI-0 的文档入库与基线审计，未修改任何前端业务代码，未实施 UI-1A/UI-1B。不得把本节读作视觉验收完成。
-
-| 项目 | 实际结果 |
+| 阶段 | 实际交付 |
 |---|---|
-| 起始/当前 SHA | `5d55ce80303f24138c06965723c465458256ffef`（本地=远端，分支 `feature/external-algorithm-publishing`）|
-| VERSION | `42.24.592`，未修改 |
-| 本轮提交 | 专项 MD 入库 + 本交接记录；无业务代码提交 |
-| UI-0 | 部分完成：MD 已入库（SHA256 `824AE0428D8668430BB49723A6A386FE61467CDF7CA4B4419F0DF0ECCF73986D`，与外部源文件逐字节一致）；隔离服务真实浏览器基线截图；Legacy computed style 校准。**Design Tokens 与 Element Plus 主题尚未落地** |
-| UI-1A | 未开始（仅完成现状审计，见下）|
-| UI-1B | 未开始（仅完成现状审计，见下）|
+| UI-0 | `22ddc036`。专项规范确认原系统蓝 `#2563EB`、全宽横向算法卡片和本轮实施范围。统一语义 Token、Element Plus 映射、兼容变量及常用控件样式落地。 |
+| UI-1A | `0860aae6`、`d2546183`。菜单图标、收起展开、所选模块和项目切换。算法卡片内展开版本，高频操作直接展示，低频操作在菜单内。旧业务入口的返回按钮进入页头，同项目的算法和筛选可恢复。 |
+| UI-1B | `2fd78445`、`8bdf5064`。素材库合并上传和 ZIP 入口，保留标注台。ZIP 采用紧凑上传区与单一导入任务表，扫描与任务编号按需展开。Vue 和 Legacy 共用标签确认样式及既有 Runtime。 |
 
-### 已保留的证据
+起始 SHA `c1537a7abe224b127ddf570aa157f52e2319e3f0`，业务代码 SHA `8bdf5064ef58e23e17d88368dce55819b9f4b190`。分支为 `feature/external-algorithm-publishing`。完整 CI 按本提交链的远端 HEAD 核验。
 
-- 隔离测试服务：`python tools/test_server.py`（临时数据目录，端口 8011），已停止；无生产、OSS、A800/4070、GPU 或真实新畅联操作。
-- 基线截图（本地、`test-results/` 已被 gitignore，未提交）：`test-results/ui-audit/baseline/legacy-algorithms-1440x900.png`、`legacy-algorithms-expanded-1440x900.png`、`legacy-materials-1440x900.png`、`vue-algorithms-1440x900.png`、`vue-algorithms-expanded-1440x900.png`、`vue-materials-1440x900.png`、`vue-zip-1440x900.png`。仅 1440×900；1920×1080 与窄桌面整改后对照**未完成**。
-- 采集脚本：`test-results/ui-audit/capture.mjs`、`probe-legacy.mjs`（本地临时，未提交）。
+### 本地验收与接续边界
 
-### 校准得到的 Legacy 设计基准（候选，未写入代码）
-
-- 页面背景 `#F5F7FB`，正文 `#172033`，弱文本 `#687386`，卡片边框 `#C9D7EC`。
-- 主操作按钮 `#2563EB`；侧栏选中 `#1F6FEB`（两处蓝色不完全一致，产品化应收敛为一个 accent）。
-- 侧栏 200px；导航项高 39px、13px/600；页标题 22px/700；卡片圆角 16px、阴影 `0 12px 32px rgba(15,23,42,.08)`；正文系统字体栈。
-- 与专项 MD 的 `--ui-primary:#242424` 存在冲突：Legacy 实际为蓝色 accent。按用户“以 Legacy 为产品基准”的要求，建议采用 Legacy 蓝并只保留一个 accent；该产品决策**尚未获确认**，Codex 实施前应先向产品确认。
-- 已发现但未改：专项 MD 的 300–340px 卡片网格与 Legacy 全宽横向卡片不一致。Legacy 现为“卡片内原位展开版本区”，Vue 现为“列表底部独立版本面板”，后者需改为紧邻卡片展开。
-
-### UI-1A 现状审计（未修改）
-
-- `frontend/src/app/App.vue`：无图标菜单；`原系统` 角标；“试用 {{title}} 原生页面”“进入原{{title}}”“返回算法库”等迁移文案；`demo-link` 展示“AI算法底座 · 独立业务演示系统”；项目切换按路由白名单回退。
-- `frontend/src/app/navigation.ts`：5 组；菜单名“素材库”与 Legacy 菜单名“数据集”不一致；Legacy 的“高级功能/系统与对接”仅在展开后显示，Vue 的“系统与对接”常显；“历史数据迁移中心”归属需核对。
-- `frontend/src/app/Algorithms.vue`：340px 三列网格、黑色主按钮；卡片脚注含“原完整算法管理”“外部同步 · 原流程”“转换记录（原生）”“新畅联交付（原生只读）”“转换 · 原流程”“交付 · 原流程”；版本区在列表最底部（L424），点击卡片后需滚动；操作排布易换行。
-- `static/modules/vue-app-handoff.js` L48/L96/L139 三处浮动链接文案为“返回新版…”，应改为业务名（返回素材库/训练任务/算法库），**不得删除 Handoff 模块或其身份校验、防重放**。
-- 等价性核验尚未完成：转换创建/记录、交付、新畅联同步、训练溯源、算法版本报告的 Vue 与 Legacy Owner 差异需逐项验证后再收敛入口。
-
-### UI-1B 现状审计（未修改）
-
-- 重复入口：`frontend/src/app/Materials.vue` L121–134 与 `frontend/src/views/MaterialLibrary.vue` L99 同时渲染“上传图片/上传图片（原生）”“ZIP 数据集导入/ZIP 数据集（原生）”，另有“负样本池/算法负样本池”“原素材治理”。
-- `frontend/src/app/ZipImport.vue`：App 页头与页面 h2 重复；L195 技术 Owner 说明、“原 ZIP 上传入口”；L198 直接展示 `upload_id`/`import_job_id`；Uppy 高度 390px；L200 独立“活动传输”列表与 L201 任务表并存；`#native-zip-modal-root` 自建 modal 宿主（L202、L207–208）。
-- 标签统一弹窗由共享 Runtime 生成：`static/modules/zip-import-runtime.js` `labelMappingMarkup` L689–747、`purposeMarkup` L571–587、`folderMarkup` L617–637；Legacy 与 Vue 共用，修改必须双端回归，禁止第二套实现。
-- 业务能力（正负样本、无标注分组、文件夹归集、Train/Val/Test、多 ZIP、暂停恢复、幂等、待核验）均在现有 Runtime 与 API 中，本批只应改展示层。
-
-### Codex 接续顺序（仅 UI-0/1A/1B，不进入 UI-2）
-
-1. 产品确认 accent（Legacy 蓝 vs MD 黑色）与卡片布局后，在 `frontend/src/app/style.css` 单一来源建立语义 token，映射 `--el-*`，保留 `--workspace-*` 兼容别名；不新建平行 token 文件。
-2. UI-1A：`App.vue` + `navigation.ts` 恢复 Legacy 菜单名/分组/顺序/图标/折叠/选中态；共用一个 `PageHeader`/页头；算法库改为 Legacy 横向卡片 + 紧邻版本展开 + 更多菜单；迁移术语按业务名替换；`vue-app-handoff.js` 仅改文案并保留身份/防重放。
-3. UI-1B：移除 `MaterialLibrary.vue` 与 `Materials.vue` 的重复上传/ZIP 入口；ZIP 页单页头、单一上传区、任务表 + 可折叠“技术详情”；标签统一弹窗统一标题/摘要/表格/分页/筛选/批量/固定底栏，共用现有 Runtime。
-4. 定向验证：`vue-tsc` + `npm run build`；`tests/frontend/vue-app-handoff.test.mjs`、`zip-import-durable-runtime.test.mjs`、`uppy-zip-adapter.test.mjs`；`tests/browser/native-zip-import.spec.mjs`、`native-zip-advanced.spec.mjs`、`zip-label-presentation.spec.mjs`、`zip-import-refresh-recovery.spec.mjs`、`algorithm-list-performance.spec.mjs`；对应 1440/1920 截图。
-5. 更新 `docs/architecture/EXISTING_FEATURE_PRESERVATION.md` 与 `VUE_PRODUCT_LEDGER_20261129.md` 的实际差异；不得把未验证写成通过。
-
-### Skills 实际情况
-
-- 本会话可用：`vue-best-practices`、`frontend-design`、`frontend-ui-engineering`、`systematic-debugging`、`verification-before-completion`、`writing-plans`、`performance-optimization`、`deprecation-and-migration` 等。
-- 用户点名但**未安装**：`web-design-guidelines`、`vue-router-best-practices`、`webapp-testing`、`ui-ux-pro-max`、`test-driven-development`。未调用、未安装。
-- 本轮实际未加载任何 `SKILL.md`（收尾前停留在基线审计）；Codex 建议优先加载 `vue-best-practices` + `frontend-design`，验收用 `verification-before-completion`。
-
-### 验证与 CI 边界
-
-- 仅文档变更，未执行前端构建/类型检查/定向测试；不得声称通过。
-- 隔离服务启动与真实浏览器基线截图成功；无 1920 视口、无整改后截图、无 ZIP 标签弹窗实机截图。
-- 推送后按准确 SHA 查询一次 CI；未完成即标 `CI_PENDING`。
+- 使用真实隔离应用和 Chrome，对照 1280×720、1440×900、1920×1080。证据在本地 `test-results/ui-audit/comparison/baseline/` 和 `test-results/ui-audit/comparison/after/`。包含算法库、卡片展开、创建抽屉、素材库、ZIP 上传和无标注标签确认的前后对照，另有含两个版本的算法卡片、版本详情、带 GT 的标签映射及暂停续传截图。
+- 定向验证覆盖 Node 24 的 Vue 类型检查、Vite 构建和离线资源检查；85 项前端测试；33 项 Legacy 浏览器回归（其中五项修正后定向复测）；5 项 Vue ZIP 浏览器场景（含真实入库、原会话恢复、多任务和截图采集）；菜单、项目切换、版本身份和返回筛选的独立实机检查。
+- 跨工作台的转换、交付、外部同步、训练溯源和报告仍保留可用兼容入口。完整双端业务等价、生产 UAT 和真实硬件均待核实。专项止于 UI-1B。
+- 本轮只使用隔离测试数据。VERSION 为 `42.24.592`，AGENTS.md 和四份保护文件保持原校验结果。
 
 ## 2026-12-02 · 剩余产品功能集中研发
 
