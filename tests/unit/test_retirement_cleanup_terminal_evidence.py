@@ -147,3 +147,65 @@ def test_forged_verification_record_is_rejected(tmp_path):
                       owner=args["owner"], fence_token=args["token"],
                       evidence=retirement_step_evidence(row, "CLEANED", {"asset_count": len(inventory)}))
     assert invalid.value.code == "RETIREMENT_CLEANUP_TERMINAL_EVIDENCE_REQUIRED"
+
+def test_a_new_block_invalidates_earlier_verification_until_a_fresh_read(tmp_path):
+    from platform_core.version_retirement_cleanup import (
+        VERIFIED_EVENT, cleanup_blocker, execute_isolated_retirement_cleanup,
+    )
+    from platform_core.version_retirement_store import retirement_step_evidence
+
+    store, scope, args, retirement, assets = _isolated_pending(tmp_path)
+    inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
+    original_advance = store.advance
+
+    def stop_before_completed(**kwargs):
+        if kwargs.get("next_stage") == "COMPLETED":
+            raise OSError("crash before COMPLETED commit")
+        return original_advance(**kwargs)
+
+    store.advance = stop_before_completed
+    import pytest as _pytest
+    with _pytest.raises(OSError):
+        execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    store.advance = original_advance
+    assert store.get_operation(**scope, operation_id=args["operation_id"])["stage"] == "CLEANED"
+
+    # The owner now reports a deleted asset as exclusive again: the earlier
+    # verification is contradicted and a block is recorded at CLEANED.
+    target = next(asset for asset in inventory.values()
+                  if asset["decision"] == "DELETE_EXCLUSIVE" and asset["kind"] == "oss")
+    path = assets.root / target["identity"]
+    path.write_bytes(target["identity"].encode())
+    path.with_suffix(".receipt").unlink(missing_ok=True)
+    assets.live_states[target["identity"]] = "EXCLUSIVE"
+
+    with _pytest.raises(PlatformError) as blocked:
+        execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert blocked.value.code == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
+    waiting = store.get_operation(**scope, operation_id=args["operation_id"])
+    assert waiting["stage"] == "CLEANED"
+    assert cleanup_blocker(waiting)["code"] == blocked.value.code
+    receipts = waiting.get("remote_receipts") or waiting.get("remote_receipts_json") or []
+    assert any(row.get("event") == "isolated_asset_cleanup_blocked" for row in receipts)
+
+    # The old verification cannot finish the operation.
+    with _pytest.raises(PlatformError) as stale:
+        store.advance(**scope, operation_id=args["operation_id"],
+                      expected_stage="CLEANED", next_stage="COMPLETED",
+                      owner=args["owner"], fence_token=args["token"],
+                      evidence=retirement_step_evidence(waiting, "COMPLETED", {"asset_count": len(inventory)}))
+    assert stale.value.code == "RETIREMENT_CLEANUP_TERMINAL_EVIDENCE_REQUIRED"
+
+    # A fresh read after the block re-verifies and completes.
+    path.unlink()
+    path.with_suffix(".receipt").write_text(
+        json.dumps({**target, "request_id": f"{args['operation_id']}:{next(key for key, asset in inventory.items() if asset is target)}",
+                    "state": "DELETED"}), encoding="utf-8",
+    )
+    assets.live_states[target["identity"]] = "DELETED"
+    finished = execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
+    assert finished["stage"] == "COMPLETED"
+    assert cleanup_blocker(finished) is None
+    verified = [row for row in (finished.get("remote_receipts") or finished.get("remote_receipts_json") or [])
+                if row.get("event") == VERIFIED_EVENT]
+    assert verified

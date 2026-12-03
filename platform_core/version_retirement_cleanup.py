@@ -140,8 +140,12 @@ def cleanup_progress(operation: Mapping) -> dict[str, int] | None:
 
 
 def cleanup_blocker(operation: Mapping) -> dict[str, str] | None:
-    """Expose only the unresolved diagnostic code and its public message."""
-    if operation["stage"] != PENDING:
+    """Expose only the unresolved diagnostic code and its public message.
+
+    A block can also happen while recovering from CLEANED (the owner contradicts
+    an earlier decision before COMPLETED), so both cleanup stages surface it.
+    """
+    if operation["stage"] not in {PENDING, "CLEANED"}:
         return None
     receipts = operation.get("remote_receipts") or operation.get("remote_receipts_json") or []
     if receipts and receipts[-1].get("event") == BLOCKER_EVENT:
@@ -270,7 +274,12 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
                      if recorded.get("event") == EVENT and recorded.get("asset_key") == key
                      and recorded.get("phase") == phase]
         verified = _terminal_proof_position(receipts, key, phase, request_id, asset)
-        if not decisions or verified is None or verified < max(decisions):
+        # A block invalidates every observation taken before it: the owner
+        # contradicted the asset after that read, so finishing needs a fresh one.
+        blockers = [index for index, recorded in enumerate(receipts)
+                    if recorded.get("event") == BLOCKER_EVENT and recorded.get("asset_key") == key]
+        stale = blockers and (verified is None or verified <= max(blockers))
+        if not decisions or verified is None or verified < max(decisions) or stale:
             raise _conflict("RETIREMENT_CLEANUP_TERMINAL_EVIDENCE_REQUIRED", str(key))
 
 
