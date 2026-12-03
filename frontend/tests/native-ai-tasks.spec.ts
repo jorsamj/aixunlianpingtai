@@ -79,7 +79,14 @@ test('native AI task list opens the existing review route and links back to the 
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks\/task-1\/review$/);
  const back=page.getByRole('link',{name:'返回任务列表',exact:true});
  await expect(back).toHaveAttribute('href','#/projects/p/ai/tasks');
- await expect(page.getByRole('link',{name:'返回原工作台',exact:true})).toBeVisible();
+ const fullWorkbench=page.getByRole('link',{name:'完整审核工作台',exact:true});
+ await expect(fullWorkbench).toBeVisible();
+ const destination=new URL((await fullWorkbench.getAttribute('href'))!,page.url());
+ expect(destination.origin).toBe(new URL(page.url()).origin);
+ expect(destination.pathname).toBe('/');
+ expect(Object.fromEntries(destination.searchParams)).toMatchObject({
+  spa_handoff:'1',project_id:'p',page:'自动标注及清洗',
+ });
  await back.click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks$/);
  await expect(page.getByRole('heading',{level:2,name:'AI 标注任务',exact:true})).toBeVisible();
