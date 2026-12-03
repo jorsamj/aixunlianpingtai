@@ -127,7 +127,10 @@ def test_modular_algorithm_catalog_preserves_existing_openapi_contract():
       {'asset_view': False},
       'AlgorithmReq'),
      ('delete', '/api/v12/projects/{project_id}/algorithms/{algorithm_id}', 'v12_delete_algorithm', {}, None),
-     ('get', '/api/v12/projects/{project_id}/publish/pending', 'v12_pending_models', {}, None),
+     # Paging is additive: every parameter is optional and the legacy call
+     # (no query string) still receives the historical ok+items body.
+     ('get', '/api/v12/projects/{project_id}/publish/pending', 'v12_pending_models',
+      {'page': None, 'page_size': None, 'query': ''}, None),
      ('post',
       '/api/v12/projects/{project_id}/algorithms/{algorithm_id}/versions',
       'v12_assign_version',
@@ -175,7 +178,7 @@ def test_modular_algorithm_catalog_preserves_existing_openapi_contract():
         assert operation["operationId"] == expected_id
         queries = {item["name"]: item for item in operation.get("parameters", []) if item["in"] == "query"}
         assert set(queries) == set(defaults)
-        assert {key: item["schema"]["default"] for key, item in queries.items()} == defaults
+        assert {key: item["schema"].get("default") for key, item in queries.items()} == defaults
         if body:
             assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/" + body
 
