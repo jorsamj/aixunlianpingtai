@@ -121,6 +121,9 @@ def test_cleaned_recovery_reverifies_and_records_before_completed(tmp_path):
     _release_deleted_assets(assets, inventory, args["operation_id"])
     finished = execute_isolated_retirement_cleanup(store, scope, **args, asset_owner=assets)
     assert finished["stage"] == "COMPLETED"
+    from platform_core.version_retirement_cleanup import cleanup_progress
+    assert cleanup_progress(finished) == {"total": 4, "deleted": 2, "retained": 2,
+                                          "authorized_pending": 0, "pending": 0}
     verified = [row for row in (finished.get("remote_receipts") or finished.get("remote_receipts_json") or [])
                 if row.get("event") == VERIFIED_EVENT]
     assert len(verified) == len(inventory)
