@@ -3,9 +3,14 @@ import {computed, onBeforeUnmount, ref} from 'vue';
 import {useReadScope} from '../composables/useReadScope';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {request} from './http';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
 const {projectId, taskId, split} = defineProps<{projectId:string;taskId:string;split:string}>();
 const lifetime = new AbortController();
+const actor=useWorkspace().actorKey;
+const journalKey='video-stage-confirm:'+JSON.stringify([actor,projectId,taskId]);
+const pending=ref(''),checkedEmpty=ref(false),storageError=ref(false);
+try{pending.value=sessionStorage.getItem(journalKey)||''}catch{storageError.value=true}
 const reads = useReadScope(lifetime);
 onBeforeUnmount(() => lifetime.abort());
 const base = `/api/v33/projects/${encodeURIComponent(projectId)}/video-tasks/${encodeURIComponent(taskId)}/staged-frames`;
@@ -42,6 +47,10 @@ function load(next = offset.value) {
     if (page.value && value.revision !== page.value.revision) clearSelection();
     page.value = value;
     offset.value = next;
+    checkedEmpty.value=!!pending.value&&!value.ingestion;
+    if(value.ingestion&&pending.value){
+      try{sessionStorage.removeItem(journalKey);pending.value=''}catch{storageError.value=true}
+    }
   });
 }
 function clearSelection() { selected.value = new Set(); all.value = false; }
@@ -69,19 +78,31 @@ async function loadPurpose() {
     });
   }
 }
-async function submit(retry=false) {
-  if (!page.value || submitting.value || (!retry && (frozen.value || !canConfirm.value))) return;
+async function submit(retry=false,recover=false) {
+  if (!page.value || submitting.value || storageError.value || (recover&&(!pending.value||!checkedEmpty.value||frozen.value))
+    || (!retry&&!recover&&(frozen.value||pending.value||!canConfirm.value))) return;
   submitting.value = true;
   error.value = '';
   try {
-    const body = retry ? undefined : JSON.stringify({manifest_revision:page.value.revision,purpose:purpose.value,
+    if(!actor||workspaceActorKey(await readWorkspaceSession(lifetime.signal))!==actor)throw new Error('会话已变化，请重新打开切帧结果');
+    const body = retry ? undefined : recover ? pending.value : JSON.stringify({manifest_revision:page.value.revision,purpose:purpose.value,
       selection:{mode:all.value?'filtered':'explicit',frame_indices:all.value?[]:[...selected.value],
         excluded_frame_indices:all.value?[...selected.value]:[]},
       label_codes:purpose.value==='positive'?[label.value]:[],category_ids:purpose.value==='negative'?[category.value]:[],
       affirmative_negative:purpose.value==='negative'&&affirmative.value});
+    if(body){
+      if(JSON.parse(body).manifest_revision!==page.value.revision)throw new Error('原入库范围版本已变化，请核对任务记录');
+      sessionStorage.setItem(journalKey,body);pending.value=body;checkedEmpty.value=false;
+    }
     await request(`${base}/${retry?'retry':'confirm'}`, {method:'POST',headers:{'Content-Type':'application/json'},body,signal:lifetime.signal});
   } catch (cause) {
-    if (!lifetime.signal.aborted) error.value = (cause as Error).message;
+    if (!lifetime.signal.aborted){
+      const failure=cause as Error&{httpStatus?:number};
+      if(!recover&&!retry&&[400,401,403,422].includes(failure.httpStatus||0)){
+        try{sessionStorage.removeItem(journalKey);pending.value=''}catch{storageError.value=true}
+      }
+      error.value=failure.message;
+    }
   } finally {
     submitting.value = false;
     if (!lifetime.signal.aborted) await load();
@@ -100,11 +121,17 @@ void load();
     </div>
     <el-alert v-if="error||reads.errors.frames||reads.errors.labels||reads.errors.categories" type="error" :closable="false"
       :title="error||reads.errors.frames||reads.errors.labels||reads.errors.categories" />
+    <el-alert v-if="storageError" type="error" title="无法保存入库核验记录，请检查浏览器存储。" :closable="false" />
+    <el-alert v-if="pending&&!frozen" type="warning" title="原入库请求待核验" :closable="false">
+      <p>先查询原任务。未查到入库记录时，只能使用原范围和用途再次提交。</p>
+      <el-button :disabled="submitting||reads.busy.frames" @click="load()">核对原入库请求</el-button>
+      <el-button v-if="checkedEmpty" :disabled="submitting||reads.busy.frames||storageError" @click="submit(false,true)">重试原入库请求</el-button>
+    </el-alert>
     <p v-if="page" role="status">已抽取 {{page.total}} 张 · {{page.ingestion?statusLabels[page.ingestion.status]||page.ingestion.status:'待确认入库'}}
       <template v-if="page.ingestion?.result"> · 已入库 {{page.ingestion.result.ingested_frames}} · 失败 {{page.ingestion.result.failed_frames}} · 已排除 {{page.ingestion.result.excluded_frames}}</template>
     </p>
     <el-button v-if="page?.ingestion&&['FAILED','PARTIAL_SUCCESS','CANCELLED'].includes(page.ingestion.status)" :loading="submitting" @click="submit(true)">重试未完成入库</el-button>
-    <div v-if="page && !frozen" class="stage-actions">
+    <div v-if="page && !frozen && !pending" class="stage-actions">
       <el-button size="small" @click="selectPage">选择本页</el-button>
       <el-button size="small" @click="clearSelection(); all=true">选择全部暂存帧</el-button>
       <el-button size="small" @click="clearSelection">取消选择</el-button>
@@ -113,7 +140,7 @@ void load();
     <div class="frame-grid">
       <article v-for="frame in page?.items||[]" :key="frame.frame_index">
         <MaterialPreview :image="picture(frame)" :project-id="projectId" :staged-frame="{taskId,frameIndex:frame.frame_index}" :show-boxes="false" framed />
-        <label v-if="!frozen"><input type="checkbox" :checked="all!==selected.has(frame.frame_index)" @change="toggle(frame.frame_index)"> 源帧 {{frame.frame_index}}</label>
+        <label v-if="!frozen&&!pending"><input type="checkbox" :checked="all!==selected.has(frame.frame_index)" @change="toggle(frame.frame_index)"> 源帧 {{frame.frame_index}}</label>
         <span v-else>源帧 {{frame.frame_index}} · {{stateLabels[frame.state]||frame.state}}</span>
         <span>{{frame.frame_time_seconds.toFixed(3)}} 秒</span>
         <small v-if="frame.error">{{frame.error}}</small>
@@ -124,14 +151,14 @@ void load();
       <el-button size="small" :disabled="!offset||reads.busy.frames" @click="load(Math.max(0,offset-24))">上一页</el-button>
       <el-button size="small" :disabled="page.next_offset===null||reads.busy.frames" @click="load(page.next_offset??offset)">下一页</el-button>
     </div>
-    <div v-if="page&&!frozen" class="stage-actions">
+    <div v-if="page&&!frozen&&!pending" class="stage-actions stage-confirm">
       <label>入库用途 <select v-model="purpose" @change="loadPurpose"><option value="unclassified">原始待处理素材</option><option value="positive">正样本待标注</option><option v-if="split!=='test'" value="negative">负样本</option></select></label>
       <label v-if="purpose==='positive'">目标标签 <select v-model="label"><option value="">请选择</option><option v-for="option in labels" :key="option.code" :value="option.code">{{option.name}}</option></select></label>
       <template v-if="purpose==='negative'">
         <label>负样本分类 <select v-model="category"><option value="">请选择</option><option v-for="option in categories" :key="option.id" :value="option.id">{{option.name}}</option></select></label>
         <label><input v-model="affirmative" type="checkbox"> 已核对所选帧，不含需保留的标注目标</label>
       </template>
-      <el-button type="primary" :loading="submitting" :disabled="!canConfirm" @click="submit()">确认所选帧入库</el-button>
+      <el-button type="primary" :loading="submitting" :disabled="!canConfirm||storageError" @click="submit()">确认所选帧入库</el-button>
     </div>
     <div v-if="activeFrame" role="group" aria-label="暂存帧图片详情">
       <div class="stage-actions"><strong>源帧 {{activeFrame.frame_index}} · {{activeFrame.frame_time_seconds.toFixed(3)}} 秒</strong><el-button @click="activeFrame=undefined">关闭图片详情</el-button></div>
@@ -144,5 +171,8 @@ void load();
 .video-stage { display: grid; gap: .65rem; margin-top: 1rem; }
 .stage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .frame-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(130px,1fr)); gap: .7rem; }
-.frame-grid article { display: grid; gap: .25rem; }
+.frame-grid article { display: grid; gap: .3rem; padding: .5rem; border: 1px solid var(--ui-border); border-radius: 8px; }
+.frame-grid article:has(input:checked) { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.frame-grid :deep(.material-media) { --media-frame: 4 / 3; }
+.stage-confirm { padding: .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); }
 </style>

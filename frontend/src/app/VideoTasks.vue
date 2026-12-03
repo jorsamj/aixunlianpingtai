@@ -9,7 +9,14 @@ const {projectId} = defineProps<{projectId: string}>();
 const api = videoTasks(projectId);
 const statusTone = (status:string) => status === 'SUCCEEDED' ? 'success'
   : status === 'FAILED' ? 'danger'
-  : ['CANCELLED','CANCEL_REQUESTED'].includes(status) ? 'info' : 'info';
+  : ['CANCEL_REQUESTED','PARTIAL_SUCCESS'].includes(status) ? 'warning' : 'info';
+const awaitingIngestion=(task:VideoTask)=>task.status==='SUCCEEDED'&&task.operation!=='ingest_staged_frames'&&task.result?.ingestion_mode==='preview';
+function statusLabel(task:VideoTask){
+  if(task.operation==='ingest_staged_frames'&&task.status==='RUNNING')return '正在入库';
+  if(awaitingIngestion(task))return '切帧完成 · 查看入库';
+  if(task.status==='RUNNING')return '切帧中';
+  return task.statusText;
+}
 // Mutually exclusive business categories: a cancellation request is still
 // stopping, never "already stopped", and it is not counted as a failure.
 const taskBreakdown = computed(() => {
@@ -316,7 +323,7 @@ async function stop(task: VideoTask) {
 </script>
 
 <template>
-  <section aria-label="切帧任务记录">
+  <section aria-label="切帧任务记录" class="video-workspace">
     <div class="page-toolbar">
       <div><el-button @click="refresh()">刷新任务</el-button>
         <router-link :to="{name:'materials', params:{projectId}}">查看素材库</router-link>
@@ -345,12 +352,12 @@ async function stop(task: VideoTask) {
       <el-table-column label="视频" min-width="160"><template #default="{row}">{{ row.video_name || '—' }}<small>{{ row.id }}</small></template></el-table-column>
       <el-table-column label="切帧方式" min-width="130"><template #default="{row}">{{ row.samplingText }}<small>最多 {{ row.max_frames || '不限' }} 张</small></template></el-table-column>
       <el-table-column label="素材归属" min-width="92"><template #default="{row}">{{ splitLabel(row.split) }}</template></el-table-column>
-      <el-table-column label="状态" min-width="126"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" size="small">{{ row.statusText }}</el-tag><small>{{ row.runtimeText }}</small></template></el-table-column>
+      <el-table-column label="状态" min-width="143"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" size="small">{{ statusLabel(row) }}</el-tag><small>{{ row.runtimeText }}</small></template></el-table-column>
       <el-table-column label="进度" min-width="135"><template #default="{row}"><el-progress :percentage="row.progress"/><small>{{ row.extractedFrames }} 张</small></template></el-table-column>
       <el-table-column label="当前帧" min-width="85"><template #default="{row}">{{ row.current_item || '—' }}</template></el-table-column>
       <el-table-column label="创建/完成" min-width="164"><template #default="{row}">{{ formatDate(row.created_at) }}<small>{{ formatDate(row.finished_at) }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="133"><template #default="{row}">
-        <el-button text @click="openDetail(row)">详情</el-button>
+        <el-button link :type="awaitingIngestion(row)?'primary':'default'" @click="openDetail(row)">{{ awaitingIngestion(row)?'查看帧与入库':'详情' }}</el-button>
         <el-button v-if="isActiveVideoTask(row)" text :disabled="row.status === 'CANCEL_REQUESTED'" :loading="stopping === row.id" @click="stop(row)">停止</el-button>
         <small v-if="row.error" class="task-error">{{ row.error }}</small>
       </template></el-table-column>
@@ -364,22 +371,26 @@ async function stop(task: VideoTask) {
     <el-dialog v-model="showCreate" title="创建切帧任务" width="min(620px, 94vw)" destroy-on-close
       :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @closed="clearMetadata">
       <form id="video-task-form" class="video-form" @submit.prevent="create">
-        <label class="wide">上传视频文件<input required type="file" accept="video/*" :disabled="busy" @change="chooseVideo"></label>
+        <label class="wide video-source">上传视频文件<input required type="file" accept="video/*" :disabled="busy" @change="chooseVideo"></label>
         <video v-if="metadataUrl" :key="metadataUrl" hidden preload="metadata" :src="metadataUrl" @loadedmetadata="captureDuration"/>
+        <fieldset class="wide"><legend>切帧设置</legend>
         <label>切帧方式<select v-model="form.mode" :disabled="busy"><option value="interval_seconds">按时间间隔</option><option value="fixed_count">按固定帧数</option><optgroup label="高级"><option value="fps">按每秒帧数</option></optgroup></select></label>
-        <label>入库方式<select v-model="form.ingestionMode" :disabled="busy"><option value="preview">预览后确认入库</option><option value="auto">自动入库</option></select></label>
-        <label>素材归属<select v-model="form.split" :disabled="busy"><option v-for="(label, key) in splits" :key="key" :value="key">{{ label }}</option></select></label>
         <label v-if="form.mode === 'interval_seconds'">切帧间隔（秒）<input v-model.number="form.intervalSeconds" type="number" required min="0.05" step="any" :disabled="busy"></label>
         <label v-else-if="form.mode === 'fps'">每秒抽取帧数<input v-model.number="form.extractFps" type="number" required min="0.1" step="any" :disabled="busy"></label>
         <label v-else>固定抽取帧数<input v-model.number="form.fixedCount" type="number" required min="1" step="1" :disabled="busy"></label>
         <label>最大切帧数量（可选）<input v-model.number="form.maxFrames" type="number" min="0" step="1" :disabled="busy"></label>
+        </fieldset>
+        <fieldset class="wide"><legend>素材入库</legend>
+          <label>入库方式<select v-model="form.ingestionMode" :disabled="busy"><option value="preview">预览后确认入库</option><option value="auto">自动入库</option></select></label>
+          <label>素材归属<select v-model="form.split" :disabled="busy"><option v-for="(label, key) in splits" :key="key" :value="key">{{ label }}</option></select></label>
+        </fieldset>
         <span class="wide">{{ duration ? `视频约 ${duration.toFixed(1)} 秒 · 预计生成 ${estimate} 张` : file && form.mode==='fixed_count' ? `预计最多 ${estimate} 张，以实际有效帧为准` : file ? '正在读取视频时长，部分格式无法预估' : '选择视频后计算预计帧数' }}</span>
         <el-alert v-if="createError" class="wide" :title="createError" type="error" :closable="false"/>
       </form>
       <template #footer><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
     <el-dialog v-model="showDetail" title="切帧任务详情" :width="detail?.result?.ingestion_mode==='preview'?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
-      <dl v-if="detail" class="readonly-facts">
+      <dl v-if="detail" class="readonly-facts video-facts">
         <dt>视频</dt><dd>{{ detail.video_name }}</dd>
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>
         <dt>素材归属</dt><dd>{{ splitLabel(detail.split) }}</dd>
@@ -397,14 +408,19 @@ async function stop(task: VideoTask) {
 
 <style scoped>
 .page-toolbar a {margin-inline: 12px; font-size: 14px;}
+.video-workspace :deep(.el-table) {border:1px solid var(--ui-border);border-radius:8px;}
 .el-table small {display: block; color: var(--workspace-subtle, #686872); overflow-wrap: anywhere;}
 .el-table .task-error {color: var(--el-color-danger);}
 .video-summary {display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 10px; font-size: 12px; color: var(--workspace-muted, #52525b);}
 .video-summary span {white-space: nowrap;}
+.video-facts {grid-template-columns: max-content minmax(0,1fr) max-content minmax(0,1fr);padding:10px 12px;background:var(--el-fill-color-light);border-radius:8px;}
 .video-note {margin: 8px 0 0; font-size: 12px; color: var(--workspace-muted, #52525b);}
 .video-form {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;}
 .video-form label {display: grid; gap: 8px;}
+.video-source {padding:12px;border:1px dashed var(--workspace-line);border-radius:8px;background:var(--el-fill-color-light);}
+.video-form fieldset {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0;padding:10px 12px 12px;border:1px solid var(--ui-border);border-radius:8px;}
+.video-form legend {padding-inline:5px;font-weight:600;}
 .video-form input,.video-form select {min-width: 0; border: 1px solid var(--workspace-line, #d4d4d8); border-radius: 6px; padding: 8px; font: inherit;}
 .wide {grid-column: 1/-1;}
-@media(max-width:600px) {.video-form {grid-template-columns: 1fr;}}
+@media(max-width:600px) {.video-form,.video-form fieldset {grid-template-columns: 1fr;}.video-facts {grid-template-columns:max-content minmax(0,1fr);}}
 </style>
