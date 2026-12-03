@@ -1,12 +1,12 @@
 # 畅联云前端设计规范
 
-独立 Vue 应用通过 `frontend/src/app/style.css` 提供主题与 Element Plus 公共覆盖。继续使用本地字体和已有组件。交互设计参考键盘焦点、状态反馈及主题组织方式。 [Arco Design Vue](https://arco.design/vue/en-US/docs/pro/start) · [Semi Design](https://semi.design/zh-CN/)
+独立 Vue 应用通过 `frontend/src/app/style.css` 通过语义 `--ui-*` 变量提供主题，映射 Element Plus `--el-*` 并兼容 `--workspace-*`。继续使用本地字体和已有组件。交互设计参考键盘焦点、状态反馈及主题组织方式。 [Arco Design Vue](https://arco.design/vue/en-US/docs/pro/start) · [Semi Design](https://semi.design/zh-CN/)
 
 |主题变量|值及用途|
 |---|---|
-|`--workspace-ink` / `--workspace-muted` / `--workspace-subtle`|`#171717` / `#52525B` / `#686872`，正文、说明和辅助文本|
-|`--workspace-surface` / `--workspace-page` / `--workspace-hover`|`#FFFFFF` / `#F7F8FA` / `#F1F2F4`，内容、页面和交互背景|
-|`--workspace-line` / `--workspace-accent`|`#E4E4E7` / `#242424`，分隔线和重点动作|
+|`--workspace-ink` / `--workspace-muted` / `--workspace-subtle`|`#172033` / `#687386` / `#687386`，正文、说明和辅助文本|
+|`--workspace-surface` / `--workspace-page` / `--workspace-hover`|`#FFFFFF` / `#F5F7FB` / `#F1F4F8`，内容、页面和交互背景|
+|`--workspace-line` / `--workspace-accent`|`#E2E8F0` / `#2563EB`，分隔线和重点动作|
 |`--workspace-radius` / `--workspace-gutter`|`8px` / `16–24px`，内容边角和页面留白|
 
 - 页标题约 20–24px，区块标题 16px，正文 14px，辅助文字 12–13px。默认控件使用 Element Plus，普通控件圆角 6px，弹窗圆角 12px。键盘焦点有明确描边。
