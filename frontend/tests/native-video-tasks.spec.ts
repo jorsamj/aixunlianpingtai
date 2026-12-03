@@ -90,6 +90,7 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   expect(multipart).toMatch(/^multipart\/form-data; boundary=/);
   expect(Object.fromEntries([...fields].filter(([key]) => key !== 'video' && key !== 'request_id'))).toEqual({
     split: 'unassigned', dataset_id: 'default', backend: 'auto', mode: 'fixed_count', fixed_count: '50',
+    ingestion_mode: 'preview',
   });
   expect(requestId).toMatch(/^[A-Za-z0-9_-]{12,80}$/);
   expect((fields.get('video') as File).name).toBe('fixture.mp4');

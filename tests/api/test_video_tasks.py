@@ -262,3 +262,22 @@ def test_video_preview_negative_pool_requires_affirmative_purpose(client, seeded
     assert open_negative_pool(repository).query(category_ids=[category], ids_only=True)['items'] == [imported['material_id']]
     annotations = AnnotationRepository(app_module.DATA_DIR / 'projects' / project)
     assert annotations.get(imported['material_id'])['annotation_state'] == 'unannotated'
+
+def test_video_create_without_ingestion_mode_keeps_legacy_auto_ingest(client, seeded_project, tmp_path):
+    """Old clients that never send ingestion_mode keep the original auto-ingest contract."""
+    project_id, _ = seeded_project
+    endpoint = f"/api/v33/projects/{project_id}/video-tasks"
+    files = {"video": ("legacy.avi", make_video_bytes(tmp_path), "video/x-msvideo")}
+    legacy = client.post(endpoint, files=files, data={"mode": "fixed_count", "fixed_count": "2", "backend": "opencv"})
+    assert legacy.status_code == 202, legacy.text
+    task_id = legacy.json()["id"]
+    persisted = app_module.shared_task_repository().get(task_id)
+    payload = app_module.shared_task_artifacts().read_json(task_id, persisted.payload_ref)
+    assert "ingestion_mode" not in payload or payload.get("ingestion_mode") != "preview"
+    preview = client.post(endpoint, files=files, data={"mode": "fixed_count", "fixed_count": "2", "ingestion_mode": "preview"})
+    assert preview.status_code == 202, preview.text
+    preview_id = preview.json()["id"]
+    preview_task = app_module.shared_task_repository().get(preview_id)
+    preview_payload = app_module.shared_task_artifacts().read_json(preview_id, preview_task.payload_ref)
+    assert preview_payload["ingestion_mode"] == "preview"
+    assert client.post(endpoint, files=files, data={"mode": "fixed_count", "fixed_count": "2", "ingestion_mode": "other"}).status_code == 422
