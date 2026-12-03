@@ -134,3 +134,10 @@ def test_material_states_are_shared_by_page_and_id_selection(client,seeded_proje
         assert page.status_code==ids.status_code==200
         assert (image['id'] in [r['id'] for r in page.json()['items']]) is expected
         assert (image['id'] in ids.json()['items']) is expected
+
+def test_material_ids_refuse_an_unbounded_limit(client, seeded_project):
+    project_id, _ = seeded_project
+    endpoint = f"/api/v61/projects/{project_id}/materials/ids"
+    assert client.get(endpoint, params={"limit": 50001}).status_code == 422
+    assert client.get(endpoint, params={"limit": 0}).status_code == 422
+    assert client.get(endpoint, params={"limit": 50000}).status_code == 200

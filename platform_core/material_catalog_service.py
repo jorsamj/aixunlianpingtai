@@ -118,6 +118,8 @@ class MaterialCatalogService:
         narrow: bool = False, expected_revision: Optional[int] = None, dataset_id: Optional[str] = None,
     ):
         self.dependencies.get_project(project_id)
+        if not 1 <= int(limit) <= 50_000:
+            raise HTTPException(status_code=422, detail="limit 必须在 1 到 50000 之间")
         repository = self.dependencies.material_store(project_id)
         revision = repository.current_revision()
         if expected_revision is not None and revision != expected_revision:
