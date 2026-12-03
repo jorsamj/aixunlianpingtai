@@ -198,6 +198,12 @@
 
 工程上优先复用 `frontend/src/components/`、`frontend/src/views/` 的现有组件。建议形成共享 PageHeader、PageToolbar、FilterBar、SelectionBar、StatusTag、Empty/ErrorState、TaskProgress、DetailsDisclosure、DialogFooter、UploadShell 等**语义角色**，不是要求全部新建同名文件。先盘点现有实现，能扩展则扩展。统一全局 token→Element Plus CSS 变量→共享组件→局部业务样式；第三方样式限定在 host 内，避免宽泛 `:deep` 或全局 `!important`。本地依赖版本固定；当前 `frontend/package.json` 为 Vue 3.5.45、Element Plus 2.14.8、Pinia 4.1.0、Vue Router 4.6.5、Playwright 1.58.2，不因为参考文档最新版本擅自升级。
 
+## UI-1C · 核心样板视觉精修
+
+- 延续 200px 侧栏、统一令牌、品牌蓝与全宽横向卡片。侧栏明确显示选中分组。卡片先展示算法身份和备注，再分区展示当前版本、最新版本、指标和训练状态，保留报告入口。详情抽屉将原始状态、ID、哈希和资产诊断放入可展开分区。
+- Vue ZIP 上传面板直接呈现 Uppy Core 和既有 Adapter 的逐文件投影。网络传输与服务端导入任务各自显示其状态。暂停请求未返回时显示「暂停待确认」；确认到达而任务列表保留旧记录时显示「等待任务同步」，保留最近服务端观察值。Legacy 的完整上传入口继续可用。
+- 标签映射工具集中在列表上方，分页贴近列表；无标注图片与目录归集独立成区，保留同一个提交栏。已映射正样本、已分类负样本和未确认原始标签的计数互斥，待创建平台标签按编码去重并单列涉及映射数。原图标注框跟随实际图像尺寸，确认栏在内容滚动时继续可达。
+
 ## 6. ZIP 数据集导入（P0 视觉与交互重点样板）
 
 ### 6.1 核心目标与保留合同

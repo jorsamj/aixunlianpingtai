@@ -91,16 +91,16 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     await expect(zipEntry).toHaveCount(1);
     await zipEntry.click();
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/zip`));
-    await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
+    await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout: 45000});
 
     const archive = storedZip([
       {name: 'one.jpg', buffer: zipFixtureImage('one')},
       {name: 'two.jpg', buffer: zipFixtureImage('two')},
     ]);
-    await page.locator('.uppy-Dashboard input[type=file]').first().setInputFiles({
+    await page.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles({
       name: 'raw-dataset.zip', mimeType: 'application/zip', buffer: archive,
     });
-    const upload = page.locator('.uppy-StatusBar-actionBtn--upload');
+    const upload = page.getByRole('button',{name:'上传待传文件',exact:true});
     await expect(upload).toBeVisible({timeout: 15000});
     await upload.click();
 

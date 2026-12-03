@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import {nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
+import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
+import {Document, UploadFilled} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import '../../../static/zip-review-presentation.css';
 import {legacyUrl} from './navigation';
 import {projectLabels} from '../api/upload-batches';
-import {mountUppyZipAdapter} from '../../../static/modules/uppy-zip-adapter.js';
+import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
 import {installZipImportRuntime} from '../../../static/modules/zip-import-runtime.js';
 import type {ZipImportRuntime} from '../../../static/modules/zip-import-runtime.js';
 
@@ -14,6 +15,31 @@ interface ZipJob {id:string;batch_id?:string;file_name?:string;status?:string;st
   error?:string;created_at?:string;upload_id?:string}
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const target=ref<HTMLElement|null>(null),modalRoot=ref<HTMLElement|null>(null);
+const picker=ref<HTMLInputElement|null>(null);
+const files=ref<ZipUploadFile[]>([]), uploadReady=ref(false);
+const readyToUpload=computed(()=>files.value.some(file=>file.phase==='ready'));
+const bySession=computed(()=>new Map(files.value.filter(file=>file.uploadId).map(file=>[file.uploadId,file])));
+const FILE_PHASE:Record<ZipUploadFile['phase'],string>={ready:'待上传',waiting:'准备上传',uploading:'传输中',pausing:'正在核验暂停',paused:'已暂停',processing:'已传输 · 服务端校验', 'handed-off':'转入导入任务',failed:'上传失败'};
+const sizeFormat=new Intl.NumberFormat('zh-CN',{style:'unit',unit:'megabyte',maximumFractionDigits:2});
+const fileSize=(bytes:number)=>bytes>=1024*1024?sizeFormat.format(bytes/(1024*1024)):`${Math.ceil(bytes/1024)} KB`;
+function addFiles(selection:FileList|null){
+  if(!selection?.length)return;
+  error.value='';
+  try{handle?.controls?.add(selection)}catch(cause){error.value=(cause as Error).message}
+}
+function pickFiles(event:Event){
+  const input=event.target as HTMLInputElement;
+  addFiles(input.files);
+  input.value='';
+}
+async function startUpload(){
+  try{await handle?.controls?.upload()}catch(cause){error.value=(cause as Error).message}
+}
+function toggleUpload(id:string){handle?.controls?.togglePause(id)}
+function removeUpload(id:string){handle?.controls?.remove(id)}
+async function retryUpload(id:string){
+  try{await handle?.controls?.retry(id)}catch(cause){error.value=(cause as Error).message}
+}
 const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
 const labels=ref<{code:string;display_name?:string;name?:string}[]>([]);
 const returnKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to','page','layout','detail'] as const;
@@ -24,7 +50,7 @@ const compat:Record<string,unknown>={project:{id:projectId,labels:[]},page:'数�
 // v19 list/detail endpoints. This page only mirrors its in-memory snapshot, so
 // the same upload task is never reconciled by two parallel list pollers.
 const MIRROR_INTERVAL_MS=1000, MAX_JOBS=50;
-let runtime:ZipImportRuntime|null=null,handle:{uppy:unknown;destroy:()=>void}|null=null,mirrorTimer:number|undefined;
+let runtime:ZipImportRuntime|null=null,handle:{uppy:unknown;controls?:ZipUploadControls;destroy:()=>void}|null=null,mirrorTimer:number|undefined;
 const controller=new AbortController();
 const alive=()=>!controller.signal.aborted;
 const savedGlobals:{[key:string]:unknown}={};
@@ -96,7 +122,13 @@ function syncJobs(){
   const snapshot=runtime?.snapshot?.();
   jobs.value=Array.isArray(snapshot?.jobs)?snapshot.jobs.slice(0,MAX_JOBS):[];
 }
-function jobStatus(job:ZipJob){return STATUS[String(job.status||'').toLowerCase()]||String(job.status||'未提供')}
+function uploadSync(job:ZipJob){
+  const local=bySession.value.get(job.upload_id||job.id)?.phase;
+  if(job.status==='uploading'&&local==='pausing')return '暂停待确认';
+  if((job.status==='uploading'&&local==='paused')||(job.status==='paused'&&local==='uploading'))return '等待任务同步';
+  return '';
+}
+function jobStatus(job:ZipJob){return uploadSync(job)||STATUS[String(job.status||'').toLowerCase()]||String(job.status||'未提供')}
 function jobProgress(job:ZipJob){
   const value=job.zip_display_progress??job.progress;
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):null;
@@ -160,7 +192,8 @@ onMounted(async()=>{
   if(target.value){
     try{
       handle=await mountUppyZipAdapter({target:target.value,runtime:runtime!,
-        projectId,onFallback:()=>{error.value='ZIP 上传界面加载失败，请使用完整 ZIP 工作台。'},notify:message=>{notice.value=String(message||'')}});
+        projectId,onViewChange:rows=>{if(alive())files.value=rows},onFallback:()=>{error.value='ZIP 上传界面加载失败，请使用完整 ZIP 工作台。'},notify:message=>{notice.value=String(message||'')}});
+      if(alive())uploadReady.value=!!handle.controls;
     }catch(cause){error.value=cause instanceof Error?cause.message:'ZIP 上传界面加载失败'}
   }
   if(!alive()){handle?.destroy();handle=null;return}
@@ -192,7 +225,30 @@ onBeforeUnmount(()=>{
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
   <section class="zip-upload-shell" aria-label="添加 ZIP 文件">
-   <div ref="target" class="zip-uppy" aria-label="ZIP 上传" tabindex="-1"></div>
+   <div ref="target" class="zip-uppy" aria-label="ZIP 上传" tabindex="-1">
+    <div class="zip-drop" :class="{'has-files':files.length}" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer?.files??null)">
+     <el-icon class="zip-drop-icon" aria-hidden="true"><UploadFilled/></el-icon>
+     <div class="zip-drop-copy"><h2>添加 ZIP 文件</h2><p>拖入或选择 .zip 文件。支持多文件上传。</p></div>
+     <input ref="picker" type="file" accept=".zip" multiple aria-label="选择 ZIP 文件" hidden @change="pickFiles">
+     <el-button :disabled="!uploadReady" @click="picker?.click()">选择文件</el-button>
+     <el-button v-if="files.length" type="primary" :disabled="!readyToUpload" @click="startUpload">上传待传文件</el-button>
+    </div>
+    <ul v-if="files.length" class="zip-file-list" aria-label="本地文件传输">
+     <li v-for="file in files" :key="file.id" class="zip-file" :data-phase="file.phase">
+      <el-icon class="zip-file-icon" aria-hidden="true"><Document/></el-icon>
+      <div class="zip-file-name"><strong>{{file.name}}</strong><small>{{fileSize(file.size)}}</small></div>
+      <div class="zip-file-stage"><span>{{FILE_PHASE[file.phase]}}</span>
+       <el-progress v-if="file.progress!==null&&['uploading','pausing','paused'].includes(file.phase)" :percentage="file.progress" :stroke-width="5" />
+       <small v-if="file.error" class="zip-error">{{file.error}}</small>
+      </div>
+      <div class="zip-file-actions">
+       <el-button v-if="file.phase==='uploading'||file.phase==='paused'" link type="primary" @click="toggleUpload(file.id)">{{file.phase==='paused'?'恢复上传':'暂停上传'}}</el-button>
+       <el-button v-if="file.phase==='failed'" link type="primary" @click="retryUpload(file.id)">重试上传</el-button>
+       <el-button v-if="file.phase==='ready'||file.phase==='handed-off'" link @click="removeUpload(file.id)">移除</el-button>
+      </div>
+     </li>
+    </ul>
+   </div>
   </section>
   <section class="zip-jobs">
    <header><h2>导入任务</h2><el-button size="small" :loading="busy" @click="loadJobs('native-page-manual')">刷新任务</el-button></header>
@@ -209,8 +265,9 @@ onBeforeUnmount(()=>{
     </el-table-column>
     <el-table-column label="处理阶段" min-width="180">
      <template #default="{row}">
-      <el-tag :type="row.status==='done'?'success':row.status==='failed'?'danger':['paused','unknown','selecting'].includes(row.status)?'warning':'info'">{{ jobStatus(row) }}</el-tag>
+      <el-tag :type="row.status==='done'?'success':row.status==='failed'?'danger':uploadSync(row)||['paused','unknown','selecting'].includes(row.status)?'warning':'info'">{{ jobStatus(row) }}</el-tag>
       <el-progress v-if="['merging','validating','running'].includes(row.status)&&jobProgress(row)!==null" :percentage="jobProgress(row) ?? 0" :stroke-width="6"/>
+      <small v-if="uploadSync(row)">服务端最近记录 · {{ STATUS[row.status] }}</small>
       <small v-if="row.queue_position">队列第 {{ row.queue_position }} 位</small>
      </template>
     </el-table-column>
@@ -229,7 +286,7 @@ onBeforeUnmount(()=>{
        <el-button v-if="['selecting','queued','waiting','running','uploading','paused','validating','merging'].includes(String(row.status))" link type="danger" :disabled="busy" @click="cancelJob(row)">取消任务</el-button>
        <el-button v-if="row.status==='done'" link @click="viewImported(row)">查看入库素材</el-button>
        <el-button v-if="row.status==='done'&&/^[0-9a-f]{10}$/.test(String(row.batch_id||row.id))" link tag="router-link" :to="{name:'ai-create',params:{projectId},query:{zip_batch:String(row.batch_id||row.id)}}">生成 AI 候选</el-button>
-       <label v-if="row.status==='paused'" class="zip-resume">重新选择原文件继续<input type="file" accept=".zip,application/zip" @change="resumeJob(row,$event)"></label>
+       <label v-if="row.status==='paused'&&!uploadSync(row)&&bySession.get(row.upload_id||row.id)?.phase!=='paused'" class="zip-resume">重新选择原文件继续<input type="file" accept=".zip,application/zip" @change="resumeJob(row,$event)"></label>
       </div>
      </template>
     </el-table-column>
@@ -246,7 +303,23 @@ onBeforeUnmount(()=>{
 .back { color: var(--ui-primary-strong); }
 .zip-upload-shell, .zip-jobs { padding: var(--ui-space-3); background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); }
 .zip-upload-shell { margin-block: 12px; }
-.zip-upload-shell :deep(.uppy-Dashboard-inner) { border-radius: var(--ui-radius-control); }
+.zip-drop { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-height: 94px; padding: 14px; border: 1px dashed var(--ui-border); border-radius: var(--ui-radius-panel); background: var(--ui-bg); }
+.zip-drop:focus-within { border-color: var(--ui-focus); }
+.zip-drop.has-files { min-height: 0; }
+.zip-drop-icon, .zip-file-icon { font-size: 20px; color: var(--ui-primary); flex: none; }
+.zip-drop-copy { flex: 1; min-width: 155px; }
+.zip-drop-copy h2 { margin: 0 0 2px; font-size: 15px; }
+.zip-drop-copy p { margin: 0; color: var(--ui-text-secondary); font-size: 12px; }
+.zip-drop .el-button + .el-button { margin-left: 0; }
+.zip-file-list { margin: 10px 0 0; padding: 0; list-style: none; max-height: 280px; overflow: auto; }
+.zip-file { display: grid; align-items: center; grid-template-columns: auto minmax(110px,1fr) minmax(140px, 1fr) auto; gap: 12px; padding: 9px 10px; border-bottom: 1px solid var(--ui-border); }
+.zip-file-name { min-width: 0; overflow-wrap: anywhere; }
+.zip-file-name small, .zip-file-stage small { display: block; font-size: 12px; }
+.zip-file-name small { color: var(--ui-text-secondary); }
+.zip-file-stage { font-size: 12px; }
+.zip-file[data-phase="failed"] .zip-file-stage { color: var(--ui-danger); }
+.zip-file-stage :deep(.el-progress) { margin-top: 4px; max-width: 220px; }
+@media (max-width: 600px) { .zip-file { grid-template-columns: auto 1fr; } .zip-file-stage, .zip-file-actions { grid-column: 2; } }
 .zip-jobs header { padding: 0 4px 8px; }
 .zip-jobs h2 { margin: 0; font-size: 16px; }
 .zip-jobs small, .zip-note { display: block; color: var(--ui-text-secondary); font-size: 12px; overflow-wrap: anywhere; }

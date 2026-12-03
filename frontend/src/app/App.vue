@@ -66,7 +66,7 @@ onMounted(()=>{void store.load().catch(cause=>{error.value=cause.message})});
  <aside v-if="!immersive" class="sidebar">
   <a class="brand" href="/app/" aria-label="畅联云算法训练平台"><span class="brand-mark" aria-hidden="true">AI</span><span class="brand-copy"><span class="brand-name">算法训练</span><span class="brand-caption">畅联云</span></span></a>
   <nav v-if="projectId" aria-label="主导航">
-   <section v-for="(group,index) in menus" v-show="index<3||advanced" :key="group.name">
+   <section v-for="(group,index) in menus" v-show="index<3||advanced" :key="group.name" :class="{'sidebar-advanced-group':index===3}">
     <h2>{{ group.name }}</h2>
     <router-link v-for="[label,page] in group.pages" :key="page" :to="target(page)" :aria-current="activePage(page)?'page':undefined" :title="collapsed?label:undefined" :aria-label="label">
      <el-icon class="menu-icon" aria-hidden="true"><component :is="menuIcons[page as keyof typeof menuIcons]"/></el-icon><span class="menu-label">{{ label }}</span>

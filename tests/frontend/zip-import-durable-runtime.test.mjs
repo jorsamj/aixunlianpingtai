@@ -215,7 +215,7 @@ test('ZIP class mapping review uses the single shared numeric pagination present
   assert.match(source,/data-zip-label-pagination/);
   assert.match(source,/import \{mountPagination\} from '\.\/pagination\.js/);
   assert.match(source,/mountPagination\(pager,/);
-  assert.ok(source.indexOf('data-zip-label-pagination')<source.indexOf('<details class="zip-label-advanced"'));
+  assert.ok(source.indexOf('class="zip-label-workspace"')<source.indexOf('data-zip-label-pagination'));
   assert.match(source,/onPageChange:nextPage=>setReviewPage/);
   assert.match(source,/onPageSizeChange:size=>/);
   assert.doesNotMatch(source,/class="row between label-mapping-review-pager"><button/);

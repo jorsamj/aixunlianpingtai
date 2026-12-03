@@ -236,11 +236,13 @@ button, a { touch-action: manipulation; }
   .sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   .sidebar nav { min-height: 0; overflow-y: auto; }
 }
-.sidebar .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; text-decoration: none; }
+.sidebar .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-border); text-decoration: none; }
 .brand-copy { display: grid; line-height: 1.15; gap: 3px; }
-.brand-mark { display: grid; place-items: center; flex: 0 0 32px; height: 32px; color: white; background: var(--ui-primary); border-radius: var(--ui-radius-control); font-size: 13px; font-weight: 700; }
+.brand-mark { display: grid; place-items: center; flex: 0 0 32px; height: 32px; color: white; background: var(--ui-text); box-shadow: inset 0 -3px 0 var(--ui-primary); border-radius: var(--ui-radius-control); font-size: 13px; font-weight: 700; }
 .sidebar nav a, .sidebar-control { justify-content: flex-start; gap: 9px; min-height: 36px; font-size: 13px; }
-.sidebar nav a[aria-current="page"] { color: var(--ui-primary-strong); background: var(--ui-primary-soft); }
+.sidebar nav a[aria-current="page"] { color: white; background: var(--ui-primary); font-weight: 650; }
+.sidebar nav a[aria-current="page"] .menu-icon { background: rgb(255 255 255 / 17%); border-radius: 4px; height: 22px; }
+.sidebar-advanced-group { border-top: 1px solid var(--ui-border); margin-top: 10px; }
 .sidebar nav a.router-link-active:not([aria-current]) { font-weight: inherit; background: transparent; }
 .menu-icon { display: inline-grid; place-items: center; width: 20px; flex: none; font-weight: 650; }
 .sidebar nav .demo-link { display: flex; margin: 12px 0 0; border: 1px solid var(--ui-border); }

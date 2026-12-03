@@ -100,6 +100,23 @@ declare module '*static/modules/material-upload-runtime.js' {
 
 declare module '*static/modules/uppy-zip-adapter.js' {
   import type {ZipImportRuntime} from '*static/modules/zip-import-runtime.js';
+  export interface ZipUploadFile {
+    id: string;
+    uploadId: string;
+    name: string;
+    size: number;
+    phase: 'ready'|'waiting'|'uploading'|'pausing'|'paused'|'processing'|'handed-off'|'failed';
+    progress: number|null;
+    error: string;
+  }
+  export interface ZipUploadControls {
+    add(files: FileList): void;
+    upload(): Promise<unknown>;
+    remove(id: string): void;
+    togglePause(id: string): void;
+    retry(id: string): Promise<unknown>;
+  }
+
   export function mountUppyZipAdapter(options: {
     target: HTMLElement;
     runtime: ZipImportRuntime;
@@ -108,7 +125,8 @@ declare module '*static/modules/uppy-zip-adapter.js' {
     loadTimeoutMs?: number;
     onFallback?: (error?: unknown) => void;
     notify?: (message: string) => void;
-  }): Promise<{uppy: unknown; destroy: () => void}>;
+    onViewChange?: (files: ZipUploadFile[]) => void;
+  }): Promise<{uppy: unknown; controls?: ZipUploadControls; destroy: () => void}>;
 }
 
 declare module '*static/modules/zip-import-runtime.js' {

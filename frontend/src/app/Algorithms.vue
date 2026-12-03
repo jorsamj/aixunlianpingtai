@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {Aim, Grid, TrendCharts} from '@element-plus/icons-vue';
 import {computed,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
@@ -40,7 +41,7 @@ const filterLabels={query:'搜索',algorithm_type:'算法类型',industry:'行�
 const trainingLabels:Record<string,string>={all:'全部',trainable:'可训练',training:'训练中',trained:'已有训练版本',untrained:'尚未训练',blocked:'不可训练'};
 const sourceLabels:Record<string,string>={internal:'本平台',external:'外部平台'};
 const sortLabels:Record<string,string>={comprehensive:'综合排序',updated:'最近更新',training:'训练次数',metric:'mAP50',created:'最近创建',name:'名称升序',name_desc:'名称降序'};
-const statusLabels:Record<string,string>={queued:'排队中',waiting:'等待资源',pending:'等待提交',starting:'启动中',running:'训练中',training:'训练中',paused:'已暂停',succeeded:'已训练',success:'已训练',completed:'已训练',failed:'训练失败',cancelled:'已取消'};
+const statusLabels:Record<string,string>={queued:'排队中',waiting:'等待资源',pending:'等待提交',starting:'启动中',running:'训练中',training:'训练中',paused:'已暂停',succeeded:'已训练',success:'已训练',completed:'已训练',failed:'训练失败',error:'训练失败',canceled:'已取消',cancelled:'已取消',stopped:'已停止'};
 const defaults={query:'',algorithm_type:'',industry:'',source_type:'',training_state:'all',category_ids:'',sort:'comprehensive',page:1};
 function routeFilters(routeQuery:LocationQuery){
  const result={...defaults};
@@ -93,7 +94,14 @@ function sourceLabel(algorithm:AlgorithmSummary){
  if(!external(algorithm))return '本平台';
  return algorithm.source_name||(algorithm.provider_type?.toUpperCase()==='CHANG_LIAN'?'新畅联':'外部平台');
 }
-function stateLabel(status?:string|null){return status?statusLabels[status.toLowerCase()]||status:'未提供'}
+function stateLabel(status?:string|null){return status?statusLabels[status.toLowerCase()]||'状态未知':'未提供'}
+function trainingTone(status?:string|null){
+ const normalized=status?.toLowerCase();
+ if(normalized&&['failed','error'].includes(normalized))return 'danger';
+ if(normalized&&['succeeded','success','completed','done','trained','finished'].includes(normalized))return 'success';
+ if(normalized&&['paused','cancelled','canceled','stopped'].includes(normalized))return 'warning';
+ return 'info';
+}
 function algorithmState(algorithm:AlgorithmSummary){
  if(algorithm.training_status)return stateLabel(algorithm.training_status);
  if(algorithm.trainable===false)return '不可训练';
@@ -407,13 +415,16 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <article v-for="algorithm in displayedAlgorithms" :key="algorithm.id" class="algorithm-card" :class="{selected:selected===algorithm.id}">
    <div class="algorithm-card-overview" @click.self="toggle(algorithm.id)">
     <div class="algorithm-identity">
-     <h2><button class="title-button" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ algorithm.name }}</button></h2>
+     <el-icon class="algorithm-mark" aria-hidden="true"><component :is="external(algorithm)?Aim:Grid"/></el-icon>
+     <div class="algorithm-copy"><h2><button class="title-button" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ algorithm.name }}</button></h2>
      <div class="card-heading">
     <el-tag type="info">{{ sourceLabel(algorithm) }}</el-tag>
     <el-tag :type="algorithm.trainable?'success':'info'" :title="algorithm.trainability_message">{{ algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供' }}</el-tag>
    </div>
      <p class="algorithm-meta">{{ [algorithm.algorithm_type,algorithm.industry].filter(Boolean).join(' · ') || '类型与行业未设置' }}</p>
-     <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p>
+     <p v-if="algorithm.remark" class="algorithm-meta algorithm-card-remark" :title="algorithm.remark">{{ algorithm.remark }}</p>
+     <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
+     <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p></div>
     </div>
     <dl class="algorithm-metrics">
      <div><dt>当前版本</dt><dd>{{ algorithm.current_version?.version_name||algorithm.current_version_id||'未设置' }}</dd></div>
@@ -421,16 +432,16 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <div><dt>当前版本 mAP50</dt><dd>{{ algorithm.map50_percent==null?'未提供':algorithm.map50_percent.toFixed(1)+'%' }}</dd></div>
      <div><dt>模型版本</dt><dd>{{ algorithm.version_count??'未提供' }}</dd></div>
      <div><dt>成功训练次数</dt><dd>{{ algorithm.successful_training_count??'未提供' }}</dd></div>
-     <div><dt>训练状态</dt><dd>{{ algorithmState(algorithm) }}</dd></div>
+     <div><dt>训练状态</dt><dd><el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{ algorithmState(algorithm) }}</el-tag></dd></div>
     </dl>
     <footer>
      <el-button v-if="algorithm.trainable===true" type="primary" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
      <el-button class="card-detail-button" :type="algorithm.trainable===true?'default':'primary'" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
+     <el-button link :icon="TrendCharts" @click="reportTarget=algorithm.id">算法报告</el-button>
      <el-dropdown trigger="click">
       <el-button :aria-label="`更多操作：${algorithm.name}`">更多 <span aria-hidden="true">⌄</span></el-button>
       <template #dropdown><el-dropdown-menu>
        <el-dropdown-item :disabled="unconfirmed&&!external(algorithm)" @click="edit(algorithm.id)">{{ external(algorithm)?'基本信息':'基本编辑' }}</el-dropdown-item>
-       <el-dropdown-item @click="reportTarget=algorithm.id">算法报告</el-dropdown-item>
        <el-dropdown-item v-if="external(algorithm)"><a :href="original('','','','平台对接')">外部同步与联调</a></el-dropdown-item>
        <el-dropdown-item v-else divided @click="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}">删除算法</el-dropdown-item>
       </el-dropdown-menu></template>
@@ -445,13 +456,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      </div>
     </header>
     <el-alert v-if="reads.errors.versions" :title="reads.errors.versions" type="error" :closable="false"/>
-    <p v-if="algorithm.remark" class="algorithm-remark">{{ algorithm.remark }}</p>
     <details class="algorithm-metadata"><summary>算法信息</summary>
+     <p v-if="algorithm.remark" class="algorithm-remark">{{ algorithm.remark }}</p>
      <ReadOnlyFacts :fields="algorithmFacts(algorithm)"/>
     </details>
     <el-table :data="versions?.items||[]" row-key="id" v-loading="reads.busy.versions" empty-text="暂无版本">
      <el-table-column label="模型版本" min-width="165"><template #default="{row}"><strong>{{ row.version_name||row.id }}</strong><el-tag v-if="versions?.algorithm.current_version_id===row.id" type="info">当前版本</el-tag><el-tag v-if="latestCreated?.id===row.id" type="info" effect="plain">最新创建</el-tag><small class="version-id">{{ row.id }}</small></template></el-table-column>
-     <el-table-column label="训练状态" min-width="100"><template #default="{row}">{{ stateLabel(row.training_status) }}</template></el-table-column>
+     <el-table-column label="训练状态" min-width="100"><template #default="{row}"><el-tag :type="trainingTone(row.training_status)" effect="plain">{{ stateLabel(row.training_status) }}</el-tag></template></el-table-column>
      <el-table-column prop="framework" label="框架" min-width="90"/>
      <el-table-column label="操作" min-width="265"><template #default="{row}">
       <div class="algorithm-version-actions">
@@ -486,13 +497,31 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
  <div v-if="algorithms" class="pagination"><span>共 {{ algorithms.total }} 个算法</span><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
- <el-drawer v-model="editing" :title="editingId?(basic&&readOnlyAlgorithm?'算法基本信息':'算法基本编辑'):'新增本地算法'" size="min(560px,100vw)" :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving"><el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/><el-skeleton v-if="reads.busy.basic" :rows="5"/><form v-else class="algorithm-form" @submit.prevent="save"><ReadOnlyFacts v-if="basic" :fields="[['算法 ID',basic.id],['来源',basic.source_type],['当前版本 ID',basic.current_version_id],['创建时间',basic.created_at],['更新时间',basic.updated_at]]"/><ReadOnlyFacts v-if="basic?.source_type?.toUpperCase()==='EXTERNAL'" :fields="[['提供方',basic.provider_type],['外部产品 ID',basic.external_product_id],['产品编码',basic.external_product_code],['品目 ID',basic.external_category_id],['默认分析 ID',basic.external_analysis_id],['启用状态',basic.external_active==null?null:!!basic.external_active],['同步时间',basic.external_last_synced_at],['主数据摘要',basic.external_master_data_digest]]"/><label>算法名称<el-input v-model="form.name" aria-label="算法名称" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>行业 / 分类<el-input v-model="form.industry" aria-label="行业分类" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>算法类型<el-input v-model="form.algorithm_type" aria-label="算法类型标识" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>备注<el-input v-model="form.remark" aria-label="算法备注" type="textarea" maxlength="4000" :disabled="saving||readOnlyAlgorithm"/></label><p v-if="basic&&readOnlyAlgorithm">外部算法只读，请使用完整算法管理。</p><el-button native-type="submit" type="primary" :loading="saving" :disabled="unconfirmed||readOnlyAlgorithm">保存并核验</el-button></form></el-drawer>
+ <el-drawer v-model="editing" class="algorithm-editor" :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增本地算法'" size="min(560px,100vw)" :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving">
+  <el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/>
+  <el-skeleton v-if="reads.busy.basic" :rows="5"/>
+  <form v-else-if="!reads.errors.basic" id="algorithm-editor-form" class="algorithm-form" @submit.prevent="save">
+   <label><span>算法名称 <span v-if="!readOnlyAlgorithm" class="required-marker" aria-hidden="true">*</span></span><el-input v-model="form.name" aria-label="算法名称" :required="!readOnlyAlgorithm" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label>
+   <div class="algorithm-form-columns">
+    <label>行业 / 分类<el-input v-model="form.industry" aria-label="行业分类" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label>
+    <label>算法类型<el-input v-model="form.algorithm_type" aria-label="算法类型标识" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label>
+   </div>
+   <label>备注<el-input v-model="form.remark" aria-label="算法备注" type="textarea" :rows="4" maxlength="4000" :disabled="saving||readOnlyAlgorithm"/></label>
+   <details v-if="basic" class="algorithm-metadata"><summary>{{readOnlyAlgorithm?'外部同步详情':'技术详情'}}</summary>
+    <ReadOnlyFacts v-if="basic" :fields="[['算法 ID',basic.id],['来源',basic.source_type],['当前版本 ID',basic.current_version_id],['创建时间',basic.created_at],['更新时间',basic.updated_at]]"/><ReadOnlyFacts v-if="basic?.source_type?.toUpperCase()==='EXTERNAL'" :fields="[['提供方',basic.provider_type],['外部产品 ID',basic.external_product_id],['产品编码',basic.external_product_code],['品目 ID',basic.external_category_id],['默认分析 ID',basic.external_analysis_id],['启用状态',basic.external_active==null?null:!!basic.external_active],['同步时间',basic.external_last_synced_at],['主数据摘要',basic.external_master_data_digest]]"/>
+   </details>
+  </form>
+  <template #footer>
+   <el-button :disabled="saving" @click="editing=false">{{readOnlyAlgorithm?'关闭':'取消'}}</el-button>
+   <el-button v-if="!readOnlyAlgorithm" native-type="submit" form="algorithm-editor-form" type="primary" :loading="saving" :disabled="unconfirmed||reads.busy.basic||!!reads.errors.basic">保存并核验</el-button>
+  </template>
+ </el-drawer>
  <el-drawer :model-value="drawer" title="模型版本详情" size="min(720px,100vw)" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :before-close="closeDetail">
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
   <template v-else-if="detail">
    <ModelVersionDetails :detail="detail" :version-names="{...versionNames,...lineageNames}" :project-id="projectId"/>
-   <p><router-link :to="versionReport(detail.algorithm_id,detail.version.id)">训练报告</router-link>　<router-link v-if="detail.version.has_evaluation" :to="versionReport(detail.algorithm_id,detail.version.id,true)">独立评测</router-link></p>
+   <section class="version-related"><h3>报告与评测</h3><router-link :to="versionReport(detail.algorithm_id,detail.version.id)">训练报告</router-link><router-link v-if="detail.version.has_evaluation" :to="versionReport(detail.algorithm_id,detail.version.id,true)">独立评测</router-link></section>
    <form class="algorithm-form version-remark-form" @submit.prevent="saveVersionRemark">
     <label>版本备注<el-input v-model="versionRemark" aria-label="版本备注" type="textarea" :readonly="!canEditVersion" :disabled="saving"/></label>
     <el-alert v-if="versionSaveError" :title="versionSaveError" type="error" :closable="false"/>
@@ -522,12 +551,21 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-card { padding: 0; overflow: hidden; }
 .algorithm-card-overview {
   display: grid;
-  grid-template-columns: minmax(155px, 1fr) minmax(0, 2.3fr) auto;
+  grid-template-columns: minmax(205px, 1fr) minmax(0, 1.65fr) minmax(160px,auto);
   align-items: center;
   gap: var(--ui-space-4);
   padding: 14px 16px;
 }
-.algorithm-identity { min-width: 0; }
+.algorithm-identity { min-width: 0; display: flex; align-items: start; gap: 10px; }
+.algorithm-copy { min-width: 0; }
+.algorithm-mark { display: grid; place-items: center; flex: 0 0 38px; width: 38px; height: 38px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 19px; }
+.algorithm-card-remark { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.algorithm-update { color: var(--ui-text-secondary); font-size: 11px; }
+.algorithm-form-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--ui-space-3); }
+.required-marker { color: var(--ui-danger); }
+.version-related { margin-top: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-3); }
+.version-related h3 { margin: 0 0 6px; font-size: 14px; }
+.version-related a { margin-right: 12px; color: var(--ui-primary-strong); }
 .algorithm-card h2 { margin: 0 0 6px; overflow-wrap: anywhere; }
 .title-button { color: var(--ui-text); }
 .title-button:hover { color: var(--ui-primary); }
@@ -538,8 +576,10 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px 14px;
   margin: 0;
-  padding-inline-start: 14px;
-  border-inline-start: 1px solid var(--ui-border);
+  padding: 9px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-bg);
 }
 .algorithm-card .algorithm-metrics > div { display: grid; gap: 2px; min-width: 0; }
 .algorithm-metrics dt { white-space: normal; }
@@ -547,6 +587,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-card footer {
   justify-content: flex-end;
   gap: 6px;
+  max-width: 218px;
   margin: 0;
   padding: 0;
   border: 0;

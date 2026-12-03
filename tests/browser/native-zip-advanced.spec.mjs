@@ -73,11 +73,11 @@ async function startIsolated(env) {
 }
 async function openZip(page, origin, projectId) {
   await page.goto(`${origin}/app/#/projects/${projectId}/materials/zip`);
-  await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
+  await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout: 45000});
 }
 async function choose(page, zips) {
-  await page.locator('.uppy-Dashboard input[type=file]').first().setInputFiles(zips);
-  const upload = page.locator('.uppy-StatusBar-actionBtn--upload');
+  await page.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles(zips);
+  const upload = page.getByRole('button',{name:'上传待传文件',exact:true});
   await expect(upload).toBeVisible({timeout: 15000});
   await upload.click();
 }
@@ -237,14 +237,14 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
     });
     const archive = storedZip([
       {name: 'images/reopen.jpg', buffer: zipFixtureImage('reopen')},
-      {name: 'padding.bin', buffer: Buffer.alloc(48 * 1024 * 1024, 7)},
+      {name: 'padding.bin', buffer: Buffer.alloc(1024 * 1024, 7)},
     ]);
     await page.route('**/resume-fixture.zip', route => route.fulfill({
       contentType: 'application/zip', body: archive,
     }));
     const fixedLastModified = 1700000000000;
     await openZip(page, origin, project.id);
-    await page.locator('.uppy-Dashboard input[type=file]').first().evaluate(async (input, args) => {
+    await page.locator('input[aria-label="选择 ZIP 文件"]').evaluate(async (input, args) => {
       const response = await fetch(args.url);
       const blob = await response.blob();
       const file = new File([blob], args.name, {type: 'application/zip', lastModified: args.lastModified});
@@ -253,10 +253,10 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', {bubbles: true}));
     }, {url: `${origin}/resume-fixture.zip`, name: 'reopen.zip', lastModified: fixedLastModified});
-    const startUpload = page.locator('.uppy-StatusBar-actionBtn--upload');
+    const startUpload = page.getByRole('button',{name:'上传待传文件',exact:true});
     await expect(startUpload).toBeVisible({timeout: 15000});
     await startUpload.click();
-    const reopenFile = page.locator('.uppy-Dashboard-Item').filter({hasText:'reopen.zip'});
+    const reopenFile = page.locator('.zip-file').filter({hasText:'reopen.zip'});
     await reopenFile.getByRole('button',{name:'暂停上传',exact:true}).click();
     await expect(reopenFile.getByRole('button',{name:'恢复上传',exact:true})).toBeVisible({timeout: 60000});
 
@@ -309,18 +309,29 @@ test('a paused ZIP resumes the original upload session without a second import j
         catch { /* response was navigated away */ }
       }
     });
-    await page.route('**/import/uploads/*/parts/*', async route => {
-      await new Promise(resolve => setTimeout(resolve, 900));
-      return route.continue();
+    let releasePause;
+    const pauseGate=new Promise(resolve=>{releasePause=resolve});
+    await page.route('**/import/uploads/*/pause',async route=>{await pauseGate;await route.continue()});
+    await page.route('**/import/uploads/*/parts/*',async route=>{
+      await new Promise(resolve=>setTimeout(resolve,1600));
+      await route.continue().catch(()=>{});
     });
     const archive = storedZip([
       {name: 'images/pause.jpg', buffer: zipFixtureImage('pause')},
-      {name: 'padding.bin', buffer: Buffer.alloc(48 * 1024 * 1024, 7)},
+      {name: 'padding.bin', buffer: Buffer.alloc(1024 * 1024, 7)},
     ]);
     await openZip(page, origin, project.id);
     await choose(page, [{name: 'pause.zip', mimeType: 'application/zip', buffer: archive}]);
-    const file = page.locator('.uppy-Dashboard-Item').filter({hasText:'pause.zip'});
+    const file = page.locator('.zip-file').filter({hasText:'pause.zip'});
+    const uploadRow=page.getByRole('row').filter({hasText:'pause.zip'});
+    await expect(uploadRow).toContainText('正在上传');
     await file.getByRole('button',{name:'暂停上传',exact:true}).click();
+    await expect(file.getByText('正在核验暂停')).toBeVisible();
+    await expect(uploadRow).toContainText('暂停待确认');
+    const beforePause=await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs`)).json();
+    expect(beforePause.items.find(row=>row.file_name==='pause.zip').status).toBe('uploading');
+    releasePause();
+    await expect(uploadRow).toContainText('已暂停');
     const resume = file.getByRole('button',{name:'恢复上传',exact:true});
     await expect(resume).toBeVisible({timeout: 60000});
     await resume.click();

@@ -701,7 +701,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     const kindMarkup=modern?purposeMarkup(job):folderMode?folderMarkup(job,labels):!requireKind?'':`<section class="zip-upload-sample-kind" role="group" aria-label="上传后素材类型"><h3>${isRaw?'检测到未标注原图':'先确认素材类型'}</h3>${isRaw?'<p class="muted-line">未检测到有效外部标注。默认仅存入素材库，后续可以直接 AI 或人工标注；空 txt 不等于负样本。</p>':''}<div class="row">${isRaw?`<label><input type="radio" name="zip-sample-${esc(id)}" ${selectedKind==='unclassified'?'checked':''} onchange="window.ZipImportRuntime?.setSampleKind(${jsArg(id)},'unclassified')"> 原图入库 · 暂不分类（推荐）</label>`:''}<label><input type="radio" name="zip-sample-${esc(id)}" ${selectedKind==='positive'?'checked':''} onchange="window.ZipImportRuntime?.setSampleKind(${jsArg(id)},'positive')"> 正样本 · 选择待标注目标</label><label><input type="radio" name="zip-sample-${esc(id)}" ${selectedKind==='negative'?'checked':''} onchange="window.ZipImportRuntime?.setSampleKind(${jsArg(id)},'negative')"> 负样本 · 选择负样本池分类</label></div>
       ${selectedKind==='positive'?`<div class="zip-sample-categories">${labels.map(row=>`<label><input type="checkbox" ${choice.labels.has(String(row.code))?'checked':''} onchange="window.ZipImportRuntime?.toggleSampleChoice(${jsArg(id)},'positive',${jsArg(String(row.code))},this.checked)"> ${esc(row.display_name||row.code)} · ${esc(row.code)}</label>`).join('')||'<span>当前没有可用目标标签，请先在标签管理中建立标签。</span>'}</div><small>仅记录待标注标签，不凭选择自动生成正式 GT 框。</small>`:''}
       ${selectedKind==='negative'?`<div class="zip-sample-categories">${zipCategories.filter(row=>row.enabled).map(row=>`<label><input type="checkbox" ${choice.categories.has(String(row.id))?'checked':''} onchange="window.ZipImportRuntime?.toggleSampleChoice(${jsArg(id)},'negative',${jsArg(String(row.id))},this.checked)"> ${esc(row.name)}</label>`).join('')||'<span>暂无分类，可先新建。</span>'}<button type="button" class="btn mini" onclick="window.ZipImportRuntime?.createNegativeCategory(${jsArg(id)})">新建负样本分类</button></div><small>只关联负样本池；ZIP 原始标注与标签不会被删除，训练时仍按目标范围二次确认。</small>`:''}</section>`;
-    if((requireKind||folderMode)&&review.rows.length===0)return `<div class="storage61-import-mapping zip-label-confirm label-mapping-review" data-zip-label-mapping data-review-key="${esc(id)}"><header class="zip-label-heading"><div><h2>${modern?'标签统一':folderMode?'确认 ZIP 导入':isRaw?'导入未标注原图':'确认上传素材类型'}</h2><p>${esc(job.file_name||'ZIP 素材')} · ${Number(job.image_count||0)} 张图片（无有效外部标注）</p></div></header>${kindMarkup}<div class="zip-label-footer"><small data-zip-confirm-status>${kindValid?'可正式导入':'请选择有效素材分类'}</small><div class="zip-label-footer-actions"><button type="button" class="btn" aria-label="关闭窗口" onclick="closeModal()">稍后处理</button><button class="btn danger zip-label-cancel" data-zip-cancel-button onclick="window.ZipImportRuntime?.cancelJob(${jsArg(id)})">取消此 ZIP 任务</button><button class="btn primary" data-zip-confirm-button ${kindValid?'':'disabled'} onclick="window.ZipImportRuntime?.confirmLabels(${jsArg(id)})">${modern?'确认用途并导入':folderMode?'确认文件夹并导入':isRaw?'原图入库':'确认类型并导入'}</button></div></div></div>`;
+    if((requireKind||folderMode)&&review.rows.length===0)return `<div class="storage61-import-mapping zip-label-confirm label-mapping-review" data-zip-label-mapping data-review-key="${esc(id)}"><header class="zip-label-heading"><div><h2>${modern?'标签统一':folderMode?'确认 ZIP 导入':isRaw?'导入未标注原图':'确认上传素材类型'}</h2><p>${esc(job.file_name||'ZIP 素材')} · ${Number(job.image_count||0)} 张图片（无有效外部标注）</p></div></header>${kindMarkup}<div class="zip-label-footer"><small data-zip-confirm-status>${kindValid?'可正式导入':'请选择有效素材分类'}</small><div class="zip-label-footer-actions"><button type="button" class="btn" aria-label="关闭窗口" title="关闭此窗口，保留待确认任务" onclick="closeModal()">稍后处理</button><button class="btn danger zip-label-cancel" data-zip-cancel-button onclick="window.ZipImportRuntime?.cancelJob(${jsArg(id)})">取消此 ZIP 任务</button><button class="btn primary" data-zip-confirm-button ${kindValid?'':'disabled'} onclick="window.ZipImportRuntime?.confirmLabels(${jsArg(id)})">${modern?'确认用途并导入':folderMode?'确认文件夹并导入':isRaw?'原图入库':'确认类型并导入'}</button></div></div></div>`;
     const keepCodes=page.rows.map(row=>row.code).filter(Boolean);
     const visibleLabels=filterCanonicalLabels(labels,review.targetQuery,keepCodes);
     const options=(selected,classId)=>['<option value="">选择平台标签</option>',...(
@@ -726,30 +726,43 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         <label class="label-mapping-review-check"><input type="checkbox" ${row.selected?'checked':''} onchange="window.ZipImportRuntime?.toggleLabelRow(${jsArg(id)},${jsArg(row.classId)},this.checked)">批量选择</label></div></div>`;
     }).join('');
     const activeCodes=new Set(labels.map(label=>String(label.code)));
-    const pendingCodes=[...new Set(Object.entries(review.pendingCreate||{})
-      .filter(([classId,code])=>review.mapping[classId]===code&&!activeCodes.has(code))
-      .map(([,code])=>code))];
-    const planned=pendingCodes.length?`<div class="zip-label-pending" role="status"><b>确认导入时将新建 ${pendingCodes.length} 个平台标签</b><span>${pendingCodes.map(code=>`<code>${esc(code)}</code>`).join('')}</span><small>现在只是待确认的映射，不会提前写入平台标签库。</small></div>`:'';
+    let mappedPositive=0,mappedNegative=0,stagedRows=0;
+    const stagedCodes=new Set();
+    for(const row of review.rows){
+      const purpose=purposeForClass(job,row.classId), code=review.mapping[row.classId];
+      if(modern&&purpose?.purpose==='negative'){
+        if(purpose.category_id)mappedNegative++;
+      }else if(activeCodes.has(code))mappedPositive++;
+      else if(code&&review.pendingCreate?.[row.classId]===code){
+        stagedRows++;
+        stagedCodes.add(code);
+      }
+    }
+    const pendingCodes=[...stagedCodes];
+    const unresolved=review.rows.length-mappedPositive-mappedNegative-stagedRows;
+    const planned=pendingCodes.length?`<div class="zip-label-pending" role="status"><b>确认导入时将新建 ${pendingCodes.length} 个平台标签</b><span>${pendingCodes.map(code=>`<code>${esc(code)}</code>`).join('')}</span><small>提交确认后才会写入标签库。</small></div>`:'';
     const bulkOptions=['<option value="">批量映射到…</option>',...filterCanonicalLabels(labels,review.targetQuery).map(label=>`<option value="${esc(label.code)}">${esc(label.display_name||label.code)} · ${esc(label.code)}</option>`)].join('');
     return `<div class="storage61-import-mapping zip-label-confirm label-mapping-review ${review.manualExpanded?'manual-expanded':''}" data-zip-label-mapping data-review-key="${esc(id)}">
       <header class="zip-label-heading"><div><h2>${modern?'标签统一':folderMode?'确认 ZIP 导入':'确认素材标签'}</h2><p>${esc(job.file_name||'ZIP 素材')}</p><small data-zip-review-order>待确认第 ${Math.max(1,orderZipJobs(jobs).filter(row=>zipNeedsLabelConfirmation(row)&&!acceptedReview(String(row.id))).findIndex(row=>String(row.id)===id)+1)} / ${orderZipJobs(jobs).filter(row=>zipNeedsLabelConfirmation(row)&&!acceptedReview(String(row.id))).length} 个</small></div></header>
       ${modern?'':kindMarkup}
-      <div class="zip-label-metrics"><span>图片 <b>${Number(job.image_count||0)}</b></span><span>原始标签 <b>${review.rows.length}</b></span><span>已匹配 <b>${summary.mapped}</b></span><span>待确认 <b>${summary.unmapped}</b></span></div>
+      <div class="zip-label-metrics" aria-label="标签确认摘要"><span>原始标签 <b>${review.rows.length}</b></span><span>正样本已映射 <b>${mappedPositive}</b></span><span>负样本已分类 <b>${mappedNegative}</b></span><span>待确认 <b>${unresolved}</b></span><span title="平台标签去重计数">待创建标签 <b>${pendingCodes.length}</b><small>${stagedRows} 条映射</small></span></div>
+      <div class="zip-mapping-toolbar" aria-label="标签映射工具">
       <form class="label-mapping-review-tools zip-label-search" onsubmit="event.preventDefault(); window.ZipImportRuntime?.setReviewFilters(${jsArg(id)},this.elements.source.value,this.elements.target.value)">
         <input class="input" name="source" aria-label="搜索原始标签" value="${esc(review.query)}" placeholder="搜索原始标签或类别编号">
         <input class="input" name="target" aria-label="搜索平台标签" value="${esc(review.targetQuery)}" placeholder="搜索平台编码或名称">
         <button class="btn" type="submit">搜索</button><button class="btn" type="button" onclick="window.ZipImportRuntime?.matchExistingLabels(${jsArg(id)})">匹配已有标签</button>
       </form>
-      ${planned}
-      <div class="zip-label-workspace"><div class="zip-label-source-column"><div class="zip-label-column-head"><b>原始标签 → 平台标签</b><small>点击名称查看图片</small></div><div class="label-mapping-review-rows">${rows||'<div class="empty">暂无外部标签</div>'}</div></div>
-      <div class="zip-label-preview-column"><div class="zip-label-column-head"><b>真实图片与标注框</b></div><div class="label-mapping-sample-panel" data-zip-class-samples>点击左侧原始标签查看对应图片及真实标注框</div></div></div>
-      <div class="zip-label-pagination" data-zip-label-pagination></div>
       <details class="zip-label-advanced" ${review.advancedExpanded?'open':''} ontoggle="window.ZipImportRuntime?.setAdvancedExpanded('${esc(id)}',this.open)"><summary>批量操作</summary>
         <div class="label-mapping-review-tools"><select class="select" aria-label="批量映射目标" data-zip-bulk-target>${bulkOptions}</select><button class="btn mini" onclick="window.ZipImportRuntime?.bulkMapLabels('${esc(id)}')">映射选中项</button>
         ${modern?`<button class="btn mini" onclick="window.ZipImportRuntime?.setSelectedZipPurpose(${jsArg(id)},'positive')">将选中项设为正样本</button><button class="btn mini" onclick="window.ZipImportRuntime?.setSelectedZipPurpose(${jsArg(id)},'negative')">将选中项设为负样本</button>`:''}</div>
       </details>
+      </div>
+      ${planned}
+      <div class="zip-label-workspace"><div class="zip-label-source-column"><div class="zip-label-column-head"><b>原始标签 → 平台标签</b><small>点击名称查看图片</small></div><div class="label-mapping-review-rows">${rows||'<div class="empty">暂无外部标签</div>'}</div></div>
+      <div class="zip-label-preview-column"><div class="zip-label-column-head"><b>真实图片与标注框</b></div><div class="label-mapping-sample-panel" data-zip-class-samples>点击左侧原始标签查看对应图片及真实标注框</div></div></div>
+      <div class="zip-label-pagination" data-zip-label-pagination></div>
       ${modern?kindMarkup:''}
-      <div class="zip-label-footer"><small data-zip-confirm-status>${!kindValid?(modern?'请确认所选负样本分类':folderMode?'请确认全部文件夹':'请选择正样本标签或负样本分类'):summary.unmapped?'还剩 '+summary.unmapped+' 个标签需人工确认':'用途及标签已确认'}</small><div class="zip-label-footer-actions"><button type="button" class="btn" aria-label="关闭窗口" onclick="closeModal()">稍后处理</button><button class="btn danger zip-label-cancel" data-zip-cancel-button aria-label="取消当前 ZIP 导入任务" ${cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.cancelJob('${esc(id)}')">${cancellingJobs.has(id)||job.cancel_requested?'正在取消…':'取消此 ZIP 任务'}</button><button class="btn" ${cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.previewOriginalLabels('${esc(id)}')">一键使用原始标签</button><button class="btn primary" data-zip-confirm-button ${!kindValid||summary.unmapped||cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.confirmLabels('${esc(id)}')">${pendingCodes.length?'创建标签并导入':modern?'确认用途并导入':folderMode?'确认文件夹并导入':'确认类型并导入'}</button></div></div>
+      <div class="zip-label-footer"><small data-zip-confirm-status>${!kindValid?(modern?'请确认所选负样本分类':folderMode?'请确认全部文件夹':'请选择正样本标签或负样本分类'):summary.unmapped?'还剩 '+summary.unmapped+' 个标签需人工确认':'用途及标签已确认'}</small><div class="zip-label-footer-actions"><button type="button" class="btn" aria-label="关闭窗口" title="关闭此窗口，保留待确认任务" onclick="closeModal()">稍后处理</button><button class="btn danger zip-label-cancel" data-zip-cancel-button aria-label="取消当前 ZIP 导入任务" title="停止整个 ZIP 导入任务" ${cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.cancelJob('${esc(id)}')">${cancellingJobs.has(id)||job.cancel_requested?'正在取消…':'取消此 ZIP 任务'}</button><button class="btn" ${cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.previewOriginalLabels('${esc(id)}')">一键使用原始标签</button><button class="btn primary" data-zip-confirm-button ${!kindValid||summary.unmapped||cancellingJobs.has(id)||job.cancel_requested?'disabled':''} onclick="window.ZipImportRuntime?.confirmLabels('${esc(id)}')">${pendingCodes.length?'创建标签并导入':modern?'确认用途并导入':folderMode?'确认文件夹并导入':'确认类型并导入'}</button></div></div>
     </div>`;
   }
 
@@ -805,7 +818,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     const stateResult=String((getState()||{}).import411?.resultHtml||resultMarkup(job));
     const cancellationPending=cancellingJobs.has(String(job.id||''))||Boolean(job.cancel_requested&&s!=='failed');
     const cleanupRetry=s==='failed'&&job?.cleanup_status==='failed';
-    const cancelButton=`<button class="btn danger" data-zip-cancel-button aria-label="取消当前 ZIP 导入任务" ${cancellationPending?'disabled':''} onclick="window.ZipImportRuntime?.cancelJob('${esc(job.id)}')">${cancellationPending?'正在取消…':(cleanupRetry?'重试取消清理':'取消此 ZIP 任务')}</button>`;
+    const cancelButton=`<button class="btn danger" data-zip-cancel-button aria-label="取消当前 ZIP 导入任务" title="停止整个 ZIP 导入任务" ${cancellationPending?'disabled':''} onclick="window.ZipImportRuntime?.cancelJob('${esc(job.id)}')">${cancellationPending?'正在取消…':(cleanupRetry?'重试取消清理':'取消此 ZIP 任务')}</button>`;
     const lifecycleActions=(ACTIVE_ZIP_STATUSES.has(s)||cleanupRetry)&&!zipNeedsLabelConfirmation(job)&&String(job?.phase||'')!=='DB_COMMIT'?`<div class="row end zip-lifecycle-actions">${cancelButton}</div>`:'';
     const uploadActions=(s==='uploading'||s==='paused')?`<div class="row end zip-lifecycle-actions"><button class="btn" onclick="window.ZipImportRuntime?.pauseUpload('${esc(job.id)}')" ${s==='paused'||cancellationPending?'disabled':''}>暂停上传</button><button class="btn primary" onclick="window.ZipImportRuntime?.promptResume('${esc(job.id)}')" ${cancellationPending?'disabled':''}>继续上传</button>${cancelButton}<input id="zipResumeFile" data-file426="1" type="file" accept=".zip" style="display:none" onchange="window.ZipImportRuntime?.resumeFromFile(this,'${esc(job.id)}')"></div>`:'';
     const cancelAll=active.length>1?`<button class="btn danger ghost" onclick="window.ZipImportRuntime?.cancelAllActive()">取消全部活动 ZIP</button>`:'';
