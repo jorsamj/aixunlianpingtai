@@ -25,7 +25,7 @@ const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as 
 const page=Number(queryValue('page'));
 let selectedItems:string[]=[];
 const scopeKey=selectionKey+':filtered';
-let filteredScope:{filters?:MaterialFilters;excludedItems?:string[]}|undefined;
+let filteredScope:{filters?:MaterialFilters;excludedItems?:string[];selectionRevision?:number}|undefined;
 try {
   const stored:unknown=JSON.parse(sessionStorage.getItem(selectionKey)||'[]');
   if(Array.isArray(stored))selectedItems=[...new Set(stored.filter((id):id is string=>typeof id==='string'&&id.length>0))];
@@ -37,9 +37,10 @@ let current:MaterialMemory={
   layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems,
   filteredAll:!!restoredScope,
   excludedItems:restoredScope&&Array.isArray(filteredScope?.excludedItems)?filteredScope.excludedItems:[],
+  selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
 };
 const library=ref<InstanceType<typeof MaterialLibrary>>();
-const governance=ref(false),governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[]}>();
+const governance=ref(false),governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[];revision?:number}>();
 const datasets=ref(false),datasetSelection=ref<string[]>([]);
 const datasetFilters=ref<MaterialFilters>(filters);
 const datasetExclusions=ref<string[]>();
@@ -75,7 +76,7 @@ const context:MaterialContext={
       }
       if(value.filteredAll||current.filteredAll){
         try{
-          if(value.filteredAll)sessionStorage.setItem(scopeKey,JSON.stringify({filters:value.filters,excludedItems:value.excludedItems}));
+          if(value.filteredAll)sessionStorage.setItem(scopeKey,JSON.stringify({filters:value.filters,excludedItems:value.excludedItems,selectionRevision:value.selectionRevision}));
           else sessionStorage.removeItem(scopeKey);
         }catch{storageFailed.value=true}
       }
@@ -116,17 +117,18 @@ async function locationFor(action:string,page:string){
   if(action==='material-zip'){context.openNativeZip?.();return}
   if(action==='material-manual'){openAnnotation();return}
   if(action==='material-clean'){
+    aiHandoffError.value='';
     if(!current.filteredAll&&!current.selectedItems.length){await router.push({name:'native-cleaning',params:{projectId}});return}
     const {filters:scope,resultTotal}=current;
     const excluded=[...new Set(current.excludedItems||[])];
-    if(current.filteredAll&&(!Number.isSafeInteger(resultTotal)||excluded.length>500||['needs_review','partial'].includes(scope.annotation_state))){
-      aiHandoffError.value='当前范围无法安全交给清洗。请刷新范围或核对选择和筛选条件。';return;
+    if(current.filteredAll&&(!Number.isSafeInteger(resultTotal)||!Number.isSafeInteger(current.selectionRevision)||excluded.length>500||['needs_review','partial'].includes(scope.annotation_state))){
+      aiHandoffError.value='当前范围无法安全交给清洗。请刷新并重新全选筛选结果。';return;
     }
     const {label,storage_source_id,...other}=scope;
     const filters=Object.fromEntries(Object.entries(other).filter(([,value])=>!!value.trim()));
     const selection=current.filteredAll?{scope:'FILTERED',filters:{...filters,
       ...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})},
-      excluded_image_ids:excluded}
+      excluded_image_ids:excluded,repository_revision:current.selectionRevision}
       :{scope:'SELECTED',image_ids:[...current.selectedItems]};
     const count=current.filteredAll?resultTotal!-excluded.length:current.selectedItems.length;
     if(count<1){aiHandoffError.value='当前选择没有可交给清洗的素材。';return}
@@ -137,7 +139,7 @@ async function locationFor(action:string,page:string){
   if(action==='material-negative'){await router.push({name:'algorithm-negative-pool',params:{projectId}});return}
   if(action==='material-manage'){
     governanceScope.value={ids:[...current.selectedItems],filters:{...current.filters},
-      excluded:current.filteredAll?[...(current.excludedItems||[])]:undefined};
+      excluded:current.filteredAll?[...(current.excludedItems||[])]:undefined,revision:current.selectionRevision};
     governance.value=true;return;
   }
   if(action==='material-ai'){
@@ -148,24 +150,24 @@ async function locationFor(action:string,page:string){
     aiHandoffBusy.value=true;
     try{
       const scope=snapshot.filters;
-      let frozen:{selection_ref:string;count:number}|undefined;
+      let frozen:{selection_ref:string;count:number;repository_revision:number}|undefined;
       const exclusions=[...new Set(snapshot.excludedItems||[])];
       if(snapshot.filteredAll){
         if(scope.storage_source_id||scope.source_batch_id||scope.quality_status||scope.created_from||scope.created_to||scope.dataset_id
           ||scope.annotation_state==='needs_review')
           throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
-        if(!Number.isSafeInteger(snapshot.resultTotal)||exclusions.length>10000)
-          throw new Error('请刷新素材范围后重新核对；AI 冻结范围最多支持 10000 张排除项。');
+        if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
+          throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
         const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:scope.label.trim()?[scope.label.trim()]:[],
           annotation_state:scope.annotation_state||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
-        if(prepared.count!==snapshot.resultTotal||!Number.isSafeInteger(prepared.repository_revision))
-          throw new Error('无法核对筛选范围及版本，请刷新并重新确认。');
+        if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)
+          throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
         // The existing freezer unions the current filter after reading prior exclusions.
         // Bind exclusions in the summary and task input, after freezing the base set.
         const summary=await summarizeAiMaterials(projectId,{image_ids:[],previous_ref:prepared.selection_ref,excluded_image_ids:exclusions},controller.signal);
         if(summary.count!==prepared.count-exclusions.length||summary.repository_revision!==prepared.repository_revision)
           throw new Error('筛选范围或排除项已变化，请刷新并重新核对。');
-        frozen={selection_ref:prepared.selection_ref,count:prepared.count};
+        frozen={selection_ref:prepared.selection_ref,count:prepared.count,repository_revision:prepared.repository_revision};
       }
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
@@ -219,7 +221,7 @@ const secondaryActions=[
     </template>
   </MaterialLibrary>
   <MaterialBatchGovernance v-if="governanceScope" v-model:open="governance" :project-id="projectId" :actor-key="actorKey"
-    :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" @changed="library?.refresh()" />
+    :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
 </template>

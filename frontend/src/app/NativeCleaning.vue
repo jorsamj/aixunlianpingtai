@@ -19,7 +19,8 @@ const incoming=history.state?.cleanMaterialScope;
 const inherited: {selection:MaterialBatchSelection;count:number}|undefined=
   inheritedRequested&&actor&&incoming?.actorKey===actor&&incoming?.projectId===projectId
   &&Number.isSafeInteger(incoming.count)&&incoming.count>0
-  &&['FILTERED','SELECTED'].includes(incoming.selection?.scope)?incoming:undefined;
+  &&(incoming.selection?.scope==='SELECTED'||(incoming.selection?.scope==='FILTERED'
+    &&Number.isSafeInteger(incoming.selection.repository_revision)))?incoming:undefined;
 const lifetime=new AbortController(), api=cleaningApi(projectId,lifetime.signal);
 const materials=materialsApi({projectId,get:request,signal:lifetime.signal,memory:{}});
 const rows=ref<CleaningTask[]>([]), selected=ref(String(route.query.task_id||'')), detail=ref<CleaningResult|null>(null);
@@ -121,8 +122,9 @@ async function preflight(){
     if(generation===checkGeneration){
       if(result.label_counts)labelChoices.value=result.label_counts;
       if(!hasLabels)return;
-      if(inherited&&(result.selected_count!==inherited.count||!Number.isSafeInteger(result.repository_revision))){
-        error.value='继承范围与服务端当前范围不一致，请返回素材库刷新后重新核对。';
+      if(inherited&&(result.selected_count!==inherited.count||!Number.isSafeInteger(result.repository_revision)
+        ||(inherited.selection.scope==='FILTERED'&&result.repository_revision!==inherited.selection.repository_revision))){
+        error.value='继承范围或版本已变化，请返回素材库刷新并重新全选。';
         return;
       }
       runtime.value=result;

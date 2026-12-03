@@ -62,9 +62,15 @@ def test_mark_clean_skipped_freezes_only_the_confirmed_materials(client, tmp_pat
         assert client.post(base + "/estimate", json={**packet, "selection_spec": outside_limit}).status_code in (400, 422)
         assert client.post(base + "/estimate", json={**packet, "operation": "ADD_LABELS", "options": {"labels": ["target"]}}).status_code in (400, 422)
         stale = estimate(packet, 7)
-        store.upsert({"id": "new", "filename": "yard-new.png"})
+        store.patch({ids[-2]: {"filename": "different.png"}, "outside": {"filename": "yard-new.png"}})
+        swapped = estimate(packet, 7)
+        assert swapped["selection_spec"]["repository_revision"] != stale["selection_spec"]["repository_revision"]
         assert client.post(base, json=stale).status_code == 409
-        store.patch({"new": {"filename": "different.png"}})
+        clean = client.post(f"/api/v47/projects/{project}/clean-runtime/preflight", json={
+            "selection_mode": "selected", "clean_scope": "all", "selection_spec": stale["selection_spec"],
+        })
+        assert clean.status_code == 200 and clean.json()["selected_count"] == 0
+        store.patch({ids[-2]: {"filename": ids[-2] + ".png"}, "outside": {"filename": "outside.png"}})
 
     confirmed = estimate(packet, len(selected))
     if scope == "FILTERED_WITH_EXCLUSIONS":

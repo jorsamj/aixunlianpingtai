@@ -44,7 +44,8 @@ const initialIds:string[]=fromSelected&&scopeOwned
   &&Array.isArray(inherited.imageIds)&&inherited.imageIds.length<=50000
   &&inherited.imageIds.every((id:unknown)=>typeof id==='string'&&!!id)?inherited.imageIds:[];
 const restored=fromFrozen&&scopeOwned&&typeof inherited.frozen?.selection_ref==='string'&&inherited.frozen.selection_ref
-  &&Number.isSafeInteger(inherited.frozen.count)&&Array.isArray(inherited.exclusions)&&inherited.exclusions.length<=10000
+  &&Number.isSafeInteger(inherited.frozen.count)&&Number.isSafeInteger(inherited.frozen.repository_revision)
+  &&Array.isArray(inherited.exclusions)&&inherited.exclusions.length<=10000
   &&new Set(inherited.exclusions).size===inherited.exclusions.length&&inherited.frozen.count>inherited.exclusions.length
   &&inherited.exclusions.every((id:unknown)=>typeof id==='string'&&!!id)
   ?{frozen:inherited.frozen,exclusions:inherited.exclusions}:undefined;
@@ -206,6 +207,8 @@ async function prepare(){
     await reads.run('summary',signal=>summarizeAiMaterials(projectId,selection,signal),summary=>{
       if(JSON.stringify(build())!==JSON.stringify(body)||summary.count!==count.value||summary.count<1)
         throw new Error('配置或素材范围已变化，请重新核对。');
+      if(restored&&selection.previous_ref===restored.frozen.selection_ref&&summary.repository_revision!==restored.frozen.repository_revision)
+        throw new Error('继承的素材范围版本已变化，请返回素材库重新全选。');
       scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;confirmed.value=body;step.value=3;
     });
   }catch(cause){error.value=browseError(cause)}

@@ -25,6 +25,15 @@ export function materialsApi(context:MaterialContext){
    return list(filters,last,signal);
   }
  }
+ async function filteredRevision(filters:MaterialFilters,signal:AbortSignal){
+  const parameters=materialQuery(filters,1);
+  for(const key of ['reader_view','page','page_size'])parameters.delete(key);
+  parameters.set('narrow','true');parameters.set('limit','1');
+  const result=await context.get<{total:number;repository_revision:number}>(`${base}/ids?${parameters}`,{signal});
+  if(!Number.isSafeInteger(result.total)||!Number.isSafeInteger(result.repository_revision))
+   throw new Error('无法核对筛选范围版本，请刷新素材');
+  return result;
+ }
  async function annotationCounts(filters:MaterialFilters,signal:AbortSignal){
   const parameters=materialQuery(filters,1);
   for(const key of ['reader_view','page','page_size'])parameters.delete(key);
@@ -44,5 +53,5 @@ export function materialsApi(context:MaterialContext){
   if(result.image?.id!==id||!Array.isArray(result.annotation?.boxes))throw new Error('素材详情身份不一致');
   return result;
  }
- return {list,listAtOrBefore,detail,statusCounts,annotationCounts};
+ return {list,listAtOrBefore,filteredRevision,detail,statusCounts,annotationCounts};
 }

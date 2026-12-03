@@ -22,9 +22,10 @@ test('conversion create and history retain separate owner links and the existing
  assert.ok(algorithms.includes('创建转换'),'old conversion label must stay');
  assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
  assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
- assert.ok(review.includes('返回原工作台'),'old AI workbench link must stay');
- assert.ok(review.includes('返回任务列表'),'native back-to-list link missing');
- assert.ok(review.includes("name:'ai-tasks'"),'native task-list route target missing');
+ assert.match(review, /legacyUrl\(props\.projectId,'自动标注及清洗'\)/,'Legacy review must open in the current project');
+ assert.match(review, /<el-button\s+tag="a"\s+:href="legacy">完整审核工作台<\/el-button>/,'Legacy workbench link must stay');
+ assert.match(review, /<router-link\s+:to="\{name:'ai-tasks',params:\{projectId\}\}">返回任务列表<\/router-link>/,'native task-list link must keep the current project');
+ assert.match(navigation, /new URLSearchParams\(\{spa_handoff:'1',project_id:projectId,page,/,'Legacy handoff must encode project and page');
  assert.ok(app.includes("route.name==='ai-tasks'")&&app.includes("route.name==='version-conversions'")&&app.includes("route.name==='service-nodes-native'"),'native page titles missing from shell');
  assert.ok(app.includes("if(page==='算法列表')return {name:'algorithms',params:project};"),'menu target mapping for the algorithm library changed');
  assert.ok(app.includes("if(page==='训练任务')return {name:'training-tasks',params:project};"),'menu target mapping for training tasks changed');

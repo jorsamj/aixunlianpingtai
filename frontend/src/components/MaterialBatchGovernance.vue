@@ -7,7 +7,7 @@ import type {MaterialBatchEstimate,MaterialBatchSelection,MaterialBatchTask} fro
 import type {MaterialFilters} from '../types/materials';
 import {browseError} from '../api/model-browse';
 
-const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters;filterExclusions?:string[]}>();
+const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters;filterExclusions?:string[];filterRevision?:number}>();
 const open=defineModel<boolean>('open',{required:true});
 const emit=defineEmits<{changed:[]}>();
 const signal=new AbortController();
@@ -21,7 +21,8 @@ const statusText:Record<string,string>={QUEUED:'排队中',WAITING_RESOURCE:'等
 const terminal=computed(()=>!!task.value&&['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE'].includes(task.value.status));
 const locked=computed(()=>busy.value||!!pending.value||!!task.value);
 const exclusions=computed(()=>[...new Set(props.filterExclusions ?? [])].sort());
-const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial'&&exclusions.value.length<=500);
+const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial'&&exclusions.value.length<=500
+  &&(props.filterExclusions===undefined||Number.isSafeInteger(props.filterRevision)));
 const total=computed(()=>props.ids.length);
 function batchFilters(){
   const {label,storage_source_id,...values}=props.filters;
@@ -65,8 +66,11 @@ async function preflight(){
   try{
     const selection:MaterialBatchSelection=scope.value==='SELECTED'
       ?{scope:'SELECTED',image_ids:[...props.ids]}
-      :{scope:'FILTERED',filters:batchFilters(),...(exclusions.value.length?{excluded_image_ids:exclusions.value}:{})};
+      :{scope:'FILTERED',filters:batchFilters(),...(exclusions.value.length?{excluded_image_ids:exclusions.value}:{}),
+        ...(props.filterRevision!==undefined?{repository_revision:props.filterRevision}:{})};
     const value=await markMaterialsReady(props.projectId,selection,signal.signal,true);
+    if(selection.repository_revision!==undefined&&value.selection_spec.repository_revision!==selection.repository_revision)
+      throw new Error('继承范围版本已变化，请返回素材库刷新并重新全选。');
     if(value.count===0)throw new Error('当前范围没有可处理素材');
     if(!value.supported||value.operation!=='MARK_CLEAN_SKIPPED'||!Number.isSafeInteger(value.count)||value.count<1
       ||value.selection_spec.scope!==selection.scope||!Number.isSafeInteger(value.selection_spec.repository_revision)
