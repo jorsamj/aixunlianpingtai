@@ -73,6 +73,7 @@ on:
       - tests/unit/test_iteration_actions.py
       - tests/unit/test_algorithm_sql_app_contract.py
       - tests/unit/test_algorithms.py
+      - tests/unit/test_pending_models_pagination.py
       - tests/unit/test_external_algorithm_platform.py
       - tests/unit/test_external_algorithm_publish.py
       - tests/frontend/external-algorithm-platform.test.mjs
@@ -106,7 +107,7 @@ jobs:
           node --check static/modules/external-algorithm-publish.js
           node --check static/modules/training-submit.js
       - name: SQL migration and row CRUD contracts
-        run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_algorithm_sql_store.py tests/unit/test_algorithm_schema_readiness.py tests/unit/test_algorithm_revision_business.py tests/unit/test_algorithm_repository_readiness.py tests/unit/test_training_lineage.py tests/unit/test_training_evaluation.py tests/unit/test_iteration_actions.py tests/unit/test_algorithm_sql_app_contract.py tests/unit/test_algorithms.py
+        run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_algorithm_sql_store.py tests/unit/test_algorithm_schema_readiness.py tests/unit/test_algorithm_revision_business.py tests/unit/test_algorithm_repository_readiness.py tests/unit/test_training_lineage.py tests/unit/test_training_evaluation.py tests/unit/test_iteration_actions.py tests/unit/test_algorithm_sql_app_contract.py tests/unit/test_algorithms.py tests/unit/test_pending_models_pagination.py
       - name: W5 algorithm shadow SQLite and PostgreSQL contracts
         run: |
           python -c "import psycopg, pgserver"
