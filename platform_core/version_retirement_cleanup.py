@@ -183,8 +183,15 @@ def _terminal_proof_position(receipts, asset_key, phase, request_id, asset):
     """
     position = None
     for index, recorded in enumerate(receipts):
-        if (recorded.get("event") in {EVENT, VERIFIED_EVENT} and recorded.get("asset_key") == asset_key
-                and recorded.get("phase") == phase and recorded.get("request_id") == request_id
+        if recorded.get("asset_key") != asset_key or recorded.get("request_id") != request_id:
+            continue
+        if recorded.get("event") == EVENT:
+            recorded_phase = recorded.get("phase")
+        elif recorded.get("event") == VERIFIED_EVENT:
+            recorded_phase = recorded.get("verified_phase")
+        else:
+            continue
+        if (recorded_phase == phase
                 and recorded.get("observation") == _expected_observation(recorded, asset, phase)):
             position = index
     return position
@@ -216,9 +223,11 @@ def validate_cleanup_step(row, plan, next_stage, receipt, receipts):
         if receipt.get("event") == VERIFIED_EVENT:
             # Records the executor's live re-read of an already-decided asset.
             # It never changes the decision, and it must name the recorded phase.
-            if (asset is None or expected not in TERMINAL_PHASES or phase != expected
+            verified_phase = receipt.get("verified_phase")
+            if (asset is None or expected not in TERMINAL_PHASES
+                    or verified_phase != expected
                     or receipt.get("request_id") != request_id
-                    or receipt.get("observation") != _expected_observation(receipt, asset, phase)):
+                    or receipt.get("observation") != _expected_observation(receipt, asset, verified_phase)):
                 raise _conflict("RETIREMENT_CLEANUP_RECEIPT_INVALID", str(key))
             return
         allowed = {"authorized": (None, "DELETE_EXCLUSIVE"), "deleted": ("authorized", "DELETE_EXCLUSIVE"),
@@ -318,7 +327,7 @@ def execute_isolated_retirement_cleanup(store, scope, *, operation_id, owner, to
         if phase == "deleted" and observed.get("request_id") != request_id:
             block(key, "RETIREMENT_CLEANUP_RESULT_UNKNOWN")
         observation = {field: observed.get(field) for field in _receipt_observation_fields(asset, phase)}
-        advance(operation["stage"], {"event":VERIFIED_EVENT, "asset_key":key, "phase":phase,
+        advance(operation["stage"], {"event":VERIFIED_EVENT, "asset_key":key, "verified_phase":phase,
                                      "request_id":request_id, "observation":observation})
 
     if operation["stage"] == "COMPLETED":

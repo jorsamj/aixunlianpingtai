@@ -132,7 +132,7 @@ def test_forged_verification_record_is_rejected(tmp_path):
     inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
     receipts = _receipts(args["operation_id"], inventory)
     receipts.append({"event": "isolated_asset_cleanup_verified", "asset_key": "isolated-oss-object",
-                     "phase": "deleted", "request_id": f"{args['operation_id']}:isolated-oss-object",
+                     "verified_phase": "deleted", "request_id": f"{args['operation_id']}:isolated-oss-object",
                      "observation": {"identity": "isolated-oss-object", "generation": "forged-v9",
                                      "sha256": "0" * 64, "size_bytes": 1, "state": "DELETED",
                                      "request_id": f"{args['operation_id']}:isolated-oss-object"}})
