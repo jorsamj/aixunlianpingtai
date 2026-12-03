@@ -169,6 +169,19 @@ def test_video_creation_recovers_published_input_after_task_insert_interruption(
     assert published.stat().st_mtime_ns == original_mtime
 
 
+def run_until_terminal(scheduler, task_id, limit=12):
+    """Drain the scheduler until this task is terminal; other queued tasks may exist."""
+    from platform_core.task_runtime import TaskStatus
+
+    terminal = {TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+    for _ in range(limit):
+        scheduler.run_once()
+        task = app_module.shared_task_repository().get(task_id)
+        if task is not None and task.status in terminal:
+            return task
+    raise AssertionError(f"video task {task_id} did not reach a terminal state")
+
+
 def test_preview_video_http_pages_and_downloads_real_staged_frames(client, seeded_project, tmp_path):
     from platform_core.task_runtime import Scheduler
     from platform_core.video_tasks import VideoFrameHandler
@@ -186,7 +199,7 @@ def test_preview_video_http_pages_and_downloads_real_staged_frames(client, seede
                           {TaskKind.VIDEO_FRAMES: VideoFrameHandler(app_module.DATA_DIR)}, {'opencv'})
     staged = f'{endpoint}/{task_id}/staged-frames'
     assert client.get(staged).status_code == 409
-    assert scheduler.run_once()
+    run_until_terminal(scheduler, task_id)
     page = client.get(staged, params={'limit': 2}).json()
     assert page['total'] == 5 and page['next_offset'] == 2
     next_page = client.get(staged, params={'limit': 2, 'offset': page['next_offset']}).json()
@@ -246,7 +259,7 @@ def test_video_preview_negative_pool_requires_affirmative_purpose(client, seeded
     task = upload.json()['task_id']
     scheduler = Scheduler(app_module.shared_task_repository(), app_module.shared_task_artifacts(), 'video-purpose-fixture',
                           {TaskKind.VIDEO_FRAMES: VideoFrameHandler(app_module.DATA_DIR)}, {'opencv'})
-    assert scheduler.run_once()
+    run_until_terminal(scheduler, task)
     endpoint = f'{base}/{task}/staged-frames'
     data = client.get(endpoint).json()
     frame = data['items'][0]['frame_index']
