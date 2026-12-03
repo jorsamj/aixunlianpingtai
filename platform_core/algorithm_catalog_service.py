@@ -1155,14 +1155,34 @@ class AlgorithmCatalogService:
         return {"project_id": project_id, "algorithm_id": algorithm_id, "total": len(operations),
                 "items": [{key: row.get(key) for key in fields} for row in operations[offset:offset + limit]]}
 
-    def v12_pending_models(self, project_id: str):
+    def v12_pending_models(self, project_id: str, page: int | None = None,
+                           page_size: int | None = None, query: str = ""):
+        """List unused local models; paging is additive to the historical shape.
+
+        Without ``page``/``page_size`` the exact legacy full list is returned, so
+        old clients keep their behaviour. Callers that ask for a page get a
+        bounded slice plus the exact server-side total, never a client slice.
+        """
+        if (page is None) != (page_size is None):
+            raise PlatformError("PENDING_MODELS_INVALID_QUERY", "page and page_size must be used together", "", status_code=422)
+        if page is not None and (page < 1 or not 1 <= page_size <= 500):
+            raise PlatformError("PENDING_MODELS_INVALID_QUERY", "page/page_size out of range", "", status_code=422)
         used = self.used_model_keys(project_id)
+        needle = str(query or "").strip().casefold()
         rows = []
         for m in self.dependencies.list_models(project_id):
             key = f"project::{m['name']}"
-            if key not in used and m.get("type") in {"pt", "onnx", "pdparams", "pdmodel", "pdiparams"}:
-                rows.append({**m, "model_key": key})
-        return {"ok": True, "items": rows}
+            if key in used or m.get("type") not in {"pt", "onnx", "pdparams", "pdmodel", "pdiparams"}:
+                continue
+            if needle and needle not in str(m.get("name") or "").casefold():
+                continue
+            rows.append({**m, "model_key": key})
+        if page is None:
+            return {"ok": True, "items": rows}
+        size = int(page_size)
+        offset = (int(page) - 1) * size
+        return {"ok": True, "items": rows[offset:offset + size], "total": len(rows),
+                "page": int(page), "page_size": size, "has_next": offset + size < len(rows)}
 
     def v12_assign_version(self, project_id: str, algorithm_id: str, payload: AlgorithmVersionReq):
         # Minimal-safe-launch: do not mint a verified/training-succeeded version

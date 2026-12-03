@@ -57,8 +57,10 @@ def create_algorithm_catalog_router(service: Callable[[], AlgorithmCatalogServic
         return service().version_retirement_status(project_id, algorithm_id, operation_id, include_latest=include_latest)
 
     @router.get('/api/v12/projects/{project_id}/publish/pending')
-    def v12_pending_models(project_id: str):
-        return service().v12_pending_models(project_id)
+    def v12_pending_models(project_id: str, page: int | None = Query(None, ge=1),
+                           page_size: int | None = Query(None, ge=1, le=500),
+                           query: str = Query('', max_length=160)):
+        return service().v12_pending_models(project_id, page=page, page_size=page_size, query=query)
 
     @router.post('/api/v12/projects/{project_id}/algorithms/{algorithm_id}/versions')
     def v12_assign_version(project_id: str, algorithm_id: str, payload: AlgorithmVersionReq):
