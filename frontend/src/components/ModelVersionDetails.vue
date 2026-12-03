@@ -22,6 +22,9 @@ const displaySource=computed(()=>{
  return ({EXTERNAL_IMPORT:'外部导入',EXTERNAL:'外部来源',LOCAL:'本平台',TRAINING:'训练生成'} as Record<string,string>)[source||'']||(source?'来源待核验':'未提供');
 });
 const displayTime=(value?:string)=>value?.replace('T',' ')||'未提供';
+const metricGroups=[['metrics','版本保存指标'],['val_metrics','Val 指标'],['test_metrics','Test / 独立评测指标']] as const;
+const artifactTypes:Record<string,string>={original:'原始模型',conversion:'转换产物',converted:'转换产物'};
+const storageStatuses:Record<string,string>={PENDING:'待上传',UPLOADING:'上传中',UPLOADED:'已上传',FAILED:'上传失败'};
 interface ExternalWeight {weight_id:string;file_name?:string;file_path?:string;chip_code?:string;compute_platform_code?:string;file_size?:number;file_sha256?:string;local_sha256?:string;download_status?:string;download_error?:string;processing_label?:string;processing_reason?:string;artifact_id?:string;storage_status?:string;remote_sha256_verified?:boolean;remote_sha256_missing?:boolean;}
 type VersionBrief={version_id:string;version_name?:string;version_no?:string;training_status?:string;source_type?:string;pretrained_eligible?:boolean};
 const versionStates=ref<{current?:VersionBrief|null;latest?:VersionBrief|null;latest_trainable?:VersionBrief|null;latest_pretrained?:VersionBrief|null}|null>(null);
@@ -39,6 +42,16 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <TaskStatusTag v-if="trainingStatus" :status="trainingStatus"/>
   <el-tag v-else type="info" effect="plain">训练状态未确认</el-tag>
  </header>
+ <section class="version-section" aria-label="质量指标">
+  <h3>质量指标</h3>
+  <div class="version-metrics">
+   <section v-for="[key,label] in metricGroups" :key="key" class="metric-group" :aria-label="label">
+    <h4>{{label}}</h4>
+    <ReadOnlyFacts v-if="Object.keys(detail.version[key]||{}).length" :fields="Object.entries(detail.version[key]||{})"/>
+    <p v-else class="evidence-note">未提供</p>
+   </section>
+  </div>
+ </section>
  <section class="version-section">
   <h3>常用信息</h3>
   <ReadOnlyFacts :fields="[['来源',displaySource],['框架',detail.version.framework],['创建时间',displayTime(detail.version.created_at)],['完成时间',displayTime(detail.version.finished_at)],['模型文件',detail.version.model_file?.file_name],['大小（MB）',detail.version.model_file?.size_mb]]"/>
@@ -48,7 +61,6 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <ReadOnlyFacts :fields="[['输入宽度',detail.version.model_metadata?.image_width],['输入高度',detail.version.model_metadata?.image_height],['框架版本',detail.version.model_metadata?.framework_version],['类别数',detail.version.class_count??detail.version.model_metadata?.class_count],['类别证据',detail.version.model_metadata?.label_validation_status],['类别',detail.version.classes?.join(' / ')||null]]"/>
   <p v-if="detail.version.classes_truncated" class="evidence-note">类别仅展示前256项，数量来自正式记录。</p>
   <details><summary>训练配置摘要</summary><ReadOnlyFacts :fields="Object.entries(detail.version.training_parameters||{})"/></details>
-  <details><summary>已有质量指标</summary><div v-for="[key,label] in [['metrics','版本保存指标'],['val_metrics','Val 指标'],['test_metrics','Test / 独立评测指标']] as const" :key="key" class="metric-group"><h4>{{ label }}</h4><ReadOnlyFacts :fields="Object.entries(detail.version[key]||{})"/></div></details>
  </section>
  <section class="version-section">
   <h3>关联业务</h3>
@@ -61,11 +73,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <a v-if="projectId&&detail.version.has_model" :href="`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(detail.algorithm_id)}/versions/${encodeURIComponent(detail.version.id)}/download`" target="_blank" rel="noopener">下载模型</a>
  </p>
  </section>
- <details class="version-section version-technical"><summary>技术详情与诊断</summary>
-  <ReadOnlyFacts :fields="[['稳定版本 ID',detail.version.id],['归属算法 ID',detail.algorithm_id],['原来源字段',detail.version.source_type],['原训练状态',detail.version.training_status],['原版本状态',detail.version.status],['记录格式',detail.version.model_file?.format],['文件后缀（不代表兼容）',detail.version.model_file?.extension],['大小（字节）',detail.version.model_file?.size_bytes],['SHA256',detail.version.model_file?.sha256||detail.version.model_file?.model_sha256],['文件可下载性','未核验，请使用原授权入口'],['原版本产物校验字段',detail.version.artifact_verified===true?'已记录校验':detail.version.artifact_verified===false?'未记录通过':'未提供'],['训练任务 ID',detail.version.training_job_id],['父版本 ID',detail.version.parent_version_id],['基础版本 ID',detail.version.base_version_id],['ModelArtifact ID',detail.version.artifact_id]]"/>
-  <ReadOnlyFacts v-if="lineageFacts.length" :fields="lineageFacts"/>
-  <p v-else class="evidence-note">服务端未记录该版本的血缘字段。</p>
- <section v-if="detail.version.source_type==='EXTERNAL_IMPORT'||externalWeights.length||weightsError">
+ <section v-if="detail.version.source_type==='EXTERNAL_IMPORT'||externalWeights.length||weightsError" class="version-section" aria-label="新畅联权重">
   <h3>新畅联权重</h3>
   <el-button size="small" :loading="weightsBusy" @click="loadExternalWeights">刷新状态</el-button>
   <el-button size="small" :loading="batchBusy" @click="downloadPending">重试待处理权重</el-button>
@@ -80,7 +88,23 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
    </li>
   </ul>
  </section>
- <h3>已登记模型资产 · {{ detail.artifacts.total }}</h3><p v-if="!detail.artifacts.total" class="evidence-note">没有匹配的登记记录；未执行存储扫描。</p><article v-for="artifact in detail.artifacts.items" :key="artifact.artifact_id" class="artifact-evidence"><strong>{{ artifact.file_name||artifact.artifact_id }}</strong><ReadOnlyFacts :fields="[['资产 ID',artifact.artifact_id],['资产类型',artifact.artifact_kind],['目标',artifact.target],['芯片',artifact.chip_code],['转换记录 ID',artifact.conversion_job_id],['SHA256',artifact.sha256],['大小（字节）',artifact.size_bytes],['存储来源 ID',artifact.storage_source_id],['存储状态（非发布状态）',artifact.storage_status],['上传时间',artifact.uploaded_at]]"/></article><p v-if="detail.artifacts.truncated">共{{ detail.artifacts.total }}项，本次详情展示前20项。</p>
+ <section class="version-section" aria-label="模型资产">
+  <h3>已登记模型资产 · {{detail.artifacts.total}}</h3>
+  <p v-if="!detail.artifacts.total" class="evidence-note">没有匹配的登记记录；未执行存储扫描。</p>
+  <article v-for="artifact in detail.artifacts.items" :key="artifact.artifact_id" class="artifact-evidence" :aria-label="artifact.file_name||'未命名资产'">
+   <strong>{{artifact.file_name||'未命名资产'}}</strong>
+   <ReadOnlyFacts :fields="[['资产类型',artifactTypes[artifact.artifact_kind]],['目标',artifact.target],['芯片',artifact.chip_code],['存储状态（非发布状态）',storageStatuses[artifact.storage_status||'']],['上传时间',displayTime(artifact.uploaded_at)]]"/>
+   <details>
+    <summary>资产技术详情</summary>
+    <ReadOnlyFacts :fields="[['资产 ID',artifact.artifact_id],['原资产类型',artifact.artifact_kind],['转换记录 ID',artifact.conversion_job_id],['SHA256',artifact.sha256],['大小（字节）',artifact.size_bytes],['存储来源 ID',artifact.storage_source_id],['原存储状态',artifact.storage_status]]"/>
+   </details>
+  </article>
+  <p v-if="detail.artifacts.truncated">共{{detail.artifacts.total}}项，本次详情展示前20项。</p>
+ </section>
+ <details class="version-section version-technical"><summary>技术详情与诊断</summary>
+  <ReadOnlyFacts :fields="[['稳定版本 ID',detail.version.id],['归属算法 ID',detail.algorithm_id],['原来源字段',detail.version.source_type],['原训练状态',detail.version.training_status],['原版本状态',detail.version.status],['记录格式',detail.version.model_file?.format],['文件后缀（不代表兼容）',detail.version.model_file?.extension],['大小（字节）',detail.version.model_file?.size_bytes],['SHA256',detail.version.model_file?.sha256||detail.version.model_file?.model_sha256],['文件可下载性','未核验，请使用原授权入口'],['原版本产物校验字段',detail.version.artifact_verified===true?'已记录校验':detail.version.artifact_verified===false?'未记录通过':'未提供'],['训练任务 ID',detail.version.training_job_id],['父版本 ID',detail.version.parent_version_id],['基础版本 ID',detail.version.base_version_id],['ModelArtifact ID',detail.version.artifact_id]]"/>
+  <ReadOnlyFacts v-if="lineageFacts.length" :fields="lineageFacts"/>
+  <p v-else class="evidence-note">服务端未记录该版本的血缘字段。</p>
  <p class="evidence-note">登记记录、文件校验、OSS 上传和发布是独立证据。版本发布字段：{{ shownValue(detail.version.external_publish_status) }}。</p>
  </details>
 </div></template>
@@ -90,6 +114,14 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
 .version-summary strong { font-size:19px; }
 .version-section { margin-block:12px; padding:12px 14px; border:1px solid var(--ui-border,#e2e8f0); border-radius:8px; }
 .version-section h3 { margin:0 0 10px; font-size:14px; }
+.version-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,164px),1fr)); gap:8px; }
+.version-metrics .metric-group { min-width:0; padding:10px; border:1px solid var(--ui-border,#e2e8f0); border-radius:6px; }
+.version-metrics h4 { margin:0 0 6px; font-size:13px; }
+.version-metrics .evidence-note { margin:0; }
+.version-metrics :deep(.readonly-facts) { grid-template-columns:minmax(0,1fr) minmax(3.5em,auto); gap:4px 8px; margin:0; }
+.version-metrics :deep(dt) { overflow-wrap:anywhere; }
+.version-metrics :deep(dd) { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+.artifact-evidence + .artifact-evidence { margin-top:12px; }
 .version-section details { margin-top:8px; }
 .version-section summary { cursor:pointer; font-size:13px; font-weight:600; }
 .version-technical[open] > summary { margin-bottom:10px; }

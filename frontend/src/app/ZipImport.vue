@@ -6,13 +6,8 @@ import '../../../static/zip-review-presentation.css';
 import {legacyUrl} from './navigation';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
-import {installZipImportRuntime} from '../../../static/modules/zip-import-runtime.js';
-import type {ZipImportRuntime} from '../../../static/modules/zip-import-runtime.js';
-
-interface ZipJob {id:string;batch_id?:string;file_name?:string;status?:string;stage?:string;message?:string;
-  progress?:number|null;zip_display_progress?:number;queue_position?:number|null;
-  report?:{imported_images?:number;annotated_images?:number;failed?:number};
-  error?:string;created_at?:string;upload_id?:string}
+import {installZipImportRuntime,zipDisplayProgress} from '../../../static/modules/zip-import-runtime.js';
+import type {ZipImportRuntime,ZipImportSnapshotJob as ZipJob} from '../../../static/modules/zip-import-runtime.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const target=ref<HTMLElement|null>(null),modalRoot=ref<HTMLElement|null>(null);
 const picker=ref<HTMLInputElement|null>(null);
@@ -130,7 +125,7 @@ function uploadSync(job:ZipJob){
 }
 function jobStatus(job:ZipJob){return uploadSync(job)||STATUS[String(job.status||'').toLowerCase()]||String(job.status||'未提供')}
 function jobProgress(job:ZipJob){
-  const value=job.zip_display_progress??job.progress;
+  const value=zipDisplayProgress(job)?.overall_progress??job.progress;
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):null;
 }
 async function openJob(job:ZipJob){

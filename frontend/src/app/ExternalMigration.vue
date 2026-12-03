@@ -129,12 +129,9 @@ async function mutate(kind: 'start'|'cancel'|'retry') {
 </script>
 
 <template>
-  <main class="migration">
+  <div class="migration">
     <header>
-      <div>
-        <router-link :to="{name:'platform-integration', params:{projectId}}">返回平台对接</router-link>
-        <h1>新畅联迁移</h1>
-      </div>
+      <router-link :to="{name:'platform-integration', params:{projectId}}">返回平台对接</router-link>
       <el-button :loading="reads.busy.source" :disabled="!!action" @click="load">刷新连接</el-button>
     </header>
     <p v-if="error || reads.errors.source || reads.errors.plan || reads.errors.task" role="alert">
@@ -172,13 +169,12 @@ async function mutate(kind: 'start'|'cancel'|'retry') {
         <dl><div v-for="(count, name) in task.result.weights" :key="name"><dt>{{ label(name) }}</dt><dd>{{ count }}</dd></div></dl>
       </div>
     </section>
-  </main>
+  </div>
 </template>
 
 <style scoped>
 .migration { display: grid; gap: 16px; padding: 24px; color: #1f2329; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-h1 { margin: 8px 0 0; font-size: 24px; }
 h2, h3 { margin: 0 0 12px; font-size: 16px; }
 section { min-width: 0; padding: 16px; border: 1px solid #e5e6eb; border-radius: 8px; }
 .el-select { width: min(420px, 100%); margin: 0 12px 8px 0; }

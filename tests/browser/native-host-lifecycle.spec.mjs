@@ -11,7 +11,7 @@ test('Vue upload pages restore legacy globals and do not reattach a destroyed ZI
   }
 
   await page.goto(`/app/#/projects/${project.id}/materials/upload`);
-  await expect(page.getByRole('heading', {name: '上传图片', level: 2})).toBeVisible({timeout: 45000});
+  await expect(page.getByRole('heading', {name: '上传图片', level: 1})).toBeVisible({timeout: 45000});
   await expect.poll(() => page.evaluate(() => (
     typeof window.UploadConfirmationRuntime?.open === 'function'
     && typeof window.ImageUppyView?.open === 'function'
@@ -27,7 +27,7 @@ test('Vue upload pages restore legacy globals and do not reattach a destroyed ZI
   ))).toBe(true);
 
   await page.goto(`/app/#/projects/${project.id}/materials/zip`);
-  await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
+  await expect(page.getByRole('button', {name: '选择文件', exact: true})).toBeEnabled({timeout: 45000});
   const installed = await page.evaluate(() => {
     window.__lifecycleProbe = window.ZipImportRuntime;
     return {runtime: typeof window.ZipImportRuntime, modal: typeof window.modal,
@@ -45,7 +45,7 @@ test('Vue upload pages restore legacy globals and do not reattach a destroyed ZI
   ))).toBe(true);
 
   await page.goto(`/app/#/projects/${project.id}/materials/zip`);
-  await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
+  await expect(page.getByRole('button', {name: '选择文件', exact: true})).toBeEnabled({timeout: 45000});
   const reentered = await page.evaluate(() => ({
     marker: window.ZipImportRuntime?.__nativeVueZipRuntime === true,
     reusedDestroyed: window.ZipImportRuntime === window.__lifecycleProbe,

@@ -41,9 +41,18 @@ test('native service nodes page exposes the authorized node management actions',
  expect(writes).toEqual([]); // no write is issued before an explicit action
  await page.getByRole('button',{name:'返回完整管理',exact:true}).click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/legacy\//);
- await expect(page.getByRole('heading',{level:2,name:'算力与节点',exact:true})).toBeVisible();
- await expect(page.getByRole('link',{name:'原生服务节点只读总览',exact:true})).toBeVisible();
- await expect(page.getByRole('link',{name:'进入原算力与节点',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'算力与节点',exact:true})).toBeVisible();
+ const main=page.getByRole('main');
+ const summary=main.getByRole('link',{name:'服务节点总览',exact:true});
+ await expect(summary).toHaveAttribute('href','#/projects/p/nodes');
+ await expect(main.locator('a[href="#/projects/p/nodes"]')).toHaveCount(1);
+ const workbench=main.getByRole('link',{name:'打开算力与节点工作台',exact:true});
+ await expect(workbench).toBeVisible();
+ await expect(workbench).toHaveAttribute('href',/spa_handoff=1&project_id=p&page=%E6%9C%8D%E5%8A%A1%E8%8A%82%E7%82%B9/);
+ await summary.click();
+ await expect(page).toHaveURL(/\/projects\/p\/nodes$/);
+ await expect(card).toBeVisible();
+ expect(writes).toEqual([]);
 });
 
 test('local Worker and mother-model readiness stay independent of Agent heartbeat and distribution',async({page})=>{

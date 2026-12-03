@@ -8,7 +8,7 @@ async function assets(page:Page){
  });
 }
 const job=(overrides:Record<string,unknown>={})=>({id:'up-1',file_name:'raw-dataset.zip',status:'running',stage:'extracting',
- progress:40,zip_display_progress:{phase_label:'正在解压与入库',message:'后台正在处理 ZIP 数据。',overall_progress:40},
+ progress:15,zip_display_progress:{phase_label:'正在解压与入库',message:'后台正在处理 ZIP 数据。',overall_progress:40},
  queue_position:null,upload_id:'up-1',created_at:'2026-11-24T09:30:00',updated_at:'2026-11-24T09:30:05',
  report:{imported_images:0,annotated_images:0,failed:0},...overrides});
 
@@ -28,21 +28,23 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/materials/zip');
- await expect(page.getByRole('heading',{level:2,name:'ZIP 数据集导入',exact:true})).toBeVisible();
- await expect(page.getByRole('row').filter({hasText:'raw-dataset.zip'})).toBeVisible();
- await expect(page.getByText('正在解压与入库').first()).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'ZIP 数据集导入',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled();
+ const row=page.getByRole('row').filter({hasText:'raw-dataset.zip'});
+ await expect(row.getByText('正在解压与入库',{exact:true})).toBeVisible();
+ await expect(row.getByRole('progressbar')).toHaveAttribute('aria-valuenow','40');
  // The durable runtime keeps polling the one existing v19 list endpoint.
  await expect.poll(()=>listCalls.length,{timeout:4000}).toBeGreaterThanOrEqual(2);
  // The page reads the runtime's in-memory snapshot; it has no separate list owner.
  const snapshot=await page.evaluate(()=>(window as unknown as {ZipImportRuntime?:{snapshot?:()=>{jobs:unknown[]}}}).ZipImportRuntime?.snapshot?.());
  expect(snapshot?.jobs?.length).toBe(1);
- await expect(page.getByRole('link',{name:'原 ZIP 上传入口',exact:true})).toHaveAttribute('href',/action=material-zip/);
+ await expect(page.getByRole('link',{name:'完整 ZIP 工作台',exact:true})).toHaveAttribute('href',/action=material-zip/);
  // Manual refresh goes through runtime.reconcile, not a second fetch implementation.
  const before=listCalls.length;
  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
  await expect.poll(()=>listCalls.length).toBeGreaterThan(before);
  current=job({status:'done',stage:'done',progress:100,report:{imported_images:2,annotated_images:0,failed:0}});
- await expect(page.getByText('导入完成').first()).toBeVisible({timeout:8000});
+ await expect(row.getByText('导入完成',{exact:true})).toBeVisible({timeout:8000});
  await expect(page.getByText('已入库 2 张',{exact:true})).toBeVisible();
 });
 

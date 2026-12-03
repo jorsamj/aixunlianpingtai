@@ -132,12 +132,13 @@ declare module '*static/modules/uppy-zip-adapter.js' {
 declare module '*static/modules/zip-import-runtime.js' {
   export interface ZipImportSnapshotJob {
     id: string;
+    batch_id?: string;
     file_name?: string;
     status?: string;
     stage?: string;
     message?: string;
     progress?: number | null;
-    zip_display_progress?: number;
+    zip_display_progress?: {overall_progress?: number | null};
     queue_position?: number | null;
     report?: {imported_images?: number; annotated_images?: number; failed?: number};
     error?: string;
@@ -146,6 +147,7 @@ declare module '*static/modules/zip-import-runtime.js' {
     upload_id?: string;
     verificationReason?: string;
   }
+  export function zipDisplayProgress(job: ZipImportSnapshotJob): ZipImportSnapshotJob['zip_display_progress'] | null;
   export interface ZipImportRuntime {
     getProjectId(): string;
     uploadBatch(input: unknown): Promise<unknown>;

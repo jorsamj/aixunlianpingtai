@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 const page=await readFile(new URL('../../frontend/src/app/ZipImport.vue',import.meta.url),'utf8');
 const runtime=await readFile(new URL('../../static/modules/zip-import-runtime.js',import.meta.url),'utf8');
 const adapter=await readFile(new URL('../../static/modules/uppy-zip-adapter.js',import.meta.url),'utf8');
+const declarations=await readFile(new URL('../../frontend/src/app/upload-modules.d.ts',import.meta.url),'utf8');
 
 test('native ZIP page no longer runs a second list poller next to the durable runtime',()=>{
   assert.doesNotMatch(page,/\/import\/jobs/,'the Vue page must not GET the v19 job list itself');
@@ -53,9 +54,11 @@ test('Uppy chunked upload, resume and pause owners remain intact on the native p
 });
 
 test('ZIP jobs list re-renders from runtime snapshot fields including unknown verification',()=>{
-  const job=page.match(/interface ZipJob \{([^}]*?)report\?:/)?.[1]??'';
-  for(const field of ['id:string;','batch_id?:string;','file_name?:string;','status?:string;'])
+  assert.match(page,/ZipImportSnapshotJob as ZipJob/);
+  const job=declarations.match(/interface ZipImportSnapshotJob \{([^]*?)\n  \}/)?.[1]?.replace(/\s/g,'')??'';
+  for(const field of ['id:string;','batch_id?:string;','file_name?:string;','status?:string;','zip_display_progress?:{overall_progress?:number|null};'])
     assert.ok(job.includes(field),`missing ZIP job snapshot field: ${field}`);
+  assert.match(page,/zipDisplayProgress\(job\)\?\.overall_progress/);
   assert.match(page,/const STATUS:Record<string,string>=\{uploading:'正在上传'.*unknown:'状态待核验'\}/);
   assert.match(page,/unknown:'状态待核验'/);
 });

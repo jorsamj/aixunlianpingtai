@@ -48,9 +48,13 @@ test('external migration preflights a scope and resumes the original task', asyn
   });
   await page.goto('/app/#/projects/p/platform-integration');
   await page.getByRole('link',{name:'新畅联迁移',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'新畅联迁移',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'新畅联迁移',exact:true})).toHaveCount(1);
+  await expect(page.getByRole('heading',{name:'新畅联迁移',level:1,exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'返回平台对接',exact:true})).toHaveAttribute('href','#/projects/p/platform-integration');
   await expect(page.getByText('https://source.example.test',{exact:false})).toBeVisible();
-  await page.getByText('选择算法产品',{exact:true}).click();
+  const productPicker=page.getByRole('combobox',{name:'选择算法产品'});
+  await productPicker.press('ArrowDown');
+  await expect(productPicker).toHaveAttribute('aria-expanded','true');
   await page.getByRole('option',{name:'目标算法 · p1'}).click();
   await page.getByRole('button',{name:'只读预检'}).click();
   await expect(page.getByText('待新增版本',{exact:true})).toBeVisible();

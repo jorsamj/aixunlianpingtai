@@ -42,7 +42,8 @@ function files(count, prefix = 'upload') {
 }
 async function openUpload(page, origin, projectId) {
   await page.goto(`${origin}/app/#/projects/${projectId}/materials`);
-  await page.getByRole('button', {name: '上传图片（原生）', exact: true}).click();
+  const actions = page.getByRole('navigation', {name: '素材操作'});
+  await actions.getByRole('button', {name: '上传图片', exact: true}).click({timeout: 15000});
   await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/materials/upload`));
   await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
   await expect(page.locator('.uppy-Dashboard input[type=file]').first()).toBeAttached();

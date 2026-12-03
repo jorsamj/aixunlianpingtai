@@ -228,7 +228,7 @@ test('native conversion history reuses the pilot read-only view against the v42 
  expect(writes).toEqual([]);
 });
 
-test('algorithm library keeps the old conversion entry and adds the native conversion-history link',async({page})=>{
+test('algorithm library keeps conversion creation and opens the matching version history',async({page})=>{
  await assets(page);
  const algorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
  const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
@@ -243,10 +243,11 @@ test('algorithm library keeps the old conversion entry and adds the native conve
  });
  await page.goto('/app/#/projects/p/algorithms');
  await page.getByRole('button',{name:'算法 A',exact:true}).click();
- const nativeLink=page.getByRole('link',{name:'转换记录（原生）',exact:true});
+ const row=page.getByRole('row',{name:/版本 V1/});
+ const nativeLink=row.getByRole('link',{name:'转换记录',exact:true});
  await expect(nativeLink).toBeVisible();
  await expect(nativeLink).toHaveAttribute('href',/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?.*algorithm_name=/);
- await expect(page.getByRole('link',{name:'转换 · 原流程',exact:true})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
+ await expect(row.getByRole('link',{name:'创建转换',exact:true})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
  await nativeLink.click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?/);
  await expect(page.locator('.catalog-preview h1')).toHaveText('转换记录与诊断');

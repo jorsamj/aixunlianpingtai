@@ -33,7 +33,22 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await expect(page.getByText('尚未读取版本，请先选择算法',{exact:true})).toBeVisible();expect(h.requests.filter(row=>row.path.includes('/algorithms/')&&row.path.startsWith('/api/v12')).length).toBe(0);
  await page.getByRole('button',{name:'选择算法算法 00',exact:true}).click();await expect(page.getByRole('region',{name:'模型版本列表',exact:true}).getByText('当前版本',{exact:true})).toHaveCount(2);
  expect(h.requests.filter(row=>row.query.includes('version_id=')).length).toBe(0);
- await page.getByRole('button',{name:'查看版本v0-0详情',exact:true}).click();await expect(page.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible();const val=page.locator('.metric-group').filter({has:page.getByRole('heading',{name:'Val 指标',exact:true})});await expect(val.getByText('0',{exact:true})).toBeVisible();await expect(page.getByText('没有匹配的登记记录；未执行存储扫描。',{exact:true})).toHaveCount(0);await expect(page.getByText('converted-artifact',{exact:true})).toBeVisible();await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'查看版本v0-0详情',exact:true}).click();
+ const metrics=page.getByRole('region',{name:'质量指标',exact:true});
+ await expect(metrics.getByRole('region',{name:'版本保存指标',exact:true}).getByText('未提供',{exact:true})).toBeVisible();
+ await expect(metrics.getByRole('region',{name:'Val 指标',exact:true}).getByText('0',{exact:true})).toBeVisible();
+ await expect(metrics.getByRole('region',{name:'Test / 独立评测指标',exact:true}).getByText('0.72',{exact:true})).toBeVisible();
+ const assets=page.getByRole('region',{name:'模型资产',exact:true});
+ await expect(assets.getByText('没有匹配的登记记录；未执行存储扫描。',{exact:true})).toHaveCount(0);
+ const converted=assets.getByRole('article',{name:'model.onnx',exact:true});
+ await expect(converted.getByText('转换产物',{exact:true})).toBeVisible();
+ await expect(converted.getByText('已上传',{exact:true})).toBeVisible();
+ await expect(converted.getByText('converted-artifact',{exact:true})).toBeHidden();
+ await converted.getByText('资产技术详情',{exact:true}).click();
+ await expect(converted.getByText('converted-artifact',{exact:true})).toBeVisible();
+ await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeHidden();
+ await page.getByText('技术详情与诊断',{exact:true}).click();
+ await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'查看转换历史',exact:true}).click();await expect(page.getByText('共 105 条 · 当前版本范围',{exact:true})).toBeVisible();expect(h.requests.filter(row=>row.path.endsWith('/deployments')).length).toBe(1);
  const list=page.getByRole('region',{name:'版本转换记录列表',exact:true});await list.locator('.btn-next').click();await expect(page.getByRole('button',{name:'查看转换j20详情',exact:true})).toBeVisible();await page.getByRole('button',{name:'查看转换j20详情',exact:true}).click();await expect(page.getByText('未提供数值验证证据',{exact:true})).toBeVisible();await expect(page.getByText('未提供发布证据',{exact:true})).toBeVisible();await expect(page.getByText('文件不存在',{exact:true})).toBeVisible();await expect(page.getByText('immutable-source-sha',{exact:true})).toBeVisible();await page.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
  for(const width of [1366,768]){await page.setViewportSize({width,height:1000});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`../test-results/vue-catalog/conversion-history-${width}.png`,fullPage:true,animations:'disabled'})}
