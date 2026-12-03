@@ -39,6 +39,8 @@ Legacy 与 Vue 共用的退役诊断已显示同址 OSS 候选、Weight 和冻�
 
 隔离清理终态要求每项资产在决策之后存在真实读回证明（决策自身携带 observation 或后续 VERIFIED 记录），仅有阶段标签会被拒绝；CLEANED 恢复重新读回后才可 COMPLETED，持久阻断不会被旧标签掩盖。待处理模型列表支持兼容分页（旧调用保持原响应，Legacy 以服务端分页读取），视频 API 7 项合同进入独立轻量 CI Job。
 
+发布候选前置（只读核对，不部署）：SQLite Schema 5 与 PG Schema 5；旧库原地升级、结构缺失即失败、更高版本拒绝。快照支持 V1/V2/V3，恢复拒绝复活 Tombstone 与覆盖既有退役历史，恢复后内容摘要一致。权威切换对退役状态保持 RETIREMENT_STATE_PRESENT 阻断，正式 PREPARED 仍需真实 OSS/部署证据（PRODUCTION_BLOCKED）。依赖按 requirements.txt 固定（torch 2.12.1、torchvision 0.27.1、ultralytics 8.4.127），安装脚本已对齐固定版本；离线 wheel 源仍待现场核实（NOT_VERIFIED）。A800/4070 仅做脚本静态核对，无真实板端证据，保持 HARDWARE_PENDING。
+
 隔离清单在预检、首次远端授权及恢复资产清理时拒绝重复声明的资产身份。相同本地身份不能通过切换缓存或转换分组、填写另一代际取得第二个清理决定。同一已声明 OSS 对象身份的同一代际也不能跨存储源重复处理，不同且可独立寻址的 OSS 代际仍可分别验证。
 
 隔离 Scheduler 可按已签发 PREPARED 的请求指纹登记唯一任务。执行与恢复都核对 Task 租约和退役租约。若 PREPARED 已落库、Task 尚未提交，隔离扫描在首个租约到期后按同一操作、Task ID 和载荷指纹补登，保留已删除 Task 的墓碑。SQLite 与隔离 PostgreSQL 均覆盖补登并执行的路径。退役或清理读回未知时，隔离恢复扫描在原租约到期后重新排队同一任务，再查询原操作回执。原退役扫描跳过已分配到 Task 的操作。隔离 Handler 没有注册到正式 Worker 或 HTTP。
