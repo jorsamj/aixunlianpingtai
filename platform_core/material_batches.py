@@ -194,7 +194,10 @@ def parse_request(payload):
             422,
         )
     selection = MaterialSelectionSpec.from_mapping(
-        payload.get("selection_spec"), allow_filtered_exclusions=operation in ASSIGNMENT_OPERATIONS | {BatchOperation.CLEAN, BatchOperation.DELETE_INDEX},
+        payload.get("selection_spec"),
+        allow_filtered_exclusions=operation in ASSIGNMENT_OPERATIONS | {
+            BatchOperation.CLEAN, BatchOperation.MARK_CLEAN_SKIPPED, BatchOperation.DELETE_INDEX,
+        },
     )
     explicit_limit = (
         MAX_LARGE_EXPLICIT_SELECTION

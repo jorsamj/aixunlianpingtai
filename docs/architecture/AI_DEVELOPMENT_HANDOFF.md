@@ -2,7 +2,7 @@
 
 ## 2026-12-03 · UI-2C 与素材/标注收尾
 
-基线 `4e6e3f5420a3fd3f125d2614f9548841abc41a48`。原 detached 提交和旧分支提交分别归档于 `refs/archive/ui2c-entry-detached` 和 `refs/archive/ui2c-entry-original-local`，继续使用正式研发分支。AI 素材范围先冻结当前筛选，再用原摘要、创建接口应用排除项。实际素材清洗继承原选择合同并按预检版本提交。确认无需清洗仍阻断原接口不支持的排除范围。素材预览解码后才显示 GT，正式标注待核请求版本未变化时继续锁定重复保存。AI 审核原正式入库 Owner 不变。三档截图及记录位于 `test-results/ui-audit/ui-2c/`。止于 UI-2C。
+基线 `4e6e3f5420a3fd3f125d2614f9548841abc41a48`。原 detached 提交和旧分支提交分别归档于 `refs/archive/ui2c-entry-detached` 和 `refs/archive/ui2c-entry-original-local`，继续使用正式研发分支。AI 素材范围先冻结当前筛选，再用原摘要、创建接口应用排除项。实际素材清洗继承原选择合同并按预检版本提交。确认无需清洗复用现有筛选排除项、预检 Revision、冻结和 Worker 回执。8 张排除 1 张后仅 7 张进入无需清洗状态，旧 Revision 和全排除提交继续阻断。素材预览解码后才显示 GT，正式标注待核请求版本未变化时继续锁定重复保存。AI 审核原正式入库 Owner 不变。三档截图及记录位于 `test-results/ui-audit/ui-2c/`。止于 UI-2C。
 
 ## 2026-12-03 · UI-2A / UI-2B 素材与标注
 

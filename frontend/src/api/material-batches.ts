@@ -27,6 +27,7 @@ export interface MaterialBatchSelection {
   image_ids?: string[];
   filters?: Record<string, unknown>;
   excluded_image_ids?: string[];
+  repository_revision?: number;
 }
 
 export interface MaterialBatchEstimate {

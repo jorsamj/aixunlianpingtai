@@ -390,6 +390,17 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     expect(formalGt[1]).toEqual(initialGt[1]);
     expect(formalGt[2]).toMatchObject({version:initialGt[2].version+1,annotation_state:'confirmed_empty',boxes:[]});
     expect((await read(formalBase+'/candidates/formal-filler-0')).item).toEqual(untouchedFormal);
+    const committedFirstBox=page.getByRole('checkbox',{name:'选择 '+names[0],exact:true});
+    await expect(committedFirstBox).toBeDisabled();
+    await next.click();
+    await expect(formalLastBox).toBeDisabled();
+    const formalUnreviewed=page.getByRole('button',{name:/^未审核/});
+    await page.getByText('更多筛选',{exact:true}).click();
+    await formalUnreviewed.click();
+    await expect(formalUnreviewed).toHaveAttribute('aria-pressed','true');
+    await expect(committedFirstBox).toHaveCount(0);
+    await expect(formalLastBox).toHaveCount(0);
+    await page.getByRole('navigation',{name:'候选筛选'}).getByRole('button',{name:/^全部(?:\s|$)/}).click();
 
     await page.getByRole('checkbox',{name:'选择 '+names[1],exact:true}).check();
     await selection.getByRole('button',{name:'正式入库已选 1 张'}).click();

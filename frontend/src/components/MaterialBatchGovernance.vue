@@ -20,7 +20,8 @@ const statusText:Record<string,string>={QUEUED:'排队中',WAITING_RESOURCE:'等
   BLOCKED_BY_ENVIRONMENT:'环境阻断',BLOCKED_BY_HARDWARE:'硬件阻断'};
 const terminal=computed(()=>!!task.value&&['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE'].includes(task.value.status));
 const locked=computed(()=>busy.value||!!pending.value||!!task.value);
-const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial'&&!props.filterExclusions?.length);
+const exclusions=computed(()=>[...new Set(props.filterExclusions ?? [])].sort());
+const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial'&&exclusions.value.length<=500);
 const total=computed(()=>props.ids.length);
 function batchFilters(){
   const {label,storage_source_id,...values}=props.filters;
@@ -52,7 +53,7 @@ async function check(){
 }
 watch(open,value=>{
   if(!value)return;
-  scope.value=props.filterExclusions&&!props.filterExclusions.length?'FILTERED':'SELECTED';
+  scope.value=props.filterExclusions!==undefined?'FILTERED':'SELECTED';
   error.value='';estimate.value=undefined;note.value='';
   try{pending.value=sessionStorage.getItem(key)||'';if(pending.value)void check()}
   catch(cause){pending.value='unknown';error.value=browseError(cause)}
@@ -63,10 +64,15 @@ async function preflight(){
   busy.value=true;error.value='';estimate.value=undefined;
   try{
     const selection:MaterialBatchSelection=scope.value==='SELECTED'
-      ?{scope:'SELECTED',image_ids:[...props.ids]}:{scope:'FILTERED',filters:batchFilters()};
+      ?{scope:'SELECTED',image_ids:[...props.ids]}
+      :{scope:'FILTERED',filters:batchFilters(),...(exclusions.value.length?{excluded_image_ids:exclusions.value}:{})};
     const value=await markMaterialsReady(props.projectId,selection,signal.signal,true);
-    if(!value.supported||value.operation!=='MARK_CLEAN_SKIPPED'||!value.count
-      ||value.selection_spec.scope!==selection.scope||(selection.scope==='SELECTED'&&value.count!==total.value))
+    if(value.count===0)throw new Error('当前范围没有可处理素材');
+    if(!value.supported||value.operation!=='MARK_CLEAN_SKIPPED'||!Number.isSafeInteger(value.count)||value.count<1
+      ||value.selection_spec.scope!==selection.scope||!Number.isSafeInteger(value.selection_spec.repository_revision)
+      ||(selection.scope==='SELECTED'&&value.count!==total.value)
+      ||(selection.scope==='FILTERED'&&JSON.stringify([...(value.selection_spec.excluded_image_ids ?? [])].sort())
+        !==JSON.stringify(selection.excluded_image_ids ?? [])))
       throw new Error('可操作范围与预检范围不一致，请刷新素材');
     estimate.value=value;
   }catch(cause){if(!signal.signal.aborted)error.value=browseError(cause)}
@@ -85,7 +91,7 @@ async function submit(){
     remember(value.task_id);task.value=value;estimate.value=undefined;
   }catch(cause){
     const status=(cause as {httpStatus?:number})?.httpStatus;
-    if(sent&&status&&status>=400&&status<500)remember('');
+    if(sent&&status&&status>=400&&status<500&&status!==408){remember('');estimate.value=undefined}
     if(!signal.signal.aborted)error.value=browseError(cause);
   }finally{busy.value=false}
 }
@@ -122,7 +128,7 @@ onBeforeUnmount(()=>signal.abort());
     <el-radio value="FILTERED" :disabled="!filteredAvailable">全部筛选结果<template v-if="filterExclusions?.length">（排除 {{filterExclusions.length}} 张）</template></el-radio>
    </el-radio-group></el-form-item>
    <template v-if="operation==='ready'">
-    <p v-if="filterExclusions?.length">确认无需清洗暂不支持筛选排除项。当前范围仍可用于调整用途或素材清洗。</p>
+    <p v-if="scope==='FILTERED'&&!filteredAvailable">当前筛选范围无法预检，请核对筛选条件和排除项。</p>
     <p v-else-if="scope==='SELECTED'">本次操作范围为已选 {{total}} 张。</p>
     <p v-if="estimate" role="status">服务端预检 {{estimate.count}} 张。</p>
     <el-button :disabled="scope==='SELECTED'?!total:!filteredAvailable" @click="preflight">预检范围</el-button>
