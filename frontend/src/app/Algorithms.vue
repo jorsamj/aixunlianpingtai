@@ -369,7 +369,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
  <div class="page-toolbar algorithm-toolbar"><el-button tag="a" :href="original('','')">完整算法管理</el-button><el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button></div>
- <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请到原算法管理核对。" type="error" :closable="false"/>
+ <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请到完整算法管理核对。" type="error" :closable="false"/>
  <el-alert v-if="lifecyclePending && !lifecycleTarget" title="版本操作待核对。" type="warning" :closable="false">
   <el-button @click="lifecycleTarget=lifecyclePending">核对版本操作</el-button>
  </el-alert>
@@ -392,8 +392,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-select v-model="filters.sort" aria-label="排序">
    <el-option v-for="(label,value) in sortLabels" :key="value" :label="label" :value="value"/>
   </el-select>
-  <el-button native-type="submit" type="primary" :loading="reads.busy.algorithms">查询</el-button>
-  <el-button @click="load">刷新</el-button>
+  <div class="algorithm-filter-actions"><el-button native-type="submit" type="primary" :loading="reads.busy.algorithms">查询</el-button><el-button @click="load">刷新</el-button></div>
  </form>
  <div class="algorithm-filter-meta">
   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" :type="appliedFilters.training_state==='trainable'?'primary':'default'" @click="toggleTrainable">仅看可训练</el-button>
@@ -458,24 +457,30 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
       <div class="algorithm-version-actions">
        <el-button link @click="versionDetail(row.id)">版本详情</el-button>
        <router-link :to="versionReport(selected,row.id)">训练报告</router-link>
-       <a v-if="row.has_lineage" :href="original(selected,'lineage',row.id)">训练溯源</a>
-       <router-link v-if="row.has_evaluation" :to="versionReport(selected,row.id,true)">独立评测</router-link>
-        <router-link v-if="row.job_id" :to="{name:'training-tasks',params:{projectId},query:{query:row.job_id}}">训练任务</router-link>
        <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录</router-link>
-       <router-link v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" :to="externalPublishTarget(row.id)">新畅联交付状态</router-link>
-       <a class="legacy-action" :href="original(selected,'conversion',row.id)">创建转换</a>
-       <router-link :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付工作台</router-link> <a class="legacy-action" :href="original(selected,'delivery',row.id)">提交交付</a>
-       <a v-if="row.has_model" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a>
-       <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
-        <el-button v-if="versions.algorithm.rollback_target_version_id===row.id" link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-button>
-        <el-button link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('version-delete',row)">删除版本</el-button>
-       </template>
-       <el-button v-else-if="versions&&!canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id"
-        link @click="retirement={algorithmId:selected,currentVersionId:versions.algorithm.current_version_id||undefined,versionId:row.id}">退役预检</el-button>
+       <a :href="original(selected,'conversion',row.id)">创建转换</a>
+       <el-dropdown trigger="click">
+        <el-button link :aria-label="`版本操作：${row.version_name||row.id}`">更多 <span aria-hidden="true">⌄</span></el-button>
+        <template #dropdown><el-dropdown-menu>
+         <el-dropdown-item v-if="row.has_lineage"><a :href="original(selected,'lineage',row.id)">训练溯源</a></el-dropdown-item>
+         <el-dropdown-item v-if="row.has_evaluation"><router-link :to="versionReport(selected,row.id,true)">独立评测</router-link></el-dropdown-item>
+         <el-dropdown-item v-if="row.job_id"><router-link :to="{name:'training-tasks',params:{projectId},query:{query:row.job_id}}">训练任务</router-link></el-dropdown-item>
+         <el-dropdown-item v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})"><router-link :to="externalPublishTarget(row.id)">新畅联交付状态</router-link></el-dropdown-item>
+         <el-dropdown-item><router-link :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付工作台</router-link></el-dropdown-item>
+         <el-dropdown-item><a :href="original(selected,'delivery',row.id)">提交交付</a></el-dropdown-item>
+         <el-dropdown-item v-if="row.has_model"><a :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a></el-dropdown-item>
+         <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
+          <el-dropdown-item v-if="versions.algorithm.rollback_target_version_id===row.id" divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-dropdown-item>
+          <el-dropdown-item divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('version-delete',row)">删除版本</el-dropdown-item>
+         </template>
+         <el-dropdown-item v-else-if="versions&&!canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id" divided
+          @click="retirement={algorithmId:selected,currentVersionId:versions.algorithm.current_version_id||undefined,versionId:row.id}">退役预检</el-dropdown-item>
+        </el-dropdown-menu></template>
+       </el-dropdown>
       </div>
      </template></el-table-column>
     </el-table>
-    <el-pagination v-if="versions" :current-page="versionPage" :page-size="20" :total="versions.total" layout="prev, pager, next" @current-change="changeVersionPage"/>
+    <el-pagination v-if="versions&&versions.total>20" :current-page="versionPage" :page-size="20" :total="versions.total" layout="prev, pager, next" @current-change="changeVersionPage"/>
    </section>
   </article>
  </div>
@@ -508,6 +513,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 <style scoped>
 .algorithm-toolbar { justify-content: flex-end; }
 .algorithm-toolbar .el-button + .el-button { margin: 0; }
+.algorithm-filter-actions { display: flex; gap: var(--ui-space-2); }
+.algorithm-filter-actions .el-button + .el-button { margin: 0; }
+.algorithm-filters > .el-input { width: 188px; }
+.algorithm-filters > .el-select { width: 116px; }
+.algorithm-filters > .el-cascader :deep(.el-input) { width: 160px; }
 .algorithm-library .algorithm-cards { grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-3); }
 .algorithm-card { padding: 0; overflow: hidden; }
 .algorithm-card-overview {

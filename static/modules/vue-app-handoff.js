@@ -148,6 +148,7 @@ export async function resumeVueHandoff({state,navigate,request,windowRoot=window
  if(action==='report'||action==='evaluation')back.set('version',versionId);
  if(returnPath===path){
   const original=new URLSearchParams(returnQuery);
+  if(!algorithmId&&original.get('algorithm'))back.set('algorithm',original.get('algorithm'));
   for(const key of ['query','algorithm_type','industry','source_type','training_state','category_ids','sort','page','version_page']){
    const value=original.get(key);
    if(value)back.set(key,value);
