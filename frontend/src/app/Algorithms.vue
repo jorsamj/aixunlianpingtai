@@ -29,7 +29,7 @@ try{
   pending.value=stored;
   checkId.value=stored.algorithmId;
  }
-}catch{pendingError.value='待核记录无法读取，请到原完整算法管理核对；本页暂不提交。'}
+}catch{pendingError.value='待核记录无法读取，请到完整算法管理核对；本页暂不提交。'}
 const unconfirmed=computed(()=>!!pending.value||!!pendingError.value);
 function savePending(value:PendingWrite|null){if(value)sessionStorage.setItem(pendingKey,JSON.stringify(value));else sessionStorage.removeItem(pendingKey);pending.value=value}
 const owner={projectId,algorithmLibrary:true,algorithmPageSize:10,get:<T,>(url:string,options?:{signal?:AbortSignal})=>request<T>(url,options),
@@ -101,7 +101,7 @@ function algorithmState(algorithm:AlgorithmSummary){
  return '尚未训练';
 }
 function dateLabel(value?:string){return value?value.replace('T',' ').slice(0,19):'未提供'}
-function original(aid:string,action:string,vid=''){return legacyUrl(projectId,'算法列表',aid,vid,action)}
+function original(aid:string,action:string,vid='',page='算法列表'){return legacyUrl(projectId,page,aid,vid,action)+'&'+new URLSearchParams({return_to:route.fullPath})}
 function versionReport(algorithmId:string,versionId:string,evaluation=false){
  return {name:'version-report',params:{projectId,algorithmId,versionId},query:{tab:evaluation?'evaluation':undefined,back:route.fullPath}};
 }
@@ -218,6 +218,23 @@ const versionRemark=ref(''),versionSaveError=ref('');
 // inference from version naming.
 const versionNames=computed(()=>Object.fromEntries((versions.value?.items||[]).map(row=>[row.id,row.version_name||row.id])));
 const selectedAlgorithm=computed(()=>algorithms.value?.items.find(algorithm=>algorithm.id===selected.value)||versions.value?.algorithm);
+const displayedAlgorithms=computed<AlgorithmSummary[]>(()=>{
+ const items=algorithms.value?.items??[];
+ const linked=selected.value&&!items.some(item=>item.id===selected.value);
+ if(!linked)return items;
+ // A return link can name a version outside the current filtered page.
+ const target=versions.value?.algorithm;
+ return [target?.id===selected.value?target:{id:selected.value,name:'链接中的算法'},...items];
+});
+function algorithmFacts(algorithm:AlgorithmSummary):[string,unknown][]{
+ const facts:[string,unknown][]=[['算法 ID',algorithm.id],['更新时间',dateLabel(algorithm.updated_at)]];
+ if(external(algorithm))facts.push(
+  ['产品 ID',algorithm.external_product_id],
+  ['品目 ID',algorithm.external_category_id],
+  ['外部状态',algorithm.external_status||(algorithm.external_active===true?'已启用':algorithm.external_active===false?'已停用':'未提供')],
+ );
+ return facts;
+}
 const canEditVersion=computed(()=>!!selectedAlgorithm.value&&selectedAlgorithm.value.id===detail.value?.algorithm_id);
 // Lineage-related versions are resolved on demand by their real ids, at most two
 // bounded reads per opened version, and never by scanning the whole history.
@@ -294,13 +311,13 @@ async function verifyPending(){
   if(savedPending.versionId!==undefined){
    const saved=await api.detail(id,savedPending.versionId,scope.signal);
    if(scope.signal.aborted)return;
-   if(saved.version.remark!==savedPending.body.remark)throw new Error('权威版本备注与待核内容不同，请到原完整算法管理核对。');
+   if(saved.version.remark!==savedPending.body.remark)throw new Error('权威版本备注与待核内容不同，请到完整算法管理核对。');
    savePending(null);
    if(selected.value===id&&detail.value?.version.id===savedPending.versionId)setDetail(saved);
   }else{
    const saved=await management.basic(id,scope.signal);
    if(scope.signal.aborted)return;
-   if(Object.keys(savedPending.body).some(key=>saved[key as keyof AlgorithmForm]!==savedPending.body[key as keyof AlgorithmForm]))throw new Error('权威记录与待核内容不同，请到原完整算法管理核对。');
+   if(Object.keys(savedPending.body).some(key=>saved[key as keyof AlgorithmForm]!==savedPending.body[key as keyof AlgorithmForm]))throw new Error('权威记录与待核内容不同，请到完整算法管理核对。');
    savePending(null);
   }
   editing.value=false;load();
@@ -351,7 +368,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
- <div class="page-toolbar"><p>项目算法与模型版本</p><div><el-button tag="a" :href="legacyUrl(projectId,'算法列表')">原完整算法管理</el-button><el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button></div></div>
+ <div class="page-toolbar algorithm-toolbar"><el-button tag="a" :href="original('','')">完整算法管理</el-button><el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button></div>
  <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请到原算法管理核对。" type="error" :closable="false"/>
  <el-alert v-if="lifecyclePending && !lifecycleTarget" title="版本操作待核对。" type="warning" :closable="false">
   <el-button @click="lifecycleTarget=lifecyclePending">核对版本操作</el-button>
@@ -384,67 +401,70 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-button v-if="appliedTags.length" link @click="applyFilters({...defaults})">清空筛选</el-button>
   <p class="algorithm-metric-note">卡片指标为当前版本记录值，可能来自训练 Val 或独立评测；不同评测基准之间不可直接比较。</p>
  </div>
- <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请从原完整算法管理核对后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
+ <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请从完整算法管理核对后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
  <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms" type="error" :closable="false"/>
  <el-skeleton v-if="!algorithms&&reads.busy.algorithms" :rows="6" animated/>
  <div v-else class="algorithm-cards" v-loading="reads.busy.algorithms">
-  <article v-for="algorithm in algorithms?.items||[]" :key="algorithm.id" class="algorithm-card" :class="{selected:selected===algorithm.id}">
-   <div class="card-heading">
+  <article v-for="algorithm in displayedAlgorithms" :key="algorithm.id" class="algorithm-card" :class="{selected:selected===algorithm.id}">
+   <div class="algorithm-card-overview" @click.self="toggle(algorithm.id)">
+    <div class="algorithm-identity">
+     <h2><button class="title-button" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ algorithm.name }}</button></h2>
+     <div class="card-heading">
     <el-tag type="info">{{ sourceLabel(algorithm) }}</el-tag>
     <el-tag :type="algorithm.trainable?'success':'info'" :title="algorithm.trainability_message">{{ algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供' }}</el-tag>
    </div>
-   <h2><button class="title-button" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ algorithm.name }}</button></h2>
-   <code>{{ algorithm.id }}</code>
-   <dl class="algorithm-metrics">
-    <div><dt>模型版本</dt><dd>{{ algorithm.version_count??'未提供' }}</dd></div>
-    <div><dt>成功训练次数</dt><dd>{{ algorithm.successful_training_count??'未提供' }}</dd></div>
-    <div><dt>当前版本 mAP50</dt><dd>{{ algorithm.map50_percent==null?'未提供':algorithm.map50_percent.toFixed(1)+'%' }}</dd></div>
-   </dl>
-   <dl class="algorithm-facts">
-    <div><dt>算法类型</dt><dd>{{ algorithm.algorithm_type||'未设置' }}</dd></div>
-    <div><dt>行业</dt><dd>{{ algorithm.industry||'未设置' }}</dd></div>
-    <div class="current-version"><dt>当前版本</dt><dd>{{ algorithm.current_version?.version_name||algorithm.current_version_id||'未设置' }}</dd></div><div><dt>最新创建版本</dt><dd>{{ algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id||'未提供' }}</dd></div>
-    <div><dt>训练状态</dt><dd>{{ algorithmState(algorithm) }}</dd></div>
-    <div><dt>更新时间</dt><dd>{{ dateLabel(algorithm.updated_at) }}</dd></div>
-    <div v-if="external(algorithm)"><dt>产品 / 品目 ID</dt><dd>{{ algorithm.external_product_id||'未提供' }} / {{ algorithm.external_category_id||'未提供' }}</dd></div><div v-if="external(algorithm)"><dt>外部状态</dt><dd>{{ algorithm.external_status||(algorithm.external_active===true?'已启用':algorithm.external_active===false?'已停用':'未提供') }}</dd></div>
-   </dl>
-   <p v-if="algorithm.remark" class="algorithm-remark">{{ algorithm.remark }}</p>
-   <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p>
-   <footer>
-    <el-button class="card-detail-button" type="primary" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
-    <el-button link :disabled="unconfirmed&&!external(algorithm)" @click="edit(algorithm.id)">{{ external(algorithm)?'基本信息':'基本编辑' }}</el-button>
-    <a v-if="algorithm.trainable===true" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</a>
-    <el-button link @click="reportTarget=algorithm.id">算法报告</el-button>
-    <a v-if="external(algorithm)" :href="legacyUrl(projectId,'平台对接')">外部同步 · 原流程</a>
-    <el-button v-else link @click="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}">删除算法</el-button>
-   </footer>
-
-  </article>
- </div>
-   <section v-if="selected" class="version-panel" aria-label="算法详情与版本">
-    <header><div><h2>{{ versions?.algorithm.name||selected }}</h2><h3>模型版本</h3></div>
+     <p class="algorithm-meta">{{ [algorithm.algorithm_type,algorithm.industry].filter(Boolean).join(' · ') || '类型与行业未设置' }}</p>
+     <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p>
+    </div>
+    <dl class="algorithm-metrics">
+     <div><dt>当前版本</dt><dd>{{ algorithm.current_version?.version_name||algorithm.current_version_id||'未设置' }}</dd></div>
+     <div><dt>最新创建</dt><dd>{{ algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id||'未提供' }}</dd></div>
+     <div><dt>当前版本 mAP50</dt><dd>{{ algorithm.map50_percent==null?'未提供':algorithm.map50_percent.toFixed(1)+'%' }}</dd></div>
+     <div><dt>模型版本</dt><dd>{{ algorithm.version_count??'未提供' }}</dd></div>
+     <div><dt>成功训练次数</dt><dd>{{ algorithm.successful_training_count??'未提供' }}</dd></div>
+     <div><dt>训练状态</dt><dd>{{ algorithmState(algorithm) }}</dd></div>
+    </dl>
+    <footer>
+     <el-button v-if="algorithm.trainable===true" type="primary" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
+     <el-button class="card-detail-button" :type="algorithm.trainable===true?'default':'primary'" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
+     <el-dropdown trigger="click">
+      <el-button :aria-label="`更多操作：${algorithm.name}`">更多 <span aria-hidden="true">⌄</span></el-button>
+      <template #dropdown><el-dropdown-menu>
+       <el-dropdown-item :disabled="unconfirmed&&!external(algorithm)" @click="edit(algorithm.id)">{{ external(algorithm)?'基本信息':'基本编辑' }}</el-dropdown-item>
+       <el-dropdown-item @click="reportTarget=algorithm.id">算法报告</el-dropdown-item>
+       <el-dropdown-item v-if="external(algorithm)"><a :href="original('','','','平台对接')">外部同步与联调</a></el-dropdown-item>
+       <el-dropdown-item v-else divided @click="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}">删除算法</el-dropdown-item>
+      </el-dropdown-menu></template>
+     </el-dropdown>
+    </footer>
+   </div>
+   <section v-if="selected===algorithm.id" class="version-panel" aria-label="算法详情与版本">
+    <header><h3>模型版本</h3>
      <div v-if="versions"><span>共 {{ versions.total }} 个版本</span>
       <el-button link @click="catalogOperations={id:versions.algorithm.id,name:versions.algorithm.name,mode:'history'}">版本操作历史</el-button>
       <el-button v-if="!canRetireVersion(versions.algorithm)" link @click="retirement={algorithmId:versions.algorithm.id}">外部退役诊断</el-button>
      </div>
     </header>
     <el-alert v-if="reads.errors.versions" :title="reads.errors.versions" type="error" :closable="false"/>
-    <p class="version-note">“当前版本”与“最新创建”是两项独立身份，可同时显示在同一版本上；两者均由服务端全算法身份决定，不受分页影响。最佳评测版本只在同基准同协议内比较，请进入算法报告查看。</p>
+    <p v-if="algorithm.remark" class="algorithm-remark">{{ algorithm.remark }}</p>
+    <details class="algorithm-metadata"><summary>算法信息</summary>
+     <ReadOnlyFacts :fields="algorithmFacts(algorithm)"/>
+    </details>
     <el-table :data="versions?.items||[]" row-key="id" v-loading="reads.busy.versions" empty-text="暂无版本">
      <el-table-column label="模型版本" min-width="165"><template #default="{row}"><strong>{{ row.version_name||row.id }}</strong><el-tag v-if="versions?.algorithm.current_version_id===row.id" type="info">当前版本</el-tag><el-tag v-if="latestCreated?.id===row.id" type="info" effect="plain">最新创建</el-tag><small class="version-id">{{ row.id }}</small></template></el-table-column>
      <el-table-column label="训练状态" min-width="100"><template #default="{row}">{{ stateLabel(row.training_status) }}</template></el-table-column>
      <el-table-column prop="framework" label="框架" min-width="90"/>
-     <el-table-column label="操作" min-width="310"><template #default="{row}">
+     <el-table-column label="操作" min-width="265"><template #default="{row}">
       <div class="algorithm-version-actions">
        <el-button link @click="versionDetail(row.id)">版本详情</el-button>
        <router-link :to="versionReport(selected,row.id)">训练报告</router-link>
        <a v-if="row.has_lineage" :href="original(selected,'lineage',row.id)">训练溯源</a>
        <router-link v-if="row.has_evaluation" :to="versionReport(selected,row.id,true)">独立评测</router-link>
         <router-link v-if="row.job_id" :to="{name:'training-tasks',params:{projectId},query:{query:row.job_id}}">训练任务</router-link>
-       <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录（原生）</router-link>
-       <router-link v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" :to="externalPublishTarget(row.id)">新畅联交付（原生只读）</router-link>
-       <a class="legacy-action" :href="original(selected,'conversion',row.id)">转换 · 原流程</a>
-       <router-link :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付</router-link> <a class="legacy-action" :href="original(selected,'delivery',row.id)">交付 · 原流程</a>
+       <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录</router-link>
+       <router-link v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" :to="externalPublishTarget(row.id)">新畅联交付状态</router-link>
+       <a class="legacy-action" :href="original(selected,'conversion',row.id)">创建转换</a>
+       <router-link :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付工作台</router-link> <a class="legacy-action" :href="original(selected,'delivery',row.id)">提交交付</a>
        <a v-if="row.has_model" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a>
        <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
         <el-button v-if="versions.algorithm.rollback_target_version_id===row.id" link :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-button>
@@ -457,9 +477,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     </el-table>
     <el-pagination v-if="versions" :current-page="versionPage" :page-size="20" :total="versions.total" layout="prev, pager, next" @current-change="changeVersionPage"/>
    </section>
+  </article>
+ </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
  <div v-if="algorithms" class="pagination"><span>共 {{ algorithms.total }} 个算法</span><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
- <el-drawer v-model="editing" :title="editingId?(basic&&readOnlyAlgorithm?'算法基本信息':'算法基本编辑'):'新增本地算法'" size="min(560px,100vw)" :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving"><el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/><el-skeleton v-if="reads.busy.basic" :rows="5"/><form v-else class="algorithm-form" @submit.prevent="save"><ReadOnlyFacts v-if="basic" :fields="[['算法 ID',basic.id],['来源',basic.source_type],['当前版本 ID',basic.current_version_id],['创建时间',basic.created_at],['更新时间',basic.updated_at]]"/><ReadOnlyFacts v-if="basic?.source_type?.toUpperCase()==='EXTERNAL'" :fields="[['提供方',basic.provider_type],['外部产品 ID',basic.external_product_id],['产品编码',basic.external_product_code],['品目 ID',basic.external_category_id],['默认分析 ID',basic.external_analysis_id],['启用状态',basic.external_active==null?null:!!basic.external_active],['同步时间',basic.external_last_synced_at],['主数据摘要',basic.external_master_data_digest]]"/><label>算法名称<el-input v-model="form.name" aria-label="算法名称" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>行业 / 分类<el-input v-model="form.industry" aria-label="行业分类" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>算法类型<el-input v-model="form.algorithm_type" aria-label="算法类型标识" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>备注<el-input v-model="form.remark" aria-label="算法备注" type="textarea" maxlength="4000" :disabled="saving||readOnlyAlgorithm"/></label><p v-if="basic&&readOnlyAlgorithm">外部算法只读，请使用原完整管理入口。</p><el-button native-type="submit" type="primary" :loading="saving" :disabled="unconfirmed||readOnlyAlgorithm">保存并核验</el-button></form></el-drawer>
+ <el-drawer v-model="editing" :title="editingId?(basic&&readOnlyAlgorithm?'算法基本信息':'算法基本编辑'):'新增本地算法'" size="min(560px,100vw)" :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving"><el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/><el-skeleton v-if="reads.busy.basic" :rows="5"/><form v-else class="algorithm-form" @submit.prevent="save"><ReadOnlyFacts v-if="basic" :fields="[['算法 ID',basic.id],['来源',basic.source_type],['当前版本 ID',basic.current_version_id],['创建时间',basic.created_at],['更新时间',basic.updated_at]]"/><ReadOnlyFacts v-if="basic?.source_type?.toUpperCase()==='EXTERNAL'" :fields="[['提供方',basic.provider_type],['外部产品 ID',basic.external_product_id],['产品编码',basic.external_product_code],['品目 ID',basic.external_category_id],['默认分析 ID',basic.external_analysis_id],['启用状态',basic.external_active==null?null:!!basic.external_active],['同步时间',basic.external_last_synced_at],['主数据摘要',basic.external_master_data_digest]]"/><label>算法名称<el-input v-model="form.name" aria-label="算法名称" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>行业 / 分类<el-input v-model="form.industry" aria-label="行业分类" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>算法类型<el-input v-model="form.algorithm_type" aria-label="算法类型标识" maxlength="160" :disabled="saving||readOnlyAlgorithm"/></label><label>备注<el-input v-model="form.remark" aria-label="算法备注" type="textarea" maxlength="4000" :disabled="saving||readOnlyAlgorithm"/></label><p v-if="basic&&readOnlyAlgorithm">外部算法只读，请使用完整算法管理。</p><el-button native-type="submit" type="primary" :loading="saving" :disabled="unconfirmed||readOnlyAlgorithm">保存并核验</el-button></form></el-drawer>
  <el-drawer :model-value="drawer" title="模型版本详情" size="min(720px,100vw)" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :before-close="closeDetail">
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
@@ -484,154 +506,63 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 </section></template>
 
 <style scoped>
-.algorithm-library .algorithm-cards {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
-  gap: 16px;
+.algorithm-toolbar { justify-content: flex-end; }
+.algorithm-toolbar .el-button + .el-button { margin: 0; }
+.algorithm-library .algorithm-cards { grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-3); }
+.algorithm-card { padding: 0; overflow: hidden; }
+.algorithm-card-overview {
+  display: grid;
+  grid-template-columns: minmax(155px, 1fr) minmax(0, 2.3fr) auto;
+  align-items: center;
+  gap: var(--ui-space-4);
+  padding: 14px 16px;
 }
-
-.algorithm-library .algorithm-card,
-.algorithm-library .version-panel {
-  background: var(--workspace-surface, #fff);
-  border-color: var(--workspace-line, #dedede);
-  border-radius: var(--workspace-radius, 10px);
-  color: var(--workspace-ink, #202124);
-}
-
-.algorithm-library .algorithm-card {
-  display: flex;
-  flex-direction: column;
-  padding: clamp(16px, 2.4vw, 24px);
-}
-
-.algorithm-library .algorithm-card.selected {
-  border-color: var(--workspace-accent, #333);
-}
-
-.card-heading {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.algorithm-card h2 {
-  margin: 12px 0 4px;
-}
-
-.title-button {
-  color: inherit;
-  overflow-wrap: anywhere;
-}
-
-.title-button:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.algorithm-card code,
-.algorithm-card dt,
-.version-panel header span,
-.version-id {
-  color: var(--workspace-muted, #666);
-}
-
+.algorithm-identity { min-width: 0; }
+.algorithm-card h2 { margin: 0 0 6px; overflow-wrap: anywhere; }
+.title-button { color: var(--ui-text); }
+.title-button:hover { color: var(--ui-primary); }
+.card-heading { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+.algorithm-meta, .algorithm-blocked { margin: 6px 0 0; font-size: 12px; color: var(--ui-text-secondary); }
+.algorithm-blocked { color: var(--ui-warning); }
 .algorithm-card .algorithm-metrics {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  margin: 16px 0;
-  padding: 10px 0;
-  border-block: 1px solid var(--workspace-line, #dedede);
-}
-
-.algorithm-card .algorithm-metrics > div {
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  padding-inline: 10px;
-}
-
-.algorithm-metrics > div + div {
-  border-inline-start: 1px solid var(--workspace-line, #dedede);
-}
-
-.algorithm-metrics dt {
-  white-space: normal;
-}
-
-.algorithm-metrics dd {
-  font-size: clamp(15px, 2vw, 19px);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-
-.algorithm-card .algorithm-facts {
-  gap: 8px 16px;
-  margin: 0 0 16px;
-}
-
-.algorithm-facts .current-version dd {
-  font-weight: 650;
-}
-
-.algorithm-card footer {
-  margin-top: auto;
-  padding-top: 12px;
-  border-color: var(--workspace-line, #dedede);
-}
-
-.algorithm-card footer > a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  padding-inline: 6px;
-  border-radius: var(--workspace-radius, 6px);
-}
-
-.algorithm-card footer > a:hover,
-.algorithm-card footer > a:focus-visible {
-  background: var(--workspace-hover, #f2f2f2);
-}
-
-.algorithm-card footer .card-detail-button {
-  font-weight: 650;
-}
-
-.version-panel header {
-  flex-wrap: wrap;
-  gap: 8px 16px;
-}
-
-.version-panel h2 {
-  margin: 0 0 4px;
-  overflow-wrap: anywhere;
-}
-
-.version-id {
-  margin-top: 4px;
-}
-
-.algorithm-metric-note {
-  flex-basis: 100%;
+  gap: 8px 14px;
   margin: 0;
-  font-size: 12px;
-  color: var(--workspace-subtle, #666);
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid var(--ui-border);
 }
-
-.algorithm-version-actions {
-  gap: 2px 10px;
-  font-size: 12px;
+.algorithm-card .algorithm-metrics > div { display: grid; gap: 2px; min-width: 0; }
+.algorithm-metrics dt { white-space: normal; }
+.algorithm-metrics dd { font-size: 13px; font-weight: 650; }
+.algorithm-card footer {
+  justify-content: flex-end;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
-
-.algorithm-version-actions .legacy-action {
-  color: var(--workspace-subtle, #888);
+.algorithm-card footer .el-button { margin: 0; }
+.algorithm-card .version-panel {
+  border: 0;
+  border-top: 1px solid var(--ui-border);
+  border-radius: 0;
+  margin: 0;
+  padding: 14px 16px;
 }
-
-.algorithm-version-actions .legacy-action:hover {
-  color: var(--workspace-ink, #202124);
+.version-panel header { flex-wrap: wrap; }
+.version-panel header span { margin-inline-end: 8px; }
+.algorithm-metadata { margin-block: 0 10px; color: var(--ui-text-secondary); font-size: 12px; }
+.algorithm-metadata summary { cursor: pointer; width: fit-content; }
+.algorithm-version-actions { gap: 3px 10px; }
+.algorithm-version-actions :deep(.el-button + .el-button) { margin: 0; }
+.version-id { margin-top: 4px; }
+@media (max-width: 1050px) {
+  .algorithm-card-overview { grid-template-columns: minmax(145px, 1fr) minmax(0, 2fr); }
+  .algorithm-card footer { grid-column: 1 / -1; }
 }
-
-.version-note {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--workspace-subtle, #686872);
+@media (max-width: 680px) {
+  .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
+  .algorithm-card .algorithm-metrics { border: 0; padding-inline-start: 0; }
+  .algorithm-card footer { justify-content: flex-start; }
 }
 </style>

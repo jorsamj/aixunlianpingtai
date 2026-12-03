@@ -8,6 +8,12 @@ const materialPages={
  'material-clean-task':'自动标注及清洗','material-smart-audit':'数据集',
  'material-labels':'标签管理',
 };
+function mountBusinessReturn(documentRoot,link){
+ link.className='btn ghost small handoff-business-return';
+ const header=documentRoot.querySelector?.('.top .top-right');
+ if(header?.prepend)header.prepend(link);
+ else documentRoot.body.append(link);
+}
 async function resumeMaterials({project,action,query,state,navigate,request,windowRoot,documentRoot}){
  const page=materialPages[action];
  if(query.get('page')!==page)throw new Error('素材工作台入口不匹配');
@@ -45,10 +51,9 @@ async function resumeMaterials({project,action,query,state,navigate,request,wind
  }
  if(action==='material-annotate')back.set('detail',id);
  const link=documentRoot.createElement('a');
- link.textContent='返回新版素材库';
+ link.textContent='返回素材库';
  link.href=`/app/#/projects/${encodeURIComponent(project)}/materials${back.size?'?'+back:''}`;
- Object.assign(link.style,{position:'fixed',right:'24px',bottom:'24px',zIndex:'10001',background:'#fff',color:'#222',padding:'12px 18px',border:'1px solid #aaa',borderRadius:'8px'});
- documentRoot.body.append(link);
+ mountBusinessReturn(documentRoot,link);
  windowRoot.history.replaceState(null,'',windowRoot.location.pathname);
  const aiArgs=query.get('source_batch_id')?[{source_batch_id:String(query.get('source_batch_id'))}]:[];
  const actions={
@@ -93,10 +98,9 @@ async function resumeTrainingTask({project, action, query, state, navigate, requ
   for (const value of query.getAll(key)) back.append(key,value);
  }
  const link = documentRoot.createElement('a');
- link.textContent = '返回新版训练任务';
+ link.textContent = '返回训练任务';
  link.href = `/app/#/projects/${encodeURIComponent(project)}/training/tasks?${back}`;
- Object.assign(link.style,{position:'fixed',right:'24px',bottom:'24px',zIndex:'10001',background:'#fff',color:'#222',padding:'12px 18px',border:'1px solid #aaa',borderRadius:'8px'});
- documentRoot.body.append(link);
+ mountBusinessReturn(documentRoot,link);
  windowRoot.history.replaceState(null,'',windowRoot.location.pathname);
  return owner.call(windowRoot,taskId);
 }
@@ -136,23 +140,32 @@ export async function resumeVueHandoff({state,navigate,request,windowRoot=window
  if(expectedEvaluation)await readAlgorithm();
  if(state.project?.id!==project||state.page!==page)throw new Error('原业务页未就绪，未执行操作');
  const link=documentRoot.createElement('a');
- link.textContent='返回新版算法库';
+ link.textContent='返回算法库';
  const path=`/projects/${encodeURIComponent(project)}/algorithms`;
  const back=new URLSearchParams();
  const [returnPath,returnQuery]=(query.get('return_to')||'').split('?',2);
  if(algorithmId)back.set('algorithm',algorithmId);
- if(action==='report'||action==='evaluation'){
-  back.set('version',versionId);
-  if(returnPath===path){
-   const original=new URLSearchParams(returnQuery);
-   for(const key of ['query','algorithm_type','industry','source_type','training_state','category_ids','sort','page','version_page']){
-    const value=original.get(key);
-    if(value)back.set(key,value);
-   }
+ if(action==='report'||action==='evaluation')back.set('version',versionId);
+ if(returnPath===path){
+  const original=new URLSearchParams(returnQuery);
+  for(const key of ['query','algorithm_type','industry','source_type','training_state','category_ids','sort','page','version_page']){
+   const value=original.get(key);
+   if(value)back.set(key,value);
   }
  }
- link.href=`/app/#${path}${back.size?'?'+back:''}`;
- Object.assign(link.style,{position:'fixed',right:'24px',bottom:'24px',zIndex:'10001',background:'#fff',color:'#222',padding:'12px 18px',border:'1px solid #aaa',borderRadius:'8px'});documentRoot.body.append(link);
+ const menuReturns={
+  '总览':['总览','overview'],'质量中心':['质量中心','quality'],'训练任务':['训练任务','training/tasks'],
+  '数据集':['素材库','materials'],'视频切帧':['视频切帧','video-tasks'],'自动标注及清洗':['AI 标注任务','ai/tasks'],
+  '标签管理':['标签管理','labels'],'服务节点':['算力与节点','nodes'],'部署资源':['模型转换环境','conversion-environment'],
+  '模型配置':['AI 辅助配置','ai-configuration'],'存储配置':['存储管理','storage'],'畅联云数据':['畅联云数据','changlian-data'],
+  '平台对接':['平台对接','platform-integration'],'AI算法底座':['算法训练工作台','algorithms'],
+ };
+ const menuReturn=!action&&returnPath!==path?menuReturns[page]:null;
+ if(menuReturn){
+  link.textContent='返回'+menuReturn[0];
+  link.href=`/app/#/projects/${encodeURIComponent(project)}/${menuReturn[1]}`;
+ } else link.href=`/app/#${path}${back.size?'?'+back:''}`;
+ mountBusinessReturn(documentRoot,link);
  // Refreshing the old page must not replay an action or reopen a form.
  windowRoot.history.replaceState(null,'',windowRoot.location.pathname);
  const owners={'report':'openVersionReport429','lineage':'openVersionLineage429','evaluation':'openVersionEvaluation429','algorithm-report':'algorithmReport429','delete-algorithm':'delAlgorithm','delete-version':'delVersion','rollback':'openVersionRollback'};

@@ -231,3 +231,33 @@ button, a { touch-action: manipulation; }
   .dialog-fade-enter-active,.dialog-fade-leave-active,
   .dialog-fade-enter-active .el-dialog,.dialog-fade-leave-active .el-dialog { animation-duration: 0.01ms; }
 }
+
+@media (min-width: 601px) {
+  .sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  .sidebar nav { min-height: 0; overflow-y: auto; }
+}
+.sidebar .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; text-decoration: none; }
+.brand-copy { display: grid; line-height: 1.15; gap: 3px; }
+.brand-mark { display: grid; place-items: center; flex: 0 0 32px; height: 32px; color: white; background: var(--ui-primary); border-radius: var(--ui-radius-control); font-size: 13px; font-weight: 700; }
+.sidebar nav a, .sidebar-control { justify-content: flex-start; gap: 9px; min-height: 36px; font-size: 13px; }
+.sidebar nav a[aria-current="page"] { color: var(--ui-primary-strong); background: var(--ui-primary-soft); }
+.sidebar nav a.router-link-active:not([aria-current]) { font-weight: inherit; background: transparent; }
+.menu-icon { display: inline-grid; place-items: center; width: 20px; flex: none; font-weight: 650; }
+.sidebar nav .demo-link { display: flex; margin: 12px 0 0; border: 1px solid var(--ui-border); }
+.demo-link small { display: block; }
+.sidebar-control { display: flex; align-items: center; width: 100%; padding: 5px 8px; text-align: start; border: 0; border-radius: var(--ui-radius-control); background: transparent; color: var(--ui-text-secondary); cursor: pointer; }
+.sidebar-control:hover { background: var(--ui-surface-muted); }
+.collapse-control { margin-top: auto; }
+.app-header { min-height: 62px; }
+@media (min-width: 601px) {
+  .sidebar-collapsed .sidebar { flex-basis: 58px; width: 58px; padding-inline: 7px; }
+  .sidebar-collapsed .sidebar .brand { margin-inline: 6px; }
+  .sidebar-collapsed .sidebar nav h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+  .sidebar-collapsed .sidebar nav section + section { margin-top: 8px; }
+  .sidebar-collapsed .menu-label, .sidebar-collapsed .brand-copy { display: none; }
+  .sidebar-collapsed .sidebar nav a, .sidebar-collapsed .sidebar-control { justify-content: center; }
+}
+@media (max-width: 600px) {
+  .sidebar .collapse-control { display: none; }
+  .sidebar nav .demo-link, .sidebar nav .sidebar-control { flex: 0 0 145px; align-self: end; }
+}

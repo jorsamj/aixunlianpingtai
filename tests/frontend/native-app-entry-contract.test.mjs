@@ -17,10 +17,10 @@ test('W13 native routes stay ahead of legacy/catch-all and keep every existing r
   assert.ok(main.includes("name:'"+name+"'"),`existing route was dropped: ${name}`);
 });
 
-test('W13 entries are additive: old conversion/review entries and menu names stay',()=>{
+test('conversion create and history retain separate owner links and the existing menu names stay',()=>{
  assert.ok(algorithms.includes("original(selected,'conversion',row.id)"),'old conversion workflow link must stay');
- assert.ok(algorithms.includes('转换 · 原流程'),'old conversion label must stay');
- assert.ok(algorithms.includes('转换记录（原生）'),'native conversion entry missing');
+ assert.ok(algorithms.includes('创建转换'),'old conversion label must stay');
+ assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
  assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
  assert.ok(review.includes('返回原工作台'),'old AI workbench link must stay');
  assert.ok(review.includes('返回任务列表'),'native back-to-list link missing');
