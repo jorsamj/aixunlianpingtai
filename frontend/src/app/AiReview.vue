@@ -181,7 +181,7 @@ function candidateStatus(row:ReviewCandidate){
 }
 function media(row:ReviewCandidate){
   const content_url='/api/v61/projects/'+encodeURIComponent(props.projectId)+'/materials/'+encodeURIComponent(row.image_id)+'/content';
-  return {id:row.image_id,filename:candidateName(row),width:row.width,height:row.height,content_url,
+  return {id:row.image_id,filename:candidateName(row),width:row.width,height:row.height,content_sha256:row.source_content_sha256||row.content_sha256,content_url,
     thumbnail_url:content_url+'/thumbnail?edge=384'};
 }
 function readImage(row:ReviewCandidate,event:MouseEvent){
@@ -223,7 +223,7 @@ const diagnosticFacts=computed(()=>{
    </div>
    <div class="review-heading-actions"><router-link :to="{name:'ai-tasks',params:{projectId}}">返回任务列表</router-link>
     <el-button v-if="review.task" :disabled="!!editing" @click="openTransfer('receipt')">转池回执</el-button>
-    <el-button tag="a" :href="legacy">返回原工作台</el-button></div>
+    <el-button tag="a" :href="legacy">完整审核工作台</el-button></div>
   </header>
   <div v-if="sessionError" role="alert" class="review-notice">
    {{ sessionError }} <el-button @click="verifySession()">重试会话核验</el-button>
@@ -268,6 +268,9 @@ const diagnosticFacts=computed(()=>{
        <button :aria-pressed="layout==='list'" @click="layout='list'">列表</button>
       </div>
      </div>
+     <section v-if="review.item" class="review-canvas" aria-label="当前候选图像">
+      <MaterialPreview :key="review.item.image_id" :image="media(review.item)" :project-id="projectId" :boxes="displayedBoxes" full />
+     </section>
      <section v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-selection"
       aria-label="候选选择">
       <div class="review-actions">
@@ -449,7 +452,7 @@ const diagnosticFacts=computed(()=>{
          :title="review.selectionReason(row)">
          <input type="checkbox" :aria-label="'选择 '+candidateName(row)" :checked="review.isSelected(row)"
           :disabled="!review.canSelect||!!review.selectionReason(row)" @change="toggleSelection(row,$event)">
-         <span v-if="review.selectionReason(row)">不可选</span>
+         <span v-if="review.selectionReason(row)">{{selectionReasonLabels[review.selectionReason(row)||'']||'不可选'}}</span>
          <span v-else>选择</span>
         </label>
        </div>
@@ -474,7 +477,6 @@ const diagnosticFacts=computed(()=>{
        <button :aria-pressed="!original" @click="original=false">当前候选框</button>
        <button :aria-pressed="original" @click="original=true">原始候选框</button>
       </div>
-      <MaterialPreview :key="review.item.image_id" :image="media(review.item)" :project-id="projectId" :boxes="displayedBoxes" full />
       <div class="review-actions" role="group" aria-label="单图审核">
        <el-button v-if="canEdit" type="primary" @click="editing=review.item.image_id">编辑候选</el-button>
        <el-button v-if="review.transferRange(true)" :disabled="!!editing" @click="openTransfer('single')">转负样本池</el-button>
@@ -568,11 +570,11 @@ const diagnosticFacts=computed(()=>{
   min-height: 34px; padding: 5px 8px; text-align: start;
 }
 .review-filters button:not(:disabled):hover, .review-switch button:hover { background: var(--workspace-hover); }
-.review-filters button[aria-pressed=true] { background: var(--workspace-hover); font-weight: 650; }
+.review-filters button[aria-pressed=true] { background:var(--ui-primary-soft,#eff6ff); color:var(--ui-primary-strong,#1d4ed8); font-weight:650; }
 .review-filters button:disabled { cursor: default; color: var(--workspace-muted); }
 .review-filters button span { color: var(--workspace-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
 .review-filters summary { cursor: pointer; padding: 6px 8px; font-size: 13px; color: var(--workspace-muted); }
-.review-results { border-radius: var(--workspace-radius); padding: 12px; }
+.review-results { border:1px solid var(--ui-border,#e2e8f0); border-radius: var(--workspace-radius); padding: 12px; }
 .review-switch { display: inline-flex; gap: 3px; padding: 3px; border-radius: 7px; background: var(--workspace-hover); }
 .review-switch button { padding: 3px 9px; min-height: 27px; font-size: 12px; color: var(--workspace-muted); }
 .review-switch button[aria-pressed=true] { background: white; color: var(--workspace-ink); font-weight: 650; }
@@ -605,10 +607,12 @@ const diagnosticFacts=computed(()=>{
   padding: 12px; border-inline-start: 1px solid var(--workspace-line); border-radius: var(--workspace-radius);
 }
 .review-inspector h4 { margin: 8px 0 2px; font-size: 15px; }
+.review-candidate.inspecting .review-image-link {color:var(--ui-primary-strong,#1d4ed8)}
 .review-inspector-state { display: inline-block; margin: 0 0 9px; padding: 2px 8px; border-radius: 5px; background: var(--workspace-hover); color: var(--workspace-ink); font-size: 12px; font-weight: 600; }
 .review-inspector .review-switch { margin-bottom: 6px; }
-.review-inspector :deep(.material-media) { margin-block: 0 10px; background: #edeef0; border-radius: 6px; }
 .review-inspector :deep(.media-scroll) { max-height: 50dvh; }
+.review-canvas { margin:10px 0; border:1px solid var(--ui-border,#e2e8f0); border-radius:8px; --media-fit-height:42dvh; }
+.review-canvas :deep(.media-scroll) { max-height:var(--media-fit-height); }
 .review-workspace :deep(.box-layer rect) { stroke: #444; }
 .review-workspace :deep(.box-layer text) { fill: #444; }
 .review-inspector dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 10px; }

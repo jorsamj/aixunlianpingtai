@@ -8,6 +8,8 @@ import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} fro
 import {request} from './http';
 import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
+import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-create';
+import {browseError} from '../api/model-browse';
 
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
@@ -16,6 +18,7 @@ const workspace=useWorkspace(),actorKey=workspace.actorKey;
 const selectionKey='materials.selection:'+JSON.stringify([actorKey,projectId]);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
+const aiHandoffBusy=ref(false);
 const filterKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
@@ -112,7 +115,25 @@ async function locationFor(action:string,page:string){
   if(action==='material-upload'){context.openNativeUpload?.();return}
   if(action==='material-zip'){context.openNativeZip?.();return}
   if(action==='material-manual'){openAnnotation();return}
-  if(action==='material-clean'){await router.push({name:'native-cleaning',params:{projectId}});return}
+  if(action==='material-clean'){
+    if(!current.filteredAll&&!current.selectedItems.length){await router.push({name:'native-cleaning',params:{projectId}});return}
+    const {filters:scope,resultTotal}=current;
+    const excluded=[...new Set(current.excludedItems||[])];
+    if(current.filteredAll&&(!Number.isSafeInteger(resultTotal)||excluded.length>500||['needs_review','partial'].includes(scope.annotation_state))){
+      aiHandoffError.value='当前范围无法安全交给清洗。请刷新范围或核对选择和筛选条件。';return;
+    }
+    const {label,storage_source_id,...other}=scope;
+    const filters=Object.fromEntries(Object.entries(other).filter(([,value])=>!!value.trim()));
+    const selection=current.filteredAll?{scope:'FILTERED',filters:{...filters,
+      ...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})},
+      excluded_image_ids:excluded}
+      :{scope:'SELECTED',image_ids:[...current.selectedItems]};
+    const count=current.filteredAll?resultTotal!-excluded.length:current.selectedItems.length;
+    if(count<1){aiHandoffError.value='当前选择没有可交给清洗的素材。';return}
+    await router.push({name:'native-cleaning',params:{projectId},query:{material_scope:'inherited'},
+      state:{cleanMaterialScope:{projectId,actorKey,selection,count}}});
+    return;
+  }
   if(action==='material-negative'){await router.push({name:'algorithm-negative-pool',params:{projectId}});return}
   if(action==='material-manage'){
     governanceScope.value={ids:[...current.selectedItems],filters:{...current.filters},
@@ -120,19 +141,39 @@ async function locationFor(action:string,page:string){
     governance.value=true;return;
   }
   if(action==='material-ai'){
-    if(!actorKey||workspace.actorKey!==actorKey)return;
+    if(!actorKey||workspace.actorKey!==actorKey||aiHandoffBusy.value)return;
     aiHandoffError.value='';
-    if(current.filteredAll&&current.excludedItems?.length){
-      aiHandoffError.value='当前筛选范围含手动排除项。请在素材库改用逐项选择，或清除选择后在 AI 预标注中重新确认范围。';
-      return;
-    }
-    const imageIds=[...current.selectedItems];
+    const snapshot=current,imageIds=[...snapshot.selectedItems];
     if(imageIds.length>50000){aiHandoffError.value='一次最多继承 50000 张已选素材，请缩小已选范围。';return}
+    aiHandoffBusy.value=true;
     try{
+      const scope=snapshot.filters;
+      let frozen:{selection_ref:string;count:number}|undefined;
+      const exclusions=[...new Set(snapshot.excludedItems||[])];
+      if(snapshot.filteredAll){
+        if(scope.storage_source_id||scope.source_batch_id||scope.quality_status||scope.created_from||scope.created_to||scope.dataset_id
+          ||scope.annotation_state==='needs_review')
+          throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
+        if(!Number.isSafeInteger(snapshot.resultTotal)||exclusions.length>10000)
+          throw new Error('请刷新素材范围后重新核对；AI 冻结范围最多支持 10000 张排除项。');
+        const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:scope.label.trim()?[scope.label.trim()]:[],
+          annotation_state:scope.annotation_state||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
+        if(prepared.count!==snapshot.resultTotal||!Number.isSafeInteger(prepared.repository_revision))
+          throw new Error('无法核对筛选范围及版本，请刷新并重新确认。');
+        // The existing freezer unions the current filter after reading prior exclusions.
+        // Bind exclusions in the summary and task input, after freezing the base set.
+        const summary=await summarizeAiMaterials(projectId,{image_ids:[],previous_ref:prepared.selection_ref,excluded_image_ids:exclusions},controller.signal);
+        if(summary.count!==prepared.count-exclusions.length||summary.repository_revision!==prepared.repository_revision)
+          throw new Error('筛选范围或排除项已变化，请刷新并重新核对。');
+        frozen={selection_ref:prepared.selection_ref,count:prepared.count};
+      }
+      if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
+        throw new Error('当前素材范围已变化，请重新进入。');
       await router.push({name:'ai-create',params:{projectId},
-        query:{...current.filters,material_scope:imageIds.length?'selected':'filters'},
-        state:imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds}}:undefined});
-    }catch{aiHandoffError.value='无法带入已选素材，请保留当前选择并重试。'}
+        query:{...scope,material_scope:frozen?'frozen':imageIds.length?'selected':'filters'},
+        state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}}:undefined});
+    }catch(cause){if(!controller.signal.aborted)aiHandoffError.value=browseError(cause)}
+    finally{aiHandoffBusy.value=false}
     return;
   }
   if(page==='标签管理'){void router.push({name:'labels',params:{projectId}});return}
@@ -160,7 +201,7 @@ const secondaryActions=[
     <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
         <div class="material-action-group">
-          <el-button v-for="[label,action,page] in primaryActions" :key="label" :type="action==='material-upload'?'primary':'default'" @click="locationFor(action,page)">{{label}}</el-button>
+          <el-button v-for="[label,action,page] in primaryActions" :key="label" :type="action==='material-upload'?'primary':'default'" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
           <el-button @click="openDatasets">数据集目录</el-button>
         </div>
         <div class="material-action-group material-action-utilities">

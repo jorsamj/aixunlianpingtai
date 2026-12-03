@@ -15,7 +15,7 @@ export interface AiEditorSnapshot {
   width: number;
   height: number;
   boxes: AiEditorBox[];
-  labels: {code: string; display_name?: string; name?: string}[];
+  labels: {code: string; display_name?: string; name?: string; color?:string; shortcut?:string}[];
   activeBox: number | null;
   labelCode: string;
   filterCode?: string;

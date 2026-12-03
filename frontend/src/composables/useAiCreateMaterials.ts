@@ -5,14 +5,15 @@ import {aiMaterialMembership,freezeAiMaterials,type SelectionInput} from '../api
 import {useReadScope} from './useReadScope';
 import {request} from '../app/http';
 
-export function useAiCreateMaterials(projectId:string,controller:AbortController,initial:MaterialFilters,initialIds:string[]){
+export function useAiCreateMaterials(projectId:string,controller:AbortController,initial:MaterialFilters,initialIds:string[],
+  inherited?:{frozen:{selection_ref:string;count:number};exclusions:string[]}){
   const reads=useReadScope(controller);
   const api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
   const page=shallowRef<MaterialPage>();
   const filters=shallowRef(initial);
   const members=shallowRef(new Set<string>());
-  const selected=shallowRef(new Set(initialIds)),excluded=shallowRef(new Set<string>());
-  const frozen=shallowRef<{selection_ref:string;count:number}>();
+  const selected=shallowRef(new Set(initialIds)),excluded=shallowRef(new Set(inherited?.exclusions));
+  const frozen=shallowRef<{selection_ref:string;count:number}|undefined>(inherited?.frozen);
   const busy=computed(()=>!!(reads.busy.page||reads.busy.freeze));
   const count=computed(()=>(frozen.value?.count??0)-excluded.value.size+selected.value.size);
   const canFreeze=computed(()=>{
@@ -66,12 +67,12 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
     await reads.run('freeze',async signal=>{
       const result=await freezeAiMaterials(projectId,{
         query:scope.query,labels:scope.label?[scope.label]:[],annotation_state:scope.annotation_state||null,
-      },input(),signal);
+      },{...input(),excluded_image_ids:[]},signal);
       const matched=await aiMaterialMembership(projectId,result.selection_ref,page.value?.items.map(row=>row.id)||[],signal);
       return {result,matched};
     },({result,matched})=>{
       frozen.value=result;
-      selected.value=new Set();excluded.value=new Set();members.value=new Set(matched);
+      selected.value=new Set();members.value=new Set(matched);
     });
   }
   return {page,frozen,excluded,busy,error,count,canFreeze,isSelected,setSelected,selectPage,clear,input,freeze,load};

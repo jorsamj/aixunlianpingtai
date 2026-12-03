@@ -186,7 +186,7 @@ export async function createAnnotoriousEditor(options) {
     else if(command&&key==='y')options.onRedo?.();
     else if(!command&&(key==='delete'||key==='backspace'))deleteSelected();
     else if(!command&&key==='h')api.setVisibility(!visible);
-    else if(!command&&/^[1-9]$/.test(key)){const choice=labels()[Number(key)-1];if(choice){labelOverride=choice;options.onChooseLabel?.(choice);project();}}
+    else if(!command&&/^[1-9]$/.test(key)){const choice=options.shortcutLabel?options.shortcutLabel(key):labels()[Number(key)-1];if(choice){labelOverride=choice;options.onChooseLabel?.(choice);project();}}
     else if(!command&&(key==='arrowleft'||key==='arrowright'))options.onNavigate?.(key==='arrowleft'?-1:1);
     else handled=false;
     if(handled){event.preventDefault();event.stopImmediatePropagation();}

@@ -9,17 +9,24 @@ import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
+import type {MaterialBatchSelection} from '../api/material-batches';
 import {cleanScopeRequest,cleanTaskView} from '../../../static/modules/cleaning.js';
 
 const route=useRoute(), projectId=String(route.params.projectId);
 const actor=useWorkspace().actorKey;
+const inheritedRequested=route.query.material_scope==='inherited';
+const incoming=history.state?.cleanMaterialScope;
+const inherited: {selection:MaterialBatchSelection;count:number}|undefined=
+  inheritedRequested&&actor&&incoming?.actorKey===actor&&incoming?.projectId===projectId
+  &&Number.isSafeInteger(incoming.count)&&incoming.count>0
+  &&['FILTERED','SELECTED'].includes(incoming.selection?.scope)?incoming:undefined;
 const lifetime=new AbortController(), api=cleaningApi(projectId,lifetime.signal);
 const materials=materialsApi({projectId,get:request,signal:lifetime.signal,memory:{}});
 const rows=ref<CleaningTask[]>([]), selected=ref(String(route.query.task_id||'')), detail=ref<CleaningResult|null>(null);
 const failure=ref<MaterialBatchTask>();
 const removalReceipt=ref<MaterialBatchTask>();
 const task=computed(()=>rows.value.find(row=>row.id===selected.value));
-const form=ref(false), error=ref(''), notice=ref(''), busy=ref(false), refreshing=ref(false), checking=ref(false);
+const form=ref(!!inherited), error=ref(''), notice=ref(''), busy=ref(false), refreshing=ref(false), checking=ref(false);
 const uncertain=ref(false), confirmationUnknown=ref('');
 const createKey='clean-create:'+JSON.stringify([actor,projectId]);
 const keepKey=(id:string)=>'clean-confirm:'+JSON.stringify([actor,projectId,id]);
@@ -93,6 +100,8 @@ const taskBreakdown=computed(()=>{
 const reportError=(cause:unknown)=>{if(!lifetime.signal.aborted)error.value=browseError(cause)};
 
 function selection(repositoryRevision?:number){
+  if(inherited)return {selection_mode:'selected',clean_scope:'all',image_ids:[],
+    selection_spec:{...inherited.selection,...(repositoryRevision!==undefined?{repository_revision:repositoryRevision}:{})}};
   const result=cleanScopeRequest(scope.value,imageIds.value,{labels:labelCodes.value,annotationState:annotation.value,
     filters:{...(scope.value==='selected'&&filtered.value?{query:appliedQuery.value}:{}),...(scope.value==='selected'&&datasetId.value?{dataset_id:datasetId.value}:{})},
     selectionMode:filtered.value?'filtered':'explicit',excludedIds:excludedIds.value});
@@ -104,7 +113,7 @@ async function preflight(){
   runtime.value=null;
   checking.value=false;
   if(!form.value)return;
-  if(scope.value==='selected'&&!filtered.value&&!imageIds.value.length)return;
+  if((inheritedRequested&&!inherited)||(!inherited&&scope.value==='selected'&&!filtered.value&&!imageIds.value.length))return;
   checking.value=true;
   try{
     const hasLabels=scope.value!=='labels'||labelCodes.value.length>0;
@@ -112,6 +121,10 @@ async function preflight(){
     if(generation===checkGeneration){
       if(result.label_counts)labelChoices.value=result.label_counts;
       if(!hasLabels)return;
+      if(inherited&&(result.selected_count!==inherited.count||!Number.isSafeInteger(result.repository_revision))){
+        error.value='继承范围与服务端当前范围不一致，请返回素材库刷新后重新核对。';
+        return;
+      }
       runtime.value=result;
       if(!result.agent_available)execution.value='local';
       if(!result.eligible_nodes?.some(row=>row.node_id===node.value))node.value=result.eligible_nodes?.[0]?.node_id||'';
@@ -377,18 +390,19 @@ watch([scope,annotation],()=>{clearFilteredSelection();if(scope.value==='selecte
 watch([form,scope,annotation,labelCodes,imageIds,filtered,excludedIds,datasetId],()=>void preflight());
 watch([resultFilter,issueFilter],()=>{if(task.value&&detail.value?.task.id===task.value.id)void loadResult(task.value,1)});
 watch(resultTab,value=>{if(value==='annotation'&&!audit.value)void loadAudit(1)});
-onMounted(()=>{void refresh();void deletion.recover()});
+onMounted(()=>{void refresh();void deletion.recover();if(inherited)void preflight()});
 onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 </script>
 
 <template>
-  <main class="cleaning">
-    <header class="cleaning-head"><h2>自动清洗</h2><div>
+  <section class="cleaning" aria-label="素材清洗任务">
+    <header class="cleaning-head"><div>
       <router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
       <el-button @click="refresh" :loading="refreshing">刷新任务</el-button>
-      <el-button type="primary" @click="form=true">创建自动清洗任务</el-button>
-      <el-button tag="a" :href="legacy">原清洗创建</el-button>
+      <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
+      <el-button tag="a" :href="legacy">完整清洗工作台</el-button>
     </div></header>
+    <el-alert v-if="inheritedRequested&&!inherited" title="无法核对素材库交接范围，请返回素材库重新进入。" type="warning" :closable="false"/>
     <el-alert v-if="error" :title="error" type="error" @close="error=''" />
     <el-alert v-if="notice" :title="notice" type="success" @close="notice=''" />
     <el-alert v-if="uncertain" title="上次创建结果待确认。请刷新并核对已有任务。" type="warning" :closable="false">
@@ -422,7 +436,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       <template v-if="detail?.task.id===task.id">
         <el-tabs v-model="resultTab">
           <el-tab-pane label="图片质量" name="image">
-            <p>扫描 {{detail.result.scanned}} 张 · 建议剔除 {{detail.result.suggested}} 张 · 扫描失败 {{detail.result.failed}} 张</p>
+            <dl class="cleaning-result-summary"><div><dt>已扫描</dt><dd>{{detail.result.scanned}} 张</dd></div><div><dt>建议剔除</dt><dd>{{detail.result.suggested}} 张</dd></div><div><dt>扫描失败</dt><dd>{{detail.result.failed}} 张</dd></div></dl>
             <div class="cleaning-controls">
               <el-select v-model="resultFilter" aria-label="复核范围"><el-option label="全部复核项" value="all"/><el-option label="建议剔除" value="suggested"/><el-option label="扫描失败" value="failed"/></el-select>
               <el-select v-model="issueFilter" aria-label="问题类型"><el-option label="全部问题" value=""/><el-option v-for="[key,label] in detail.result.issue_options" :key="key" :label="label" :value="key"/></el-select>
@@ -507,7 +521,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
     <el-dialog v-model="form" title="创建自动清洗任务" width="min(850px, 95vw)" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
       <p>先确认扫描范围。图片删除需要单独确认。</p>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <fieldset :disabled="busy">
+      <fieldset v-if="inherited" class="cleaning-inherited">
+        <legend>从素材库继承的范围</legend>
+        <p>{{inherited.selection.scope==='FILTERED'?'当前筛选范围':'逐项选择'}} · 预计 {{inherited.count}} 张<template v-if="inherited.selection.excluded_image_ids?.length"> · 排除 {{inherited.selection.excluded_image_ids.length}} 张</template></p>
+        <p role="status">{{checking?'正在核对范围':runtime?`服务端预检 ${runtime.selected_count} 张`:'范围待核对'}}</p>
+      </fieldset>
+      <fieldset v-else :disabled="busy">
         <legend>主要范围</legend>
         <el-radio-group v-model="scope"><el-radio value="all">全部图片</el-radio><el-radio value="selected">选定图片</el-radio><el-radio value="labels">选定标签</el-radio></el-radio-group>
         <div v-if="scope==='selected'">
@@ -545,9 +564,10 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       </fieldset>
       <template #footer><el-button :disabled="busy" @click="form=false">取消</el-button><el-button type="primary" :disabled="checking||!runtime?.selected_count||uncertain" :loading="busy" @click="submit">开始清洗</el-button></template>
     </el-dialog>
-  </main>
+  </section>
 </template>
 
 <style scoped>
 .cleaning{display:grid;gap:16px}.cleaning-head,.cleaning-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.cleaning-head{justify-content:space-between}.cleaning-head a{font-size:13px}.cleaning-controls>*{max-width:260px}.cleaning-summary{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0;font-size:12px;color:var(--workspace-muted,#52525b)}.cleaning-summary span{white-space:nowrap}.cleaning-section{border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px;padding:16px}.cleaning-section .el-progress{margin:12px 0}.cleaning-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 14px}.cleaning fieldset{border:1px solid var(--workspace-line,#e4e4e7);border-radius:6px;padding:10px 14px;margin:10px 0;min-width:0}.cleaning-heatmap{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;max-width:250px;text-align:center}.cleaning-heatmap span{padding:4px}
+.cleaning-result-summary{display:flex;flex-wrap:wrap;gap:10px}.cleaning-result-summary>div{min-width:105px;padding:8px 12px;border:1px solid var(--ui-border,#e2e8f0);border-radius:6px;background:var(--workspace-surface)}.cleaning-result-summary dd{margin:3px 0 0;font-weight:650}.cleaning-result-summary dt{font-size:12px;color:var(--workspace-muted)}.cleaning fieldset.cleaning-inherited{background:var(--ui-primary-soft,#eff6ff);border-color:var(--ui-primary,#2563eb)}
 </style>

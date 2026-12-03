@@ -122,7 +122,7 @@ onBeforeUnmount(()=>signal.abort());
     <el-radio value="FILTERED" :disabled="!filteredAvailable">全部筛选结果<template v-if="filterExclusions?.length">（排除 {{filterExclusions.length}} 张）</template></el-radio>
    </el-radio-group></el-form-item>
    <template v-if="operation==='ready'">
-    <p v-if="filterExclusions?.length">确认无需清洗暂不支持筛选排除项。请改用逐项选择，或返回素材库清除筛选范围后重新确认。</p>
+    <p v-if="filterExclusions?.length">确认无需清洗暂不支持筛选排除项。当前范围仍可用于调整用途或素材清洗。</p>
     <p v-else-if="scope==='SELECTED'">本次操作范围为已选 {{total}} 张。</p>
     <p v-if="estimate" role="status">服务端预检 {{estimate.count}} 张。</p>
     <el-button :disabled="scope==='SELECTED'?!total:!filteredAvailable" @click="preflight">预检范围</el-button>

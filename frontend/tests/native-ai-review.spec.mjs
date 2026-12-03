@@ -70,7 +70,9 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   await page.getByRole('button',{name:'候选 0.jpg'}).click();
   const inspector=page.getByRole('complementary',{name:'当前图片检查'});
   await expect(inspector.getByText('草稿版本 2')).toBeVisible();
-  await expect(inspector.locator('svg rect')).toHaveCount(1);
+  const canvas=page.getByRole('region',{name:'当前候选图像'});
+  await expect(canvas.locator('svg rect')).toHaveCount(1);
+  await expect(inspector.locator('img')).toHaveCount(0);
   await inspector.getByRole('button',{name:'原始候选框'}).click();
   await expect(inspector.getByRole('list',{name:'候选框'})).toContainText('original');
   await inspector.getByRole('button',{name:'关闭检查'}).click();
@@ -102,7 +104,7 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   expect(reads.filter(([operation])=>operation==='diagnostics')).toHaveLength(1);
   expect(writes).toEqual([]);
   await page.getByRole('button',{name:'关闭检查'}).click();
-  const legacy=page.getByRole('link',{name:'返回原工作台'});
+  const legacy=page.getByRole('link',{name:'完整审核工作台'});
   const destination=new URL(await legacy.getAttribute('href'),page.url());
   expect(destination.pathname).toBe('/');
   expect(destination.searchParams.get('project_id')).toBe(project.id);

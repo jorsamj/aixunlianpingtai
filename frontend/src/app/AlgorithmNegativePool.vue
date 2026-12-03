@@ -67,8 +67,9 @@ onBeforeUnmount(()=>controller.abort());
 </script>
 
 <template>
+ <nav class="material-pool-controls" aria-label="负样本池导航"><router-link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</router-link></nav>
  <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryLoading" :read-error="categoryError"
   @refresh="loadCategories"/>
  <el-alert v-if="categoryError" :title="`分类读取失败：${categoryError}`" type="warning" :closable="false"/>
- <NegativePool :context="context" :pool-categories="categories"/>
+ <NegativePool standalone :context="context" :pool-categories="categories"/>
 </template>

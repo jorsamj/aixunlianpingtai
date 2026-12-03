@@ -125,7 +125,7 @@ export async function getReviewDiagnostics(scope:ReviewAddress, id:string, signa
   return result;
 }
 
-export interface ReviewLabel {code:string;class_id:number;display_name?:string}
+export interface ReviewLabel {code:string;class_id:number;display_name?:string;color?:string;hotkey?:string}
 export interface CandidateDraft {
   boxes:AiEditorBox[];revision:number;request_id:string;source_content_sha256?:string;
 }

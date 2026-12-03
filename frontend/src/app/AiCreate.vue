@@ -38,11 +38,18 @@ const batch=ref(typeof route.query.zip_batch==='string'&&/^[0-9a-f]{10}$/.test(r
 const filters=reactive({...materialFilters});
 const inherited=history.state?.aiCreateSelection;
 const fromSelected=route.query.material_scope==='selected';
-const initialIds:string[]=fromSelected&&actorKey&&inherited?.actorKey===actorKey&&inherited?.projectId===projectId
+const fromFrozen=route.query.material_scope==='frozen';
+const scopeOwned=!!actorKey&&inherited?.actorKey===actorKey&&inherited?.projectId===projectId;
+const initialIds:string[]=fromSelected&&scopeOwned
   &&Array.isArray(inherited.imageIds)&&inherited.imageIds.length<=50000
   &&inherited.imageIds.every((id:unknown)=>typeof id==='string'&&!!id)?inherited.imageIds:[];
-const handoffMissing=ref(fromSelected&&!initialIds.length);
-const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds);
+const restored=fromFrozen&&scopeOwned&&typeof inherited.frozen?.selection_ref==='string'&&inherited.frozen.selection_ref
+  &&Number.isSafeInteger(inherited.frozen.count)&&Array.isArray(inherited.exclusions)&&inherited.exclusions.length<=10000
+  &&new Set(inherited.exclusions).size===inherited.exclusions.length&&inherited.frozen.count>inherited.exclusions.length
+  &&inherited.exclusions.every((id:unknown)=>typeof id==='string'&&!!id)
+  ?{frozen:inherited.frozen,exclusions:inherited.exclusions}:undefined;
+const handoffMissing=ref((fromSelected&&!initialIds.length)||(fromFrozen&&!restored));
+const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,restored);
 const {page,busy:scopeBusy,count,canFreeze,frozen,excluded,error:scopeError}=materials;
 const referenceIds=shallowRef(new Set<string>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
 const trialOpen=ref(false),trialRoot=ref<HTMLElement>(),trialError=ref('');
@@ -71,6 +78,7 @@ const configLocked=computed(()=>submitting.value||recovering.value||!!pending.va
   ||!actorKey||workspace.actorKey!==actorKey);
 const confirmed=shallowRef<AiCreateBody>();
 const scopeCount=ref<number>();
+const scopeRevision=ref<number>();
 const stateCounts=shallowRef<Record<string,number>>();
 const editable=computed(()=>!!selectedModel.value&&configured.labels.length>0&&configured.labels.length<=100
   &&configured.labels.every(code=>labels.value.some(label=>label.code===code))
@@ -198,7 +206,7 @@ async function prepare(){
     await reads.run('summary',signal=>summarizeAiMaterials(projectId,selection,signal),summary=>{
       if(JSON.stringify(build())!==JSON.stringify(body)||summary.count!==count.value||summary.count<1)
         throw new Error('配置或素材范围已变化，请重新核对。');
-      scopeCount.value=summary.count;stateCounts.value=summary.state_counts;confirmed.value=body;step.value=3;
+      scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;confirmed.value=body;step.value=3;
     });
   }catch(cause){error.value=browseError(cause)}
 }
@@ -214,6 +222,12 @@ async function create(){
     await verifyActor();
     const current=build();
     if(JSON.stringify(current)!==JSON.stringify(confirmed.value))throw new Error('配置已变化，请重新核对。');
+    if(current.selection_ref){
+      const checked=await summarizeAiMaterials(projectId,materials.input(),controller.signal);
+      if(checked.count!==scopeCount.value||checked.repository_revision!==scopeRevision.value){
+        confirmed.value=undefined;throw new Error('素材已变化，请重新核对范围。');
+      }
+    }
     id='ai-'+Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
     await withJournalLock(()=>{
       if(controller.signal.aborted)throw new Error('当前页面已退出，请重新核对。');
@@ -288,10 +302,11 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
 </script>
 
 <template>
-  <AiAnnotationCreate :context="context">
+  <AiAnnotationCreate standalone :context="context">
     <template #materials>
       <el-alert v-if="handoffMissing" title="无法读取原已选范围，请返回素材库重新进入。" type="warning" :closable="false"/>
       <p v-else-if="fromSelected">已从素材库带入 {{ initialIds.length }} 张已选素材。筛选只改变浏览范围。</p>
+      <p v-else-if="fromFrozen&&frozen">已继承素材库冻结范围及排除项。查询只改变浏览范围。</p>
       <p v-else-if="route.query.material_scope==='filters'">已带入素材库筛选条件，请选择本次任务素材。</p>
       <p v-if="count||excluded.size||frozen" class="create-scope-summary" role="status">
         已选 {{count}} 张<template v-if="frozen">（冻结引用 {{frozen.count}} 张）</template><template v-if="excluded.size"> · 手动排除 {{excluded.size}} 张</template><template v-if="page"> · 当前页 {{page.items.length}} / 共 {{page.total}} 张</template>
@@ -316,8 +331,8 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
         <el-button :disabled="configLocked||scopeBusy||!count&&!frozen" @click="materials.clear">清除选择</el-button>
       </div>
       <div class="material-choice">
-        <article v-for="item in page?.items" :key="item.id">
-          <MaterialPreview :image="item" :project-id="projectId" :show-boxes="false"/>
+        <article v-for="item in page?.items" :key="item.id" :class="{chosen:materials.isSelected(item.id)}">
+          <MaterialPreview framed :image="item" :project-id="projectId" :show-boxes="false"/>
           <el-checkbox :model-value="materials.isSelected(item.id)" :disabled="configLocked||scopeBusy||!!batch"
             @change="(value:unknown)=>materials.setSelected(item.id,value===true)">{{ item.filename }}</el-checkbox>
           <el-button link :disabled="configLocked||scopeBusy||(!batch&&!materials.isSelected(item.id))" @click="previewId=item.id;step=2">试跑此图</el-button>
@@ -325,7 +340,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
             @click="toggleReference(item.id)">{{ referenceIds.has(item.id)?'移除参考':'设为参考' }}</el-button>
         </article>
       </div>
-      <p v-if="!dedicated && referenceIds.size" role="status">参考素材只记录在任务配置中，当前模型接口不会读取这些图片。</p>
+      <p v-if="!dedicated && referenceIds.size" class="reference-note" role="status">参考素材只记录在任务配置中，当前模型接口不会读取这些图片。</p>
       <div v-if="page" class="create-actions"><el-button :disabled="configLocked||scopeBusy||page.page<=1" @click="materials.load(page.page-1)">上一页</el-button>
         <span>第 {{ page.page }} 页 / {{ page.total_pages }} 页</span>
         <el-button :disabled="configLocked||scopeBusy||!page.has_next" @click="materials.load(page.page+1)">下一页</el-button></div>
@@ -401,4 +416,6 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
 .rendered-prompt{max-height:240px;overflow:auto;white-space:pre-wrap}.advanced-prompt{margin-top:16px}.advanced-prompt label{margin-top:10px}
 .advanced-trial{max-height:70vh;overflow:auto}.advanced-trial :deep(.row){display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .advanced-trial :deep(.btn){background:#fff;border:1px solid #d4d4d4;border-radius:5px;color:#252525;padding:5px 9px;cursor:pointer}
+.material-choice article.chosen{border-color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff)}
+.reference-note{font-size:13px;color:var(--ui-text-secondary,#475569)}
 </style>

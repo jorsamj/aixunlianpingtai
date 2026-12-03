@@ -13,7 +13,7 @@ import {useWorkspace} from './main';
 const props=defineProps<{projectId:string;imageId:string;labels:ReviewLabel[];hasNext:boolean}>();
 const emit=defineEmits<{back:[];navigate:[delta:number];settled:[imageId:string,advance:boolean]}>();
 const controller=new AbortController();
-const actorKey=useWorkspace().actorKey;
+const workspace=useWorkspace(),actorKey=workspace.actorKey;
 const draftKey=actorKey?'formal-annotation-draft:'+JSON.stringify([actorKey,props.projectId,props.imageId]):'';
 const row=shallowRef<Awaited<ReturnType<typeof readFormalAnnotation>>>();
 const boxes=shallowRef<AiEditorBox[]>([]),baseline=shallowRef<AiEditorBox[]>([]);
@@ -27,7 +27,17 @@ const active=ref<string|null>(null),selectedLabel=ref(props.labels[0]?.code||'')
 const view=ref({mode:'draw',visible:true,scale:1});
 const dirty=computed(()=>JSON.stringify(boxes.value)!==JSON.stringify(baseline.value)||reviewed.value.length>0);
 const usable=computed(()=>!!row.value&&row.value.image.source_available!==false&&/^[0-9a-f]{64}$/.test(row.value.image.content_sha256||''));
-const locked=computed(()=>busy.value||saving.value||!!pending.value||conflict.value||!usable.value);
+const sameActor=computed(()=>!!actorKey&&workspace.actorKey===actorKey);
+const locked=computed(()=>!sameActor.value||busy.value||saving.value||!!pending.value||conflict.value||!usable.value);
+const shortcuts=computed(()=>{
+  const keys=new Map<string,ReviewLabel>();
+  for(const label of props.labels)if(/^[1-9]$/.test(label.hotkey||'')&&!keys.has(label.hotkey!))keys.set(label.hotkey!,label);
+  props.labels.slice(0,9).forEach((label,index)=>{
+    const key=String(index+1);
+    if(!label.hotkey&&!keys.has(key))keys.set(key,label);
+  });
+  return keys;
+});
 const history:AiEditorBox[][]=[],redo:AiEditorBox[][]=[];
 type Kernel=Awaited<ReturnType<typeof createAnnotoriousEditor>>;
 let kernel:Kernel|undefined,mountController:AbortController|undefined,geometryError=false;
@@ -71,7 +81,7 @@ function mayLeave(){
 }
 function rememberDraft(){
   const current=row.value;
-  if(!draftKey||!current)return;
+  if(!sameActor.value||!draftKey||!current)return;
   try{
     const packet=inFlight||pending.value;
     if(!dirty.value&&!packet){sessionStorage.removeItem(draftKey);return}
@@ -82,7 +92,7 @@ function rememberDraft(){
   }catch{draftMessage.value='浏览器无法保留草稿，离开前请先保存。'}
 }
 function restoreDraft(current:NonNullable<typeof row.value>){
-  if(!draftKey)return;
+  if(!sameActor.value||!draftKey)return;
   try{
     const draft=JSON.parse(sessionStorage.getItem(draftKey)||'null') as LocalDraft|null;
     if(!draft)return;
@@ -92,12 +102,15 @@ function restoreDraft(current:NonNullable<typeof row.value>){
     const packet=draft.pending;
     if(packet&&packet.payload.expected_version===draft.version&&packet.payload.source_content_sha256===draft.sha){
       pending.value=packet;
-      boxes.value=draft.boxes;
+      if(draft.version===current.annotation.version)boxes.value=draft.boxes;
       reviewed.value=draft.reviewed.filter(code=>props.labels.some(item=>item.code===code));
       draftMessage.value='已恢复待核对请求，请确认原保存结果。';return;
     }
     if(draft.version!==current.annotation.version){
       draftMessage.value='正式版本已更新。旧草稿未应用，请核对当前标注。';return;
+    }
+    if(draft.boxes.some(box=>!props.labels.some(item=>item.code===box.label&&(box.class_id==null||String(item.class_id)===String(box.class_id))))){
+      draftMessage.value='标签已变更。旧草稿未应用，请核对当前正式标注。';return;
     }
     boxes.value=draft.boxes;
     reviewed.value=draft.reviewed.filter(code=>props.labels.some(item=>item.code===code));
@@ -118,7 +131,7 @@ async function load(restore=false){
 }
 async function verify(){
   const packet=pending.value;
-  if(!packet||busy.value||saving.value)return;
+  if(!sameActor.value||!packet||busy.value||saving.value)return;
   busy.value=true;error.value='';
   try{
     const fresh=await readFormalAnnotation(props.projectId,props.imageId,controller.signal);
@@ -128,8 +141,7 @@ async function verify(){
       conflict.value=true;throw new Error('原图代际已变化，请重新载入核对');
     }
     if(annotation.version===packet.payload.expected_version){
-      notice.value='当前版本未变化。请核对保留的修改，再决定是否保存。';
-      pending.value=undefined;
+      notice.value='尚未读到原保存回执。请稍后再核对，或放弃待核修改。';
       draftMessage.value='';
       return;
     }
@@ -186,6 +198,7 @@ const context:AiEditorContext={
       isActive:()=>!controller.signal.aborted,onCommit:setBoxes,onSelect:id=>{active.value=id},
       onSave:()=>void save(),onNavigate:delta=>emit('navigate',delta),onUndo:undo,onRedo:redoEdit,
       onChooseLabel:item=>chooseLabel(item.code),onError:cause=>{geometryError=true;error.value=browseError(cause)},
+      shortcutLabel:key=>shortcuts.value.get(key),
       onViewportChange:({scale})=>{view.value.scale=scale},onModeChange:mode=>{view.value.mode=mode},
       onVisibilityChange:visible=>{view.value.visible=visible},
     });
@@ -211,7 +224,8 @@ const snapshot=computed<AiEditorSnapshot|undefined>(()=>{
   const image=current.image,index=boxes.value.findIndex(box=>String(box.id)===active.value);
   return {imageId:props.imageId,filename:(image.filename||props.imageId).replaceAll('\\','/').split('/').at(-1)||props.imageId,
     url:`/api/v61/projects/${encodeURIComponent(props.projectId)}/materials/${encodeURIComponent(props.imageId)}/content?expected_sha256=${encodeURIComponent(image.content_sha256||'')}`,
-    width:image.width||0,height:image.height||0,boxes:boxes.value,labels:props.labels,activeBox:index<0?null:index,
+    width:image.width||0,height:image.height||0,boxes:boxes.value,
+    labels:props.labels.map(item=>({...item,shortcut:[...shortcuts.value].find(([,label])=>label.code===item.code)?.[0]})),activeBox:index<0?null:index,
     labelCode:selectedLabel.value,filterCode:filter.value,dirty:dirty.value,saving:saving.value,
     pending:locked.value,view:view.value,revision:current.annotation.version};
 });
@@ -243,6 +257,7 @@ defineExpose({mayLeave});
           <el-option v-for="item in labels" :key="item.code" :label="item.display_name||item.code" :value="item.code"/>
         </el-select>
         <el-button v-if="pending&&!conflict" :loading="busy" @click="verify">核对保存结果</el-button>
+        <el-button v-if="pending&&!conflict&&notice" :disabled="busy" @click="context.actions.reload()">放弃待核修改</el-button>
         <el-button v-if="dirty&&!pending&&!error&&!conflict" :disabled="locked" @click="context.actions.reload()">放弃草稿</el-button>
         <el-button v-if="conflict||error" :disabled="saving||busy" @click="context.actions.reload()">重新载入</el-button>
         <el-button :disabled="locked||!ready" @click="save()">保存标注</el-button>

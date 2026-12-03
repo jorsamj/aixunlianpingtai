@@ -10,6 +10,8 @@ test('native material library keeps scoped browsing, selection and original work
   const written:Record<string,unknown>[]=[];
   const originalBox={id:'existing',class_id:1,label:'person',x1:2,y1:2,x2:6,y2:6,source:'manual'};
   let formal={version:3,annotation_state:'annotated',annotation_scope:['person'],boxes:[originalBox]};
+  const beforeWrite=formal;
+  let receiptVisible=false;
   let releaseSlow!:()=>void,notifySlow!:()=>void;
   const slowGate=new Promise<void>(done=>{releaseSlow=done});
   const slowStarted=new Promise<void>(done=>{notifySlow=done});
@@ -68,7 +70,7 @@ test('native material library keeps scoped browsing, selection and original work
         return route.abort('failed');
       }
       if(!url.searchParams.has('reader_view'))return route.fulfill({json:{ok:true,image:row(id),
-        annotation:id==='p2'?formal:{version:0,boxes:[],annotation_state:'unannotated',annotation_scope:[]}}});
+        annotation:id==='p2'?(receiptVisible?formal:beforeWrite):{version:0,boxes:[],annotation_state:'unannotated',annotation_scope:[]}}});
       expect(url.searchParams.get('reader_view')).toBe('true');
       return route.fulfill({json:{ok:true,project_id:id==='foreign'?'q':project,image:row(id),annotation:{boxes:row(id).annotation_preview,annotation_state:'annotated'},boxes_total:1}});
     }
@@ -106,7 +108,7 @@ test('native material library keeps scoped browsing, selection and original work
   await page.getByRole('button',{name:'详情',exact:true}).click();
   const drawer=page.getByRole('dialog',{name:'素材详情'});
   await expect(drawer.getByRole('heading',{name:'p2.png'})).toBeVisible();
-  await expect(drawer.getByRole('img',{name:'p2.png'})).toHaveAttribute('src','/api/v61/projects/p/materials/p2/content');
+  await expect(drawer.getByRole('img',{name:'p2.png'})).toHaveAttribute('src','/api/v61/projects/p/materials/p2/content?expected_sha256='+sha);
   await expect(drawer.locator('svg rect')).toHaveCount(1);
   await drawer.getByRole('button',{name:'读取历史使用记录'}).click();
   await expect(drawer.getByText('frozen-task')).toBeVisible();
@@ -140,6 +142,11 @@ test('native material library keeps scoped browsing, selection and original work
   await editor.getByLabel('显示类别').selectOption('smoke');
   await editor.getByRole('button',{name:'保存标注',exact:true}).click();
   await expect(editor.getByRole('button',{name:'核对保存结果'})).toBeVisible();
+  await editor.getByRole('button',{name:'核对保存结果'}).click();
+  await expect(editor.getByText(/尚未读到原保存回执/)).toBeVisible();
+  await expect(editor.getByRole('button',{name:'保存标注',exact:true})).toBeDisabled();
+  expect(written).toHaveLength(1);
+  receiptVisible=true;
   await editor.getByRole('button',{name:'核对保存结果'}).click();
   await expect(editor.getByRole('heading',{name:'现场照片.png'})).toBeVisible();
   expect(written).toHaveLength(1);

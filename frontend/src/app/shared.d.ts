@@ -82,6 +82,7 @@ declare module '*static/modules/annotorious-editor.js' {
     signal:AbortSignal;getBoxes():AiEditorBox[];getLabels():ReviewLabel[];getLabel():ReviewLabel|null;
     isActive():boolean;onCommit(boxes:AiEditorBox[]):void;onSelect(id:string|null):void;
     onSave():void;onNavigate?(delta:number):void;onUndo():void;onRedo():void;onChooseLabel(label:ReviewLabel):void;
+    shortcutLabel?(key:string):ReviewLabel|undefined;
     onError(error:unknown):void;onViewportChange(view:{scale:number}):void;
     onModeChange(mode:string):void;onVisibilityChange(visible:boolean):void;
   }

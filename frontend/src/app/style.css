@@ -263,3 +263,8 @@ button, a { touch-action: manipulation; }
   .sidebar .collapse-control { display: none; }
   .sidebar nav .demo-link, .sidebar nav .sidebar-control { flex: 0 0 145px; align-self: end; }
 }
+
+.material-pool-controls{padding:10px 12px;background:var(--workspace-surface);border:1px solid var(--ui-border,#e2e8f0);border-radius:var(--workspace-radius)}
+.material-pool-gallery.pool-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr));gap:12px}
+.material-pool-gallery article{border-color:var(--ui-border,#e2e8f0);border-radius:var(--workspace-radius)}
+.material-pool-gallery .material-media{--media-frame:4 / 3}

@@ -109,14 +109,14 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="pending"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button></div>
-  <form class="pool-query" @submit.prevent="browse()">
+  <form class="pool-query material-pool-controls" @submit.prevent="browse()">
    <el-select v-model="catalog" aria-label="浏览范围" @change="browse()"><el-option :value="false" label="公共池"/><el-option :value="true" label="从素材库选择入池"/></el-select>
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
    <el-select v-if="!catalog" v-model="category" aria-label="分类筛选"><el-option value="" label="全部分类"/><el-option v-for="row in categories" :key="row.id" :value="row.id" :label="row.name"/></el-select>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
    <el-button type="primary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
-  <details><summary>维护分类</summary>
+  <details class="material-pool-controls"><summary>维护分类</summary>
    <form @submit.prevent="saveCategory">
     <el-select v-model="editing" aria-label="编辑分类" @change="categoryName=categories.find(row=>row.id===editing)?.name||''">
      <el-option value="" label="新建分类"/><el-option v-for="row in categories" :key="row.id" :label="row.name" :value="row.id"/>
@@ -125,7 +125,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button native-type="submit" :disabled="busy||!!pending">保存分类</el-button>
    </form>
   </details>
-  <div class="pool-tools pool-selection">
+  <div class="pool-tools pool-selection material-pool-controls">
    <strong>已选 {{selected.length}} 张</strong>
    <el-button :disabled="busy || !selected.length" @click="selected=[]">清除选择</el-button>
    <el-select v-model="assigned" multiple collapse-tags aria-label="操作分类" placeholder="选择要设置的分类">
@@ -135,7 +135,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <template v-else><el-button :disabled="busy||!!pending||!selected.length" @click="confirmation='set'">替换所选素材分类</el-button><el-button :disabled="busy||!!pending||!selected.length" @click="confirmation='remove'">移出公共池</el-button></template>
   </div>
   <el-checkbox-group v-model="selected" :max="200">
-   <div v-loading="busy" class="pool-grid">
+   <div v-loading="busy" class="pool-grid material-pool-gallery">
     <article v-for="row in rows" :key="row.id" :class="{selectedMember:selected.includes(row.id)}">
      <MaterialPreview framed :image="row" :project-id="projectId" :boxes="row.annotation_preview"/>
      <el-checkbox :value="row.id">{{row.filename}}</el-checkbox>
