@@ -41,4 +41,15 @@ test('material selection supports invert page and exclude page selected',async({
   await expect(page.locator('.selection-count')).toContainText('已选 0 张');
   await page.getByRole('button',{name:'反选本页'}).click();
   await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.locator('.material-card').filter({hasText:'m1.png'}).locator('label.el-checkbox').click();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await page.reload();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await expect(page.locator('.material-card').filter({hasText:'m1.png'}).getByRole('checkbox')).not.toBeChecked();
+  await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:'手动排除项'})).toBeVisible();
+  await expect(page).toHaveURL(/\/projects\/p\/materials$/);
+  await page.getByRole('textbox',{name:'素材名称'}).fill('m2');
+  await page.getByRole('button',{name:'查询素材'}).click();
+  await expect(page.locator('.selection-count')).toHaveText('已选 0 张');
 });

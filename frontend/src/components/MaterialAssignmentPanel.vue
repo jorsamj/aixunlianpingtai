@@ -10,14 +10,14 @@ import type {MaterialAssignmentRequest,MaterialBatchEstimate,MaterialBatchItemRe
 import type {MaterialFilters} from '../types/materials';
 
 const props=defineProps<{
-  projectId:string;actorKey:string;visible:boolean;ids:string[];filters:MaterialFilters;
+  projectId:string;actorKey:string;visible:boolean;ids:string[];filters:MaterialFilters;filterExclusions?:string[];
   operation:MaterialAssignmentRequest['operation'];target:string;
 }>();
 const emit=defineEmits<{changed:[]}>();
 const controller=new AbortController();
 const signal=controller.signal;
 const key='material-assignment:'+JSON.stringify([props.actorKey,props.projectId,props.operation]);
-const scope=ref<'selected'|'filtered'|'excluded'>('selected');
+const scope=ref<'selected'|'filtered'|'excluded'>(props.filterExclusions?'filtered':'selected');
 const estimate=shallowRef<MaterialBatchEstimate>(),task=shallowRef<MaterialBatchTask>();
 const pending=shallowRef<MaterialAssignmentRequest>();
 const error=ref(''),busy=ref(false),canReplay=ref(false);
@@ -38,7 +38,7 @@ function selection():MaterialAssignmentRequest['selection_spec']{
     ...Object.fromEntries(Object.entries(values).filter(([,value])=>!!value.trim())),
     ...(label.trim()?{labels:[label.trim()]}:{}),
     ...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{}),
-  },...(scope.value==='excluded'?{excluded_image_ids:[...props.ids]}:{})};
+  },...(scope.value==='excluded'?{excluded_image_ids:[...props.ids]}:props.filterExclusions?{excluded_image_ids:[...props.filterExclusions]}:{})};
 }
 function targetOptions():MaterialAssignmentRequest['options']{
   return props.operation==='MOVE_DATASET'?{dataset_id:props.target}:{split:props.target};
@@ -153,7 +153,8 @@ watch(()=>props.visible,value=>{
     }
   }catch(cause){error.value=browseError(cause)}
 },{immediate:true});
-watch([scope,()=>props.target,()=>props.ids,()=>props.filters],()=>{estimate.value=undefined});
+watch([scope,()=>props.target,()=>props.ids,()=>props.filters,()=>props.filterExclusions],()=>{estimate.value=undefined});
+watch(()=>props.filterExclusions,value=>{scope.value=value?'filtered':'selected'});
 onBeforeUnmount(()=>controller.abort());
 </script>
 
@@ -178,7 +179,7 @@ onBeforeUnmount(()=>controller.abort());
  <template v-else>
   <el-radio-group v-model="scope" aria-label="处理范围" :disabled="busy">
    <el-radio value="selected">已选 {{ids.length}} 张</el-radio>
-   <el-radio value="filtered" :disabled="!filterAllowed">全部筛选结果</el-radio>
+   <el-radio value="filtered" :disabled="!filterAllowed">全部筛选结果<template v-if="filterExclusions?.length">（排除 {{filterExclusions.length}} 张）</template></el-radio>
    <el-radio value="excluded" :disabled="!filterAllowed || !ids.length || ids.length>500">筛选结果，排除已选</el-radio>
   </el-radio-group>
   <p v-if="estimate" role="status">将处理 {{estimate.count}} 张素材。</p>

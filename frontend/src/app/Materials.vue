@@ -21,20 +21,28 @@ const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[ke
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
 const page=Number(queryValue('page'));
 let selectedItems:string[]=[];
+const scopeKey=selectionKey+':filtered';
+let filteredScope:{filters?:MaterialFilters;excludedItems?:string[]}|undefined;
 try {
   const stored:unknown=JSON.parse(sessionStorage.getItem(selectionKey)||'[]');
   if(Array.isArray(stored))selectedItems=[...new Set(stored.filter((id):id is string=>typeof id==='string'&&id.length>0))];
+  filteredScope=JSON.parse(sessionStorage.getItem(scopeKey)||'null')||undefined;
 }catch{storageFailed.value=true}
+const restoredScope=filteredScope?.filters&&filterKeys.every(key=>filteredScope?.filters?.[key]===filters[key]);
 let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
   layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems,
+  filteredAll:!!restoredScope,
+  excludedItems:restoredScope&&Array.isArray(filteredScope?.excludedItems)?filteredScope.excludedItems:[],
 };
 const library=ref<InstanceType<typeof MaterialLibrary>>();
-const governance=ref(false),governanceScope=ref<{ids:string[];filters:MaterialFilters}>();
+const governance=ref(false),governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[]}>();
 const datasets=ref(false),datasetSelection=ref<string[]>([]);
 const datasetFilters=ref<MaterialFilters>(filters);
+const datasetExclusions=ref<string[]>();
 function openDatasets(){
-  datasetSelection.value=[...current.selectedItems];datasetFilters.value={...current.filters};datasets.value=true;
+  datasetSelection.value=[...current.selectedItems];datasetFilters.value={...current.filters};
+  datasetExclusions.value=current.filteredAll?[...(current.excludedItems||[])]:undefined;datasets.value=true;
 }
 
 function routeQuery(value:MaterialMemory):Record<string,string> {
@@ -62,6 +70,12 @@ const context:MaterialContext={
         try{sessionStorage.setItem(selectionKey,JSON.stringify(value.selectedItems));storageFailed.value=false}
         catch{storageFailed.value=true}
       }
+      if(value.filteredAll||current.filteredAll){
+        try{
+          if(value.filteredAll)sessionStorage.setItem(scopeKey,JSON.stringify({filters:value.filters,excludedItems:value.excludedItems}));
+          else sessionStorage.removeItem(scopeKey);
+        }catch{storageFailed.value=true}
+      }
       current=value;
       const query=routeQuery(value);
       if(router.resolve({name:'materials',params:{projectId},query}).fullPath!==route.fullPath)
@@ -83,10 +97,10 @@ const context:MaterialContext={
   openNativeUpload(){void router.push({name:'material-upload',params:{projectId}})},
   openNativeZip(){void router.push({name:'material-zip-import',params:{projectId},query:routeQuery(current)})},
   openUploadTasks(){void router.push({name:'upload-tasks',params:{projectId}})},
-  history(id,page,signal){
+  history(id,page,signal,algorithmId=''){
     // Existing read-only history contract uses POST to carry the material scope.
     return request<MaterialHistory>(`/api/v62/projects/${encodeURIComponent(projectId)}/training-materials/history`,{
-      method:'POST',signal,body:JSON.stringify({image_id:id,algorithm_asset_id:'',page,page_size:20}),
+      method:'POST',signal,body:JSON.stringify({image_id:id,algorithm_asset_id:algorithmId,page,page_size:20}),
     });
   },
 };
@@ -101,12 +115,17 @@ async function locationFor(action:string,page:string){
   if(action==='material-clean'){await router.push({name:'native-cleaning',params:{projectId}});return}
   if(action==='material-negative'){await router.push({name:'algorithm-negative-pool',params:{projectId}});return}
   if(action==='material-manage'){
-    governanceScope.value={ids:[...current.selectedItems],filters:{...current.filters}};
+    governanceScope.value={ids:[...current.selectedItems],filters:{...current.filters},
+      excluded:current.filteredAll?[...(current.excludedItems||[])]:undefined};
     governance.value=true;return;
   }
   if(action==='material-ai'){
     if(!actorKey||workspace.actorKey!==actorKey)return;
     aiHandoffError.value='';
+    if(current.filteredAll&&current.excludedItems?.length){
+      aiHandoffError.value='当前筛选范围含手动排除项。请在素材库改用逐项选择，或清除选择后在 AI 预标注中重新确认范围。';
+      return;
+    }
     const imageIds=[...current.selectedItems];
     if(imageIds.length>50000){aiHandoffError.value='一次最多继承 50000 张已选素材，请缩小已选范围。';return}
     try{
@@ -138,11 +157,15 @@ const secondaryActions=[
 
 <template>
   <MaterialLibrary ref="library" :context="context" standalone delete-enabled>
-    <template #actions>
+    <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
         <div class="material-action-group">
           <el-button v-for="[label,action,page] in primaryActions" :key="label" :type="action==='material-upload'?'primary':'default'" @click="locationFor(action,page)">{{label}}</el-button>
           <el-button @click="openDatasets">数据集目录</el-button>
+        </div>
+        <div class="material-action-group material-action-utilities">
+          <el-button link @click="context.openUploadTasks?.()">上传任务</el-button>
+          <el-button link :disabled="loading" @click="refresh()">刷新素材</el-button>
         </div>
         <div class="material-action-group material-action-more">
           <el-button tag="router-link" :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
@@ -155,9 +178,9 @@ const secondaryActions=[
     </template>
   </MaterialLibrary>
   <MaterialBatchGovernance v-if="governanceScope" v-model:open="governance" :project-id="projectId" :actor-key="actorKey"
-    :ids="governanceScope.ids" :filters="governanceScope.filters" @changed="library?.refresh()" />
+    :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
-    :selected="datasetSelection" :filters="datasetFilters" @changed="library?.refresh()" />
+    :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
 </template>
 
 <style scoped>
@@ -167,7 +190,7 @@ const secondaryActions=[
   align-items: center;
   gap: 8px 16px;
   padding-block-end: 12px;
-  border-bottom: 1px solid var(--workspace-line, #dedede);
+  border-bottom: 1px solid var(--ui-border, #e2e8f0);
 }
 .material-action-group {
   display: flex;
@@ -175,7 +198,9 @@ const secondaryActions=[
   align-items: center;
   gap: 6px;
 }
+.material-action-utilities { margin-inline-start:auto; }
 .material-action-more {
+  flex-basis:100%;
   font-size: 12px;
   color: var(--workspace-muted, #52525b);
 }

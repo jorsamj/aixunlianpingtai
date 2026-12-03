@@ -98,22 +98,23 @@ function saveCategory(){
  });
 }
 void run(async()=>{await fetchCategories();await fetchRows()});
+const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',annotated:'已标注',unannotated:'未标注',partial:'范围不完整',stale:'待复核',needs_review:'待审核'};
 </script>
 
 <template>
  <section class="project-pool">
-  <header><h2>项目公共负样本池</h2><router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
+  <header aria-label="负样本池导航"><router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
    <router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></header>
   <p>分类用于管理素材。训练角色按当前任务的正式 GT 和确认凭证核验。</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="pending"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button></div>
-  <form @submit.prevent="browse()">
+  <form class="pool-query" @submit.prevent="browse()">
    <el-select v-model="catalog" aria-label="浏览范围" @change="browse()"><el-option :value="false" label="公共池"/><el-option :value="true" label="从素材库选择入池"/></el-select>
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
    <el-select v-if="!catalog" v-model="category" aria-label="分类筛选"><el-option value="" label="全部分类"/><el-option v-for="row in categories" :key="row.id" :value="row.id" :label="row.name"/></el-select>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
-   <el-button native-type="submit" :disabled="busy">查询</el-button>
+   <el-button type="primary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
   <details><summary>维护分类</summary>
    <form @submit.prevent="saveCategory">
@@ -124,8 +125,8 @@ void run(async()=>{await fetchCategories();await fetchRows()});
     <el-button native-type="submit" :disabled="busy||!!pending">保存分类</el-button>
    </form>
   </details>
-  <div class="pool-tools">
-   <span>已选 {{selected.length}} 张</span>
+  <div class="pool-tools pool-selection">
+   <strong>已选 {{selected.length}} 张</strong>
    <el-button :disabled="busy || !selected.length" @click="selected=[]">清除选择</el-button>
    <el-select v-model="assigned" multiple collapse-tags aria-label="操作分类" placeholder="选择要设置的分类">
     <el-option v-for="row in categories.filter(row=>row.enabled)" :key="row.id" :label="row.name" :value="row.id"/>
@@ -135,10 +136,10 @@ void run(async()=>{await fetchCategories();await fetchRows()});
   </div>
   <el-checkbox-group v-model="selected" :max="200">
    <div v-loading="busy" class="pool-grid">
-    <article v-for="row in rows" :key="row.id">
-     <MaterialPreview :image="row" :project-id="projectId" :boxes="row.annotation_preview"/>
+    <article v-for="row in rows" :key="row.id" :class="{selectedMember:selected.includes(row.id)}">
+     <MaterialPreview framed :image="row" :project-id="projectId" :boxes="row.annotation_preview"/>
      <el-checkbox :value="row.id">{{row.filename}}</el-checkbox>
-     <p>{{row.negative_pool?.review_status||row.annotation_state||'未提供'}} · {{row.negative_pool?.categories?.map(c=>c.name).join('、')||'未分类'}}</p>
+     <p><el-tag size="small" effect="plain">{{reviewName[row.negative_pool?.review_status||row.annotation_state||'']||'状态待核验'}}</el-tag> {{row.negative_pool?.categories?.map(c=>c.name).join('、')||'未分类'}}</p>
     </article>
    </div>
   </el-checkbox-group>
@@ -148,5 +149,8 @@ void run(async()=>{await fetchCategories();await fetchRows()});
  </section>
 </template>
 <style scoped>
-.project-pool{padding:16px}.project-pool header,.project-pool form,.pool-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.project-pool :deep(.el-input),.project-pool :deep(.el-select){width:190px}.pool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px}.pool-grid article{border:1px solid #ddd;border-radius:8px;padding:8px;min-width:0;overflow-wrap:anywhere}
+.project-pool{padding:16px}.project-pool header,.project-pool form,.pool-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.project-pool :deep(.el-input),.project-pool :deep(.el-select){width:190px}.pool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px}.pool-grid article{border:1px solid var(--ui-border,#e2e8f0);border-radius:8px;padding:8px;min-width:0;overflow-wrap:anywhere}
+.pool-query,.pool-selection{padding:10px 12px;background:var(--workspace-surface,#fff);border:1px solid var(--ui-border,#e2e8f0);border-radius:8px}
+.pool-grid article.selectedMember{border-color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff)}
+.pool-grid article p{margin:5px 0;font-size:12px}.pool-grid :deep(.el-checkbox__label){white-space:normal;overflow-wrap:anywhere}
 </style>

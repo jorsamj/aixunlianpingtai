@@ -7,7 +7,7 @@ import type {MaterialBatchEstimate,MaterialBatchSelection,MaterialBatchTask} fro
 import type {MaterialFilters} from '../types/materials';
 import {browseError} from '../api/model-browse';
 
-const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters}>();
+const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters;filterExclusions?:string[]}>();
 const open=defineModel<boolean>('open',{required:true});
 const emit=defineEmits<{changed:[]}>();
 const signal=new AbortController();
@@ -20,7 +20,7 @@ const statusText:Record<string,string>={QUEUED:'排队中',WAITING_RESOURCE:'等
   BLOCKED_BY_ENVIRONMENT:'环境阻断',BLOCKED_BY_HARDWARE:'硬件阻断'};
 const terminal=computed(()=>!!task.value&&['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE'].includes(task.value.status));
 const locked=computed(()=>busy.value||!!pending.value||!!task.value);
-const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial');
+const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial'&&!props.filterExclusions?.length);
 const total=computed(()=>props.ids.length);
 function batchFilters(){
   const {label,storage_source_id,...values}=props.filters;
@@ -52,10 +52,11 @@ async function check(){
 }
 watch(open,value=>{
   if(!value)return;
+  scope.value=props.filterExclusions&&!props.filterExclusions.length?'FILTERED':'SELECTED';
   error.value='';estimate.value=undefined;note.value='';
   try{pending.value=sessionStorage.getItem(key)||'';if(pending.value)void check()}
   catch(cause){pending.value='unknown';error.value=browseError(cause)}
-});
+},{immediate:true});
 watch([operation,scope],()=>{estimate.value=undefined;error.value=''});
 async function preflight(){
   if(locked.value||(scope.value==='SELECTED'&&!total.value)||(scope.value==='FILTERED'&&!filteredAvailable.value))return;
@@ -118,16 +119,17 @@ onBeforeUnmount(()=>signal.abort());
    </el-select></el-form-item>
    <el-form-item v-else label="处理范围"><el-radio-group v-model="scope">
     <el-radio value="SELECTED">已选 {{total}} 张</el-radio>
-    <el-radio value="FILTERED" :disabled="!filteredAvailable">全部筛选结果</el-radio>
+    <el-radio value="FILTERED" :disabled="!filteredAvailable">全部筛选结果<template v-if="filterExclusions?.length">（排除 {{filterExclusions.length}} 张）</template></el-radio>
    </el-radio-group></el-form-item>
    <template v-if="operation==='ready'">
-    <p v-if="scope==='SELECTED'">本次操作范围为已选 {{total}} 张。</p>
+    <p v-if="filterExclusions?.length">确认无需清洗暂不支持筛选排除项。请改用逐项选择，或返回素材库清除筛选范围后重新确认。</p>
+    <p v-else-if="scope==='SELECTED'">本次操作范围为已选 {{total}} 张。</p>
     <p v-if="estimate" role="status">服务端预检 {{estimate.count}} 张。</p>
-    <el-button :disabled="scope==='SELECTED'&&!total" @click="preflight">预检范围</el-button>
+    <el-button :disabled="scope==='SELECTED'?!total:!filteredAvailable" @click="preflight">预检范围</el-button>
     <el-button type="primary" :disabled="!estimate" @click="submit">确认执行</el-button>
    </template>
   </el-form>
   <MaterialAssignmentPanel v-if="operation==='usage'" :visible="open" :project-id="projectId" :actor-key="actorKey"
-   :ids="ids" :filters="filters" operation="CLASSIFY_SPLIT" :target="split" @changed="emit('changed')" />
+   :ids="ids" :filters="filters" :filter-exclusions="filterExclusions" operation="CLASSIFY_SPLIT" :target="split" @changed="emit('changed')" />
  </el-dialog>
 </template>

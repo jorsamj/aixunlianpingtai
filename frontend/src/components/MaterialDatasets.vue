@@ -5,7 +5,7 @@ import {browseError} from '../api/model-browse';
 import type {MaterialFilters} from '../types/materials';
 import MaterialAssignmentPanel from './MaterialAssignmentPanel.vue';
 
-const props=defineProps<{projectId:string;actorKey:string;selected:string[];filters:MaterialFilters}>();
+const props=defineProps<{projectId:string;actorKey:string;selected:string[];filters:MaterialFilters;filterExclusions?:string[]}>();
 const open=defineModel<boolean>('open',{required:true});
 const emit=defineEmits<{changed:[]}>();
 const controller=new AbortController();
@@ -45,7 +45,7 @@ onBeforeUnmount(()=>controller.abort());
    </el-form-item>
   </el-form>
   <MaterialAssignmentPanel :visible="open" :project-id="projectId" :actor-key="actorKey" :ids="selected"
-   :filters="filters" operation="MOVE_DATASET" :target="destination" @changed="emit('changed')" />
+   :filters="filters" :filter-exclusions="filterExclusions" operation="MOVE_DATASET" :target="destination" @changed="emit('changed')" />
   <template #footer><el-button :loading="busy" @click="load">刷新目录</el-button></template>
  </el-dialog>
 </template>
