@@ -7571,7 +7571,17 @@ from platform_core.training_history_projection import TrainingHistoryProjection,
 _TRAINING_HISTORY_PROJECTION = TrainingHistoryProjection()
 _TRAINING_JOB_PROJECTION_LOCK = threading.RLock()
 _TRAINING_JOB_PROJECTIONS = {}
-_TRAINING_COUNT_PAYLOADS = {}
+_TRAINING_COUNT_PAYLOADS = OrderedDict()
+# Exact lifetime counts read immutable creation payloads; keep the
+# projection memory flat in a long-running process.
+_TRAINING_COUNT_PAYLOAD_LIMIT = 512
+
+
+def _remember_training_count_payload(key, stamp, payload):
+    _TRAINING_COUNT_PAYLOADS[key] = (stamp, payload)
+    _TRAINING_COUNT_PAYLOADS.move_to_end(key)
+    while len(_TRAINING_COUNT_PAYLOADS) > _TRAINING_COUNT_PAYLOAD_LIMIT:
+        _TRAINING_COUNT_PAYLOADS.popitem(last=False)
 
 
 @performance_stage("training_history")
@@ -7609,9 +7619,10 @@ def _successful_training_counts(project_id: str, *, history_context=None):
             cached = _TRAINING_COUNT_PAYLOADS.get(key)
             if cached is None or cached[0] != task.updated_at:
                 payload = shared_task_artifacts().read_json(identity, task.payload_ref, default={})
-                _TRAINING_COUNT_PAYLOADS[key] = (task.updated_at, payload)
+                _remember_training_count_payload(key, task.updated_at, payload)
             else:
                 payload = cached[1]
+                _TRAINING_COUNT_PAYLOADS.move_to_end(key)
         if isinstance(payload, dict):
             rows.append({**payload, "id": identity, "task_id": identity})
     return successful_training_counts(rows, {
