@@ -90,7 +90,12 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
 });
 
 test('ZIP labels have one direct mapping screen and pending formal creation summary',()=>{
-  assert.match(zip,/每行可以直接修改目标标签/);
+  const markup=zip.slice(zip.indexOf('function labelMappingMarkup('),zip.indexOf('function dock()'));
+  const rows=markup.slice(markup.indexOf('const rows=page.rows.map'),markup.indexOf('const activeCodes'));
+  assert.ok(rows.includes('data-zip-class') && /<select[^>]*data-zip-target[^>]*setLabelMapping\(\$\{jsArg\(id\)\},\$\{jsArg\(row\.classId\)\},this\.value\)/.test(rows),
+    'each source row selects its target directly by job and class ID');
+  assert.ok(rows.includes('useSourceLabel(') && rows.includes('新建平台标签'),'rows retain both source-label and new-label actions');
+  assert.ok(markup.includes('data-zip-confirm-button') && markup.includes('confirmLabels('),'the same screen submits the import');
   assert.match(zip,/确认导入时将新建/);
   assert.match(zip,/创建标签并导入/);
   assert.doesNotMatch(zip,/原始标签批量确认预览/);
