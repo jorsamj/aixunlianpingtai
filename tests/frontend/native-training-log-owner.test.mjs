@@ -70,6 +70,6 @@ test('native training page owns its log read and lifecycle writes explicitly',as
   assert.match(source,/deleteTrainingTaskRecord\(projectId,id,signal\)/);
   assert.match(source,/确认删除这条已结束训练任务记录/);
   // The old complete-training-entry link stays available.
-  assert.match(source,/原完整训练任务页/);
+  assert.match(source, /:href="bridge\(''\)">完整训练任务工作台/);
   assert.match(source,/bridge\(''\)/);
 });

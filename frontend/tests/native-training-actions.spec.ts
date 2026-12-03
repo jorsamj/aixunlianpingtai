@@ -10,7 +10,7 @@ async function assets(page:Page){
 const base={project_id:'p',task_id:'t',kind:'TRAINING',progress_percent:40,created_at:'2026-11-24T09:00:00',
  algorithm_id:'a',algorithm_name:'算法 A',version_id:'v'};
 
-function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number}){
+function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;recoveryAvailable?:boolean}){
  return page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
   if(method!=='GET')state.writes.push(method+' '+path);
@@ -22,8 +22,10 @@ function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pa
    return route.fulfill({json:{ok:true,project_id:'p',task:state.task}});
   if(path==='/api/v62/projects/p/training-tasks/t/recovery'&&method==='GET')
    return route.fulfill({json:{ok:true,recovery:{task_id:'t',project_id:'p',task_status:String(state.task.status),
-    available:false,recoverable:false,checkpoint_available:false,recovery_action:null}}});
-  if(path==='/api/projects/p/jobs/t/log')return route.fulfill({contentType:'text/plain',body:'epoch 1 loss 0.4'});
+    available:state.recoveryAvailable===true,recoverable:false,checkpoint_available:false,recovery_action:null}}});
+  if(path==='/api/projects/p/jobs/t/log')return state.logStatus
+   ?route.fulfill({status:state.logStatus,json:{detail:'日志读取失败'}})
+   :route.fulfill({contentType:'text/plain',body:'epoch 1 loss 0.4'});
   if(path==='/api/v48/projects/p/jobs/t/pause'&&method==='POST'){
    if(state.pauseStatus&&state.pauseStatus>=400)return route.fulfill({status:state.pauseStatus,json:{detail:'只有训练中的任务可以暂停'}});
    state.task={...state.task,status:'PAUSED',phase:'paused'};
@@ -42,6 +44,39 @@ function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pa
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
 }
+
+test('training detail retains previous logs and distinguishes evidence from recovery permission',async({page})=>{
+ const state={task:{...base,status:'FAILED',phase:'training'},writes:[] as string[],logStatus:0,recoveryAvailable:true};
+ await assets(page);
+ await mockApi(page,state);
+ await page.goto('/app/#/projects/p/training/tasks?task=t');
+ const drawer=page.getByRole('dialog',{name:'任务详情'});
+ await expect(drawer.getByText(/服务端未标记可恢复/)).toBeVisible();
+ await expect(drawer.locator('pre')).toContainText('epoch 1 loss 0.4');
+ state.logStatus=503;
+ await drawer.getByRole('button',{name:'刷新日志'}).click();
+ await expect(drawer.getByRole('alert')).toContainText('以下为上次读取内容');
+ await expect(drawer.getByText('暂无日志',{exact:true})).toHaveCount(0);
+ await expect(drawer.locator('pre')).toContainText('epoch 1 loss 0.4');
+ expect(state.writes).toEqual([]);
+ if(process.env.MC_UI3C_EVIDENCE){
+  for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+   await page.setViewportSize({width,height});
+   await drawer.locator('pre').scrollIntoViewIfNeeded();
+   await page.screenshot({path:`${process.env.MC_UI3C_EVIDENCE}/task-log-error-${width}x${height}.png`,animations:'disabled'});
+  }
+  await page.goto('/app/#/projects/p/training/tasks');
+  const status=page.getByRole('combobox',{name:'状态',exact:true});
+  for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+   await page.setViewportSize({width,height});
+   await status.press('ArrowDown');
+   await expect(page.getByRole('option',{name:'全部状态'})).toBeVisible();
+   await page.getByRole('option',{name:'全部状态',exact:true}).hover();
+   await page.screenshot({path:`${process.env.MC_UI3C_EVIDENCE}/task-status-open-${width}x${height}.png`,animations:'disabled'});
+   await page.keyboard.press('Escape');
+  }
+ }
+});
 
 test('native training page pauses and resumes through the real v48 lifecycle endpoints',async({page})=>{
  const state={task:{...base,status:'RUNNING',phase:'training'},writes:[] as string[]};

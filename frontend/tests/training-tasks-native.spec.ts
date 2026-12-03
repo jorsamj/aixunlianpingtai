@@ -44,8 +44,8 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   await expect(drawer).toContainText('training:auto');
   await expect(drawer).toContainText('等待进程退出');
   await expect(drawer).toContainText('checkpoint log');
-  await expect(drawer.getByRole('link',{name:'原工作台 · 停止任务'})).toHaveCount(0);
-  await expect(drawer.getByRole('link',{name:'原工作台 · 操作与恢复'})).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
+  await expect(drawer.getByRole('link',{name:'前往停止任务'})).toHaveCount(0);
+  await expect(drawer.getByRole('link',{name:'完整任务操作与恢复'})).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
   await page.reload();
   await expect(drawer).toContainText('已请求取消 (CANCEL_REQUESTED)');
   await page.goto('/app/#/projects/p/training/tasks?query=train&task=foreign');
