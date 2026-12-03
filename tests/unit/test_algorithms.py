@@ -752,3 +752,22 @@ def test_rollback_refuses_a_missing_persisted_pointer_before_any_side_effect(tmp
     stored = algorithms_module.list_algorithms(path)[0]
     assert {row["id"] for row in stored["versions"]} == {"v5", "v3"}
     assert stored.get("version_operations") in (None, [])
+
+def test_rollback_target_is_the_adjacent_surviving_version():
+    from platform_core.algorithm_catalog_service import rollback_target_version_id
+
+    def algorithm(current, versions):
+        return {"current_version_id": current, "versions": versions}
+
+    rows = [{"id": "v1", "version_no": "1.0.0"}, {"id": "v2", "version_no": "2.0.0"},
+            {"id": "v3", "version_no": "3.0.0"}]
+    assert rollback_target_version_id(algorithm("v3", rows)) == "v2"
+    assert rollback_target_version_id(algorithm("v2", rows)) == "v1"
+    assert rollback_target_version_id(algorithm("v1", rows)) == ""
+    # A gap is legal: the adjacent surviving version is the nearest lower number.
+    gap = [{"id": "v1", "version_no": "1.0.0"}, {"id": "v3", "version_no": "3.0.0"}]
+    assert rollback_target_version_id(algorithm("v3", gap)) == "v1"
+    # Missing or unnumbered identities never guess a target.
+    assert rollback_target_version_id(algorithm("v9", rows)) == ""
+    assert rollback_target_version_id(algorithm("v2", [{"id": "v1"}])) == ""
+    assert rollback_target_version_id({"current_version_id": "", "versions": rows}) == ""

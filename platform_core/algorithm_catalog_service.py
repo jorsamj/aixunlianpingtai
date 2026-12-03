@@ -34,6 +34,26 @@ _ACTIVE_VERSION_REFERENCE_STATUSES = {
 }
 
 
+def rollback_target_version_id(algorithm: Mapping[str, Any]) -> str:
+    """The one version a rollback may target: the adjacent surviving version.
+
+    This is a read-only projection of the same adjacency rule the rollback
+    execution enforces; it never authorises the operation itself. A legacy
+    record without business version numbers has no target (the server refuses
+    the rollback with a precise error instead of guessing).
+    """
+    from platform_core.algorithm_retirement_bridge import authoritative_previous_version_id
+
+    versions = [row for row in (algorithm.get("versions") or []) if isinstance(row, Mapping)]
+    current = str(algorithm.get("current_version_id") or "")
+    if not current or not versions:
+        return ""
+    try:
+        return authoritative_previous_version_id(versions, current)
+    except PlatformError:
+        return ""
+
+
 @dataclass(frozen=True)
 class AlgorithmCatalogDependencies:
     authorize_business_file_project: Callable[..., Any]
@@ -1035,7 +1055,10 @@ class AlgorithmCatalogService:
             if (str((cached.get("project") or {}).get("id") or "") == str(project_id)
                     and not cached.get("algorithms_deferred", True)
                     and int(cached.get("algorithm_revision") or 0) == revision):
-                return {"ok": True, "items": cached["algorithms"], "algorithm_revision": revision, "cache_state": "fresh"}
+                return {"ok": True, "items": [
+                    {**algorithm, "rollback_target_version_id": rollback_target_version_id(algorithm)}
+                    for algorithm in cached["algorithms"]
+                ], "algorithm_revision": revision, "cache_state": "fresh"}
         algos = self.dependencies.catalog(project_id, summary_only=summary_only)
         # Exact lifetime success counts require the whole legacy + Durable job
         # history, defeating the lightweight first-paint contract. Return unknown
@@ -1043,7 +1066,7 @@ class AlgorithmCatalogService:
         counts = {} if summary_only else self.dependencies.successful_training_counts(project_id)
         algos = [{**algorithm, "successful_training_count": (
             None if summary_only else counts.get(str(algorithm.get("id") or ""), 0)
-        )} for algorithm in algos]
+        ), "rollback_target_version_id": rollback_target_version_id(algorithm)} for algorithm in algos]
         if summary_only and algorithm_store_revision(self.dependencies.algorithms_file(project_id)) == revision:
             # Publish only into the original v53 cache, with the same project and
             # revision fence. A concurrent mutation must never revive old cards.
