@@ -97,7 +97,21 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  await expect(page.locator('.el-alert--warning')).toHaveCount(0);
  if(variant==='ordinary'){
   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
   await page.screenshot({path:'../test-results/vue-catalog/native-training-form.png',animations:'disabled'});
+  if(process.env.MC_UI3A_EVIDENCE){
+   const mother=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
+   for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    await page.screenshot({path:`${process.env.MC_UI3A_EVIDENCE}/training-create-${width}x${height}.png`,animations:'disabled'});
+    await mother.press('ArrowDown');
+    const options=page.getByRole('listbox').filter({has:page.getByRole('option',{name:/yolo11n\.pt/i})});
+    await expect(options).toBeVisible();
+    await page.screenshot({path:`${process.env.MC_UI3A_EVIDENCE}/mother-model-open-${width}x${height}.png`,animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(options).toBeHidden();
+   }
+  }
  }
  if(fixedZip){
   await page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
