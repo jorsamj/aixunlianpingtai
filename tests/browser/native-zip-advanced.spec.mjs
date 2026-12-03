@@ -315,8 +315,10 @@ test('three ZIPs keep unique identities and all complete without cross-task repl
     const list = await (await request.get(
       `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.total).toBe(3);
-    await expect(page.locator('.zip-live')).toBeVisible({timeout: 30000});
-    const transferRows = await page.locator('[data-transfer-key]').count();
-    expect(transferRows).toBeGreaterThanOrEqual(3);
+    for(const job of result.items){
+      const taskRow=page.getByRole('row').filter({hasText:job.file_name});
+      await expect(taskRow).toHaveCount(1);
+      await expect(taskRow.getByText('导入完成',{exact:true})).toBeVisible();
+    }
   } finally { child.kill(); }
 });

@@ -85,7 +85,8 @@ test('three concurrent ZIPs keep distinct ordered reviews and each imports exact
  for(let i=0;i<3;i++){
   await page.evaluate(()=>window.ZipImportRuntime.reconcile('next-review'));
   await expect(review(page)).toHaveCount(1);const id=await review(page).getAttribute('data-review-key');expect(seen.has(id)).toBe(false);seen.add(id);
-  const job=(await jobs(request,project.id)).find(j=>j.id===id);await expect(review(page)).toContainText(job.file_name);await expect(review(page).locator('[data-zip-review-order]')).toContainText(id);
+  const job=(await jobs(request,project.id)).find(j=>j.id===id);await expect(review(page)).toContainText(job.file_name);await expect(review(page).locator('[data-zip-review-order]')).toContainText(/待确认第 \d+ \/ \d+ 个/);
+  await expect(page.locator('[data-zip-review-id]')).toHaveText('任务编号 '+id);
   await confirm(page);await expect.poll(()=>starts.get(id)||0).toBe(1);
   await expect(page.locator(`.zip-label-confirm[data-review-key="${id}"]`)).toHaveCount(0);
  }

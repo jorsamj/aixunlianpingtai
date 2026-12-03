@@ -25,7 +25,7 @@ test('native ZIP mirror reads the single owner snapshot and explicit reconcile o
   assert.match(page,/await runtime\?\.reconcile\?\.\(reason\)/);
   assert.match(page,/finally\{syncJobs\(\)\}/);
   // A successful upload must not trigger an extra list read from the page.
-  assert.match(page,/if\(event\.type==='success'\)\{transfer\.jobId=String\(event\.jobId\|\|''\);transfer\.phase='服务器已受理导入任务';syncJobs\(\)\}/);
+  assert.match(page,/if\(event\.type==='success'\)syncJobs\(\)/);
   assert.equal((page.match(/loadJobs\(/g)||[]).length,4,'definition, mount bootstrap, legacy shim and manual refresh only');
 });
 
@@ -39,12 +39,12 @@ test('native ZIP page cancels its polling and destroys its runtime on unmount',(
 
 test('Uppy chunked upload, resume and pause owners remain intact on the native page',()=>{
   assert.match(page,/mountUppyZipAdapter\(\{target:target\.value,runtime:runtime!/);
-  assert.match(page,/await runtime\.pauseUpload\?\.\(transfer\.uploadId\)/);
-  assert.match(page,/await runtime\.resumeTransfer\?\.\(file,transfer\.uploadId\)/);
+  assert.match(page,/await runtime\.pauseUpload\?\.\(current\.uploadId\)/);
+  assert.match(page,/await runtime\.resumeTransfer\?\.\(current\.file,current\.uploadId\)/);
   assert.match(page,/resumeFromFile\?\.\(input,String\(job\.upload_id\|\|job\.id\)\)/);
   assert.match(page,/await runtime\.cancelJob\?\.\(job\.id\);syncJobs\(\)/);
-  assert.match(page,/const legacy=legacyUrl\(projectId,'数据集','','','material-zip'\);/);
-  assert.match(page,/原 ZIP 上传入口/);
+  assert.match(page,/const legacy=legacyUrl\(projectId,'数据集','','','material-zip'\)\+'&'/);
+  assert.match(page,/完整 ZIP 工作台/);
   // The original runtime/adapter contracts stay untouched.
   assert.match(adapter,/export async function mountUppyZipAdapter/);
   assert.match(runtime,/export async function uploadZipMultipartJob/);

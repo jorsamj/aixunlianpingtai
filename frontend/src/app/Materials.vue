@@ -81,7 +81,7 @@ const context:MaterialContext={
     return result.image.filename;
   },
   openNativeUpload(){void router.push({name:'material-upload',params:{projectId}})},
-  openNativeZip(){void router.push({name:'material-zip-import',params:{projectId}})},
+  openNativeZip(){void router.push({name:'material-zip-import',params:{projectId},query:routeQuery(current)})},
   openUploadTasks(){void router.push({name:'upload-tasks',params:{projectId}})},
   history(id,page,signal){
     // Existing read-only history contract uses POST to carry the material scope.
@@ -95,6 +95,8 @@ function openAnnotation(image?:string){
   void router.push({name:'formal-annotation',params:{projectId},query:{...routeQuery(current),image}});
 }
 async function locationFor(action:string,page:string){
+  if(action==='material-upload'){context.openNativeUpload?.();return}
+  if(action==='material-zip'){context.openNativeZip?.();return}
   if(action==='material-manual'){openAnnotation();return}
   if(action==='material-clean'){await router.push({name:'native-cleaning',params:{projectId}});return}
   if(action==='material-negative'){await router.push({name:'algorithm-negative-pool',params:{projectId}});return}
@@ -120,13 +122,13 @@ async function locationFor(action:string,page:string){
 
 const primaryActions=[
   ['上传图片','material-upload','数据集'],
-  ['人工标注','material-manual','数据集'],
+  ['标注台','material-manual','数据集'],
+  ['ZIP 数据集导入','material-zip','数据集'],
   ['AI 预标注','material-ai','自动标注及清洗'],
   ['批量治理','material-manage','数据集'],
 ] as const;
 
 const secondaryActions=[
-  ['ZIP 数据集导入','material-zip','数据集'],
   ['素材清洗','material-clean','自动标注及清洗'],
   ['算法负样本池','material-negative','数据集'],
   ['标签管理','material-labels','标签管理'],
@@ -143,9 +145,9 @@ const secondaryActions=[
           <el-button @click="openDatasets">数据集目录</el-button>
         </div>
         <div class="material-action-group material-action-more">
-          <el-button tag="router-link" :to="{name:'public-negative-pool',params:{projectId}}">负样本池</el-button>
+          <el-button tag="router-link" :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
           <el-button v-for="[label,action,page] in secondaryActions" :key="label" link @click="locationFor(action,page)">{{label}}</el-button>
-          <el-button tag="a" link :href="original('material-manage')">原素材治理</el-button>
+          <el-button tag="a" link :href="original('material-manage')">素材治理工作台</el-button>
         </div>
       </nav>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>

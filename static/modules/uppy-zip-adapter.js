@@ -161,15 +161,15 @@ export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy 
     const {Uppy, Dashboard, zhCN} = await withRequestDeadline(()=>loadUppy(target),{timeoutMs:loadTimeoutMs,label:'ZIP上传界面加载'});
     if (!current()) { destroy(); return {uppy: null, destroy}; }
     const locale = {...zhCN, strings: {...zhCN?.strings,
-      complete: '上传已交付；后台导入请查看任务中心',
-      uploadComplete: '上传已交付；后台导入请查看任务中心',
-      xFilesUploaded: {0: '%{smart_count}个文件已上传，后台导入请查看任务中心'},
+      complete: '文件已上传，后台导入进度见任务列表',
+      uploadComplete: '文件已上传，后台导入进度见任务列表',
+      xFilesUploaded: {0: '%{smart_count} 个文件已上传，后台导入进度见任务列表'},
     }};
     uppy = new Uppy({autoProceed: false, allowMultipleUploadBatches: true, restrictions: {allowedFileTypes: ['.zip']}, locale});
     uppy.setState({capabilities: {...uppy.getState().capabilities, resumableUploads: true, individualCancellation: false, uploadProgress: true}});
     target.querySelector?.('.loading')?.remove();
-    uppy.use(Dashboard, {inline: true, target, width: '100%', height: 390, proudlyDisplayPoweredByUppy: false, hideCancelButton: true, showRemoveButtonAfterComplete: false,
-      note: 'ZIP上传完成后仍需后台校验、标签确认与导入。取消任务请使用原任务中心；关闭此窗口后上传继续。', locale});
+    uppy.use(Dashboard, {inline: true, target, width: '100%', height: 250, proudlyDisplayPoweredByUppy: false, hideCancelButton: true, showRemoveButtonAfterComplete: false,
+      note: '上传后请在导入任务中查看校验结果和待确认标签。', locale});
     uppy.addUploader(upload);
     unsubscribe = runtime.subscribeTransfers(observe);
     listen('upload-pause', (file, isPaused) => { const record = records.get(file.id); if (record) (isPaused ? pause : resume)(record); });

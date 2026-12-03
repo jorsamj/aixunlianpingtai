@@ -87,7 +87,9 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
       data: {name: '原生 ZIP 导入', labels: [{code: 'fire', display_name: '明火'}]},
     })).json();
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
-    await page.getByRole('button', {name: 'ZIP 数据集（原生）', exact: true}).click();
+    const zipEntry = page.getByRole('button', {name: 'ZIP 数据集导入', exact: true});
+    await expect(zipEntry).toHaveCount(1);
+    await zipEntry.click();
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/zip`));
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
 
@@ -104,7 +106,9 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
 
     await expect(page.locator('#native-zip-modal-root .modal')).toBeVisible({timeout: 90000});
     await expect(page.locator('#native-zip-modal-root')).toContainText('标签统一');
-    await expect(page.locator('.zip-transfer')).toContainText(/upload_id：[0-9a-f-]+/);
+    const taskRow = page.getByRole('row').filter({hasText:'raw-dataset.zip'});
+    await expect(taskRow.getByText('等待标签确认')).toBeVisible();
+    await expect(taskRow.locator('details')).not.toHaveAttribute('open', '');
     const modal = page.locator('#native-zip-modal-root');
     await expect(modal.getByRole('combobox',{name:'无标注图片用途'})).toHaveValue('unclassified');
     const confirm = modal.locator('[data-zip-confirm-button]');
@@ -122,6 +126,8 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     const job = jobs.items[0];
     expect(job.report.imported_images).toBe(2);
     expect(job.report.boxes).toBe(0);
+    await taskRow.getByText('任务详情', {exact:true}).click();
+    await expect(taskRow.getByText('任务编号 '+job.id)).toBeVisible();
     await expect(page.getByText(/导入完成/).first()).toBeVisible({timeout: 30000});
     await expect(page.getByText(/已入库 2 张/)).toBeVisible();
     const list = await (await request.get(
