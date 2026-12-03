@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-03 · UI 审计收尾
+
+基线 `112fd96a51250827a4dfbdf70d69cb3aed49e55e`。修复旧 ZIP 文案断言，运行时保持逐行映射、原标签和正式确认。Vue 上传采用 Uppy 的逐文件控制。ZIP 两端使用同一数字分页，搜索与分页常显，Vue 支持把明确输入的编码加入待创建摘要。隔离浏览器验证映射入库、混合用途、空 TXT、关闭重开与原身份续传。工作台修复五个子路由页头，采用已锁版 Element Plus 图标。Legacy 的完整工作台继续提供旧上传降级和历史任务中心；同项目返回在实际页头验证。
+
+截图包为本地 `test-results/ui-audit/UI-0_UI-1A_UI-1B_audit_evidence_20261203.zip`。后续 CI 按本次推送 SHA 检查 browser-navigation 和 P1Z。保持 PR #18 Draft，止于 UI-1B。
+
 ## 2026-12-03 · UI/UX 产品化（UI-0、UI-1A、UI-1B）
 
 | 阶段 | 实际交付 |
