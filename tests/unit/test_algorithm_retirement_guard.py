@@ -1036,3 +1036,23 @@ def test_unknown_live_state_blocks_without_repeating_the_delete(tmp_path):
     assert unknown.value.code == "RETIREMENT_CLEANUP_RESULT_UNKNOWN"
     assert "isolated-oss-object" not in assets.calls
     assert store.get_operation(**scope, operation_id=args["operation_id"])["stage"] == "ASSET_CLEANUP_PENDING"
+
+def test_cleanup_receipt_cannot_borrow_another_assets_identity(tmp_path):
+    from platform_core.version_retirement_store import retirement_step_evidence
+
+    store, scope, args, retirement, assets = _isolated_pending(tmp_path)
+    inventory = retirement["plan_json"]["isolated_cleanup_inventory"]
+    key_a = next(key for key, asset in inventory.items() if asset["kind"] == "oss")
+    key_b = next(key for key, asset in inventory.items()
+                 if asset["kind"] == "conversion" and asset["decision"] == "DELETE_EXCLUSIVE")
+    forged = _authorized_receipt(args["operation_id"], key_a, inventory[key_b])
+    with pytest.raises(PlatformError) as invalid:
+        store.advance(**scope, operation_id=args["operation_id"], owner=args["owner"], fence_token=args["token"],
+                      expected_stage="ASSET_CLEANUP_PENDING", next_stage="ASSET_CLEANUP_PENDING",
+                      evidence=retirement_step_evidence(retirement, "ASSET_CLEANUP_PENDING", forged))
+    assert invalid.value.code == "RETIREMENT_CLEANUP_RECEIPT_INVALID"
+    waiting = store.get_operation(**scope, operation_id=args["operation_id"])
+    assert waiting["stage"] == "ASSET_CLEANUP_PENDING"
+    events = [row for row in (waiting.get("remote_receipts") or waiting.get("remote_receipts_json") or [])
+              if row.get("event") == "isolated_asset_cleanup"]
+    assert not events
