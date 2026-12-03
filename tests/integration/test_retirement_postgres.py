@@ -564,6 +564,24 @@ def test_confirmed_preflight_service_creates_prepared_on_postgres(pg, tmp_path, 
     assert recovered == {"svc-op":{"stage":"ASSET_CLEANUP_PENDING"}}
     assert drive("successor", next_token)["stage"] == "ASSET_CLEANUP_PENDING"
     assert drive("successor", next_token)["stage"] == "ASSET_CLEANUP_PENDING"
+    if scenario == "cleanup":
+        from platform_core.version_retirement_cleanup import EVENT
+        from platform_core.version_retirement_store import retirement_step_evidence
+
+        operation_row = retirement.get_operation(operation_id="svc-op")
+        inventory = (operation_row.get("plan") or operation_row.get("plan_json") or {})["isolated_cleanup_inventory"]
+        key, asset = next((key, asset) for key, asset in inventory.items() if asset["kind"] == "oss")
+        fields = ["identity", "generation", "sha256", "size_bytes", "storage_source_id", "bucket", "object_key"]
+        forged = {"event":EVENT, "phase":"authorized", "asset_key":key, "request_id":f"svc-op:{key}",
+                  "observation":{**{field:asset[field] for field in fields}, "state":"EXCLUSIVE",
+                                 "request_state":"NOT_APPLIED", "generation":"forged-v9"}}
+        with pytest.raises(PlatformError) as invalid:
+            retirement.advance(
+                operation_id="svc-op", expected_stage="ASSET_CLEANUP_PENDING",
+                next_stage="ASSET_CLEANUP_PENDING", fence_token=next_token, owner="successor",
+                evidence=retirement_step_evidence(operation_row, "ASSET_CLEANUP_PENDING", forged),
+            )
+        assert invalid.value.code == "RETIREMENT_CLEANUP_RECEIPT_INVALID"
     assert len(receipts) == 1 and repository.algorithm_revision("a1") == revision + 1
     assert repository.read_one("a1")["current_version_id"] == "v2"
     assert retirement.tombstone_for(algorithm_id="a1", version_id="v3")["state"] == "RETIRED"
