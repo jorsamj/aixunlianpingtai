@@ -80,7 +80,7 @@ test('unknown algorithm writes survive refresh, stay project scoped and clear on
 
 test('library filters stay server scoped, expanding avoids list reload, and version notes use verified PUT',async({page})=>{
  await assets(page);let listCalls=0,note='原备注',writes=0,rollbacks=0;const queries:URLSearchParams[]=[];
- const algorithm={id:'a',name:'算法 A',provider_type:'',editable:true,remark:'算法说明',algorithm_type:'yolo_ultralytics',industry:'工业',source_type:'local',trainable:true,current_version_id:'v',current_version:{id:'v',version_name:'当前 V1'},version_count:2,successful_training_count:12,map50_percent:0,updated_at:'2026-11-18'};
+ const algorithm={id:'a',name:'算法 A',provider_type:'',editable:true,remark:'算法说明',algorithm_type:'yolo_ultralytics',industry:'工业',source_type:'local',trainable:true,current_version_id:'v',rollback_target_version_id:'older',current_version:{id:'v',version_name:'当前 V1'},version_count:2,successful_training_count:12,map50_percent:0,updated_at:'2026-11-18'};
  const versions=[{id:'v',algorithm_id:'a',version_name:'当前 V1',training_status:'SUCCEEDED',has_model:true,has_lineage:true,has_evaluation:true},{id:'older',algorithm_id:'a',version_name:'历史版本',has_model:true}];
  await page.route('**/api/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
