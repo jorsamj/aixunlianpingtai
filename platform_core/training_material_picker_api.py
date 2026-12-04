@@ -2292,6 +2292,66 @@ def training_material_picker_router(
             raise HTTPException(422, 'ZIP 来源分页范围无效')
         return sources_page(materials(project_id), offset, limit)
 
+    @router.post('/selection-derive')
+    def derive_training_material_reference(project_id: str, payload: dict):
+        from itertools import islice
+        from .training_selection_reference import derive_selection, selection_context
+
+        repository = materials(project_id)
+        annotations = annotation_repository_for_path(str(repository.project_path))
+        role = payload.get('role', 'train')
+        algorithm_id = payload.get('algorithm_asset_id')
+        try:
+            if payload.get('confirm') is not True:
+                raise ValueError('确认排除范围后才可冻结派生选择')
+            if role not in ('train', 'test') or not isinstance(algorithm_id, str) or not algorithm_id:
+                raise ValueError('派生选择需要明确的训练算法与 Train/Test 角色')
+            if algorithm_provider is None:
+                raise HTTPException(503, '训练算法服务不可用')
+            if algorithm_provider(project_id, algorithm_id) is None:
+                raise HTTPException(404, '训练算法不存在')
+            root = data_dir()
+            before = selection_context(root, project_id, payload, role)
+            revision_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+                             'negative_pool_revision', 'negative_confirmation_revision')
+            expected = payload.get('expected_revisions')
+            if not isinstance(expected, dict) or [str(expected.get(key)) for key in revision_keys] != before['revisions']:
+                raise HTTPException(409, '素材证据已变化，请重新选择')
+
+            def check_revision():
+                if selection_context(root, project_id, payload, role) != before:
+                    raise HTTPException(409, '素材证据已变化，请重新选择')
+
+            def prepare_members(ids):
+                # Train inherits the proven original members and all evidence
+                # revisions. Independent Test must also pass the existing
+                # explicit GT and history admission checks, including unknowns.
+                if role == 'train':
+                    yield from ids
+                else:
+                    while batch := list(islice(ids, 2000)):
+                        try:
+                            facts = _validate_explicit_selection(repository, annotations, batch, payload)
+                        except ValueError:
+                            check_revision()
+                            raise
+                        if facts['eligible_count'] != len(batch):
+                            raise ValueError('派生范围含不符合独立 Test 资格的素材')
+                        yield from batch
+                check_revision()
+
+            parent_ref = payload.get('parent_ref')
+            receipt = derive_selection(
+                root, parent_ref, before, payload.get('excluded_image_ids'),
+                request_id=payload.get('request_id'), required_scope=payload.get('required_scope'),
+                prepare_members=prepare_members,
+            )
+            check_revision()
+            return {**receipt, 'parent_ref': parent_ref, 'role': role,
+                    'history_policy': before['history_policy']}
+        except (ValueError, TypeError) as error:
+            raise HTTPException(422, str(error)) from error
+
     def fixed_zip_plan(project_id, payload):
         from .training_selection_reference import selection_context
         from .zip_fixed_training import digest, job_ids, preview, reference_scope

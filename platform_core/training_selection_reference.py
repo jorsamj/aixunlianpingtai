@@ -10,6 +10,7 @@ from .material_batches import BatchSelection
 
 MAX_FROZEN_SELECTION_IDS=1_000_000
 MAX_FROZEN_SELECTION_BYTES=512*1024*1024
+MAX_SELECTION_EXCLUSIONS=2000
 
 
 def _path(data_dir,reference):
@@ -23,7 +24,7 @@ def _path(data_dir,reference):
     return path
 
 
-def _write_selection(data_dir,context,image_ids,reference,request_scope):
+def _write_selection(data_dir,context,image_ids,reference,request_scope,derivation):
     path=_path(data_dir,reference)
     ArtifactStore(Path(data_dir)/'task_runtime'/'artifacts').artifact_path(reference,'selection.sqlite3')
     with closing(BatchSelection(path)) as manifest:
@@ -44,6 +45,8 @@ def _write_selection(data_dir,context,image_ids,reference,request_scope):
             for row in manifest.database.execute('SELECT image_id FROM selection ORDER BY image_id'):
                 digest.update((row[0]+'\0').encode())
             metadata={'context':context,'count':count,'sha256':digest.hexdigest(),'request_scope':request_scope,'created_at':time.time()}
+            if derivation is not None:
+                metadata['derivation'] = derivation
             manifest.database.execute('INSERT INTO meta(key,value) VALUES (?,?)',('training_selection',json.dumps(metadata,sort_keys=True)))
             manifest.database.execute("INSERT INTO meta(key,value) VALUES ('frozen','1')")
             if manifest.database.execute('PRAGMA page_count').fetchone()[0]*manifest.database.execute('PRAGMA page_size').fetchone()[0]>MAX_FROZEN_SELECTION_BYTES:
@@ -117,7 +120,7 @@ def release_unpersisted_selection_claim(data_dir,reference,task_id):
         db.execute("UPDATE meta SET value=? WHERE key='training_selection'",(json.dumps(metadata,sort_keys=True),));db.commit()
 
 
-def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope=''):
+def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope='',derivation=None):
     if request_id:
         try:
             identity=uuid.UUID(str(request_id))
@@ -133,7 +136,8 @@ def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope=
                 with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
                     row=db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
                     existing=json.loads(row[0]) if row else {}
-                if existing.get('context')!=context or existing.get('request_scope')!=request_scope:
+                if (existing.get('context')!=context or existing.get('request_scope')!=request_scope
+                        or existing.get('derivation')!=derivation):
                     raise ValueError('素材选择请求已绑定其他范围或证据已变化')
                 ids=read_selection(data_dir,reference,context)
                 return {'selection_ref':reference,'count':len(ids)}
@@ -143,7 +147,7 @@ def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope=
                 raise ValueError('服务器冻结选择数量达到配额，请先按任务产物保留策略整理')
             if shutil.disk_usage(path.parent).free<512*1024*1024:
                 raise ValueError('服务器冻结选择磁盘空间不足，至少需要512MiB预留')
-            try:return _write_selection(data_dir,context,image_ids,reference,request_scope)
+            try:return _write_selection(data_dir,context,image_ids,reference,request_scope,derivation)
             except BaseException:
                 # Only this newly generated, checked manifest; no recursive deletion.
                 for suffix in ('','-wal','-shm'):
@@ -158,6 +162,10 @@ def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope=
 
 
 def read_selection(data_dir,reference,context,*,required_scope=None):
+    return _read_selection(data_dir, reference, context, required_scope=required_scope)[0]
+
+
+def _read_selection(data_dir,reference,context,*,required_scope=None):
     path=_path(data_dir,reference)
     if not path.is_file():raise ValueError('训练素材选择已失效，请重新选择')
     if path.stat().st_size>MAX_FROZEN_SELECTION_BYTES:raise ValueError('selection manifest exceeds byte quota')
@@ -165,6 +173,8 @@ def read_selection(data_dir,reference,context,*,required_scope=None):
         row=db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
         if not row:raise ValueError('训练素材选择证据不完整')
         metadata=json.loads(row[0])
+        if not isinstance(metadata, dict) or not isinstance(metadata.get('context'), dict):
+            raise ValueError('训练素材选择证据不完整')
         if _expired(metadata):raise ValueError('冻结素材选择已过期，请重新选择')
         if not _same_selection_context(metadata,context):raise ValueError('算法、策略或素材证据已更新，请重新选择训练素材')
         if required_scope:
@@ -183,9 +193,56 @@ def read_selection(data_dir,reference,context,*,required_scope=None):
             if len(ids)>MAX_FROZEN_SELECTION_IDS:raise ValueError('selection exceeds row quota')
     digest=hashlib.sha256()
     for identity in ids:digest.update((identity+'\0').encode())
-    if len(ids)!=metadata['count'] or digest.hexdigest()!=metadata['sha256']:
+    if len(ids)!=metadata['count'] or digest.hexdigest()!=metadata.get('sha256'):
         raise ValueError('训练素材选择清单损坏，请重新选择')
-    return ids
+    return ids, metadata
+
+
+def derive_selection(data_dir, parent_ref, context, excluded_ids, *, request_id,
+                     required_scope=None, prepare_members):
+    """Publish the final exclusions against the original range in one freeze.
+
+    The client keeps tentative edits in memory. Omitting a previously excluded
+    ID restores that member of the original parent in a new immutable receipt.
+    """
+    from .zip_fixed_training import MODE
+
+    if not isinstance(request_id, str) or not request_id:
+        raise ValueError('派生选择需要 UUID4 请求身份')
+    if (not isinstance(excluded_ids, list) or len(excluded_ids) > MAX_SELECTION_EXCLUSIONS
+            or any(not isinstance(value, str) or not value or value != value.strip()
+                   or len(value) > 256 or '\0' in value for value in excluded_ids)):
+        raise ValueError(f'排除项须为有效素材 ID，最多 {MAX_SELECTION_EXCLUSIONS} 项')
+    if required_scope is not None and not isinstance(required_scope, dict):
+        raise ValueError('冻结引用范围必须为对象')
+
+    try:
+        members, parent = _read_selection(data_dir, parent_ref, context, required_scope=required_scope)
+    except sqlite3.DatabaseError as error:
+        raise ValueError('训练素材选择清单损坏，请重新选择') from error
+    request_scope = parent.get('request_scope') or ''
+    scope = json.loads(request_scope or '{}')
+    if not isinstance(scope, dict):
+        raise ValueError('冻结引用范围损坏，请重新选择')
+    if scope.get('sample_role') == MODE or context['role'] == 'validation':
+        raise ValueError('固定 ZIP 划分不可删减素材，请使用原冻结引用')
+    if parent.get('derivation') is not None:
+        raise ValueError('请基于原始冻结引用提交完整排除列表')
+
+    excluded = set(excluded_ids)
+    matched = sum(identity in excluded for identity in members)
+    if matched != len(excluded):
+        raise ValueError('只能排除原冻结范围内的素材')
+    if matched == len(members):
+        raise ValueError('派生选择必须保留至少一张素材')
+
+    evidence = {'parent_ref': parent_ref, 'parent_sha256': parent['sha256'],
+                'excluded_sha256': hashlib.sha256(json.dumps(sorted(excluded)).encode()).hexdigest()}
+    return freeze_selection(
+        data_dir, parent['context'],
+        prepare_members(identity for identity in members if identity not in excluded),
+        request_id=request_id, request_scope=request_scope, derivation=evidence,
+    )
 
 
 def selection_context(data_dir,project_id,payload,role='train'):

@@ -115,11 +115,11 @@
 
 ### SEL-01 / SEL-02 / SEL-03 后续专项最小方案
 
-本节为只读审计后的实施建议。接口、状态及生产归属保持现状，实际开发须另行确认。
+SEL-01A 已增加现有 picker 的 `selection-derive` POST 入口。提交原始 `parent_ref`、五组 `expected_revisions`、UUID4 `request_id`、`confirm: true` 与完整 `excluded_image_ids`（最多 2,000 项）。恢复某张素材时从排除列表移除其 ID，仍针对原始父引用提交。仅确认时生成一个不可变子引用；原引用、已提交任务及固定 ZIP 划分保持一致。独立 Test 复用正式 GT 和训练历史校验。前端接入、SEL-02、SEL-03 仍待单独实施。
 
 | 编号 | 实际缺口 | 建议变更与边界 |
 |---|---|---|
-| SEL-01 冻结后逐项排除 | picker 的 selection-membership 只查询成员，selection-reference 按当前筛选创建引用。selection-union 可补选部分正样本，没有从父引用减去成员的入口。Legacy 和 Vue 均未证明支持保留父引用后排除。 | 在现有 picker Owner 增加有界派生入口。请求携带父引用、明确排除 ID、预期五组 Revision 及 UUID4。权限校验后按现有 selection_context 核对项目、算法、角色、基础版本、训练框架、策略及标签合同。每个排除 ID 必须是当前父引用成员，拒绝全排除、超限、跨项目、角色串用和过期/损坏引用。服务端按父清单减集生成子引用，记录父摘要及规范化排除摘要、子成员数和内容摘要。保持父引用与已提交任务不可变；刷新后恢复同一子引用及回执。 |
+| SEL-01 冻结后逐项排除 | 后端 SEL-01A 已提供有界派生及同请求回执重放。Legacy 和 Vue 的逐项编辑、跨页与刷新体验尚未接入。 | SEL-01B 待接入原选材 Owner。编辑期间保存有界排除项，确认时应用，刷新后核对原请求与子引用。保留原工作台入口。 |
 | SEL-02 Train/Test 分别使用两类负样本池 | _pool_filters 在存在算法 ID 时应用该算法的池谓词。单个 negative_pool_only 选择无法表达每个角色分别选择两个池；selection-union 只接受 Train，重叠检查目前接收显式 Test ID。训练提交已能读取 train_selection_ref 和 test_selection_ref。 | 在原筛选及冻结合同内区分项目公共池、目标算法池和普通素材，以来源权限与资格校验后的同角色引用为组合输入。池及分类必须匹配项目、算法和各自来源，沿用既有负样本确认回执、标签与正式 GT 判定。服务端按素材身份去重并拒绝同角色冲突。Train 与 Test 分别冻结，提交前对两者核对成员、内容和不可拆来源组，继续使用既有 overlap、血缘及准入 Owner。 |
 | SEL-03 全入口历史验收 | 已有同内容、衍生素材、反向 Test 隔离和历史未知的定向覆盖，尚未完成所有正式 Test、独立评测和 Benchmark 入口的端到端验证。 | 沿 TrainingMaterialUsage、训练准备及正式评测准入和 Benchmark 快照 Owner 逐路验证。切换版本、修改标签或池归属、重传相同内容、回退和清理任务/模型均不能解除已经发生的同算法训练暴露。验证祖先权重血缘、活动保留、未知/缺失索引及正式 GT。 |
 
