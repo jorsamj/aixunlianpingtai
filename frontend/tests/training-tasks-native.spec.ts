@@ -129,6 +129,8 @@ test('native training recovery posts only a server-authorized checkpoint revalid
   await page.goto('/app/#/projects/p/training/tasks?task=t');
   const drawer = page.getByRole('dialog',{name:'任务详情'});
   await expect(drawer).toContainText('FAILED');
+  const failure = drawer.getByRole('region',{name:'当前任务状态'}).getByText('final validation failed');
+  await expect(failure).toBeInViewport();
   await uxSample(page,'training-task-failed');
   const recover = drawer.getByRole('button',{name:'恢复结果校验',exact:true});
   await expect(recover).toBeVisible({timeout:10000});
@@ -272,4 +274,49 @@ test('an unconfirmed recovery POST is not retried and is reconciled against the 
   await expect(drawer).toContainText('QUEUED', {timeout:10000});
   await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
   expect(posts).toBe(1);
+});
+
+
+test('training task overview presents authoritative state at common viewports', async ({page}) => {
+  let task: Record<string, unknown>;
+  let revision=0;
+  await serveApp(page);
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session') return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects') return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks') return route.fulfill({json:{ok:true,project_id:'p',items:[task],next_cursor:null,filter_options:{status:[task.status],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/t') return route.fulfill({json:{ok:true,project_id:'p',task}});
+    if(path.endsWith('/recovery')) return route.fulfill({json:{ok:true,recovery:{task_id:'t',project_id:'p',task_status:task.status,available:false,recoverable:false}}});
+    if(path.endsWith('/jobs/t/log')) return route.fulfill({contentType:'text/plain',body:''});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  const scenarios = [
+    {status:'QUEUED',resource_wait_reason:'等待调度资源'},
+    {status:'WAITING_RESOURCE',resource_wait_reason:'等待空闲设备'},
+    {status:'RUNNING',phase:'training',progress_percent:40,current_epoch:4,total_epochs:10,worker_id:'隔离节点 A',resource_key:'GPU 0',training_display_progress:{phase:'training',eta_seconds:420}},
+    {status:'SUCCEEDED',algorithm_id:'a',version_id:'v1'},
+  ];
+  for(const viewport of [{width:1280,height:720},{width:1440,height:900},{width:1920,height:1080}]) {
+    await page.setViewportSize(viewport);
+    for(const scenario of scenarios) {
+      task = {project_id:'p',task_id:'t',algorithm_name:'园区巡检检测',kind:'TRAINING',...scenario};
+      await page.goto('/app/?fixture='+ ++revision +'#/projects/p/training/tasks?task=t');
+      const drawer = page.getByRole('dialog',{name:'任务详情'});
+      const overview = drawer.getByRole('region',{name:'当前任务状态'});
+      await expect(overview).toBeVisible();
+      if(scenario.resource_wait_reason) await expect(overview).toContainText(scenario.resource_wait_reason);
+      if(scenario.status==='RUNNING') {
+        await expect(overview).toContainText('Epoch');
+        await expect(overview).toContainText('40%');
+        await expect(overview).toContainText('预计剩余');
+      }
+      if(scenario.status==='SUCCEEDED') {
+        await expect(overview.getByRole('link',{name:'查看版本'})).toBeVisible();
+        await expect(overview.getByRole('link',{name:'训练报告'})).toBeVisible();
+      }
+      await expect(drawer.locator('summary').filter({hasText:'技术诊断'})).toBeVisible();
+      if(viewport.width===1280) await uxSample(page,`training-task-${scenario.status.toLowerCase()}`);
+    }
+  }
 });

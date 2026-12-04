@@ -16,6 +16,7 @@ const reads=useReadScope(controller),api=trainingReaderApi({projectId,get:reques
 const page = ref<TaskPage | null>(null);
 const task = ref<TrainingTask | null>(null);
 const log = ref('');
+const taskLog=ref<HTMLElement>();
 const recovery = ref<TrainingRecoveryTruth | null>(null);
 const stopBusy = ref(false);
 const recoveryBusy = ref(false);
@@ -83,6 +84,10 @@ async function loadDetail() {
   await reads.run('detail',signal=>api.task(id,signal),value=>{
     if(!alive||epoch!==detailEpoch||param('task')!==id)return;
     task.value = value;
+    if(stopPendingTaskId.value===id){
+      if(TERMINAL_STATUSES.includes(value.status))stopPendingTaskId.value='';
+      else startStatusPolling(id);
+    }
     if (value.kind === 'TRAINING') {loadLog(value.task_id); void loadRecovery(value.task_id,epoch);}
   });
 }
@@ -424,6 +429,33 @@ function progressText(row:TrainingTask){
   const progress=Number(row.progress_percent);
   return Number.isFinite(progress)?`${Math.round(progress)}%`:'未提供';
 }
+function detailProgress(row:TrainingTask){
+  const progress=row.progress_percent;
+  return typeof progress==='number'&&Number.isFinite(progress)&&progress>=0&&progress<=100?progress:null;
+}
+function epochText(row:TrainingTask){
+  const current=row.training_display_progress?.current_epoch??row.current_epoch;
+  const total=row.training_display_progress?.total_epochs??row.total_epochs;
+  if(typeof current!=='number'||!Number.isFinite(current)||current<0)return '';
+  return typeof total==='number'&&Number.isFinite(total)&&total>0?`${current} / ${total}`:String(current);
+}
+const phaseLabels:Record<string,string>={
+  training:'模型训练',final_validation:'最终验证',validation:'验证',
+  preparing:'准备训练',waiting_resource:'等待资源',cancelling:'正在停止',stopping:'正在停止',
+};
+function knownPhase(row:TrainingTask){
+  const phase=(row.status==='FAILED'?recovery.value?.failure_stage:undefined)||row.training_display_progress?.phase||row.phase;
+  return phase?phaseLabels[phase]||phase:'';
+}
+const detailState=computed(()=>{
+  switch(task.value?.status){
+    case 'QUEUED': case 'WAITING_RESOURCE':return 'waiting';
+    case 'RUNNING':return 'active';
+    case 'SUCCEEDED':case 'PARTIAL_SUCCESS':return 'result';
+    case 'FAILED':case 'BLOCKED_BY_ENVIRONMENT':case 'BLOCKED_BY_HARDWARE':return 'problem';
+    default:return 'other';
+  }
+});
 function durationText(seconds:number){
   const total=Math.max(0,Math.round(seconds));
   const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60);
@@ -509,17 +541,95 @@ async function deleteTask(){
 <template><section class="training-tasks"><header><div><span>任务列表</span></div><div><a :href="bridge('')">完整训练任务工作台</a>　<router-link :to="{name:'training-create',params:{projectId}}">新建训练</router-link></div></header>
 <form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="kind" aria-label="类型" placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" type="primary">查询</el-button><el-button @click="refresh">刷新</el-button></form>
 <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/><el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/><el-alert v-if="lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/><div v-if="pendingBatch" class="training-batch-bar training-batch-pending" role="alert"><span>批量删除结果待核验：{{pendingBatch.ids.length}} 条记录（提交于 {{pendingBatch.requestedAt}}）</span><el-button size="small" type="primary" :loading="batchVerifyBusy" :disabled="batchBusy" @click="verifyBatchDeletion">核对删除状态</el-button><span v-if="batchVerifyResult">已删除 {{batchVerifyResult.deleted||0}} · 仍存在 {{batchVerifyResult.terminal||0}} · 执行中 {{batchVerifyResult.active||0}} · 未找到 {{batchVerifyResult.missing||0}}</span><el-button size="small" :disabled="batchBusy||batchVerifyBusy" @click="endBatchVerification">结束本次核验</el-button></div><div v-if="batchSelected.length" class="training-batch-bar" role="status"><span>已选 {{batchSelected.length}} 条已结束记录</span><el-button size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight" @click="batchDelete">删除所选训练记录</el-button><el-button size="small" :disabled="batchBusy" @click="clearBatchSelection">清空选择</el-button></div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><el-table ref="tableRef" v-loading="reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column type="selection" width="44" :selectable="deletableRow"/><el-table-column prop="task_id" label="任务 ID" min-width="182" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="152" fixed="right"><template #default="{row}"><el-button link type="primary" @click="open(row.task_id)">详情</el-button> <router-link v-if="row.kind==='TRAINING'" :to="reportLink(row)">训练报告</router-link></template></el-table-column></el-table><footer><span>本页 {{page?.items.length||0}} 条</span><el-button :disabled="!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="!page?.next_cursor" @click="next">下一页</el-button></footer>
-<el-drawer :model-value="!!param('task')" title="任务详情" size="min(680px,100vw)" @close="close"><el-skeleton v-if="reads.busy.detail" :rows="8" animated/><el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/><div v-else-if="task" class="task-detail"><div class="detail-toolbar"><el-button @click="loadDetail">刷新详情</el-button>　<router-link v-if="task.kind==='TRAINING'" :to="reportLink(task)">训练报告</router-link></div><div class="detail-overview"><span>任务 ID</span><strong>{{task.task_id}}</strong><TaskStatusTag :status="task.status"/></div><h3>身份与状态</h3><ReadOnlyFacts :fields="[['任务 ID',task.task_id],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id]]"/><p v-if="task.related_task_id">关联任务：<el-button link type="primary" @click="open(task.related_task_id!)">{{task.related_task_id}}</el-button></p><h3>执行与资源</h3><ReadOnlyFacts :fields="[['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['算法 / 版本',(task.algorithm_name||task.algorithm_id||'未提供')+(task.version_id?' / '+task.version_id:'')],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/><details class="detail-config"><summary>配置</summary><ReadOnlyFacts :fields="Object.entries(task.configuration||{})"/><h4>请求的执行配置</h4><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/></details><div class="diagnostic-section"><h3>失败信息</h3><ReadOnlyFacts :fields="[['原因',task.error]]"/></div><div v-if="task.kind==='TRAINING'" class="diagnostic-section"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></div><p v-if="actionNotice" role="status">{{ actionNotice }}</p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button></div><p v-if="recovery">恢复证据：{{ recovery.available ? (recovery.recoverable ? '证据可用，服务端标记可恢复' : '证据可用，服务端未标记可恢复') : '证据不可用' }}{{ recovery.task_status ? ' · 任务状态 ' + recovery.task_status : '' }}{{ recovery.failure_stage ? ' · 阶段 ' + recovery.failure_stage : '' }}</p><p><a v-if="task.kind==='TRAINING'" :href="bridge('task-detail',task.task_id)">完整任务操作与恢复</a>　<a v-if="canStop(task)" :href="bridge('task-stop',task.task_id)">前往停止任务</a></p></div></el-drawer></section></template>
+<el-drawer :model-value="!!param('task')" title="任务详情" size="min(680px,100vw)" @close="close">
+  <el-skeleton v-if="reads.busy.detail" :rows="8" animated/>
+  <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
+  <div v-else-if="task" class="task-detail">
+    <section class="task-brief" :data-state="detailState" aria-label="当前任务状态">
+      <div class="task-brief-header">
+        <div>
+          <span class="task-brief-kind">{{ kinds[task.kind]||task.kind }}</span>
+          <h2>{{ task.algorithm_name||task.algorithm_id||task.task_id }}</h2>
+          <p v-if="task.version_id">版本 {{ task.version_id }}</p>
+        </div>
+        <TaskStatusTag :status="task.status"/>
+      </div>
+      <p v-if="actionNotice||stopPending" class="task-notice" role="status">{{ actionNotice||'停止状态待核验。只查询原任务，继续锁定重复提交。' }}</p>
+      <div v-if="detailState==='problem'" class="task-problem" role="alert">
+        <h3>{{ task.status==='FAILED'?'失败原因':'阻断原因' }}</h3>
+        <p>{{ task.error||'服务端未提供具体原因。可查看日志及诊断。' }}</p>
+        <small v-if="knownPhase(task)">阶段 · {{ knownPhase(task) }}</small>
+      </div>
+      <div v-else-if="detailState==='waiting'" class="task-state-context">
+        <h3>等待执行</h3>
+        <p>{{ task.resource_wait_reason||'服务端未提供等待原因。' }}</p>
+        <small v-if="task.resource_key">资源 · {{ task.resource_key }}</small>
+      </div>
+      <div v-else-if="detailState==='active'" class="task-state-context">
+        <div class="task-progress-heading"><strong>{{ knownPhase(task)||'正在执行' }}</strong><strong v-if="detailProgress(task)!==null">{{ detailProgress(task) }}%</strong></div>
+        <el-progress v-if="detailProgress(task)!==null" :percentage="detailProgress(task)!" :show-text="false"/>
+        <dl class="task-key-facts">
+          <div v-if="epochText(task)"><dt>Epoch</dt><dd>{{ epochText(task) }}</dd></div>
+          <div v-if="task.started_at"><dt>自然耗时</dt><dd :title="elapsedHint(task)">{{ elapsed(task).replace(/^自然 /,'') }}</dd></div>
+          <div><dt>预计剩余</dt><dd>{{ eta(task) }}</dd></div>
+          <div v-if="task.worker_id||task.resource_key"><dt>运行资源</dt><dd>{{ [task.worker_id,task.resource_key].filter(Boolean).join(' · ') }}</dd></div>
+        </dl>
+      </div>
+      <div v-else-if="detailState==='result'" class="task-state-context">
+        <h3>{{ task.status==='SUCCEEDED'?'执行结果':'部分结果' }}</h3>
+        <p v-if="task.version_id">模型版本 · {{ task.version_id }}</p>
+        <p v-if="task.finished_at">耗时 · {{ elapsed(task) }}</p>
+        <router-link v-if="task.algorithm_id&&task.version_id" :to="{name:'algorithms',params:{projectId},query:{algorithm:task.algorithm_id,version:task.version_id}}">查看版本</router-link>
+      </div>
+      <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
+      <div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
+      <div class="detail-toolbar">
+        <router-link v-if="task.kind==='TRAINING'" :to="reportLink(task)">训练报告</router-link>
+        <el-button link @click="loadDetail">刷新详情</el-button>
+        <el-button v-if="task.kind==='TRAINING'" link @click="taskLog?.scrollIntoView()">训练日志</el-button>
+      </div>
+    </section>
+    <div v-if="task.kind==='TRAINING'" ref="taskLog" class="diagnostic-section"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></div>
+    <details class="detail-config">
+      <summary>技术诊断</summary>
+      <ReadOnlyFacts :fields="[['任务 ID',task.task_id],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
+      <h3>实际执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.configuration||{})"/>
+      <h3>请求的执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/>
+      <p v-if="recovery">恢复证据：{{ recovery.available ? (recovery.recoverable ? '证据可用，服务端标记可恢复' : '证据可用，服务端未标记可恢复') : '证据不可用' }}{{ recovery.task_status ? ' · 任务状态 ' + recovery.task_status : '' }}{{ recovery.failure_stage ? ' · 阶段 ' + recovery.failure_stage : '' }}</p>
+    </details>
+    <div class="detail-toolbar">
+      <el-button v-if="task.related_task_id" link type="primary" @click="open(task.related_task_id!)">{{task.related_task_id}}</el-button>
+      <a v-if="task.kind==='TRAINING'" :href="bridge('task-detail',task.task_id)">完整任务操作与恢复</a>
+      <a v-if="canStop(task)" :href="bridge('task-stop',task.task_id)">前往停止任务</a>
+    </div>
+  </div>
+</el-drawer>
+</section>
+</template>
 <style scoped>
 .training-tasks{padding:0}
-.detail-toolbar,.detail-section-heading,.detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.detail-toolbar,.detail-section-heading{justify-content:space-between}
-.detail-overview{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:16px 0;padding:16px;background:var(--workspace-hover);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius)}
-.detail-overview span{color:var(--workspace-muted);font-size:12px}
-.detail-overview strong{overflow-wrap:anywhere}
-.detail-config{margin:16px 0;padding:12px;border:1px solid var(--workspace-line);border-radius:var(--workspace-radius)}
+.detail-toolbar,.detail-section-heading,.detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
+.detail-section-heading{justify-content:space-between}
+.task-brief{border:1px solid var(--workspace-line);border-radius:12px;background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);overflow:hidden}
+.task-brief-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-3);padding:var(--ui-space-4);background:var(--workspace-page)}
+.task-brief-header h2{margin:2px 0 0;font-size:19px;letter-spacing:-.02em;overflow-wrap:anywhere}
+.task-brief-header p,.task-brief-kind{margin:4px 0 0;color:var(--workspace-muted);font-size:12px}
+.task-state-context,.task-problem,.task-notice{margin:var(--ui-space-3) var(--ui-space-4);overflow-wrap:anywhere}
+.task-problem,.task-notice{padding:var(--ui-space-3);border-radius:var(--ui-radius-control)}
+.task-problem{background:var(--el-color-danger-light-9);border:1px solid var(--el-color-danger-light-7);color:var(--el-color-danger-dark-2)}
+.task-notice{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7);color:var(--el-color-warning-dark-2)}
+.task-state-context h3,.task-problem h3{margin:0 0 var(--ui-space-1);font-size:14px}
+.task-state-context p,.task-problem p{margin:0 0 var(--ui-space-1)}
+.task-progress-heading{display:flex;justify-content:space-between;margin-bottom:var(--ui-space-2)}
+.task-key-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:var(--ui-space-2);margin:var(--ui-space-3) 0}
+.task-key-facts>div{min-width:0}
+.task-key-facts dt{font-size:12px;color:var(--workspace-muted)}
+.task-key-facts dd{margin:2px 0 0;font-variant-numeric:tabular-nums;font-weight:600;overflow-wrap:anywhere}
+.detail-config{margin:var(--ui-space-4) 0;padding:var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius)}
 .detail-config summary{cursor:pointer;font-weight:650}
-.detail-actions{padding:16px 0;border-top:1px solid var(--workspace-line)}
+.task-brief .detail-toolbar,.detail-actions{padding:var(--ui-space-2) var(--ui-space-4)}
+.detail-actions:not(:empty){border-top:1px solid var(--workspace-line)}
+.detail-toolbar a,.task-state-context a{color:var(--ui-primary-strong);font-weight:550}
 .detail-actions :deep(.el-button + .el-button){margin-left:0}
 .detail-section-heading h3{margin:0}
 .diagnostic-section{overflow-wrap:anywhere}
