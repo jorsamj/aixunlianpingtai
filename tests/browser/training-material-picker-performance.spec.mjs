@@ -452,11 +452,14 @@ test('large frozen selection keeps browser POST compact without downloading all 
  const pid=await page.evaluate(()=>state.project.id);
  const base=`**/api/v62/projects/${pid}/training-materials`;
  const ref='trainselection_0123456789ab4def89abcdef01234567';
- let freezeBody,posted;
+ let freezeBody,posted,summaryBody;
  await page.route(base+'?**',r=>r.fulfill({json:{items:Array.from({length:60},(_,i)=>material(i)),total:200000,page:1,page_size:60,has_next:true,repository_revision:88}}));
  await page.route(base+'/bulk-selection',r=>r.fulfill({status:422,json:{detail:'筛选结果共200000张，超过单次选择上限50000张'}}));
  await page.route(base+'/selection-reference',r=>{freezeBody=r.request().postDataJSON();return r.fulfill({json:{selection_ref:ref,count:200000,role:'train'}})});
  await page.route(base+'/selection-membership',r=>r.fulfill({json:{items:r.request().postDataJSON().image_ids}}));
+ // A frozen confirmation now re-checks the server reference and revisions.
+ await page.route(base+'/revision**',r=>r.fulfill({json:{repository_revision:88}}));
+ await page.route(base+'/selection-summary',r=>{summaryBody=r.request().postDataJSON();return r.fulfill({json:{selection_reference:true,requested_count:200000,matched_count:200000,repository_revision:88}})});
  await page.route('**/api/projects/'+pid+'/train/start',r=>{posted=r.request().postDataJSON();return r.fulfill({json:{ok:true,task:{task_id:'isolated-reference'}}})});
  await page.evaluate(()=>{window.TrainingDraftRuntime.update({algorithmId:'isolated-algorithm',newLabelCodes:['smoke']});window.openTrainMaterialPickerV3('train')});
  await expect(page.locator('.train-v3-card')).toHaveCount(60);
@@ -465,6 +468,8 @@ test('large frozen selection keeps browser POST compact without downloading all 
  await expect(page.locator('.train-v3-card input').first()).toBeChecked();
  await page.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>window.TrainingDraftRuntime.current().trainSelectionRef)).toBe(ref);
+ expect(summaryBody.train_selection_ref).toBe(ref);
+ expect(summaryBody.image_ids).toEqual([]);
  await page.evaluate(async pid=>{const module=await import('/static/modules/training-draft.js');
   const payload=module.trainingDraftToRequest(window.TrainingDraftRuntime.current());
   await fetch(`/api/projects/${pid}/train/start`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -472,6 +477,7 @@ test('large frozen selection keeps browser POST compact without downloading all 
  expect(posted.train_selection_ref).toBe(ref);expect(posted.train_image_ids).toEqual([]);
  expect(JSON.stringify(posted).length).toBeLessThan(5000);
  expect(JSON.stringify(freezeBody).length).toBeLessThan(5000);
+ expect(JSON.stringify(summaryBody).length).toBeLessThan(5000);
 });
 
 test('large all-available fallback does not freeze only the active filtered subset',async({page})=>{
@@ -575,10 +581,13 @@ for (const frozenCount of [20_000, 30_000]) {
       const ids = route.request().postDataJSON().image_ids || [];
       return route.fulfill({json: {items: ids}});
     });
+    await page.route('**/api/v62/projects/' + project.id + '/training-materials/revision**', route =>
+      route.fulfill({json: {repository_revision: 88, annotation_revision: 91, usage_revision: '3',
+        negative_pool_revision: '1', negative_confirmation_revision: 0}}));
     await page.route('**/api/v62/projects/' + project.id + '/training-materials/selection-summary', route => {
       const payload = route.request().postDataJSON();
       if (payload.train_selection_ref !== ref) return route.fallback();
-      expect(payload.image_ids).toEqual([]);
+      expect(payload.image_ids ?? []).toEqual([]);
       return route.fulfill({json: {
         selection_reference: true, requested_count: frozenCount, matched_count: frozenCount,
         selectable_count: frozenCount, eligible_count: frozenCount, pending_annotation_count: 0,
