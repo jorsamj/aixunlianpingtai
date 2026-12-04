@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
+import {uxSample} from './ux-sample-evidence';
 import { resolve } from 'node:path';
+
+
 
 test('native training tasks preserve cursor, detail identity and cancellation truth', async ({page}) => {
   const requests: string[] = [];
@@ -126,6 +129,7 @@ test('native training recovery posts only a server-authorized checkpoint revalid
   await page.goto('/app/#/projects/p/training/tasks?task=t');
   const drawer = page.getByRole('dialog',{name:'任务详情'});
   await expect(drawer).toContainText('FAILED');
+  await uxSample(page,'training-task-failed');
   const recover = drawer.getByRole('button',{name:'恢复结果校验',exact:true});
   await expect(recover).toBeVisible({timeout:10000});
   expect(posts).toBe(0);
@@ -218,6 +222,7 @@ test('an unconfirmed stop keeps the same task identity and reconciles without a 
   page.on('dialog', dialog => dialog.accept());
   await drawer.getByRole('button',{name:'停止任务',exact:true}).click();
   await expect(drawer).toContainText('停止状态待核验', {timeout:10000});
+  await uxSample(page,'training-task-stop-unknown');
   await expect(drawer).not.toContainText('已取消 (CANCELLED)');
   const pending = drawer.getByRole('button',{name:'停止待核验',exact:true});
   await expect(pending).toBeDisabled();

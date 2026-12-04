@@ -1,11 +1,15 @@
 import {expect,test} from '@playwright/test';
+import {uxSample} from './ux-sample-evidence';
 import {resolve} from 'node:path';
+
+
 
 test('native material library keeps scoped browsing, selection and original workflow links',async({page})=>{
   await page.setViewportSize({width:1920,height:1080});
   const queries:URL[]=[];
   const names=new Map<string,string>();
   let renameRequests=0,annotationCountsReads=0;
+  const warehouse='<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><path fill="#a9bdc8" d="M0 0h32v32H0z"/><path fill="#e2d5b9" d="M0 6h27v17H0z"/><path fill="#47586a" d="M0 22h32v10H0z"/><path fill="#566975" d="M1 10h7v10H1zm9 0h7v10h-7zm9 0h7v10h-7z"/><path stroke="#eae9cc" d="M1 28h4m3 0h4m3 0h4m3 0h4m3 0h2"/><path fill="#e3a44e" d="M6 17h8v5H6zm13 1h5v4h-5z"/><path fill="#1e293b" d="M7 21h2v2H7zm4 0h2v2h-2zm8 0h2v2h-2zm3 0h2v2h-2z"/></svg>';
   const sha='a'.repeat(64);
   const written:Record<string,unknown>[]=[];
   const originalBox={id:'existing',class_id:1,label:'person',x1:2,y1:2,x2:6,y2:6,source:'manual'};
@@ -76,10 +80,10 @@ test('native material library keeps scoped browsing, selection and original work
     }
     if(url.searchParams.has('expected_sha256')){
       expect(url.searchParams.get('expected_sha256')).toBe(sha);
-      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="gray"/></svg>'});
+      return route.fulfill({contentType:'image/svg+xml',body:warehouse});
     }
     if(path.endsWith('/history'))return route.fulfill({json:{page:1,page_size:20,total:1,items:[{task_id:'frozen-task',role:'test'}]}});
-    if(path.includes('/content'))return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZcAAAAASUVORK5CYII=','base64')});
+    if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:warehouse});
     return route.fulfill({status:404,json:{detail:'unexpected request'}});
   });
   await page.goto('/app/#/projects/p/materials?label=smoke&annotation_state=needs_review&quality_status=processed&source_batch_id=zip-1');
@@ -105,11 +109,21 @@ test('native material library keeps scoped browsing, selection and original work
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.getByRole('button',{name:'列表',exact:true}).click();
   await expect(page.locator('.material-results')).toHaveClass(/list/);
+  await uxSample(page,'materials-selected');
+  if(process.env.MC_UX_SAMPLE_EVIDENCE){
+    const filter=page.getByRole('combobox',{name:'标注状态',exact:true});
+    await page.locator('.el-select__wrapper').filter({has:filter}).click();
+    await expect(page.getByRole('listbox',{name:'标注状态',exact:true})).toBeVisible();
+    await uxSample(page,'materials-filter-open');
+    await filter.press('Escape');
+    await expect(page.getByRole('listbox',{name:'标注状态',exact:true})).toBeHidden();
+  }
   await page.getByRole('button',{name:'详情',exact:true}).click();
   const drawer=page.getByRole('dialog',{name:'素材详情'});
   await expect(drawer.getByRole('heading',{name:'p2.png'})).toBeVisible();
   await expect(drawer.getByRole('img',{name:'p2.png'})).toHaveAttribute('src','/api/v61/projects/p/materials/p2/content?expected_sha256='+sha);
   await expect(drawer.locator('svg rect')).toHaveCount(1);
+  await uxSample(page,'materials-detail');
   await drawer.getByRole('button',{name:'读取历史使用记录'}).click();
   await expect(drawer.getByText('frozen-task')).toBeVisible();
   await page.reload();

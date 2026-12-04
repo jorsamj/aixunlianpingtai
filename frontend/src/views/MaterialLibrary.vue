@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,reactive,ref} from 'vue';
+import {Filter, Grid, List, Search} from '@element-plus/icons-vue';
 import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,MaterialPage,MaterialHistory} from '../types/materials';
 import {type AnnotationCounts,materialsApi} from '../api/materials';
 import {useReadScope} from '../composables/useReadScope';
@@ -142,13 +143,14 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 </script>
 <template><section class="catalog-preview material-library" :aria-label="standalone?'素材库':'素材库只读浏览'"><PageHeader v-if="!standalone" title="素材库" eyebrow="数据管理 / 素材" description="浏览原素材库与正式标注；上传、标注和管理沿用原工作台。" badge="只读" @back="legacy('manage')"/>
 <slot name="actions" :refresh="() => load(false,true)" :loading="reads.busy.materials"/><el-alert v-if="deletePending" type="warning" :closable="false" title="存在未完成的素材删除任务；请先核验原任务，不能新建删除计划。"><el-button size="small" @click="deletion.openTask()">查看删除任务</el-button></el-alert><div v-if="!$slots.actions" class="preview-actions library-actions"><el-button v-if="context.openNativeUpload" type="primary" @click="context.openNativeUpload()">上传图片</el-button><el-button v-if="context.openNativeZip" @click="context.openNativeZip()">ZIP 数据集导入</el-button><el-button v-if="context.openUploadTasks" @click="context.openUploadTasks()">上传任务</el-button><el-button v-if="context.openImports" @click="remember();context.openImports()">上传与治理</el-button><el-button v-if="context.legacyMaterials" @click="legacy('upload')">上传素材</el-button><el-button v-if="context.openNegativePool" @click="remember();context.openNegativePool()">负样本池</el-button><el-button :disabled="reads.busy.materials" @click="load(false,true)">刷新素材</el-button></div>
-<form class="filters" @submit.prevent="search"><el-input v-model="filters.query" aria-label="素材名称" placeholder="搜索图片名称"/><el-select v-model="filters.annotation_state" aria-label="标注状态"><el-option label="全部标注状态" value=""/><el-option v-for="(label,value) in status" :key="value" :label="label" :value="value"/></el-select><el-button type="primary" native-type="submit">查询素材</el-button><el-button native-type="button" @click="resetFilters">重置筛选</el-button><details><summary>更多筛选条件</summary><div class="extra-filters"><label>标签编码<el-input v-model="filters.label" placeholder="任一标签编码"/></label><label>来源 ID<el-input v-model="filters.storage_source_id"/></label><label>导入批次<el-input v-model="filters.source_batch_id"/></label><label>质量状态<el-select v-model="filters.quality_status"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label><label>起始日期<input v-model="filters.created_from" type="date"></label><label>截止日期<input v-model="filters.created_to" type="date"></label></div></details></form>
+<form class="filters" @submit.prevent="search"><el-input v-model="filters.query" aria-label="素材名称" placeholder="搜索图片名称" :prefix-icon="Search" clearable/><el-select v-model="filters.annotation_state" aria-label="标注状态"><el-option label="全部标注状态" value=""/><el-option v-for="(label,value) in status" :key="value" :label="label" :value="value"/></el-select><el-button type="primary" native-type="submit">查询素材</el-button><el-button native-type="button" @click="resetFilters">重置筛选</el-button><details><summary><el-icon><Filter/></el-icon>更多筛选条件</summary><div class="extra-filters"><label>标签编码<el-input v-model="filters.label" placeholder="任一标签编码"/></label><label>来源 ID<el-input v-model="filters.storage_source_id"/></label><label>导入批次<el-input v-model="filters.source_batch_id"/></label><label>质量状态<el-select v-model="filters.quality_status"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label><label>起始日期<input v-model="filters.created_from" type="date"></label><label>截止日期<input v-model="filters.created_to" type="date"></label></div></details></form>
 <div v-if="appliedBadges.length" class="applied-filters" aria-label="已应用筛选"><el-tag v-for="[key,value] in appliedBadges" :key="key" size="small" effect="plain">{{key}}：{{value}}</el-tag></div>
 <el-alert v-if="reads.errors.materials" :title="reads.errors.materials" type="error" :closable="false"/><p v-if="reads.errors.materials&&page">当前显示上次读取结果，请重试刷新。</p><el-alert v-if="reads.errors.selection" :title="reads.errors.selection" type="error" :closable="false"/><p v-if="selectionNote" class="selection-feedback" role="status">{{selectionNote}}</p>
 <p class="range-counts" role="status"><template v-if="reads.busy.annotationCounts">正在读取标注状态统计</template><template v-else-if="reads.errors.annotationCounts">标注状态统计读取失败 · {{reads.errors.annotationCounts}}</template><template v-else-if="annotationCounts">当前范围已标注 {{annotationCounts.annotated}} · 未标注 {{annotationCounts.unannotated}} · 已确认无目标 {{annotationCounts.confirmed_empty}} · 未知 {{annotationCounts.unknown}}</template></p>
 <nav v-if="standalone" class="material-quick-states" aria-label="标注状态快捷筛选">
  <el-button v-for="[value,label,total] in [['','全部标注状态',annotationCounts?.total],['unannotated','未标注',annotationCounts?.unannotated],['annotated','已标注',annotationCounts?.annotated],['confirmed_empty','已确认无目标',annotationCounts?.confirmed_empty]] as const" :key="value" size="small" :aria-pressed="activeAnnotation===value" @click="quickState(value)">{{label}}<template v-if="!activeAnnotation&&total!=null"> {{total}}</template></el-button>
-</nav><div class="result-tools"><span v-if="counts">已标注 {{counts.annotated}} · 待处理 {{counts.unprocessed}} · 检测框 {{counts.boxes}}<template v-if="statsStale">（刷新中）</template></span><span>{{ page?`共 ${page.total} 张素材${statsStale?'（删除后统计待刷新）':''}`:reads.busy.materials?'正在读取素材':'素材列表未加载' }}</span><strong class="selection-count" :class="{active:filteredAll||selected.length>0}"><template v-if="filteredAll&&excluded.length">预计</template>已选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张<template v-if="filteredAll">（筛选范围 · 已排除 {{ excluded.length }} 张）</template></strong><div class="preview-actions"><el-button @click="choosePage" :disabled="!page||reads.busy.materials">选择本页</el-button><el-button @click="invertPage" :disabled="!page||reads.busy.materials">反选本页</el-button><el-button @click="excludePageSelected" :disabled="!page||reads.busy.materials||(!filteredAll&&!selected.length)">排除本页已选</el-button><el-button v-if="standalone" @click="selectFiltered" :loading="reads.busy.selection" :disabled="!page||reads.busy.materials">全选筛选结果</el-button><el-button @click="clearSelection">清除选择</el-button><el-button v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button><div class="layout-controls" role="group" aria-label="素材展示方式"><el-button :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button><el-button :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button></div><el-checkbox v-model="showBoxes">标注框</el-checkbox></div></div>
+</nav><div class="result-tools" :class="{'has-selection':filteredAll||selected.length>0}">
+ <div class="result-summary"><span v-if="counts" class="result-statistics">已标注 {{counts.annotated}} · 待处理 {{counts.unprocessed}} · 检测框 {{counts.boxes}}<template v-if="statsStale">（刷新中）</template></span><span>{{ page?`共 ${page.total} 张素材${statsStale?'（删除后统计待刷新）':''}`:reads.busy.materials?'正在读取素材':'素材列表未加载' }}</span><strong class="selection-count" :class="{active:filteredAll||selected.length>0}"><template v-if="filteredAll&&excluded.length">预计</template>已选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张<template v-if="filteredAll">（筛选范围 · 已排除 {{ excluded.length }} 张）</template></strong></div><div class="preview-actions" role="group" aria-label="批量选择与显示"><el-button @click="choosePage" :disabled="!page||reads.busy.materials">选择本页</el-button><el-button @click="invertPage" :disabled="!page||reads.busy.materials">反选本页</el-button><el-button @click="excludePageSelected" :disabled="!page||reads.busy.materials||(!filteredAll&&!selected.length)">排除本页已选</el-button><el-button v-if="standalone" @click="selectFiltered" :loading="reads.busy.selection" :disabled="!page||reads.busy.materials">全选筛选结果</el-button><el-button @click="clearSelection">清除选择</el-button><el-button v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button><div class="layout-controls" role="group" aria-label="素材展示方式"><el-button :icon="Grid" :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button><el-button :icon="List" :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button></div><el-checkbox v-model="showBoxes">标注框</el-checkbox></div></div>
 <details v-if="selected.length" class="selected-materials"><summary>已选素材摘要 · {{ selected.length }} 张</summary><ul><li v-for="id in visibleSelection" :key="id">{{ page?.items.find(row=>row.id===id)?.filename||id }} <el-button link @click="choose(id,false)">移除</el-button></li></ul><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></details><el-skeleton v-if="!page&&reads.busy.materials" :rows="8" animated/><el-empty v-else-if="page&&!page.items.length" description="当前条件下没有素材"/><div v-if="page" class="material-results" :class="layout" :aria-busy="reads.busy.materials"><article v-for="row in page.items" :key="row.id" class="material-card" :class="{'is-selected':selectedSet.has(row.id)}"><div class="image-button"><MaterialPreview framed :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes"/></div><div class="card-copy"><el-checkbox :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" @change="(value:unknown)=>choose(row.id,!!value)">{{ row.filename }}</el-checkbox><p class="card-status"><span>{{ status[row.annotation_state||'']||row.annotation_state||'状态未提供' }}</span><span>{{ row.box_count??'—' }} 框</span></p><p>{{ row.width||'—' }} × {{ row.height||'—' }} · {{ row.created_at?.slice(0,10)||'日期未提供' }}</p><p v-if="standalone">质量 {{ quality[row.quality_status||'']||row.quality_status||'未提供' }} · 来源 {{ row.storage_source_id||'未提供' }}</p><p v-if="row.dataset_id">数据集 {{row.dataset_id}}<template v-if="row.source_batch_id"> · 批次 {{row.source_batch_id}}</template></p><p>{{ row.labels?.join('、')||'未提供标签' }}</p><small v-if="(row.box_count||0)>(row.annotation_preview?.length||0)">缩略图显示部分框，详情读取完整标注</small><div class="card-actions"><el-button link type="primary" @click="open(row.id)">详情</el-button><el-button v-if="standalone&&context.legacyMaterials" class="annotation-action" size="small" plain @click="legacy('annotate',row.id)">人工标注</el-button><el-button v-if="context.renameMaterial" link @click="renameTarget=row">改名</el-button><el-button v-if="standalone&&deleteEnabled" link type="danger" :disabled="deletion.state.busy" @click="deletion.prepare(row.id)">删除</el-button></div></div></article></div>
 <footer v-if="page" class="preview-pagination"><span>第 {{ page.page }} / {{ page.total_pages }} 页 · 每页 {{ page.page_size }} 张</span><div class="preview-actions"><el-button :disabled="number<=1||reads.busy.materials" @click="turn(-1)">上一页</el-button><el-button :disabled="!page.has_next||reads.busy.materials" @click="turn(1)">下一页</el-button></div></footer>
 <MaterialRename v-if="renameTarget&&context.renameMaterial" :image="renameTarget" :context="context" @saved="renamed" @close="renameTarget=null"/>
@@ -179,14 +181,42 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 .preview-pagination { justify-content: space-between; margin-top: 14px; }
 .result-tools {
   margin: 16px 0;
-  padding:10px 12px;
-  border:1px solid var(--ui-border,#e2e8f0);
-  border-radius:8px;
+  padding:var(--ui-space-3);
+  border:1px solid var(--workspace-line,#e2e8f0);
+  border-radius:12px;
   background:var(--workspace-surface,#fff);
   color: var(--workspace-muted, #666);
   font-size: 13px;
 }
-.result-tools .preview-actions { margin-inline-start: auto; }
+ .result-summary {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:var(--ui-space-2);
+  font-variant-numeric:tabular-nums;
+}
+.result-statistics { margin-inline-end:var(--ui-space-1); }
+.result-tools .preview-actions { margin-inline-start:auto; }
+.result-tools.has-selection {
+  position:sticky;
+  inset-block-start:var(--ui-space-2);
+  z-index:5;
+  border-color:var(--el-color-primary-light-7);
+  box-shadow:var(--ui-shadow-float);
+}
+@supports (backdrop-filter: blur(4px)) {
+  .result-tools.has-selection {
+    background:var(--ui-frost);
+    backdrop-filter:blur(var(--ui-blur));
+  }
+}
+.result-tools.has-selection .selection-count {
+  background:var(--ui-primary-soft);
+  color:var(--ui-primary-strong);
+  border-radius:var(--ui-radius-control);
+  padding:var(--ui-space-1) var(--ui-space-2);
+}
+.filters summary .el-icon { vertical-align:-.16em; margin-inline-end:var(--ui-space-1); }
 .selection-count { color: inherit; font-weight: 500; font-variant-numeric: tabular-nums; }
 .selection-count.active { color: var(--workspace-ink, #242424); font-weight: 650; }
 .layout-controls { gap: 2px; }
@@ -198,7 +228,8 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 .selected-materials { margin: 12px 0; font-size: 13px; }
 .selected-materials summary, .filters summary { cursor: pointer; }
 .selected-materials ul { max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
-.filters { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; align-items: center; }
+.filters { display:flex; flex-wrap:wrap; gap:var(--ui-space-2); margin:var(--ui-space-4) 0; align-items:center; }
+.filters :deep(.el-button + .el-button) { margin:0; }
 .filters > .el-input { flex: 1; min-width: min(180px, 100%); }
 .filters > .el-select { width: 190px; }
 .filters details { border:1px solid var(--ui-border,#e2e8f0); border-radius:6px; padding:7px 10px; background:var(--workspace-surface,#fff); font-size:13px; }
