@@ -89,7 +89,7 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
       JSON.stringify({projectId: project.id, owner: actorKey, totalFiles: 1, requestIds: [requestId],
         batchIds: [requestId], status: 'SUCCEEDED', failed: 0})]);
     await page.goto(`${origin}/app/#/projects/${project.id}/materials/tasks`);
-    await expect(page.getByRole('heading', {name: '上传任务', level: 2})).toBeVisible({timeout: 30000});
+    await expect(page.getByRole('heading', {name: '上传任务', level: 1})).toBeVisible({timeout: 30000});
     const imageRow = page.getByRole('row').filter({hasText: '图片上传批次'});
     await expect(imageRow).toContainText('服务器已入库');
     await expect(imageRow).toContainText('成功 1 · 失败 0 · 待确认 1');
@@ -105,7 +105,7 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
     await expect(page.locator('#native-zip-modal-root')).toContainText('raw-e2e.zip');
 
     await page.goto(`${origin}/app/?p=${other.id}#/projects/${other.id}/materials/tasks`);
-    await expect(page.getByRole('heading', {name: '上传任务', level: 2})).toBeVisible();
+    await expect(page.getByRole('heading', {name: '上传任务', level: 1})).toBeVisible();
     await expect(page.getByText('当前账号与项目没有可核验的上传批次')).toBeVisible({timeout: 30000});
     await expect(page.getByText('raw-e2e.zip')).toHaveCount(0);
     await expect(page.getByText(requestId)).toHaveCount(0);

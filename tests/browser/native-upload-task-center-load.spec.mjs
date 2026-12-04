@@ -72,7 +72,7 @@ test('task center bounds receipt reads for 50 sessions and never marks a 150-par
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value),
       [indexKey, JSON.stringify(rows)]);
     await page.goto(`${origin}/app/#/projects/${project.id}/materials/tasks`);
-    await expect(page.getByRole('heading', {name: '上传任务', level: 2})).toBeVisible({timeout: 45000});
+    await expect(page.getByRole('heading', {name: '上传任务', level: 1})).toBeVisible({timeout: 45000});
     await expect.poll(() => page.getByRole('row').filter({hasText: '图片上传批次'}).count())
       .toBe(50);
     expect(receiptReads).toBeLessThanOrEqual(120);

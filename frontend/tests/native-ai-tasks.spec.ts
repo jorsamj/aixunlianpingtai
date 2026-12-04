@@ -37,7 +37,7 @@ test('native AI task list reads the existing v60 reader page with cursor paging 
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- await expect(page.getByRole('heading',{level:2,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
  const firstRow=page.getByRole('row').filter({hasText:'task-1'});
  await expect(firstRow).toContainText('等待确认');
  await expect(firstRow).toContainText('100%');
@@ -89,7 +89,7 @@ test('native AI task list opens the existing review route and links back to the 
  });
  await back.click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks$/);
- await expect(page.getByRole('heading',{level:2,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
 });
 
 test('native AI task list rejects foreign project rows and shows an honest empty state',async({page})=>{

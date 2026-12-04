@@ -471,7 +471,7 @@ test('two upload sessions are indexed while another account and owner-less legac
     }, [legacyKey, {projectId: project.id, key: sessionKey('["test","other-account"]', project.id),
       owner: '["test","other-account"]'}]);
     await page.goto(`${origin}/app/?index=1#/projects/${project.id}/materials/tasks`);
-    await expect(page.getByRole('heading', {name: '上传任务', level: 2})).toBeVisible({timeout: 45000});
+    await expect(page.getByRole('heading', {name: '上传任务', level: 1})).toBeVisible({timeout: 45000});
     await expect(page.getByRole('row').filter({hasText: '图片上传批次'})).toHaveCount(2, {timeout: 30000});
     await expect(page.getByText('legacy-unowned-0001')).toHaveCount(0);
     await expect(page.getByText('other-account-0001')).toHaveCount(0);
