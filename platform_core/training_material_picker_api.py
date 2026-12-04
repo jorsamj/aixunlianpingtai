@@ -2535,46 +2535,83 @@ def training_material_picker_router(
                     raise ValueError('多来源组合不能与旧版单引用字段混用')
                 labels = list(payload.get('train_labels') or [])
                 resolved, members, seen = [], [], set()
+                explicit_by_kind: dict[str, list[str]] = {}
+                explicit_total = 0
                 for item in source_refs:
                     if not isinstance(item, dict):
                         raise ValueError('多来源引用格式无效')
                     kind = str(item.get('kind') or '')
                     ref = str(item.get('selection_ref') or '')
-                    if kind not in {'ordinary', 'project', 'algorithm'} or not ref:
+                    explicit_ids = _normalize_selection_ids(item.get('image_ids') or [])
+                    if kind not in {'ordinary', 'project', 'algorithm'} or (not ref and not explicit_ids):
                         raise ValueError('多来源引用需要明确的普通/项目池/算法池来源')
                     if kind in seen:
                         raise ValueError('同一来源只能冻结一次')
                     seen.add(kind)
-                    scope = selection_request_scope(data_dir(), ref)
-                    if kind == 'ordinary':
-                        if scope.get('negative_pool_only') or scope.get('sample_role'):
-                            raise ValueError('普通素材引用与声明的来源不一致')
-                        ids = read_selection(data_dir(), ref, before, required_scope={'sample_role': ''})
-                    else:
-                        if not scope.get('negative_pool_only'):
-                            raise ValueError('负样本池引用与声明的来源不一致')
-                        declared = str(scope.get('negative_pool_scope') or '')
-                        if declared and declared != kind:
-                            raise ValueError('负样本池引用来源与本次组合不一致')
-                        if not declared and kind != 'algorithm':
-                            raise ValueError('旧版负样本引用仅可按算法负样本池来源使用')
-                        if not labels:
-                            raise ValueError('负样本池来源组合需要明确的训练标签范围')
-                        required = {'negative_pool_only': True, 'sample_role': 'confirmed_negative'}
-                        if kind == 'project':
-                            required['negative_pool_scope'] = 'project'
-                        ids = read_selection(data_dir(), ref, before, required_scope=required)
-                        contract = task_contract(project_id, payload, repository)
-                        for offset in range(0, len(ids), 2000):
-                            batch = ids[offset:offset + 2000]
-                            confirmed = _confirmed_negative_ids(repository, annotations, batch, contract)
-                            if len(confirmed) != len(batch):
-                                raise ValueError('负样本池引用含不具备正式负样本资格的素材，请重新冻结')
-                    resolved.append({'kind': kind, 'selection_ref': ref, 'count': len(ids)})
-                    members.extend(ids)
+                    explicit_total += len(explicit_ids)
+                    if explicit_total > 2000:
+                        raise ValueError('多来源显式补选合计最多 2,000 张')
+                    ref_ids = []
+                    if ref:
+                        scope = selection_request_scope(data_dir(), ref)
+                        if kind == 'ordinary':
+                            if scope.get('negative_pool_only') or scope.get('sample_role'):
+                                raise ValueError('普通素材引用与声明的来源不一致')
+                            ref_ids = read_selection(data_dir(), ref, before, required_scope={'sample_role': ''})
+                        else:
+                            if not scope.get('negative_pool_only'):
+                                raise ValueError('负样本池引用与声明的来源不一致')
+                            declared = str(scope.get('negative_pool_scope') or '')
+                            if declared and declared != kind:
+                                raise ValueError('负样本池引用来源与本次组合不一致')
+                            if not declared and kind != 'algorithm':
+                                raise ValueError('旧版负样本引用仅可按算法负样本池来源使用')
+                            if not labels:
+                                raise ValueError('负样本池来源组合需要明确的训练标签范围')
+                            required = {'negative_pool_only': True, 'sample_role': 'confirmed_negative'}
+                            if kind == 'project':
+                                required['negative_pool_scope'] = 'project'
+                            ref_ids = read_selection(data_dir(), ref, before, required_scope=required)
+                            contract = task_contract(project_id, payload, repository)
+                            for offset in range(0, len(ref_ids), 2000):
+                                batch = ref_ids[offset:offset + 2000]
+                                confirmed = _confirmed_negative_ids(repository, annotations, batch, contract)
+                                if len(confirmed) != len(batch):
+                                    raise ValueError('负样本池引用含不具备正式负样本资格的素材，请重新冻结')
+                    if explicit_ids:
+                        if kind != 'ordinary':
+                            if not labels:
+                                raise ValueError('负样本池补充素材需要明确的训练标签范围')
+                            found = _pool_member_ids(repository, explicit_ids,
+                                                     algorithm_id=payload['algorithm_asset_id'], scope=kind)
+                            missing = [image_id for image_id in explicit_ids if image_id not in found]
+                            if missing:
+                                raise ValueError('负样本池补充素材不属于声明来源，请重新选择')
+                            contract = task_contract(project_id, payload, repository)
+                            confirmed = _confirmed_negative_ids(repository, annotations, explicit_ids, contract)
+                            if len(confirmed) != len(set(explicit_ids)):
+                                raise ValueError('负样本池补充素材必须具备正式负样本资格')
+                        explicit_by_kind.setdefault(kind, []).extend(explicit_ids)
+                    source_ids = list(dict.fromkeys([*ref_ids, *explicit_ids]))
+                    resolved.append({'kind': kind, 'selection_ref': ref,
+                                     'count': len(source_ids), 'explicit_count': len(explicit_ids),
+                                     'image_ids': sorted(explicit_ids),
+                                     'requested': len(ref_ids) + len(explicit_ids)})
+                    members.extend(source_ids)
                 members = list(dict.fromkeys(members))
                 if not members:
                     raise ValueError('组合来源没有可选素材')
+                explicit_all = list(dict.fromkeys(chain.from_iterable(explicit_by_kind.values())))
+                if explicit_all:
+                    validate = {key: value for key, value in payload.items()
+                                if key not in {'negative_pool_only', 'negative_pool_scope',
+                                               'negative_category_ids'}}
+                    validate['role'] = role
+                    for offset in range(0, len(explicit_all), 2000):
+                        batch = explicit_all[offset:offset + 2000]
+                        facts = _validate_explicit_selection(repository, annotations, batch, validate)
+                        if facts['eligible_count'] != len(batch):
+                            raise ValueError('多来源显式补选含当前策略不可用或不符合独立 Test 资格的素材')
                 if labels:
                     task_contract(project_id, payload, repository)
                 test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
@@ -2612,7 +2649,7 @@ def training_material_picker_router(
                                            request_id=payload.get('request_id'), request_scope=multi_scope)
                 if selection_context(data_dir(), project_id, payload, role) != before:
                     raise ValueError('素材证据已变化，请重新选择')
-                requested = sum(row['count'] for row in resolved)
+                requested = sum(row['requested'] for row in resolved)
                 return {**receipt, 'sources': resolved, 'requested_count': requested,
                         'deduplicated_count': requested - receipt['count']}
             positive = _normalize_selection_ids(payload.get('positive_ids') or [])

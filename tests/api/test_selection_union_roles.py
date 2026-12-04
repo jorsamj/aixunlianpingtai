@@ -537,3 +537,144 @@ def test_multi_source_rejects_source_identity_and_formal_negative_mismatches(tmp
         request_scope=json.dumps({"sample_role": MODE}))
     assert combine([{"kind": "ordinary",
                      "selection_ref": fixed["selection_ref"]}]).status_code == 422
+
+
+def test_multi_source_accepts_bounded_explicit_supplements(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    algorithm = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                                 "negative_pool_scope": "algorithm"})
+    payload = {**BASE, "role": "train", "source_refs": [
+        {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"],
+         "image_ids": ["m0002"]},
+        {"kind": "algorithm", "selection_ref": algorithm.json()["selection_ref"],
+         "image_ids": ["m0008"]},
+    ]}
+    revisions, _context = _revisions(data_dir, payload)
+    combined = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    body = combined.json()
+    assert body["count"] == 5
+    assert body["requested_count"] == 6
+    assert body["deduplicated_count"] == 1
+    ordinary_source = next(row for row in body["sources"] if row["kind"] == "ordinary")
+    algorithm_source = next(row for row in body["sources"] if row["kind"] == "algorithm")
+    assert ordinary_source["explicit_count"] == 1
+    assert algorithm_source["explicit_count"] == 1
+    context = selection_context(data_dir, "p1", payload, "train")
+    assert set(read_selection(data_dir, body["selection_ref"], context)) == {
+        "m0000", "m0001", "m0002", "m0004", "m0008"}
+
+
+def test_multi_source_explicit_supplement_rejects_unqualified_members(tmp_path):
+    client, repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary = _freeze(client, {**BASE, "role": "train", "query": "train",
+                                "history_policy": "new_for_algorithm"})
+    algorithm = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                                 "negative_pool_scope": "algorithm"})
+
+    def combine(ref, kind, ids, policy="include_history"):
+        payload = {**BASE, "role": "train", "history_policy": policy, "source_refs": [
+            {"kind": kind, "selection_ref": ref, "image_ids": ids}]}
+        revisions, _context = _revisions(data_dir, payload)
+        return _post(client, "/selection-union", {
+            **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+
+    assert combine(algorithm.json()["selection_ref"], "algorithm", ["m0006"]).status_code == 422
+    assert combine(algorithm.json()["selection_ref"], "algorithm", ["m0005"]).status_code == 422
+
+    usage = TrainingMaterialUsage(data_dir / "task_runtime" / "tasks.sqlite3")
+    source = repository.get("m0002")
+    usage.record_selected("p1", "a1", "past-supplement", {
+        "snapshot_id": "supplement", "images": [{
+            "image_id": "m0002", "role": "train", "content_sha256": source["content_sha256"]}]})
+    usage.record_execution("past-supplement", completed_epoch=True)
+    historical = _freeze(client, {**BASE, "role": "train", "query": "train",
+                                  "history_policy": "new_for_algorithm"})
+    rejected = combine(historical.json()["selection_ref"], "ordinary", ["m0002"],
+                       policy="new_for_algorithm")
+    assert rejected.status_code == 422
+    assert "显式补选" in rejected.json()["detail"]
+    included = _freeze(client, {**BASE, "role": "train", "query": "train",
+                                "history_policy": "include_history"})
+    assert combine(included.json()["selection_ref"], "ordinary", ["m0002"],
+                   policy="include_history").status_code == 200
+
+
+def test_multi_source_explicit_only_source_is_frozen_with_source_identity(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    payload = {**BASE, "role": "train", "source_refs": [
+        {"kind": "ordinary", "image_ids": ["m0000", "m0001"]},
+        {"kind": "project", "image_ids": ["m0004"]},
+    ]}
+    revisions, _context = _revisions(data_dir, payload)
+    combined = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    assert combined.json()["count"] == 3
+    assert combined.json()["requested_count"] == 3
+    assert {row["selection_ref"] for row in combined.json()["sources"]} == {""}
+    context = selection_context(data_dir, "p1", payload, "train")
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {
+        "m0000", "m0001", "m0004"}
+
+
+def test_test_multi_source_requires_ground_truth_for_explicit_supplements(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    train_ref = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    test_ordinary = _freeze(client, {**BASE, "role": "test", "query": "test"})
+    project = _freeze(client, {**BASE, "role": "test", "negative_pool_only": True,
+                               "negative_pool_scope": "project"})
+
+    def combine(ids):
+        payload = {**BASE, "role": "test", "source_refs": [
+            {"kind": "ordinary", "selection_ref": test_ordinary.json()["selection_ref"],
+             "image_ids": ids},
+            {"kind": "project", "selection_ref": project.json()["selection_ref"]},
+        ], "train_selection_ref": train_ref.json()["selection_ref"]}
+        revisions, _context = _revisions(data_dir, payload, "test")
+        return _post(client, "/selection-union", {
+            **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+
+    legal = combine(["m0003"])
+    assert legal.status_code == 200, legal.text
+    assert legal.json()["count"] == 5
+    assert legal.json()["requested_count"] == 6
+    rejected = combine(["m0007"])
+    assert rejected.status_code == 422
+    assert "显式补选" in rejected.json()["detail"]
+
+
+def test_combined_reference_survives_source_expiry_and_keeps_members(tmp_path):
+    import json
+    import sqlite3
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    algorithm = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                                 "negative_pool_scope": "algorithm"})
+    payload = {**BASE, "role": "train", "source_refs": [
+        {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"]},
+        {"kind": "algorithm", "selection_ref": algorithm.json()["selection_ref"]},
+    ]}
+    revisions, context = _revisions(data_dir, payload)
+    combined = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    members = set(read_selection(data_dir, combined.json()["selection_ref"], context))
+
+    for source in (ordinary.json()["selection_ref"], algorithm.json()["selection_ref"]):
+        path = data_dir / "task_runtime" / "artifacts" / source / "selection.sqlite3"
+        with sqlite3.connect(path) as database:
+            row = database.execute(
+                "SELECT value FROM meta WHERE key='training_selection'").fetchone()
+            metadata = json.loads(row[0])
+            metadata["expired"] = True
+            database.execute(
+                "UPDATE meta SET value=? WHERE key='training_selection'",
+                (json.dumps(metadata, sort_keys=True),))
+            database.commit()
+    # Source references are expired, but the already-frozen combination remains
+    # an immutable, consumable selection.
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == members

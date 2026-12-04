@@ -95,6 +95,9 @@ test('server-frozen train reference is never reused by independent Test or robus
     'const cancelViewportFrame=()=>{},injectStyles=()=>{},modalHtml=()=>"",renderSkeleton=()=>{},loadPage=async()=>{};',
     'const window={modal:()=>null},document={querySelector:()=>null};',
     'const pickerJournalKey=()=>"";',
+    'const pickerExplicitKey=()=>"";',
+    'const pickerUnionKey=()=>"";',
+    'const restoreExplicitSelection=()=>{};',
     source.slice(begin, end),
     'return {open, current:()=>picker};',
   ].join('\n'));
@@ -352,7 +355,9 @@ test('picker refuses duplicate in-flight pages and stale cross-page bulk respons
   assert.match(source, /negativePoolRevision:body\.negative_pool_revision/);
   assert.match(source, /negativeConfirmationRevision:body\.negative_confirmation_revision/);
   assert.match(source, /picker\.selected\.add\(id\)/);
-  assert.match(source, /picker\.selected\.has\(id\) \? picker\.selected\.delete\(id\) : picker\.selected\.add\(id\)/);
+  assert.match(source, /picker\.selected\.has\(id\)/);
+  assert.match(source, /picker\.selectedSources\.set\(id,pickerSourceKind\(picker\)\)/);
+  assert.match(source, /picker\.selectedSources\.delete\(id\)/);
   assert.doesNotMatch(source, /task: taskPayload\(\)/);
 });
 
@@ -468,12 +473,12 @@ test('late checkbox change cannot mutate explicit or frozen selection during bul
   const end = source.indexOf('\n  async function page(delta) {', begin);
   assert.ok(begin >= 0 && end > begin);
   const makeToggle = new Function('picker','blockedIds','trainingMaterialSelectable',
-    'notify','updateCounts','document',source.slice(begin,end)+'\nreturn toggle;');
+    'notify','updateCounts','document','pickerSourceKind','persistExplicitSelection',source.slice(begin,end)+'\nreturn toggle;');
   const notified=[],counts=[];
   const picker={role:'train',reviewPending:false,reviewing:false,bulkPending:true,
     selected:new Set(['image-a']),reference:null,items:[{id:'image-a',selection_member:true}]};
   const toggle=makeToggle(picker,()=>new Set(),()=>true,
-    message=>notified.push(message),()=>counts.push('paint'),{getElementById:()=>null});
+    message=>notified.push(message),()=>counts.push('paint'),{getElementById:()=>null},()=>'ordinary',()=>{});
   const checkbox={checked:false,closest:()=>({classList:{toggle(){}}})};
   toggle('image-a',false,checkbox);
   assert.deepEqual([...picker.selected],['image-a']);

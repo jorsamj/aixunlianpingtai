@@ -187,9 +187,57 @@ export function installTrainingMaterialPickerRuntime({
     owner.editKey=pickerJournalKey(owner);
     owner.edit=owner.editKey?readFrozenEdit(window.sessionStorage,owner.editKey):null;
     owner.reference=owner.edit?(owner.edit.confirmed?.receipt||owner.edit.parent):null;
-    if(owner.edit)owner.selected.clear();
     owner.parentExpired=false;
     owner.membershipReady=false;
+  }
+  function pickerExplicitKey(owner) {
+    const session=window.__changLianAuthSession;
+    const username=session?.authenticated && session.user?.username;
+    return username && owner.role!=='robustness'
+      ? `training-explicit:${JSON.stringify(['legacy',session.provider||'',username,owner.projectId,
+          taskPayload().algorithm_asset_id||'',owner.role])}`
+      : '';
+  }
+  function persistExplicitSelection(owner) {
+    if(!owner?.selectedKey)return;
+    try{
+      owner.selectedSources??=new Map();
+      const sources={};
+      for(const id of owner.selected)sources[id]=String(owner.selectedSources.get(id)||pickerSourceKind(owner));
+      window.sessionStorage.setItem(owner.selectedKey,JSON.stringify({ids:[...owner.selected],sources}));
+    }catch{}
+  }
+  function restoreExplicitSelection(owner) {
+    if(!owner?.selectedKey)return;
+    try{
+      const raw=JSON.parse(window.sessionStorage.getItem(owner.selectedKey)||'null');
+      if(!raw||!Array.isArray(raw.ids))return;
+      owner.selected.clear();
+      owner.selectedSources=new Map(Object.entries(raw.sources||{}).map(([id,kind])=>[String(id),String(kind)]));
+      for(const id of raw.ids)owner.selected.add(String(id));
+    }catch{}
+  }
+  function pickerUnionKey(owner) {
+    const session=window.__changLianAuthSession;
+    const username=session?.authenticated && session.user?.username;
+    return username && owner.role!=='robustness'
+      ? `training-union:${JSON.stringify(['legacy',session.provider||'',username,owner.projectId,
+          taskPayload().algorithm_asset_id||'',owner.role])}`
+      : '';
+  }
+  function readUnionJournal(owner) {
+    if(!owner?.unionKey)return null;
+    try{return JSON.parse(window.sessionStorage.getItem(owner.unionKey)||'null')}catch{return null}
+  }
+  function writeUnionJournal(owner,value) {
+    if(!owner?.unionKey)return;
+    try{window.sessionStorage.setItem(owner.unionKey,JSON.stringify(value))}catch{}
+  }
+  function explicitSelectionByKind(owner) {
+    const grouped={};
+    for(const id of owner.selected){const kind=String(owner.selectedSources?.get(String(id))||pickerSourceKind(owner));(grouped[kind]||=[]).push(String(id));}
+    for(const kind of Object.keys(grouped))grouped[kind]=[...new Set(grouped[kind])].sort();
+    return grouped;
   }
   function saveFrozenEdit(owner,value){
     if(picker!==owner||owner.lifetime.signal.aborted)throw new Error('选材窗口已关闭。重新打开后可核验原确认。');
@@ -266,33 +314,66 @@ export function installTrainingMaterialPickerRuntime({
     try{
       let finalRef=owner.reference;
       const journals=commit?pickerSourceJournals(owner):[];
-      const multiSource=journals.length>1||(journals.length===1&&journals[0].key!==owner.editKey);
+      const grouped=commit?explicitSelectionByKind(owner):{};
+      const explicitKinds=Object.keys(grouped).filter(kind=>grouped[kind].length);
+      const currentKind=pickerSourceKind(owner);
+      const singleCurrent=journals.length===1&&journals[0].key===owner.editKey&&explicitKinds.length===0;
+      const multiSource=!singleCurrent&&(journals.length>0||explicitKinds.length>1
+        ||(explicitKinds.length===1&&explicitKinds[0]!==currentKind));
       if(multiSource){
-        // Each source keeps its own frozen journal. Confirm every journal
-        // (deriving its exclusions) and let the existing union owner merge the
-        // references; no member ID list is transferred to the browser.
-        const sourceRefs=[];
-        for(const entry of journals){
-          const sourceIdentity={...taskPayload(),role:owner.role,...(entry.kind!=='ordinary'?{negative_pool_only:true,negative_pool_scope:entry.kind}:{})};
-          const receipt=await confirmFrozenEdit(entry.journal,sourceIdentity,{
-            write:value=>{window.sessionStorage.setItem(entry.key,JSON.stringify(value));if(entry.key===owner.editKey)owner.edit=value;},
-            requestId:()=>window.crypto.randomUUID(),
-            parentExpired:entry.key===owner.editKey?Boolean(owner.parentExpired):false,
-            derive:body=>pickerPost(owner,'selection-derive',body,ownerSignal),
-          });
-          sourceRefs.push({kind:entry.kind,selection_ref:receipt.selection_ref});
-        }
-        const unionBody={...taskPayload(),role:owner.role,source_refs:sourceRefs};
-        if(owner.edit?.revision)unionBody.expected_revisions=owner.edit.revision;
+        // Frozen sources and bounded hand-picked supplements are combined by
+        // the existing union owner. Each source keeps its own journal; a lost
+        // union response is retried with the same request id after refresh.
+        const stableScope={...taskPayload(),role:owner.role,
+          sources:journals.map(entry=>({kind:entry.kind,parent_ref:entry.journal.parent.selection_ref,
+            excluded:[...entry.journal.excluded].sort()})),
+          explicit:Object.fromEntries(explicitKinds.map(kind=>[kind,grouped[kind]])),
+          revisions:owner.edit?.revision||{repository_revision:owner.repositoryRevision,
+            annotation_revision:owner.annotationRevision,usage_revision:owner.usageRevision,
+            negative_pool_revision:owner.negativePoolRevision,
+            negative_confirmation_revision:owner.negativeConfirmationRevision}};
         if(owner.role==='test'){
-          const current=draft();
-          if(current.trainSelectionRef)unionBody.train_selection_ref=current.trainSelectionRef;
-          else unionBody.train_image_ids=[...(current.materialIds||[])];
+          const currentDraft=draft();
+          stableScope.train=currentDraft.trainSelectionRef
+            ?{reference:currentDraft.trainSelectionRef}
+            :{ids:[...(currentDraft.materialIds||[])].sort()};
         }
-        const unionKey=JSON.stringify(unionBody);
-        if(owner.unionRequest?.key!==unionKey)owner.unionRequest={key:unionKey,id:window.crypto.randomUUID()};
-        unionBody.request_id=owner.unionRequest.id;
-        const combined=await pickerPost(owner,'selection-union',unionBody,ownerSignal);
+        const stableKey=JSON.stringify(stableScope);
+        const journal=readUnionJournal(owner);
+        let combined=journal?.stableKey===stableKey&&journal.receipt?journal.receipt:null;
+        if(!combined){
+          const sourceRefs=[];
+          for(const entry of journals){
+            const sourceIdentity={...taskPayload(),role:owner.role,...(entry.kind!=='ordinary'?{negative_pool_only:true,negative_pool_scope:entry.kind}:{})};
+            const receipt=await confirmFrozenEdit(entry.journal,sourceIdentity,{
+              write:value=>{window.sessionStorage.setItem(entry.key,JSON.stringify(value));if(entry.key===owner.editKey)owner.edit=value;},
+              requestId:()=>window.crypto.randomUUID(),
+              parentExpired:entry.key===owner.editKey?Boolean(owner.parentExpired):false,
+              derive:body=>pickerPost(owner,'selection-derive',body,ownerSignal),
+            });
+            const excluded=new Set(entry.journal.excluded);
+            const supplements=(grouped[entry.kind]||[]).filter(id=>!excluded.has(id));
+            sourceRefs.push({kind:entry.kind,selection_ref:receipt.selection_ref,
+              ...(supplements.length?{image_ids:supplements}:{})});
+          }
+          for(const kind of explicitKinds){
+            if(journals.some(entry=>entry.kind===kind))continue;
+            sourceRefs.push({kind,image_ids:grouped[kind]});
+          }
+          const unionBody={...taskPayload(),role:owner.role,source_refs:sourceRefs};
+          if(owner.edit?.revision)unionBody.expected_revisions=owner.edit.revision;
+          if(owner.role==='test'){
+            const current=draft();
+            if(current.trainSelectionRef)unionBody.train_selection_ref=current.trainSelectionRef;
+            else unionBody.train_image_ids=[...(current.materialIds||[])];
+          }
+          const unionKey=JSON.stringify(unionBody);
+          const requestId=journal?.stableKey===stableKey&&journal.id?journal.id:window.crypto.randomUUID();
+          writeUnionJournal(owner,{stableKey,key:unionKey,id:requestId,receipt:null});
+          unionBody.request_id=requestId;
+          combined=await pickerPost(owner,'selection-union',unionBody,ownerSignal);
+          writeUnionJournal(owner,{stableKey,key:unionKey,id:requestId,receipt:combined});
+        }
         finalRef={selection_ref:combined.selection_ref,count:combined.count};
       }else if(owner.edit&&commit){
         finalRef=await confirmFrozenEdit(owner.edit,{...taskPayload(),role:owner.role},{
@@ -1165,7 +1246,7 @@ export function installTrainingMaterialPickerRuntime({
       const rows=journals.map(entry=>({kind:entry.kind,count:entry.journal.parent.count-entry.journal.excluded.length,excluded:entry.journal.excluded.length}));
       const total=rows.reduce((sum,row)=>sum+row.count,0);
       const frozen=document.getElementById('trV3PickerCount');
-      if(frozen)frozen.textContent=`已冻结 ${rows.length} 个来源 · ${rows.map(row=>`${names[row.kind]} ${row.count} 张${row.excluded?`（排除 ${row.excluded}）`:''}`).join(' · ')} · 合计 ${total} 张 · 去重以合并核验为准`;
+      if(frozen)frozen.textContent=`已冻结 ${rows.length} 个来源 · ${rows.map(row=>`${names[row.kind]} ${row.count} 张${row.excluded?`（排除 ${row.excluded}）`:''}`).join(' · ')} · 合计 ${total} 张${picker.selected.size?` · 另选 ${picker.selected.size} 张待合并`:''} · 去重以合并核验为准`;
       return;
     }
     const count = document.getElementById('trV3PickerCount');
@@ -1544,7 +1625,8 @@ export function installTrainingMaterialPickerRuntime({
     }
     if (action === 'clear-all') {
       if(picker.editKey)window.sessionStorage.removeItem(picker.editKey);
-      picker.reference=null;picker.edit=null;picker.parentExpired=false;picker.membershipReady=false;picker.selected.clear();
+      if(picker.selectedKey)window.sessionStorage.removeItem(picker.selectedKey);
+      picker.reference=null;picker.edit=null;picker.parentExpired=false;picker.membershipReady=false;picker.selected.clear();picker.selectedSources?.clear();
       renderPage();
       return;
     }
@@ -1592,8 +1674,9 @@ export function installTrainingMaterialPickerRuntime({
         picker.reference = null;
         picker.selected.clear();
       }
-      if (action === 'select-filtered' || action === 'select-all') eligible.forEach(id => picker.selected.add(id));
-      else if (action === 'invert-filtered' || action === 'invert-all') eligible.forEach(id => picker.selected.has(id) ? picker.selected.delete(id) : picker.selected.add(id));
+      if (action === 'select-filtered' || action === 'select-all') eligible.forEach(id => {picker.selected.add(id);picker.selectedSources.set(id,pickerSourceKind(picker));});
+      else if (action === 'invert-filtered' || action === 'invert-all') eligible.forEach(id => picker.selected.has(id) ? (picker.selected.delete(id),picker.selectedSources.delete(id)) : (picker.selected.add(id),picker.selectedSources.set(id,pickerSourceKind(picker))));
+      persistExplicitSelection(picker);
       renderPage();
     } catch (error) {
       if (picker !== activePicker || projectId() !== pid || signature()!==contextKey) return;
@@ -1638,6 +1721,9 @@ export function installTrainingMaterialPickerRuntime({
       negativePoolRevision: null, negativeConfirmationRevision: null,
     };
     picker.editKey=pickerJournalKey(picker);
+    picker.selectedKey=pickerExplicitKey(picker);
+    picker.unionKey=pickerUnionKey(picker);
+    picker.selectedSources=new Map();
     if(picker.editKey){
       picker.edit=readFrozenEdit(window.sessionStorage,picker.editKey);
       if(picker.edit&&picker.reference&&![picker.edit.parent.selection_ref,picker.edit.confirmed?.receipt.selection_ref].includes(picker.reference.selection_ref))picker.edit=null;
@@ -1646,6 +1732,7 @@ export function installTrainingMaterialPickerRuntime({
         picker.selected.clear();
       }
     }
+    restoreExplicitSelection(picker);
     state().trainMaterialPickerV3 = picker;
     const title = picker.role === 'robustness' ? '选择增强训练素材' : picker.role === 'train' ? '选择本次训练素材' : '选择独立试验素材';
     if(typeof taskIdentity==='function')picker.expectedIdentity=taskIdentity();
@@ -1752,6 +1839,9 @@ export function installTrainingMaterialPickerRuntime({
     }
     if(picker.vue && picker.role==='test' && on && picker.selected.size>=2000)return typeof vueError==='function'?vueError('Test显式选择最多2000张'):false;
     on ? picker.selected.add(value) : picker.selected.delete(value);
+    if(on)picker.selectedSources?.set(value,pickerSourceKind(picker));
+    else picker.selectedSources?.delete(value);
+    persistExplicitSelection(picker);
     checkbox?.closest('.train-v3-card')?.classList.toggle('on', Boolean(on));
     updateCounts();
   }
@@ -1802,6 +1892,7 @@ export function installTrainingMaterialPickerRuntime({
     });
     if(picker.role==='train')trainingDraftRuntime.update({...patch,trainSelectionRef:'',trainSelectionCount:0});
     else trainingDraftRuntime.update({...patch,testSelectionRef:'',testSelectionCount:0});
+    if(picker.selectedKey)window.sessionStorage.removeItem(picker.selectedKey);
     window.closeModal?.();
     window.refreshTrainingMaterialSelectionUiV3?.();
     return true;
@@ -1816,6 +1907,8 @@ export function installTrainingMaterialPickerRuntime({
       if(!picker || picker.bulkPending || picker.reviewPending)return;
       if(picker.reference){const row=picker.items.find(item=>String(item.id)===String(id));if(canEditFrozen(picker,row))return setExclusions(picker,[...picker.edit.excluded,String(id)]);return false;}
       picker.selected.delete(String(id));
+      picker.selectedSources?.delete(String(id));
+      persistExplicitSelection(picker);
       const card=[...document.querySelectorAll('#trV3Grid [data-material-id]')].find(row=>row.dataset.materialId===String(id));
       if(card){card.classList.remove('on');const checkbox=card.querySelector('input');if(checkbox)checkbox.checked=false;}
       updateCounts();
