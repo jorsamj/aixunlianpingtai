@@ -275,3 +275,8 @@ loadAll();
 .env-card p{margin:0 0 4px;overflow-wrap:anywhere}
 .env-upload{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--workspace-muted,#52525b)}
 </style>
+
+<style scoped>
+.env-note{line-height:1.6}.env-facts>div{border:1px solid var(--workspace-line,#e4e4e7)}.env-card :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light)}.env-card :deep(.el-table .cell){line-height:1.55;overflow-wrap:anywhere}.env-card small{font-size:12px;line-height:1.5}.env-upload:focus-within{outline:2px solid var(--el-color-primary);outline-offset:3px;border-radius:3px}
+@media(max-width:600px){.env-card{padding:12px}.env-facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}}
+</style>

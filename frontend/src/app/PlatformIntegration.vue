@@ -487,4 +487,6 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.version-panel :deep(.el-alert) { margin-block: 12px; }
+.page-toolbar { gap: 12px; flex-wrap: wrap; }
 </style>

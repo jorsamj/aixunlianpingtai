@@ -80,22 +80,27 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
 <template>
   <section class="quality-centre">
     <header>
-      <h2>质量中心</h2>
+      <h2>标注与训练质量</h2>
       <div class="actions">
         <router-link :to="{name:'labels',params}">标签审计</router-link>
         <router-link :to="{name:'native-cleaning',params}">清洗与治理</router-link>
-        <router-link :to="{name:'scenario-validation',params}">场景实测任务（原生）</router-link><a :href="legacyUrl(projectId,'质量中心')">高级评测 · 原工作台</a>
+        <router-link :to="{name:'scenario-validation',params}">场景实测任务</router-link><a :href="legacyUrl(projectId,'质量中心')">完整评测工作台</a>
       </div>
     </header>
     <el-tabs v-model="tab" @tab-change="switchTab">
       <el-tab-pane name="overview" label="质量概览">
-        <div class="tools"><el-button :loading="reads.busy.summary" @click="loadOverview">刷新概况</el-button></div>
+        <div class="quality-summary-head"><h3>标注覆盖</h3><el-button :loading="reads.busy.summary" @click="loadOverview">刷新概况</el-button></div>
+        <el-skeleton v-if="reads.busy.summary&&!summary" :rows="2" animated/>
         <el-alert v-if="reads.errors.summary" :title="reads.errors.summary" type="error" :closable="false"/>
         <dl v-if="summary" class="measures">
           <div><dt>素材</dt><dd>{{summary.material_summary.total.toLocaleString()}}</dd></div>
           <div><dt>已标注</dt><dd>{{summary.material_summary.annotated.toLocaleString()}}</dd></div>
           <div><dt>标注框</dt><dd>{{summary.material_summary.boxes.toLocaleString()}}</dd></div>
         </dl>
+        <div v-if="summary&&summary.material_summary.total>0" class="quality-coverage">
+          <el-progress :percentage="Math.min(100,Math.round(summary.material_summary.annotated/summary.material_summary.total*100))" :stroke-width="6" aria-label="素材标注覆盖率"/>
+          <small>已标注素材占当前项目素材的比例</small>
+        </div>
       </el-tab-pane>
       <el-tab-pane name="issues" label="素材与标注">
         <div class="tools">
@@ -169,4 +174,10 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
 .measures>div {padding:12px 14px;border:1px solid var(--el-border-color-light);border-radius:6px}
 .measures dd {margin:5px 0 0;font-size:1.45rem;font-weight:650}
 .scope-note {font-size:12px;color:var(--el-text-color-secondary);margin:0}
+.quality-summary-head{display:flex;justify-content:space-between;align-items:center;gap:var(--ui-space-2)}
+.quality-centre :deep(.el-tab-pane){padding:var(--ui-space-3) var(--ui-space-4);background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-panel)}
+.measures{margin:0}.measures>div{background:var(--workspace-page);border-radius:var(--ui-radius-control)}
+.measures dt,.quality-coverage small{color:var(--workspace-muted)}
+.measures dd{font-variant-numeric:tabular-nums}
+.quality-coverage{max-width:640px;padding:var(--ui-space-2) 0}
 </style>

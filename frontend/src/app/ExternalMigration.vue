@@ -184,4 +184,6 @@ dt { color: #555; }
 dd { margin: 0; font-weight: 600; }
 p { overflow-wrap: anywhere; }
 [role="alert"] { color: #a52820; }
+.migration :deep(.el-alert) { margin-block: 12px; }
+.migration section { margin-block: 16px; }
 </style>

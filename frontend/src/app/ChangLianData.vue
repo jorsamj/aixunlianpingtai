@@ -239,4 +239,6 @@ watch(()=>projectId,()=>{
 .detail-section>.el-button{justify-self:start}
 .raw-evidence{max-height:22rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:1050px){.browser-grid{grid-template-columns:1fr}}
+.tools { gap: 8px; flex-wrap: wrap; }
+.cloud-context { padding: 10px 12px; background: var(--el-fill-color-light); border-radius: var(--el-border-radius-base); }
 </style>

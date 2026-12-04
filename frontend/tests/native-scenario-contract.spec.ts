@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -24,6 +25,8 @@ test('single scenario submission carries a valid batch, side and stable creation
   await page.goto('/app/#/projects/p/scenario-validation');
   await page.getByRole('button',{name:'新建场景检测'}).click();
   await page.locator('.scenario-create .el-select').nth(1).click();
+  await expect(page.getByRole('option',{name:'火焰算法'})).toBeVisible();
+  await uxSample(page,'scenario-algorithm-options');
   await page.getByRole('option',{name:'火焰算法'}).click();
   await page.getByLabel('待检测图片').setInputFiles({name:'scene.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZcAAAAASUVORK5CYII=','base64')});
   await page.getByRole('button',{name:'提交检测任务'}).click();
@@ -106,10 +109,12 @@ test('A/B scenario sends both models with one batch and correct sides',async({pa
   });
   async function pick(name:string,option:string){
     const input=page.getByRole('combobox',{name,exact:true});
-    await input.click({force:true});
+    await page.locator('.scenario-create .el-select').filter({has:input}).click();
+    await expect(input).toHaveAttribute('aria-expanded','true');
     const controls=await input.getAttribute('aria-controls');
     if(!controls)throw new Error('missing listbox for '+name);
     await page.locator('#'+controls).getByRole('option',{name:option}).click();
+    await expect(input).toHaveAttribute('aria-expanded','false');
   }
   const selected=async(label:string)=>page.locator('.scenario-create label').filter({hasText:label}).first().locator('.el-select__selected-item').allTextContents();
   await page.goto('/app/#/projects/p/scenario-validation');

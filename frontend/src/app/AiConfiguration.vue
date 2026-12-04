@@ -444,3 +444,8 @@ onBeforeUnmount(() => controller.abort());
 .advanced summary { cursor: pointer; margin-bottom: 12px; }
 @media (max-width: 540px) { .query-row { grid-template-columns: 1fr; } }
 </style>
+
+<style scoped>
+.settings-panel small,.reference-note,.provider-help{color:var(--workspace-muted,var(--el-text-color-secondary));line-height:1.6}.settings-panel :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light)}.settings-panel :deep(.el-table .cell){line-height:1.55;overflow-wrap:anywhere}.settings-form :deep(.el-form-item__label){line-height:1.4}.query-section{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-lighter)}.advanced{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px}.advanced summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}
+@media(max-width:540px){.settings-panel{padding:12px}}
+</style>

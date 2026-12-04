@@ -438,4 +438,6 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
   color: var(--workspace-muted, #52525b);
   font-weight: 600;
 }
+.version-panel header { gap: 16px; flex-wrap: wrap; }
+.version-panel :deep(.el-alert) { margin-block: 12px; }
 </style>

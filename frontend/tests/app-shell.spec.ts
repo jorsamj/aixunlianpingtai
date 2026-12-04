@@ -214,3 +214,32 @@ test('workspace sign-in preserves provider controls, keyboard focus and error fe
  await expect(page.locator('#loginPassword')).toBeEmpty();
  await expect(page.getByRole('alert')).toBeHidden();
 });
+
+test('overview and quality present the same scoped coverage and real failure links',async({page})=>{
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url());
+  expect(route.request().method()).toBe('GET');
+  if(url.pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(url.pathname==='/api/projects')return route.fulfill({json:[{id:'p',name:'巡检项目'}]});
+  if(url.pathname==='/api/v53/bootstrap/snapshot'){
+   expect(url.searchParams.get('preferred_project_id')).toBe('p');
+   return route.fulfill({json:{ok:true,project:{id:'p'},datasets:[{id:'d'}],algorithms_total:4,
+    material_summary:{total:120,annotated:90,boxes:320},generated_at:'2026-12-04T12:00:00'}});
+  }
+  if(url.pathname.endsWith('/tasks/summary'))return route.fulfill({json:{ok:true,project_id:'p',window_days:7,total:8,prepare_total:2,counts:{FAILED:1,SUCCEEDED:7}}});
+  if(url.pathname.endsWith('/tasks'))return route.fulfill({json:{ok:true,project_id:'p',next_cursor:null,
+   items:[{task_id:'failed-one',project_id:'p',kind:'TRAINING',algorithm_name:'道路异物检测',status:'FAILED',error:'输入检查失败'}]}});
+  if(url.pathname.endsWith('/annotation-tasks'))return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+url.pathname}});
+ });
+ await page.goto('/app/#/projects/p/overview');
+ const failures=page.getByRole('region',{name:'待处理失败任务'});
+ await expect(failures.getByText('输入检查失败',{exact:true})).toBeVisible();
+ await expect(failures.getByRole('link',{name:'道路异物检测'})).toHaveAttribute('href',/task=failed-one/);
+ await expect(page.getByText('75.0%',{exact:true})).toBeVisible();
+ await uxSample(page,'overview-project-health');
+ await page.getByRole('link',{name:'质量中心',exact:true}).click();
+ await expect(page.getByRole('progressbar',{name:'素材标注覆盖率'})).toHaveAttribute('aria-valuenow','75');
+ await uxSample(page,'quality-annotation-coverage');
+});

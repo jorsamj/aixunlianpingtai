@@ -71,3 +71,14 @@
 .advanced-content .storage-lifecycle-metrics .v {font-size:21px}
 .advanced-content .storage-lifecycle-metrics small {display:block;line-height:1.6;color:var(--muted,#64748b)}
 @media(max-width:1100px) {.advanced-content .storage-lifecycle-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Shared workspace presentation for the existing advanced and integration views. */
+:is(.advanced-content,.integration-content) .panel-title {color:var(--text,#172033)}
+:is(.advanced-content,.integration-content) :is(.panel-description,.muted,.scope-note) {color:var(--text-secondary,#596579)}
+:is(.advanced-content,.integration-content) :is(.input,.select,.btn,summary):focus-visible {
+  outline:2px solid var(--blue,#2563eb);outline-offset:2px;
+}
+:is(.modal,.v424-modal-layer):has(.advanced-content,.integration-content)>.modal-card>.modal-body {
+  overscroll-behavior:contain;scrollbar-gutter:stable;
+}
+@media(prefers-reduced-motion:reduce){.advanced-page-tabs button{transition:none}}

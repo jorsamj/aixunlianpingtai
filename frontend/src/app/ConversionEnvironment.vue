@@ -236,3 +236,8 @@ async function detectLocal(){
 .environment-filters .el-select{width:180px}
 .environment-resource h3{margin:12px 0 4px;font-size:13px;color:var(--el-text-color-secondary);font-weight:600}
 </style>
+
+<style scoped>
+.environment-note{font-size:13px;line-height:1.6;overflow-wrap:anywhere}.environment-resource{background:var(--workspace-surface,var(--el-bg-color))}.environment-resource dl{line-height:1.5}.environment-resource dd{overflow-wrap:anywhere}.environment-help{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-light)}.environment-help summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}.environment-filters{padding:10px 12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-light)}
+@media(max-width:600px){.environment-grid{gap:10px}.environment-resource{padding:12px}.environment-filters .el-select{width:100%}}
+</style>

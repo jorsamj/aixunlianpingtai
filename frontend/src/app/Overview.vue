@@ -91,7 +91,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 
 <template>
   <div class="overview">
-    <section class="overview-panel" aria-labelledby="overview-heading">
+    <section class="overview-panel overview-health" aria-labelledby="overview-heading">
       <header class="overview-heading">
         <div>
           <h2 id="overview-heading">算法生产总览</h2>
@@ -106,7 +106,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
       </header>
       <el-alert v-if="reads.errors.core" :title="reads.errors.core" type="error" :closable="false"/>
       <el-skeleton v-if="!core&&reads.busy.core" :rows="2" animated/>
-      <dl v-if="core" class="overview-metrics">
+      <dl v-if="core" class="overview-metrics" aria-label="项目生产指标">
         <div v-for="metric in metrics" :key="metric.label">
           <dt>{{ metric.label }}</dt>
           <dd>{{ typeof metric.value==='number'?metric.value.toLocaleString():metric.value }}</dd>
@@ -115,36 +115,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
     </section>
 
     <div class="overview-recent">
-      <section class="overview-panel" aria-labelledby="training-heading">
-        <header class="overview-heading">
-          <h2 id="training-heading">最近训练</h2>
-          <div class="overview-actions">
-            <router-link :to="{name:'training-tasks',params}">全部训练任务</router-link>
-            <el-button :loading="reads.busy.training" @click="loadTraining">刷新</el-button>
-          </div>
-        </header>
-        <el-alert v-if="reads.errors.training" :title="reads.errors.training" type="error" :closable="false"/>
-        <el-skeleton v-if="!training&&reads.busy.training" :rows="4" animated/>
-        <el-table v-if="training" :data="training.items" empty-text="暂无训练任务">
-          <el-table-column label="任务" min-width="170">
-            <template #default="{row}">
-              <router-link :to="trainingLink(row.task_id)">{{ row.algorithm_name||row.task_id }}</router-link>
-              <small v-if="row.algorithm_name" class="overview-id">{{ row.task_id }}</small>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" min-width="95">
-            <template #default="{row}"><TaskStatusTag :status="row.status"/></template>
-          </el-table-column>
-          <el-table-column label="进度" min-width="80">
-            <template #default="{row}">{{ progress(row.progress_percent) }}</template>
-          </el-table-column>
-          <el-table-column label="创建时间" min-width="160">
-            <template #default="{row}">{{ time(row.created_at) }}</template>
-          </el-table-column>
-        </el-table>
-      </section>
-
-      <section class="overview-panel" aria-labelledby="failed-heading">
+      <section class="overview-panel overview-failed" aria-labelledby="failed-heading">
         <header class="overview-heading">
           <h2 id="failed-heading">待处理失败任务</h2>
           <div class="overview-actions">
@@ -181,6 +152,35 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
         </el-table>
       </section>
 
+      <section class="overview-panel" aria-labelledby="training-heading">
+        <header class="overview-heading">
+          <h2 id="training-heading">最近训练</h2>
+          <div class="overview-actions">
+            <router-link :to="{name:'training-tasks',params}">全部训练任务</router-link>
+            <el-button :loading="reads.busy.training" @click="loadTraining">刷新</el-button>
+          </div>
+        </header>
+        <el-alert v-if="reads.errors.training" :title="reads.errors.training" type="error" :closable="false"/>
+        <el-skeleton v-if="!training&&reads.busy.training" :rows="4" animated/>
+        <el-table v-if="training" :data="training.items" empty-text="暂无训练任务">
+          <el-table-column label="任务" min-width="170">
+            <template #default="{row}">
+              <router-link :to="trainingLink(row.task_id)">{{ row.algorithm_name||row.task_id }}</router-link>
+              <small v-if="row.algorithm_name" class="overview-id">{{ row.task_id }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" min-width="95">
+            <template #default="{row}"><TaskStatusTag :status="row.status"/></template>
+          </el-table-column>
+          <el-table-column label="进度" min-width="80">
+            <template #default="{row}">{{ progress(row.progress_percent) }}</template>
+          </el-table-column>
+          <el-table-column label="创建时间" min-width="160">
+            <template #default="{row}">{{ time(row.created_at) }}</template>
+          </el-table-column>
+        </el-table>
+      </section>
+
       <section class="overview-panel" aria-labelledby="ai-heading">
         <header class="overview-heading">
           <h2 id="ai-heading">最近 AI 标注</h2>
@@ -212,7 +212,12 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 
 <style scoped>
 .overview,.overview-recent{display:grid;gap:16px}
-.overview-recent{grid-template-columns:repeat(auto-fit,minmax(min(100%,490px),1fr));align-items:start}
+.overview-recent{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start}
+.overview-failed{grid-column:1/-1}
+@media(max-width:1040px){.overview-recent{grid-template-columns:minmax(0,1fr)}}
+.overview-health{border-top:3px solid var(--ui-primary)}
+.overview-health .overview-heading h2{font-size:var(--ui-font-heading)}
+.overview-failed h2{color:var(--ui-danger)}
 .overview-panel{min-width:0;padding:16px;background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
 .overview-heading,.overview-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .overview-heading{justify-content:space-between;margin-bottom:12px}
@@ -220,7 +225,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 .overview-heading small,.overview-id{color:var(--el-text-color-secondary)}
 .overview-id{display:block;overflow-wrap:anywhere}
 .overview-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px;margin:0}
-.overview-metrics>div{padding:12px;background:var(--el-fill-color-lighter);border-radius:6px}
+.overview-metrics>div{padding:var(--ui-space-3);border-top:1px solid var(--workspace-line);background:var(--workspace-page);border-radius:var(--ui-radius-control)}
 .overview-metrics dt{font-size:13px;color:var(--el-text-color-secondary)}
 .overview-metrics dd{margin:6px 0 0;font-size:23px;font-weight:600;font-variant-numeric:tabular-nums}
 .overview-hint{margin:0 0 10px;font-size:12px;color:var(--el-text-color-secondary)}
