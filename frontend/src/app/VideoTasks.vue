@@ -425,3 +425,15 @@ async function stop(task: VideoTask) {
 .wide {grid-column: 1/-1;}
 @media(max-width:600px) {.video-form,.video-form fieldset {grid-template-columns: 1fr;}.video-facts {grid-template-columns:max-content minmax(0,1fr);}}
 </style>
+
+<style scoped>
+.video-workspace :deep(.el-table th.el-table__cell) { background: var(--el-fill-color-light); }
+.video-workspace :deep(.el-table .cell) { line-height: 1.55; overflow-wrap: anywhere; }
+.video-summary { padding: 10px 12px; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); line-height: 1.5; }
+.video-form fieldset { background: var(--el-bg-color); }
+.video-form fieldset label { align-content: start; line-height: 1.5; }
+.video-form > span { color: var(--workspace-muted, #52525b); font-size: 13px; line-height: 1.6; }
+.video-form input:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+.video-facts dd { min-width: 0; overflow-wrap: anywhere; }
+.video-note { line-height: 1.6; }
+</style>

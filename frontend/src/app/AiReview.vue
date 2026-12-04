@@ -283,7 +283,7 @@ const diagnosticFacts=computed(()=>{
         @click="review.freezeSelection('ambiguity')">选择待消歧素材</el-button>
        <el-button v-if="review.frozenSelection?.purpose==='ambiguity' || hasAmbiguityReceipt()" :disabled="!review.ambiguityRange()&&!hasAmbiguityReceipt()"
         @click="openAmbiguity()">IoU 批量消歧</el-button>
-       <el-button :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
+       <el-button type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
         正式入库已选 {{ review.selectedCount }} 张
        </el-button>
        <el-button v-if="review.frozenSelection?.purpose==='gt'" :disabled="!review.canBulkFormal" @click="review.openBulkFormal()">
@@ -577,7 +577,7 @@ const diagnosticFacts=computed(()=>{
 .review-results { border:1px solid var(--ui-border,#e2e8f0); border-radius: var(--workspace-radius); padding: 12px; }
 .review-switch { display: inline-flex; gap: 3px; padding: 3px; border-radius: 7px; background: var(--workspace-hover); }
 .review-switch button { padding: 3px 9px; min-height: 27px; font-size: 12px; color: var(--workspace-muted); }
-.review-switch button[aria-pressed=true] { background: white; color: var(--workspace-ink); font-weight: 650; }
+.review-switch button[aria-pressed=true] { background:var(--workspace-surface); color: var(--workspace-ink); font-weight: 650; }
 .review-cards {
   display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,160px),1fr));
   gap: 10px; margin-block: 12px;
@@ -588,7 +588,7 @@ const diagnosticFacts=computed(()=>{
   display: flex; flex-direction: column; min-width: 0; overflow: hidden;
   border: 1px solid var(--workspace-line); border-radius: 7px;
 }
-.review-candidate:hover { border-color: #a1a1aa; }
+.review-candidate:hover { border-color:var(--ui-primary); }
 .review-candidate.selected { border-color: var(--workspace-accent); background: var(--workspace-hover); box-shadow: inset 0 0 0 1px var(--workspace-accent); }
 .review-candidate.inspecting { outline: 2px solid var(--workspace-accent); outline-offset: 1px; }
 .review-candidate.committed .review-candidate-status > :first-child { color: #186146; }
@@ -617,7 +617,7 @@ const diagnosticFacts=computed(()=>{
 .review-workspace :deep(.box-layer text) { fill: #444; }
 .review-inspector dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 10px; }
 .review-inspector dd { margin: 0; }
-.review-selection { margin-top: 10px; padding-block: 9px; border-block: 1px solid var(--workspace-line); }
+.review-selection { margin-top:10px;padding:var(--ui-space-2) var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);background:var(--workspace-page); }
 .review-notice, .review-bulk { margin-block: 8px; padding: 8px 10px; border-radius: 6px; background: var(--workspace-page); }
 .review-bulk p, .review-selection p { margin-block: 5px; }
 .review-selection p span+span::before { content: ' · '; }

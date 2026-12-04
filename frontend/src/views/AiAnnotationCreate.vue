@@ -4,7 +4,7 @@ import type {AiAnnotationCreateContext} from '../types/ai-annotation-create';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 const props=defineProps<{context:AiAnnotationCreateContext;standalone?:boolean}>(),s=shallowRef(props.context.snapshot());
 const scrollBody=ref<HTMLElement>(),materials=ref<HTMLElement>(),configuration=ref<HTMLElement>(),advanced=ref<HTMLElement>(),hydration=ref<HTMLElement>(),confirmation=ref<HTMLElement>(),footer=ref<HTMLElement>(),recovery=ref<HTMLElement>();
-const steps=[{id:1,title:'素材范围',description:'选择图片与跨页范围'},{id:2,title:'模型与配置',description:'模型、标签、Prompt / Query'},{id:3,title:'核对与创建',description:'确认范围与实际推理配置'}];
+const steps=[{id:1,title:'素材范围',description:'选择图片与跨页范围'},{id:2,title:'模型与配置',description:'模型、标签与推理设置'},{id:3,title:'核对与创建',description:'确认范围与实际推理配置'}];
 const disabled=computed(()=>Boolean(s.value.busy)||props.context.signal.aborted);
 const protocol=computed(()=>s.value.inferenceProtocol==='wevisone_detection'?'WeVisOne Detection Query':s.value.inferenceProtocol==='generic_prompt'?'通用视觉 Prompt':'以已选模型的配置为准');
 watch(()=>s.value.step,()=>void nextTick(()=>{if(scrollBody.value)scrollBody.value.scrollTop=0}));
@@ -23,8 +23,8 @@ onMounted(()=>{
 });
 onBeforeUnmount(()=>{alive=false;dispose()});
 </script>
-<template><section class="vue-ai-annotation-create" aria-label="AI 标注创建工作台" :aria-busy="s.busy||s.loading">
- <header class="create-heading"><div><small v-if="!standalone">智能标注 / 创建任务</small><h2>{{ s.taskName||'创建 AI 标注任务' }}</h2><p>项目 {{ s.projectId }}</p></div><div class="heading-actions"><el-button :disabled="disabled" @click="context.actions.legacy()">{{standalone?'完整创建工作台':'原创建界面'}}</el-button><el-button :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button></div></header>
+<template><section class="vue-ai-annotation-create" :class="{standalone}" aria-label="AI 标注创建工作台" :aria-busy="s.busy||s.loading">
+ <header class="create-heading"><div><small v-if="!standalone">智能标注 / 创建任务</small><h2 v-if="!standalone||s.taskName">{{ s.taskName||'创建 AI 标注任务' }}</h2><p v-if="!standalone">项目 {{ s.projectId }}</p></div><div class="heading-actions"><el-button :disabled="disabled" @click="context.actions.legacy()">{{standalone?'完整创建工作台':'原创建界面'}}</el-button><el-button :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button></div></header>
  <nav class="create-steps" aria-label="AI 标注创建步骤"><el-button v-for="item in steps" :key="item.id" :type="s.step===item.id?'primary':'default'" :aria-current="s.step===item.id?'step':undefined" :disabled="disabled" @click="context.actions.step(item.id)"><span class="step-index">{{ item.id }}</span><span><strong>{{ item.title }}</strong><small>{{ item.description }}</small></span></el-button></nav>
  <div ref="scrollBody" class="create-scroll"><div ref="hydration" class="hydration-slot" data-ai-annotation-create-slot="hydration"></div><div v-if="s.error" class="create-message error" role="alert">{{ s.error }}</div>
   <div v-if="s.pending" class="create-message pending" role="status"><strong>创建结果待核验</strong><p>{{ s.pending.message||'请先查询已有请求的结果，再决定后续操作。' }}</p><details v-if="s.pending.requestId||s.pending.state"><summary>请求记录</summary><ReadOnlyFacts :fields="[['请求 ID',s.pending.requestId],['状态',s.pending.state]]"/></details></div>
@@ -44,4 +44,11 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 @media(max-width:1000px){.create-layout{grid-template-columns:minmax(0,1fr) 235px;gap:12px;padding:12px}.create-summary{padding:12px}.create-heading{padding:12px}.create-steps{padding:10px 12px}.create-steps small{display:none}}
 @media(max-width:760px){.vue-ai-annotation-create{max-height:calc(100dvh - 125px)}.create-layout{grid-template-columns:minmax(0,1fr)}.create-heading{flex-wrap:wrap;gap:8px}.create-heading h2{font-size:16px}.create-steps{gap:6px}.create-steps :deep(.el-button){padding:8px 5px}.create-steps :deep(.el-button>span){gap:5px}.create-steps strong{font-size:12px}.step-index{font-size:15px;min-width:14px}.create-step :deep(.form.two){grid-template-columns:minmax(0,1fr)}.create-footer{padding:10px 12px}.create-footer :deep(.ai-create-footer>span){font-size:12px}}
 .create-summary{position:sticky;top:0}.create-summary h3{padding-bottom:8px;border-bottom:1px solid var(--ui-border,#e2e8f0)}
+.standalone.vue-ai-annotation-create{max-height:calc(100dvh - 104px);border-radius:var(--ui-radius-panel);border:1px solid var(--workspace-line)}
+.standalone .create-heading{padding:8px var(--ui-space-4);align-items:center}
+.standalone .create-heading>div:first-child:empty{display:none}
+.standalone .create-heading .heading-actions{margin-inline-start:auto}
+.create-steps :deep(.el-button.is-plain){border-color:var(--workspace-line)}
+.create-footer{border-color:var(--workspace-line);box-shadow:var(--ui-shadow-panel)}
+@supports(backdrop-filter:blur(6px)){.create-footer{background:var(--ui-frost);backdrop-filter:blur(6px)}}
 </style>

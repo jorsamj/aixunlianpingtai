@@ -33,6 +33,7 @@ onBeforeUnmount(()=>controller.abort());
 <template>
  <el-dialog v-model="open" title="数据集目录" width="min(680px,94vw)" :close-on-click-modal="false">
   <el-alert v-if="error" :title="error" type="error" :closable="false" />
+  <p>已选 {{selected.length}} 张素材<template v-if="filterExclusions!==undefined"> · 已继承筛选范围<template v-if="filterExclusions.length">，排除 {{filterExclusions.length}} 张</template></template></p>
   <el-table :data="rows" max-height="240" v-loading="busy" empty-text="暂无数据集">
    <el-table-column label="数据集" prop="name" min-width="180" />
    <el-table-column label="说明" prop="description" min-width="240" />
@@ -46,6 +47,6 @@ onBeforeUnmount(()=>controller.abort());
   </el-form>
   <MaterialAssignmentPanel :visible="open" :project-id="projectId" :actor-key="actorKey" :ids="selected"
    :filters="filters" :filter-exclusions="filterExclusions" operation="MOVE_DATASET" :target="destination" @changed="emit('changed')" />
-  <template #footer><el-button :loading="busy" @click="load">刷新目录</el-button></template>
+  <template #footer><el-button :loading="busy" @click="load">{{error ? '重试加载目录' : '刷新目录'}}</el-button></template>
  </el-dialog>
 </template>

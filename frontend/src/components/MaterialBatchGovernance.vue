@@ -114,7 +114,7 @@ onBeforeUnmount(()=>signal.abort());
   <p v-if="note" role="status">{{note}}</p>
   <template v-if="task||pending">
    <p v-if="task" role="status">{{statusText[task.status] || task.status}} · 成功 {{task.succeeded ?? '待核对'}} / {{task.total ?? '待核对'}} 张 · 失败 {{task.failed ?? '待核对'}}</p>
-   <p v-if="pending==='unknown'">提交结果待确认，请核对原任务或刷新素材。</p>
+   <el-alert v-if="pending==='unknown'" type="warning" title="提交结果待确认，请核对原任务或刷新素材。" :closable="false" />
    <p v-else>任务 {{pending}}</p>
    <el-button v-if="pending!=='unknown'" :loading="busy" @click="check">刷新原任务</el-button>
    <el-button v-if="terminal||pending==='unknown'" :disabled="busy" @click="clear">完成核对</el-button>
@@ -132,10 +132,10 @@ onBeforeUnmount(()=>signal.abort());
     <el-radio value="FILTERED" :disabled="!filteredAvailable">全部筛选结果<template v-if="filterExclusions?.length">（排除 {{filterExclusions.length}} 张）</template></el-radio>
    </el-radio-group></el-form-item>
    <template v-if="operation==='ready'">
-    <p v-if="scope==='FILTERED'&&!filteredAvailable">当前筛选范围无法预检，请核对筛选条件和排除项。</p>
+    <el-alert v-if="scope==='FILTERED'&&!filteredAvailable" type="warning" title="当前筛选范围无法预检，请核对筛选条件和排除项。" :closable="false" />
     <p v-else-if="scope==='SELECTED'">本次操作范围为已选 {{total}} 张。</p>
-    <p v-if="estimate" role="status">服务端预检 {{estimate.count}} 张。</p>
-    <el-button :disabled="scope==='SELECTED'?!total:!filteredAvailable" @click="preflight">预检范围</el-button>
+    <el-alert v-if="estimate" type="success" :title="`服务端预检 ${estimate.count} 张`" :closable="false" role="status" />
+    <el-button :loading="busy" :disabled="scope==='SELECTED'?!total:!filteredAvailable" @click="preflight">预检范围</el-button>
     <el-button type="primary" :disabled="!estimate" @click="submit">确认执行</el-button>
    </template>
   </el-form>

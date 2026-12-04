@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import {expect, test} from '@playwright/test';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -101,6 +102,7 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   await row.getByRole('button', {name: '详情'}).click();
   const detail = page.getByRole('dialog', {name: '切帧任务详情'});
   await expect(detail).toContainText('已停止');
+  if(alreadyAccepted)await uxSample(page,'video-task-detail');
   await expect(detail.getByRole('link', {name: '查看素材库'})).toHaveAttribute('href', /materials$/);
 });
 }

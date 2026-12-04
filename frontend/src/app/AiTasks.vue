@@ -205,7 +205,7 @@ function locateMaterial(imageId:string){
 onMounted(()=>void load());
 </script>
 <template><section class="ai-tasks" aria-label="AI 标注任务">
- <header><div><h2>AI 标注任务</h2></div><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
+ <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
  <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" type="primary" :disabled="reads.busy.tasks">查询</el-button><el-button :disabled="reads.busy.tasks" @click="load">刷新</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>
@@ -229,7 +229,7 @@ onMounted(()=>void load());
    <el-progress :percentage="Math.max(0,Math.min(100,Math.round(detailView.percent)))"/>
    <p class="ai-detail-line">{{detailView.progressText}} · {{detailView.percent.toFixed(1)}}%<template v-if="detailView.runtimeText"> · {{detailView.runtimeText}}</template></p>
    <el-alert v-if="detailView.error" :title="detailView.error" type="warning" :closable="false"/>
-   <ReadOnlyFacts :fields="detailFacts"/>
+   <dl class="ai-detail-counts"><div><dt>候选</dt><dd>{{detailView.generated}}</dd></div><div><dt>失败</dt><dd>{{detailView.failed}}</dd></div><div><dt>待审核</dt><dd>{{shown(detail.counts?.unreviewed)}}</dd></div></dl>
    <div class="ai-detail-actions">
     <el-button v-if="detailView.canCancel" type="danger" plain :loading="actionBusy==='cancel'" :disabled="!!actionBusy" @click="runCancel">取消任务</el-button>
     <el-button v-if="detailView.canRetry" type="primary" plain :loading="actionBusy==='retry'" :disabled="!!actionBusy" @click="runRetry">继续任务（合法重试）</el-button>
@@ -239,6 +239,7 @@ onMounted(()=>void load());
    </div>
    <p v-if="actionNotice" class="ai-action-notice" role="status">{{actionNotice}}</p>
    <el-alert v-if="actionError" :title="actionError" type="error" :closable="false"/>
+   <details class="ai-task-evidence"><summary>任务配置与运行记录</summary><ReadOnlyFacts :fields="detailFacts"/></details>
    <h3 class="ai-failures-title">失败 / 未完成素材（{{failuresTotal}}）</h3>
    <el-alert v-if="failuresError" :title="failuresError" type="error" :closable="false"/>
    <el-table v-loading="failuresBusy" :data="failures" size="small" empty-text="没有可核验的失败素材（候选未生成或全部成功）">
@@ -252,5 +253,14 @@ onMounted(()=>void load());
  </el-dialog>
 </section></template>
 <style scoped>
-.ai-tasks{padding:24px}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:#777;font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:#777;font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-note{font-size:13px;color:#955323}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:#777;overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:#475569}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:#166534}.ai-failures-title{margin:18px 0 8px;font-size:15px}
+.ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:#777;font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:#777;font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-note{font-size:13px;color:#955323}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:#777;overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:#475569}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:#166534}.ai-failures-title{margin:18px 0 8px;font-size:15px}
+.ai-list-toolbar{justify-content:flex-end}
+.ai-tasks-links{flex-wrap:wrap}
+.ai-tasks-links :deep(.el-button){margin:0}
+.ai-task-evidence{margin-block:var(--ui-space-3);padding:var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control)}
+.ai-task-evidence summary{cursor:pointer;font-weight:650}
+.ai-detail-counts{display:flex;gap:var(--ui-space-4);margin:0 0 var(--ui-space-2);font-variant-numeric:tabular-nums}
+.ai-detail-counts dt{color:var(--workspace-muted);font-size:12px}
+.ai-detail-counts dd{margin:0;font-weight:650}
+.ai-detail-actions{padding-block:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 </style>

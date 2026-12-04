@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence.ts';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -47,6 +48,7 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
   const second=dialog.getByText('第 2 页照片.jpg',{exact:true});
   await second.click();
   await expect(dialog).toContainText('最终匹配 47 张');
+  await uxSample(page,'cleaning-scope-confirmation');
   expect(preview.selection_spec).toEqual({scope:'FILTERED',filters:{dataset_id:'survey'},excluded_image_ids:['frame-1','frame-2']});
   await dialog.getByRole('button',{name:'开始清洗',exact:true}).click();
   await expect(dialog).toBeHidden();

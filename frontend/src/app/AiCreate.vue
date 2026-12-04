@@ -328,12 +328,13 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
       </form>
       <p v-if="batch">按批次创建只处理导入报告中的待标注素材。</p>
       <p v-else-if="!canFreeze">当前来源或质量筛选只支持逐张或本页选取。</p>
-      <div class="create-actions">
+      <div class="create-actions material-scope-actions" role="group" aria-label="素材范围操作">
         <el-button :disabled="configLocked||scopeBusy||!page?.items.length||!!batch" @click="materials.selectPage">选本页</el-button>
         <el-button :disabled="configLocked||scopeBusy||!page?.total||!canFreeze||!!batch" @click="materials.freeze">冻结全部筛选结果</el-button>
         <el-button :disabled="configLocked||scopeBusy||!count&&!frozen" @click="materials.clear">清除选择</el-button>
       </div>
-      <div class="material-choice">
+      <el-empty v-if="page&&!page.items.length&&!scopeBusy" description="当前条件下没有可浏览的素材" :image-size="72"/>
+      <div v-else class="material-choice">
         <article v-for="item in page?.items" :key="item.id" :class="{chosen:materials.isSelected(item.id)}">
           <MaterialPreview framed :image="item" :project-id="projectId" :show-boxes="false"/>
           <el-checkbox :model-value="materials.isSelected(item.id)" :disabled="configLocked||scopeBusy||!!batch"
@@ -351,7 +352,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
     <template #configuration>
       <div class="create-fields">
         <label>任务名称<el-input v-model="configured.name" :disabled="configLocked"/></label>
-        <label>视觉模型<el-select v-model="configured.model" aria-label="视觉模型" :disabled="configLocked" @change="configured.prompt=''">
+        <label>视觉模型<el-select v-model="configured.model" aria-label="视觉模型" placeholder="搜索视觉模型" filterable :disabled="configLocked" @change="configured.prompt=''">
           <el-option v-for="item in models" :key="item.id" :label="item.name||item.model_name||item.id" :value="item.id"/>
         </el-select></label>
         <label>审核标签<el-select v-model="configured.labels" aria-label="审核标签" multiple collapse-tags filterable :multiple-limit="100" :disabled="configLocked">
@@ -421,4 +422,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
 .advanced-trial :deep(.btn){background:#fff;border:1px solid #d4d4d4;border-radius:5px;color:#252525;padding:5px 9px;cursor:pointer}
 .material-choice article.chosen{border-color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff)}
 .reference-note{font-size:13px;color:var(--ui-text-secondary,#475569)}
+.material-scope-actions{padding:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
+.material-choice article{background:var(--workspace-surface);border-radius:var(--ui-radius-panel)}
+.advanced-trial :deep(.btn){background:var(--workspace-surface);color:var(--workspace-ink);border-color:var(--workspace-line)}
 </style>

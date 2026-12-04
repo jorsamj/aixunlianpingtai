@@ -423,14 +423,16 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       <el-table-column label="操作"><template #default="{row}"><el-button text :disabled="busy || deletion.state.dialog" @click="selectTask(row)">详情</el-button></template></el-table-column>
     </el-table>
     <section v-if="task" class="cleaning-section">
-      <h3>{{task.name}}</h3>
-      <p>{{task.status_text||task.status}} · {{task.processed_images}} / {{task.total_images}} · 待处理 {{Math.max(0,(task.total_images||0)-(task.processed_images||0))}} 张 <span v-if="task.stage">· {{task.stage}}</span></p>
+      <div class="cleaning-detail-heading"><h3>{{task.name}}</h3><el-tag effect="plain" :type="statusTone(task.status)">{{task.status_text||task.status}}</el-tag></div>
+      <p>{{task.processed_images}} / {{task.total_images}} · 待处理 {{Math.max(0,(task.total_images||0)-(task.processed_images||0))}} 张 <span v-if="task.stage">· {{task.stage}}</span></p>
       <p v-if="task.resource_wait_reason||task.current_item||task.worker_id">{{task.resource_wait_reason}} {{task.current_item}} {{task.worker_id}}</p>
       <p v-if="cleanTaskView(task).runtimeText">{{cleanTaskView(task).runtimeText}}</p>
       <el-progress :percentage="Math.min(100,Math.max(0,task.progress||0))" />
-      <el-button v-if="active(task)&&task.status_text!=='正在停止'" :disabled="busy" @click="action('stop')">停止</el-button>
+      <div class="cleaning-controls cleaning-detail-actions">
+      <el-button v-if="active(task)&&task.status_text!=='正在停止'" type="danger" plain :disabled="busy" @click="action('stop')">停止</el-button>
       <el-button v-if="retriable(task)" :disabled="busy" @click="action('retry')">重试失败项</el-button>
       <el-button v-if="retriable(task)" :disabled="busy" @click="readFailure">查看失败详情</el-button>
+      </div>
       <section v-if="failure?.task_id===task.id">
         <ul v-if="failure.error_examples?.length"><li v-for="(item,index) in failure.error_examples" :key="index">{{item.error}}</li></ul>
         <el-button v-if="failure.log_available" tag="a" :href="'/api/v62/projects/'+encodeURIComponent(projectId)+'/material-batches/'+encodeURIComponent(task.id)+'/log'" target="_blank" rel="noopener">任务日志</el-button>
@@ -572,4 +574,9 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 <style scoped>
 .cleaning{display:grid;gap:16px}.cleaning-head,.cleaning-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.cleaning-head{justify-content:space-between}.cleaning-head a{font-size:13px}.cleaning-controls>*{max-width:260px}.cleaning-summary{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0;font-size:12px;color:var(--workspace-muted,#52525b)}.cleaning-summary span{white-space:nowrap}.cleaning-section{border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px;padding:16px}.cleaning-section .el-progress{margin:12px 0}.cleaning-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 14px}.cleaning fieldset{border:1px solid var(--workspace-line,#e4e4e7);border-radius:6px;padding:10px 14px;margin:10px 0;min-width:0}.cleaning-heatmap{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;max-width:250px;text-align:center}.cleaning-heatmap span{padding:4px}
 .cleaning-result-summary{display:flex;flex-wrap:wrap;gap:10px}.cleaning-result-summary>div{min-width:105px;padding:8px 12px;border:1px solid var(--ui-border,#e2e8f0);border-radius:6px;background:var(--workspace-surface)}.cleaning-result-summary dd{margin:3px 0 0;font-weight:650}.cleaning-result-summary dt{font-size:12px;color:var(--workspace-muted)}.cleaning fieldset.cleaning-inherited{background:var(--ui-primary-soft,#eff6ff);border-color:var(--ui-primary,#2563eb)}
+.cleaning-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-2)}
+.cleaning-detail-heading h3{margin:0;overflow-wrap:anywhere}
+.cleaning-detail-actions{margin-block:var(--ui-space-3)}
+.cleaning-detail-actions :deep(.el-button){margin:0}
+.cleaning-result-summary>div{background:var(--workspace-page)}
 </style>

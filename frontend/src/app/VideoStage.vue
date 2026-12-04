@@ -177,3 +177,16 @@ void load();
 .stage-confirm label:has(.el-select) { display:grid; gap:4px; flex:0 1 180px; min-width:145px; font-size:13px; }
 .stage-confirm { align-items:end; padding: .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); }
 </style>
+
+<style scoped>
+.video-stage { gap: .8rem; }
+.video-stage > [role="status"] { margin: 0; padding: .65rem .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); line-height: 1.6; overflow-wrap: anywhere; }
+.stage-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.frame-grid article { min-width: 0; background: var(--el-bg-color); align-content: start; }
+.frame-grid article label, .frame-grid article span, .frame-grid article small { overflow-wrap: anywhere; line-height: 1.5; }
+.frame-grid article small { color: var(--el-color-danger); }
+.frame-grid article .stage-actions { justify-content: space-between; }
+.stage-confirm { gap: .75rem; }
+.stage-confirm label { line-height: 1.5; }
+@media (max-width: 600px) { .frame-grid { grid-template-columns: repeat(auto-fill,minmax(120px,1fr)); } .stage-confirm label:has(.el-select) { flex: 1 1 100%; } }
+</style>

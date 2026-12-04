@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence.ts';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -70,6 +71,7 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   await page.getByRole('button',{name:'候选 0.jpg'}).click();
   const inspector=page.getByRole('complementary',{name:'当前图片检查'});
   await expect(inspector.getByText('草稿版本 2')).toBeVisible();
+  await uxSample(page,'ai-review-dense-candidates');
   const canvas=page.getByRole('region',{name:'当前候选图像'});
   await expect(canvas.locator('svg rect')).toHaveCount(1);
   await expect(inspector.locator('img')).toHaveCount(0);

@@ -1,4 +1,5 @@
 import {expect,test,type Page} from '@playwright/test';
+import {uxSample} from './ux-sample-evidence';
 import {resolve} from 'node:path';
 
 async function assets(page:Page){
@@ -45,14 +46,17 @@ test('native AI task detail shows real progress and writes through the existing 
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- await expect(page.getByRole('heading',{level:2,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
  expect(writes).toEqual([]);
  await page.getByRole('row').filter({hasText:'运行中任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
  const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
  await expect(drawer).toBeVisible();
  await expect(drawer).toContainText('4 / 8');
  await expect(drawer).toContainText('40.0%');
- await expect(drawer).toContainText('worker-1');
+ await drawer.getByText('任务配置与运行记录',{exact:true}).click();
+ await expect(drawer.getByText('worker-1',{exact:true})).toBeVisible();
+ await drawer.getByText('任务配置与运行记录',{exact:true}).click();
+ await uxSample(page,'ai-task-progress');
  await expect(drawer.getByRole('button',{name:'取消任务',exact:true})).toBeVisible();
  await drawer.getByRole('button',{name:'取消任务',exact:true}).click();
  await expect(drawer.getByText('取消请求已由服务端受理')).toBeVisible();
