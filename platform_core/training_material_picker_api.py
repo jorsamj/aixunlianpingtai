@@ -2526,7 +2526,7 @@ def training_material_picker_router(
                 # Bounded multi-source combination: one independently frozen
                 # reference per declared source, merged and deduplicated by the
                 # same immutable selection owner.
-                from .training_selection_reference import selection_request_scope
+                from .training_selection_reference import selection_request_scope, replay_selection_request
                 if not isinstance(source_refs, list) or not 1 <= len(source_refs) <= 3:
                     raise ValueError('多来源组合需要 1 到 3 个冻结引用')
                 legacy_fields = ('positive_ref', 'negative_ref', 'positive_ids',
@@ -2534,6 +2534,55 @@ def training_material_picker_router(
                 if any(payload.get(field) for field in legacy_fields):
                     raise ValueError('多来源组合不能与旧版单引用字段混用')
                 labels = list(payload.get('train_labels') or [])
+                # A committed union may lose its response, and its source
+                # ranges may expire before the client retries. The immutable
+                # request manifest is the replay authority; verify the stored
+                # identity first so a retry returns the same receipt.
+                replay = replay_selection_request(data_dir(), payload.get('request_id'))
+                if replay is not None:
+                    requested_entries = sorted([
+                        {'kind': str(item.get('kind') or ''),
+                         'selection_ref': str(item.get('selection_ref') or ''),
+                         'image_ids': sorted(_normalize_selection_ids(item.get('image_ids') or []))}
+                        for item in source_refs if isinstance(item, dict)
+                    ], key=lambda row: (row['kind'], row['selection_ref']))
+                    stored = replay['request_scope']
+                    stored_entries = sorted([
+                        {'kind': str(row.get('kind') or ''),
+                         'selection_ref': str(row.get('selection_ref') or ''),
+                         'image_ids': sorted(str(value) for value in (row.get('image_ids') or []))}
+                        for row in (stored.get('source_refs') or []) if isinstance(row, dict)
+                    ], key=lambda row: (row['kind'], row['selection_ref']))
+                    expected_sample_role = ('confirmed_negative_union'
+                                            if any(row['kind'] != 'ordinary' for row in requested_entries)
+                                            else '')
+                    expected_test_ids = (sorted(_normalize_selection_ids(payload.get('test_image_ids') or []))
+                                         if role == 'train' and not payload.get('test_selection_ref') else [])
+                    expected_train_ids = (sorted(_normalize_selection_ids(payload.get('train_image_ids') or []))
+                                          if role == 'test' and not payload.get('train_selection_ref') else [])
+                    same_scope = (
+                        stored.get('kind') == f'{role}_multi_union'
+                        and stored.get('role') == role
+                        and stored.get('sample_role') == expected_sample_role
+                        and stored_entries == requested_entries
+                        and str(stored.get('test_selection_ref') or '') == str(payload.get('test_selection_ref') or '')
+                        and str(stored.get('train_selection_ref') or '') == str(payload.get('train_selection_ref') or '')
+                        and (bool(payload.get('test_selection_ref'))
+                             or sorted(stored.get('test_image_ids') or []) == expected_test_ids)
+                        and (bool(payload.get('train_selection_ref'))
+                             or sorted(stored.get('train_image_ids') or []) == expected_train_ids)
+                    )
+                    if replay['context'] != before or not same_scope:
+                        raise ValueError('素材选择请求已绑定其他范围或证据已变化')
+                    sources = stored.get('source_refs') or []
+                    by_kind = {str(row.get('kind') or ''): row for row in sources if isinstance(row, dict)}
+                    ordered_sources = [by_kind[str(item.get('kind') or '')] for item in source_refs
+                                       if str(item.get('kind') or '') in by_kind]
+                    requested = sum(int(row.get('requested') or row.get('count') or 0)
+                                    for row in sources if isinstance(row, dict))
+                    return {'selection_ref': replay['selection_ref'], 'count': replay['count'],
+                            'sources': ordered_sources, 'requested_count': requested,
+                            'deduplicated_count': requested - replay['count']}
                 resolved, members, seen = [], [], set()
                 explicit_by_kind: dict[str, list[str]] = {}
                 explicit_total = 0
@@ -2664,6 +2713,34 @@ def training_material_picker_router(
                 # contract. Without it the formal-negative check cannot run, and
                 # a later labelled task could otherwise consume the reference.
                 raise ValueError('负样本组合需要明确的训练标签范围，请先选择训练标签')
+            from .training_selection_reference import replay_selection_request
+            replay = replay_selection_request(data_dir(), payload.get('request_id'))
+            if replay is not None and not positive_extra:
+                stored = replay['request_scope']
+                expected_test_ids = (sorted(_normalize_selection_ids(payload.get('test_image_ids') or []))
+                                     if role == 'train' and not payload.get('test_selection_ref') else [])
+                expected_train_ids = (sorted(_normalize_selection_ids(payload.get('train_image_ids') or []))
+                                      if role == 'test' and not payload.get('train_selection_ref') else [])
+                same_scope = (
+                    stored.get('kind') == f'{role}_union'
+                    and stored.get('positive_ref') == reference
+                    and list(stored.get('positive_ids') or []) == ([] if reference else sorted(positive))
+                    and list(stored.get('positive_extra_ids') or []) == []
+                    and stored.get('negative_ref') == negative_ref
+                    and list(stored.get('negative_ids') or []) == ([] if negative_ref else sorted(negatives))
+                    and stored.get('sample_role') == ('confirmed_negative_union' if has_negatives else '')
+                    and stored.get('negative_pool_scope') == (pool_scope if (negative_ref or negatives) else '')
+                    and str(stored.get('test_selection_ref') or '') == str(payload.get('test_selection_ref') or '')
+                    and str(stored.get('train_selection_ref') or '') == str(payload.get('train_selection_ref') or '')
+                    and (bool(payload.get('test_selection_ref'))
+                         or sorted(stored.get('test_image_ids') or []) == expected_test_ids)
+                    and (bool(payload.get('train_selection_ref'))
+                         or sorted(stored.get('train_image_ids') or []) == expected_train_ids)
+                )
+                if replay['context'] != before or not same_scope:
+                    raise ValueError('素材选择请求已绑定其他范围或证据已变化')
+                return {'selection_ref': replay['selection_ref'], 'count': replay['count'],
+                        'role': role, 'history_policy': before['history_policy']}
             if (reference and positive) or (negative_ref and negatives) or len(positive_extra) > 2000 or max(len(positive), len(negatives), len(positive_extra)) > 2000:
                 raise ValueError('显式选择超出限额，或与同组冻结引用混用')
             if reference:

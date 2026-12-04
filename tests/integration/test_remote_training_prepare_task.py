@@ -37,6 +37,22 @@ class FakeCredentials:
         return {}
 
 
+def test_benchmark_reuse_rejects_assumed_unseen_history(tmp_path):
+    from platform_core.training_splits import SplitMode, SplitRequest
+    handler = object.__new__(remote_training_tasks_module.TrainingPrepareHandler)
+    algorithm = {'id': 'a', 'current_version_id': 'v1', 'versions': [{
+        'id': 'v1',
+        'evaluation': {'status': 'succeeded', 'historical_independence': 'assumed_unseen'},
+    }]}
+    payload = {'benchmark_source_version_id': 'v1', 'benchmark_scope_id': 'a' * 64}
+    split = SplitRequest(mode=SplitMode.RANDOM_TEST_FROM_TRAINING_POOL,
+                         train_image_ids=('train-1',), test_image_ids=(),
+                         experiment_percent=20)
+    with pytest.raises(RemoteTrainingPreparationError) as error:
+        handler._resolve_benchmark_reuse(tmp_path, algorithm, payload, split)
+    assert error.value.code == 'TRAINING_BENCHMARK_HISTORY_UNVERIFIED'
+
+
 @pytest.mark.parametrize('include_policy', [True, False])
 def test_explicit_history_policy_rechecks_usage_and_freezes_robustness(tmp_path, include_policy):
     from types import SimpleNamespace

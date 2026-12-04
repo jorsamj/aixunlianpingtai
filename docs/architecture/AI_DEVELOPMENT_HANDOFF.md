@@ -1,5 +1,33 @@
 # AI 开发接续入口
 
+## 2026-12-05 · SEL-03B/C 验收与 SEL-F 收口
+
+### SEL-03B 永久训练暴露保护
+
+- 同一算法 Train/Val 实际暴露后，正式 Test 禁止由 `TrainingMaterialUsage` 在执行/评分阶段拒绝（`TRAINING_TEST_HISTORY_EXPOSURE`），不依赖版本、任务或模型产物仍存在。已确认负样本与正样本同权。
+- 版本退役只删除 `algorithm_versions` 记录，从不写入 usage authority；任务删除只删除任务行，`training_material_usage`/`training_usage_tokens` 保留。新增用例 `test_deleted_terminal_task_keeps_content_exposure_for_later_test` 证明删除终态任务后，同内容重新登记仍被 Test 排除。
+- 既有用例继续覆盖：同内容重命名/重新上传、衍生原图、不可拆来源组、祖先/外部权重血缘、Val 暴露、已观察 Test 反向隔离、活动预留与取消、部分观察、未知/可能/已用区分、其他算法合法复用。
+- 草稿仅“已选择未执行”不当作永久事实；失败/取消若已记录首批执行或 Test 观察则保留暴露。
+- 固定 ZIP、随机 Test、独立 Test、显式 ID、冻结/派生/组合引用最终都在同一 prepare/评分合同消费。
+
+### SEL-03C 正式评测可信度
+
+- `verified_independent` 才可进入严格独立排名与 Benchmark 复用；`assumed_unseen` 保留为健康索引下的显式未知合同，明确提示，不冒充 verified；`known_exposed`/`unavailable` 拒绝正式 Test 或降级不可信。
+- 索引异常（partial schema、查询失败、身份缺失）`fail-closed`；健康但不完整覆盖仍按 `assumed_unseen_v1` 准入并标记 `test_historical_independence_assumed`。
+- 严格排名 `evaluation_strict_rank_evidence` 要求 verified independence、benchmark identity、bundle binding 与 protocol；`compare_evaluations` 对 assumed 只作描述性比较，不能生成“同基准严格提升”。
+- Benchmark 复用要求 `verified_independent`、当前来源版本、bundle_verified scope 与 snapshot truth 一致；新增 `test_benchmark_reuse_rejects_assumed_unseen_history`。
+- 模型/任务/snapshot/GT/标签/protocol 绑定缺失时，`build_evaluation_truth` 与 `analyze_evaluation_trust` 拒绝或降级；不伪造可信结果。
+- 新畅联导入 PT 的缺失历史/外部权重血缘沿用 assumed/unknown 合同与 `unknown_parent_version_ids`，不视为 verified。
+- 独立评测页面/API 均为只读冻结结果（`training_evaluation_api` GET/report/trust/samples/review），没有“启动新评分”入口；未编造新入口。
+
+### SEL-F 收口
+
+- 发现并修复真实缺陷 1：多来源或旧版 union 已发布后响应丢失、来源引用随后过期，重放同一 UUID4 会在 `read_selection` 处 422。现由 `replay_selection_request` 先读取不可变请求 manifest，校验 context 与稳定 scope 后直接返回原回执；scope 变化仍 422。多来源与旧单引用 union 均覆盖。
+- 发现并修复真实缺陷 2：Legacy 在“另一来源已冻结、当前来源手工补选”时，确认按钮因当前 `reference` 为空而直接走显式提交，绕过 union。现只要存在冻结 journal 就交给既有 `confirmVue` 合并。
+- 新增 Legacy 独立浏览器用例：冻结普通素材 → 切项目池手工补选 → union 响应丢失 → 刷新 → 再次确认复用同一 UUID4，最终组合引用正确。
+- 验证分级：本批功能 `LOCALLY_VERIFIED`；`0b70c1ad` 已有 68 SUCCESS/0 FAILURE、2 IN_PROGRESS（独立核验），本轮新 SHA 待 CI；Windows Contract 精确重跑 `CI_PASS`（c731387c Job 级）；真实硬件 `HARDWARE_PENDING`；生产/全量 UI-5 `NOT_VERIFIED`。
+- 未完成：新 SHA CI、普通素材跨算法负样本产品政策、Legacy 其他旧交互的 UI-5 等价性。UI-5 建议：先做入口/能力矩阵与 Vue/Legacy 等价对照，小夹具验证冻结/补选/历史查询/错误恢复，不做全站美化或新 Owner。
+
 ## 2026-12-04 · SEL-01/02 最终补缺与 SEL-03A 入口审计
 
 ### SEL-01/02 最终补缺

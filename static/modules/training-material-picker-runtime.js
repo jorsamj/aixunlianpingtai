@@ -1863,7 +1863,8 @@ export function installTrainingMaterialPickerRuntime({
   window.trainMaterialSelectV3 = bulkAction;
   window.trainMaterialPageV3 = page;
   window.confirmTrainMaterialPickerV3 = function confirmPicker() {
-    return picker?.reference?confirmVue():commitSelection();
+    return picker && (picker.reference || (picker.editKey && pickerSourceJournals(picker).length > 0))
+      ? confirmVue() : commitSelection();
   };
   function commitSelection(reference) {
     if (!picker || picker.loading || picker.bulkPending || picker.reviewPending) return false;

@@ -678,3 +678,74 @@ def test_combined_reference_survives_source_expiry_and_keeps_members(tmp_path):
     # Source references are expired, but the already-frozen combination remains
     # an immutable, consumable selection.
     assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == members
+
+
+def test_union_replay_returns_same_receipt_after_source_expiry(tmp_path):
+    import json
+    import sqlite3
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    algorithm = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                                 "negative_pool_scope": "algorithm"})
+    payload = {**BASE, "role": "train", "source_refs": [
+        {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"]},
+        {"kind": "algorithm", "selection_ref": algorithm.json()["selection_ref"]},
+    ]}
+    revisions, _context = _revisions(data_dir, payload)
+    request_id = str(uuid4())
+    body = {**payload, "expected_revisions": revisions, "request_id": request_id}
+    first = _post(client, "/selection-union", body)
+    assert first.status_code == 200, first.text
+    for source in (ordinary.json()["selection_ref"], algorithm.json()["selection_ref"]):
+        path = data_dir / "task_runtime" / "artifacts" / source / "selection.sqlite3"
+        with sqlite3.connect(path) as database:
+            row = database.execute(
+                "SELECT value FROM meta WHERE key='training_selection'").fetchone()
+            metadata = json.loads(row[0])
+            metadata["expired"] = True
+            database.execute(
+                "UPDATE meta SET value=? WHERE key='training_selection'",
+                (json.dumps(metadata, sort_keys=True),))
+            database.commit()
+    # The server already published this request identity. Retrying after the
+    # source ranges expired must return the same frozen combination instead of
+    # re-reading (and rejecting) the expired sources.
+    replay = _post(client, "/selection-union", body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["selection_ref"] == first.json()["selection_ref"]
+    assert replay.json()["count"] == first.json()["count"]
+    # A different scope under the same UUID must not receive the old receipt.
+    changed = {**body, "source_refs": [
+        {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"]}]}
+    assert _post(client, "/selection-union", changed).status_code == 422
+
+
+def test_legacy_union_replay_after_positive_source_expiry(tmp_path):
+    import json
+    import sqlite3
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    positive = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    payload = {**BASE, "role": "train", "positive_ref": positive.json()["selection_ref"],
+               "negative_ids": ["m0004"]}
+    revisions, _context = _revisions(data_dir, payload)
+    request_id = str(uuid4())
+    body = {**payload, "expected_revisions": revisions, "request_id": request_id}
+    first = _post(client, "/selection-union", body)
+    assert first.status_code == 200, first.text
+    path = data_dir / "task_runtime" / "artifacts" / positive.json()["selection_ref"] / "selection.sqlite3"
+    with sqlite3.connect(path) as database:
+        row = database.execute(
+            "SELECT value FROM meta WHERE key='training_selection'").fetchone()
+        metadata = json.loads(row[0])
+        metadata["expired"] = True
+        database.execute(
+            "UPDATE meta SET value=? WHERE key='training_selection'",
+            (json.dumps(metadata, sort_keys=True),))
+        database.commit()
+    replay = _post(client, "/selection-union", body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["selection_ref"] == first.json()["selection_ref"]
+    changed = {**body, "negative_ids": ["m0008"]}
+    assert _post(client, "/selection-union", changed).status_code == 422

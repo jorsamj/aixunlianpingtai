@@ -204,6 +204,35 @@ def selection_request_scope(data_dir, reference):
     return scope
 
 
+def replay_selection_request(data_dir, request_id):
+    """Return a published request's frozen identity without resolving its sources.
+
+    A union request may already have committed while its response was lost; its
+    source ranges can legitimately expire before the client retries. The
+    immutable request manifest is the replay authority, so the caller can verify
+    the stored scope and return the same receipt instead of re-reading sources.
+    """
+    if not request_id:
+        return None
+    reference = _request_reference(request_id)
+    path = _path(data_dir, reference)
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
+    if not row:
+        raise ValueError('训练素材选择证据不完整')
+    try:
+        metadata = json.loads(row[0])
+        scope = json.loads((metadata or {}).get('request_scope') or '{}')
+    except (TypeError, ValueError) as error:
+        raise ValueError('训练素材选择证据不完整') from error
+    if not isinstance(scope, dict):
+        raise ValueError('训练素材选择证据不完整')
+    return {'selection_ref': reference, 'count': int((metadata or {}).get('count') or 0),
+            'context': (metadata or {}).get('context') or {}, 'request_scope': scope}
+
+
 def _read_selection(data_dir,reference,context,*,required_scope=None):
     path=_path(data_dir,reference)
     if not path.is_file():raise ValueError('训练素材选择已失效，请重新选择')

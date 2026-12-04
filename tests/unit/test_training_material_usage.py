@@ -456,6 +456,27 @@ def test_deleted_execution_is_not_reclassified_as_empty_history(tmp_path):
     with index._connect() as database:
         assert index._empty_project_history(database,'project') is False
 
+
+def test_deleted_terminal_task_keeps_content_exposure_for_later_test(tmp_path):
+    from platform_core.task_runtime import TaskRepository, TaskRecord, TaskKind, TaskStatus
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    repository=TaskRepository(tmp_path/'task_runtime'/'tasks.sqlite3')
+    repository.create(TaskRecord.new('historical','project',TaskKind.TRAINING,'payload.json','cpu'))
+    lease=repository.claim_next('worker',[TaskKind.TRAINING],set())
+    assert lease is not None
+    index=TrainingMaterialUsage(repository)
+    index.record_selected('project','algorithm','historical',_usage_snapshot('s','original','train'))
+    index.record_execution('historical',completed_epoch=True)
+    repository.finish('historical',lease.lease_token,TaskStatus.SUCCEEDED)
+    assert repository.delete_terminal('historical')
+    # The task row is gone, but the persisted training-use tokens remain the
+    # authority for the same content (and a re-registered identity).
+    fact=index.query_filter('project','algorithm',[{'id':'renamed','content_sha256':'a'*64}],role='test')
+    assert fact['excluded_image_ids']==['renamed']
+    # Version retirement only deletes algorithm version metadata; it never
+    # writes to this usage authority, so the exposure cannot be cleared there.
+    assert index.query_filter('project','algorithm',[{'id':'original','content_sha256':'a'*64}],role='test')['excluded_image_ids']==['original']
+
 def test_freeze_reader_prefers_content_addressed_reference_over_legacy_file(tmp_path):
     from platform_core.task_runtime import ArtifactStore
     from platform_core.training_tasks import read_training_input_freeze
