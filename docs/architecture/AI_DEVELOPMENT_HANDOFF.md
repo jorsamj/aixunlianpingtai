@@ -1,5 +1,34 @@
 # AI 开发接续入口
 
+## 2026-12-05 · PERF-0～4 证据有效性与热路径审计
+
+**结论**：当前 SHA 未发现已复现的性能缺陷，本轮无业务代码修改。历史 20 万基线只能证明历史 SHA 的隔离环境，不能冒充当前 SHA 或生产。主要发现是**验收覆盖缺口**：全部浏览器性能脚本仍打开 Legacy `/`，没有覆盖正式 Vue `/app/`；SEL 多来源组合没有 20k/30k 实测。
+
+| 场景 | 历史证据（SHA/规模） | 历史指标 | 当前有效性 | 复测入口 |
+|---|---|---|---|---|
+| 素材首屏/深页 | `66ec7d70`，200k 素材/40k GT | 首屏 P95 11.88ms；深页 P95 45.06ms；固定 6 SQL | 历史隔离，当前 `NOT_VERIFIED` | `training-material-picker.yml` 规模 Job |
+| 20k 冻结（含历史） | 同上 | 801.74ms；241 SQL | 历史隔离；SEL 后未复测 | 同上 |
+| 20k 冻结（历史排除） | 同上 | 1,443.32ms；281 SQL | 历史隔离；SEL 后未复测 | 同上 |
+| 20k 摘要 | 同上 | P95 596.92ms；52 SQL | 历史隔离；SEL 后未复测 | 同上 |
+| 选材首页 | 同上 | P95 36.11ms | 历史隔离 | 同上 |
+| 20k/30k 多来源 union/补选 | 无 20k 数据；仅 `sel03` 小编排 | 无稳定指标 | `IMPLEMENTED` + 小夹具 | 需新增/触发规模专项 |
+| 110 算法/1,100 版本 | 同上 | 摘要 11.26ms；全量 22.34ms；无模型二进制打开 | 当前 task/query 代码有变化，`NOT_VERIFIED` | 既有 CI 性能 Job |
+| 1,160 任务 | 同上 | 列表 6.45ms；深页 6.31ms | 同上 | 既有 CI |
+| 报告 | 同上 | 4.37ms；固定 SQL | 同上 | 既有 CI |
+| 1,000 转换历史 | 同上 | 冷扫 4,673.97ms（I/O）；暖 3.94ms | 同上 | 既有 CI |
+| 20k AI 候选 | 同上 | 分页 P95 75.25ms；兼容 `all_items` 7.73MB | 生产消费者使用 `iter_items` | 既有 CI |
+| Vue `/app/` 页面 | 无 | 无 | `NOT_VERIFIED` | 需补 Vue 性能冒烟 |
+
+**代码变化**：`material_repository.py`、`training_material_picker_api.py`、`training_selection_reference.py`、`negative_pool.py`、`training_tasks.py`、`material_governance_service.py`、`quality_analysis_service.py`、`task_runtime` 在基线后均有变化，历史数字不能直接沿用。
+
+**定向源码核查未发现新 N+1**：负样本资格按 500 条批读；显式补选上限 2,000 且按批；冻结枚举仍为 5,000/页；AI 服务使用 `iter_items`；读路径不打开模型二进制。`replay_selection_request` 仅在重放时读取最终清单，TTL/大小/成员/摘要校验是完整性要求，不是正常热路径。
+
+**PERF-1 覆盖缺口**：`page-loading-performance`、`algorithm-list-performance`、`material-pagination-performance`、`report-first-paint-performance`、`algorithm-report-scroll-performance`、`training-material-picker-performance`、`training-task-performance` 均 `page.goto('/')`，只覆盖 Legacy；Vue 正确性有 `app-shell`/`lazy-pages`，但没有首屏/交互性能断言。未发现重复请求或轮询泄漏的源码证据，未做最小整改。
+
+**PERF-3 建议**：在现有 GitHub-hosted 规模 Job 上补测当前 SHA 的 20k 普通、项目池、算法池、多来源 union、补选及 TRAINING_PREPARE 分阶段；记录 SQL 次数、成员数、响应字节、RSS、写锁时间和冷/暖态。20k 摘要历史 P95 已接近提议的 500ms 参考，但该目标未经产品签认，不作为硬阈值，也不在本轮改语义。
+
+**PERF-5/6 最小方案**：先只读触发当前 SHA 的 20k/30k/200k 规模 Job 并保存原始 JSON；再补一个 Vue `/app/` 首屏/路由切换的性能冒烟；最后按同口径决定是否需要优化。未触发本轮规模 Job，当前规模结论保持 `NOT_VERIFIED`。
+
 ## 2026-12-05 · UI-5G 全功能等价性最终收口
 
 - 菜单/路由：`app-shell` 8 项、`advanced-menu-integration` 10 项通过；保留原分组/顺序、“算法库”名称、素材库标注台入口、项目/算法/版本身份、深链/刷新/返回与未保存保护。
