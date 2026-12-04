@@ -152,10 +152,10 @@ void load();
       <el-button size="small" :disabled="page.next_offset===null||reads.busy.frames" @click="load(page.next_offset??offset)">下一页</el-button>
     </div>
     <div v-if="page&&!frozen&&!pending" class="stage-actions stage-confirm">
-      <label>入库用途 <select v-model="purpose" @change="loadPurpose"><option value="unclassified">原始待处理素材</option><option value="positive">正样本待标注</option><option v-if="split!=='test'" value="negative">负样本</option></select></label>
-      <label v-if="purpose==='positive'">目标标签 <select v-model="label"><option value="">请选择</option><option v-for="option in labels" :key="option.code" :value="option.code">{{option.name}}</option></select></label>
+      <label>入库用途 <el-select v-model="purpose" aria-label="入库用途" @change="loadPurpose"><el-option label="原始待处理素材" value="unclassified" /><el-option label="正样本待标注" value="positive" /><el-option v-if="split!=='test'" label="负样本" value="negative" /></el-select></label>
+      <label v-if="purpose==='positive'">目标标签 <el-select v-model="label" aria-label="目标标签" placeholder="搜索标签" clearable value-on-clear="" filterable><el-option v-for="option in labels" :key="option.code" :label="option.name" :value="option.code" /></el-select></label>
       <template v-if="purpose==='negative'">
-        <label>负样本分类 <select v-model="category"><option value="">请选择</option><option v-for="option in categories" :key="option.id" :value="option.id">{{option.name}}</option></select></label>
+        <label>负样本分类 <el-select v-model="category" aria-label="负样本分类" placeholder="搜索分类" clearable value-on-clear="" filterable><el-option v-for="option in categories" :key="option.id" :label="option.name" :value="option.id" /></el-select></label>
         <label><input v-model="affirmative" type="checkbox"> 已核对所选帧，不含需保留的标注目标</label>
       </template>
       <el-button type="primary" :loading="submitting" :disabled="!canConfirm||storageError" @click="submit()">确认所选帧入库</el-button>
@@ -174,5 +174,6 @@ void load();
 .frame-grid article { display: grid; gap: .3rem; padding: .5rem; border: 1px solid var(--ui-border); border-radius: 8px; }
 .frame-grid article:has(input:checked) { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .frame-grid :deep(.material-media) { --media-frame: 4 / 3; }
-.stage-confirm { padding: .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); }
+.stage-confirm label:has(.el-select) { display:grid; gap:4px; flex:0 1 180px; min-width:145px; font-size:13px; }
+.stage-confirm { align-items:end; padding: .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); }
 </style>

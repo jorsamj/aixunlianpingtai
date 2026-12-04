@@ -374,15 +374,15 @@ async function stop(task: VideoTask) {
         <label class="wide video-source">上传视频文件<input required type="file" accept="video/*" :disabled="busy" @change="chooseVideo"></label>
         <video v-if="metadataUrl" :key="metadataUrl" hidden preload="metadata" :src="metadataUrl" @loadedmetadata="captureDuration"/>
         <fieldset class="wide"><legend>切帧设置</legend>
-        <label>切帧方式<select v-model="form.mode" :disabled="busy"><option value="interval_seconds">按时间间隔</option><option value="fixed_count">按固定帧数</option><optgroup label="高级"><option value="fps">按每秒帧数</option></optgroup></select></label>
+        <label>切帧方式<el-select v-model="form.mode" aria-label="切帧方式" :disabled="busy"><el-option label="按时间间隔" value="interval_seconds" /><el-option label="按固定帧数" value="fixed_count" /><el-option-group label="高级"><el-option label="按每秒帧数" value="fps" /></el-option-group></el-select></label>
         <label v-if="form.mode === 'interval_seconds'">切帧间隔（秒）<input v-model.number="form.intervalSeconds" type="number" required min="0.05" step="any" :disabled="busy"></label>
         <label v-else-if="form.mode === 'fps'">每秒抽取帧数<input v-model.number="form.extractFps" type="number" required min="0.1" step="any" :disabled="busy"></label>
         <label v-else>固定抽取帧数<input v-model.number="form.fixedCount" type="number" required min="1" step="1" :disabled="busy"></label>
         <label>最大切帧数量（可选）<input v-model.number="form.maxFrames" type="number" min="0" step="1" :disabled="busy"></label>
         </fieldset>
         <fieldset class="wide"><legend>素材入库</legend>
-          <label>入库方式<select v-model="form.ingestionMode" :disabled="busy"><option value="preview">预览后确认入库</option><option value="auto">自动入库</option></select></label>
-          <label>素材归属<select v-model="form.split" :disabled="busy"><option v-for="(label, key) in splits" :key="key" :value="key">{{ label }}</option></select></label>
+          <label>入库方式<el-select v-model="form.ingestionMode" aria-label="入库方式" :disabled="busy"><el-option label="预览后确认入库" value="preview" /><el-option label="自动入库" value="auto" /></el-select></label>
+          <label>素材归属<el-select v-model="form.split" aria-label="素材归属" :disabled="busy"><el-option v-for="(label, key) in splits" :key="key" :label="label" :value="key" /></el-select></label>
         </fieldset>
         <span class="wide">{{ duration ? `视频约 ${duration.toFixed(1)} 秒 · 预计生成 ${estimate} 张` : file && form.mode==='fixed_count' ? `预计最多 ${estimate} 张，以实际有效帧为准` : file ? '正在读取视频时长，部分格式无法预估' : '选择视频后计算预计帧数' }}</span>
         <el-alert v-if="createError" class="wide" :title="createError" type="error" :closable="false"/>
@@ -420,7 +420,8 @@ async function stop(task: VideoTask) {
 .video-source {padding:12px;border:1px dashed var(--workspace-line);border-radius:8px;background:var(--el-fill-color-light);}
 .video-form fieldset {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0;padding:10px 12px 12px;border:1px solid var(--ui-border);border-radius:8px;}
 .video-form legend {padding-inline:5px;font-weight:600;}
-.video-form input,.video-form select {min-width: 0; border: 1px solid var(--workspace-line, #d4d4d8); border-radius: 6px; padding: 8px; font: inherit;}
+.video-form :deep(.el-select) { width:100%; }
+.video-form input {min-width: 0; border: 1px solid var(--workspace-line, #d4d4d8); border-radius: 6px; padding: 8px; font: inherit;}
 .wide {grid-column: 1/-1;}
 @media(max-width:600px) {.video-form,.video-form fieldset {grid-template-columns: 1fr;}.video-facts {grid-template-columns:max-content minmax(0,1fr);}}
 </style>

@@ -57,7 +57,9 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   await page.getByRole('button', {name: '＋ 创建切帧任务', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '创建切帧任务'});
   await dialog.getByLabel('上传视频文件').setInputFiles({name: 'fixture.mp4', mimeType: 'video/mp4', buffer: Buffer.from('video')});
-  await dialog.getByLabel('切帧方式').selectOption('fixed_count');
+  const sampling=page.getByRole('combobox',{name:'切帧方式',exact:true});
+  await dialog.locator('.el-select__wrapper').filter({has:sampling}).click();
+  await page.getByRole('option',{name:'按固定帧数',exact:true}).click();
   await dialog.getByRole('button', {name: '创建任务', exact: true}).click();
   await expect(dialog.getByText('创建结果未知，请按原请求核对。')).toBeVisible();
   const persisted = await page.evaluate(() => {

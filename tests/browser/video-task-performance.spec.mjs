@@ -70,17 +70,42 @@ assert scheduler.run_once()`,data],{timeout:20000});
     const materials=`${origin}/api/v61/projects/${project}/materials?source_batch_id=${taskId}`;
     expect((await (await request.get(materials)).json()).total).toBe(0);
     await page.goto(`${origin}/app/#/projects/${project}/video-tasks`);
-    const capture=async name=>{
+    const capture=async (name,open)=>{
       for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
         await page.setViewportSize({width,height});
+        if(open){
+          const box=page.getByRole('listbox',{name:open.name,exact:true});
+          await page.locator('.el-select__wrapper').filter({has:open.combo}).click();
+          await expect(box).toBeVisible();
+          await expect.poll(()=>box.evaluate(node=>Number(getComputedStyle(node.closest(".el-popper")).opacity))).toBe(1);
+          const bounds=await box.boundingBox();
+          expect(bounds.y+bounds.height).toBeLessThanOrEqual(height+1);
+          expect(bounds.x+bounds.width).toBeLessThanOrEqual(width+1);
+        }
         await page.screenshot({path:info.outputPath(`${name}-${width}x${height}.png`),animations:'disabled'});
+        if(open)await open.combo.press('Escape');
       }
     };
     const openFrames=()=>page.getByRole('row').filter({hasText:taskId}).getByRole('button',{name:'查看帧与入库'}).click();
     await page.getByRole('button',{name:/创建切帧任务/}).click();
     const createDialog=page.getByRole('dialog',{name:'创建切帧任务'});
-    await expect(createDialog.getByLabel('入库方式')).toHaveValue('preview');
+    const sampling=page.getByRole('combobox',{name:'切帧方式',exact:true});
+    const mode=page.getByRole('combobox',{name:'入库方式',exact:true});
+    const split=page.getByRole('combobox',{name:'素材归属',exact:true});
+    const trigger=combo=>page.locator('.el-select__wrapper').filter({has:combo});
+    await expect(trigger(mode)).toContainText('预览后确认入库');
+    await expect(trigger(split)).toContainText('未处理');
     await capture('video-create');
+    await capture('video-sampling-expanded',{name:'切帧方式',combo:sampling});
+    await trigger(sampling).click();
+    await page.getByRole('option',{name:'按每秒帧数',exact:true}).click();
+    await expect(createDialog.getByRole('spinbutton',{name:'每秒抽取帧数'})).toBeVisible();
+    await trigger(mode).click();
+    await expect(page.getByRole('option',{name:'自动入库',exact:true})).toBeVisible();
+    await mode.press('Escape');
+    await trigger(split).click();
+    await expect(page.getByRole('option',{name:'试验集',exact:true})).toBeVisible();
+    await split.press('Escape');
     await createDialog.getByRole('button',{name:'取消',exact:true}).click();
     await openFrames();
     const vue=page.getByRole('region',{name:'暂存切帧结果'});
@@ -89,6 +114,18 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await vue.getByRole('checkbox',{name:'源帧 0'}).uncheck();
     await expect(vue.getByText(/已选 4 张/)).toBeVisible();
     await capture('video-selection');
+    const purpose=page.getByRole('combobox',{name:'入库用途',exact:true});
+    await capture('video-purpose-expanded',{name:'入库用途',combo:purpose});
+    await trigger(purpose).click();
+    await page.getByRole('option',{name:'正样本待标注',exact:true}).click();
+    await expect(vue.getByRole('combobox',{name:'目标标签',exact:true})).toBeVisible();
+    await expect(vue.getByRole('button',{name:'确认所选帧入库'})).toBeDisabled();
+    await trigger(purpose).click();
+    await page.getByRole('option',{name:'负样本',exact:true}).click();
+    await expect(vue.getByRole('combobox',{name:'负样本分类',exact:true})).toBeVisible();
+    await expect(vue.getByRole('button',{name:'确认所选帧入库'})).toBeDisabled();
+    await trigger(purpose).click();
+    await page.getByRole('option',{name:'原始待处理素材',exact:true}).click();
     let writes=0, confirmStatus;
     await page.route('**/staged-frames/confirm',async route=>{
       writes++;
