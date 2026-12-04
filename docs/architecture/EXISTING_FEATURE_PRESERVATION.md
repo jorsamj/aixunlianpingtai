@@ -58,8 +58,8 @@
 | 已入库素材重复审核边界 | 原审核页 | 同上 | `formalLocked`/正式接收状态阻断；候选与正式 GT 身份分离 | 上述 AI review 测试 | 已等价 / P0 |
 | 算法库、版本报告、评测 | 算法库卡片 | `/algorithms`、`/report` | 卡片/版本展开/报告/独立评测只读冻结结果 | `catalog-management`、`native-training-report`、`report-detail` | 已等价 / P0 |
 | 训练创建、任务、恢复 | 训练弹窗/任务页 | `/training/create`、`/training/tasks` | 原 TrainReq/task runtime；冻结/预算/暂停恢复/删除 | `native-training`、`training-tasks-native`、`native-training-actions` | 已等价 / P0 |
-| 模型转换、历史、详情 | 转换工作台 | `/conversions/*`、`/conversion-environment` | 原转换 Owner、资源/记录/诊断/下载 | `native-conversion-history`、`conversion-workbench-presentation` | 未验证 / P1 |
-| 模型发布、外部交付、新畅联同步 | 发布/同步 | `/external-publish`、`/changlian-data`、`/platform-integration` | 原发布/退役/同步 Owner；只读同步详情 | `native-model-delivery`、`native-changlian-details`、`changlian-data-browser` | 未验证 / P1 |
+| 模型转换、历史、详情 | 转换工作台 | `/conversions/*`、`/conversion-environment` | 原转换 Owner、资源/记录/诊断/下载 | `native-conversion-history`、`conversion-workbench-presentation` | 已等价 / P1 |
+| 模型发布、外部交付、新畅联同步 | 发布/同步 | `/external-publish`、`/changlian-data`、`/platform-integration` | 原发布/退役/同步 Owner；只读同步详情 | `native-model-delivery`、`native-changlian-details`、`changlian-data-browser` | 已等价 / P1 |
 | 节点、存储、迁移 | 高级功能 | `/nodes`、`/storage`、`/migration-center` | 原节点/存储/迁移 Owner；危险操作保留预检 | `native-service-nodes`、`native-material-delete-storage`、`native-external-migration` | 未验证 / P1 |
 | 高级场景评测、平台 vendor/chip 字典选择器 | 质量中心 legacy / JSON | Legacy 工作台 / JSON 高级编辑 | 完整旧能力保留；Vue 未迁移完整选择器 | `native-scenario-*`、`advanced-menu-integration` | 合理保留 Legacy / P2 |
 | 其余低频历史诊断 | Legacy | Legacy | 未证明等价前不删除 | Legacy 浏览器测试 | 合理保留 Legacy / P2 |
@@ -890,6 +890,7 @@ A dd8254b8 / B b3b419ee；C/最终见所在提交与交付消息。完整领域�
 |转换历史、模型转换、训练、部署|保持一致|未改动其代码/API/页面；外部权重只按正式 `artifact_kind`/`target` 登记资产。|
 |外部版本回退与删除|保持一致|`_safe_launch_reject_external_version_retirement` 的 HTTP 409 未解除。|
 |运行时、生产、真实硬件|尚未核实|以本地定向测试与 CI 为准；未访问真实新畅联、OSS、GPU 或生产数据。|
+
 
 
 

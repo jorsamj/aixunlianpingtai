@@ -1,5 +1,14 @@
 # AI 开发接续入口
 
+## 2026-12-05 · UI-5E 转换、发布及新畅联验收
+
+- 转换环境、厂商/芯片/格式/精度、转换任务、执行节点、历史、失败原因和模型下载入口保留；转换记录与详情继续使用原转换 Owner。
+- 模型发布/外部交付/回执、新畅联算法同步、未登记列表、登记、PT 权重与历史转换记录沿用方案 B：只导入通用且符合资格的 PT，历史素材不回灌，已退役版本不被自动同步重新导入。
+- 生产反馈点复用既有权威证据：`test_history_sync_imports_versions_and_weights_idempotently`、`test_history_sync_preserves_surviving_versions...`、`test_second_pt_cannot_silently_replace_the_version_base`、`test_published_local_model_is_reused_without_downloading`、`test_external_imports_*`。未发现新的真实缺陷。
+- D12 禁用、HTTP 409、外部资产引用/退役保护未改；未访问真实新畅联/OSS/NAS，未执行真实转换、下载或删除。
+- 定向验证：前端 `native-conversion-history`、`native-model-delivery`、`native-external-migration`、`native-changlian-details` 共 **14 passed**；后端外部同步/转换导入/权重子集 **55 passed**。
+- 上游厂商硬件、板端与真实外部交付能力：`HARDWARE_PENDING`。厂商/芯片完整选择器继续保留 Legacy 合理入口。
+
 ## 2026-12-05 · UI-5D 算法库、母模型、训练及报告验收
 
 - 算法库保持“算法库”名称、横向卡片和版本原位展开；版本详情、历史操作、当前/最新/实际继承基座身份、下载/安装/来源/资格原因、母模型管理与安装入口均保留原 Owner。
