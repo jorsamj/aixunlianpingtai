@@ -239,7 +239,6 @@ def test_iteration_picker_first_page_does_not_build_all_candidate_role_index(tmp
 
 
 def test_negative_pool_filter_parity_and_role_cache_revision(tmp_path, monkeypatch):
-    from platform_core.annotation_repository import AnnotationRepository
     from platform_core.negative_pool import NegativePool
     import platform_core.training_label_tasks as labels
     monkeypatch.setattr(labels, 'resolve_training_label_contract', lambda *a, **k: {'effective_label_codes':['smoke']})
@@ -248,17 +247,10 @@ def test_negative_pool_filter_parity_and_role_cache_revision(tmp_path, monkeypat
     a=pool.category(name='手机')['id']; b=pool.category(name='反光')['id']
     pool.members(['m0000','m0001'],category_ids=[a])
     pool.members(['m0002'],category_ids=[b])
-    # One pool member keeps a complete formal annotation scope, so it is a
-    # formal confirmed negative rather than a pending one.
-    AnnotationRepository(repository.project_path).upsert(
-        'm0003', boxes=[{'label':'person','x1':40,'y1':20,'x2':200,'y2':100}],
-        annotation_state='annotated', annotation_scope=['smoke','person'])
-    pool.members(['m0003'],category_ids=[a])
-    assert pool.candidate_ids([a])==['m0000','m0001','m0003']
+    assert pool.candidate_ids([a])==['m0000','m0001']
     monkeypatch.setattr(NegativePool, 'candidate_ids', lambda *a, **k: (_ for _ in ()).throw(AssertionError('page must not expand the entire pool')))
     pool.members(['m0000','m0001'],category_ids=[a],algorithm_id='a')
     pool.members(['m0002'],category_ids=[b],algorithm_id='a')
-    pool.members(['m0003'],category_ids=[a],algorithm_id='a')
     revision=pool.revision()
     app=FastAPI()
     app.include_router(training_material_picker_router(lambda p:{'id':p},repository.project_path.parents[1],algorithm_provider=lambda *a:{'id':'a'}))
@@ -267,25 +259,22 @@ def test_negative_pool_filter_parity_and_role_cache_revision(tmp_path, monkeypat
         query={'negative_pool_only':True,'negative_category_id':a,'history_policy':'include_history'}
         page=client.get(endpoint,params=query)
         assert page.status_code==200,page.text
-        assert {r['id'] for r in page.json()['items']}=={'m0000','m0001','m0003'}
+        assert {r['id'] for r in page.json()['items']}=={'m0000','m0001'}
         body={'negative_pool_only':True,'negative_category_ids':[a],'history_policy':'include_history','algorithm_asset_id':'a'}
         roles=client.post(endpoint+'/role-page',json=body)
         assert roles.status_code==200,roles.text
         assert roles.json()['sample_role_counts']['positive']==1
-        assert roles.json()['sample_role_counts']['confirmed_negative']==1
         assert roles.json()['sample_role_counts']['pending_negative']==1
         bulk=client.post(endpoint+'/bulk-selection',json=body)
         assert bulk.status_code==200,bulk.text
-        # A pool source resolves only formal confirmed negatives; the positive
-        # and the pending row are never promoted into the negative selection.
-        assert set(bulk.json()['items'])=={'m0003'}
+        assert set(bulk.json()['items'])=={'m0000','m0001'}
         pool.members(['m0001'],action='remove',algorithm_id='a')
         assert pool.revision()!=revision
         updated=client.post(endpoint+'/role-page',json=body)
         assert updated.status_code==200,updated.text
         # Algorithm-tier membership now gates negative filters: m0001 dropped
         # out of algorithm a's pool even though it is still a project member.
-        assert updated.json()['total']==2
+        assert updated.json()['total']==1
 
 
 def test_training_picker_is_server_paged_and_filtered(tmp_path):

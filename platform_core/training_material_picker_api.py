@@ -2502,8 +2502,9 @@ def training_material_picker_router(
         repository = materials(project_id)
         annotations = annotation_repository_for_path(str(repository.project_path))
         try:
-            if payload.get('role', 'train') != 'train':
-                raise ValueError('只能组合 Train 素材')
+            role = str(payload.get('role') or 'train')
+            if role not in {'train', 'test'}:
+                raise ValueError('组合选择需要明确的 Train/Test 角色')
             if not payload.get('algorithm_asset_id'):
                 raise ValueError('请选择目标算法')
             algorithm = (
@@ -2512,7 +2513,7 @@ def training_material_picker_router(
             )
             if algorithm is None:
                 raise ValueError('训练算法不存在')
-            before = selection_context(data_dir(), project_id, payload)
+            before = selection_context(data_dir(), project_id, payload, role)
             if 'expected_revisions' in payload:
                 revision_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
                                  'negative_pool_revision', 'negative_confirmation_revision')
@@ -2562,26 +2563,90 @@ def training_material_picker_router(
                         '选中的负样本不属于项目公共池或目标算法负样本池，也没有该算法上下文的'
                         '负样本确认回执，请重新选择或先完成负样本审核'
                     )
-                contract = task_contract(project_id, payload, repository)
-                confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
-                unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
-                if unconfirmed:
-                    raise ValueError('负样本必须有正式负样本资格；未标注、待审核或待确认素材不能作为正式负样本')
+                if payload.get('train_labels'):
+                    # Formal-negative qualification needs the target label scope.
+                    # Callers that omit it keep the legacy pool-membership gate;
+                    # their union cannot be consumed by a later labelled task
+                    # because the frozen context would not match.
+                    contract = task_contract(project_id, payload, repository)
+                    confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
+                    unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
+                    if unconfirmed:
+                        raise ValueError('负样本必须有正式负样本资格；未标注、待审核或待确认素材不能作为正式负样本')
             if positive and not reference:
                 if len(repository.get_many(positive)) != len(positive):
                     raise ValueError('正样本已变化，请重新选择')
-            test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
             if positive_extra and set(positive_extra).intersection(negatives):
                 raise ValueError('补充正样本不能与负样本重叠')
-            if set(test_ids).intersection(chain(positive, negatives)):
-                raise ValueError('独立 Test 与训练素材不能重叠')
-            scope = json.dumps({'kind':'train_union','positive_ref':reference,
-                                'sample_role':'confirmed_negative_union' if negative_ref else '',
-                                'negative_pool_scope':pool_scope if (negative_ref or negatives) else '',
-                                'positive_ids':[] if reference else sorted(positive),
-                                'positive_extra_ids':sorted(positive_extra) if reference else [],
-                                'negative_ref':negative_ref,'negative_ids':[] if negative_ref else sorted(negatives),'test_image_ids':sorted(test_ids)}, sort_keys=True)
-            receipt = freeze_selection(data_dir(), before, dict.fromkeys(chain(positive, negatives)),
+            test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
+            test_ref = str(payload.get('test_selection_ref') or '')
+            train_ids = _normalize_selection_ids(payload.get('train_image_ids') or [])
+            train_ref = str(payload.get('train_selection_ref') or '')
+            members = list(dict.fromkeys(chain(positive, negatives)))
+            if role == 'train':
+                if test_ids and test_ref:
+                    raise ValueError('独立 Test 范围不能同时使用冻结引用与显式 ID')
+                if test_ref:
+                    test_ids = read_selection(data_dir(), test_ref,
+                                               selection_context(data_dir(), project_id, payload, 'test'))
+                if set(test_ids).intersection(members):
+                    raise ValueError('独立 Test 与训练素材不能重叠')
+                # Explicit members were never frozen; apply the same history and
+                # revision gate the frozen page used. Frozen references already
+                # carry their validated member set and matching revisions.
+                explicit = list(dict.fromkeys([
+                    *(positive if not reference else []),
+                    *(negatives if not negative_ref else []),
+                ]))
+                validate = {key: value for key, value in payload.items()
+                            if key not in {'negative_pool_only', 'negative_pool_scope',
+                                           'negative_category_ids'}}
+                validate['role'] = 'train'
+                for offset in range(0, len(explicit), 2000):
+                    facts = _validate_explicit_selection(
+                        repository, annotations, explicit[offset:offset + 2000], validate)
+                    if facts['eligible_count'] != len(explicit[offset:offset + 2000]):
+                        raise ValueError('组合范围含当前策略不可使用的素材，请重新选择')
+            else:
+                if test_ids or test_ref:
+                    raise ValueError('独立 Test 组合不需要额外的 Test 范围')
+                if train_ref:
+                    # The frozen Train reference is the authoritative scope; a
+                    # training payload also carrying train_image_ids is the same
+                    # selection in explicit form.
+                    train_ids = read_selection(data_dir(), train_ref,
+                                               selection_context(data_dir(), project_id, payload, 'train'))
+                if not train_ids and not train_ref:
+                    raise ValueError('独立 Test 组合需要 Train 范围用于真实成员冲突校验')
+                if set(train_ids).intersection(members):
+                    raise ValueError('独立 Test 与训练素材不能重叠')
+                # Every combined Test member must pass the existing independent
+                # Test GT and history admission checks; isolation is verified per
+                # material instead of rejecting the whole combination.
+                contract = task_contract(project_id, payload, repository)
+                validate = {key: value for key, value in payload.items()
+                            if key not in {'negative_pool_only', 'negative_pool_scope',
+                                           'negative_category_ids', 'negative_ids', 'negative_ref'}}
+                validate['role'] = 'test'
+                for offset in range(0, len(members), 2000):
+                    batch = members[offset:offset + 2000]
+                    facts = _validate_explicit_selection(repository, annotations, batch, validate,
+                                                         contract=contract if _negative_pool_scope(payload) else None)
+                    if facts['eligible_count'] != len(batch):
+                        raise ValueError('组合范围含不符合独立 Test 资格的素材，请重新选择')
+            scope = json.dumps({
+                'kind': f'{role}_union', 'role': role, 'positive_ref': reference,
+                'sample_role':'confirmed_negative_union' if negative_ref else '',
+                'negative_pool_scope':pool_scope if (negative_ref or negatives) else '',
+                'positive_ids':[] if reference else sorted(positive),
+                'positive_extra_ids':sorted(positive_extra) if reference else [],
+                'negative_ref':negative_ref,'negative_ids':[] if negative_ref else sorted(negatives),
+                'test_image_ids':sorted(test_ids) if role == 'train' else [],
+                'test_selection_ref':test_ref if role == 'train' else '',
+                'train_selection_ref':train_ref if role == 'test' else '',
+                'train_image_ids':sorted(train_ids) if role == 'test' and not train_ref else [],
+            }, sort_keys=True)
+            receipt = freeze_selection(data_dir(), before, members,
                                        request_id=payload.get('request_id'), request_scope=scope)
             if reference and positive_extra:
                 positive_scope = json.dumps({
@@ -2599,7 +2664,7 @@ def training_material_picker_router(
                 )
                 receipt['positive_selection_ref'] = positive_receipt['selection_ref']
                 receipt['positive_count'] = positive_receipt['count']
-            if selection_context(data_dir(), project_id, payload) != before:
+            if selection_context(data_dir(), project_id, payload, role) != before:
                 raise ValueError('素材证据已变化，请重新选择')
             return receipt
         except (ValueError, TypeError) as error:
@@ -2671,7 +2736,6 @@ def training_material_picker_router(
             if body.get("all_available"):
                 body = {k:v for k,v in body.items() if k in {"algorithm_asset_id","role","all_available","train_labels","base_version_id","model","framework","image_ids","history_policy","label_mode","prefer_reference_over"}}
             body, usage = _usage_filters(repository, {**body, "browse_only":False})
-            pool_scope = _negative_pool_scope(body)
             labels = _normalize_labels(body.get("labels"))
             query = "" if bool(body.get("all_available")) else str(body.get("query") or "").strip()
             if bool(body.get("all_available")):
@@ -2679,13 +2743,6 @@ def training_material_picker_router(
             role = str(body.get("role") or "train").strip().lower()
             if role not in {"train", "test"}:
                 raise ValueError("role must be train or test")
-            if pool_scope:
-                # A pool source resolves only formal confirmed negatives; pending
-                # or unannotated pool rows must never become a bulk selection.
-                requested_role = str(body.get("sample_role") or "")
-                if requested_role and requested_role != "confirmed_negative":
-                    raise ValueError("负样本池来源只能选择已确认负样本")
-                body["sample_role"] = "confirmed_negative"
             # Opt-in from the existing training picker only: cap the first ID
             # probe so a 20k+ selection switches to the already-owned frozen
             # reference instead of transferring and rendering 20k IDs in JS.

@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from platform_core.annotation_repository import AnnotationRepository
+from platform_core.material_repository import MaterialRepository
+from platform_core.negative_pool import NegativePool
+from platform_core.training_material_picker_api import training_material_picker_router
+from platform_core.training_material_usage import TrainingMaterialUsage
+from platform_core.training_selection_reference import (
+    freeze_selection, read_selection, selection_context,
+)
+
+ENDPOINT = "/api/v62/projects/p1/training-materials"
+KEYS = ("repository_revision", "annotation_revision", "usage_revision",
+        "negative_pool_revision", "negative_confirmation_revision")
+BASE = {"algorithm_asset_id": "a1", "train_labels": ["fire"],
+        "history_policy": "include_history"}
+
+MATERIALS = [
+    ("m0000", "train-a.jpg", "fire"),
+    ("m0001", "train-b.jpg", "fire"),
+    ("m0002", "test-a.jpg", "fire"),
+    ("m0003", "test-b.jpg", "fire"),
+    ("m0004", "bg-a.jpg", "person"),
+    ("m0005", "bg-b.jpg", "person"),
+    ("m0006", "bg-other.jpg", "person"),
+    ("m0007", "pending.jpg", ""),
+    ("m0008", "bg-c.jpg", "person"),
+]
+
+
+def _fixture(tmp_path):
+    data_dir = tmp_path / "data"
+    project_path = data_dir / "projects" / "p1"
+    repository = MaterialRepository(project_path)
+    repository.upsert_many([{
+        "id": material_id, "filename": name,
+        "storage_source_id": "default_local", "storage_type": "local",
+        "object_key": f"uploads/{name}", "content_sha256": f"{index + 31:064x}"[-64:],
+        "size_bytes": 700 + index, "processing_status": "processed",
+        "box_count": 1, "annotated": True, "labels": ["fire"], "width": 320, "height": 240,
+        "created_at": f"2026-09-17T10:{index:02d}:00+00:00",
+    } for index, (material_id, name, _label) in enumerate(MATERIALS)])
+    (project_path / "meta.json").write_text(json.dumps({
+        "labels": ["fire", "person"],
+        "label_meta": [{"code": "fire", "status": "active"}, {"code": "person", "status": "active"}],
+    }), encoding="utf-8")
+    annotations = AnnotationRepository(project_path)
+    annotations.upsert_many([{
+        "image_id": material_id,
+        "annotation_state": "annotated" if label else "unannotated",
+        "annotation_scope": ["fire", "person"] if label else [],
+        "boxes": ([{"id": f"box-{material_id}", "label": label,
+                    "x1": 20, "y1": 15, "x2": 160, "y2": 120}] if label else []),
+    } for material_id, _name, label in MATERIALS])
+    task_path = data_dir / "task_runtime" / "tasks.sqlite3"
+    task_path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(task_path).close()
+    TrainingMaterialUsage(task_path).mark_coverage("p1", "a1", complete=True)
+    pool = NegativePool(repository)
+    category = pool.category(name="公共背景")["id"]
+    pool.members(["m0004", "m0008"], algorithm_id="a1")
+    pool.members(["m0005"], category_ids=[category])
+    pool.members(["m0006"], algorithm_id="a2")
+    app = FastAPI()
+    app.include_router(training_material_picker_router(
+        lambda project_id: {"id": project_id} if project_id == "p1" else None,
+        lambda: data_dir,
+        algorithm_provider=lambda _project, algorithm_id: {"id": algorithm_id, "versions": []},
+    ))
+    return TestClient(app), repository, annotations, data_dir, project_path, pool
+
+
+def _revisions(data_dir, payload, role=None):
+    context = selection_context(data_dir, "p1", payload, role or payload.get("role") or "train")
+    return dict(zip(KEYS, context["revisions"])), context
+
+
+def _post(client, path, payload):
+    return client.post(ENDPOINT + path, json=payload)
+
+
+def test_train_union_deduplicates_same_role_sources_and_keeps_the_true_count(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    union = {**BASE, "role": "train", "positive_ids": ["m0000", "m0004"], "negative_ids": ["m0004"]}
+    revisions, _context = _revisions(data_dir, union)
+    combined = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                  "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    assert set(combined.json()) == {"selection_ref", "count"}
+    assert combined.json()["count"] == 2
+    context = selection_context(data_dir, "p1", union, "train")
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {"m0000", "m0004"}
+
+
+def test_train_union_rejects_test_members_from_both_explicit_and_frozen_scopes(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    test_scope = {**BASE, "role": "test", "query": "train"}
+    test_freeze = _post(client, "/selection-reference", {**test_scope, "request_id": str(uuid4())})
+    assert test_freeze.status_code == 200, test_freeze.text
+    assert test_freeze.json()["count"] == 2
+
+    union = {**BASE, "role": "train", "positive_ids": ["m0000"]}
+    revisions, _context = _revisions(data_dir, union)
+    assert _post(client, "/selection-union", {
+        **union, "test_image_ids": ["m0000"], "expected_revisions": revisions,
+        "request_id": str(uuid4())}).status_code == 422
+    assert _post(client, "/selection-union", {
+        **union, "test_selection_ref": test_freeze.json()["selection_ref"],
+        "expected_revisions": revisions, "request_id": str(uuid4())}).status_code == 422
+    assert _post(client, "/selection-union", {
+        **union, "test_image_ids": [], "expected_revisions": revisions,
+        "request_id": str(uuid4())}).status_code == 200
+
+
+def test_test_union_combines_ordinary_and_both_pool_sources_with_train_conflict_check(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    train_scope = {**BASE, "role": "train", "query": "train"}
+    train_freeze = _post(client, "/selection-reference", {**train_scope, "request_id": str(uuid4())})
+    assert train_freeze.status_code == 200, train_freeze.text
+    assert train_freeze.json()["count"] == 2
+
+    union = {**BASE, "role": "test", "negative_pool_scope": "project",
+             "positive_ids": ["m0002", "m0003"], "negative_ids": ["m0004", "m0005"],
+             "train_selection_ref": train_freeze.json()["selection_ref"]}
+    revisions, _context = _revisions(data_dir, union, "test")
+    combined = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                  "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    assert set(combined.json()) == {"selection_ref", "count"}
+    assert combined.json()["count"] == 4
+    context = selection_context(data_dir, "p1", union, "test")
+    members = set(read_selection(data_dir, combined.json()["selection_ref"], context))
+    assert members == {"m0002", "m0003", "m0004", "m0005"}
+
+    summary = _post(client, "/selection-summary", {
+        **BASE, "role": "test", "summary_only": True,
+        "test_selection_ref": combined.json()["selection_ref"]})
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["requested_count"] == summary.json()["matched_count"] == 4
+    assert summary.json()["selection_reference"] is True
+
+
+def test_test_union_rejects_train_overlap_from_a_frozen_train_reference(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    train_freeze = _post(client, "/selection-reference", {
+        **BASE, "role": "train", "query": "test", "request_id": str(uuid4())})
+    assert train_freeze.status_code == 200, train_freeze.text
+    union = {**BASE, "role": "test", "positive_ids": ["m0002"],
+             "train_selection_ref": train_freeze.json()["selection_ref"]}
+    revisions, _context = _revisions(data_dir, union, "test")
+    rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                   "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+    assert "不能重叠" in rejected.json()["detail"]
+
+
+def test_test_union_requires_a_train_scope_and_keeps_per_member_gt_checks(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    union = {**BASE, "role": "test", "positive_ids": ["m0002"]}
+    revisions, _context = _revisions(data_dir, union, "test")
+    assert _post(client, "/selection-union", {
+        **union, "expected_revisions": revisions, "request_id": str(uuid4())}).status_code == 422
+
+    train_freeze = _post(client, "/selection-reference", {
+        **BASE, "role": "train", "query": "train", "request_id": str(uuid4())})
+    assert train_freeze.status_code == 200, train_freeze.text
+    with_pending = {**union, "positive_ids": ["m0002", "m0007"],
+                    "train_selection_ref": train_freeze.json()["selection_ref"]}
+    revisions, _context = _revisions(data_dir, with_pending, "test")
+    rejected = _post(client, "/selection-union", {
+        **with_pending, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+    assert "独立 Test 资格" in rejected.json()["detail"]
+
+
+def test_test_union_rejects_another_algorithms_dedicated_negative(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    train_freeze = _post(client, "/selection-reference", {
+        **BASE, "role": "train", "query": "train", "request_id": str(uuid4())})
+    union = {**BASE, "role": "test", "positive_ids": ["m0002"],
+             "negative_pool_scope": "project", "negative_ids": ["m0006"],
+             "train_selection_ref": train_freeze.json()["selection_ref"]}
+    revisions, _context = _revisions(data_dir, union, "test")
+    rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                   "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+    assert "不属于项目公共池或目标算法负样本池" in rejected.json()["detail"]
+
+
+def test_union_rejects_fixed_zip_reference_as_a_source(tmp_path):
+    from platform_core.zip_fixed_training import MODE
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    scope = {**BASE, "role": "train"}
+    _revisions_value, context = _revisions(data_dir, scope)
+    fixed = freeze_selection(data_dir, context, ["m0000"], request_id=str(uuid4()),
+                             request_scope=json.dumps({"sample_role": MODE}))
+    union = {**BASE, "role": "train", "positive_ref": fixed["selection_ref"]}
+    revisions, _context = _revisions(data_dir, union)
+    rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                   "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+
+
+def test_derived_train_reference_can_be_combined_with_pool_negatives(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    scope = {**BASE, "role": "train", "query": "train"}
+    revisions, context = _revisions(data_dir, scope)
+    parent = _post(client, "/selection-reference", {**scope, "request_id": str(uuid4())})
+    assert parent.status_code == 200, parent.text
+    derived = _post(client, "/selection-derive", {
+        **scope, "parent_ref": parent.json()["selection_ref"], "excluded_image_ids": ["m0000"],
+        "expected_revisions": revisions, "confirm": True, "request_id": str(uuid4())})
+    assert derived.status_code == 200, derived.text
+    assert derived.json()["count"] == 1
+
+    union = {**BASE, "role": "train", "positive_ref": derived.json()["selection_ref"],
+             "negative_ids": ["m0004"]}
+    union_revisions, _context = _revisions(data_dir, union)
+    combined = _post(client, "/selection-union", {**union, "expected_revisions": union_revisions,
+                                                  "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    assert combined.json()["count"] == 2
+    union_context = selection_context(data_dir, "p1", union, "train")
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], union_context)) == {"m0001", "m0004"}
+
+
+def test_train_union_rejects_a_history_exposed_explicit_member(tmp_path):
+    client, repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    usage = TrainingMaterialUsage(data_dir / "task_runtime" / "tasks.sqlite3")
+    source = repository.get("m0000")
+    usage.record_selected("p1", "a1", "past", {
+        "snapshot_id": "source", "images": [{
+            "image_id": "m0000", "role": "train", "content_sha256": source["content_sha256"]}]})
+    usage.record_execution("past", completed_epoch=True)
+
+    union = {**BASE, "role": "train", "positive_ids": ["m0000"], "history_policy": "new_for_algorithm"}
+    revisions, _context = _revisions(data_dir, union)
+    rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                   "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+    assert "当前策略不可使用" in rejected.json()["detail"]
+
+    allowed = {**union, "history_policy": "include_history"}
+    revisions, _context = _revisions(data_dir, allowed)
+    assert _post(client, "/selection-union", {
+        **allowed, "expected_revisions": revisions, "request_id": str(uuid4())}).status_code == 200

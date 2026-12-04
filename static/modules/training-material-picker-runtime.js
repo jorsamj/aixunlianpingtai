@@ -252,8 +252,12 @@ export function installTrainingMaterialPickerRuntime({
       if(!alive())return false;
       const expected=owner.edit?.revision||{repository_revision:owner.repositoryRevision,annotation_revision:owner.annotationRevision,usage_revision:owner.usageRevision,negative_pool_revision:owner.negativePoolRevision,negative_confirmation_revision:owner.negativeConfirmationRevision};
       if(Object.entries(expected).some(([key,value])=>value!=null && String(revision[key])!==String(value)))return vueError('素材证据版本已变化，请刷新后重新选择');
+      // Carry the declared pool source so an explicit pool selection is
+      // validated against the authoritative negative-pool contract too.
+      const poolSource=String(owner.filters?.negativePoolOnly||'')==='pool'
+        ?{negative_pool_only:true,negative_pool_scope:'algorithm'}:{};
       const summary=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/selection-summary`,{
-        method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({...taskPayload(),summary_only:true,validate_selection:!owner.reference,role:owner.role,
+        method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({...taskPayload(),...poolSource,summary_only:true,validate_selection:!owner.reference,role:owner.role,
           ...(finalRef?{[owner.role==='test'?'test_selection_ref':'train_selection_ref']:finalRef.selection_ref}:{image_ids:[...owner.selected]})})}),'选择核验失败'),{signal:ownerSignal,label:'素材选择核验'});
       if(!alive())return false;
       if(taskIdentity()!==identity || identity!==owner.expectedIdentity || selection!==JSON.stringify([owner.reference?.selection_ref,[...owner.selected]]))return vueError('核验期间任务或选择已变化，请重新核验');

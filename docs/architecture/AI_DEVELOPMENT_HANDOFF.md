@@ -1,8 +1,14 @@
 # AI 开发接续入口
 
+## 2026-12-04 · SEL-02B 同角色组合与 Train/Test 隔离
+
+本段所在提交把 `selection-union` 扩展到 Train 与独立 Test：同角色的普通素材与两类负样本池可合并，重复成员按身份去重，返回服务端真实冻结数量。Train 组合校验独立 Test 冻结引用或显式范围不重叠；Test 组合必须提供 Train 冻结引用或显式范围，并逐个成员执行正式 GT、历史暴露、活动预留与未知证据准入，合法 Test 组合不会被整体拒绝。派生引用可作为组合正样本来源，组合引用可被真实 TRAINING_PREPARE 消费；固定 ZIP 引用继续因 `required_scope` 被拒绝，响应保持 `selection_ref` + `count` 原结构。
+
+验证边界（LOCALLY_VERIFIED）：新增 `tests/api/test_selection_union_roles.py` 9 项（同角色去重与真实计数、跨角色显式/冻结冲突、Test 合法组合、缺失 Train 范围、未标注成员、其他算法专属负样本、固定 ZIP 引用、派生引用组合、历史暴露对照）；新增 `tests/api/test_training_request.py::test_sel02b_union_references_reach_real_prepare`，真实 Scheduler + TRAINING_PREPARE 冻结 Train/Test 联合引用并断言精确成员与角色不重叠；picker/source/summary/negative-review/w10 回归 133 项通过；训练请求选择子集 12 通过 3 跳过。浏览器与全量 CI 以准确提交为准；SEL-02C 待实施。
+
 ## 2026-12-04 · SEL-02A 双负样本池来源合同
 
-本段所在提交在既有 `training_material_picker_api`、`negative_pool`、`training_selection_reference` Owner 内增加 `negative_pool_scope=project|algorithm`：项目公共池取项目成员但排除其他算法已认领素材，当前算法池沿用原算法关联；`negative_pool_only` 保持算法池兼容语义。冻结、派生、`selection-union`、`bulk-selection` 与显式 ID 核验统一要求：必须属于声明来源，且正式 GT 或本算法上下文的负样本确认记录证明为已确认负样本；目标存在、未标注、待审核、待确认素材不进入正式负样本。冻结池来源强制 `sample_role=confirmed_negative`，派生对父母引用中的成员复核正式负样本资格。Vue 的来源字段随身份传递，Test 公共池入口改为真正的 project 来源。
+本段所在提交在既有 `training_material_picker_api`、`negative_pool`、`training_selection_reference` Owner 内增加 `negative_pool_scope=project|algorithm`：项目公共池取项目成员但排除其他算法已认领素材，当前算法池沿用原算法关联；`negative_pool_only` 保持算法池兼容语义。冻结、派生、`selection-union` 与显式 ID 核验统一要求：必须属于声明来源，且正式 GT 或本算法上下文的负样本确认记录证明为已确认负样本；目标存在、未标注、待审核、待确认素材不进入正式负样本。冻结池来源强制 `sample_role=confirmed_negative`，派生对父母引用中的成员复核正式负样本资格；批量选择继续只解析筛选结果，由确认/冻结/组合环节按来源复核。Vue 的来源字段随身份传递，Test 公共池入口改为真正的 project 来源。
 
 验证边界（LOCALLY_VERIFIED）：新增 `tests/api/test_negative_pool_source_contract.py` 7 项（项目/算法池合法与非法对照、待审核成员拒绝、外部算法专属负样本拒绝、目标存在成员拒绝、正式确认记录通过、陈旧 Revision、未知标签、Test 冻结/派生）；`tests/api/test_training_material_picker_api.py`、`tests/unit/test_training_material_picker_pool_filters.py`、`tests/unit/test_training_selection_reference.py`、`tests/api/test_training_material_selection_summary_api.py`、`tests/api/test_training_negative_review.py` 共 102 项通过；训练请求 selection/negative 子集 10 通过 3 跳过；SPA 构建与 native-training 8 项、training-picker 1 项浏览器通过。PG 只读投影一致性与全量 CI 以准确提交为准；SEL-02B/C 待实施。
 
