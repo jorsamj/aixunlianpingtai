@@ -107,8 +107,11 @@ function sourceOptionLabel(row:ConversionSource){
   return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id]
     .filter((value,index,parts)=>value&&parts.indexOf(value)===index).join(' · ');
 }
+function resourceOptionDetail(row:DeployResource){
+  return [row.version,row.status!=='ready'?row.detection?.reason||row.message||row.status||'资格待核验':null].filter(Boolean).join(' · ');
+}
 function resourceOptionLabel(row:DeployResource){
-  return [row.name||row.id,row.version,row.status!=='ready'?row.detection?.reason||row.message||row.status||'资格待核验':null].filter(Boolean).join(' · ');
+  return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
 }
 function chipOptionLabel(row:{id:string;name:string;reason?:string}){
   const label=catalog.value?.chip_capabilities?.[row.id]?.status_label;
@@ -337,7 +340,10 @@ watch(formSignature,scheduleResolve);
        <label>转换环境
         <el-select v-model="resourceId" filterable :disabled="!target" aria-label="转换资源" placeholder="搜索转换环境" popper-class="conversion-options">
          <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="row.status!=='ready'">
-          <span :title="resourceOptionLabel(row)">{{ resourceOptionLabel(row) }}</span>
+          <div class="conversion-option resource-option" :title="resourceOptionLabel(row)">
+           <strong>{{row.name||row.id}}</strong>
+           <span v-if="resourceOptionDetail(row)">{{resourceOptionDetail(row)}}</span>
+          </div>
          </el-option>
         </el-select>
         <small v-if="!resourceOptions.length&&target">暂无匹配环境。<router-link :to="{name:'conversion-environment',params:{projectId}}">管理转换环境</router-link></small>
@@ -378,7 +384,7 @@ watch(formSignature,scheduleResolve);
       <div v-if="contract.params?.precision"><dt>生效精度</dt><dd>{{ String(contract.params.precision).toUpperCase() }}</dd></div>
       <div v-if="contract.params?.input_width"><dt>输入尺寸</dt><dd>{{ contract.params.input_width }}<template v-if="contract.params?.input_height"> × {{ contract.params.input_height }}</template></dd></div>
      </dl>
-     <p v-else-if="contract||contractError" class="check-status conversion-error" role="alert">{{ contractError||'配置未通过' }}</p>
+     <p v-if="contractError||(contract&&!contract.ready)" class="check-status conversion-error" role="alert">{{ contractError||'配置未通过' }}</p>
      <div v-if="contract?.precision_adjustment_reason" class="conversion-muted">{{ contract.precision_adjustment_reason }}</div>
      <ul v-if="contractErrorFacts.length" class="contract-errors"><li v-for="(message,index) in contractErrorFacts" :key="index">{{ message }}</li></ul>
      <el-button v-if="contractError||contract&&!contract.ready" link type="primary" :disabled="resolving" @click="resolveNow">重新检查</el-button>
@@ -445,6 +451,7 @@ watch(formSignature,scheduleResolve);
 .conversion-option { display:grid; gap:2px; min-width:0; }
 .conversion-option strong,.conversion-option span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .conversion-option strong { font-size:13px; font-weight:600; }
+.resource-option span { white-space:normal;overflow-wrap:anywhere; }
 .conversion-option span,.conversion-muted,.form-grid small { font-size:12px; color:var(--workspace-muted); line-height:1.55; }
 .conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }

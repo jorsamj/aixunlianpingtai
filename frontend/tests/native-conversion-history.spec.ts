@@ -335,7 +335,7 @@ test('conversion selectors preserve source identity and invalidate parameters wh
    expect(url.searchParams.get('detect_missing')).toBe('false');
    return route.fulfill({json:{ok:true,items:[
     {id:'onnx',name:'ONNX CPU 导出',kind:'onnx',status:'ready'},
-    {id:'rknn',name:'RKNN 工具链',kind:'rockchip',version:'2.3.0',status:'ready'},
+    {id:'rknn',name:'RKNN 工具链 · 生产线巡检与边缘推理适配环境（隔离验证）',kind:'rockchip',version:'2.3.0',status:'ready'},
     {id:'offline',name:'RKNN 备用环境',kind:'rockchip',status:'unavailable',message:'未安装对应 SDK'},
    ]}});
   }
@@ -347,7 +347,7 @@ test('conversion selectors preserve source identity and invalidate parameters wh
    expect(request.method()).toBe('POST');
    const body=request.postDataJSON();
    resolved.push(body);
-   return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:body.target==='rockchip'?['fp16','int8']:['fp32'],params:{...body.params,precision:body.params.precision??'fp32',input_width:640}}});
+   return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:body.target==='rockchip'?['fp16','int8']:['fp32'],params:body.target==='rockchip'?{...body.params,precision:body.params.precision??'fp32',input_width:640}:{}}});
   }
   if(path.startsWith(root+'/jobs/by-request/')){
    expect(request.method()).toBe('GET');
@@ -473,6 +473,9 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await expect(combo('目标芯片')).toHaveCount(0);
  await choose('转换资源','ONNX CPU 导出');
  await expect.poll(()=>resolved.at(-1)).toEqual({source_id:sourceId,target:'onnx',resource_id:'onnx',params:{}});
+ await expect(dialog.getByText('配置通过',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('配置未通过',{exact:true})).toHaveCount(0);
+ await capture('resolved-onnx');
  const confirmation=page.getByRole('checkbox',{name:/我已核对源模型/});
  await expect(confirmation).toBeEnabled();
  await dialog.getByText('我已核对源模型、转换资源和解析参数。',{exact:true}).click();
