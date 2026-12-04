@@ -362,20 +362,32 @@ test('conversion selectors preserve source identity and invalidate parameters wh
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  const combo=(name:string)=>page.getByRole('combobox',{name,exact:true});
+ const options=(name:string)=>page.getByRole('listbox',{name,exact:true});
+ const trigger=(name:string)=>page.locator('.el-select__wrapper').filter({has:combo(name)});
+ async function expectSelectClosed(name:string){
+  await expect(combo(name)).toHaveAttribute('aria-expanded','false');
+  await expect(options(name)).toBeHidden();
+ }
+ async function closeSelect(name:string){
+  await combo(name).press('Escape');
+  await expectSelectClosed(name);
+ }
  async function choose(field:string,option:string|RegExp){
-  await page.locator('.el-select__wrapper').filter({has:combo(field)}).click();
-  await page.getByRole('option',{name:option}).click();
+  await trigger(field).click();
+  await options(field).getByRole('option',{name:option}).click();
+  await expectSelectClosed(field);
  }
  const evidence=process.env.MC_UI3E_EVIDENCE;
  async function capture(scene:string,opened?:string){
   if(!evidence)return;
+  const initialViewport=page.viewportSize();
   for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
    await page.setViewportSize({width,height});
    if(opened){
     await combo(opened).click();
-    const options=page.getByRole('listbox',{name:opened,exact:true});
-    await expect(options).toBeVisible();
-    const bounds=await options.boundingBox();
+    await expect(combo(opened)).toHaveAttribute('aria-expanded','true');
+    await expect(options(opened)).toBeVisible();
+    const bounds=await options(opened).boundingBox();
     expect(bounds).not.toBeNull();
     expect(bounds!.x).toBeGreaterThanOrEqual(0);
     expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(width+1);
@@ -391,9 +403,9 @@ test('conversion selectors preserve source identity and invalidate parameters wh
    });
    expect(visible).toBe(true);
    await page.screenshot({path:resolve(evidence,scene+'-'+width+'x'+height+'.png'),animations:'disabled'});
-   if(opened)await combo(opened).press('Escape');
+   if(opened)await closeSelect(opened);
   }
-  await page.setViewportSize({width:1440,height:900});
+  if(initialViewport)await page.setViewportSize(initialViewport);
  }
  await page.goto('/app/#/projects/p/algorithms');
  await page.getByRole('button',{name:'设备巡检',exact:true}).click();
@@ -409,14 +421,25 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();
  await expect(page.getByRole('option',{name:/版本 V1/})).toHaveCount(0);
  await combo('源模型').press('Escape');
+ // Element Plus clears a populated filter before Escape dismisses the list.
+ await expect(combo('源模型')).toHaveValue('');
+ await expect(combo('源模型')).toHaveAttribute('aria-expanded','true');
+ await expect(options('源模型').getByRole('option',{name:/版本 V1/})).toBeVisible();
+ await closeSelect('源模型');
+ await expect(dialog).toBeVisible();
+ await expect(combo('源模型')).toBeFocused();
  await capture('source-expanded','源模型');
  await choose('目标格式',/RKNN/);
  await expect(combo('目标芯片')).toBeDisabled();
  await choose('目标厂商','瑞芯微');
+ await trigger('目标芯片').click();
+ await expect(options('目标芯片').getByRole('option',{name:'RK3588'})).toBeVisible();
+ await trigger('转换资源').click();
+ await expectSelectClosed('目标芯片');
+ await expect(combo('转换资源')).toBeFocused();
+ await expect(options('转换资源').getByRole('option',{name:/备用环境.*未安装对应 SDK/})).toBeDisabled();
+ await closeSelect('转换资源');
  await choose('目标芯片','RK3588');
- await combo('转换资源').click();
- await expect(page.getByRole('option',{name:/备用环境.*未安装对应 SDK/})).toBeDisabled();
- await combo('转换资源').press('Escape');
  await capture('resource-expanded','转换资源');
  await choose('转换资源',/工具链/);
  await choose('转换精度','INT8');
