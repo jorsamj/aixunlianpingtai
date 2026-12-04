@@ -1,4 +1,5 @@
 import {test,expect,type Page} from '@playwright/test';
+import {uxSample} from './ux-sample-evidence';
 import {resolve} from 'node:path';
 async function assets(page:Page){
  await page.route('**/app/**',route=>{
@@ -7,6 +8,8 @@ async function assets(page:Page){
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'text/javascript':'text/html'});
  });
 }
+
+
 test('independent cards use canonical API for CRUD, versions and refresh without loading legacy code',async({page})=>{
  await assets(page);const calls:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>calls.push(new URL(r.url()).pathname));
  const records=Array.from({length:21},(_,i)=>({id:`a${i}`,name:`算法 ${i}`,remark:'',industry:'工业',algorithm_type:'yolo_ultralytics',source_type:'local',editable:true,current_version_id:i===0?'v1':'',version_count:i===0?1:0}));
@@ -27,7 +30,7 @@ test('independent cards use canonical API for CRUD, versions and refresh without
  });
  await page.goto('/app/#/projects/p/algorithms');await expect(page.locator('.algorithm-card')).toHaveCount(10);await page.locator('.pagination .btn-next').click();await page.locator('.pagination .btn-next').click();await expect(page.locator('.algorithm-card')).toHaveCount(1);await page.locator('.pagination .btn-prev').click();await page.locator('.pagination .btn-prev').click();await expect(page.locator('.algorithm-card')).toHaveCount(10);
  await page.screenshot({path:'../test-results/vue-catalog/native-algorithm-library.png',animations:'disabled'});
- await page.getByRole('button',{name:'算法 0',exact:true}).click();await expect(page.getByText('原版本 V1',{exact:true})).toBeVisible();await page.getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
+ await page.getByRole('button',{name:'算法 0',exact:true}).click();await expect(page.getByText('原版本 V1',{exact:true})).toBeVisible();await uxSample(page,'algorithm-versions');await page.getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();await uxSample(page,'algorithm-version-drawer');const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
  await expect(detail.getByRole('region',{name:'版本保存指标',exact:true}).getByText('0.75',{exact:true})).toBeVisible();
  const weights=detail.getByRole('region',{name:'新畅联权重',exact:true});
  await expect(weights.getByRole('listitem')).toContainText('edge.rknn · 待处理');
@@ -38,7 +41,7 @@ test('independent cards use canonical API for CRUD, versions and refresh without
  const conversion=page.getByRole('row',{name:/原版本 V1/}).getByRole('link',{name:'创建转换',exact:true});await expect(conversion).toHaveAttribute('href',/algorithm=a0&convert_version=v1/);
  await page.reload();await expect(page.getByText('原版本 V1',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'新增本地算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('新本地算法');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByRole('button',{name:'新本地算法',exact:true})).toBeVisible();expect(writes).toBe(1);
- const card=page.locator('.algorithm-card').filter({has:page.getByRole('button',{name:'新本地算法',exact:true})});await card.getByRole('button',{name:'更多操作：新本地算法',exact:true}).click();await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();await expect(page.getByRole('textbox',{name:'算法名称',exact:true})).toHaveValue('新本地算法');await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('修改后算法');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByRole('button',{name:'修改后算法',exact:true})).toBeVisible();await expect(page.locator('.algorithm-card').filter({has:page.getByRole('button',{name:'修改后算法',exact:true})}).getByRole('region',{name:'算法详情与版本',exact:true})).toBeVisible();expect(writes).toBe(2);
+ const card=page.locator('.algorithm-card').filter({has:page.getByRole('button',{name:'新本地算法',exact:true})});await card.getByRole('button',{name:'更多操作：新本地算法',exact:true}).click();await uxSample(page,'algorithm-more-menu');await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();await expect(page.getByRole('textbox',{name:'算法名称',exact:true})).toHaveValue('新本地算法');await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('修改后算法');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByRole('button',{name:'修改后算法',exact:true})).toBeVisible();await expect(page.locator('.algorithm-card').filter({has:page.getByRole('button',{name:'修改后算法',exact:true})}).getByRole('region',{name:'算法详情与版本',exact:true})).toBeVisible();expect(writes).toBe(2);
  await page.getByRole('textbox',{name:'搜索算法',exact:true}).fill('修改后');await page.getByRole('button',{name:'查询',exact:true}).click();await expect(page.locator('.algorithm-card')).toHaveCount(1);await page.reload();await expect(page.getByRole('textbox',{name:'搜索算法',exact:true})).toHaveValue('修改后');
  await page.goBack();await expect(page.locator('.algorithm-card')).toHaveCount(10);
  holdBasic=true;await page.getByRole('button',{name:'更多操作：修改后算法',exact:true}).click();await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();await expect.poll(()=>basicHeld).toBe(true);await page.getByRole('button',{name:'关闭此对话框',exact:true}).click();await page.getByRole('button',{name:'新增本地算法',exact:true}).click();releaseBasic();await expect(page.getByRole('textbox',{name:'算法名称',exact:true})).toHaveValue('');

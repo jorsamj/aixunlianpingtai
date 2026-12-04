@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {ElDialog} from 'element-plus';
-import {Connection, Document, Setting, CircleCheck} from '@element-plus/icons-vue';
+import {Connection, Document, Setting, CircleCheck, TopRight} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {legacyUrl} from './navigation';
 import {useReadScope} from '../composables/useReadScope';
@@ -272,11 +272,12 @@ watch(formSignature,scheduleResolve);
    <div class="conversion-title">
     <span class="conversion-icon"><el-icon><Connection/></el-icon></span>
     <div><h2 :id="titleId">创建模型转换</h2><p v-if="source?.algorithm_name||source?.version_name">{{ [source.algorithm_name,source.version_name].filter(Boolean).join(' · ') }}</p></div>
+    <a class="conversion-workbench-link" :href="legacy">完整转换工作台 <el-icon><TopRight/></el-icon></a>
    </div>
   </template>
   <div class="conversion-body">
-   <nav class="conversion-links" aria-label="转换工作台入口">
-    <el-button v-if="!embedded" link @click="back">返回转换记录</el-button>
+   <nav v-if="!embedded" class="conversion-links" aria-label="转换工作台入口">
+    <el-button link @click="back">返回转换记录</el-button>
     <a :href="legacy">完整转换工作台</a>
    </nav>
    <section v-if="pending" class="conversion-pending" aria-label="转换提交待核验">
@@ -372,7 +373,11 @@ watch(formSignature,scheduleResolve);
      </div>
      <p v-if="resolving" class="check-status" role="status">正在检查配置…</p>
      <p v-else-if="!requiredReady()" class="check-status">完成必填配置后自动检查。</p>
-     <p v-else-if="contract?.ready" class="check-status success" role="status">配置通过</p>
+     <p v-else-if="contract?.ready" class="check-status success" role="status"><el-icon><CircleCheck/></el-icon>配置通过</p>
+     <dl v-if="contract?.ready&&(contract.params?.precision||contract.params?.input_width)" class="conversion-effective" aria-label="本次生效参数">
+      <div v-if="contract.params?.precision"><dt>生效精度</dt><dd>{{ String(contract.params.precision).toUpperCase() }}</dd></div>
+      <div v-if="contract.params?.input_width"><dt>输入尺寸</dt><dd>{{ contract.params.input_width }}<template v-if="contract.params?.input_height"> × {{ contract.params.input_height }}</template></dd></div>
+     </dl>
      <p v-else-if="contract||contractError" class="check-status conversion-error" role="alert">{{ contractError||'配置未通过' }}</p>
      <div v-if="contract?.precision_adjustment_reason" class="conversion-muted">{{ contract.precision_adjustment_reason }}</div>
      <ul v-if="contractErrorFacts.length" class="contract-errors"><li v-for="(message,index) in contractErrorFacts" :key="index">{{ message }}</li></ul>
@@ -413,6 +418,8 @@ watch(formSignature,scheduleResolve);
 :global(.conversion-options .el-select-dropdown__item) { border-radius:6px; margin:2px 0; height:auto; min-height:34px; line-height:1.45; padding:8px 12px; }
 .conversion-title,.conversion-links,.conversion-footer,.conversion-footer>div { display:flex; align-items:center; gap:12px; }
 .conversion-title h2 { font-size:20px; margin:0; font-weight:650; color:var(--workspace-ink); letter-spacing:-.015em; }
+.conversion-title > div { min-width:0; }
+.conversion-title .conversion-workbench-link { display:inline-flex; gap:4px; align-items:center; margin-inline-start:auto; font-size:12px; color:var(--ui-primary-strong); white-space:nowrap; }
 .conversion-title p { margin:3px 0 0; font-size:12px; color:var(--workspace-muted); }
 .conversion-icon { display:grid; place-items:center; width:38px; height:38px; border-radius:10px; background:var(--el-color-primary-light-9); color:var(--el-color-primary); font-size:19px; }
 .conversion-body { display:grid; align-content:start; gap:12px; padding:16px 24px 24px; color:var(--workspace-ink); }
@@ -443,7 +450,11 @@ watch(formSignature,scheduleResolve);
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
 .conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }
 .check-status { margin:12px 0 0; font-size:13px; overflow-wrap:anywhere; }
-.check-status.success { color:var(--el-color-success-dark-2); font-weight:650; }
+.check-status.success { display:flex; align-items:center; gap:6px; width:fit-content; color:var(--el-color-success-dark-2); background:var(--el-color-success-light-9); border:1px solid var(--el-color-success-light-7); padding:4px 8px; border-radius:6px; font-weight:650; }
+.conversion-effective { margin:12px 0 0; display:grid; gap:8px; font-size:12px; }
+.conversion-effective > div { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.conversion-effective dt { color:var(--workspace-muted); }
+.conversion-effective dd { margin:0; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .conversion-body .conversion-error,.contract-errors { color:var(--el-color-danger-dark-2); }
 .contract-errors { padding-left:18px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 .conversion-disclosure { padding:10px 12px; border:1px solid var(--workspace-line); border-radius:8px; min-width:0; font-size:13px; }
@@ -463,5 +474,7 @@ watch(formSignature,scheduleResolve);
  .conversion-columns { grid-template-columns:minmax(0,1fr); gap:16px; }
  .conversion-body,.conversion-footer { padding-inline:16px; }
  .conversion-footer { flex-wrap:wrap; }
+ .conversion-title { flex-wrap:wrap; }
+ .conversion-title .conversion-workbench-link { margin-inline-start:0; }
 }
 </style>

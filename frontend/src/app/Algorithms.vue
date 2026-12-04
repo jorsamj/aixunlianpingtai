@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {Aim, Grid, TrendCharts} from '@element-plus/icons-vue';
+import {Aim, ArrowDown, Grid, InfoFilled, MoreFilled, Search, TrendCharts} from '@element-plus/icons-vue';
 import {computed,defineAsyncComponent,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
@@ -396,7 +396,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-button v-if="incompleteCleanup" :loading="cleanupBusy" @click="retryCleanup">重试产物清理</el-button>
  </el-alert>
  <form class="algorithm-filters" @submit.prevent="search()">
-  <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" clearable/>
+  <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
   <el-select v-for="key in ['algorithm_type','industry'] as const" :key="key" v-model="filters[key]" :aria-label="filterLabels[key]" :placeholder="filterLabels[key]" clearable>
    <el-option label="全部" value=""/><el-option v-for="value in algorithms?.filter_options?.[key]||[]" :key="value" :label="value" :value="value"/>
   </el-select>
@@ -416,7 +416,9 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" :type="appliedFilters.training_state==='trainable'?'primary':'default'" @click="toggleTrainable">仅看可训练</el-button>
   <el-tag v-for="tag in appliedTags" :key="tag.key" closable @close="clearTag(tag.key)">{{ tag.label }}</el-tag>
   <el-button v-if="appliedTags.length" link @click="applyFilters({...defaults})">清空筛选</el-button>
-  <p class="algorithm-metric-note">卡片指标为当前版本记录值，可能来自训练 Val 或独立评测；不同评测基准之间不可直接比较。</p>
+  <el-tooltip content="卡片显示当前版本保存的 mAP50。指标可能来自训练 Val 或独立评测，不同基准不可直接比较。" placement="bottom-end">
+   <el-button class="algorithm-metric-note" link :icon="InfoFilled">指标口径</el-button>
+  </el-tooltip>
  </div>
  <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请从完整算法管理核对后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
  <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms" type="error" :closable="false"/>
@@ -439,7 +441,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     <dl class="algorithm-metrics">
      <div><dt>当前版本</dt><dd>{{ algorithm.current_version?.version_name||algorithm.current_version_id||'未设置' }}</dd></div>
      <div><dt>最新创建</dt><dd>{{ algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id||'未提供' }}</dd></div>
-     <div><dt>当前版本 mAP50</dt><dd>{{ algorithm.map50_percent==null?'未提供':algorithm.map50_percent.toFixed(1)+'%' }}</dd></div>
+     <div class="algorithm-score"><dt>当前版本 mAP50</dt><dd>{{ algorithm.map50_percent==null?'未提供':algorithm.map50_percent.toFixed(1)+'%' }}</dd></div>
      <div><dt>模型版本</dt><dd>{{ algorithm.version_count??'未提供' }}</dd></div>
      <div><dt>成功训练次数</dt><dd>{{ algorithm.successful_training_count??'未提供' }}</dd></div>
      <div><dt>训练状态</dt><dd><el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{ algorithmState(algorithm) }}</el-tag></dd></div>
@@ -449,7 +451,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <el-button class="card-detail-button" :type="algorithm.trainable===true?'default':'primary'" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
      <el-button link :icon="TrendCharts" @click="reportTarget=algorithm.id">算法报告</el-button>
      <el-dropdown trigger="click">
-      <el-button :aria-label="`更多操作：${algorithm.name}`">更多 <span aria-hidden="true">⌄</span></el-button>
+      <el-button :icon="MoreFilled" :aria-label="`更多操作：${algorithm.name}`">更多</el-button>
       <template #dropdown><el-dropdown-menu>
        <el-dropdown-item :disabled="unconfirmed&&!external(algorithm)" @click="edit(algorithm.id)">{{ external(algorithm)?'基本信息':'基本编辑' }}</el-dropdown-item>
        <el-dropdown-item v-if="external(algorithm)"><a :href="original('','','','平台对接')">外部同步与联调</a></el-dropdown-item>
@@ -481,7 +483,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录</router-link>
        <router-link :to="{query:{...route.query,convert_version:row.id}}">创建转换</router-link>
        <el-dropdown trigger="click">
-        <el-button link :aria-label="`版本操作：${row.version_name||row.id}`">更多 <span aria-hidden="true">⌄</span></el-button>
+        <el-button link :icon="ArrowDown" :aria-label="`版本操作：${row.version_name||row.id}`">更多</el-button>
         <template #dropdown><el-dropdown-menu>
          <el-dropdown-item v-if="row.has_lineage"><a :href="original(selected,'lineage',row.id)">训练溯源</a></el-dropdown-item>
          <el-dropdown-item v-if="row.has_evaluation"><router-link :to="versionReport(selected,row.id,true)">独立评测</router-link></el-dropdown-item>
@@ -561,13 +563,23 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-filters > .el-select { width: 116px; }
 .algorithm-filters > .el-cascader :deep(.el-input) { width: 160px; }
 .algorithm-library .algorithm-cards { grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-3); }
-.algorithm-card { padding: 0; overflow: hidden; }
+.algorithm-card {
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: var(--ui-shadow-panel);
+}
+.algorithm-card.selected { border-color: var(--el-color-primary-light-7); }
+.algorithm-card.selected .algorithm-card-overview { box-shadow: inset 3px 0 var(--ui-primary); }
+.algorithm-filters { border-radius: 12px; box-shadow: var(--ui-shadow-panel); }
+.algorithm-filter-meta .algorithm-metric-note { margin-inline-start:auto; color:var(--workspace-muted); }
+
 .algorithm-card-overview {
   display: grid;
   grid-template-columns: minmax(205px, 1fr) minmax(0, 1.65fr) minmax(160px,auto);
   align-items: center;
   gap: var(--ui-space-4);
-  padding: 14px 16px;
+  padding: var(--ui-space-4) var(--ui-space-6);
 }
 .algorithm-identity { min-width: 0; display: flex; align-items: start; gap: 10px; }
 .algorithm-copy { min-width: 0; }
@@ -587,16 +599,22 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-blocked { color: var(--ui-warning); }
 .algorithm-card .algorithm-metrics {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px 14px;
+  row-gap: var(--ui-space-2);
+  column-gap: var(--ui-space-3);
   margin: 0;
-  padding: 9px 12px;
+  padding: var(--ui-space-2) var(--ui-space-3);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-panel);
   background: var(--ui-bg);
 }
 .algorithm-card .algorithm-metrics > div { display: grid; gap: 2px; min-width: 0; }
 .algorithm-metrics dt { white-space: normal; }
-.algorithm-metrics dd { font-size: 13px; font-weight: 650; }
+.algorithm-metrics dd { font-size: 13px; font-weight: var(--ui-weight-heading); font-variant-numeric: tabular-nums; }
+.algorithm-metrics .algorithm-score dd { color: var(--ui-primary-strong); }
+.algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
+.algorithm-card .version-panel > header { color: var(--workspace-ink); }
+.algorithm-card .version-panel :deep(.el-table) { border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-control); }
+
 .algorithm-card footer {
   justify-content: flex-end;
   gap: 6px;
