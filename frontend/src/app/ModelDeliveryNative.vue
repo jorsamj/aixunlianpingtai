@@ -92,7 +92,7 @@ onBeforeUnmount(()=>controller.abort());
   <ModelDelivery v-else :context="bridge"/>
   <el-dialog v-model="confirmation" title="确认版本交付" width="min(500px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false">
     <p>项目 {{ projectId }} · 算法 {{ algorithmId }} · 版本 {{ versionId }}</p>
-    <p>将按当前版本的交付范围同步到新畅联。提交结果待核验时，需先查询交付状态。</p>
+    <el-alert title="将按当前版本的交付范围同步到新畅联。提交结果待核验时，需先查询交付状态。" type="info" :closable="false" />
     <template #footer>
       <el-button @click="confirmation=false">取消</el-button>
       <el-button type="primary" @click="publish">确认提交</el-button>

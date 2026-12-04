@@ -325,6 +325,11 @@ const recoverable=computed(()=>{
     &&truth.recovery_action==='revalidate_checkpoint'
     &&recoveryPendingTaskId.value!==current.task_id;
 });
+const failureDiagnosis=computed(()=>{
+  if(task.value?.status!=='FAILED'||recovery.value?.task_status!=='FAILED')return undefined;
+  const diagnosis=recovery.value.diagnosis;
+  return diagnosis&&typeof diagnosis==='object'?diagnosis:undefined;
+});
 const recoveryEligibility=computed(()=>{
   if(task.value?.kind!=='TRAINING'||task.value.status!=='FAILED')return '';
   if(recoveryPendingTaskId.value===task.value.task_id)return '恢复请求结果待核验';
@@ -569,7 +574,9 @@ async function deleteTask(){
       <p v-if="actionNotice||stopPending" class="task-notice" role="status">{{ actionNotice||'停止状态待核验。只查询原任务，继续锁定重复提交。' }}</p>
       <div v-if="detailState==='problem'" class="task-problem" role="alert">
         <h3>{{ task.status==='FAILED'?'失败原因':'阻断原因' }}</h3>
-        <p>{{ task.error||'服务端未提供具体原因。可查看日志及诊断。' }}</p>
+        <strong v-if="failureDiagnosis?.title">{{failureDiagnosis.title}}</strong>
+        <p>{{ failureDiagnosis?.summary||task.error||'服务端未提供具体原因。可查看日志及诊断。' }}</p>
+        <p v-if="failureDiagnosis?.suggestions?.length">{{failureDiagnosis.suggestions[0]}}</p>
         <small v-if="knownPhase(task)">阶段 · {{ knownPhase(task) }}</small>
       </div>
       <div v-else-if="detailState==='waiting'" class="task-state-context">
@@ -605,6 +612,9 @@ async function deleteTask(){
     <section v-if="task.kind==='TRAINING'" ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
     <details class="detail-config">
       <summary>技术诊断</summary>
+      <ReadOnlyFacts v-if="task.error||recovery?.primary_error_code||recovery?.failure_reason" :fields="[
+        ['错误码',recovery?.primary_error_code||failureDiagnosis?.code],['任务原始错误',task.error],['恢复服务诊断',recovery?.failure_reason]
+      ]"/>
       <ReadOnlyFacts :fields="[['任务 ID',task.task_id],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
       <h3>实际执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.configuration||{})"/>
       <h3>请求的执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/>

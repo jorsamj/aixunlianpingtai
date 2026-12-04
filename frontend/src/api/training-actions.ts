@@ -12,7 +12,8 @@ export interface TrainingRecoveryTruth {
   declared_recovery_action?: string | null;
   failure_stage?: string | null;
   failure_reason?: string | null;
-  diagnosis?: string | null;
+  primary_error_code?: string | null;
+  diagnosis?: string | {code?: string; title?: string; summary?: string; suggestions?: string[]} | null;
   completion_handshake?: string | null;
 }
 

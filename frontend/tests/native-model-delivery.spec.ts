@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -21,6 +22,8 @@ test('native delivery reads the existing publish status and assets',async({page}
   await expect(page.getByText('原发布预检通过')).toBeVisible();
   await page.getByRole('button',{name:/确认同步/}).click();
   const confirm=page.getByRole('dialog',{name:'确认版本交付'});
+  await expect(confirm).toBeVisible();
+  await uxSample(page,'version-delivery-confirmation');
   await expect(confirm).toContainText('项目 p · 算法 a · 版本 v');
   expect(posts).toBe(0);
   await confirm.getByRole('button',{name:'取消'}).click();

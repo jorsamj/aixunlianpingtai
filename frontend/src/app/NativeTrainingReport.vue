@@ -193,6 +193,17 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <p v-if="report.message">{{report.message}}</p>
         <ReadOnlyFacts :fields="[['记录来源',report.source],['任务状态',report.result?.status],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['最终 Epoch',report.result?.completed_epochs??report.result?.current_epoch],['请求 Epoch',report.result?.requested_epochs],['最佳 Epoch',report.result?.best_epoch],['训练耗时（秒）',report.result?.elapsed_seconds],['开始时间',report.result?.started_at],['完成时间',report.result?.finished_at],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id]]"/>
       </section>
+      <div v-if="pane==='overview'" class="report-grid report-metric-grid" aria-label="主要评测指标">
+        <section class="report-panel"><h3>Val 指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.val_metrics?.[key]])"/></section>
+        <section class="report-panel"><h3>独立 Test 指标</h3><ReadOnlyFacts :fields="[['正式评测状态',report.test_status],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
+        <section class="report-panel" aria-label="版本保存指标"><h3>版本保存指标</h3>
+          <p v-if="!canonical">此报告未绑定算法版本。</p>
+          <p v-else-if="traceError" role="alert">版本保存指标读取失败：{{traceError}} <el-button link type="primary" @click="loadTrace">重试</el-button></p>
+          <p v-else-if="traceBusy" role="status">正在读取已绑定版本。</p>
+          <ReadOnlyFacts v-else-if="trace?.version.metrics&&Object.keys(trace.version.metrics).length" :fields="metricFields.map(([label,key])=>[label,trace?.version.metrics?.[key]])"/>
+          <p v-else>已绑定版本未提供保存指标。</p>
+        </section>
+      </div>
       <section v-if="pane==='overview'" class="report-panel">
         <h3>训练计时</h3>
         <ReadOnlyFacts :fields="timingFacts"/>
@@ -213,17 +224,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <p v-else>暂无可核验的分角色统计。</p>
       </section>
       <div v-if="pane==='overview'" class="report-grid">
-        <section class="report-panel"><h3>Val 指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.val_metrics?.[key]])"/></section>
-        <section class="report-panel"><h3>独立 Test 指标</h3><ReadOnlyFacts :fields="[['正式评测状态',report.test_status],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
         <section class="report-panel"><h3>训练参数</h3><h4>请求配置</h4><ReadOnlyFacts :fields="Object.keys(report.configuration||{}).length?Object.entries(report.configuration||{}):[['参数记录',null]]"/><h4>实际执行参数</h4><ReadOnlyFacts :fields="Object.keys(report.actual_parameters||{}).length?Object.entries(report.actual_parameters||{}):[['参数记录',null]]"/><template v-if="Object.keys(report.historical_parameters||{}).length"><h4>历史参数（来源未标注）</h4><ReadOnlyFacts :fields="Object.entries(report.historical_parameters||{})"/></template></section>
         <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts :fields="[['质量状态',report.quality_status],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
-        <section class="report-panel" aria-label="版本保存指标"><h3>版本保存指标</h3>
-          <p v-if="!canonical">此报告未绑定算法版本。</p>
-          <p v-else-if="traceError" role="alert">版本保存指标读取失败：{{traceError}} <el-button link type="primary" @click="loadTrace">重试</el-button></p>
-          <p v-else-if="traceBusy" role="status">正在读取已绑定版本。</p>
-          <ReadOnlyFacts v-else-if="trace?.version.metrics&&Object.keys(trace.version.metrics).length" :fields="metricFields.map(([label,key])=>[label,trace?.version.metrics?.[key]])"/>
-          <p v-else>已绑定版本未提供保存指标。</p>
-        </section>
         <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel"><h3>已记录最佳结果<template v-if="report.result?.best_epoch!=null">（Epoch {{report.result.best_epoch}}）</template></h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
         <section v-if="report.result" class="report-panel"><h3>最终训练结果</h3><ReadOnlyFacts :fields="[['状态',report.result.status],['完成原因',report.result.completion_reason],['完成 Epoch',report.result.completed_epochs],['请求 Epoch',report.result.requested_epochs],['最佳 Epoch',report.result.best_epoch],['错误',report.result.error]]"/><p>这里是最终训练结果，不是最终 epoch 的指标快照；最终 epoch 指标以下方训练过程记录为准。</p></section>
       </div>
@@ -289,4 +291,9 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-note{margin:8px 0;font-size:12px;color:var(--workspace-muted,#52525b)}
 .report-warnings{margin:8px 0;padding-left:20px;font-size:13px;color:var(--el-color-warning);line-height:1.7}
 .report-panel :deep(.readonly-facts){font-size:13px}
+.report-metric-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));margin-block:var(--ui-space-3)}
+.report-metric-grid .report-panel{border:1px solid var(--workspace-line);padding:var(--ui-space-3) var(--ui-space-4)}
+.report-metric-grid h3{margin:0 0 var(--ui-space-2)}
+.report-metric-grid :deep(dd){font-variant-numeric:tabular-nums}
+.report-tabs{padding-block:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 </style>

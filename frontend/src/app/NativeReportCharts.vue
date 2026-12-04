@@ -19,7 +19,8 @@ const seriesSymbols=['circle','rect','diamond','triangle'];
 const lineStyle=(index:number)=>({lineStyle:{type:seriesStyles[index%seriesStyles.length],width:2},
   symbol:seriesSymbols[index%seriesSymbols.length],symbolSize:6});
 const plotFrame={color:seriesColors,animation:false,
-  tooltip:{trigger:'axis',confine:true,axisPointer:{type:'line'}},legend:{type:'scroll',top:0,left:10,right:10},
+  tooltip:{trigger:'axis',confine:true,axisPointer:{type:'line',lineStyle:{color:'#64748b'}},borderColor:'#cbd5e1',textStyle:{color:'#182235'}},
+  legend:{type:'scroll',top:0,left:10,right:10,itemGap:16,textStyle:{color:'#334155'}},
   grid:{top:48,bottom:48,left:68,right:70}};
 const classes = computed(() => rowsOf(props.evaluation.per_class))
 const curveClasses = computed(() => rowsOf(props.evaluation.confidence_curves).flatMap(row => {

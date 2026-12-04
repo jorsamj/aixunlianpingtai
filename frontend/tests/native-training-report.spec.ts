@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -96,14 +97,19 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('checkbox',{name:'正式 GT（实线）'}).uncheck();
   await expect(diagnosis).not.toContainText('GT · 烟雾 · 漏检');
   const diagnostics=page.waitForRequest(request=>request.url().includes('/samples?')&&new URL(request.url()).searchParams.get('issue')==='low_confidence');
-  await page.getByLabel('样本类型').selectOption('low_confidence');
+  await page.getByRole('combobox',{name:'样本类型',exact:true}).press('ArrowDown');
+  await page.getByRole('option',{name:'低置信度',exact:true}).click();
   await diagnostics;
   await expect(page.getByText('置信度阈值 0.5')).toBeVisible();
   expect(paths).not.toContain('/api/materials/unsafe.png');
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=evaluation&expected_evaluation_id=e/);
   await page.getByRole('button',{name:'版本对比',exact:true}).click();
-  await page.getByRole('combobox',{name:'对照版本'}).selectOption('previous');
+  await page.getByRole('combobox',{name:'对照版本'}).press('ArrowDown');
+  const other=page.getByRole('option',{name:/previous/});
+  await expect(other).toBeVisible();
+  await uxSample(page,'evaluation-version-options');
+  await other.click();
   await page.getByRole('button',{name:'读取对比',exact:true}).click();
   await expect(page.getByText('原评测合同判定不可比',{exact:true})).toBeVisible();
   await expect(page.getByText('benchmark_scope_mismatch')).toBeVisible();

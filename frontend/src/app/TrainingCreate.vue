@@ -347,3 +347,18 @@ void load();
 .training-confirm-evidence summary { color: var(--workspace-muted); }
 .training-confirm-evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 </style>
+
+<style scoped>
+.training-identity { padding-bottom:12px; margin-bottom:12px; }
+.training-layout { gap:12px; }
+.training-main > section, .training-main > details { padding:14px; margin-bottom:10px; }
+.training-main > section:first-child .form-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.training-main :deep(.el-form-item) { margin-bottom:14px; }
+.training-main :deep(.el-form-item__label) { line-height:1.4; padding-bottom:5px; }
+.training-summary { padding:14px; }
+.training-summary dl div { padding:7px 0; gap:3px; }
+.training-summary dd { line-height:1.4; }
+.training-summary .summary-status { line-height:1.5; }
+.native-training-create summary:focus-visible { outline:2px solid var(--el-color-primary); outline-offset:3px; }
+@media(max-width:800px) { .training-main > section:first-child .form-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); } }
+</style>
