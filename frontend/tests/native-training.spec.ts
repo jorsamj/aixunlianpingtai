@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
+import {uxSample} from './ux-sample-evidence';
 for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip']) test('native training: '+variant,async({page})=>{
  const fixedZip=variant==='fixed-zip';
  const union=variant==='union-retry',frozen=variant==='frozen'||union,mixed=variant==='mixed'||variant==='negative-first';
@@ -14,7 +15,12 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   const asset={id:'a',name:'原生训练算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
-  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms')){
+   expect(url.searchParams.get('page_size')).toBe('20');
+   const query=url.searchParams.get('query');
+   const items=query==='无匹配'?[]:query?[asset]:[asset,{...asset,id:'b',name:asset.name}];
+   return route.fulfill({json:{ok:true,project_id:'p',items,total:items.length,page:1,page_size:20}});
+  }
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
   if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}});
@@ -99,6 +105,22 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
   await page.screenshot({path:'../test-results/vue-catalog/native-training-form.png',animations:'disabled'});
+  await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText('隔离CPU');
+  const switcher=page.getByRole('button',{name:'切换算法'});
+  await switcher.click();
+  const chooser=page.getByRole('dialog',{name:'选择训练算法'});
+  await expect(chooser.getByRole('button',{name:/原生训练算法 a 当前算法/})).toBeDisabled();
+  await expect(chooser.getByRole('button',{name:/原生训练算法 b/})).toBeEnabled();
+  await uxSample(page,'training-create-algorithm-picker');
+  const search=chooser.getByRole('textbox',{name:'搜索算法'});
+  await search.fill('无匹配');
+  await search.press('Enter');
+  await expect(chooser.getByText('没有匹配的算法')).toBeVisible();
+  await search.fill('原生训练');
+  await search.press('Enter');
+  await expect(chooser.getByRole('button',{name:/原生训练算法 a 当前算法/})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(chooser).toBeHidden();
   if(process.env.MC_UI3A_EVIDENCE){
    const mother=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
    for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
@@ -230,7 +252,13 @@ test('native training: a saved draft cannot keep an invalid base under NO_HISTOR
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
  // The authoritative NO_HISTORY answer wins: the stale v4 must not survive.
- await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).not.toContainText('v4');
- await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toBeVisible();
+ await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
+ const summary=page.getByRole('complementary',{name:'训练摘要'});
+ await expect(summary).toContainText('尚未选择');
+ await expect(summary).not.toContainText('v4');
+ const mother=page.locator('.el-form-item').filter({hasText:'母模型'}).getByRole('combobox');
+ await mother.press('ArrowDown');
+ await page.getByRole('option',{name:/yolo11n\.pt/i}).click();
+ await expect(summary).toContainText('yolo11n.pt');
  await expect(page.locator('.el-alert--warning')).toHaveCount(0);
 });
