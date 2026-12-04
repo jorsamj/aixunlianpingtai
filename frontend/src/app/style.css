@@ -156,3 +156,12 @@ button, a { touch-action: manipulation; }
 .material-pool-gallery.pool-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr));gap:12px}
 .material-pool-gallery article{border-color:var(--ui-border,#e2e8f0);border-radius:var(--workspace-radius)}
 .material-pool-gallery .material-media{--media-frame:4 / 3}
+
+/* Shared workspace identity controls retain their width as route titles change. */
+.app-page-heading { min-width:0; overflow-wrap:anywhere; }
+.session-tools { min-width:0; gap: var(--ui-space-3); }
+.session-tools .el-select { width:clamp(145px,14vw,240px); }
+.session-user { display:flex; align-items:center; gap:var(--ui-space-1); min-width:0; max-width:145px; color:var(--workspace-muted); }
+.session-user .el-icon { flex:none; }
+.session-user > span,.workspace-project-picker .project-option-label { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (max-width:650px) { .session-tools .el-select { max-width:100%; } }

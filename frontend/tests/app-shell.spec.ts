@@ -62,7 +62,7 @@ test('project switch aborts old reads and rejects an unlisted project',async({pa
   const project=path.includes('/projects/p/')?'p':'q';if(project==='p'){held=true;await new Promise<void>(r=>{releaseRead=r})}
   await route.fulfill({json:{ok:true,project_id:project,items:[],total:0,page:1,page_size:20}}).catch(()=>{});
  });
- await page.goto('/app/#/projects/p/algorithms');await expect.poll(()=>held).toBe(true);await page.getByRole('combobox',{name:'当前项目'}).focus();await page.getByRole('combobox',{name:'当前项目'}).press('ArrowDown');await page.getByRole('option',{name:'项目 Q',exact:true}).click();await expect(page).toHaveURL(/projects\/q\/algorithms/);releaseRead();await expect.poll(()=>aborted).toBe(true);
+ await page.goto('/app/#/projects/p/algorithms');await expect.poll(()=>held).toBe(true);await page.getByRole('combobox',{name:'当前项目'}).focus();await page.getByRole('combobox',{name:'当前项目'}).press('ArrowDown');await expect(page.getByRole('option',{name:'项目 Q',exact:true})).toBeVisible();await uxSample(page,'workspace-project-options');await page.getByRole('option',{name:'项目 Q',exact:true}).click();await expect(page).toHaveURL(/projects\/q\/algorithms/);releaseRead();await expect.poll(()=>aborted).toBe(true);
  await page.goto('/app/#/projects/foreign/algorithms');await expect(page.getByText('页面不存在，请从侧栏选择业务入口。')).toBeVisible();
 });
 test('anonymous shell returns to the existing login with its route preserved',async({page})=>{
@@ -184,4 +184,33 @@ test('ChangLian data preview reads products, versions and weights only on explic
  await page.getByRole('button',{name:'model.rknn',exact:true}).click();
  await expect(page.getByRole('dialog',{name:'权重文件详情'})).toContainText(weight);
  expect(calls.slice(2)).toEqual(['/versions/by-product/'+product,'/weights/by-version/'+version,'/weights/'+weight+'?withTags=true']);
+});
+
+test('workspace sign-in preserves provider controls, keyboard focus and error feedback',async({page})=>{
+ await page.route('**/api/auth/session',route=>route.fulfill({json:{authenticated:false}}));
+ const requests:Record<string,unknown>[]=[];
+ await page.route('**/api/auth/login',route=>{
+  requests.push(route.request().postDataJSON());
+  return route.fulfill({status:401,json:{detail:'隔离环境：请核对账号和密码'}});
+ });
+ await page.goto('/static/login.html?next=%2Fapp%2F');
+ const local=page.getByRole('button',{name:'本地登录',exact:true});
+ const cloud=page.getByRole('button',{name:'畅联云登录',exact:true});
+ await expect(local).toHaveAttribute('aria-pressed','true');
+ await uxSample(page,'workspace-login-local');
+ await cloud.focus();
+ await cloud.press('Enter');
+ await expect(cloud).toHaveAttribute('aria-pressed','true');
+ await page.getByText('验证码信息（如畅联云要求）',{exact:true}).click();
+ await page.getByLabel('用户名').fill('local-fixture');
+ await page.locator('#loginPassword').fill('fixture-value');
+ await page.getByLabel('验证码',{exact:true}).fill('fixture-code');
+ await page.getByRole('button',{name:'登录',exact:true}).click();
+ await expect(page.getByRole('alert')).toHaveText('隔离环境：请核对账号和密码');
+ expect(requests).toEqual([{provider:'changlian',username:'local-fixture',password:'fixture-value',code:'fixture-code'}]);
+ await uxSample(page,'workspace-login-provider-error');
+ await local.click();
+ await expect(page.getByLabel('验证码',{exact:true})).toBeHidden();
+ await expect(page.locator('#loginPassword')).toBeEmpty();
+ await expect(page.getByRole('alert')).toBeHidden();
 });

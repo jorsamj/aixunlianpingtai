@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,onMounted,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
+import {FolderOpened, SwitchButton, User} from '@element-plus/icons-vue';
 import {useWorkspace} from './main';
 import {request,login} from './http';
 import {menus,menuIcons,legacyUrl} from './navigation';
@@ -83,11 +84,12 @@ onMounted(()=>{void store.load().catch(cause=>{error.value=cause.message})});
     <h1>{{ title }}</h1>
    </div>
    <div class="session-tools">
-    <el-select :model-value="projectId" aria-label="当前项目" @change="projectChange">
-     <el-option v-for="project in store.projects" :key="project.id" :label="project.name" :value="project.id"/>
+    <el-select :model-value="projectId" aria-label="当前项目" placeholder="选择项目" filterable :fit-input-width="true" popper-class="workspace-project-picker" @change="projectChange">
+     <template #prefix><el-icon aria-hidden="true"><FolderOpened/></el-icon></template>
+     <el-option v-for="project in store.projects" :key="project.id" :label="project.name" :value="project.id"><span class="project-option-label" :title="project.name">{{project.name}}</span></el-option>
     </el-select>
-    <span class="session-user">{{ store.username }}</span>
-    <el-button text @click="logout">退出</el-button>
+    <span v-if="store.username" class="session-user" :title="store.username"><el-icon aria-hidden="true"><User/></el-icon><span>{{ store.username }}</span></span>
+    <el-button text :icon="SwitchButton" @click="logout">退出</el-button>
    </div>
   </header>
   <main class="app-content" :class="{immersive}"><el-alert v-if="error" :title="error" type="error" :closable="false"/>

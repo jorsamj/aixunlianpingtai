@@ -21,7 +21,25 @@ const displaySource=computed(()=>{
  const source=props.detail.version.source_type?.toUpperCase();
  return ({EXTERNAL_IMPORT:'外部导入',EXTERNAL:'外部来源',LOCAL:'本平台',TRAINING:'训练生成'} as Record<string,string>)[source||'']||(source?'来源待核验':'未提供');
 });
-const displayTime=(value?:string)=>value?.replace('T',' ')||'未提供';
+const displayTime=(value?:string)=>value?.replace('T',' ');
+function presentFields(fields:[string,unknown][]){
+ return fields.filter(([,value])=>value!==undefined&&value!==null&&value!=='');
+}
+const versionBasics=computed(()=>presentFields([
+ ['来源',displaySource.value],['框架',props.detail.version.framework],
+ ['创建时间',displayTime(props.detail.version.created_at)],['完成时间',displayTime(props.detail.version.finished_at)],
+ ['模型文件',props.detail.version.model_file?.file_name],['大小（MB）',props.detail.version.model_file?.size_mb],
+]));
+const modelFacts=computed(()=>presentFields([
+ ['输入宽度',props.detail.version.model_metadata?.image_width],['输入高度',props.detail.version.model_metadata?.image_height],
+ ['框架版本',props.detail.version.model_metadata?.framework_version],
+ ['类别数',props.detail.version.class_count??props.detail.version.model_metadata?.class_count],
+ ['类别证据',props.detail.version.model_metadata?.label_validation_status],['类别',props.detail.version.classes?.join(' / ')],
+]));
+const relatedVersions=computed(()=>presentFields([
+ ['父版本',resolve(props.detail.version.parent_version_id)||props.detail.version.parent_version_id],
+ ['基础版本',resolve(props.detail.version.base_version_id)||props.detail.version.base_version_id],
+]));
 const metricGroups=[['metrics','版本保存指标'],['val_metrics','Val 指标'],['test_metrics','Test / 独立评测指标']] as const;
 const artifactTypes:Record<string,string>={original:'原始模型',conversion:'转换产物',converted:'转换产物'};
 const storageStatuses:Record<string,string>={PENDING:'待上传',UPLOADING:'上传中',UPLOADED:'已上传',FAILED:'上传失败'};
@@ -42,7 +60,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <TaskStatusTag v-if="trainingStatus" :status="trainingStatus"/>
   <el-tag v-else type="info" effect="plain">训练状态未确认</el-tag>
  </header>
- <section class="version-section" aria-label="质量指标">
+ <section class="version-section metrics-section" aria-label="质量指标">
   <h3>质量指标</h3>
   <div class="version-metrics">
    <section v-for="[key,label] in metricGroups" :key="key" class="metric-group" :aria-label="label">
@@ -52,19 +70,19 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
    </section>
   </div>
  </section>
- <section class="version-section">
+ <section v-if="versionBasics.length" class="version-section">
   <h3>常用信息</h3>
-  <ReadOnlyFacts :fields="[['来源',displaySource],['框架',detail.version.framework],['创建时间',displayTime(detail.version.created_at)],['完成时间',displayTime(detail.version.finished_at)],['模型文件',detail.version.model_file?.file_name],['大小（MB）',detail.version.model_file?.size_mb]]"/>
+  <ReadOnlyFacts :fields="versionBasics"/>
  </section>
- <section class="version-section">
+ <section v-if="modelFacts.length||detail.version.classes_truncated||Object.keys(detail.version.training_parameters||{}).length" class="version-section">
   <h3>模型参数</h3>
-  <ReadOnlyFacts :fields="[['输入宽度',detail.version.model_metadata?.image_width],['输入高度',detail.version.model_metadata?.image_height],['框架版本',detail.version.model_metadata?.framework_version],['类别数',detail.version.class_count??detail.version.model_metadata?.class_count],['类别证据',detail.version.model_metadata?.label_validation_status],['类别',detail.version.classes?.join(' / ')||null]]"/>
+  <ReadOnlyFacts v-if="modelFacts.length" :fields="modelFacts"/>
   <p v-if="detail.version.classes_truncated" class="evidence-note">类别仅展示前256项，数量来自正式记录。</p>
-  <details><summary>训练配置摘要</summary><ReadOnlyFacts :fields="Object.entries(detail.version.training_parameters||{})"/></details>
+  <details v-if="Object.keys(detail.version.training_parameters||{}).length"><summary>训练配置摘要</summary><ReadOnlyFacts :fields="Object.entries(detail.version.training_parameters||{})"/></details>
  </section>
- <section class="version-section">
+ <section v-if="projectId||relatedVersions.length" class="version-section">
   <h3>关联业务</h3>
-  <ReadOnlyFacts :fields="[['父版本',resolve(detail.version.parent_version_id)||'未在当前页或未提供'],['基础版本',resolve(detail.version.base_version_id)||'未在当前页或未提供']]"/>
+  <ReadOnlyFacts v-if="relatedVersions.length" :fields="relatedVersions"/>
  <p class="evidence-links">
   <router-link v-if="projectId&&detail.version.training_job_id" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id}}">训练报告</router-link>
   <router-link v-if="projectId&&detail.version.has_evaluation" :to="{name:'version-report',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id},query:{tab:'evaluation'}}">独立评测</router-link>
@@ -93,7 +111,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <p v-if="!detail.artifacts.total" class="evidence-note">没有匹配的登记记录；未执行存储扫描。</p>
   <article v-for="artifact in detail.artifacts.items" :key="artifact.artifact_id" class="artifact-evidence" :aria-label="artifact.file_name||'未命名资产'">
    <strong>{{artifact.file_name||'未命名资产'}}</strong>
-   <ReadOnlyFacts :fields="[['资产类型',artifactTypes[artifact.artifact_kind]],['目标',artifact.target],['芯片',artifact.chip_code],['存储状态（非发布状态）',storageStatuses[artifact.storage_status||'']],['上传时间',displayTime(artifact.uploaded_at)]]"/>
+   <ReadOnlyFacts :fields="presentFields([['资产类型',artifactTypes[artifact.artifact_kind]],['目标',artifact.target],['芯片',artifact.chip_code],['存储状态（非发布状态）',storageStatuses[artifact.storage_status||'']],['上传时间',displayTime(artifact.uploaded_at)]])"/>
    <details>
     <summary>资产技术详情</summary>
     <ReadOnlyFacts :fields="[['资产 ID',artifact.artifact_id],['原资产类型',artifact.artifact_kind],['转换记录 ID',artifact.conversion_job_id],['SHA256',artifact.sha256],['大小（字节）',artifact.size_bytes],['存储来源 ID',artifact.storage_source_id],['原存储状态',artifact.storage_status]]"/>
@@ -109,13 +127,14 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
  </details>
 </div></template>
 <style scoped>
-.version-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; border:1px solid var(--ui-border,#e2e8f0); border-radius:8px; background:var(--ui-primary-soft,#eff6ff); overflow-wrap:anywhere; }
+.version-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; border:1px solid var(--ui-border,#e2e8f0); border-radius:var(--ui-radius-panel); background:var(--workspace-page); overflow-wrap:anywhere; }
 .version-summary p { margin:0 0 2px; color:var(--ui-text-secondary,#687386); font-size:12px; }
 .version-summary strong { font-size:19px; }
-.version-section { margin-block:12px; padding:12px 14px; border:1px solid var(--ui-border,#e2e8f0); border-radius:8px; }
+.version-section { margin-block:var(--ui-space-3); padding:var(--ui-space-3) var(--ui-space-2); border-bottom:1px solid var(--workspace-line); }
+.metrics-section,.version-technical { padding:var(--ui-space-3); border:1px solid var(--workspace-line); border-radius:var(--ui-radius-panel); }
 .version-section h3 { margin:0 0 10px; font-size:14px; }
 .version-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,164px),1fr)); gap:8px; }
-.version-metrics .metric-group { min-width:0; padding:10px; border:1px solid var(--ui-border,#e2e8f0); border-radius:6px; }
+.version-metrics .metric-group { min-width:0; padding:var(--ui-space-3); background:var(--workspace-page); border-radius:var(--ui-radius-control); }
 .version-metrics h4 { margin:0 0 6px; font-size:13px; }
 .version-metrics .evidence-note { margin:0; }
 .version-metrics :deep(.readonly-facts) { grid-template-columns:minmax(0,1fr) minmax(3.5em,auto); gap:4px 8px; margin:0; }
