@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -33,6 +34,7 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
  const row=page.getByRole('row').filter({hasText:'raw-dataset.zip'});
  await expect(row.getByText('正在解压与入库',{exact:true})).toBeVisible();
  await expect(row.getByRole('progressbar')).toHaveAttribute('aria-valuenow','40');
+ await uxSample(page,'zip-progress');
  // The durable runtime keeps polling the one existing v19 list endpoint.
  await expect.poll(()=>listCalls.length,{timeout:4000}).toBeGreaterThanOrEqual(2);
  // The page reads the runtime's in-memory snapshot; it has no separate list owner.
@@ -69,4 +71,26 @@ test('leaving the native ZIP page destroys the runtime poller and stops list req
  expect(listCalls.length).toBe(frozen);
  const runtime=await page.evaluate(()=>Boolean((window as unknown as {ZipImportRuntime?:unknown}).ZipImportRuntime));
  expect(runtime).toBe(false);
+});
+
+test('upload and receipt surfaces keep the project-scoped entry points',async({page})=>{
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  expect(route.request().method()).toBe('GET');
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{ok:true,items:[job()]}});
+  return route.fulfill({json:{ok:true,items:[],labels:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials/tasks');
+ await expect(page.getByRole('heading',{name:'图片上传回执',exact:true})).toBeVisible();
+ await expect(page.getByRole('row',{name:/raw-dataset.zip/})).toBeVisible();
+ await uxSample(page,'upload-task-receipts');
+ await page.getByRole('button',{name:'上传图片',exact:true}).click();
+ await expect(page).toHaveURL(/projects\/p\/materials\/upload/);
+ await expect(page.getByRole('heading',{name:'上传图片',exact:true})).toBeVisible();
+ await expect(page.getByRole('link',{name:'完整上传工作台'})).toBeVisible();
+ await expect(page.locator('.uppy-Dashboard')).toBeVisible();
+ await uxSample(page,'material-upload');
 });

@@ -174,5 +174,9 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 .queue-thumb :deep(.media-failed){padding:0;font-size:0}.queue-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.queue-tools :deep(.el-button){margin:0}.queue-tools span{font-size:12px}
 .queue-link{font-size:12px;color:var(--ui-primary-strong,#1d4ed8)}
 .queue-tools:last-child{justify-content:space-between;border-top:1px solid var(--ui-border,#e2e8f0);padding-top:4px}
-.queue-filter{display:grid;gap:6px}.queue-empty{padding:20px}.formal-stage :deep(.editor-canvas){background:#ededed}
+.queue-filter{display:grid;gap:6px}.queue-empty{padding:20px}.formal-stage :deep(.editor-canvas){background:var(--workspace-page)}
+.queue-title{padding:2px 2px 6px;border-bottom:1px solid var(--workspace-line)}
+.queue-title span{background:var(--workspace-page);padding:2px 6px;border-radius:var(--ui-radius-control);font-variant-numeric:tabular-nums}
+.queue-list button{grid-template-columns:48px minmax(0,1fr);gap:8px;padding:5px}
+.queue-list button[aria-current=true]{box-shadow:inset 2px 0 var(--ui-primary)}
 </style>

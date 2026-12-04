@@ -132,7 +132,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-option v-for="row in categories.filter(row=>row.enabled)" :key="row.id" :label="row.name" :value="row.id"/>
    </el-select>
    <el-button v-if="catalog" :disabled="busy||!!pending||!selected.length" @click="confirmation='add'">加入公共池</el-button>
-   <template v-else><el-button :disabled="busy||!!pending||!selected.length" @click="confirmation='set'">替换所选素材分类</el-button><el-button :disabled="busy||!!pending||!selected.length" @click="confirmation='remove'">移出公共池</el-button></template>
+   <template v-else><el-button :disabled="busy||!!pending||!selected.length" @click="confirmation='set'">替换所选素材分类</el-button><el-button type="danger" plain :disabled="busy||!!pending||!selected.length" @click="confirmation='remove'">移出公共池</el-button></template>
   </div>
   <el-checkbox-group v-model="selected" :max="200">
    <div v-loading="busy" class="pool-grid material-pool-gallery">
@@ -145,12 +145,17 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   </el-checkbox-group>
   <el-empty v-if="!busy&&!rows.length" description="当前条件下没有素材"/>
   <div class="pool-tools"><el-button :disabled="busy||page<=1" @click="browse(page-1)">上一页</el-button><span>第 {{page}} 页 · 共 {{total}} 张</span><el-button :disabled="busy||page*48>=total" @click="browse(page+1)">下一页</el-button></div>
-  <el-dialog :model-value="!!confirmation" title="确认公共池操作" @close="confirmation=null"><p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p><p v-if="visibleNames.length">{{visibleNames.join('、')}}</p><p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p><template #footer><el-button @click="confirmation=null">取消</el-button><el-button type="primary" @click="execute">确认</el-button></template></el-dialog>
+  <el-dialog :model-value="!!confirmation" title="确认公共池操作" @close="confirmation=null"><p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p><p v-if="visibleNames.length">{{visibleNames.join('、')}}</p><p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p><template #footer><el-button @click="confirmation=null">取消</el-button><el-button :type="confirmation==='remove'?'danger':'primary'" @click="execute">确认</el-button></template></el-dialog>
  </section>
 </template>
 <style scoped>
-.project-pool{padding:16px}.project-pool header,.project-pool form,.pool-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.project-pool :deep(.el-input),.project-pool :deep(.el-select){width:190px}.pool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px}.pool-grid article{border:1px solid var(--ui-border,#e2e8f0);border-radius:8px;padding:8px;min-width:0;overflow-wrap:anywhere}
+.project-pool{min-width:0}.project-pool header,.project-pool form,.pool-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.project-pool :deep(.el-input),.project-pool :deep(.el-select){width:190px}.pool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px}.pool-grid article{border:1px solid var(--ui-border,#e2e8f0);border-radius:8px;padding:8px;min-width:0;overflow-wrap:anywhere}
 .pool-query,.pool-selection{padding:10px 12px;background:var(--workspace-surface,#fff);border:1px solid var(--ui-border,#e2e8f0);border-radius:8px}
 .pool-grid article.selectedMember{border-color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff)}
 .pool-grid article p{margin:5px 0;font-size:12px}.pool-grid :deep(.el-checkbox__label){white-space:normal;overflow-wrap:anywhere}
+.pool-selection{background:var(--workspace-surface);gap:var(--ui-space-2)}
+.pool-selection strong{color:var(--ui-primary-strong)}
+.pool-selection :deep(.el-button),.pool-query :deep(.el-button){margin:0}
+.pool-query :deep(.el-input){flex:1;min-width:min(180px,100%)}
+.pool-grid article{background:var(--workspace-surface)}
 </style>

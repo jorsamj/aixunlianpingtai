@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 
@@ -75,6 +76,8 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await page.getByRole('option',{name:'隔离项目'}).click();
  await recover.click();
  await expect(page.getByRole('status')).toHaveText('操作已核实');
+ await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
+ await uxSample(page,'public-negative-pool');
  await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
  expect(writes).toBe(1);
  expect(receipts).toBe(1);

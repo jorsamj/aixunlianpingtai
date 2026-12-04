@@ -139,6 +139,7 @@ test('native material library keeps scoped browsing, selection and original work
   await expect(boxes).toHaveCount(1);
   await expect(boxes).toHaveAttribute('data-id','existing');
   await page.screenshot({path:'../test-results/vue-catalog/native-formal-annotation.png',animations:'disabled'});
+  await uxSample(page,'formal-annotation-workbench');
   await editor.getByLabel('显示类别').selectOption('smoke');
   await expect(boxes).toHaveCount(0);
   await draw.click();
@@ -203,6 +204,11 @@ test('material evidence shows varied images, GT and cross-page selection',async(
     {id:'helmets',width:400,height:500,boxes:[{label:'helmet',x1:80,y1:60,x2:160,y2:140},{label:'helmet',x1:240,y1:90,x2:320,y2:170}]},
     {id:'loading',width:720,height:400,boxes:[{label:'person',x1:120,y1:100,x2:210,y2:350},{label:'pallet',x1:380,y1:220,x2:660,y2:350}]},
   ];
+  const templates=[...scenes];
+  const fixtures=Array.from({length:48},(_,i)=>{
+    const base=templates[i===0?0:i===24?2:i%templates.length];
+    return {...base,id:i===0?'warehouse':i===24?'helmets':`${base.id}-${String(i+1).padStart(2,'0')}`};
+  });
   const row=(scene:typeof scenes[number])=>({...scene,filename:scene.id+'.svg',annotation_state:'annotated',box_count:scene.boxes.length,annotation_preview:scene.boxes,labels:scene.boxes.map(box=>box.label),quality_status:'processed',storage_source_id:'local',thumbnail_url:`/api/v61/projects/p/materials/${scene.id}/content/thumbnail`});
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
@@ -212,10 +218,10 @@ test('material evidence shows varied images, GT and cross-page selection',async(
     const url=new URL(route.request().url()),path=url.pathname;
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目甲'}]});
-    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:4,annotated:4,unannotated:0,confirmed_empty:0,unknown:0}});
-    if(path.endsWith('/materials')){const n=Number(url.searchParams.get('page')||1);return route.fulfill({json:{ok:true,project_id:'p',page:n,page_size:48,total:4,total_pages:2,has_next:n===1,items:scenes.slice((n-1)*2,n*2).map(row)}})}
+    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:48,annotated:48,unannotated:0,confirmed_empty:0,unknown:0}});
+    if(path.endsWith('/materials')){const n=Number(url.searchParams.get('page')||1);return route.fulfill({json:{ok:true,project_id:'p',page:n,page_size:24,total:48,total_pages:2,has_next:n===1,items:fixtures.slice((n-1)*24,n*24).map(row)}})}
     if(path.includes('/content')){
-      const scene=scenes.find(item=>path.includes('/'+item.id+'/'))!;
+      const scene=fixtures.find(item=>path.includes('/'+item.id+'/'))!;
       const shape:Record<string,string>={
         forklift:'<path fill="#e5aa3f" d="M5 39h64V55H5zM11 18h38v29H11z"/><path fill="#345261" d="M16 23h27v14H16zM63 6h7v47h-7zM71 50h23v4H71z"/><circle fill="#24313b" cx="20" cy="56" r="8"/><circle fill="#24313b" cx="59" cy="56" r="8"/>',
         person:'<circle fill="#e9b47d" cx="50" cy="11" r="10"/><path fill="#f3bf42" d="M32 22h36l12 39H20z"/><path fill="#35556a" d="M34 54h32l5 44H53l-3-25-4 25H29z"/>',
@@ -252,4 +258,10 @@ test('material evidence shows varied images, GT and cross-page selection',async(
   await expect(page.locator('.selection-count')).toContainText('已选 2 张');
   await expect(page.getByRole('button',{name:'删除所选 2 张'})).toBeVisible();
   await uxSample(page,'materials-evidence-list-filters');
+  const date=page.getByRole('combobox',{name:'起始日期'});
+  await date.click();
+  await expect(page.locator('.el-picker-panel').filter({visible:true})).toBeVisible();
+  await uxSample(page,'materials-date-open');
+  await date.press('Escape');
+  await expect(page.locator('.el-picker-panel').filter({visible:true})).toHaveCount(0);
 });

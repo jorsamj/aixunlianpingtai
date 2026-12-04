@@ -1,3 +1,4 @@
+import {uxSample} from './ux-sample-evidence';
 import {test,expect,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -45,6 +46,8 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
   await page.screenshot({path:testInfo.outputPath(`labels-${width}.png`),fullPage:true});
  }
  await page.getByRole('button',{name:'新增标签',exact:true}).click();
+ await expect(page.getByRole('dialog')).toBeVisible();
+ await uxSample(page,'label-edit-dialog');
  await page.getByRole('textbox',{name:'标签编码',exact:true}).fill('helmet');await page.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('安全帽');
  await page.getByRole('textbox',{name:'标签别名',exact:true}).fill('头盔');await page.getByRole('button',{name:'保存',exact:true}).click();
  await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByText('安全帽',{exact:true})).toBeVisible();

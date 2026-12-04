@@ -232,8 +232,8 @@ const secondaryActions=[
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  padding-block-end: 12px;
+  gap: 6px 16px;
+  padding-block-end: 8px;
   border-bottom: 1px solid var(--ui-border, #e2e8f0);
 }
 .material-action-group {
@@ -246,7 +246,7 @@ const secondaryActions=[
 .material-action-more {
   flex-basis:100%;
   gap:4px 14px;
-  padding-top:8px;
+  padding-top:6px;
   border-top:1px solid var(--workspace-line);
   font-size: 12px;
   color: var(--workspace-muted, #52525b);

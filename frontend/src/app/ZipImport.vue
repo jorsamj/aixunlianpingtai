@@ -309,6 +309,9 @@ onBeforeUnmount(()=>{
 .zip-file-list { margin: 10px 0 0; padding: 0; list-style: none; max-height: 280px; overflow: auto; }
 .zip-file { display: grid; align-items: center; grid-template-columns: auto minmax(110px,1fr) minmax(140px, 1fr) auto; gap: 12px; padding: 9px 10px; border-bottom: 1px solid var(--ui-border); }
 .zip-file-name { min-width: 0; overflow-wrap: anywhere; }
+.zip-file:hover { background:var(--ui-surface-muted); }
+.zip-file-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+.zip-file-actions :deep(.el-button) { margin:0; }
 .zip-file-name small, .zip-file-stage small { display: block; font-size: 12px; }
 .zip-file-name small { color: var(--ui-text-secondary); }
 .zip-file-stage { font-size: 12px; }
@@ -329,6 +332,9 @@ onBeforeUnmount(()=>{
 <style>
 #native-zip-modal-root { position: fixed; inset: 0; z-index: 3000; background: rgb(23 32 51 / 43%); display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 14px; }
 #native-zip-modal-root:empty { display: none; }
+@supports (backdrop-filter:blur(4px)) {
+ #native-zip-modal-root { backdrop-filter:blur(4px); }
+}
 #native-zip-modal-root .modal { width: min(1120px, 100%); max-height: 100%; display: flex; flex-direction: column; background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-dialog); box-shadow: var(--ui-shadow-dialog); overflow: hidden; }
 #native-zip-modal-root .modal-title { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--ui-border); font-size: 17px; }
 #native-zip-modal-root .modal-title button { min-width: 32px; min-height: 32px; border: 0; border-radius: var(--ui-radius-control); background: var(--ui-surface-muted); cursor: pointer; font-size: 19px; }

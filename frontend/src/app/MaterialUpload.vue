@@ -486,3 +486,10 @@ onBeforeUnmount(()=>{
    tappable so the user can still open the real content URL. */
 .confirmation-host .uc-card button[data-preview]{display:block;min-height:150px;background:#f1f5f9}
 </style>
+
+<style scoped>
+/* Compact surfaces retain the existing upload and recovery hosts. */
+.upload-head h2{font-size:20px;line-height:1.3}.upload-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,#409eff);outline-offset:3px;border-radius:2px}.upload-shell{border-color:var(--el-border-color-light,#e2e8f0);border-radius:8px;padding:16px;background:var(--el-bg-color,#fff)}.upload-progress{padding:12px 14px;border:1px solid var(--el-border-color-light,#e2e8f0);border-radius:8px;background:var(--el-fill-color-light,#f8fafc)}.progress-line{align-items:baseline;line-height:1.5}.fallback,.failed,.blocked{overflow-wrap:anywhere}.after-upload{gap:8px}.after-upload :deep(.el-button + .el-button){margin-left:0}
+@media(max-width:720px){.upload-shell{padding:12px}.progress-line{flex-wrap:wrap}.uppy-host{min-height:320px}}
+
+</style>
