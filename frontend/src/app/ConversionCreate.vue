@@ -61,7 +61,7 @@ const targetOptions=computed(()=>{
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
 const sourceLoading=computed(()=>reads.busy.sources===true);
 const dialogProps=computed(()=>props.embedded?{
-  modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',modalClass:'conversion-overlay',
+  modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',
   width:'min(960px, calc(100vw - 48px))',alignCenter:true,appendToBody:true,closeOnClickModal:false,
   closeOnPressEscape:!submitting.value,showClose:!submitting.value,
 }:{class:'conversion-workspace'});
@@ -302,7 +302,7 @@ watch(formSignature,scheduleResolve);
       <el-skeleton v-if="sourceLoading" :rows="1" animated/>
       <label v-else-if="sources.length" class="source-field">
        <span class="sr-only">源模型</span>
-       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" popper-class="conversion-options">
+       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options">
         <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
          <div class="conversion-option" :title="sourceOptionLabel(row)">
           <strong>{{ row.label||row.name||row.id }}</strong>
@@ -406,16 +406,11 @@ watch(formSignature,scheduleResolve);
 </template>
 
 <style scoped>
-:global(.conversion-overlay) { background:rgba(16,24,40,.44); }
-@supports (backdrop-filter:blur(3px)) {
- :global(.conversion-overlay) { backdrop-filter:blur(3px); }
-}
-:global(.el-dialog.conversion-dialog) { --el-dialog-padding-primary:0; border:1px solid var(--workspace-line); border-radius:16px; box-shadow:0 24px 72px rgba(15,23,42,.24); overflow:hidden; }
+:global(.el-dialog.conversion-dialog) { --el-dialog-padding-primary:0; border:1px solid var(--workspace-line); border-radius:var(--ui-radius-dialog); overflow:hidden; }
 :global(.el-dialog.conversion-dialog > .el-dialog__header) { padding:20px 48px 16px 24px; margin:0; border-bottom:1px solid var(--workspace-line); }
 :global(.conversion-dialog .el-dialog__headerbtn) { width:44px; height:48px; }
 :global(.el-dialog.conversion-dialog > .el-dialog__body) { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:0; }
-:global(.conversion-options.el-popper) { border-radius:10px; box-shadow:0 12px 32px rgba(15,23,42,.14); max-width:min(580px,calc(100vw - 32px)); }
-:global(.conversion-options .el-select-dropdown__item) { border-radius:6px; margin:2px 4px; height:auto; min-height:34px; line-height:1.45; padding:8px 12px; }
+:global(.conversion-options .el-select-dropdown__item) { border-radius:6px; margin:2px 0; height:auto; min-height:34px; line-height:1.45; padding:8px 12px; }
 .conversion-title,.conversion-links,.conversion-footer,.conversion-footer>div { display:flex; align-items:center; gap:12px; }
 .conversion-title h2 { font-size:20px; margin:0; font-weight:650; color:var(--workspace-ink); letter-spacing:-.015em; }
 .conversion-title p { margin:3px 0 0; font-size:12px; color:var(--workspace-muted); }

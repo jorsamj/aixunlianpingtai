@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {fixture} from './fixture';
 const vendors=Array.from({length:12},(_,i)=>({id:`vendor-${i}`,name:i===0?'瑞芯微视觉计算':`计算厂商 ${String(i).padStart(2,'0')}`,template_id:'rknn',template_name:'RKNN Toolkit2',enabled:true,implemented:true,chip_count:2,enabled_chip_count:1}));
-async function setup(page:any){
+async function setup(page:any,suffix=""){
   const requests:{method:string;url:string}[]=[];let fail=false,hold=false;
   await page.route('**/preview-fixture*',route=>route.fulfill({contentType:'text/html',body:fixture}));
   await page.route('**/api/**',async route=>{
@@ -20,7 +20,7 @@ async function setup(page:any){
     }
     return route.fulfill({json:{ok:true,item:{id:'rk3588',name:'RK3588',enabled:true,sdk_code:'rk3588',capability:{resources:[]}},revision:7,references:{check_status:'UNVERIFIED'}}});
   });
-  await page.goto('/preview-fixture?vue_catalog_preview=1');
+  await page.goto('/preview-fixture?vue_catalog_preview=1'+suffix);
   await expect(page.getByText('原有登录用户')).toBeVisible();
   return {requests,setFail:(v:boolean)=>fail=v,setHold:(v:boolean)=>hold=v};
 }
@@ -89,4 +89,68 @@ test('backend status labels survive false SDK readiness in list and resource det
     await page.getByRole('button',{name:'关闭详情'}).click();
   }
   await expect(list.getByText('future_backend_status',{exact:true})).toBeVisible();
+});
+
+test('Catalog opt-in controls share the teleported theme and keep focus on dismissal',async({page})=>{
+  await setup(page,'&ux_controls_preview=1');
+  await page.getByRole('button',{name:'只读预览',exact:true}).click();
+  const panel=page.getByRole('region',{name:'控件预览'});
+  await expect(panel).toBeVisible();
+  const select=page.getByRole('combobox',{name:'搜索并多选',exact:true});
+  const options=page.getByRole('listbox',{name:'搜索并多选',exact:true});
+  const screenshots=process.env.MC_UX_CONTROLS_EVIDENCE;
+  const scene=async (name:string,width:number,height:number)=>{
+    if(screenshots)await page.screenshot({path:`${screenshots}/${name}-${width}x${height}.png`,animations:'disabled'});
+  };
+  for(const [width,height] of (screenshots?[[1280,720],[1440,900],[1920,1080]]:[[1280,720]])){
+    await page.setViewportSize({width,height});
+    await panel.locator('.el-select__wrapper').filter({has:select}).click();
+    await expect(options.getByRole('option',{name:/已归档测试集/})).toBeDisabled();
+    await expect(options.getByRole('option',{name:/低照度巡检/})).toBeVisible();
+    await scene('catalog-multiselect',width,height);
+    const query=width===1280?'密集目标':width===1440?'室外交通流量':'低照度巡检';
+    await select.fill(query);
+    await options.getByRole('option',{name:new RegExp(query)}).click();
+    await expect(select).toHaveAttribute('aria-expanded','true');
+    await expect(options.getByRole('option',{name:new RegExp(query)})).toHaveAttribute('aria-selected','true');
+    await select.press('Escape');
+    await expect(select).toHaveValue('');
+    await expect(select).toHaveAttribute('aria-expanded','true');
+    await select.press('Escape');
+    await expect(options).toBeHidden();
+    const calendar=panel.getByLabel('日期',{exact:true});
+    await calendar.click();
+    await expect(page.locator('.el-picker-panel:visible')).toBeVisible();
+    await expect.poll(async()=>Math.round((await page.locator('.el-picker-panel:visible').boundingBox())?.width||0)).toBeGreaterThan(280);
+    await scene('catalog-date-panel',width,height);
+    await calendar.press('Escape');
+    await expect(page.locator('.el-picker-panel:visible')).toHaveCount(0);
+    const opener=panel.getByRole('button',{name:'打开对话框'});
+    await opener.click();
+    const dialog=page.getByRole('dialog',{name:'示例对话框'});
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate(el=>({outer:!el.closest('.catalog-preview'),brand:getComputedStyle(el).getPropertyValue('--el-color-primary').trim()}))).toEqual({outer:true,brand:'#2563eb'});
+    await scene('catalog-dialog',width,height);
+    await dialog.getByRole('button',{name:'取消'}).click();
+    await expect(opener).toBeFocused();
+    const openDrawer=panel.getByRole('button',{name:'打开抽屉'});
+    await openDrawer.click();
+    const drawer=page.getByRole('dialog',{name:'示例抽屉'});
+    await expect(drawer).toBeVisible();
+    await scene('catalog-drawer',width,height);
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(openDrawer).toBeFocused();
+  }
+  await panel.getByRole('button',{name:'更多操作'}).click();
+  const menuItem=page.getByRole('menuitem',{name:'示例操作'});
+  await expect(menuItem).toBeVisible();
+  await menuItem.press('Enter');
+  await expect(menuItem).toBeHidden();
+  await panel.getByRole('button',{name:'悬停提示'}).hover();
+  await expect(page.getByRole('tooltip',{name:'控件提示'})).toBeVisible();
+  await panel.getByRole('button',{name:'查看说明'}).click();
+  await expect(page.getByText('这是一段本地示例说明。')).toBeVisible();
+  await panel.getByRole('tab',{name:'状态'}).click();
+  await expect(panel.getByRole('alert')).toContainText('示例错误状态');
 });

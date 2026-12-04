@@ -424,7 +424,13 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  // Element Plus clears a populated filter before Escape dismisses the list.
  await expect(combo('源模型')).toHaveValue('');
  await expect(combo('源模型')).toHaveAttribute('aria-expanded','true');
- await expect(options('源模型').getByRole('option',{name:/版本 V1/})).toBeVisible();
+ const visibleSource=options('源模型').getByRole('option',{name:/版本 V1/});
+ await expect(visibleSource).toBeVisible();
+ await expect.poll(()=>visibleSource.evaluate(option=>{
+  const menu=option.closest('.el-popper')?.getBoundingClientRect();
+  const item=option.getBoundingClientRect();
+  return !!menu&&item.left>=menu.left-1&&item.right<=menu.right+1;
+ })).toBe(true);
  await closeSelect('源模型');
  await expect(dialog).toBeVisible();
  await expect(combo('源模型')).toBeFocused();
