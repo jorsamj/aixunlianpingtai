@@ -342,3 +342,198 @@ def test_positive_extra_members_receive_the_same_history_precheck(tmp_path):
                                                   "request_id": str(uuid4())})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["count"] == 3
+
+
+def _freeze(client, payload):
+    return _post(client, "/selection-reference", {**payload, "request_id": str(uuid4())})
+
+
+def _derived(client, data_dir, payload, parent_ref, excluded):
+    revisions, _context = _revisions(data_dir, payload)
+    return _post(client, "/selection-derive", {
+        **payload, "parent_ref": parent_ref, "excluded_image_ids": excluded,
+        "expected_revisions": revisions, "confirm": True, "request_id": str(uuid4()),
+    })
+
+
+def test_multi_source_train_combines_three_frozen_references(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    project = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                               "negative_pool_scope": "project"})
+    algorithm = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                                 "negative_pool_scope": "algorithm"})
+    assert ordinary.json()["count"] == 2
+    assert project.json()["count"] == 3
+    assert algorithm.json()["count"] == 2
+    refs = [
+        {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"]},
+        {"kind": "project", "selection_ref": project.json()["selection_ref"]},
+        {"kind": "algorithm", "selection_ref": algorithm.json()["selection_ref"]},
+    ]
+    payload = {**BASE, "role": "train", "source_refs": refs}
+    revisions, _context = _revisions(data_dir, payload)
+    request_id = str(uuid4())
+    combined = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": request_id})
+    assert combined.status_code == 200, combined.text
+    body = combined.json()
+    assert body["count"] == 5
+    assert body["requested_count"] == 7
+    assert body["deduplicated_count"] == 2
+    assert {row["kind"] for row in body["sources"]} == {"ordinary", "project", "algorithm"}
+    context = selection_context(data_dir, "p1", payload, "train")
+    members = set(read_selection(data_dir, body["selection_ref"], context))
+    assert members == {"m0000", "m0001", "m0004", "m0005", "m0008"}
+
+    replay = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": request_id})
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == body
+    other = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert other.status_code == 200, other.text
+    assert set(read_selection(data_dir, other.json()["selection_ref"], context)) == members
+
+
+def test_multi_source_test_combines_with_train_scope_and_rejects_foreign_sources(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    train_ref = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    test_ordinary = _freeze(client, {**BASE, "role": "test", "query": "test"})
+    project = _freeze(client, {**BASE, "role": "test", "negative_pool_only": True,
+                               "negative_pool_scope": "project"})
+    assert test_ordinary.json()["count"] == 2
+    assert project.json()["count"] == 3
+    payload = {**BASE, "role": "test",
+               "source_refs": [
+                   {"kind": "ordinary", "selection_ref": test_ordinary.json()["selection_ref"]},
+                   {"kind": "project", "selection_ref": project.json()["selection_ref"]},
+               ],
+               "train_selection_ref": train_ref.json()["selection_ref"]}
+    revisions, _context = _revisions(data_dir, payload, "test")
+    combined = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert combined.status_code == 200, combined.text
+    assert combined.json()["count"] == 5
+    context = selection_context(data_dir, "p1", payload, "test")
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {
+        "m0002", "m0003", "m0004", "m0005", "m0008"}
+
+    conflict_test = _freeze(client, {**BASE, "role": "test", "query": "train"})
+    conflict_payload = {**BASE, "role": "train",
+                        "source_refs": [{"kind": "ordinary",
+                                         "selection_ref": train_ref.json()["selection_ref"]}],
+                        "test_selection_ref": conflict_test.json()["selection_ref"]}
+    revisions, _context = _revisions(data_dir, conflict_payload)
+    rejected = _post(client, "/selection-union", {
+        **conflict_payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+    assert "不能重叠" in rejected.json()["detail"]
+
+    foreign = _freeze(client, {**BASE, "algorithm_asset_id": "a2", "role": "train",
+                               "negative_pool_only": True,
+                               "negative_pool_scope": "algorithm"})
+    assert foreign.status_code == 200, foreign.text
+    assert foreign.json()["count"] == 1
+    foreign_payload = {**BASE, "role": "train",
+                       "source_refs": [{"kind": "algorithm",
+                                        "selection_ref": foreign.json()["selection_ref"]}]}
+    revisions, _context = _revisions(data_dir, foreign_payload)
+    assert _post(client, "/selection-union", {
+        **foreign_payload, "expected_revisions": revisions,
+        "request_id": str(uuid4())}).status_code == 422
+
+
+def test_multi_source_derived_references_preserve_per_source_exclusions(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary_scope = {**BASE, "role": "train", "query": "train"}
+    ordinary = _freeze(client, ordinary_scope)
+    project_scope = {**BASE, "role": "train", "negative_pool_only": True,
+                     "negative_pool_scope": "project"}
+    project = _freeze(client, project_scope)
+    algorithm_scope = {**BASE, "role": "train", "negative_pool_only": True,
+                       "negative_pool_scope": "algorithm"}
+    algorithm = _freeze(client, algorithm_scope)
+
+    ordinary_child = _derived(client, data_dir, ordinary_scope,
+                              ordinary.json()["selection_ref"], ["m0000"])
+    project_child = _derived(client, data_dir, project_scope,
+                             project.json()["selection_ref"], ["m0005"])
+    algorithm_child = _derived(client, data_dir, algorithm_scope,
+                               algorithm.json()["selection_ref"], ["m0008"])
+    assert ordinary_child.json()["count"] == 1
+    assert project_child.json()["count"] == 2
+    assert algorithm_child.json()["count"] == 1
+
+    refs = [
+        {"kind": "ordinary", "selection_ref": ordinary_child.json()["selection_ref"]},
+        {"kind": "project", "selection_ref": project_child.json()["selection_ref"]},
+        {"kind": "algorithm", "selection_ref": algorithm_child.json()["selection_ref"]},
+    ]
+    payload = {**BASE, "role": "train", "source_refs": refs}
+    revisions, _context = _revisions(data_dir, payload)
+    request_id = str(uuid4())
+    combined = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": request_id})
+    assert combined.status_code == 200, combined.text
+    body = combined.json()
+    assert body["count"] == 3
+    assert body["requested_count"] == 4
+    assert body["deduplicated_count"] == 1
+    context = selection_context(data_dir, "p1", payload, "train")
+    assert set(read_selection(data_dir, body["selection_ref"], context)) == {
+        "m0001", "m0004", "m0008"}
+    replay = _post(client, "/selection-union", {
+        **payload, "expected_revisions": revisions, "request_id": request_id})
+    assert replay.json() == body
+
+
+def test_multi_source_rejects_source_identity_and_formal_negative_mismatches(tmp_path):
+    from platform_core.training_selection_reference import freeze_selection
+    from platform_core.zip_fixed_training import MODE
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    ordinary = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    project = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
+                               "negative_pool_scope": "project"})
+
+    def combine(refs):
+        payload = {**BASE, "role": "train", "source_refs": refs}
+        revisions, _context = _revisions(data_dir, payload)
+        return _post(client, "/selection-union", {
+            **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+
+    assert combine([{"kind": "project",
+                     "selection_ref": ordinary.json()["selection_ref"]}]).status_code == 422
+    assert combine([{"kind": "ordinary",
+                     "selection_ref": project.json()["selection_ref"]}]).status_code == 422
+    assert combine([{"kind": "algorithm",
+                     "selection_ref": project.json()["selection_ref"]}]).status_code == 422
+    assert combine([{"kind": "ordinary",
+                     "selection_ref": ordinary.json()["selection_ref"]},
+                    {"kind": "ordinary",
+                     "selection_ref": ordinary.json()["selection_ref"]}]).status_code == 422
+
+    _revisions_value, context = _revisions(data_dir, {**BASE, "role": "train"})
+    legacy = freeze_selection(
+        data_dir, context, ["m0004"], request_id=str(uuid4()),
+        request_scope=json.dumps({"negative_pool_only": True,
+                                  "sample_role": "confirmed_negative"}))
+    assert combine([{"kind": "algorithm",
+                     "selection_ref": legacy["selection_ref"]}]).status_code == 200
+    assert combine([{"kind": "project",
+                     "selection_ref": legacy["selection_ref"]}]).status_code == 422
+
+    pending = freeze_selection(
+        data_dir, context, ["m0007"], request_id=str(uuid4()),
+        request_scope=json.dumps({"negative_pool_only": True,
+                                  "negative_pool_scope": "algorithm",
+                                  "sample_role": "confirmed_negative"}))
+    assert combine([{"kind": "algorithm",
+                     "selection_ref": pending["selection_ref"]}]).status_code == 422
+
+    fixed = freeze_selection(
+        data_dir, context, ["m0000"], request_id=str(uuid4()),
+        request_scope=json.dumps({"sample_role": MODE}))
+    assert combine([{"kind": "ordinary",
+                     "selection_ref": fixed["selection_ref"]}]).status_code == 422

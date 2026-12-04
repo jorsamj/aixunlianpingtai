@@ -2521,6 +2521,100 @@ def training_material_picker_router(
                 expected = payload['expected_revisions']
                 if not isinstance(expected, dict) or [str(expected.get(key)) for key in revision_keys] != before['revisions']:
                     raise HTTPException(409, '素材证据已变化，请重新选择')
+            source_refs = payload.get('source_refs')
+            if source_refs is not None:
+                # Bounded multi-source combination: one independently frozen
+                # reference per declared source, merged and deduplicated by the
+                # same immutable selection owner.
+                from .training_selection_reference import selection_request_scope
+                if not isinstance(source_refs, list) or not 1 <= len(source_refs) <= 3:
+                    raise ValueError('多来源组合需要 1 到 3 个冻结引用')
+                legacy_fields = ('positive_ref', 'negative_ref', 'positive_ids',
+                                 'negative_ids', 'positive_extra_ids')
+                if any(payload.get(field) for field in legacy_fields):
+                    raise ValueError('多来源组合不能与旧版单引用字段混用')
+                labels = list(payload.get('train_labels') or [])
+                resolved, members, seen = [], [], set()
+                for item in source_refs:
+                    if not isinstance(item, dict):
+                        raise ValueError('多来源引用格式无效')
+                    kind = str(item.get('kind') or '')
+                    ref = str(item.get('selection_ref') or '')
+                    if kind not in {'ordinary', 'project', 'algorithm'} or not ref:
+                        raise ValueError('多来源引用需要明确的普通/项目池/算法池来源')
+                    if kind in seen:
+                        raise ValueError('同一来源只能冻结一次')
+                    seen.add(kind)
+                    scope = selection_request_scope(data_dir(), ref)
+                    if kind == 'ordinary':
+                        if scope.get('negative_pool_only') or scope.get('sample_role'):
+                            raise ValueError('普通素材引用与声明的来源不一致')
+                        ids = read_selection(data_dir(), ref, before, required_scope={'sample_role': ''})
+                    else:
+                        if not scope.get('negative_pool_only'):
+                            raise ValueError('负样本池引用与声明的来源不一致')
+                        declared = str(scope.get('negative_pool_scope') or '')
+                        if declared and declared != kind:
+                            raise ValueError('负样本池引用来源与本次组合不一致')
+                        if not declared and kind != 'algorithm':
+                            raise ValueError('旧版负样本引用仅可按算法负样本池来源使用')
+                        if not labels:
+                            raise ValueError('负样本池来源组合需要明确的训练标签范围')
+                        required = {'negative_pool_only': True, 'sample_role': 'confirmed_negative'}
+                        if kind == 'project':
+                            required['negative_pool_scope'] = 'project'
+                        ids = read_selection(data_dir(), ref, before, required_scope=required)
+                        contract = task_contract(project_id, payload, repository)
+                        for offset in range(0, len(ids), 2000):
+                            batch = ids[offset:offset + 2000]
+                            confirmed = _confirmed_negative_ids(repository, annotations, batch, contract)
+                            if len(confirmed) != len(batch):
+                                raise ValueError('负样本池引用含不具备正式负样本资格的素材，请重新冻结')
+                    resolved.append({'kind': kind, 'selection_ref': ref, 'count': len(ids)})
+                    members.extend(ids)
+                members = list(dict.fromkeys(members))
+                if not members:
+                    raise ValueError('组合来源没有可选素材')
+                if labels:
+                    task_contract(project_id, payload, repository)
+                test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
+                test_ref = str(payload.get('test_selection_ref') or '')
+                train_ids = _normalize_selection_ids(payload.get('train_image_ids') or [])
+                train_ref = str(payload.get('train_selection_ref') or '')
+                if role == 'train':
+                    if test_ids and test_ref:
+                        raise ValueError('独立 Test 范围不能同时使用冻结引用与显式 ID')
+                    if test_ref:
+                        test_ids = read_selection(data_dir(), test_ref,
+                                                   selection_context(data_dir(), project_id, payload, 'test'))
+                    if set(test_ids).intersection(members):
+                        raise ValueError('独立 Test 与训练素材不能重叠')
+                else:
+                    if test_ids or test_ref:
+                        raise ValueError('独立 Test 组合不需要额外的 Test 范围')
+                    if train_ref:
+                        train_ids = read_selection(data_dir(), train_ref,
+                                                   selection_context(data_dir(), project_id, payload, 'train'))
+                    if not train_ids and not train_ref:
+                        raise ValueError('独立 Test 组合需要 Train 范围用于真实成员冲突校验')
+                    if set(train_ids).intersection(members):
+                        raise ValueError('独立 Test 与训练素材不能重叠')
+                multi_scope = json.dumps({
+                    'kind': f'{role}_multi_union', 'role': role,
+                    'source_refs': sorted(resolved, key=lambda row: row['kind']),
+                    'sample_role': 'confirmed_negative_union' if any(row['kind'] != 'ordinary' for row in resolved) else '',
+                    'test_image_ids': sorted(test_ids) if role == 'train' else [],
+                    'test_selection_ref': test_ref if role == 'train' else '',
+                    'train_selection_ref': train_ref if role == 'test' else '',
+                    'train_image_ids': sorted(train_ids) if role == 'test' and not train_ref else [],
+                }, sort_keys=True)
+                receipt = freeze_selection(data_dir(), before, members,
+                                           request_id=payload.get('request_id'), request_scope=multi_scope)
+                if selection_context(data_dir(), project_id, payload, role) != before:
+                    raise ValueError('素材证据已变化，请重新选择')
+                requested = sum(row['count'] for row in resolved)
+                return {**receipt, 'sources': resolved, 'requested_count': requested,
+                        'deduplicated_count': requested - receipt['count']}
             positive = _normalize_selection_ids(payload.get('positive_ids') or [])
             positive_extra = _normalize_selection_ids(payload.get('positive_extra_ids') or [])
             negatives = _normalize_selection_ids(payload.get('negative_ids') or [])

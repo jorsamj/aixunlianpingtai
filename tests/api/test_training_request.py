@@ -3338,6 +3338,152 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     assert train_members.isdisjoint(split['test_image_ids'])
 
 
+def test_sel03_multi_source_union_references_reach_real_prepare(
+    client, seeded_project, monkeypatch, tmp_path,
+):
+    """Independently frozen ordinary and pool sources are combined and consumed."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    from platform_core.training_selection_reference import selection_context
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3').mark_coverage(
+        project_id, request['algorithm_asset_id'], complete=True)
+
+    def upload_negative(name: str, color: tuple[int, int, int]) -> dict:
+        image = client.post(
+            f'/api/projects/{project_id}/images',
+            files=[('files', (name, _image_bytes(color), 'image/jpeg'))],
+            data={'dataset_id': 'default'},
+        ).json()['uploaded'][0]
+        store = platform.material_store(project_id)
+        open_annotation_repository(store.project_path).upsert(
+            image['id'], boxes=[], annotation_state='confirmed_empty', annotation_scope=['fire'])
+        store.patch({image['id']: {'processing_status': 'processed'}})
+        return image
+
+    train_negative = upload_negative('sel03-bg-train.jpg', (9, 99, 33))
+    test_negative = upload_negative('sel03-bg-test.jpg', (99, 9, 33))
+    extra_train = [
+        _upload_training_ready(client, project_id, 'sel03-train-a.jpg', (30, 130, 70)),
+        _upload_training_ready(client, project_id, 'sel03-train-b.jpg', (40, 140, 80)),
+    ]
+    pool = open_negative_pool(platform.material_store(project_id))
+    pool.members([train_negative['id'], test_negative['id']], action='add',
+                 algorithm_id=request['algorithm_asset_id'], require_empty_gt=True)
+
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    base = {**request, 'train_labels': ['fire'], 'history_policy': 'include_history'}
+
+    def freeze(payload):
+        return client.post(endpoint + '/selection-reference',
+                           json={**payload, 'request_id': str(uuid4())})
+
+    train_ordinary = freeze({**base, 'role': 'train', 'query': 'sel03-train'})
+    assert train_ordinary.status_code == 200, train_ordinary.text
+    assert train_ordinary.json()['count'] == 2
+    train_pool = freeze({**base, 'role': 'train', 'negative_pool_only': True,
+                         'negative_pool_scope': 'algorithm'})
+    assert train_pool.status_code == 200, train_pool.text
+    assert train_pool.json()['count'] == 2
+    train_context = selection_context(platform.DATA_DIR, project_id,
+                                      {**base, 'role': 'train',
+                                       'negative_pool_only': True,
+                                       'negative_pool_scope': 'algorithm'}, 'train')
+    keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+            'negative_pool_revision', 'negative_confirmation_revision')
+    train_child = client.post(endpoint + '/selection-derive', json={
+        **base, 'role': 'train', 'negative_pool_only': True,
+        'negative_pool_scope': 'algorithm',
+        'parent_ref': train_pool.json()['selection_ref'],
+        'excluded_image_ids': [test_negative['id']],
+        'expected_revisions': dict(zip(keys, train_context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert train_child.status_code == 200, train_child.text
+    assert train_child.json()['count'] == 1
+    train_union = client.post(endpoint + '/selection-union', json={
+        **base, 'role': 'train',
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': train_ordinary.json()['selection_ref']},
+            {'kind': 'algorithm', 'selection_ref': train_child.json()['selection_ref']},
+        ],
+        'request_id': str(uuid4()),
+    })
+    assert train_union.status_code == 200, train_union.text
+
+    test_ordinary = freeze({**base, 'role': 'test', 'query': 'idempotent-test'})
+    assert test_ordinary.status_code == 200, test_ordinary.text
+    test_pool = freeze({**base, 'role': 'test', 'negative_pool_only': True,
+                        'negative_pool_scope': 'project'})
+    assert test_pool.status_code == 200, test_pool.text
+    # The shared project pool also contains the Train negative; the Test source
+    # excludes it explicitly, proving per-source exclusion before combination.
+    test_context = selection_context(platform.DATA_DIR, project_id,
+                                     {**base, 'role': 'test',
+                                      'negative_pool_only': True,
+                                      'negative_pool_scope': 'project'}, 'test')
+    test_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+                 'negative_pool_revision', 'negative_confirmation_revision')
+    test_child = client.post(endpoint + '/selection-derive', json={
+        **base, 'role': 'test', 'negative_pool_only': True,
+        'negative_pool_scope': 'project',
+        'parent_ref': test_pool.json()['selection_ref'],
+        'excluded_image_ids': [train_negative['id']],
+        'expected_revisions': dict(zip(test_keys, test_context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert test_child.status_code == 200, test_child.text
+    test_union_payload = {key: value for key, value in base.items()
+                          if key not in {'test_image_ids', 'test_selection_ref'}}
+    test_union = client.post(endpoint + '/selection-union', json={
+        **test_union_payload, 'role': 'test',
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': test_ordinary.json()['selection_ref']},
+            {'kind': 'project', 'selection_ref': test_child.json()['selection_ref']},
+        ],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'request_id': str(uuid4()),
+    })
+    assert test_union.status_code == 200, test_union.text
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'history_policy': 'include_history', 'train_image_ids': [],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_union.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel03-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED', repository.get(prepare_id).error
+    payload = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    assert payload['train_selection_ref'] == train_union.json()['selection_ref']
+    assert payload['test_selection_ref'] == test_union.json()['selection_ref']
+    frozen = artifacts.read_json(parent_id, payload['input_freeze_ref'])
+    split = frozen['split']
+    train_members = set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
+    assert train_members == {extra_train[0]['id'], extra_train[1]['id'],
+                             train_negative['id']}
+    assert set(split['test_image_ids']) == {request['test_image_ids'][0], test_negative['id']}
+    assert train_members.isdisjoint(split['test_image_ids'])
+
 def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
     client, seeded_project, monkeypatch, tmp_path,
 ):
