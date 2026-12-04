@@ -55,8 +55,32 @@
 ## UI-3B 训练与独立 Test 选材（2026-12-04）
 
 - **发现差异**。Vue 选材保留跨页选择和服务端冻结，增加页范围、历史证据与禁入说明，并保留指定项目、算法的完整选材入口。参考 UI/UX Pro Max 的批量操作检索、PatternFly 表单和 Element Plus 选择器。训练与 Test 角色及现有选材权威合同保持独立。
-- **发现差异**。Vue 冻结筛选后禁用逐项勾选；Legacy 旧渲染器改变逐项选择时解除原引用并清空，而 Vue 呈现器同样不支持从冻结集合减去成员。现有 picker API 的 membership 只读，selection-union 仅接受 Train，独立 Test 使用显式 ID；当前负样本筛选没有让 Train、Test 各自明确选择公共池与算法池的完整合同。保留完整选材入口。
+- **发现差异**。Vue 冻结筛选后禁用逐项勾选；Legacy 旧渲染器改变逐项选择时解除原引用并清空，而 Vue 呈现器同样不支持从冻结集合减去成员。现有 picker API 的 membership 只读，selection-union 仅接受 Train，Vue 普通独立 Test 选材使用显式 ID；当前负样本筛选没有让 Train、Test 各自明确选择公共池与算法池的完整合同。保留完整选材入口。
 - **尚未核实**。全部正式评测和负样本池入口一致性仍待验证。最小后续方案是在现有选材 Owner 内按项目、算法、角色、父引用和 Revision 派生新的不可变引用，提交前复核排除项与归属并明确池范围。需要确保 Test 引用在重叠校验及训练准备各环节得到权威校验。P0 合同未改。已有定向覆盖相同/衍生内容、反向 Test 隔离、历史未知及分页过滤。
+
+### SEL-01 / SEL-02 / SEL-03 后续专项最小方案
+
+本节为只读审计后的实施建议。接口、状态及生产归属保持现状，实际开发须另行确认。
+
+| 编号 | 实际缺口 | 建议变更与边界 |
+|---|---|---|
+| SEL-01 冻结后逐项排除 | picker 的 selection-membership 只查询成员，selection-reference 按当前筛选创建引用。selection-union 可补选部分正样本，没有从父引用减去成员的入口。Legacy 和 Vue 均未证明支持保留父引用后排除。 | 在现有 picker Owner 增加有界派生入口。请求携带父引用、明确排除 ID、预期五组 Revision 及 UUID4。权限校验后按现有 selection_context 核对项目、算法、角色、基础版本、训练框架、策略及标签合同。每个排除 ID 必须是当前父引用成员，拒绝全排除、超限、跨项目、角色串用和过期/损坏引用。服务端按父清单减集生成子引用，记录父摘要及规范化排除摘要、子成员数和内容摘要。保持父引用与已提交任务不可变；刷新后恢复同一子引用及回执。 |
+| SEL-02 Train/Test 分别使用两类负样本池 | _pool_filters 在存在算法 ID 时应用该算法的池谓词。单个 negative_pool_only 选择无法表达每个角色分别选择两个池；selection-union 只接受 Train，重叠检查目前接收显式 Test ID。训练提交已能读取 train_selection_ref 和 test_selection_ref。 | 在原筛选及冻结合同内区分项目公共池、目标算法池和普通素材，以来源权限与资格校验后的同角色引用为组合输入。池及分类必须匹配项目、算法和各自来源，沿用既有负样本确认回执、标签与正式 GT 判定。服务端按素材身份去重并拒绝同角色冲突。Train 与 Test 分别冻结，提交前对两者核对成员、内容和不可拆来源组，继续使用既有 overlap、血缘及准入 Owner。 |
+| SEL-03 全入口历史验收 | 已有同内容、衍生素材、反向 Test 隔离和历史未知的定向覆盖，尚未完成所有正式 Test、独立评测和 Benchmark 入口的端到端验证。 | 沿 TrainingMaterialUsage、训练准备及正式评测准入和 Benchmark 快照 Owner 逐路验证。切换版本、修改标签或池归属、重传相同内容、回退和清理任务/模型均不能解除已经发生的同算法训练暴露。验证祖先权重血缘、活动保留、未知/缺失索引及正式 GT。 |
+
+**权威链路与并发。** 选材查询由 training_material_picker_api 负责。清单写入、摘要及作用域由 training_selection_reference 负责。派生继续使用原引用配额、文件锁、原子发布和 UUID4 回执，相同请求与规范化范围返回同一结果，变更范围或 Revision 按现有错误合同拒绝。冻结前后复核素材、标注、训练使用、负样本池及任务负样本确认的 Revision，成员数相同而成员或证据变化也不得复用预检。训练创建服务解析对应角色引用并锁定实际 ID；TRAINING_PREPARE 在现有 validate_payload_references 复核角色上下文、Revision、摘要和冻结成员，再由原准入逻辑对真实输入核验。前端只保留引用、摘要及有界排除，不保存整库或以客户端计数代替成员证据。
+
+**存储边界。** SQLite 继续承担生产权威与不可变清单写入。PostgreSQL 仅在已支持的读取投影或隔离 Provider 下验证项目/角色/池筛选、资格事实、Revision 失配处理与 SQLite 一致；不切换生产读取或写入 Owner，投影滞后不得授予资格或放行权威提交。
+
+现有隔离证据可复用训练选材单测和 PG 对照测试。test_selection_reference_api_matches_sqlite_and_postgres 检查筛选冻结的候选一致性；test_frozen_selection_reference_matches_the_business_set 用预先筛出的集合冻结，未覆盖派生排除接口。两项均见 tests/integration/test_u3_picker_business_postgres.py。
+
+**最小测试矩阵。**
+
+| 验证层 | 必测场景 |
+|---|---|
+| 派生 API 与清单 | 8 张排除 1 张得到准确 7 张；检查父清单及已提交任务不变。覆盖非成员、全排除、同数量换成员、过期/损坏、越权及错误角色。相同请求并发、重放恢复和变更参数冲突保留原幂等合同。 |
+| 选材与准备 | 两个角色各自验证普通素材、公共池、算法池及合法合并，覆盖跨页排除、刷新恢复、池分类跨项目/算法、未确认负样本、正负重叠及新 Revision。验证 TRAINING_PREPARE 消费准确成员，拒绝陈旧引用及 Train/Test 重叠。 |
+| 正式准入 | Vue、Legacy、直接 API 的显式、筛选冻结、随机 Test、固定 ZIP Test、历史基准复用、正式独立评测和 Benchmark。覆盖正负训练暴露、同算法跨版本、重传与衍生、继承血缘、删除/回退、并发保留、历史未知及合法对照。隔离验证 SQLite；适用 PostgreSQL 读取及 Provider 合同交既有 CI。 |
 
 ## UI-3A 训练创建（2026-12-04）
 
