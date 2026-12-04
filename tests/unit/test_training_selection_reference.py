@@ -1,6 +1,49 @@
 import pytest
 from platform_core.training_selection_reference import freeze_selection,read_selection
 
+
+def test_distinct_requests_cannot_admit_against_the_same_quota_snapshot(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from uuid import uuid4
+    from platform_core import training_selection_reference as refs
+
+    monkeypatch.setenv('MC_TRAIN_SELECTION_MAX_REFERENCES', '1')
+    first_counted, second_started, second_counted = Event(), Event(), Event()
+    count_quota = refs._draft_quota_count
+
+    def pause_first_after_count(*args, **kwargs):
+        count = count_quota(*args, **kwargs)
+        if first_counted.is_set():
+            second_counted.set()
+        else:
+            first_counted.set()
+            assert second_started.wait(5)
+            second_counted.wait(1)
+        return count
+
+    monkeypatch.setattr(refs, '_draft_quota_count', pause_first_after_count)
+
+    def freeze(member):
+        if member == 'second':
+            second_started.set()
+        return freeze_selection(tmp_path, {'project_id': 'p'}, [member], request_id=str(uuid4()))
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(freeze, 'first')
+        assert first_counted.wait(5)
+        second = executor.submit(freeze, 'second')
+        outcomes = []
+        for attempt in (first, second):
+            try:
+                outcomes.append(attempt.result())
+            except ValueError as error:
+                assert '配额' in str(error)
+    assert len(outcomes) == 1
+    root = tmp_path / 'task_runtime' / 'artifacts'
+    assert len(list(root.glob('trainselection_*'))) == 1
+    assert count_quota(tmp_path, root, 'p') == 1
+
 def test_large_selection_is_server_only_and_bound_to_identity(tmp_path):
     context={'project_id':'p','algorithm_id':'a','role':'train','history_policy':'include_history','revisions':[1,2,3,4,5],'contract':'x'}
     receipt=freeze_selection(tmp_path,context,(str(i) for i in range(50001)))

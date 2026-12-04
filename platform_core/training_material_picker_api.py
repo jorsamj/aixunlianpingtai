@@ -2338,15 +2338,12 @@ def training_material_picker_router(
                         if facts['eligible_count'] != len(batch):
                             raise ValueError('派生范围含不符合独立 Test 资格的素材')
                         yield from batch
-                check_revision()
-
             parent_ref = payload.get('parent_ref')
             receipt = derive_selection(
                 root, parent_ref, before, payload.get('excluded_image_ids'),
                 request_id=payload.get('request_id'), required_scope=payload.get('required_scope'),
-                prepare_members=prepare_members,
+                prepare_members=prepare_members, before_publish=check_revision,
             )
-            check_revision()
             return {**receipt, 'parent_ref': parent_ref, 'role': role,
                     'history_policy': before['history_policy']}
         except (ValueError, TypeError) as error:

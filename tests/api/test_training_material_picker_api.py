@@ -1568,6 +1568,83 @@ def test_sel01a_derives_and_restores_original_range(sel01a_picker, monkeypatch):
     assert stale.status_code == 409, stale.text
 
 
+def test_sel01a_replays_live_child_after_parent_expires(sel01a_picker, monkeypatch):
+    from uuid import uuid4
+    from platform_core import training_selection_reference as refs
+
+    client, data, _ = sel01a_picker
+    now = [refs.time.time()]
+    monkeypatch.setattr(refs.time, 'time', lambda: now[0])
+    monkeypatch.setenv('MC_TRAIN_SELECTION_DRAFT_TTL_SECONDS', '60')
+    endpoint = '/api/v62/projects/p1/training-materials'
+    payload = {'algorithm_asset_id': 'a', 'role': 'train'}
+    context = refs.selection_context(data, 'p1', payload)
+    parent = refs.freeze_selection(data, context, ['m0000', 'm0001'])['selection_ref']
+    keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+            'negative_pool_revision', 'negative_confirmation_revision')
+    packet = {**payload, 'parent_ref': parent, 'excluded_image_ids': ['m0001'],
+              'expected_revisions': dict(zip(keys, context['revisions'])),
+              'confirm': True, 'request_id': str(uuid4())}
+    now[0] += 40
+    first = client.post(endpoint + '/selection-derive', json=packet)
+    assert first.status_code == 200, first.text
+    child = first.json()['selection_ref']
+    now[0] += 30
+    with pytest.raises(ValueError, match='过期'):
+        refs.read_selection(data, parent, context)
+    refs.validate_payload_references(data, 'p1', {**payload, 'train_image_ids': ['m0000'],
+                                                 'train_selection_ref': child})
+    replay = client.post(endpoint + '/selection-derive', json=packet)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+    assert client.post(endpoint + '/selection-derive',
+                       json={**packet, 'required_scope': {'sample_role': 'positive'}}).status_code == 422
+    edit = client.post(endpoint + '/selection-derive',
+                       json={**packet, 'request_id': str(uuid4()), 'excluded_image_ids': []})
+    assert edit.status_code == 422 and '过期' in edit.text
+    assert client.post(endpoint + '/selection-derive',
+                       json={**packet, 'excluded_image_ids': []}).status_code == 422
+    now[0] += 40
+    assert client.post(endpoint + '/selection-derive', json=packet).status_code == 422
+
+
+def test_sel01a_revision_change_at_atomic_rename_fails_closed_on_consumption(sel01a_picker, monkeypatch):
+    from uuid import uuid4
+    from platform_core import training_selection_reference as refs
+
+    client, data, repository = sel01a_picker
+    endpoint = '/api/v62/projects/p1/training-materials'
+    payload = {'algorithm_asset_id': 'a', 'role': 'train'}
+    context = refs.selection_context(data, 'p1', payload)
+    parent = refs.freeze_selection(data, context, ['m0000', 'm0001'])['selection_ref']
+    keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+            'negative_pool_revision', 'negative_confirmation_revision')
+    packet = {**payload, 'parent_ref': parent, 'excluded_image_ids': ['m0001'],
+              'expected_revisions': dict(zip(keys, context['revisions'])),
+              'confirm': True, 'request_id': str(uuid4())}
+    replace = refs.os.replace
+    validated_rename = []
+
+    def change_at_publish(source, target):
+        if getattr(source, 'name', '').startswith('.selection-stage-'):
+            assert not target.exists()
+            repository.patch({'m0000': {'filename': 'revised-after-check.jpg'}})
+            validated_rename.append(target)
+        return replace(source, target)
+
+    monkeypatch.setattr(refs.os, 'replace', change_at_publish)
+    receipt = client.post(endpoint + '/selection-derive', json=packet)
+    assert receipt.status_code == 200, receipt.text
+    assert len(validated_rename) == 1
+    with pytest.raises(ValueError, match='证据已更新'):
+        refs.validate_payload_references(data, 'p1', {
+            **payload, 'train_image_ids': ['m0000'],
+            'train_selection_ref': receipt.json()['selection_ref'],
+        })
+    assert client.post(endpoint + '/selection-derive', json=packet).status_code == 409
+    assert not list(validated_rename[0].parent.parent.glob('.selection-stage-*.sqlite3*'))
+
+
 def test_sel01a_preserves_fixed_zip_scope_and_test_eligibility(sel01a_picker):
     from uuid import uuid4
     from platform_core.training_selection_reference import freeze_selection, read_selection, selection_context

@@ -4,7 +4,7 @@ The manifest is task intent, never GT or a second material authority.
 from contextlib import closing
 from pathlib import Path
 import hashlib,json,re,secrets,sqlite3,uuid,shutil,os,time
-from filelock import FileLock
+from filelock import FileLock, Timeout
 from .task_runtime.artifacts import ArtifactStore
 from .material_batches import BatchSelection
 
@@ -24,9 +24,7 @@ def _path(data_dir,reference):
     return path
 
 
-def _write_selection(data_dir,context,image_ids,reference,request_scope,derivation):
-    path=_path(data_dir,reference)
-    ArtifactStore(Path(data_dir)/'task_runtime'/'artifacts').artifact_path(reference,'selection.sqlite3')
+def _write_selection(path,context,image_ids,reference,request_scope,derivation):
     with closing(BatchSelection(path)) as manifest:
         with manifest.transaction():
             # A single prepared statement consumes this bounded generator.
@@ -120,45 +118,72 @@ def release_unpersisted_selection_claim(data_dir,reference,task_id):
         db.execute("UPDATE meta SET value=? WHERE key='training_selection'",(json.dumps(metadata,sort_keys=True),));db.commit()
 
 
-def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope='',derivation=None):
-    if request_id:
-        try:
-            identity=uuid.UUID(str(request_id))
-            if identity.version!=4:raise ValueError('request_id must be a random UUID4')
-        except (ValueError,TypeError,AttributeError) as error:raise ValueError('invalid selection request_id') from error
-        reference='trainselection_'+identity.hex
-    else:reference='trainselection_'+secrets.token_hex(16)
-    path=_path(data_dir,reference)
-    path.parent.mkdir(parents=True,exist_ok=True)
+def _request_reference(request_id):
     try:
-        with FileLock(str(path)+'.freeze.lock',timeout=5):
+        identity = uuid.UUID(str(request_id))
+        if identity.version != 4:
+            raise ValueError('request_id must be a random UUID4')
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ValueError('invalid selection request_id') from error
+    return 'trainselection_' + identity.hex
+
+
+def _clear_staged_selection(path):
+    for candidate in (path, path.with_suffix('.sqlite3-wal'), path.with_suffix('.sqlite3-shm'),
+                      path.with_suffix('.sqlite3-journal')):
+        candidate.unlink(missing_ok=True)
+
+
+def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope='',derivation=None,
+                     before_publish=None):
+    reference = _request_reference(request_id) if request_id else 'trainselection_' + secrets.token_hex(16)
+    path = _path(data_dir, reference)
+    root = path.parent.parent
+    root.mkdir(parents=True, exist_ok=True)
+    ArtifactStore(root).artifact_path(reference, 'selection.sqlite3')
+    project_id = context.get('project_id')
+    project_key = hashlib.sha256(str(project_id).encode()).hexdigest()
+    stage = root / f'.selection-stage-{project_key}.sqlite3'
+    # Acquire the project lock before the UUID bucket. Quota scanning only
+    # takes existing reference locks, without waiting. A bounded set of UUID
+    # locks prevents cross-project ID collisions without creating a directory
+    # or lock per rejected request.
+    try:
+        with (FileLock(str(root / f'.selection-quota-{project_key}.lock'), timeout=5),
+              FileLock(str(root / f'.selection-publish-{reference[-2:]}.lock'), timeout=5)):
             if path.is_file():
-                with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
-                    row=db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
-                    existing=json.loads(row[0]) if row else {}
-                if (existing.get('context')!=context or existing.get('request_scope')!=request_scope
-                        or existing.get('derivation')!=derivation):
-                    raise ValueError('素材选择请求已绑定其他范围或证据已变化')
-                ids=read_selection(data_dir,reference,context)
+                with FileLock(str(path)+'.freeze.lock', timeout=5):
+                    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+                        row=db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
+                        existing=json.loads(row[0]) if row else {}
+                    if (existing.get('context')!=context or existing.get('request_scope')!=request_scope
+                            or existing.get('derivation')!=derivation):
+                        raise ValueError('素材选择请求已绑定其他范围或证据已变化')
+                    ids = read_selection(data_dir, reference, context)
+                if before_publish is not None:
+                    before_publish()
                 return {'selection_ref':reference,'count':len(ids)}
             # Explicit bound; never delete a manifest that may back a queued task.
             quota=max(1,int(os.environ.get('MC_TRAIN_SELECTION_MAX_REFERENCES','128')))
-            if _draft_quota_count(data_dir,path.parent.parent,context.get('project_id'),stop_at=quota)>=quota:
+            _clear_staged_selection(stage)
+            if _draft_quota_count(data_dir,root,project_id,stop_at=quota)>=quota:
                 raise ValueError('服务器冻结选择数量达到配额，请先按任务产物保留策略整理')
-            if shutil.disk_usage(path.parent).free<512*1024*1024:
+            if shutil.disk_usage(root).free<512*1024*1024:
                 raise ValueError('服务器冻结选择磁盘空间不足，至少需要512MiB预留')
-            try:return _write_selection(data_dir,context,image_ids,reference,request_scope,derivation)
-            except BaseException:
-                # Only this newly generated, checked manifest; no recursive deletion.
-                for suffix in ('','-wal','-shm'):
-                    candidate=_path(data_dir,reference).with_name('selection.sqlite3'+suffix)
-                    candidate.unlink(missing_ok=True)
-                raise
-    finally:
-        if not request_id and not path.exists():
-            Path(str(path)+'.freeze.lock').unlink(missing_ok=True)
-            try:path.parent.rmdir()
-            except OSError:pass
+            try:
+                receipt = _write_selection(stage, context, image_ids, reference, request_scope, derivation)
+                if before_publish is not None:
+                    before_publish()
+                path.parent.mkdir(exist_ok=True)
+                os.replace(stage, path)
+                return receipt
+            finally:
+                _clear_staged_selection(stage)
+                if not path.exists():
+                    try:path.parent.rmdir()
+                    except OSError:pass
+    except Timeout as error:
+        raise ValueError('冻结选择正在发布，请用原请求重试') from error
 
 
 def read_selection(data_dir,reference,context,*,required_scope=None):
@@ -199,7 +224,7 @@ def _read_selection(data_dir,reference,context,*,required_scope=None):
 
 
 def derive_selection(data_dir, parent_ref, context, excluded_ids, *, request_id,
-                     required_scope=None, prepare_members):
+                     required_scope=None, prepare_members, before_publish):
     """Publish the final exclusions against the original range in one freeze.
 
     The client keeps tentative edits in memory. Omitting a previously excluded
@@ -216,7 +241,19 @@ def derive_selection(data_dir, parent_ref, context, excluded_ids, *, request_id,
     if required_scope is not None and not isinstance(required_scope, dict):
         raise ValueError('冻结引用范围必须为对象')
 
+    reference = _request_reference(request_id)
+    _path(data_dir, parent_ref)
+    excluded = set(excluded_ids)
+    evidence = {'parent_ref': parent_ref,
+                'excluded_sha256': hashlib.sha256(json.dumps(sorted(excluded)).encode()).hexdigest()}
     try:
+        if _path(data_dir, reference).is_file():
+            ids, child = _read_selection(data_dir, reference, context, required_scope=required_scope)
+            recorded = child.get('derivation')
+            if not isinstance(recorded, dict) or any(recorded.get(key) != value for key, value in evidence.items()):
+                raise ValueError('素材选择请求已绑定其他范围或证据已变化')
+            before_publish()
+            return {'selection_ref': reference, 'count': len(ids)}
         members, parent = _read_selection(data_dir, parent_ref, context, required_scope=required_scope)
     except sqlite3.DatabaseError as error:
         raise ValueError('训练素材选择清单损坏，请重新选择') from error
@@ -229,19 +266,17 @@ def derive_selection(data_dir, parent_ref, context, excluded_ids, *, request_id,
     if parent.get('derivation') is not None:
         raise ValueError('请基于原始冻结引用提交完整排除列表')
 
-    excluded = set(excluded_ids)
     matched = sum(identity in excluded for identity in members)
     if matched != len(excluded):
         raise ValueError('只能排除原冻结范围内的素材')
     if matched == len(members):
         raise ValueError('派生选择必须保留至少一张素材')
 
-    evidence = {'parent_ref': parent_ref, 'parent_sha256': parent['sha256'],
-                'excluded_sha256': hashlib.sha256(json.dumps(sorted(excluded)).encode()).hexdigest()}
+    evidence['parent_sha256'] = parent['sha256']
     return freeze_selection(
         data_dir, parent['context'],
         prepare_members(identity for identity in members if identity not in excluded),
-        request_id=request_id, request_scope=request_scope, derivation=evidence,
+        request_id=request_id, request_scope=request_scope, derivation=evidence, before_publish=before_publish,
     )
 
 
