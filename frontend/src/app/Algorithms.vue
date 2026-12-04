@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {Aim, Grid, TrendCharts} from '@element-plus/icons-vue';
-import {computed,onUnmounted,reactive,ref,watch} from 'vue';
+import {computed,defineAsyncComponent,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
 import {algorithmManagementApi,type AlgorithmForm,type AlgorithmBasic} from '../api/algorithm-management';
@@ -16,6 +16,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {request} from './http';
 import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
+const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
 onUnmounted(()=>scope.abort());
 // Reuse the existing project-scoped algorithm journal format; it is not business truth.
@@ -261,6 +262,15 @@ function setDetail(value:VersionDetail){
   detail.value=value;versionRemark.value=value.version.remark||'';
   void resolveLineageNames(value);
 }
+const conversionEntry=ref<{algorithm:string;version:string}>();
+const conversionOpen=computed(()=>Boolean(selected.value&&typeof route.query.convert_version==='string'&&route.query.convert_version));
+watch([selected,()=>route.query.convert_version],([algorithm,version])=>{
+ if(algorithm&&typeof version==='string'&&version)conversionEntry.value={algorithm,version};
+ else if(conversionEntry.value?.algorithm!==algorithm)conversionEntry.value=undefined;
+},{immediate:true});
+function closeConversion(){
+ void router.replace({query:{...route.query,convert_version:undefined}});
+}
 function versionDetail(id:string){void router.push({query:{...route.query,version:id}})}
 function versionDownload(algorithmId:string,versionId:string){
  return `/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/versions/${encodeURIComponent(versionId)}/download`;
@@ -469,7 +479,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <el-button link @click="versionDetail(row.id)">版本详情</el-button>
        <router-link :to="versionReport(selected,row.id)">训练报告</router-link>
        <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录</router-link>
-       <a :href="original(selected,'conversion',row.id)">创建转换</a>
+       <router-link :to="{query:{...route.query,convert_version:row.id}}">创建转换</router-link>
        <el-dropdown trigger="click">
         <el-button link :aria-label="`版本操作：${row.version_name||row.id}`">更多 <span aria-hidden="true">⌄</span></el-button>
         <template #dropdown><el-dropdown-menu>
@@ -537,6 +547,9 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   :project-id="projectId" v-bind="retirement" @close="closeRetirement"/>
  <AlgorithmReport v-if="reportTarget" :key="reportTarget" :project-id="projectId" :algorithm-id="reportTarget"
   :back="route.fullPath" :legacy-href="original(reportTarget,'algorithm-report')" @close="reportTarget=undefined"/>
+ <ConversionCreate v-if="conversionEntry" :key="conversionEntry.algorithm+':'+conversionEntry.version"
+  :project-id="projectId" :source-algorithm="conversionEntry.algorithm" :source-version="conversionEntry.version"
+  embedded :visible="conversionOpen" @close="closeConversion"/>
 </section></template>
 
 <style scoped>

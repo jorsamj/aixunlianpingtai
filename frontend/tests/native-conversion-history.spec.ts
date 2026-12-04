@@ -207,14 +207,14 @@ test('native conversion history reuses the pilot read-only view against the v42 
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
- await expect(page.locator('.catalog-preview h1')).toHaveText('转换记录与诊断');
+ await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toHaveText('转换记录与诊断');
  await expect(page.getByText('算法 A',{exact:true})).toBeVisible();
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toContainText('RKNN');
  await expect(page.getByText('共 1 条 · 当前版本范围',{exact:true})).toBeVisible();
  // T2-C: creation is native now; the read-only pilot list still owns the records.
  await expect(page.getByRole('button',{name:'创建版本转换',exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'原版本转换 / 验证',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
  const drawer=page.getByRole('dialog',{name:'转换任务诊断与证据'});
  await expect(drawer).toBeVisible();
@@ -222,7 +222,13 @@ test('native conversion history reuses the pilot read-only view against the v42 
  await expect(drawer).toContainText('matched');
  await expect(drawer).toContainText('model.rknn');
  await expect(drawer).toContainText('2.3.0');
- await expect(drawer.getByRole('button',{name:'原生任务详情',exact:true})).toBeVisible();
+ await drawer.getByText('源模型身份与摘要',{exact:true}).click();
+ await expect(drawer.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ if(process.env.MC_UI3E_EVIDENCE)for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+  await page.setViewportSize({width,height});
+  await page.screenshot({path:resolve(process.env.MC_UI3E_EVIDENCE,`history-drawer-${width}x${height}.png`),animations:'disabled'});
+ }
+ await expect(drawer.getByRole('button',{name:'转换任务详情',exact:true})).toBeVisible();
  await drawer.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
  await expect(drawer).toBeHidden();
  expect(writes).toEqual([]);
@@ -247,10 +253,10 @@ test('algorithm library keeps conversion creation and opens the matching version
  const nativeLink=row.getByRole('link',{name:'转换记录',exact:true});
  await expect(nativeLink).toBeVisible();
  await expect(nativeLink).toHaveAttribute('href',/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?.*algorithm_name=/);
- await expect(row.getByRole('link',{name:'创建转换',exact:true})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
+ await expect(row.getByRole('link',{name:'创建转换',exact:true})).toHaveAttribute('href',/algorithm=a&convert_version=v/);
  await nativeLink.click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?/);
- await expect(page.locator('.catalog-preview h1')).toHaveText('转换记录与诊断');
+ await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toHaveText('转换记录与诊断');
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
 });
 
@@ -303,3 +309,155 @@ test('imported external conversion pages reset to page one when the filter is su
  await expect(section).toContainText('第 1');
 });
 
+
+test('conversion selectors preserve source identity and invalidate parameters when switching formats',async({page})=>{
+ await assets(page);
+ const sourceId='version::a::v';
+ const root='/api/v39/projects/p/deploy';
+ const algorithm={id:'a',name:'设备巡检',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
+ const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
+ const resolved:Record<string,unknown>[]=[];
+ const created:Record<string,unknown>[]=[];
+ let lookups=0;
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10}});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
+  if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{
+   templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]}],
+   vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true}],
+   chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true}],
+   chip_capabilities:{rk:{allowed_precisions:['fp16','int8']}},
+  }});
+  if(path==='/api/v39/deploy/resources'){
+   expect(url.searchParams.get('detect_missing')).toBe('false');
+   return route.fulfill({json:{ok:true,items:[
+    {id:'onnx',name:'ONNX CPU 导出',kind:'onnx',status:'ready'},
+    {id:'rknn',name:'RKNN 工具链',kind:'rockchip',version:'2.3.0',status:'ready'},
+    {id:'offline',name:'RKNN 备用环境',kind:'rockchip',status:'unavailable',message:'未安装对应 SDK'},
+   ]}});
+  }
+  if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:[
+   {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
+   {id:'version::a::v2',kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V2（补充夜间低照度样本与密集目标）',framework:'Ultralytics'},
+  ]}});
+  if(path===root+'/resolve'){
+   expect(request.method()).toBe('POST');
+   const body=request.postDataJSON();
+   resolved.push(body);
+   return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:body.target==='rockchip'?['fp16','int8']:['fp32'],params:{...body.params,precision:body.params.precision??'fp32',input_width:640}}});
+  }
+  if(path.startsWith(root+'/jobs/by-request/')){
+   expect(request.method()).toBe('GET');
+   expect(decodeURIComponent(path.split('/').at(-1)!)).toBe(created[0].request_id);
+   lookups++;
+   return route.fulfill({json:{ok:true,found:false,pending:true}});
+  }
+  if(path===root+'/jobs'&&request.method()==='POST'){
+   created.push(request.postDataJSON());
+   return route.abort();
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const combo=(name:string)=>page.getByRole('combobox',{name,exact:true});
+ async function choose(field:string,option:string|RegExp){
+  await page.locator('.el-select__wrapper').filter({has:combo(field)}).click();
+  await page.getByRole('option',{name:option}).click();
+ }
+ const evidence=process.env.MC_UI3E_EVIDENCE;
+ async function capture(scene:string,opened?:string){
+  if(!evidence)return;
+  for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+   await page.setViewportSize({width,height});
+   if(opened){
+    await combo(opened).click();
+    const options=page.getByRole('listbox',{name:opened,exact:true});
+    await expect(options).toBeVisible();
+    const bounds=await options.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(width+1);
+    expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(height+1);
+   }
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+   const submitBounds=await page.getByRole('button',{name:'创建转换任务',exact:true}).boundingBox();
+   expect(submitBounds).not.toBeNull();
+   expect(submitBounds!.y+submitBounds!.height).toBeLessThanOrEqual(height);
+   const visible=await page.getByRole('button',{name:'创建转换任务',exact:true}).evaluate(el=>{
+    const rect=el.getBoundingClientRect(),hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+    return !!hit&&el.contains(hit);
+   });
+   expect(visible).toBe(true);
+   await page.screenshot({path:resolve(evidence,scene+'-'+width+'x'+height+'.png'),animations:'disabled'});
+   if(opened)await combo(opened).press('Escape');
+  }
+  await page.setViewportSize({width:1440,height:900});
+ }
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('button',{name:'设备巡检',exact:true}).click();
+ const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('link',{name:'创建转换',exact:true});
+ await launcher.click();
+ const dialog=page.getByRole('dialog',{name:'创建模型转换'});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
+ await expect(page).toHaveURL(/algorithms\?algorithm=a&convert_version=v/);
+ await expect(page.getByRole('link',{name:'完整转换工作台'})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
+ await combo('源模型').click();
+ await combo('源模型').fill('低照度');
+ await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();
+ await expect(page.getByRole('option',{name:/版本 V1/})).toHaveCount(0);
+ await combo('源模型').press('Escape');
+ await capture('source-expanded','源模型');
+ await choose('目标格式',/RKNN/);
+ await expect(combo('目标芯片')).toBeDisabled();
+ await choose('目标厂商','瑞芯微');
+ await choose('目标芯片','RK3588');
+ await combo('转换资源').click();
+ await expect(page.getByRole('option',{name:/备用环境.*未安装对应 SDK/})).toBeDisabled();
+ await combo('转换资源').press('Escape');
+ await capture('resource-expanded','转换资源');
+ await choose('转换资源',/工具链/);
+ await choose('转换精度','INT8');
+ await expect.poll(()=>resolved.at(-1)).toMatchObject({
+  source_id:sourceId,target:'rockchip',resource_id:'rknn',params:{local_vendor_id:'rv',local_chip_id:'rk',precision:'int8'},
+ });
+ await expect(dialog.getByText('配置通过',{exact:true})).toBeVisible();
+ await dialog.getByText('实际参数与技术详情',{exact:true}).click();
+ await expect(dialog.getByRole('heading',{name:'实际转换参数'})).toBeVisible();
+ await expect(dialog.getByRole('complementary',{name:'配置检查'})).toContainText('int8');
+ await capture('resolved-rknn');
+ await dialog.getByText('高级参数',{exact:true}).click();
+ await page.getByRole('textbox',{name:'输入尺寸'}).fill('31');
+ await expect(page.getByText(/尺寸必须为 32 的倍数/)).toBeVisible();
+ const submit=page.getByRole('button',{name:'创建转换任务',exact:true});
+ await expect(submit).toBeDisabled();
+ await page.getByRole('textbox',{name:'输入尺寸'}).fill('640');
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ await expect(launcher).toBeFocused();
+ await launcher.click();
+ await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveValue('640');
+ await page.getByRole('textbox',{name:'输入尺寸'}).clear();
+ await choose('目标格式',/ONNX/);
+ await expect(combo('目标芯片')).toHaveCount(0);
+ await choose('转换资源','ONNX CPU 导出');
+ await expect.poll(()=>resolved.at(-1)).toEqual({source_id:sourceId,target:'onnx',resource_id:'onnx',params:{}});
+ const confirmation=page.getByRole('checkbox',{name:/我已核对源模型/});
+ await expect(confirmation).toBeEnabled();
+ await dialog.getByText('我已核对源模型、转换资源和解析参数。',{exact:true}).click();
+ await expect(confirmation).toBeChecked();
+ await submit.click();
+ await expect(page.getByText(/转换创建结果待核验：未收到有效回执/)).toBeVisible();
+ await expect(submit).toBeDisabled();
+ expect(created).toHaveLength(1);
+ expect(created[0]).toMatchObject({source_id:sourceId,target:'onnx',resource_id:'onnx',params:{},request_id:expect.any(String)});
+ const verify=dialog.getByRole('button',{name:'核验原请求',exact:true});
+ await expect(verify).toBeVisible();
+ await capture('receipt-unknown');
+ await verify.click();
+ await expect(dialog.getByText('服务器正在准备该转换请求，请稍后继续核验。')).toBeVisible();
+ expect(lookups).toBe(1);
+ expect(created).toHaveLength(1);
+});

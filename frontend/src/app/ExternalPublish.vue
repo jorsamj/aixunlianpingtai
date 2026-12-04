@@ -215,7 +215,7 @@ const publicationFacts=computed<[string,unknown][]>(()=>{
    <div>
     <el-button @click="loadAlgorithms();loadVersions();loadStatus()">刷新</el-button>
     <el-button tag="a" :href="legacyListHref">原完整算法管理</el-button>
-    <el-button tag="a" :href="legacyDeliveryHref" type="primary">原「新畅联交付」</el-button>
+    <el-button tag="a" :href="legacyDeliveryHref" type="primary">完整新畅联交付工作台</el-button>
    </div>
   </div>
 
@@ -247,7 +247,7 @@ const publicationFacts=computed<[string,unknown][]>(()=>{
    <el-pagination v-if="versions" :current-page="versions.page" :page-size="versions.page_size" :total="versions.total" layout="prev, pager, next" @current-change="changeVersionPage"/>
   </section>
   <section v-if="versionId" class="version-panel" aria-label="外部发布只读详情" v-loading="reads.busy.publication">
-   <header><div><h2>交付状态</h2><h3>{{ selectedVersion?.version_name||versionId }} · 后端原始投影</h3></div><el-button @click="loadStatus">重新读取</el-button></header>
+   <header><div><h2>交付状态</h2><h3>{{ selectedVersion?.version_name||versionId }}</h3></div><el-button @click="loadStatus">重新读取</el-button></header>
    <el-alert v-if="reads.errors.publication" :title="reads.errors.publication" type="error" :closable="false"/>
    <template v-if="status">
     <ReadOnlyFacts :fields="statusFacts"/>
@@ -258,6 +258,7 @@ const publicationFacts=computed<[string,unknown][]>(()=>{
      <p v-for="issue in status.transport_issues||[]" :key="issue.code||issue.message">{{ issue.code||'' }} {{ safe(issue.message||issue.detail)||'未提供原因' }}</p>
     </el-alert>
     <p>已发现可交付产物：{{ (status.discovered||[]).length }} · 已映射 {{ status.mapped_artifact_count??'未提供' }} · 阻塞 {{ status.blocked_artifact_count??'未提供' }} · 关闭发布 {{ status.ignored_artifact_count??'未提供' }} · 延后转换 {{ status.deferred_conversion_count??'未提供' }}</p>
+    <el-alert v-if="pending" title="交付提交结果待核验" type="warning" :closable="false" />
     <div class="publish-actions">
       <el-button v-if="canPublish" type="primary" :loading="publishing" @click="publishVersion">{{status.publication?.status==='FAILED'||status.publication?.status==='PARTIAL'?'确认按原版本重试':'确认发布当前版本'}}</el-button>
       <el-button v-if="pending" :loading="reads.busy.publication" @click="loadStatus">核对原版本发布状态</el-button>
@@ -280,7 +281,7 @@ const publicationFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="发布准入状态（独立事实）" min-width="210"><template #default="{row}"><el-tag :type="quality(row).formal_activation_eligible===true?'success':'warning'">{{ quality(row).formal_activation_eligible===true?'可正式启用':quality(row).formal_activation_eligible===false?'不可正式启用':'未提供 · 不视为可正式启用' }}</el-tag><small>后端 formal_activation_eligible={{ quality(row).formal_activation_eligible===true?'true':quality(row).formal_activation_eligible===false?'false':'未提供' }}</small><small v-if="quality(row).code">准入码 {{ quality(row).code }}</small><small v-if="reasonsText(quality(row).reasons)">原因：{{ reasonsText(quality(row).reasons) }}</small></template></el-table-column>
      <el-table-column label="交付呈现（后端原值）" min-width="200"><template #default="{row}"><el-tag :type="presentation(row).type">{{ presentation(row).raw }}</el-tag><small>{{ presentation(row).label }}</small><small v-if="presentation(row).note">{{ presentation(row).note }}</small><small>仅附件可交付：{{ quality(row).attachment_delivery_allowed===true?'是':quality(row).attachment_delivery_allowed===false?'否':'未提供' }}</small></template></el-table-column>
     </el-table>
-    <p><small>数值质量、硬件验证、发布准入分别由后端投影原样展示，互不替代。远端对账及回退见 <a :href="legacyDeliveryHref">原「新畅联交付」</a>。</small></p>
+    <p><small>数值质量、硬件验证、发布准入分别由后端投影原样展示，互不替代。远端对账及回退见 <a :href="legacyDeliveryHref">完整新畅联交付工作台</a>。</small></p>
    </template>
   </section>
   <el-empty v-if="!algorithms&&!reads.busy.algorithms" description="暂无外部平台算法"/>

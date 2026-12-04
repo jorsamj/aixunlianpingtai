@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=path=>readFileSync(new URL('../../frontend/src/'+path,import.meta.url),'utf8');
+const conversion=source('app/ConversionCreate.vue');
 const main=source('app/main.ts'),app=source('app/App.vue'),algorithms=source('app/Algorithms.vue'),review=source('app/AiReview.vue'),navigation=source('app/navigation.ts');
 
 test('W13 native routes stay ahead of legacy/catch-all and keep every existing route name',()=>{
@@ -18,8 +19,11 @@ test('W13 native routes stay ahead of legacy/catch-all and keep every existing r
 });
 
 test('conversion create and history retain separate owner links and the existing menu names stay',()=>{
- assert.ok(algorithms.includes("original(selected,'conversion',row.id)"),'old conversion workflow link must stay');
- assert.ok(algorithms.includes('创建转换'),'old conversion label must stay');
+ assert.match(algorithms,/convert_version:row\.id/,'version identity must remain bound to the create dialog');
+ assert.match(algorithms,/:source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/);
+ assert.match(conversion,/legacyUrl\(projectId,'算法列表',algorithmId,versionId,'conversion'\)/,'the complete workbench retains project, algorithm and version identity');
+ assert.match(conversion,/:href="legacy">完整转换工作台<\/a>/);
+ assert.ok(main.includes("path:'/projects/:projectId/conversions/new'"),'standalone conversion deep link must stay');
  assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
  assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
  assert.match(review, /legacyUrl\(props\.projectId,'自动标注及清洗'\)/,'Legacy review must open in the current project');

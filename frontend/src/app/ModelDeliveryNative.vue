@@ -11,7 +11,8 @@ const props=defineProps<{projectId:string;algorithmId:string;versionId:string}>(
 const router=useRouter(),controller=new AbortController();
 const listeners=new Set<(snapshot:ModelDeliverySnapshot)=>void>();
 const state=reactive<Record<string,unknown>>({journal:undefined,projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,status:null,platformMode:'local',busy:'',error:'',message:'',uncertain:false,awaitingReadback:false,algorithmName:'',versionName:''});
-const loaded=ref(false);
+const loaded=ref(false),confirmation=ref(false);
+let confirmedStatus:unknown;
 const journalKey=`native-model-delivery:v1:${props.projectId}:${props.algorithmId}:${props.versionId}`;
 function readJournal(){
   let raw:string|null
@@ -43,9 +44,18 @@ async function load(){
   }catch(cause){if(!controller.signal.aborted)state.error=cause instanceof Error?cause.message:'读取交付状态失败'}
   finally{if(!controller.signal.aborted){state.busy='';notify()}}
 }
+function canRequestPublish(){
+  return !controller.signal.aborted&&!state.uncertain&&!state.busy&&!state.awaitingReadback&&publishSnapshot().canPublish===true;
+}
+function openConfirmation(){
+  if(!canRequestPublish())return;
+  confirmedStatus=state.status;
+  confirmation.value=true;
+}
 async function publish(){
-  if(state.uncertain||state.busy||state.awaitingReadback)return;
-  if(!window.confirm('确认按当前交付范围提交同步？提交结果未知时不会自动重试，必须先核验原发布状态。'))return;
+  if(!confirmation.value)return;
+  confirmation.value=false;
+  if(!canRequestPublish()||confirmedStatus!==state.status)return;
   try{saveJournal()}catch(cause){state.error=cause instanceof Error?cause.message:'交付恢复记录不可用';state.uncertain=true;notify();return}
   state.busy='publishing';state.error='';state.awaitingReadback=true;notify();
   try{
@@ -66,7 +76,7 @@ const bridge:ModelDeliveryContext={
   subscribe(listener){listeners.add(listener);listener(publishSnapshot());return()=>{listeners.delete(listener)}},
   actions:{
     refresh:load,
-    publish,
+    publish:openConfirmation,
     close:()=>router.push({name:'algorithms',params:{projectId:props.projectId}}),
     legacy:()=>{location.assign(legacyUrl(props.projectId,'算法列表',props.algorithmId,props.versionId,'delivery'))},
     configure:()=>{location.assign(legacyUrl(props.projectId,'平台对接'))},
@@ -76,4 +86,16 @@ const bridge:ModelDeliveryContext={
 void load();
 onBeforeUnmount(()=>controller.abort());
 </script>
-<template><el-skeleton v-if="!loaded&&!state.error" :rows="6" animated/><el-alert v-else-if="!loaded" :title="String(state.error)" type="error" :closable="false"/><ModelDelivery v-else :context="bridge"/></template>
+<template>
+  <el-skeleton v-if="!loaded&&!state.error" :rows="6" animated/>
+  <el-alert v-else-if="!loaded" :title="String(state.error)" type="error" :closable="false"/>
+  <ModelDelivery v-else :context="bridge"/>
+  <el-dialog v-model="confirmation" title="确认版本交付" width="min(500px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false">
+    <p>项目 {{ projectId }} · 算法 {{ algorithmId }} · 版本 {{ versionId }}</p>
+    <p>将按当前版本的交付范围同步到新畅联。提交结果待核验时，需先查询交付状态。</p>
+    <template #footer>
+      <el-button @click="confirmation=false">取消</el-button>
+      <el-button type="primary" @click="publish">确认提交</el-button>
+    </template>
+  </el-dialog>
+</template>

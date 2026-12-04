@@ -3,7 +3,6 @@ import {resolve} from 'node:path';
 
 test('native delivery reads the existing publish status and assets',async({page})=>{
   let posts=0;
-  page.on('dialog',dialog=>dialog.accept());
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -21,7 +20,21 @@ test('native delivery reads the existing publish status and assets',async({page}
   await expect(page.getByText('model.onnx')).toBeVisible();
   await expect(page.getByText('原发布预检通过')).toBeVisible();
   await page.getByRole('button',{name:/确认同步/}).click();
+  const confirm=page.getByRole('dialog',{name:'确认版本交付'});
+  await expect(confirm).toContainText('项目 p · 算法 a · 版本 v');
+  expect(posts).toBe(0);
+  await confirm.getByRole('button',{name:'取消'}).click();
+  await expect(confirm).toBeHidden();
+  expect(posts).toBe(0);
+  await page.getByRole('button',{name:/确认同步/}).click();
+  if(process.env.MC_UI3E_EVIDENCE)for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    await page.screenshot({path:resolve(process.env.MC_UI3E_EVIDENCE,`delivery-confirm-${width}x${height}.png`),animations:'disabled'});
+  }
+  await confirm.getByRole('button',{name:'确认提交'}).click();
   await expect.poll(()=>posts).toBe(1);
+  await expect(page.getByText('等待发布状态读回')).toBeVisible();
+  await expect(page.getByRole('button',{name:/确认同步/})).toBeDisabled();
 });
 
 

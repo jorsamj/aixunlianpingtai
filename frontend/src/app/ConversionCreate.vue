@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {ElDialog} from 'element-plus';
+import {Connection, Document, Setting, CircleCheck} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {legacyUrl} from './navigation';
 import {useReadScope} from '../composables/useReadScope';
@@ -7,7 +9,8 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {browseError} from '../api/model-browse';
 import {createConversionJob,findConversionByRequest,loadConversionCatalog,loadConversionResources,loadConversionSources,newConversionRequestId,resolveConversion} from '../api/conversion-jobs';
 import type {ConversionCatalog,ConversionContractResult,ConversionJobRequest,ConversionSource,DeployResource} from '../types/conversion-job';
-const props=defineProps<{projectId:string}>();
+const props=defineProps<{projectId:string;embedded?:boolean;visible?:boolean;sourceAlgorithm?:string;sourceVersion?:string}>();
+const emit=defineEmits<{close:[]}>();
 const projectId=props.projectId,route=useRoute(),router=useRouter(),controller=new AbortController();
 const reads=useReadScope(controller);
 const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
@@ -21,7 +24,7 @@ const pendingKey=`native-conversion-pending:${projectId}`;
 interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number}
 const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false);
 const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
-const algorithmId=query('algorithm'),versionId=query('version');
+const algorithmId=props.sourceAlgorithm||query('algorithm'),versionId=props.sourceVersion||query('version');
 const legacy=legacyUrl(projectId,'算法列表',algorithmId,versionId,'conversion');
 onBeforeUnmount(()=>{
   contractController?.abort();
@@ -51,11 +54,17 @@ const targetOptions=computed(()=>{
   for(const item of catalog.value?.templates||[]){
     if(!item.implemented||!item.adapter)continue;
     if(rows.some(row=>row.value===item.adapter))continue;
-    rows.push({value:item.adapter,label:`${item.name}（${item.adapter}）`});
+    rows.push({value:item.adapter,label:item.name});
   }
   return rows;
 });
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
+const sourceLoading=computed(()=>reads.busy.sources===true);
+const dialogProps=computed(()=>props.embedded?{
+  modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',modalClass:'conversion-overlay',
+  width:'min(960px, calc(100vw - 48px))',alignCenter:true,appendToBody:true,closeOnClickModal:false,
+  closeOnPressEscape:!submitting.value,showClose:!submitting.value,
+}:{class:'conversion-workspace'});
 const catalogIncomplete=computed(()=>!!target.value&&requiresSilicon.value&&(!catalog.value?.vendors?.length||!catalog.value?.chips?.length));
 const historicalSource=computed(()=>source.value?.source_origin==='changlian_pretrained');
 const resource=computed(()=>resources.value.find(row=>row.id===resourceId.value));
@@ -94,9 +103,16 @@ const resourceFacts=computed<[string,unknown][]>(()=>resource.value?[
   ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',(resource.value.supported_chips||[]).join(' / ')],
   ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
 ]:[]);
-function chipOptionLabel(row:{id:string;name:string}){
+function sourceOptionLabel(row:ConversionSource){
+  return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id]
+    .filter((value,index,parts)=>value&&parts.indexOf(value)===index).join(' · ');
+}
+function resourceOptionLabel(row:DeployResource){
+  return [row.name||row.id,row.version,row.status!=='ready'?row.detection?.reason||row.message||row.status||'资格待核验':null].filter(Boolean).join(' · ');
+}
+function chipOptionLabel(row:{id:string;name:string;reason?:string}){
   const label=catalog.value?.chip_capabilities?.[row.id]?.status_label;
-  return label?`${row.name} · ${label}`:row.name;
+  return [row.name,label,row.reason].filter(Boolean).join(' · ');
 }
 function fact(value:unknown):string{
   if(value===null||value===undefined||value==='')return '未提供';
@@ -118,7 +134,7 @@ function inputAdvanced(key:string,type:string,event:unknown){
 }
 function chipPrecisionText(){
   const values=chipCapability.value?.allowed_precisions||[];
-  return values.length?`SDK 可用精度：${values.join(' / ')}`:'芯片能力尚未确认';
+  return values.length?`SDK 可用精度：${values.map(value=>value.toUpperCase()).join(' / ')}`:'芯片能力尚未确认';
 }
 function params(){
   const values:Record<string,unknown>={};
@@ -168,9 +184,9 @@ function detailTarget(jobId:string){
     ...(values.algorithm_name?{algorithm_name:values.algorithm_name}:{}),...(values.version_name?{version_name:values.version_name}:{}),
   }};
 }
-function back(){void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
+function back(){if(props.embedded){emit('close');return}void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
 async function submit(){
-  if(!canSubmit.value)return;
+  if(pending.value||!canSubmit.value)return;
   const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
     params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
   error.value='';notice.value='';
@@ -251,73 +267,206 @@ watch(()=>[sourceId.value,precision.value,inputSize.value,resourceId.value].join
 watch(formSignature,scheduleResolve);
 </script>
 <template>
-<section class="conversion-create-page">
- <header class="create-head"><div><button class="back" @click="back">返回转换记录</button><h2>创建模型转换</h2><p>先选择目标格式：ONNX、Paddle Inference 与 TensorRT 直接使用对应导出/转换资源；RKNN、BModel、Ascend OM 再选择厂商、芯片与 SDK 资源。精度与参数由后端合同校验后确定。</p></div><div><a :href="legacy">原完整转换界面（兼容）</a></div></header>
- <el-alert v-if="pending" type="warning" :closable="false" title="存在待确认的转换创建请求"><p>请求 ID {{ pending.requestId }} · 提交于 {{ new Date(pending.createdAt).toLocaleString() }}</p><p>请先核验原请求；核验前不允许用新请求 ID 重复创建。</p><el-button size="small" :loading="verifying" @click="verifyPending">核验原请求</el-button> <el-button size="small" :loading="retrying" @click="retryPending">按原请求安全重试</el-button></el-alert>
- <el-alert v-if="error" :title="error" type="error" :closable="false"/>
- <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
- <el-alert v-if="reads.errors.catalog" :title="reads.errors.catalog" type="error" :closable="false"/>
- <el-alert v-if="catalogIncomplete" title="转换字典未配置完整" type="warning" :closable="false">当前没有已启用的转换厂商/芯片，无法创建芯片转换。ONNX / Paddle / TensorRT 不依赖该字典；如需芯片转换，请先到“模型转换环境”配置厂商、芯片和 SDK 编码。</el-alert><el-alert v-if="historicalSource" title="新畅联历史 PT" type="info" :closable="false">当前源模型来自新畅联历史权重；转换将使用其真实文件、类别与精度证据，不会回退到母模型。</el-alert><el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
- <el-alert v-if="reads.errors.sources" :title="reads.errors.sources" type="error" :closable="false"/>
- <div class="create-layout">
-  <main>
-   <section class="card">
-    <h3>源模型与目标</h3>
-    <div v-if="!sources.length" class="empty-note">当前项目没有可转换的源模型；请先完成训练并生成模型版本。</div>
-    <div v-else class="form-grid">
-     <label>源模型<el-select v-model="sourceId" filterable placeholder="选择源模型或算法版本" aria-label="源模型"><el-option v-for="row in sources" :key="row.id" :label="row.label||row.name||row.id" :value="row.id"/></el-select><small v-if="source">{{ source.kind==='algorithm_version'?'算法版本来源':'项目模型来源' }} · {{ source.framework||'框架未提供' }} · {{ source.size_mb?source.size_mb+' MB':'大小未提供' }}</small></label>
-     <label>目标格式<el-select v-model="targetId" aria-label="目标格式"><el-option v-for="row in targetOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select><small v-if="!requiresSilicon">使用内置导出/转换资源，不需要厂商与芯片字典。</small></label>
-     <label v-if="requiresSilicon">目标厂商<el-select v-model="vendorId" placeholder="选择转换厂商" aria-label="目标厂商"><el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/></el-select></label>
-     <label v-if="requiresSilicon">目标芯片<el-select v-model="chipId" :disabled="!vendorId" placeholder="选择目标芯片" aria-label="目标芯片"><el-option v-for="row in chipOptions" :key="row.id" :label="chipOptionLabel(row)" :value="row.id" :disabled="row.enabled===false"/></el-select><small v-if="chipCapability">{{ chipPrecisionText() }}</small></label>
-     <label>转换资源<el-select v-model="resourceId" :disabled="!target" placeholder="选择对应 SDK 的转换资源" aria-label="转换资源"><el-option v-for="row in resourceOptions" :key="row.id" :label="`${row.name||row.id} · ${row.status||'状态未提供'}`" :value="row.id" :disabled="row.status!=='ready'"/></el-select><small v-if="!resourceOptions.length&&target">没有与 {{ target }} 模板匹配的转换资源，请先在 <router-link :to="{name:'conversion-environment',params:{projectId}}">模型转换环境</router-link> 登记并检测资源。</small></label>
-     <label>转换精度<el-select v-model="precision" :disabled="!precisionOptions.length" placeholder="由后端按芯片与源训练精度推荐" aria-label="转换精度" @change="precisionEdited=true"><el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/></el-select><small>未手动修改时由后端按芯片能力与源训练实际精度推断。</small></label>
-     <label>输入尺寸（可选）<el-input v-model="inputSize" inputmode="numeric" placeholder="如 640；留空由版本/ONNX 推断" aria-label="输入尺寸"/><small :class="{invalid:!!inputSizeError}">{{ inputSizeError||'后端会按版本训练尺寸或真实 ONNX 输入核验。' }}</small></label>
-    </div>
-    <p v-if="requiresSilicon&&!vendorOptions.length" class="hint">当前目标格式没有已启用的厂商模板，请先在“模型转换环境”配置对应厂商与芯片。</p>
-   </section>
-   <section v-if="advancedFields.length" class="card">
-    <h3>模板高级参数（后端字典）</h3>
-    <div class="form-grid">
-     <label v-for="field in advancedFields" :key="field.key">{{ field.label }}<el-checkbox v-if="field.type==='checkbox'" :model-value="advanced[field.key]===true" :disabled="field.locked" @change="toggleAdvanced(field.key,$event)">{{ field.locked?'（模板锁定）':'启用' }}</el-checkbox><el-input v-else :model-value="String(advanced[field.key]??'')" :disabled="field.locked" @update:model-value="inputAdvanced(field.key,field.type,$event)"/><small>{{ field.locked?'由模板锁定，仅展示后端默认值。':'修改后会重新执行合同校验。' }}</small></label>
+ <component :is="embedded?ElDialog:'section'" v-bind="dialogProps" @close="embedded&&visible&&emit('close')">
+  <template v-if="embedded" #header="{titleId}">
+   <div class="conversion-title">
+    <span class="conversion-icon"><el-icon><Connection/></el-icon></span>
+    <div><h2 :id="titleId">创建模型转换</h2><p v-if="source?.algorithm_name||source?.version_name">{{ [source.algorithm_name,source.version_name].filter(Boolean).join(' · ') }}</p></div>
+   </div>
+  </template>
+  <div class="conversion-body">
+   <nav class="conversion-links" aria-label="转换工作台入口">
+    <el-button v-if="!embedded" link @click="back">返回转换记录</el-button>
+    <a :href="legacy">完整转换工作台</a>
+   </nav>
+   <section v-if="pending" class="conversion-pending" aria-label="转换提交待核验">
+    <h3>转换提交待核验</h3>
+    <p role="status">{{ notice||'请先核验原请求。核验前无法再次创建。' }}</p>
+    <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }}</details>
+    <div class="pending-actions">
+     <el-button size="small" :loading="verifying" @click="verifyPending">核验原请求</el-button>
+     <el-button size="small" :loading="retrying" @click="retryPending">按原请求安全重试</el-button>
     </div>
    </section>
-   <section class="card" aria-label="转换合同校验">
-    <header class="card-head"><h3>转换合同校验</h3><el-button :loading="resolving" :disabled="!requiredReady()" @click="resolveNow">重新校验</el-button></header>
-    <el-skeleton v-if="resolving&&!contract" :rows="4" animated/>
-    <p v-else-if="!requiredReady()" class="hint">选择源模型、厂商、芯片与转换资源后自动执行后端合同校验。</p>
-    <template v-else>
-     <el-alert v-if="contractError" :title="`合同校验失败：${contractError}`" type="error" :closable="false"/>
-     <el-alert v-else-if="contract" :type="contract.ready?'success':'warning'" :closable="false" :title="contract.ready?`合同校验通过（${contract.status}）`:`合同未通过（${contract.status}）`"/>
-     <el-alert v-if="contract?.precision_adjustment_reason" :title="contract.precision_adjustment_reason" type="info" :closable="false"/>
+   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+   <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
+   <el-alert v-for="area in (['catalog','resources','sources'] as const)" v-show="reads.errors[area]" :key="area"
+    :title="reads.errors[area]" type="error" :closable="false"/>
+   <el-alert v-if="catalogIncomplete" title="当前缺少可用的厂商或芯片配置" type="warning" :closable="false">
+    请在模型转换环境中配置厂商、芯片与 SDK。
+   </el-alert>
+   <div class="conversion-columns">
+    <div class="conversion-fields">
+     <section aria-label="源模型">
+      <h3><el-icon><Document/></el-icon>源模型</h3>
+      <el-skeleton v-if="sourceLoading" :rows="1" animated/>
+      <label v-else-if="sources.length" class="source-field">
+       <span class="sr-only">源模型</span>
+       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" popper-class="conversion-options">
+        <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
+         <div class="conversion-option" :title="sourceOptionLabel(row)">
+          <strong>{{ row.label||row.name||row.id }}</strong>
+          <span>{{ [row.algorithm_name||row.algorithm_id,row.version_name||row.version_id].filter(Boolean).join(' · ') }}</span>
+         </div>
+        </el-option>
+       </el-select>
+      </label>
+      <p v-else class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <p v-if="historicalSource" class="conversion-muted">使用新畅联历史 PT 权重及其类别与精度记录。</p>
+     </section>
+     <section aria-label="输出配置">
+      <h3><el-icon><Setting/></el-icon>输出配置</h3>
+      <div class="form-grid">
+       <label>目标格式
+        <el-select v-model="targetId" aria-label="目标格式" popper-class="conversion-options">
+         <el-option v-for="row in targetOptions" :key="row.value" :label="row.label" :value="row.value"/>
+        </el-select>
+       </label>
+       <label v-if="requiresSilicon">厂商
+        <el-select v-model="vendorId" aria-label="目标厂商" placeholder="选择厂商" popper-class="conversion-options">
+         <el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/>
+        </el-select>
+       </label>
+       <label v-if="requiresSilicon">芯片
+        <el-select v-model="chipId" filterable :disabled="!vendorId" aria-label="目标芯片" placeholder="搜索芯片" popper-class="conversion-options">
+         <el-option v-for="row in chipOptions" :key="row.id" :label="chipOptionLabel(row)" :value="row.id" :disabled="row.enabled===false"/>
+        </el-select>
+        <small v-if="chipCapability">{{ chipPrecisionText() }}</small>
+       </label>
+       <label>转换环境
+        <el-select v-model="resourceId" filterable :disabled="!target" aria-label="转换资源" placeholder="搜索转换环境" popper-class="conversion-options">
+         <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="row.status!=='ready'">
+          <span :title="resourceOptionLabel(row)">{{ resourceOptionLabel(row) }}</span>
+         </el-option>
+        </el-select>
+        <small v-if="!resourceOptions.length&&target">暂无匹配环境。<router-link :to="{name:'conversion-environment',params:{projectId}}">管理转换环境</router-link></small>
+       </label>
+       <label>精度
+        <el-select v-model="precision" :disabled="!precisionOptions.length" placeholder="自动推荐" aria-label="转换精度" @change="precisionEdited=true" popper-class="conversion-options">
+         <el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/>
+        </el-select>
+       </label>
+      </div>
+     </section>
+     <details class="conversion-disclosure">
+      <summary>高级参数</summary>
+      <div class="form-grid">
+       <label>输入尺寸
+        <el-input v-model="inputSize" inputmode="numeric" placeholder="自动推断" aria-label="输入尺寸" :aria-invalid="!!inputSizeError"/>
+        <small v-if="inputSizeError" class="conversion-error" role="alert">{{ inputSizeError }}</small>
+       </label>
+       <label v-for="field in advancedFields" :key="field.key">
+        {{ field.label }}
+        <el-checkbox v-if="field.type==='checkbox'" :model-value="advanced[field.key]===true" :disabled="field.locked" @change="toggleAdvanced(field.key,$event)">{{ field.locked?'模板锁定':'启用' }}</el-checkbox>
+        <el-input v-else :model-value="String(advanced[field.key]??'')" :disabled="field.locked" @update:model-value="inputAdvanced(field.key,field.type,$event)"/>
+       </label>
+      </div>
+     </details>
+    </div>
+    <aside class="conversion-review" aria-label="配置检查">
+     <h3><el-icon><CircleCheck/></el-icon>配置检查</h3>
+     <div v-if="source" class="conversion-source">
+      <strong>{{ source.label||source.name||source.id }}</strong>
+      <span v-if="source.version_name||source.version_id">{{ source.version_name||source.version_id }}</span>
+      <small v-if="source.framework||source.size_mb!=null">{{ [source.framework,source.size_mb!=null?source.size_mb+' MB':null].filter(Boolean).join(' · ') }}</small>
+     </div>
+     <p v-if="resolving" class="check-status" role="status">正在检查配置…</p>
+     <p v-else-if="!requiredReady()" class="check-status">完成必填配置后自动检查。</p>
+     <p v-else-if="contract?.ready" class="check-status success" role="status">配置通过</p>
+     <p v-else-if="contract||contractError" class="check-status conversion-error" role="alert">{{ contractError||'配置未通过' }}</p>
+     <div v-if="contract?.precision_adjustment_reason" class="conversion-muted">{{ contract.precision_adjustment_reason }}</div>
      <ul v-if="contractErrorFacts.length" class="contract-errors"><li v-for="(message,index) in contractErrorFacts" :key="index">{{ message }}</li></ul>
-     <template v-if="contract">
-      <h4>后端解析后的真实参数</h4>
-      <ReadOnlyFacts :fields="parameterFacts"/>
-      <p v-if="!parameterFacts.length" class="hint">合同未通过，没有可提交的参数。</p>
-      <h4 v-if="parameterSourceFacts.length">参数来源</h4>
-      <ReadOnlyFacts :fields="parameterSourceFacts"/>
-      <h4 v-if="contract.source_input_shapes?.length">真实 ONNX 输入 Shape</h4>
-      <pre v-if="contract.source_input_shapes?.length">{{ JSON.stringify(contract.source_input_shapes) }}</pre>
-     </template>
-    </template>
-   </section>
-  </main>
-  <aside class="summary">
-   <h3>当前事实</h3>
-   <ReadOnlyFacts :fields="[['源模型',source?.label||source?.name||'未选择'],['厂商',vendor?.name||'未选择'],['目标格式',target||'未选择'],['模板',template?.name],['芯片',chip?.name||'未选择'],['SDK 芯片编码',chip?.sdk_code],['转换资源',resource?.name||'未选择'],['项目',projectId]]"/>
-   <h4>资源与能力</h4>
-   <ReadOnlyFacts :fields="resourceFacts"/>
-   <h4>颜色转换（只读能力）</h4>
-   <ReadOnlyFacts :fields="[['部署合同能力',cscCapability?.capability],['执行位置',cscCapability?.execution_location],['板端验证',cscCapability?.board_verification]]"/>
-   <p class="evidence-note">能力声明不等于板端验证；本页不提供颜色转换、发布或板端激活操作。</p>
-   <el-checkbox v-model="confirmed" :disabled="!contract?.ready||contractSignature!==formSignature()">我已确认源模型、目标芯片、资源与后端解析参数，提交后将创建真实转换任务。</el-checkbox>
-   <p v-if="!contract?.ready||contractSignature!==formSignature()" class="hint">合同通过且配置未变化后才能提交。配置变化会自动重新校验。</p>
-   <div class="submit-row"><el-button type="primary" :loading="submitting" :disabled="!canSubmit" @click="submit">{{ submitting?'正在创建转换任务…':'创建转换任务' }}</el-button></div>
-   <p class="evidence-note">提交只调用既有转换创建接口；页面不提供执行转换、外部发布或设备激活操作。</p>
-  </aside>
- </div>
-</section>
+     <el-button v-if="contractError||contract&&!contract.ready" link type="primary" :disabled="resolving" @click="resolveNow">重新检查</el-button>
+     <details v-if="contract||resource||cscCapability" class="conversion-disclosure diagnostics">
+      <summary>实际参数与技术详情</summary>
+      <template v-if="contract">
+       <h4>实际转换参数</h4>
+       <ReadOnlyFacts :fields="parameterFacts"/>
+       <h4 v-if="parameterSourceFacts.length">参数来源</h4>
+       <ReadOnlyFacts v-if="parameterSourceFacts.length" :fields="parameterSourceFacts"/>
+       <h4 v-if="contract.source_input_shapes?.length">ONNX 输入形状</h4>
+       <pre v-if="contract.source_input_shapes?.length">{{ JSON.stringify(contract.source_input_shapes) }}</pre>
+      </template>
+      <template v-if="resource"><h4>环境与能力</h4><ReadOnlyFacts :fields="resourceFacts"/></template>
+      <template v-if="cscCapability"><h4>颜色转换能力</h4>
+       <ReadOnlyFacts :fields="[['能力',cscCapability.capability],['执行位置',cscCapability.execution_location],['板端验证',cscCapability.board_verification]]"/>
+      </template>
+     </details>
+    </aside>
+   </div>
+  </div>
+  <footer class="conversion-footer">
+   <el-checkbox v-model="confirmed" :disabled="!!pending||!contract?.ready||contractSignature!==formSignature()">我已核对源模型、转换资源和解析参数。</el-checkbox>
+   <div>
+    <el-button :disabled="submitting" @click="back">{{ embedded?'关闭':'返回' }}</el-button>
+    <el-button type="primary" :loading="submitting" :disabled="!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
+   </div>
+  </footer>
+ </component>
 </template>
+
 <style scoped>
-.conversion-create-page{padding:0;min-width:0}.create-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.create-head h2{margin:8px 0 6px;font-size:20px}.create-head p{margin:0;color:var(--workspace-muted,#52525b);line-height:1.7;max-width:860px}.back{border:0;background:transparent;color:var(--workspace-accent,#242424);cursor:pointer;padding:0;text-decoration:underline}.create-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,340px);gap:16px;align-items:start}.card{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:var(--workspace-radius,8px);padding:16px;margin-bottom:16px;min-width:0}.card h3{margin:0 0 14px;font-size:16px}.card h4{margin:16px 0 8px;font-size:14px}.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.form-grid label{display:grid;gap:6px;font-size:13px;color:var(--workspace-ink,#171717);min-width:0}.form-grid small{color:var(--workspace-muted,#52525b);line-height:1.5}.form-grid small.invalid{color:var(--el-color-danger)}.form-grid :deep(.el-select),.form-grid :deep(.el-input){width:100%}.summary{position:sticky;top:16px;background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:var(--workspace-radius,8px);padding:16px;min-width:0}.summary h3{margin:0 0 14px;font-size:16px}.summary h4{margin:16px 0 8px;font-size:14px}.summary :deep(.readonly-facts){grid-template-columns:minmax(96px,.9fr) minmax(0,1.4fr);font-size:12px;gap:8px}.evidence-note,.hint{color:var(--workspace-muted,#52525b);font-size:12px;line-height:1.7}.empty-note{padding:20px;border:1px dashed var(--workspace-line,#e4e4e7);border-radius:8px;color:var(--workspace-muted,#52525b)}.contract-errors{margin:10px 0;padding-left:20px;color:var(--el-color-danger);font-size:13px;line-height:1.7;overflow-wrap:anywhere}.submit-row{margin:14px 0;display:flex}.submit-row :deep(.el-button){width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--workspace-page,#f7f8fa);padding:12px;border-radius:6px;font-size:12px}@media(max-width:960px){.create-layout{grid-template-columns:minmax(0,1fr)}.summary{position:static}}
+:global(.conversion-overlay) { background:rgba(16,24,40,.44); }
+@supports (backdrop-filter:blur(3px)) {
+ :global(.conversion-overlay) { backdrop-filter:blur(3px); }
+}
+:global(.el-dialog.conversion-dialog) { --el-dialog-padding-primary:0; border:1px solid var(--workspace-line); border-radius:16px; box-shadow:0 24px 72px rgba(15,23,42,.24); overflow:hidden; }
+:global(.el-dialog.conversion-dialog > .el-dialog__header) { padding:20px 48px 16px 24px; margin:0; border-bottom:1px solid var(--workspace-line); }
+:global(.conversion-dialog .el-dialog__headerbtn) { width:44px; height:48px; }
+:global(.el-dialog.conversion-dialog > .el-dialog__body) { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:0; }
+:global(.conversion-options.el-popper) { border-radius:10px; box-shadow:0 12px 32px rgba(15,23,42,.14); max-width:min(580px,calc(100vw - 32px)); }
+:global(.conversion-options .el-select-dropdown__item) { border-radius:6px; margin:2px 4px; height:auto; min-height:34px; line-height:1.45; padding:8px 12px; }
+.conversion-title,.conversion-links,.conversion-footer,.conversion-footer>div { display:flex; align-items:center; gap:12px; }
+.conversion-title h2 { font-size:20px; margin:0; font-weight:650; color:var(--workspace-ink); letter-spacing:-.015em; }
+.conversion-title p { margin:3px 0 0; font-size:12px; color:var(--workspace-muted); }
+.conversion-icon { display:grid; place-items:center; width:38px; height:38px; border-radius:10px; background:var(--el-color-primary-light-9); color:var(--el-color-primary); font-size:19px; }
+.conversion-body { display:grid; align-content:start; gap:12px; padding:16px 24px 24px; color:var(--workspace-ink); }
+.conversion-dialog .conversion-body { min-height:0; overflow:auto; overscroll-behavior:contain; scroll-padding:16px; }
+.conversion-pending { padding:12px 16px; border:1px solid var(--el-color-warning-light-7); border-radius:10px; background:var(--el-color-warning-light-9); }
+.conversion-pending h3,.conversion-pending p { margin:0 0 8px; }
+.conversion-pending h3 { font-size:14px; }
+.conversion-pending details { font-size:12px; margin-bottom:10px; overflow-wrap:anywhere; }
+.conversion-pending summary { cursor:pointer; }
+.pending-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.pending-actions :deep(.el-button+.el-button) { margin:0; }
+.conversion-links { justify-content:flex-end; font-size:12px; }
+.conversion-links a { color:var(--el-color-primary); text-decoration:none; }
+.conversion-links a:hover { text-decoration:underline; }
+.conversion-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(230px,278px); align-items:start; gap:24px; }
+.conversion-fields { display:grid; gap:20px; min-width:0; }
+.conversion-fields h3,.conversion-review h3 { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:14px; font-weight:650; }
+.conversion-fields h3 .el-icon,.conversion-review h3 .el-icon { font-size:16px; color:var(--workspace-muted); }
+.form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px; }
+.form-grid label { display:grid; gap:6px; font-size:13px; min-width:0; }
+.conversion-body :deep(.el-select),.conversion-body :deep(.el-input) { width:100%; min-width:0; }
+.conversion-body :deep(.el-select__wrapper),.conversion-body :deep(.el-input__wrapper) { min-height:36px; border-radius:8px; }
+.conversion-option { display:grid; gap:2px; min-width:0; }
+.conversion-option strong,.conversion-option span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.conversion-option strong { font-size:13px; font-weight:600; }
+.conversion-option span,.conversion-muted,.form-grid small { font-size:12px; color:var(--workspace-muted); line-height:1.55; }
+.conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
+.conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
+.conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }
+.check-status { margin:12px 0 0; font-size:13px; overflow-wrap:anywhere; }
+.check-status.success { color:var(--el-color-success-dark-2); font-weight:650; }
+.conversion-body .conversion-error,.contract-errors { color:var(--el-color-danger-dark-2); }
+.contract-errors { padding-left:18px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.conversion-disclosure { padding:10px 12px; border:1px solid var(--workspace-line); border-radius:8px; min-width:0; font-size:13px; }
+.conversion-disclosure summary { cursor:pointer; font-weight:600; }
+.conversion-disclosure[open]>summary { margin-bottom:12px; }
+.diagnostics { margin-top:12px; padding:8px 0 0; border-width:1px 0 0; border-radius:0; }
+.diagnostics :deep(.readonly-facts) { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px 8px; font-size:12px; }
+.diagnostics :deep(dt),.diagnostics :deep(dd) { overflow-wrap:anywhere; }
+.diagnostics h4 { margin:12px 0 8px; }
+.diagnostics pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.conversion-footer { flex:none; justify-content:space-between; padding:12px 24px; border-top:1px solid var(--workspace-line); background:var(--workspace-surface,#fff); }
+.conversion-footer :deep(.el-checkbox) { white-space:normal; height:auto; }
+.conversion-footer :deep(.el-checkbox__label) { white-space:normal; line-height:1.5; }
+.conversion-footer :deep(.el-button+.el-button) { margin:0; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+@media(max-width:700px) {
+ .conversion-columns { grid-template-columns:minmax(0,1fr); gap:16px; }
+ .conversion-body,.conversion-footer { padding-inline:16px; }
+ .conversion-footer { flex-wrap:wrap; }
+}
 </style>

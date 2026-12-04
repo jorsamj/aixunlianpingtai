@@ -34,4 +34,4 @@ const context:BrowseContext={
     query:{algorithm_name:selection.algorithmName,version_name:selection.versionName}}),
 };
 </script>
-<template><PilotConversionHistory :context="context"/></template>
+<template><PilotConversionHistory :context="context" shell-heading/></template>
