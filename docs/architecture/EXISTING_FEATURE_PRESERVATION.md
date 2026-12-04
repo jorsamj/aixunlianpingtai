@@ -53,7 +53,7 @@
 | 标签管理及正式引用保护 | 标签管理 | `/labels` | 原标签 API/引用保护，增改停用与冲突提示 | `label-management` | 已等价 / P0 |
 | 人工标注台、Annotorious、Panzoom、正式 GT、快捷键、草稿恢复 | 原标注台 | `/materials/annotate` | `FormalAnnotationEditor`：Atorious、快捷键、undo/redo、草稿/待核回执、正式 GT API | `native-materials`（路由）、`annotation-ui-governance`、`annotorious-workbench` | 未验证（Vue 深度交互未实测，Legacy 保留）/ P0 |
 | 视频切帧 | 视频切帧 | `/video-tasks` | 原视频任务 Owner、抽帧/状态/恢复 | `native-video-tasks` | 未验证 / P1 |
-| AI 标注创建、模型资格、冻结素材范围 | AI 创建弹窗 | `/ai/create`、`/ai/tasks` | 原 AI 任务/模型资格/冻结范围/状态/重试 | `native-ai-create`、`native-ai-tasks`、`ui5c 3 passed` | 部分（创建未重跑，任务/审核已实测）/ P0 |
+| AI 标注创建、模型资格、冻结素材范围 | AI 创建弹窗 | `/ai/create`、`/ai/tasks` | 原 AI 任务/模型资格/冻结范围/状态/重试 | `native-ai-create`、`native-ai-tasks`、`ui5c 4 passed` | 已等价 / P0 |
 | AI 审核工作台、候选/消歧/批量审核/正式入库/转池 | `AiReviewWorkbench` | `/ai/tasks/:taskId/review` | `AiReview` + `NativeReviewTransfer`/`NativeReviewAmbiguity`；原 CAS/正式 GT Owner | `native-ai-review-decision`、`native-ai-review-draft`、`ai-editor` | 已等价 / P0 |
 | 已入库素材重复审核边界 | 原审核页 | 同上 | `formalLocked`/正式接收状态阻断；候选与正式 GT 身份分离 | 上述 AI review 测试 | 已等价 / P0 |
 | 算法库、版本报告、评测 | 算法库卡片 | `/algorithms`、`/report` | 卡片/版本展开/报告/独立评测只读冻结结果 | `catalog-management`、`native-training-report`、`report-detail` | 未验证 / P0 |
@@ -890,6 +890,7 @@ A dd8254b8 / B b3b419ee；C/最终见所在提交与交付消息。完整领域�
 |转换历史、模型转换、训练、部署|保持一致|未改动其代码/API/页面；外部权重只按正式 `artifact_kind`/`target` 登记资产。|
 |外部版本回退与删除|保持一致|`_safe_launch_reject_external_version_retirement` 的 HTTP 409 未解除。|
 |运行时、生产、真实硬件|尚未核实|以本地定向测试与 CI 为准；未访问真实新畅联、OSS、GPU 或生产数据。|
+
 
 
 
