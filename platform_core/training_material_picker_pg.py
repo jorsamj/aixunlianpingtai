@@ -179,7 +179,12 @@ def picker_page(
 
     categories = _normalize(body.get("negative_category_ids") or ())
     algorithm_id = str(body.get("algorithm_asset_id") or "").strip()
-    if body.get("negative_pool_only") or categories:
+    pool_scope = str(body.get("negative_pool_scope") or "").strip()
+    if pool_scope and pool_scope not in {"project", "algorithm"}:
+        raise ValueError("负样本池来源无效，只能是项目公共池或当前算法专属池")
+    if body.get("negative_pool_only") or categories or pool_scope:
+        if not pool_scope:
+            pool_scope = "algorithm"
         clauses.append(
             f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member n "
             "WHERE n.project_id=m.project_id AND n.material_id=m.id)"
@@ -190,7 +195,13 @@ def picker_page(
                 "WHERE l.project_id=m.project_id AND l.material_id=m.id AND l.category_id = ANY(%s))"
             )
             params.append(categories)
-        if algorithm_id:
+        if pool_scope == "project":
+            clauses.append(
+                f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
+                "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id <> %s)"
+            )
+            params.append(algorithm_id)
+        elif algorithm_id:
             clauses.append(
                 f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
                 "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id=%s)"

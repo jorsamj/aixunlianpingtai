@@ -26,6 +26,7 @@ function saveEdit(value:any){
   summary.value=null;
 }
 const labelFilter=ref(''),annotationFilter=ref(props.positiveOnly?'annotated':''),poolCategory=ref(''),publicPool=ref(!!props.poolOnly);
+const poolScope=computed(()=>props.poolOnly?'algorithm':publicPool.value?'project':'');
 const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'正式确认零框',partial:'范围不完整',needs_review:'待审核'};
 const roleLabels:Record<string,string>={positive:'正样本',confirmed_negative:'已确认负样本',pending_negative:'待确认负样本',pending_review:'待审核',ineligible:'资格不足'};
 const categories=ref<{id:string;name:string;enabled:boolean}[]>([]);
@@ -54,7 +55,7 @@ const allowedMembers=ref(new Set<string>());
 const controller=new AbortController();
 async function allowed(ids:string[]){if(props.allowedReference){const found:string[]=[];for(let offset=0;offset<ids.length;offset+=100){const response=await selectionMembership(props.projectId,{...identity(),selection_ref:props.allowedReference,image_ids:ids.slice(offset,offset+100)},controller.signal);found.push(...response.items);}return new Set(found);}return new Set(props.allowedIds||ids);}onBeforeUnmount(()=>controller.abort());
 const base=`/api/v62/projects/${encodeURIComponent(props.projectId)}/training-materials`;
-const identity=()=>({...props.identity,role:props.role});
+const identity=()=>({...props.identity,role:props.role,...(poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value}:{})});
 const hasTargetLabels=computed(()=>Boolean(props.identity.base_version_id||props.identity.train_labels?.length));
 const settledCount=computed(()=>settledFrozenEdit(edit.value)?.count||0);
 const confirmedCount=computed(()=>edit.value?.confirmed?.receipt.count||0);
@@ -70,7 +71,7 @@ async function loadCategories(){
  try{const value=await request<{items:typeof categories.value}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`,{signal:controller.signal});categories.value=value.items;}
  catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message;}
 }
-const poolFilters=()=>publicPool.value?{negative_pool_only:true,negative_category_ids:poolCategory.value?[poolCategory.value]:[]}:{};
+const poolFilters=()=>poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value,negative_category_ids:poolCategory.value?[poolCategory.value]:[]}:{};
 async function loadMembership(ids:string[]){
   membershipReady.value=false;
   parentExpired.value=false;

@@ -190,6 +190,20 @@ def read_selection(data_dir,reference,context,*,required_scope=None):
     return _read_selection(data_dir, reference, context, required_scope=required_scope)[0]
 
 
+def selection_request_scope(data_dir, reference):
+    """Read-only view of the frozen request scope for one selection reference."""
+    path=_path(data_dir,reference)
+    if not path.is_file():raise ValueError('训练素材选择已失效，请重新选择')
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        row=db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
+    if not row:raise ValueError('训练素材选择证据不完整')
+    try:metadata=json.loads(row[0])
+    except (TypeError,ValueError) as error:raise ValueError('训练素材选择证据不完整') from error
+    scope=json.loads((metadata or {}).get('request_scope') or '{}')
+    if not isinstance(scope,dict):raise ValueError('训练素材选择证据不完整')
+    return scope
+
+
 def _read_selection(data_dir,reference,context,*,required_scope=None):
     path=_path(data_dir,reference)
     if not path.is_file():raise ValueError('训练素材选择已失效，请重新选择')

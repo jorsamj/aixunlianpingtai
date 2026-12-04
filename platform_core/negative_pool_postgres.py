@@ -189,6 +189,39 @@ class PostgresNegativePool:
             )
             return [str(row["id"]) for row in cursor.fetchall()]
 
+    def scoped_member_ids(self, image_ids, *, algorithm_id: str = "", scope: str = "algorithm") -> set[str]:
+        """Requested identities that belong to one declared negative-pool source."""
+        ids = self._ids(image_ids)
+        if not ids:
+            return set()
+        if scope not in {"project", "algorithm"}:
+            raise ValueError("invalid negative pool scope")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            clauses = [
+                "m.project_id=%s",
+                "m.id = ANY(%s)",
+                f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member n "
+                "WHERE n.project_id=m.project_id AND n.material_id=m.id)",
+            ]
+            params: list[Any] = [self.project_id, ids]
+            if scope == "algorithm":
+                clauses.append(
+                    f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
+                    "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id=%s)"
+                )
+                params.append(str(algorithm_id or "").strip())
+            else:
+                clauses.append(
+                    f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
+                    "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id <> %s)"
+                )
+                params.append(str(algorithm_id or "").strip())
+            cursor.execute(
+                f"SELECT m.id FROM {SCHEMA}.material m WHERE " + " AND ".join(clauses),
+                params,
+            )
+            return {str(row["id"]) for row in cursor.fetchall()}
+
     def _ensure_operation_table(self, cursor) -> None:
         cursor.execute(
             f"CREATE TABLE IF NOT EXISTS {SCHEMA}.negative_pool_operation ("

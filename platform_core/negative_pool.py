@@ -210,6 +210,35 @@ class NegativePool:
                 values.append(str(algorithm_id))
             return [r[0] for r in db.execute('SELECT m.id FROM negative_pool_members n JOIN materials m ON m.id=n.material_id WHERE '+_LIVE+clause+' ORDER BY m.id',values)]
 
+    def scoped_member_ids(self, image_ids, *, algorithm_id="", scope="algorithm"):
+        """Requested identities that belong to one declared negative-pool source.
+
+        ``project`` keeps every project member except materials another algorithm
+        already claimed; ``algorithm`` keeps only this algorithm's own members.
+        """
+        ids=self._ids(image_ids)
+        if not ids:
+            return set()
+        if scope not in {'project','algorithm'}:
+            raise ValueError('invalid negative pool scope')
+        with closing(self.materials._connect()) as db:
+            if not self._exists(db):
+                return set()
+            clause=' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
+            values=[]
+            has_algorithms=db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
+            if scope=='algorithm':
+                if not has_algorithms:
+                    return set()
+                clause += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
+                values.append(str(algorithm_id or '').strip())
+            elif has_algorithms:
+                clause += ' AND NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id<>?)'
+                values.append(str(algorithm_id or '').strip())
+            rows=db.execute('SELECT m.id FROM materials m WHERE '+_LIVE+' AND m.id IN (SELECT value FROM json_each(?))'+clause,
+                [json.dumps(ids), *values]).fetchall()
+            return {str(row[0]) for row in rows}
+
     def algorithm_scope_sql(self, algorithm_id, *, alias='m'):
         """Read-only SQL predicate for algorithm-tier negative pool membership.
 
@@ -229,6 +258,23 @@ class NegativePool:
                 return False, '', []
         return True, ('EXISTS (SELECT 1 FROM negative_pool_algorithm_members am '
                       f'WHERE am.material_id={alias}.id AND am.algorithm_id=?)'), [value]
+
+    def project_scope_sql(self, algorithm_id, *, alias='m'):
+        """Read-only SQL predicate for the shared project negative pool.
+
+        The public pool may not borrow a negative sample that another algorithm
+        has already claimed as its own. The current algorithm's dedicated
+        members stay eligible, so the two sources can overlap without ever
+        leaking a foreign algorithm's negatives.
+        """
+        alias = str(alias or 'm')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', alias):
+            raise ValueError('invalid SQL alias')
+        with closing(self.materials._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
+                return True, '', []
+        return True, ('NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am '
+                      f'WHERE am.material_id={alias}.id AND am.algorithm_id<>?)'), [str(algorithm_id or '').strip()]
 
     def categories(self, query=''):
         with closing(self.materials._connect()) as db:

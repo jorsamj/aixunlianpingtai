@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-04 · SEL-02A 双负样本池来源合同
+
+本段所在提交在既有 `training_material_picker_api`、`negative_pool`、`training_selection_reference` Owner 内增加 `negative_pool_scope=project|algorithm`：项目公共池取项目成员但排除其他算法已认领素材，当前算法池沿用原算法关联；`negative_pool_only` 保持算法池兼容语义。冻结、派生、`selection-union`、`bulk-selection` 与显式 ID 核验统一要求：必须属于声明来源，且正式 GT 或本算法上下文的负样本确认记录证明为已确认负样本；目标存在、未标注、待审核、待确认素材不进入正式负样本。冻结池来源强制 `sample_role=confirmed_negative`，派生对父母引用中的成员复核正式负样本资格。Vue 的来源字段随身份传递，Test 公共池入口改为真正的 project 来源。
+
+验证边界（LOCALLY_VERIFIED）：新增 `tests/api/test_negative_pool_source_contract.py` 7 项（项目/算法池合法与非法对照、待审核成员拒绝、外部算法专属负样本拒绝、目标存在成员拒绝、正式确认记录通过、陈旧 Revision、未知标签、Test 冻结/派生）；`tests/api/test_training_material_picker_api.py`、`tests/unit/test_training_material_picker_pool_filters.py`、`tests/unit/test_training_selection_reference.py`、`tests/api/test_training_material_selection_summary_api.py`、`tests/api/test_training_negative_review.py` 共 102 项通过；训练请求 selection/negative 子集 10 通过 3 跳过；SPA 构建与 native-training 8 项、training-picker 1 项浏览器通过。PG 只读投影一致性与全量 CI 以准确提交为准；SEL-02B/C 待实施。
+
 ## 2026-12-04 · SEL-01B 冻结选材跨页排除与 Train/Test 独立引用
 
 本段所在提交把 SEL-01A 的 `selection-derive` 接入 Vue 与 Legacy 选材：服务端冻结范围、跨页排除/恢复/清空排除、UUID4 幂等回执、刷新恢复，Train 与独立 Test 分别保存引用和数量。父引用过期时只复用与当前排除列表精确匹配的回执；仍有等待回执时按原请求身份重放；过期且存在未确认修改时明确阻断，不再静默退回旧的较宽回执（Vue、独立 Vue 选择器、Legacy 三处一致，规则收敛在 `static/modules/training-draft.js`）。`selection-summary` 接受与 `role=test` 匹配的 `test_selection_ref`，混用双向引用或角色不符返回 422；Test 冻结要求正式 GT，Train 既有范围不变。

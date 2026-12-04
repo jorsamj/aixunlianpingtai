@@ -321,7 +321,54 @@ def _page_usage_facts(repository, body, rows):
         rows,exclude_used=body.get("history_policy","new_for_algorithm")=="new_for_algorithm",role=str(body.get("role") or "train"))
 
 
-def _validate_explicit_selection(repository, annotations, image_ids, payload):
+def _confirmed_negative_ids(repository, annotations, image_ids, contract):
+    """Return the ids whose formal GT is a confirmed negative for this task.
+
+    Membership in either negative pool is never enough on its own: an
+    unannotated, pending-review, unconfirmed or target-bearing material cannot
+    stand in as a formal negative sample.
+    """
+    from .training_label_tasks import task_negative_context, training_material_role
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or "").strip()]
+    if ids:
+        # Freeze/union payloads do not always carry the material ids in the keys
+        # the label contract inspects, so load the task-local confirmations for
+        # exactly this batch before classifying the roles.
+        receipts = annotations.task_negative_receipts(task_negative_context(contract), ids)
+        known = {str(item.get("receipt_id")) for item in contract.get("task_negative_confirmations") or []}
+        extra = [item for item in receipts or [] if str(item.get("receipt_id")) not in known]
+        if extra:
+            contract = {**contract, "task_negative_confirmations": [
+                *(contract.get("task_negative_confirmations") or []), *extra]}
+    confirmed = set()
+    for offset in range(0, len(ids), 500):
+        rows = repository.get_many(ids[offset:offset + 500])
+        truth = annotations.get_many([row["id"] for row in rows])
+        for row in rows:
+            annotation = truth.get(row["id"], {})
+            candidate = {**row, "annotation_state": annotation.get("annotation_state", "unannotated"),
+                         "boxes": annotation.get("boxes") or [],
+                         "annotation_scope": annotation.get("annotation_scope") or [],
+                         "annotation_version": int(annotation.get("version") or 0),
+                         "annotation_hash": str(annotation.get("content_digest") or ""),
+                         "annotation_source_content_sha256": str(annotation.get("source_content_sha256") or "")}
+            if training_material_role(candidate, contract)["role"] == "confirmed_negative":
+                confirmed.add(str(row["id"]))
+    return confirmed
+
+
+def _pool_member_ids(repository, image_ids, *, algorithm_id, scope):
+    """Return the requested ids that belong to the declared negative-pool source."""
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or "").strip()]
+    if not ids:
+        return set()
+    from .negative_pool import open_negative_pool
+    return open_negative_pool(repository).scoped_member_ids(
+        ids, algorithm_id=str(algorithm_id or ""), scope=scope,
+    )
+
+
+def _validate_explicit_selection(repository, annotations, image_ids, payload, *, contract=None):
     """Bounded validation using the original picker GT and history predicates."""
     from .training_material_usage import TrainingMaterialUsage
     if len(image_ids) > 2000:
@@ -329,6 +376,9 @@ def _validate_explicit_selection(repository, annotations, image_ids, payload):
     role = str(payload.get('role') or 'train')
     if role not in {'train', 'test'}:
         raise ValueError('role must be train or test')
+    source_scope = _negative_pool_scope(payload)
+    if source_scope and contract is None:
+        raise ValueError('负样本池来源核验缺少训练标签合同')
     body = {key:payload[key] for key in ('algorithm_asset_id', 'history_policy') if key in payload}
     body.update(role=role, image_ids=image_ids)
     usage_owner = TrainingMaterialUsage(repository.project_path.parent.parent/'task_runtime'/'tasks.sqlite3')
@@ -345,6 +395,11 @@ def _validate_explicit_selection(repository, annotations, image_ids, payload):
     eligible = set(candidates) - set(facts['excluded_image_ids'])
     if role == 'test':
         eligible -= unknown
+    if source_scope:
+        requested = {str(value) for value in image_ids}
+        if _pool_member_ids(repository, image_ids, algorithm_id=payload.get('algorithm_asset_id'), scope=source_scope) != requested:
+            raise ValueError('所选负样本不属于指定来源的负样本池，请重新选择')
+        eligible &= _confirmed_negative_ids(repository, annotations, image_ids, contract)
     if before != revisions() or facts['revision'] != before['usage_revision']:
         raise ValueError('素材或训练历史已变化，请重新核验选择')
     return dict(requested_count=len(image_ids), eligible_count=len(eligible),
@@ -361,14 +416,36 @@ def _public_usage_fact(fact, algorithm_id=""):
         "algorithm_ids":sorted({r["algorithm_id"] for r in all_details})}
 
 
+def _negative_pool_scope(body):
+    """Normalize the negative-pool selection source for this request.
+
+    ``negative_pool_scope`` is the explicit source contract: ``project`` is the
+    shared project pool (never another algorithm's dedicated negatives) and
+    ``algorithm`` is the current algorithm's own pool. The legacy
+    ``negative_pool_only`` entry keeps its algorithm-pool meaning.
+    """
+    scope = str((body or {}).get('negative_pool_scope') or '').strip()
+    if scope and scope not in {'project', 'algorithm'}:
+        raise ValueError('负样本池来源无效，只能是项目公共池或当前算法专属池')
+    if not scope and ((body or {}).get('negative_pool_only') is True
+                      or (body or {}).get('negative_category_ids')):
+        scope = 'algorithm'
+    return scope
+
+
 def _pool_filters(repository, filters):
     body=dict(filters or {})
     categories=body.get('negative_category_ids') or []
-    if body.get('negative_pool_only') or categories:
+    scope=_negative_pool_scope(body)
+    if scope or body.get('negative_pool_only') or categories:
         from .negative_pool import NegativePool, open_negative_pool
+        if not scope:
+            scope='algorithm'
+        body['negative_pool_only']=True
+        body['negative_pool_scope']=scope
         if repository.__class__.__name__ == "PostgresMaterialRepository":
             # The PostgreSQL page engine applies pool membership, category and
-            # algorithm predicates itself; only the revision snapshot is needed.
+            # source predicates itself; only the revision snapshot is needed.
             pool = open_negative_pool(repository)
             revision = pool.revision()
             body['negative_pool_revision'] = revision
@@ -379,18 +456,24 @@ def _pool_filters(repository, filters):
         revision=pool.revision()
         category_ids = pool._ids(categories)
         algorithm_id = str(body.get('algorithm_asset_id') or '').strip()
-        algorithm_available, algorithm_clause, algorithm_params = pool.algorithm_scope_sql(algorithm_id)
+        if scope == 'project':
+            available, scope_clause, scope_params = pool.project_scope_sql(algorithm_id)
+            scope_unavailable = not available
+        else:
+            available, scope_clause, scope_params = pool.algorithm_scope_sql(algorithm_id)
+            # An absent algorithm-member table means no material was ever
+            # claimed by an algorithm, so the algorithm pool is empty.
+            scope_unavailable = bool(algorithm_id) and not available
         with closing(repository._connect()) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'negative_pool_%'")}
         body['__negative_pool_sql'] = {
             'available': 'negative_pool_members' in tables and (not category_ids or 'negative_pool_links' in tables),
             'category_ids': category_ids,
-            # Selecting negatives for a concrete training target must use that
-            # algorithm's own pool; project-wide membership alone is not enough.
+            'scope': scope,
             'algorithm_id': algorithm_id,
-            'algorithm_available': algorithm_available,
-            'algorithm_clause': algorithm_clause,
-            'algorithm_params': algorithm_params,
+            'scope_clause': scope_clause,
+            'scope_params': scope_params,
+            'scope_unavailable': scope_unavailable,
         }
         if pool.revision()!=revision:
             raise ValueError('负样本池已更新，请重试')
@@ -445,12 +528,11 @@ def _picker_filter_sql(filters=None):
             if pool['category_ids']:
                 clauses.append('EXISTS (SELECT 1 FROM negative_pool_links nl WHERE nl.material_id=m.id AND nl.category_id IN (SELECT value FROM json_each(?)))')
                 params.append(json.dumps(pool['category_ids']))
-            if pool.get('algorithm_id'):
-                if not pool.get('algorithm_available'):
-                    clauses.append('0')
-                else:
-                    clauses.append(pool['algorithm_clause'])
-                    params.extend(pool['algorithm_params'])
+            if pool.get('scope_unavailable'):
+                clauses.append('0')
+            elif pool.get('scope_clause'):
+                clauses.append(pool['scope_clause'])
+                params.extend(pool['scope_params'])
     if f.get('negative_pool_image_ids') is not None:
         clauses.append('m.id IN (SELECT value FROM json_each(?))')
         params.append(json.dumps(f['negative_pool_image_ids']))
@@ -1612,6 +1694,7 @@ def training_material_picker_router(
                     "total":result["total"],"page":page_number,"page_size":size,
                     "has_next":result["has_next"],
                     "total_pages":(max(1,math.ceil(result["total"]/size)) if result["total"] is not None else None),
+                    "negative_pool_scope":_negative_pool_scope(body),
                     "repository_revision":result["material_revision"],"annotation_revision":result["annotation_revision"],"usage_revision":usage["revision"]}
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -1656,6 +1739,7 @@ def training_material_picker_router(
                     "annotation_version": int(annotation.get("version") or 0),
                     "source_content_sha256": str(row.get("content_sha256") or "")})
             result["items"] = visible
+            result["negative_pool_scope"] = _negative_pool_scope(payload)
             return result
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -2295,7 +2379,7 @@ def training_material_picker_router(
     @router.post('/selection-derive')
     def derive_training_material_reference(project_id: str, payload: dict):
         from itertools import islice
-        from .training_selection_reference import derive_selection, selection_context
+        from .training_selection_reference import derive_selection, selection_context, selection_request_scope
 
         repository = materials(project_id)
         annotations = annotation_repository_for_path(str(repository.project_path))
@@ -2317,6 +2401,9 @@ def training_material_picker_router(
             expected = payload.get('expected_revisions')
             if not isinstance(expected, dict) or [str(expected.get(key)) for key in revision_keys] != before['revisions']:
                 raise HTTPException(409, '素材证据已变化，请重新选择')
+            parent_ref = payload.get('parent_ref')
+            pool_scope = _negative_pool_scope(selection_request_scope(root, parent_ref))
+            pool_contract = task_contract(project_id, payload, repository) if pool_scope else None
 
             def check_revision():
                 if selection_context(root, project_id, payload, role) != before:
@@ -2326,19 +2413,28 @@ def training_material_picker_router(
                 # Train inherits the proven original members and all evidence
                 # revisions. Independent Test must also pass the existing
                 # explicit GT and history admission checks, including unknowns.
-                if role == 'train':
+                # A negative-pool parent must keep formal confirmed-negative
+                # qualification for every member in either role.
+                if role == 'train' and not pool_scope:
                     yield from ids
-                else:
-                    while batch := list(islice(ids, 2000)):
-                        try:
-                            facts = _validate_explicit_selection(repository, annotations, batch, payload)
-                        except ValueError:
+                    return
+                while batch := list(islice(ids, 2000)):
+                    if role == 'train':
+                        confirmed = _confirmed_negative_ids(repository, annotations, batch, pool_contract)
+                        if len(confirmed) != len({str(value) for value in batch}):
                             check_revision()
-                            raise
-                        if facts['eligible_count'] != len(batch):
-                            raise ValueError('派生范围含不符合独立 Test 资格的素材')
+                            raise ValueError('派生范围含已失去正式负样本资格的素材，请重新冻结')
                         yield from batch
-            parent_ref = payload.get('parent_ref')
+                        continue
+                    try:
+                        facts = _validate_explicit_selection(repository, annotations, batch, payload,
+                                                             contract=pool_contract)
+                    except ValueError:
+                        check_revision()
+                        raise
+                    if facts['eligible_count'] != len(batch):
+                        raise ValueError('派生范围含不符合独立 Test 资格的素材')
+                    yield from batch
             receipt = derive_selection(
                 root, parent_ref, before, payload.get('excluded_image_ids'),
                 request_id=payload.get('request_id'), required_scope=payload.get('required_scope'),
@@ -2404,6 +2500,7 @@ def training_material_picker_router(
         from .training_selection_reference import freeze_selection, read_selection, selection_context
         from itertools import chain
         repository = materials(project_id)
+        annotations = annotation_repository_for_path(str(repository.project_path))
         try:
             if payload.get('role', 'train') != 'train':
                 raise ValueError('只能组合 Train 素材')
@@ -2427,6 +2524,7 @@ def training_material_picker_router(
             negatives = _normalize_selection_ids(payload.get('negative_ids') or [])
             reference = str(payload.get('positive_ref') or '')
             negative_ref = str(payload.get('negative_ref') or '')
+            pool_scope = _negative_pool_scope(payload) or 'algorithm'
             if (reference and positive) or (negative_ref and negatives) or len(positive_extra) > 2000 or max(len(positive), len(negatives), len(positive_extra)) > 2000:
                 raise ValueError('显式选择超出限额，或与同组冻结引用混用')
             if reference:
@@ -2438,31 +2536,21 @@ def training_material_picker_router(
             elif positive_extra:
                 raise ValueError('补充正样本必须与已有冻结正样本引用一起使用')
             if negative_ref:
-                negatives = read_selection(data_dir(), negative_ref, before, required_scope={
-                    'negative_pool_only':True, 'sample_role':'confirmed_negative',
-                })
+                negative_scope = {'negative_pool_only':True, 'sample_role':'confirmed_negative'}
+                if pool_scope == 'project':
+                    negative_scope['negative_pool_scope'] = 'project'
+                negatives = read_selection(data_dir(), negative_ref, before, required_scope=negative_scope)
             elif negatives:
-                # Explicit negatives must belong to the target algorithm's pool,
-                # not merely the project-wide pool. The same shared predicate is
-                # used by the filtered picker pages. The second legal proof is an
-                # existing task negative receipt bound to this algorithm's label
-                # context; nothing is borrowed from other algorithms.
-                if repository.__class__.__name__ == "PostgresMaterialRepository":
-                    from .negative_pool import open_negative_pool
-
-                    allowed = set(open_negative_pool(repository).candidate_ids(
-                        algorithm_id=str(payload['algorithm_asset_id']),
-                    ))
-                    found = {image_id for image_id in negatives if image_id in allowed}
-                else:
-                    filters = _pool_filters(repository, {'negative_pool_only': True,
-                        'algorithm_asset_id': str(payload['algorithm_asset_id'])})
-                    conditions, params = _picker_filter_sql(filters)
-                    with closing(repository._connect()) as db:
-                        found = {str(row[0]) for row in db.execute(
-                            'SELECT m.id FROM materials m WHERE m.id IN (SELECT value FROM json_each(?)) AND '
-                            + ' AND '.join(conditions), [json.dumps(negatives), *params]
-                        ).fetchall()}
+                # Explicit negatives must belong to the declared pool source (the
+                # current algorithm's own pool by default, or the shared project
+                # pool). The same shared predicate is used by the filtered picker
+                # pages. The second legal proof is an existing task negative
+                # receipt bound to this algorithm's label context; nothing is
+                # borrowed from other algorithms.
+                found = _pool_member_ids(
+                    repository, negatives,
+                    algorithm_id=payload['algorithm_asset_id'], scope=pool_scope,
+                )
                 missing = [image_id for image_id in negatives if image_id not in found]
                 if missing:
                     receipt_ids = _algorithm_negative_receipt_image_ids(
@@ -2474,6 +2562,11 @@ def training_material_picker_router(
                         '选中的负样本不属于项目公共池或目标算法负样本池，也没有该算法上下文的'
                         '负样本确认回执，请重新选择或先完成负样本审核'
                     )
+                contract = task_contract(project_id, payload, repository)
+                confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
+                unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
+                if unconfirmed:
+                    raise ValueError('负样本必须有正式负样本资格；未标注、待审核或待确认素材不能作为正式负样本')
             if positive and not reference:
                 if len(repository.get_many(positive)) != len(positive):
                     raise ValueError('正样本已变化，请重新选择')
@@ -2484,6 +2577,7 @@ def training_material_picker_router(
                 raise ValueError('独立 Test 与训练素材不能重叠')
             scope = json.dumps({'kind':'train_union','positive_ref':reference,
                                 'sample_role':'confirmed_negative_union' if negative_ref else '',
+                                'negative_pool_scope':pool_scope if (negative_ref or negatives) else '',
                                 'positive_ids':[] if reference else sorted(positive),
                                 'positive_extra_ids':sorted(positive_extra) if reference else [],
                                 'negative_ref':negative_ref,'negative_ids':[] if negative_ref else sorted(negatives),'test_image_ids':sorted(test_ids)}, sort_keys=True)
@@ -2520,6 +2614,18 @@ def training_material_picker_router(
         role=str(body.get('role') or 'train')
         try:
             if not str(body.get('algorithm_asset_id') or ''):raise ValueError('请选择目标算法')
+            pool_scope=_negative_pool_scope(body)
+            if pool_scope:
+                # A pool source can only freeze formal confirmed negatives. The
+                # requested label scope still comes from the normal task contract,
+                # so pending review, unconfirmed and target-bearing rows never
+                # enter the frozen negative set.
+                requested_role=str(body.get('sample_role') or '')
+                if requested_role and requested_role != 'confirmed_negative':
+                    raise ValueError('负样本池来源只能冻结已确认负样本')
+                body['negative_pool_only']=True
+                body['negative_pool_scope']=pool_scope
+                body['sample_role']='confirmed_negative'
             before=selection_context(data_dir(),project_id,body,role)
             filters,_=_usage_filters(repository,{**body,'browse_only':False})
             filters=_pool_filters(repository,filters)
@@ -2565,6 +2671,7 @@ def training_material_picker_router(
             if body.get("all_available"):
                 body = {k:v for k,v in body.items() if k in {"algorithm_asset_id","role","all_available","train_labels","base_version_id","model","framework","image_ids","history_policy","label_mode","prefer_reference_over"}}
             body, usage = _usage_filters(repository, {**body, "browse_only":False})
+            pool_scope = _negative_pool_scope(body)
             labels = _normalize_labels(body.get("labels"))
             query = "" if bool(body.get("all_available")) else str(body.get("query") or "").strip()
             if bool(body.get("all_available")):
@@ -2572,6 +2679,13 @@ def training_material_picker_router(
             role = str(body.get("role") or "train").strip().lower()
             if role not in {"train", "test"}:
                 raise ValueError("role must be train or test")
+            if pool_scope:
+                # A pool source resolves only formal confirmed negatives; pending
+                # or unannotated pool rows must never become a bulk selection.
+                requested_role = str(body.get("sample_role") or "")
+                if requested_role and requested_role != "confirmed_negative":
+                    raise ValueError("负样本池来源只能选择已确认负样本")
+                body["sample_role"] = "confirmed_negative"
             # Opt-in from the existing training picker only: cap the first ID
             # probe so a 20k+ selection switches to the already-owned frozen
             # reference instead of transferring and rendering 20k IDs in JS.
@@ -2666,8 +2780,13 @@ def training_material_picker_router(
                 include_pool_totals=payload.get("summary_only") is not True,
             )
             if payload.get('validate_selection'):
-                summary['selection_validation'] = ({'reference_validated':True, 'requested_count':len(image_ids)} if reference else
-                    _validate_explicit_selection(repository, annotations, image_ids, payload))
+                if reference:
+                    summary['selection_validation'] = {'reference_validated':True, 'requested_count':len(image_ids)}
+                else:
+                    summary_contract = (task_contract(project_id, payload, repository)
+                                        if _negative_pool_scope(payload) else None)
+                    summary['selection_validation'] = _validate_explicit_selection(
+                        repository, annotations, image_ids, payload, contract=summary_contract)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         # Previewing an empty selection is not a training submission. In
