@@ -1,5 +1,39 @@
 # AI 开发接续入口
 
+## 2026-12-04 · SEL-01/02 最终补缺与 SEL-03A 入口审计
+
+### SEL-01/02 最终补缺
+
+- `selection-union` 的 `source_refs` 现支持每个来源在冻结引用之外附带**有界显式补选**（`image_ids`，合计最多 2,000）。池来源补选必须属于声明项目/算法池并具备正式负样本资格；普通来源补选与显式选择一样走 Train 历史或独立 Test 正式 GT 资格；随后与引用成员合并、去重并返回各来源/请求/去重计数。
+- Vue 与 Legacy 在冻结范围存在时不再拒绝少量手工补选。每来源显式选择独立记录，确认时交给现有 union Owner；浏览器只提交引用和小补选，不下载整库 ID。
+- 最终 union 回执持久化：响应丢失、刷新或来源引用过期但组合引用仍有效时，按同一稳定范围复用原 UUID4 和回执；用户编辑范围后稳定范围变化，旧回执不会被静默采用。Vue/Legacy 复用同一 sessionStorage journal 机制，没有新增第二套状态 Owner。
+- 验证：union/source 28 项、训练请求选择 18 项、Node 63、前端浏览器 13、真实 Chrome picker 8。新增服务器用例覆盖补选去重、池成员、正式负样本、Train 历史、Test GT、来源过期后组合引用可消费；Vue 新增“冻结排除 + 池补选 + 响应丢失 + 刷新 + 同一 UUID4 + 回执复用”。
+
+### SEL-03A 正式评测入口只读审计（P0-TRAIN-01）
+
+以下只读审计基于当前源码，不启动 SEL-03B/C 代码整改。
+
+| 入口 | 实际 Owner | 历史暴露 | 内容/衍生 | 来源组 | 祖先/权重血缘 | 历史未知 | 最终消费/可信度 | 已有测试 | 真实缺口 |
+|---|---|---|---|---|---|---|---|---|---|
+| Vue 训练创建（训练/独立 Test/固定 ZIP/负样本池） | `TrainingCreate.vue` → `resolve_training_split` → prepare child | 选择时历史筛选 + prepare 复核 | 内容 SHA、标注摘要、重复诊断 | `group_id`/near-duplicate 组 | 版本/任务 lineage，不按素材来源继承权重 | `new_for_algorithm`/Test unknown fail-closed | 冻结 payload → TRAINING_PREPARE → 训练 | native 13、browser 13 | 无 |
+| Legacy 训练工作台 | `training-submit.js` + `training-material-picker-runtime.js` → 同一 API | 同左 | 同左 | 同左 | 同左 | 同左 | 同左 | training-picker 3 | 补选/回执恢复已实现，缺独立 Legacy 刷新用例 |
+| 显式 Train/Test ID | `training_create_service` | 提交/准备两阶段 | `assert_training_duplicate_safety` | 组件/近重复组 | 版本 lineage | 未知历史拒绝 | 冻结后准备 | `test_training_request.py` | 无 |
+| 随机 Test（同一池） | `training_splits.build_split_manifest` | 逐成员 | 组件保留、泄漏断言 | `_component_keys` | 版本 lineage | 未知历史 | 训练内 Test | `test_training_splits.py` | 无 |
+| 独立 Test | 选择引用/显式 + `resolve_training_selection` | Test 历史 + 正式 GT | 与 Train 内容冲突检查 | 组件 | 版本 lineage | 未知历史拒绝 | 训练内 Test | `test_training_request.py`、union 21 | 无 |
+| 固定 ZIP Test | `read_fixed_zip_references` + `current_source_proof` | 源证明 | ZIP 源摘要/三组引用 | ZIP 组件 | 版本 lineage | 源证据变化拒绝 | 固定三组训练 | `test_remote_training_prepare_task.py` | 无 |
+| 历史固定 Test 基准复用 | `remote_training_tasks._resolve_benchmark_reuse` | `historical_independence` 严格核验 | Benchmark scope 摘要 | 冻结 Test 组 | 来源版本 lineage | `assumed_unseen/known_exposed/unavailable` 拒绝 | 训练报告复用基准 | `test_remote_training_prepare_task.py` | 无 |
+| 冻结/派生/组合引用 | `training_selection_reference` + `selection-union` | source scope + context | 成员冻结、去重、来源复核 | 多来源 | 版本 lineage | 5 组 Revision | 准备阶段消费 | `test_selection_union_roles.py` | 无 |
+| Benchmark 快照 | `build_evaluation_benchmark_scope` | snapshot 冻结 | content/GT/label 摘要 | 冻结 Test | 版本 lineage | scope 缺失即不可信 | 评测可信度 | `test_training_evaluation.py` | 无 |
+| 正式评测结果发布/可信度 | `build_evaluation_truth` + `analyze_evaluation_trust` | 不替换历史 GT | 模型/任务/snapshot/protocol 绑定 | 冻结 Test | 版本 lineage | 绑定缺失/未知状态降级 | `trusted` 才参与准确率/对比 | `test_training_evaluation.py`、`test_evaluation_reader_views.py` | 无 |
+| 评测数据导入 | 未发现独立入口 | — | — | — | — | — | 评测样本只读，不可直接加入训练集 | `test_evaluation_reader_views.py` | 不编造入口 |
+| 直接 API | `training_create_api` + `selection-*` | 同服务端 Owner | 同左 | 同左 | 同左 | 同左 | 同左 | API 28+18 | 无 |
+
+**结论与最小 SEL-03B/C 方案**：
+
+1. **已证实无绕过**：Test/固定 ZIP/Benchmark 复用的最终消费都经过服务端冻结；固定 ZIP 禁止 Benchmark/补数据/删减；Benchmark 复用拒绝历史未知、来源版本变化和前端 Test 清单；评测可信度要求 model/task/snapshot/protocol 与冻结 benchmark scope。
+2. **待产品确认（不作为已证实安全缺口）**：普通素材来源是角色中性的；其他算法专属负样本若通过正式 GT/历史检查，可被当作普通 Train/Test 素材使用。负样本池来源合同本身不能被绕过（池成员/正式资格/标签均校验）。若产品要求“任何入口都禁止跨算法使用专属负样本”，需要新增正式政策与 Owner 决策；SEL-03B 最小方案是在普通来源冻结/显式补选处增加跨算法负样本成员拒绝，并保留合法对照；未获授权前不实施。
+3. **验证缺口（SEL-03C 可选）**：Legacy 补选/刷新恢复目前只有代码与 Node 覆盖，缺一项独立浏览器用例；不涉及新业务 Owner。
+
 ## 2026-12-04 · SEL-FIX-01/02/03 CI 与多来源组合补缺
 
 SEL-FIX-01：修正 `test_u3_picker_business_postgres.py` 的旧夹具。目标算法现在有真实算法资产与标签合同，池浏览成员（目标正样本、未确认负样本）和正式冻结成员（仅已确认负样本）分开断言，其他算法专属负样本与显式组合非法项均被拒绝；SQLite/PostgreSQL 成员一致性保留。隔离 pgserver 下该文件 36/36 通过。
