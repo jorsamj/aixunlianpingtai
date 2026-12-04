@@ -159,12 +159,37 @@ export function installTrainingMaterialPickerRuntime({
       model:context.model,framework:context.framework,labels:uniqueIds(context.train_labels).sort(),
       history:context.history_policy,split:current.splitMode,trainSelectionRef:current.trainSelectionRef || '',trainSelectionCount:current.trainSelectionCount || 0,testSelectionRef:current.testSelectionRef || '',blocked:[...blockedIds(picker?.role)].sort()});
   }
-  function pickerJournalKey(owner) {
+  function pickerSourceKind(owner) {
+    const value=String(owner?.filters?.negativePoolOnly||'');
+    return value==='project'?'project':value==='algorithm'?'algorithm':'ordinary';
+  }
+  function pickerJournalKeyFor(owner,kind) {
     const session=window.__changLianAuthSession;
     const username=session?.authenticated && session.user?.username;
     return username && owner.role!=='robustness'
-      ? frozenEditKey(JSON.stringify(['legacy',session.provider||'',username]),owner.projectId,taskPayload(),owner.role,'ordinary')
+      ? frozenEditKey(JSON.stringify(['legacy',session.provider||'',username]),owner.projectId,taskPayload(),owner.role,kind||'ordinary')
       : '';
+  }
+  function pickerJournalKey(owner) {
+    return pickerJournalKeyFor(owner,pickerSourceKind(owner));
+  }
+  function pickerSourceJournals(owner) {
+    const journals=[];
+    for(const kind of ['ordinary','project','algorithm']){
+      const key=pickerJournalKeyFor(owner,kind);
+      if(!key)continue;
+      const journal=readFrozenEdit(window.sessionStorage,key);
+      if(journal)journals.push({kind,key,journal});
+    }
+    return journals;
+  }
+  function switchSourceJournal(owner) {
+    owner.editKey=pickerJournalKey(owner);
+    owner.edit=owner.editKey?readFrozenEdit(window.sessionStorage,owner.editKey):null;
+    owner.reference=owner.edit?(owner.edit.confirmed?.receipt||owner.edit.parent):null;
+    if(owner.edit)owner.selected.clear();
+    owner.parentExpired=false;
+    owner.membershipReady=false;
   }
   function saveFrozenEdit(owner,value){
     if(picker!==owner||owner.lifetime.signal.aborted)throw new Error('选材窗口已关闭。重新打开后可核验原确认。');
@@ -240,7 +265,36 @@ export function installTrainingMaterialPickerRuntime({
     const ownerSignal=owner.vue?.controller.signal||owner.lifetime.signal;
     try{
       let finalRef=owner.reference;
-      if(owner.edit&&commit){
+      const journals=commit?pickerSourceJournals(owner):[];
+      const multiSource=journals.length>1||(journals.length===1&&journals[0].key!==owner.editKey);
+      if(multiSource){
+        // Each source keeps its own frozen journal. Confirm every journal
+        // (deriving its exclusions) and let the existing union owner merge the
+        // references; no member ID list is transferred to the browser.
+        const sourceRefs=[];
+        for(const entry of journals){
+          const sourceIdentity={...taskPayload(),role:owner.role,...(entry.kind!=='ordinary'?{negative_pool_only:true,negative_pool_scope:entry.kind}:{})};
+          const receipt=await confirmFrozenEdit(entry.journal,sourceIdentity,{
+            write:value=>{window.sessionStorage.setItem(entry.key,JSON.stringify(value));if(entry.key===owner.editKey)owner.edit=value;},
+            requestId:()=>window.crypto.randomUUID(),
+            parentExpired:entry.key===owner.editKey?Boolean(owner.parentExpired):false,
+            derive:body=>pickerPost(owner,'selection-derive',body,ownerSignal),
+          });
+          sourceRefs.push({kind:entry.kind,selection_ref:receipt.selection_ref});
+        }
+        const unionBody={...taskPayload(),role:owner.role,source_refs:sourceRefs};
+        if(owner.edit?.revision)unionBody.expected_revisions=owner.edit.revision;
+        if(owner.role==='test'){
+          const current=draft();
+          if(current.trainSelectionRef)unionBody.train_selection_ref=current.trainSelectionRef;
+          else unionBody.train_image_ids=[...(current.materialIds||[])];
+        }
+        const unionKey=JSON.stringify(unionBody);
+        if(owner.unionRequest?.key!==unionKey)owner.unionRequest={key:unionKey,id:window.crypto.randomUUID()};
+        unionBody.request_id=owner.unionRequest.id;
+        const combined=await pickerPost(owner,'selection-union',unionBody,ownerSignal);
+        finalRef={selection_ref:combined.selection_ref,count:combined.count};
+      }else if(owner.edit&&commit){
         finalRef=await confirmFrozenEdit(owner.edit,{...taskPayload(),role:owner.role},{
           write:value=>saveFrozenEdit(owner,value),requestId:()=>window.crypto.randomUUID(),parentExpired:Boolean(owner.parentExpired),
           derive:body=>pickerPost(owner,'selection-derive',body,ownerSignal),
@@ -1105,6 +1159,15 @@ export function installTrainingMaterialPickerRuntime({
     if(typeof emitVue==='function' && emitVue())return;
     renderSelectedList();
     if (!picker) return;
+    const journals=picker.editKey?pickerSourceJournals(picker):[];
+    if(journals.length>1){
+      const names={ordinary:'普通素材',project:'项目公共负样本池',algorithm:'当前算法负样本池'};
+      const rows=journals.map(entry=>({kind:entry.kind,count:entry.journal.parent.count-entry.journal.excluded.length,excluded:entry.journal.excluded.length}));
+      const total=rows.reduce((sum,row)=>sum+row.count,0);
+      const frozen=document.getElementById('trV3PickerCount');
+      if(frozen)frozen.textContent=`已冻结 ${rows.length} 个来源 · ${rows.map(row=>`${names[row.kind]} ${row.count} 张${row.excluded?`（排除 ${row.excluded}）`:''}`).join(' · ')} · 合计 ${total} 张 · 去重以合并核验为准`;
+      return;
+    }
     const count = document.getElementById('trV3PickerCount');
     const clear=document.getElementById('trV3ClearExclusions');
     const restore=document.getElementById('trV3RestoreConfirmed');
@@ -1148,7 +1211,6 @@ export function installTrainingMaterialPickerRuntime({
     });
     document.querySelectorAll('[data-filter-key]').forEach(input=>{
       const value=picker.filters[input.dataset.filterKey];
-      if(input.dataset.filterKey==='negativePoolOnly')input.disabled=Boolean(picker.reference);
       if(input.multiple){const selected=new Set(uniqueIds(value));[...input.options].forEach(option=>{option.selected=selected.has(option.value);});}
       else input.value=input.dataset.filterKey==='negativePoolOnly'?(value==='project'?'project':value?'algorithm':''):
         Array.isArray(value)?value.join(','):String(value || '');
@@ -1870,9 +1932,13 @@ export function installTrainingMaterialPickerRuntime({
     },
     setFilter(key,value) {
       if(!picker || picker.reviewPending || picker.bulkPending)return;
+      const previousKey=picker.editKey;
       picker.filters[key]=['sourceIds','negativeCategoryIds'].includes(key)?uniqueIds(String(value).split(',')):key==='negativePoolOnly'?String(value||''):value;
       if(key==='negativeCategoryIds'&&picker.filters[key].length)picker.filters.negativePoolOnly='algorithm';
       if(key==='negativePoolOnly' && picker.filters[key]) void loadNegativeCategories();
+      // Each source owns its own frozen journal; switching the source restores
+      // that journal instead of clearing the confirmed range.
+      if(picker.editKey && pickerJournalKey(picker)!==previousKey)switchSourceJournal(picker);
       return resetFiltersAndLoad();
     },
     loadNegativeCategories,

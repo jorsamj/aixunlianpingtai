@@ -1,5 +1,15 @@
 # AI 开发接续入口
 
+## 2026-12-04 · SEL-FIX-01/02/03 CI 与多来源组合补缺
+
+SEL-FIX-01：修正 `test_u3_picker_business_postgres.py` 的旧夹具。目标算法现在有真实算法资产与标签合同，池浏览成员（目标正样本、未确认负样本）和正式冻结成员（仅已确认负样本）分开断言，其他算法专属负样本与显式组合非法项均被拒绝；SQLite/PostgreSQL 成员一致性保留。隔离 pgserver 下该文件 36/36 通过。
+
+SEL-FIX-02：`selection-union` 含负样本时必须提供训练标签；任何含负样本的引用标记为角色绑定，旧引用成员需重新通过正式负样本复核；`negative_ref` 的项目/算法来源对称绑定（无来源旧引用仅按算法兼容）；`positive_extra_ids` 补齐历史、活动预留与 Revision 预检。新增真实 TRAINING_PREPARE 跨角色 content-hash 重复用例，证明由既有 duplicate-safety Owner 拒绝，而非仅 ID 交集。
+
+SEL-FIX-03：`selection-union` 新增有界 `source_refs`（ordinary/project/algorithm，最多 3 个），逐引用校验来源、角色、项目、算法、标签、Revision 与 required_scope，池引用逐成员复核正式负样本资格，再真实合并去重并返回各来源计数、请求计数与去重计数；旧单引用字段和响应结构保持兼容。Vue 与 Legacy 每个来源使用独立冻结 journal，可分别冻结、排除、恢复并在确认时一次合并，切换来源不清空已冻结来源；浏览器只提交引用和小计数，不下载整库 ID。
+
+验证边界（LOCALLY_VERIFIED）：PG 业务套件 36 项；union/source/negative-review 29 项；训练请求选择子集 14 通过 3 跳过；多来源 TRAINING_PREPARE 精确成员；Node 63 项；前端浏览器 12 项（含 Vue/Legacy 多来源冻结与刷新恢复）；三档视口证据 `D:/lab/sel03-evidence/screenshots`（9 张）。全量 CI、生产与真实硬件待准确 SHA/独立证据。
+
 ## 2026-12-04 · SEL-02C 选材来源 UI
 
 本段所在提交在 Vue 与 Legacy 训练选材工作台接入三类来源：普通素材、项目公共负样本池、当前算法专属负样本池。切换来源只改变筛选与分页，不清空已选；冻结范围固定来源身份后禁止静默改源。Vue 顶部汇总按来源显示已选数量、去重后数量与冻结排除数量，冻结范围标注来源；池来源只允许正式已确认负样本，角色列显示资格。Legacy 的素材范围下拉与请求参数同步携带 `negative_pool_scope`，计数行标注当前池来源。界面不展示底层引用、UUID 或 Revision。
