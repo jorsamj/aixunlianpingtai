@@ -106,6 +106,13 @@ def test_pool_source_lists_project_and_algorithm_scopes_without_foreign_negative
     legacy = _post(client, "/page", {**BASE, "negative_pool_only": True, "page_size": 50})
     assert {row["id"] for row in legacy.json()["items"]} == {"m0002", "m0004", "m0005", "m0007"}
 
+    legacy_project = client.get(ENDPOINT, params={
+        "algorithm_asset_id": "a1", "negative_pool_only": "true",
+        "negative_pool_scope": "project", "history_policy": "include_history", "limit": 50})
+    assert legacy_project.status_code == 200, legacy_project.text
+    assert {row["id"] for row in legacy_project.json()["items"]} == {
+        "m0000", "m0001", "m0002", "m0004", "m0005", "m0007"}
+
 
 def test_pool_freeze_only_freezes_formal_confirmed_negatives(tmp_path):
     client, _repository, _annotations, _pool, data_dir, _project = _fixture(tmp_path)

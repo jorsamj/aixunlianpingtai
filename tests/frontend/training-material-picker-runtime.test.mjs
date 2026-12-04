@@ -38,6 +38,18 @@ test('training material picker query is cursor paged and server filtered', () =>
   assert.deepEqual(query.getAll('label'), ['smoke', 'person']);
 });
 
+test('legacy pool source declares the project or algorithm negative-pool scope', () => {
+  const project = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'project'}));
+  assert.equal(project.get('negative_pool_only'), 'true');
+  assert.equal(project.get('negative_pool_scope'), 'project');
+  const algorithm = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'algorithm'}));
+  assert.equal(algorithm.get('negative_pool_only'), 'true');
+  assert.equal(algorithm.get('negative_pool_scope'), 'algorithm');
+  assert.equal(new URLSearchParams(buildTrainingMaterialQuery({})).get('negative_pool_scope'), null);
+  assert.match(source, /negative_pool_scope:negativePoolOnly==='project'\?'project':'algorithm'/);
+  assert.match(source, /key==='negativePoolOnly'\?String\(value\|\|''\):value/);
+});
+
 test('training material picker supports authoritative page-number queries', () => {
   const query = new URLSearchParams(buildTrainingMaterialQuery({
     page: 7,

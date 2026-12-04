@@ -91,3 +91,36 @@ test('Vue picker keeps original Draft owner across pages, bounded reference and 
  expect(await page.evaluate(()=>(window as any).TrainingDraftRuntime.current().trainSelectionCount)).toBe(8);
  expect(calls.every(c=>!c.path.endsWith('/train/start')&&!c.path.includes('review-negative'))).toBe(true);
 });
+
+test('legacy pool source keeps the explicit selection across project and algorithm pools',async({page})=>{
+ const calls:{path:string;search:string}[]=[];
+ await page.route('**/picker-fixture*',r=>r.fulfill({contentType:'text/html',body:fixture}));
+ await page.route('**/api/**',r=>{
+  const u=new URL(r.request().url()),path=u.pathname;calls.push({path,search:u.search});
+  if(path==='/api/auth/session')return r.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path.endsWith('/thumbnail'))return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#dbe4ef"/></svg>'});
+  if(path.endsWith('/revision'))return r.fulfill({json:{repository_revision:1,annotation_revision:2,usage_revision:'u',negative_pool_revision:'0',negative_confirmation_revision:0}});
+  if(path.endsWith('/negative-pool/categories'))return r.fulfill({json:{items:[{id:'c1',name:'背景',enabled:true}]}});
+  return r.fulfill({json:{items:[{id:'i1',filename:'隔离素材 1.jpg',annotation_state:'annotated',sample_role:'confirmed_negative',box_count:1,selectable:true,training_usage:{state:'unknown'}}],page:1,page_size:60,total:1,has_next:false,repository_revision:1,annotation_revision:2,usage_revision:'u'}});
+ });
+ await page.goto('/picker-fixture');await page.waitForFunction(()=>window.fixtureReady);
+ await page.evaluate(async()=>{const draftModule=await import('/static/modules/training-draft.js'),{installTrainingDraftRuntime}=await import('/static/modules/training-draft-runtime.js'),{installTrainingMaterialPickerRuntime}=await import('/static/modules/training-material-picker-runtime.js');(window as any).PlatformCore={...(window as any).PlatformCore,pagination:await import('/static/modules/pagination.js')};(window as any).__changLianAuthSession={authenticated:true,user:{username:'隔离用户'}};const s=(window as any).state;s.algorithms=[{id:'a',versions:[]}];const draft=installTrainingDraftRuntime({getState:()=>s,...draftModule});draft.update({algorithmId:'a'});let layer:HTMLElement;(window as any).modal=(_title:string,html:string)=>{layer=document.createElement('div');layer.innerHTML=html;document.body.append(layer);return layer};(window as any).closeModal=()=>{(window as any).TrainingMaterialPickerRuntime.beforeModalClose(layer);layer?.remove()};const runtime=installTrainingMaterialPickerRuntime({getState:()=>s,projectId:()=>s.project.id,trainingDraftRuntime:draft});await runtime.open('train')});
+ await expect(page.locator('.train-v3-card')).toHaveCount(1);
+ const source=page.locator('[data-filter-key="negativePoolOnly"]');
+ await expect(source.locator('option')).toHaveCount(3);
+ await page.locator('.train-v3-card input').first().check();
+ await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
+ await source.selectOption('project');
+ await expect(page.locator('#trV3PickerCount')).toContainText('项目公共负样本池');
+ await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
+ expect(calls.some(c=>c.search.includes('negative_pool_scope=project'))).toBe(true);
+ await uxSample(page,'legacy-negative-pool-project');
+ await source.selectOption('algorithm');
+ await expect(page.locator('#trV3PickerCount')).toContainText('当前算法负样本池');
+ await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
+ expect(calls.some(c=>c.search.includes('negative_pool_scope=algorithm'))).toBe(true);
+ await uxSample(page,'legacy-negative-pool-algorithm');
+ await source.selectOption('');
+ await expect(page.locator('#trV3PickerCount')).not.toContainText('负样本池');
+ await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
+});

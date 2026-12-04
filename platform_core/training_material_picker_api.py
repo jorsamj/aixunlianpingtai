@@ -2204,6 +2204,7 @@ def training_material_picker_router(
         sort_order: str = "oldest",
         storage_source_id: list[str] | None = Query(default=None),
         negative_pool_only: bool = False,
+        negative_pool_scope: str = "",
         negative_category_id: list[str] | None = Query(default=None),
         annotation_state: str = "", created_from: str = "", created_to: str = "",
         usage_state: str = "", algorithm_asset_id: str = "", history_policy: str = "new_for_algorithm", role: str = "train", history_scope: str = "",
@@ -2222,7 +2223,7 @@ def training_material_picker_router(
             str(repository.project_path)
         )
         selected_labels = tuple(label or ())
-        shared_filters = {"storage_source_ids":storage_source_id or [], "annotation_state":annotation_state, "created_from":created_from, "created_to":created_to, "negative_pool_only":negative_pool_only,"negative_category_ids":negative_category_id or [],"label_mode":label_mode}
+        shared_filters = {"storage_source_ids":storage_source_id or [], "annotation_state":annotation_state, "created_from":created_from, "created_to":created_to, "negative_pool_only":negative_pool_only,"negative_pool_scope":negative_pool_scope,"negative_category_ids":negative_category_id or [],"label_mode":label_mode}
         shared_filters = {k:v for k,v in shared_filters.items() if v}
         try:
             shared_filters, usage = _usage_filters(repository, {**shared_filters, "usage_state":usage_state,"algorithm_asset_id":algorithm_asset_id,"history_policy":history_policy,"role":role,"history_scope":history_scope,"browse_only":True})

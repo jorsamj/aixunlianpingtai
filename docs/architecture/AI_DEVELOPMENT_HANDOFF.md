@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-04 · SEL-02C 选材来源 UI
+
+本段所在提交在 Vue 与 Legacy 训练选材工作台接入三类来源：普通素材、项目公共负样本池、当前算法专属负样本池。切换来源只改变筛选与分页，不清空已选；冻结范围固定来源身份后禁止静默改源。Vue 顶部汇总按来源显示已选数量、去重后数量与冻结排除数量，冻结范围标注来源；池来源只允许正式已确认负样本，角色列显示资格。Legacy 的素材范围下拉与请求参数同步携带 `negative_pool_scope`，计数行标注当前池来源。界面不展示底层引用、UUID 或 Revision。
+
+验证边界（LOCALLY_VERIFIED）：SPA/Catalog 构建与离线校验通过；`native-training` 8 项与 `training-picker` 2 项浏览器通过，新增来源切换断言与 33 张三档视口证据（`D:/lab/sel02c-evidence/screenshots`，含 Vue 项目池/组合选择与 Legacy 项目池/算法池）；Node 合同 63 项、来源合同 pytest 7 项通过。CI、生产与真实硬件待准确 SHA/独立证据。
+
 ## 2026-12-04 · SEL-02B 同角色组合与 Train/Test 隔离
 
 本段所在提交把 `selection-union` 扩展到 Train 与独立 Test：同角色的普通素材与两类负样本池可合并，重复成员按身份去重，返回服务端真实冻结数量。Train 组合校验独立 Test 冻结引用或显式范围不重叠；Test 组合必须提供 Train 冻结引用或显式范围，并逐个成员执行正式 GT、历史暴露、活动预留与未知证据准入，合法 Test 组合不会被整体拒绝。派生引用可作为组合正样本来源，组合引用可被真实 TRAINING_PREPARE 消费；固定 ZIP 引用继续因 `required_scope` 被拒绝，响应保持 `selection_ref` + `count` 原结构。
