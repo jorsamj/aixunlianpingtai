@@ -291,6 +291,9 @@ def test_algorithm_pool_scope_gates_negative_filters_and_selection_union(tmp_pat
     project_id = _build_project(data_dir, count=5)
     project = _project_path(data_dir, project_id)
     _paint_fire_gt(project, ["image-0", "image-1", "image-2", "image-3", "image-4"])
+    # image-1 is the target algorithm's pool member and carries a formal
+    # confirmed-negative scope; image-0 stays a target-bearing pool member.
+    _set_annotation(project, "image-1", state="confirmed_empty", scope=["fire"])
     repository = MaterialRepository(project)
     pool = NegativePool(repository)
     category = pool.category(name="反光")["id"]
@@ -330,6 +333,7 @@ def test_algorithm_pool_scope_gates_negative_filters_and_selection_union(tmp_pat
     common = {
         "algorithm_asset_id": ALGORITHM_ID,
         "role": "train",
+        "train_labels": ["fire"],
         "positive_ids": ["image-2"],
     }
     rejected = client.post(union_endpoint, json={**common, "negative_ids": ["image-0"]})

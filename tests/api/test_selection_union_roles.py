@@ -252,3 +252,93 @@ def test_train_union_rejects_a_history_exposed_explicit_member(tmp_path):
     revisions, _context = _revisions(data_dir, allowed)
     assert _post(client, "/selection-union", {
         **allowed, "expected_revisions": revisions, "request_id": str(uuid4())}).status_code == 200
+
+
+def test_union_without_labels_cannot_create_an_unconfirmed_negative_reference(tmp_path):
+    client, _repository, _annotations, data_dir, _project, pool = _fixture(tmp_path)
+    pool.members(["m0007"], algorithm_id="a1")
+    unlabelled = {"algorithm_asset_id": "a1", "role": "train",
+                  "positive_ids": ["m0000"], "negative_ids": ["m0007"]}
+    response = _post(client, "/selection-union", {**unlabelled, "request_id": str(uuid4())})
+    assert response.status_code == 422, response.text
+    assert "标签" in response.json()["detail"]
+
+
+def test_negative_reference_source_identity_is_symmetric(tmp_path):
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    project_scope = {**BASE, "role": "train", "negative_pool_only": True,
+                     "negative_pool_scope": "project"}
+    project_freeze = _post(client, "/selection-reference", {
+        **project_scope, "request_id": str(uuid4())})
+    assert project_freeze.status_code == 200, project_freeze.text
+    project_ref = project_freeze.json()["selection_ref"]
+
+    algorithm_scope = {**BASE, "role": "train", "negative_pool_only": True,
+                       "negative_pool_scope": "algorithm"}
+    algorithm_freeze = _post(client, "/selection-reference", {
+        **algorithm_scope, "request_id": str(uuid4())})
+    assert algorithm_freeze.status_code == 200, algorithm_freeze.text
+    algorithm_ref = algorithm_freeze.json()["selection_ref"]
+
+    def union(negative_ref, scope):
+        payload = {**BASE, "role": "train", "positive_ids": ["m0000"],
+                   "negative_ref": negative_ref, "negative_pool_scope": scope}
+        revisions, _context = _revisions(data_dir, payload)
+        return _post(client, "/selection-union", {
+            **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
+
+    rejected = union(project_ref, "algorithm")
+    assert rejected.status_code == 422
+    assert "来源" in rejected.json()["detail"]
+    assert union(project_ref, "project").status_code == 200
+    assert union(algorithm_ref, "project").status_code == 422
+    assert union(algorithm_ref, "algorithm").status_code == 200
+
+    # A legacy reference without a recorded source keeps working only for the
+    # historical algorithm meaning. It still carries the task label contract.
+    from platform_core.training_selection_reference import freeze_selection
+    _revisions_value, context = _revisions(data_dir, {
+        "algorithm_asset_id": "a1", "role": "train", "train_labels": ["fire"],
+        "history_policy": "include_history"})
+    legacy = freeze_selection(
+        data_dir, context, ["m0004"], request_id=str(uuid4()),
+        request_scope=json.dumps({"negative_pool_only": True,
+                                  "sample_role": "confirmed_negative"}))
+    assert union(legacy["selection_ref"], "algorithm").status_code == 200
+    assert union(legacy["selection_ref"], "project").status_code == 422
+
+
+def test_positive_extra_members_receive_the_same_history_precheck(tmp_path):
+    client, repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    usage = TrainingMaterialUsage(data_dir / "task_runtime" / "tasks.sqlite3")
+    source = repository.get("m0002")
+    usage.record_selected("p1", "a1", "past-extra", {
+        "snapshot_id": "extra", "images": [{
+            "image_id": "m0002", "role": "train", "content_sha256": source["content_sha256"]}]})
+    usage.record_execution("past-extra", completed_epoch=True)
+
+    parent_scope = {**BASE, "role": "train", "query": "train",
+                    "history_policy": "new_for_algorithm"}
+    parent = _post(client, "/selection-reference", {**parent_scope, "request_id": str(uuid4())})
+    assert parent.status_code == 200, parent.text
+
+    union = {**BASE, "role": "train", "positive_ref": parent.json()["selection_ref"],
+             "positive_extra_ids": ["m0002"], "history_policy": "new_for_algorithm"}
+    revisions, _context = _revisions(data_dir, union)
+    rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                   "request_id": str(uuid4())})
+    assert rejected.status_code == 422
+    assert "当前策略不可使用" in rejected.json()["detail"]
+
+    include_scope = {**BASE, "role": "train", "query": "train",
+                     "history_policy": "include_history"}
+    include_parent = _post(client, "/selection-reference", {
+        **include_scope, "request_id": str(uuid4())})
+    assert include_parent.status_code == 200, include_parent.text
+    allowed = {**union, "positive_ref": include_parent.json()["selection_ref"],
+               "history_policy": "include_history"}
+    revisions, _context = _revisions(data_dir, allowed)
+    accepted = _post(client, "/selection-union", {**allowed, "expected_revisions": revisions,
+                                                  "request_id": str(uuid4())})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["count"] == 3

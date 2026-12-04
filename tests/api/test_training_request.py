@@ -3337,3 +3337,65 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     assert set(split['test_image_ids']) == set(request['test_image_ids']) | {test_negative['id']}
     assert train_members.isdisjoint(split['test_image_ids'])
 
+
+def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
+    client, seeded_project, monkeypatch, tmp_path,
+):
+    """The existing prepare owner, not just ID intersection, rejects a hash duplicate."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3').mark_coverage(
+        project_id, request['algorithm_asset_id'], complete=True)
+
+    train_copy = _upload_training_ready(client, project_id, 'sel02b-dup-train.jpg', (222, 33, 44))
+    test_copy = _upload_training_ready(client, project_id, 'sel02b-dup-test.jpg', (222, 33, 44))
+    assert train_copy['content_sha256'] == test_copy['content_sha256']
+
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    train_union = {**request, 'role': 'train',
+                   'positive_ids': [*request['train_image_ids'], train_copy['id']]}
+    train_response = client.post(endpoint + '/selection-union',
+                                 json={**train_union, 'request_id': str(uuid4())})
+    assert train_response.status_code == 200, train_response.text
+    test_union = {key: value for key, value in request.items()
+                  if key not in {'test_image_ids', 'test_selection_ref'}}
+    test_union.update(role='test',
+                      positive_ids=[*request['test_image_ids'], test_copy['id']],
+                      train_selection_ref=train_response.json()['selection_ref'])
+    test_response = client.post(endpoint + '/selection-union',
+                                json={**test_union, 'request_id': str(uuid4())})
+    assert test_response.status_code == 200, test_response.text
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [],
+        'train_selection_ref': train_response.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_response.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    if started.status_code != 202:
+        assert started.status_code in {409, 422}, started.text
+        assert ('content hash' in started.text.lower()
+                or 'CONTENT_HASH' in started.text), started.text
+        return
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel02b-dup-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    record = repository.get(prepare_id)
+    assert record.status.value != 'SUCCEEDED'
+    assert ('content hash' in str(record.error or '').lower()
+            or 'CONTENT_HASH' in str(record.error or '')), record.error
+

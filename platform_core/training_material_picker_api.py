@@ -2527,6 +2527,12 @@ def training_material_picker_router(
             reference = str(payload.get('positive_ref') or '')
             negative_ref = str(payload.get('negative_ref') or '')
             pool_scope = _negative_pool_scope(payload) or 'algorithm'
+            has_negatives = bool(negative_ref or negatives)
+            if has_negatives and not (payload.get('train_labels') or []):
+                # A negative source is only meaningful inside a concrete label
+                # contract. Without it the formal-negative check cannot run, and
+                # a later labelled task could otherwise consume the reference.
+                raise ValueError('负样本组合需要明确的训练标签范围，请先选择训练标签')
             if (reference and positive) or (negative_ref and negatives) or len(positive_extra) > 2000 or max(len(positive), len(negatives), len(positive_extra)) > 2000:
                 raise ValueError('显式选择超出限额，或与同组冻结引用混用')
             if reference:
@@ -2538,10 +2544,26 @@ def training_material_picker_router(
             elif positive_extra:
                 raise ValueError('补充正样本必须与已有冻结正样本引用一起使用')
             if negative_ref:
+                # Bind the reference to the declared source symmetrically. Legacy
+                # references without a recorded scope predate the project source
+                # and therefore remain usable only as the algorithm pool.
+                from .training_selection_reference import selection_request_scope
+                ref_source = str(selection_request_scope(data_dir(), negative_ref).get('negative_pool_scope') or '')
+                if ref_source and ref_source != pool_scope:
+                    raise ValueError('负样本引用来源与本次选择不一致，请重新选择')
+                if not ref_source and pool_scope != 'algorithm':
+                    raise ValueError('旧版负样本引用仅可按算法负样本池来源使用')
                 negative_scope = {'negative_pool_only':True, 'sample_role':'confirmed_negative'}
                 if pool_scope == 'project':
                     negative_scope['negative_pool_scope'] = 'project'
                 negatives = read_selection(data_dir(), negative_ref, before, required_scope=negative_scope)
+                # A reference created before the formal-negative gate (or after
+                # its members changed) must not smuggle an unconfirmed negative.
+                contract = task_contract(project_id, payload, repository)
+                confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
+                unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
+                if unconfirmed:
+                    raise ValueError('负样本引用含不具备正式负样本资格的素材，请重新冻结')
             elif negatives:
                 # Explicit negatives must belong to the declared pool source (the
                 # current algorithm's own pool by default, or the shared project
@@ -2564,16 +2586,11 @@ def training_material_picker_router(
                         '选中的负样本不属于项目公共池或目标算法负样本池，也没有该算法上下文的'
                         '负样本确认回执，请重新选择或先完成负样本审核'
                     )
-                if payload.get('train_labels'):
-                    # Formal-negative qualification needs the target label scope.
-                    # Callers that omit it keep the legacy pool-membership gate;
-                    # their union cannot be consumed by a later labelled task
-                    # because the frozen context would not match.
-                    contract = task_contract(project_id, payload, repository)
-                    confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
-                    unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
-                    if unconfirmed:
-                        raise ValueError('负样本必须有正式负样本资格；未标注、待审核或待确认素材不能作为正式负样本')
+                contract = task_contract(project_id, payload, repository)
+                confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
+                unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
+                if unconfirmed:
+                    raise ValueError('负样本必须有正式负样本资格；未标注、待审核或待确认素材不能作为正式负样本')
             if positive and not reference:
                 if len(repository.get_many(positive)) != len(positive):
                     raise ValueError('正样本已变化，请重新选择')
@@ -2592,11 +2609,11 @@ def training_material_picker_router(
                                                selection_context(data_dir(), project_id, payload, 'test'))
                 if set(test_ids).intersection(members):
                     raise ValueError('独立 Test 与训练素材不能重叠')
-                # Explicit members were never frozen; apply the same history and
-                # revision gate the frozen page used. Frozen references already
-                # carry their validated member set and matching revisions.
+                # Members that were never frozen (explicit positives, explicit
+                # negatives and positive_extra extensions) get the same history,
+                # reservation and revision gate the frozen page used.
                 explicit = list(dict.fromkeys([
-                    *(positive if not reference else []),
+                    *(positive_extra if reference else positive),
                     *(negatives if not negative_ref else []),
                 ]))
                 validate = {key: value for key, value in payload.items()
@@ -2637,7 +2654,7 @@ def training_material_picker_router(
                         raise ValueError('组合范围含不符合独立 Test 资格的素材，请重新选择')
             scope = json.dumps({
                 'kind': f'{role}_union', 'role': role, 'positive_ref': reference,
-                'sample_role':'confirmed_negative_union' if negative_ref else '',
+                'sample_role':'confirmed_negative_union' if has_negatives else '',
                 'negative_pool_scope':pool_scope if (negative_ref or negatives) else '',
                 'positive_ids':[] if reference else sorted(positive),
                 'positive_extra_ids':sorted(positive_extra) if reference else [],
