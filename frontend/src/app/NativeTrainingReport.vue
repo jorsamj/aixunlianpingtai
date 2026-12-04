@@ -38,7 +38,7 @@ const timingFacts=computed<[string,unknown][]>(()=>{
  ];
 });
 const pane=computed(()=>PANES.includes(query('tab') as typeof PANES[number])?query('tab'):'overview');
-// Lineage is read on demand with one bounded version-detail call per opened report;
+// Saved metrics and lineage share one bounded version-detail read per report;
 // it never scans the version history or infers relationships from names. Every
 // value and error is stored with the algorithm/version scope it was read for, so a
 // late response or a route change can never show another version's lineage.
@@ -66,7 +66,7 @@ async function loadTrace(){
 }
 function selectPane(name:string){
   tab(name);
-  if(name==='trace')void loadTrace();
+  if((name==='trace'||name==='overview')&&!traceError.value)void loadTrace();
 }
 const canonical=computed(()=>{
   const current=selection.value;
@@ -114,7 +114,7 @@ function page(start:number){
     }
     report.value=value;
     offset.value=value.history_offset??start;
-    if(pane.value==='trace')void loadTrace();
+    if((pane.value==='trace'||pane.value==='overview')&&!traceError.value)void loadTrace();
   });
 }
 function load(){
@@ -217,7 +217,13 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <section class="report-panel"><h3>独立 Test 指标</h3><ReadOnlyFacts :fields="[['正式评测状态',report.test_status],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
         <section class="report-panel"><h3>训练参数</h3><h4>请求配置</h4><ReadOnlyFacts :fields="Object.keys(report.configuration||{}).length?Object.entries(report.configuration||{}):[['参数记录',null]]"/><h4>实际执行参数</h4><ReadOnlyFacts :fields="Object.keys(report.actual_parameters||{}).length?Object.entries(report.actual_parameters||{}):[['参数记录',null]]"/><template v-if="Object.keys(report.historical_parameters||{}).length"><h4>历史参数（来源未标注）</h4><ReadOnlyFacts :fields="Object.entries(report.historical_parameters||{})"/></template></section>
         <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts :fields="[['质量状态',report.quality_status],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
-        <section v-if="trace?.version.metrics&&Object.keys(trace.version.metrics).length" class="report-panel"><h3>版本保存指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,trace?.version.metrics?.[key]])"/></section>
+        <section class="report-panel" aria-label="版本保存指标"><h3>版本保存指标</h3>
+          <p v-if="!canonical">此报告未绑定算法版本。</p>
+          <p v-else-if="traceError" role="alert">版本保存指标读取失败：{{traceError}} <el-button link type="primary" @click="loadTrace">重试</el-button></p>
+          <p v-else-if="traceBusy" role="status">正在读取已绑定版本。</p>
+          <ReadOnlyFacts v-else-if="trace?.version.metrics&&Object.keys(trace.version.metrics).length" :fields="metricFields.map(([label,key])=>[label,trace?.version.metrics?.[key]])"/>
+          <p v-else>已绑定版本未提供保存指标。</p>
+        </section>
         <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel"><h3>已记录最佳结果<template v-if="report.result?.best_epoch!=null">（Epoch {{report.result.best_epoch}}）</template></h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
         <section v-if="report.result" class="report-panel"><h3>最终训练结果</h3><ReadOnlyFacts :fields="[['状态',report.result.status],['完成原因',report.result.completion_reason],['完成 Epoch',report.result.completed_epochs],['请求 Epoch',report.result.requested_epochs],['最佳 Epoch',report.result.best_epoch],['错误',report.result.error]]"/><p>这里是最终训练结果，不是最终 epoch 的指标快照；最终 epoch 指标以下方训练过程记录为准。</p></section>
       </div>
