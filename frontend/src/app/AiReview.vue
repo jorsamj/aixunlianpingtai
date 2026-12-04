@@ -273,7 +273,16 @@ const diagnosticFacts=computed(()=>{
      </section>
      <section v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-selection"
       aria-label="候选选择">
-      <div class="review-actions">
+      <div class="review-selection-heading">
+       <p aria-live="polite">
+        <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
+         可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张
+       </p>
+       <el-button type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
+        正式入库已选 {{ review.selectedCount }} 张
+       </el-button>
+      </div>
+      <div class="review-actions" role="group" aria-label="批量选择与处置">
        <el-button :disabled="!review.canSelect||!review.page?.items.length" @click="review.selectPage()">选择本页</el-button>
        <el-button :disabled="!review.canSelect||!!review.frozenSelection||!review.page?.total"
         :loading="review.selectionBusy" @click="review.freezeSelection()">选择全部筛选结果</el-button>
@@ -283,9 +292,6 @@ const diagnosticFacts=computed(()=>{
         @click="review.freezeSelection('ambiguity')">选择待消歧素材</el-button>
        <el-button v-if="review.frozenSelection?.purpose==='ambiguity' || hasAmbiguityReceipt()" :disabled="!review.ambiguityRange()&&!hasAmbiguityReceipt()"
         @click="openAmbiguity()">IoU 批量消歧</el-button>
-       <el-button type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
-        正式入库已选 {{ review.selectedCount }} 张
-       </el-button>
        <el-button v-if="review.frozenSelection?.purpose==='gt'" :disabled="!review.canBulkFormal" @click="review.openBulkFormal()">
         后台正式入库 {{ review.selectedCount }} 张
        </el-button>
@@ -293,10 +299,6 @@ const diagnosticFacts=computed(()=>{
        <el-button :disabled="review.formalLocked||(!review.frozenSelection&&!review.selectedCount&&!review.selectionBusy)"
         @click="review.clearSelection()">清空选择</el-button>
       </div>
-      <p aria-live="polite">
-       <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
-        可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张
-      </p>
       <p v-if="review.frozenSelection && Object.keys(review.frozenSelection.reasons).length">
        资格排除：<span v-for="(count,reason) in review.frozenSelection.reasons" :key="reason">
         {{ selectionReasonLabels[reason] ?? reason }} {{ count }} 张
@@ -611,13 +613,14 @@ const diagnosticFacts=computed(()=>{
 .review-inspector-state { display: inline-block; margin: 0 0 9px; padding: 2px 8px; border-radius: 5px; background: var(--workspace-hover); color: var(--workspace-ink); font-size: 12px; font-weight: 600; }
 .review-inspector .review-switch { margin-bottom: 6px; }
 .review-inspector :deep(.media-scroll) { max-height: 50dvh; }
-.review-canvas { margin:10px 0; border:1px solid var(--ui-border,#e2e8f0); border-radius:8px; --media-fit-height:42dvh; }
+.review-canvas { margin:10px 0; border:1px solid var(--workspace-line); border-radius:var(--ui-radius-panel); overflow:hidden; background:var(--workspace-page); --media-fit-height:46dvh; }
 .review-canvas :deep(.media-scroll) { max-height:var(--media-fit-height); }
 .review-workspace :deep(.box-layer rect) { stroke: #444; }
 .review-workspace :deep(.box-layer text) { fill: #444; }
 .review-inspector dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 10px; }
 .review-inspector dd { margin: 0; }
 .review-selection { margin-top:10px;padding:var(--ui-space-2) var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);background:var(--workspace-page); }
+.review-selection-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px; font-weight:600; }
 .review-notice, .review-bulk { margin-block: 8px; padding: 8px 10px; border-radius: 6px; background: var(--workspace-page); }
 .review-bulk p, .review-selection p { margin-block: 5px; }
 .review-selection p span+span::before { content: ' · '; }

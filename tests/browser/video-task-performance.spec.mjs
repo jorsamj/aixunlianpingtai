@@ -70,9 +70,10 @@ assert scheduler.run_once()`,data],{timeout:20000});
     const materials=`${origin}/api/v61/projects/${project}/materials?source_batch_id=${taskId}`;
     expect((await (await request.get(materials)).json()).total).toBe(0);
     await page.goto(`${origin}/app/#/projects/${project}/video-tasks`);
-    const capture=async (name,open)=>{
+    const capture=async (name,open,focus)=>{
       for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
         await page.setViewportSize({width,height});
+        if(focus)await focus.scrollIntoViewIfNeeded();
         if(open){
           const box=page.getByRole('listbox',{name:open.name,exact:true});
           await page.locator('.el-select__wrapper').filter({has:open.combo}).click();
@@ -110,6 +111,7 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await openFrames();
     const vue=page.getByRole('region',{name:'暂存切帧结果'});
     await expect(vue.getByRole('status')).toContainText('待确认入库');
+    await expect.poll(()=>vue.locator('img').evaluateAll(images=>images.filter(image=>image.complete&&image.naturalWidth>0).length)).toBe(5);
     await vue.getByRole('button',{name:'选择全部暂存帧'}).click();
     await vue.getByRole('checkbox',{name:'源帧 0'}).uncheck();
     await expect(vue.getByText(/已选 4 张/)).toBeVisible();
@@ -126,13 +128,16 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await expect(vue.getByRole('button',{name:'确认所选帧入库'})).toBeDisabled();
     await trigger(purpose).click();
     await page.getByRole('option',{name:'原始待处理素材',exact:true}).click();
+    const confirm=vue.getByRole('button',{name:'确认所选帧入库'});
+    await expect(confirm).toBeEnabled();
+    await capture('video-confirm-ingestion',undefined,confirm);
     let writes=0, confirmStatus;
     await page.route('**/staged-frames/confirm',async route=>{
       writes++;
       confirmStatus=(await route.fetch()).status();
       await route.abort();
     });
-    await vue.getByRole('button',{name:'确认所选帧入库'}).click();
+    await confirm.click();
     await expect.poll(()=>confirmStatus).toBe(202);
     await page.reload();
     await openFrames();

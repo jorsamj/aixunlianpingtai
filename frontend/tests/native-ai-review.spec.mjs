@@ -7,9 +7,9 @@ const project={id:'review-project',name:'审核项目'};
 const other={id:'other-project',name:'其他项目'};
 const task=(id,projectId,status='AWAITING_CONFIRMATION')=>({project_id:projectId,
   task:{id,project_id:projectId,name:'隔离审核 '+id,status}});
-const candidate=index=>({image_id:'image-'+index,filename:'候选 '+index+'.jpg',width:80,height:60,
-  status:'success',boxes:[{label:'person',x1:8,y1:8,x2:44,y2:42,confidence:0.8}]});
-const svg='<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="#ddd"/></svg>';
+const candidate=index=>({image_id:'image-'+index,filename:'候选 '+index+'.jpg',width:640,height:480,
+  status:'success',boxes:[{label:'person',x1:64,y1:64,x2:352,y2:336,confidence:0.8}]});
+const svg='<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 80 60"><path fill="#bccdd4" d="M0 0h80v60H0z"/><path fill="#969b95" d="M0 10h80v34H0z"/><path fill="#4a5559" d="M0 44h80v16H0z"/><path fill="#414e52" d="M47 18h22v23H47z"/><path stroke="#d9c18b" d="M0 53h80" stroke-dasharray="8 5"/><circle fill="#d1a480" cx="26" cy="15" r="4"/><path fill="#bd762a" d="M21 20h10l2 12H19z"/><path fill="#253746" d="M21 32h5v10h-5zm6 0h5v10h-5z"/></svg>';
 async function fixture(page){
   await page.route('**/app/**',r=>{
     const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -47,7 +47,7 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
         next_cursor:filter==='failed'?null:String(Number(cursor)+24),review_revision:5,summary:{failed:1}}});
     }
     if(pathname.endsWith('/image-0'))return r.fulfill({json:{item:{...candidate(0),draft_revision:2,
-      original_boxes:[{label:'original',x1:4,y1:4,x2:24,y2:30}]}}});
+      original_boxes:[{label:'original',x1:32,y1:32,x2:192,y2:240}]}}});
     if(pathname.endsWith('/image-99'))return r.fulfill({json:{item:{...candidate(99),status:'failed',boxes:[],
       error:'候选生成失败',error_stage:'inference',http_status:502}}});
     if(pathname.endsWith('/image-99/diagnostics')){
@@ -71,9 +71,10 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   await page.getByRole('button',{name:'候选 0.jpg'}).click();
   const inspector=page.getByRole('complementary',{name:'当前图片检查'});
   await expect(inspector.getByText('草稿版本 2')).toBeVisible();
-  await uxSample(page,'ai-review-dense-candidates');
   const canvas=page.getByRole('region',{name:'当前候选图像'});
   await expect(canvas.locator('svg rect')).toHaveCount(1);
+  await expect.poll(()=>canvas.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  await uxSample(page,'ai-review-dense-candidates');
   await expect(inspector.locator('img')).toHaveCount(0);
   await inspector.getByRole('button',{name:'原始候选框'}).click();
   await expect(inspector.getByRole('list',{name:'候选框'})).toContainText('original');

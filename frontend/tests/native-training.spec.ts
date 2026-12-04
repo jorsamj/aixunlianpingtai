@@ -23,7 +23,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   }
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',local_usage:{message:'本机缺少模型权重'}}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
@@ -121,6 +121,14 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await expect(chooser.getByRole('button',{name:/原生训练算法 a 当前算法/})).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(chooser).toBeHidden();
+  const motherCheck=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
+  await motherCheck.press('ArrowDown');
+  const modelOptions=page.getByRole('listbox').filter({has:page.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/})});
+  await expect(modelOptions.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/})).toBeEnabled();
+  await expect(modelOptions.getByRole('option',{name:/工业视觉检测母模型长名称版本乙/})).toBeEnabled();
+  await expect(modelOptions.getByRole('option',{name:/不可用母模型.*本机缺少模型权重/})).toBeDisabled();
+  await uxSample(page,'training-mother-model-options');
+  await page.keyboard.press('Escape');
   if(process.env.MC_UI3A_EVIDENCE){
    const mother=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
    for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){

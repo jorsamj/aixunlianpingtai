@@ -123,6 +123,14 @@ test('four advanced menus retain existing owners, sections, forms and refresh st
   await expect(page.locator('[data-model-prompt-panel]')).toBeVisible();
   await page.locator('[data-model-prompt-panel]').getByRole('button',{name:'新增模板',exact:true}).click();
   await expect(page.locator('#modal')).toBeVisible();
+  if(process.env.MC_UX_SAMPLE_EVIDENCE){
+    const original=page.viewportSize();
+    for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+      await page.setViewportSize({width,height});
+      await page.screenshot({path:`${process.env.MC_UX_SAMPLE_EVIDENCE}/legacy-prompt-template-dialog-${width}x${height}.png`,animations:'disabled'});
+    }
+    if(original)await page.setViewportSize(original);
+  }
   await page.evaluate(()=>closeModal());
   await group.getByRole('button',{name:/存储管理/}).click();
   await expect(page.locator('.storage61-table').first()).toBeVisible();
@@ -212,6 +220,12 @@ test('advanced tabs use scoped underline styling across four groups and narrow s
     const label=await last.textContent();
     await page.reload();
     await expect(tabs.locator('[aria-selected="true"]')).toHaveText(label);
+    if(process.env.MC_UX_SAMPLE_EVIDENCE && owner==='模型配置'){
+      for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+        await page.setViewportSize({width,height});
+        await page.screenshot({path:`${process.env.MC_UX_SAMPLE_EVIDENCE}/legacy-model-configuration-${width}x${height}.png`,animations:'disabled'});
+      }
+    }
   }
 });
 

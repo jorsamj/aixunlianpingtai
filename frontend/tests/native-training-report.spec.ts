@@ -86,7 +86,11 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByText('偏移 100 / 101')).toBeVisible();
   await page.getByRole('button',{name:'独立评测',exact:true}).click();
   await expect(page.locator('.native-report-charts canvas')).toHaveCount(0);
+  await expect(page.getByText('评测完成',{exact:true})).toBeVisible();
+  await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
+  await uxSample(page,'evaluation-frozen-scope');
+  await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await page.getByRole('button',{name:'TP / FP / FN 样本'}).click();
   await expect(page.getByRole('img',{name:'frame.png'})).toHaveAttribute('src',image);
   await expect(page.getByText('冻结图片未提供或读取失败',{exact:true})).toBeVisible();
@@ -115,6 +119,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByText('benchmark_scope_mismatch')).toBeVisible();
   await expect(page.getByText('0.99',{exact:true})).toHaveCount(0);
   await page.reload();
+  await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
   await page.getByRole('link',{name:'返回来源'}).click();
   await expect(page).toHaveURL(/training\/tasks\?query=needle&status=FAILED$/);
@@ -125,6 +130,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'版本保存指标'}).locator('..')).toContainText('0.27');
   await page.getByRole('button',{name:'独立评测',exact:true}).click();
+  await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
   const href=await page.getByRole('link',{name:'原高级评测',exact:true}).getAttribute('href');
