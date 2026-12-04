@@ -433,19 +433,24 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     <el-tag type="info">{{ sourceLabel(algorithm) }}</el-tag>
     <el-tag :type="algorithm.trainable?'success':'info'" :title="algorithm.trainability_message">{{ algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供' }}</el-tag>
    </div>
-     <p class="algorithm-meta">{{ [algorithm.algorithm_type,algorithm.industry].filter(Boolean).join(' · ') || '类型与行业未设置' }}</p>
+     <p v-if="algorithm.algorithm_type||algorithm.industry" class="algorithm-meta">{{ [algorithm.algorithm_type,algorithm.industry].filter(Boolean).join(' · ') }}</p>
      <p v-if="algorithm.remark" class="algorithm-meta algorithm-card-remark" :title="algorithm.remark">{{ algorithm.remark }}</p>
      <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
      <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p></div>
     </div>
-    <dl class="algorithm-metrics">
-     <div><dt>当前版本</dt><dd>{{ algorithm.current_version?.version_name||algorithm.current_version_id||'未设置' }}</dd></div>
-     <div><dt>最新创建</dt><dd>{{ algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id||'未提供' }}</dd></div>
-     <div class="algorithm-score"><dt>当前版本 mAP50</dt><dd>{{ algorithm.map50_percent==null?'未提供':algorithm.map50_percent.toFixed(1)+'%' }}</dd></div>
-     <div><dt>模型版本</dt><dd>{{ algorithm.version_count??'未提供' }}</dd></div>
-     <div><dt>成功训练次数</dt><dd>{{ algorithm.successful_training_count??'未提供' }}</dd></div>
-     <div><dt>训练状态</dt><dd><el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{ algorithmState(algorithm) }}</el-tag></dd></div>
-    </dl>
+    <div class="algorithm-summary">
+     <div class="algorithm-summary-heading">
+      <span>版本与训练</span>
+      <el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{ algorithmState(algorithm) }}</el-tag>
+     </div>
+     <dl class="algorithm-metrics">
+      <div v-if="algorithm.current_version?.version_name||algorithm.current_version_id"><dt>当前版本</dt><dd>{{algorithm.current_version?.version_name||algorithm.current_version_id}}</dd></div>
+      <div v-if="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id"><dt>最新创建</dt><dd>{{algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id}}</dd></div>
+      <div class="algorithm-score" v-if="algorithm.map50_percent!=null"><dt>当前版本 mAP50</dt><dd>{{algorithm.map50_percent.toFixed(1)}}%</dd></div>
+      <div v-if="algorithm.version_count!=null"><dt>模型版本</dt><dd>{{algorithm.version_count}}</dd></div>
+      <div v-if="algorithm.successful_training_count!=null"><dt>成功训练</dt><dd>{{algorithm.successful_training_count}} 次</dd></div>
+     </dl>
+    </div>
     <footer>
      <el-button v-if="algorithm.trainable===true" type="primary" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
      <el-button class="card-detail-button" :type="algorithm.trainable===true?'default':'primary'" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
@@ -597,20 +602,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .card-heading { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
 .algorithm-meta, .algorithm-blocked { margin: 6px 0 0; font-size: 12px; color: var(--ui-text-secondary); }
 .algorithm-blocked { color: var(--ui-warning); }
-.algorithm-card .algorithm-metrics {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  row-gap: var(--ui-space-2);
-  column-gap: var(--ui-space-3);
-  margin: 0;
-  padding: var(--ui-space-2) var(--ui-space-3);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-panel);
-  background: var(--ui-bg);
-}
-.algorithm-card .algorithm-metrics > div { display: grid; gap: 2px; min-width: 0; }
-.algorithm-metrics dt { white-space: normal; }
-.algorithm-metrics dd { font-size: 13px; font-weight: var(--ui-weight-heading); font-variant-numeric: tabular-nums; }
-.algorithm-metrics .algorithm-score dd { color: var(--ui-primary-strong); }
+.algorithm-summary { min-width:0;display:grid;gap:10px;padding-inline:16px;border-inline-start:1px solid var(--workspace-line); }
+.algorithm-summary-heading { display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;font-weight:650;color:var(--ui-text-secondary); }
+.algorithm-card .algorithm-metrics { display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;padding:0;background:transparent; }
+.algorithm-card .algorithm-metrics > div { display:grid;gap:2px;min-width:0;max-width:100%; }
+.algorithm-metrics dt { white-space:normal; }
+.algorithm-metrics dd { font-size:14px;font-weight:var(--ui-weight-heading);font-variant-numeric:tabular-nums;overflow-wrap:anywhere; }
+.algorithm-metrics .algorithm-score dd { color:var(--ui-primary-strong); }
 .algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
 .algorithm-card .version-panel > header { color: var(--workspace-ink); }
 .algorithm-card .version-panel :deep(.el-table) { border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-control); }
@@ -644,7 +642,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 }
 @media (max-width: 680px) {
   .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
-  .algorithm-card .algorithm-metrics { border: 0; padding-inline-start: 0; }
+  .algorithm-summary { border-inline-start:0;border-block-start:1px solid var(--workspace-line);padding:10px 0 0; }
   .algorithm-card footer { justify-content: flex-start; }
 }
 </style>

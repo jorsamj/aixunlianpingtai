@@ -195,3 +195,61 @@ test('native material library keeps scoped browsing, selection and original work
   await page.goto('/app/#/projects/p/materials?detail=foreign');
   await expect(drawer.getByText('素材响应项目身份不一致')).toBeVisible();
 });
+
+test('material evidence shows varied images, GT and cross-page selection',async({page})=>{
+  const scenes=[
+    {id:'warehouse',width:640,height:360,boxes:[{label:'forklift',x1:70,y1:150,x2:260,y2:300},{label:'person',x1:420,y1:100,x2:480,y2:310}]},
+    {id:'vehicle',width:480,height:320,boxes:[{label:'truck',x1:90,y1:110,x2:390,y2:270},{label:'helmet',x1:25,y1:95,x2:65,y2:140}]},
+    {id:'helmets',width:400,height:500,boxes:[{label:'helmet',x1:80,y1:60,x2:160,y2:140},{label:'helmet',x1:240,y1:90,x2:320,y2:170}]},
+    {id:'loading',width:720,height:400,boxes:[{label:'person',x1:120,y1:100,x2:210,y2:350},{label:'pallet',x1:380,y1:220,x2:660,y2:350}]},
+  ];
+  const row=(scene:typeof scenes[number])=>({...scene,filename:scene.id+'.svg',annotation_state:'annotated',box_count:scene.boxes.length,annotation_preview:scene.boxes,labels:scene.boxes.map(box=>box.label),quality_status:'processed',storage_source_id:'local',thumbnail_url:`/api/v61/projects/p/materials/${scene.id}/content/thumbnail`});
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目甲'}]});
+    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:4,annotated:4,unannotated:0,confirmed_empty:0,unknown:0}});
+    if(path.endsWith('/materials')){const n=Number(url.searchParams.get('page')||1);return route.fulfill({json:{ok:true,project_id:'p',page:n,page_size:48,total:4,total_pages:2,has_next:n===1,items:scenes.slice((n-1)*2,n*2).map(row)}})}
+    if(path.includes('/content')){
+      const scene=scenes.find(item=>path.includes('/'+item.id+'/'))!;
+      const shape:Record<string,string>={
+        forklift:'<path fill="#e5aa3f" d="M5 39h64V55H5zM11 18h38v29H11z"/><path fill="#345261" d="M16 23h27v14H16zM63 6h7v47h-7zM71 50h23v4H71z"/><circle fill="#24313b" cx="20" cy="56" r="8"/><circle fill="#24313b" cx="59" cy="56" r="8"/>',
+        person:'<circle fill="#e9b47d" cx="50" cy="11" r="10"/><path fill="#f3bf42" d="M32 22h36l12 39H20z"/><path fill="#35556a" d="M34 54h32l5 44H53l-3-25-4 25H29z"/>',
+        truck:'<rect x="9" y="23" width="59" height="45" rx="4" fill="#d1dbe0"/><path fill="#346485" d="M68 36h17l12 18v19H68z"/><path fill="#a1cde0" d="M73 40h11l8 13H73z"/><path stroke="#8a9aa5" d="M15 31h47m-47 8h47m-47 8h47m-47 8h47"/><circle fill="#293741" cx="26" cy="76" r="9"/><circle fill="#293741" cx="83" cy="76" r="9"/>',
+        helmet:'<path d="M17 63a33 35 0 0 1 66 0H17zm-8 2h82v12H9z" fill="#eebc43"/><path d="M45 34h8v26h-8z" fill="#d59428"/>',
+        pallet:'<rect x="5" y="72" width="90" height="17" fill="#815636"/><path d="M10 26h37v43H10zM51 18h40v51H51z" fill="#b78357"/><path d="M24 26h9v43h-9zM65 18h10v51H65z" fill="#dfc39a"/>',
+      };
+      const subjects=scene.boxes.map(box=>`<svg x="${box.x1}" y="${box.y1}" width="${box.x2-box.x1}" height="${box.y2-box.y1}" viewBox="0 0 100 100" preserveAspectRatio="none">${shape[box.label]}</svg>`).join('');
+      const lights=[.16,.39,.62,.85].map(x=>`<path d="M${scene.width*x} 26h${scene.width*.12}" stroke="#f8f3df" stroke-width="8"/>`).join('');
+      const floor=scene.height*.69;
+      const setting=`<rect width="100%" height="100%" fill="#c5ced0"/><path d="M0 0h${scene.width}v64H0z" fill="#607882"/>${lights}<path d="M0 ${floor}H${scene.width}V${scene.height}H0z" fill="#78878b"/><path d="M0 ${floor+30}h${scene.width}" stroke="#ebd89b" stroke-width="3" stroke-dasharray="20 10"/>`;
+      return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${scene.height}">${setting}${subjects}</svg>`});
+    }
+    return route.fulfill({status:404,json:{detail:'unexpected request'}});
+  });
+  await page.goto('/app/#/projects/p/materials');
+  const first=page.locator('.material-card').first();
+  await expect(first.getByRole('img',{name:'warehouse.svg'})).toHaveJSProperty('naturalWidth',640);
+  await expect(first.locator('svg.box-layer')).toHaveAttribute('viewBox','0 0 640 360');
+  await expect(first.locator('svg.box-layer rect')).toHaveCount(2);
+  await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 warehouse.svg'})}).click();
+  await expect(page.getByRole('checkbox',{name:'选择 warehouse.svg'})).toBeChecked();
+  await page.getByRole('button',{name:'下一页',exact:true}).click();
+  await expect(page.getByRole('img',{name:'helmets.svg'})).toHaveJSProperty('naturalHeight',500);
+  await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 helmets.svg'})}).click();
+  await expect(page.getByRole('checkbox',{name:'选择 helmets.svg'})).toBeChecked();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await expect(page.getByRole('button',{name:'删除所选 2 张'})).toBeVisible();
+  await page.getByRole('textbox',{name:'素材名称'}).scrollIntoViewIfNeeded();
+  await uxSample(page,'materials-evidence-grid');
+  await page.getByRole('button',{name:'列表',exact:true}).click();
+  await page.getByText('更多筛选条件').click();
+  await expect(page.getByText('导入批次',{exact:true})).toBeVisible();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await expect(page.getByRole('button',{name:'删除所选 2 张'})).toBeVisible();
+  await uxSample(page,'materials-evidence-list-filters');
+});

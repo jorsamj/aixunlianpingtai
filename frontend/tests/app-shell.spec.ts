@@ -12,7 +12,8 @@ async function assets(page:Page){
 
 test('independent cards use canonical API for CRUD, versions and refresh without loading legacy code',async({page})=>{
  await assets(page);const calls:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>calls.push(new URL(r.url()).pathname));
- const records=Array.from({length:21},(_,i)=>({id:`a${i}`,name:`算法 ${i}`,remark:'',industry:'工业',algorithm_type:'yolo_ultralytics',source_type:'local',editable:true,current_version_id:i===0?'v1':'',version_count:i===0?1:0}));
+ const records=Array.from({length:21},(_,i)=>({id:`a${i}`,name:`算法 ${i}`,remark:'',industry:'工业',algorithm_type:'yolo_ultralytics',source_type:'local',editable:true,current_version_id:i===0?'v1':'',version_count:i===0?2:0,trainable:true,training_status:i===0?'SUCCEEDED':undefined,map50_percent:i===0?75:undefined,successful_training_count:i===0?2:0,
+  latest_created_version:i===0?{id:'v2',version_name:'待确认 V2'}:undefined}));
  let writes=0,holdBasic=false,basicHeld=false,releaseBasic=()=>{};
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),method=route.request().method(),path=url.pathname;
@@ -26,11 +27,15 @@ test('independent cards use canonical API for CRUD, versions and refresh without
   const algorithm=records.find(row=>row.id===id),version={id:'v1',algorithm_id:id,version_name:'原版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',source_type:'EXTERNAL_IMPORT',has_model:true,metrics:{map50:0.75}};
   if(url.searchParams.has('basic_only')){if(holdBasic){basicHeld=true;await new Promise<void>(r=>{releaseBasic=r})}return route.fulfill({json:{ok:true,project_id:'p',algorithm}}).catch(()=>{})}
   if(url.searchParams.has('version_id'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:id,version,artifacts:{items:[],total:0,truncated:false}}});
-  return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:id==='a0'?[version]:[],total:id==='a0'?1:0,page:1,page_size:20}});
+  return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:id==='a0'?[version,{...version,id:'v2',version_name:'待确认 V2',training_status:'FAILED',metrics:{}}]:[],total:id==='a0'?2:0,latest_created_version:id==='a0'?{id:'v2',version_name:'待确认 V2'}:null,page:1,page_size:20}});
  });
  await page.goto('/app/#/projects/p/algorithms');await expect(page.locator('.algorithm-card')).toHaveCount(10);await page.locator('.pagination .btn-next').click();await page.locator('.pagination .btn-next').click();await expect(page.locator('.algorithm-card')).toHaveCount(1);await page.locator('.pagination .btn-prev').click();await page.locator('.pagination .btn-prev').click();await expect(page.locator('.algorithm-card')).toHaveCount(10);
  await page.screenshot({path:'../test-results/vue-catalog/native-algorithm-library.png',animations:'disabled'});
- await page.getByRole('button',{name:'算法 0',exact:true}).click();await expect(page.getByText('原版本 V1',{exact:true})).toBeVisible();await uxSample(page,'algorithm-versions');await page.getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();await uxSample(page,'algorithm-version-drawer');const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
+ await expect(page.locator('.algorithm-card').first()).toContainText('75.0%');
+ await expect(page.locator('.algorithm-card').nth(1).getByText('模型版本',{exact:true})).toBeVisible();
+ await page.getByRole('textbox',{name:/搜索算法/}).scrollIntoViewIfNeeded();
+ await uxSample(page,'algorithm-library-states');
+ await page.getByRole('button',{name:'算法 0',exact:true}).click();await expect(page.getByRole('region',{name:'算法详情与版本'}).getByText('原版本 V1',{exact:true})).toBeVisible();await expect(page.getByRole('row',{name:/待确认 V2/})).toBeVisible();await uxSample(page,'algorithm-versions');await page.getByRole('row',{name:/原版本 V1/}).getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();await uxSample(page,'algorithm-version-drawer');const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
  await expect(detail.getByRole('region',{name:'版本保存指标',exact:true}).getByText('0.75',{exact:true})).toBeVisible();
  const weights=detail.getByRole('region',{name:'新畅联权重',exact:true});
  await expect(weights.getByRole('listitem')).toContainText('edge.rknn · 待处理');

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {onBeforeUnmount,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
+import {Collection, EditPen, Files, MagicStick, Refresh, Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
@@ -183,11 +184,10 @@ async function locationFor(action:string,page:string){
 }
 
 const primaryActions=[
-  ['上传图片','material-upload','数据集'],
-  ['标注台','material-manual','数据集'],
-  ['ZIP 数据集导入','material-zip','数据集'],
-  ['AI 预标注','material-ai','自动标注及清洗'],
-  ['批量治理','material-manage','数据集'],
+  ['上传图片','material-upload','数据集',Upload],
+  ['标注台','material-manual','数据集',EditPen],
+  ['ZIP 数据集导入','material-zip','数据集',Files],
+  ['AI 预标注','material-ai','自动标注及清洗',MagicStick],
 ] as const;
 
 const secondaryActions=[
@@ -202,17 +202,18 @@ const secondaryActions=[
   <MaterialLibrary ref="library" :context="context" standalone delete-enabled>
     <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
-        <div class="material-action-group">
-          <el-button v-for="[label,action,page] in primaryActions" :key="label" :type="action==='material-upload'?'primary':'default'" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
-          <el-button @click="openDatasets">数据集目录</el-button>
+        <div class="material-action-group" role="group" aria-label="导入与标注">
+          <el-button v-for="[label,action,page,icon] in primaryActions" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
         </div>
         <div class="material-action-group material-action-utilities">
           <el-button link @click="context.openUploadTasks?.()">上传任务</el-button>
-          <el-button link :disabled="loading" @click="refresh()">刷新素材</el-button>
+          <el-button link :icon="Refresh" :disabled="loading" @click="refresh()">刷新素材</el-button>
         </div>
-        <div class="material-action-group material-action-more">
-          <el-button tag="router-link" :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
+        <div class="material-action-group material-action-more" role="group" aria-label="目录与治理">
+          <el-button :icon="Collection" link @click="openDatasets">数据集目录</el-button>
+          <el-button tag="router-link" link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
           <el-button v-for="[label,action,page] in secondaryActions" :key="label" link @click="locationFor(action,page)">{{label}}</el-button>
+          <el-button link @click="locationFor('material-manage','数据集')">批量治理</el-button>
           <el-button tag="a" link :href="original('material-manage')">素材治理工作台</el-button>
         </div>
       </nav>
@@ -244,6 +245,9 @@ const secondaryActions=[
 .material-action-utilities { margin-inline-start:auto; }
 .material-action-more {
   flex-basis:100%;
+  gap:4px 14px;
+  padding-top:8px;
+  border-top:1px solid var(--workspace-line);
   font-size: 12px;
   color: var(--workspace-muted, #52525b);
 }
