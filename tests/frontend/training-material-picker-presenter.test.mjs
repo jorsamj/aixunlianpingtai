@@ -49,9 +49,9 @@ test('a closed presenter cannot invoke reads or selection changes',async()=>{
  old.actions.reload();old.actions.toggle('i',true);assert.equal(h.calls.length,count);assert.equal(h.runtime.state(),null);assert.equal(h.disposed,1);
 });
 
-test('Test retains a previously frozen Train reference in original confirmation and Vue refuses unsafe overlap',async()=>{
+test('opening the independent Test picker retains the separate frozen Train reference',async()=>{
  const h=setup();h.draft.trainSelectionRef='train-ref';h.draft.trainSelectionCount=5000;
- await h.runtime.open('test');await tick();assert.equal(h.context,undefined);assert.equal(h.draft.trainSelectionRef,'train-ref');
+ await h.runtime.open('test');await tick();assert.equal(h.context.snapshot().role,'test');assert.equal(h.context.snapshot().reference,null);assert.equal(h.draft.trainSelectionRef,'train-ref');
  h.runtime.setVuePresenter(null);await h.runtime.open('test');await tick();window.confirmTrainMaterialPickerV3();
  assert.equal(h.draft.trainSelectionRef,'train-ref');assert.equal(h.draft.trainSelectionCount,5000);
 });

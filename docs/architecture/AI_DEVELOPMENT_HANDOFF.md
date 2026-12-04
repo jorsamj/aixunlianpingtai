@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-04 · SEL-01B 冻结选材跨页排除与 Train/Test 独立引用
+
+本段所在提交把 SEL-01A 的 `selection-derive` 接入 Vue 与 Legacy 选材：服务端冻结范围、跨页排除/恢复/清空排除、UUID4 幂等回执、刷新恢复，Train 与独立 Test 分别保存引用和数量。父引用过期时只复用与当前排除列表精确匹配的回执；仍有等待回执时按原请求身份重放；过期且存在未确认修改时明确阻断，不再静默退回旧的较宽回执（Vue、独立 Vue 选择器、Legacy 三处一致，规则收敛在 `static/modules/training-draft.js`）。`selection-summary` 接受与 `role=test` 匹配的 `test_selection_ref`，混用双向引用或角色不符返回 422；Test 冻结要求正式 GT，Train 既有范围不变。
+
+验证边界（LOCALLY_VERIFIED）：`tests/frontend/training-frozen-edit.test.mjs` 4 项加原 58 项 Node 合同全部通过；`native training: sel01b` 与 `training-picker` 两项隔离浏览器通过；`tests/api/test_training_request.py -k sel01b` 走真实 SQLite TRAINING_PREPARE，Train 8→7、Test 3→2 精确成员；`tests/api/test_training_material_selection_summary_api.py` 与 `tests/unit/test_training_selection_reference.py` 24 项通过；SPA/Catalog 构建及离线校验通过。全量 CI 以准确提交为准，生产与真实硬件待验；SEL-02A/B/C 待实施。
+
 ## 2026-12-04 · SEL-01A 冻结范围派生
 
 本段所在提交增加 `selection-derive`。部署与前端接入待后续授权。原父引用加完整排除列表可恢复成员，确认时一次冻结，复用现有 Revision、引用配额和 UUID4 幂等回执。隔离 SQLite 定向覆盖 8→7→8、并发重放、陈旧 Revision、固定 ZIP 和独立 Test 的 GT/历史资格。SEL-01B、SEL-02、SEL-03 待实施。

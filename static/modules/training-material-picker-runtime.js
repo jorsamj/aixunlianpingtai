@@ -1,4 +1,5 @@
 import {withRequestDeadline} from './api.js?v=20261021s';
+import {changeFrozenExclusions,confirmFrozenEdit,confirmedFrozenExclusions,frozenEdit,frozenEditError,frozenEditKey,readFrozenEdit,settledFrozenEdit} from './training-draft.js';
 
 const DEFAULT_PAGE_SIZE = 60;
 const CACHE_LIMIT = 12;
@@ -25,7 +26,7 @@ function responseMessage(body, fallback) {
 async function readJson(response, fallback) {
   let body = null;
   try { body = await response.json(); } catch (_error) { throw new Error(`${fallback}：响应格式无效，请重试`); }
-  if (!response.ok) throw new Error(responseMessage(body, fallback));
+  if (!response.ok) throw Object.assign(new Error(responseMessage(body, fallback)),{httpStatus:response.status});
   return body || {};
 }
 
@@ -154,7 +155,47 @@ export function installTrainingMaterialPickerRuntime({
     const context=taskPayload(),current=draft();
     return JSON.stringify({project:projectId(),algorithm:context.algorithm_asset_id,base:context.base_version_id,
       model:context.model,framework:context.framework,labels:uniqueIds(context.train_labels).sort(),
-      history:context.history_policy,split:current.splitMode,trainSelectionRef:current.trainSelectionRef || '',trainSelectionCount:current.trainSelectionCount || 0,blocked:[...blockedIds(picker?.role)].sort()});
+      history:context.history_policy,split:current.splitMode,trainSelectionRef:current.trainSelectionRef || '',trainSelectionCount:current.trainSelectionCount || 0,testSelectionRef:current.testSelectionRef || '',blocked:[...blockedIds(picker?.role)].sort()});
+  }
+  function pickerJournalKey(owner) {
+    const session=window.__changLianAuthSession;
+    const username=session?.authenticated && session.user?.username;
+    return username && owner.role!=='robustness'
+      ? frozenEditKey(JSON.stringify(['legacy',session.provider||'',username]),owner.projectId,taskPayload(),owner.role,'ordinary')
+      : '';
+  }
+  function saveFrozenEdit(owner,value){
+    if(picker!==owner||owner.lifetime.signal.aborted)throw new Error('选材窗口已关闭。重新打开后可核验原确认。');
+    if(owner.editKey){
+      if(pickerJournalKey(owner)!==owner.editKey)throw new Error('账号或训练配置已变化，请重新打开选材。');
+      window.sessionStorage.setItem(owner.editKey,JSON.stringify(value));
+    }
+    owner.edit=value;
+  }
+  function selectedCount(owner){
+    if(!owner.reference)return owner.selected.size;
+    const edit=owner.edit;
+    // Always report the current exclusion list. An expired parent must not
+    // relabel an older, wider receipt as if it matched the latest edit.
+    return edit?edit.parent.count-edit.excluded.length:owner.reference.count;
+  }
+  function rowSelected(owner,row){
+    return owner.reference
+      ? Boolean(row.selection_member)&&(owner.parentExpired||!owner.edit?.excluded.includes(String(row.id)))
+      : owner.selected.has(String(row.id));
+  }
+  function canEditFrozen(owner,row){
+    return Boolean(owner.edit&&owner.membershipReady&&!owner.parentExpired&&row?.selection_member);
+  }
+  function setExclusions(owner,ids){
+    try{saveFrozenEdit(owner,changeFrozenExclusions(owner.edit,ids));owner.error='';renderPage();return true;}
+    catch(error){return vueError(error.message);}
+  }
+  async function pickerPost(owner,path,body,signal){
+    return withRequestDeadline(async requestSignal=>readJson(await fetchImpl(
+      `/api/v62/projects/${encodeURIComponent(owner.projectId)}/training-materials/${path}`,{
+        method:'POST',signal:requestSignal,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+      }),'冻结范围核验失败'),{signal,label:'冻结范围核验',mutation:path==='selection-derive'});
   }
   function vueSnapshot(owner=picker) {
     if(!owner)return null;
@@ -166,8 +207,11 @@ export function installTrainingMaterialPickerRuntime({
       labels:(row.labels || []).slice(0,100),width:row.width,height:row.height,
       boxes:(row.boxes || []).slice(0,12).map(box=>({x1:box.x1,y1:box.y1,x2:box.x2,y2:box.y2,label:box.label,code:box.code})),boxes_preview_only:row.boxes_preview_only,box_count:row.box_count,
       training_usage:row.training_usage?{state:row.training_usage.state,excluded:Boolean(row.training_usage.excluded),training_task_count:row.training_usage.training_task_count}:null,
-      selected:owner.reference?Boolean(row.selection_member):owner.selected.has(String(row.id)),selectable:trainingMaterialSelectable(row,owner.role,blocked)})),
-      selectedPreview,selectedCount:owner.reference?.count ?? owner.selected.size,
+      selected:rowSelected(owner,row),selectable:owner.reference?canEditFrozen(owner,row):trainingMaterialSelectable(row,owner.role,blocked)})),
+      selectedPreview,selectedCount:selectedCount(owner),
+      excludedCount:owner.edit?.excluded.length||0,parentExpired:!!owner.parentExpired,
+      confirmedCount:owner.edit?.confirmed?.receipt.count||0,
+      unconfirmedEdit:Boolean(owner.parentExpired&&owner.edit?.confirmed&&!settledFrozenEdit(owner.edit)),
       reference:owner.reference?{selection_ref:owner.reference.selection_ref,count:owner.reference.count}:null,
       total:owner.total,page:owner.page,pageSize:owner.pageSize,totalPages:owner.totalPages,hasNext:owner.hasNext,
       query:owner.query,sortOrder:owner.sortOrder,labels:[...owner.labels].slice(0,100),
@@ -186,22 +230,34 @@ export function installTrainingMaterialPickerRuntime({
   }
   function vueError(message){if(picker){picker.error=String(message);emitVue();}notify(message);return false;}
   async function confirmVue(commit=true){
-    const owner=picker;if(!owner?.vue || owner.loading || owner.bulkPending || owner.confirmPending)return false;
+    const owner=picker;if(!owner || owner.loading || owner.bulkPending || owner.confirmPending)return false;
     if(taskIdentity()!==owner.expectedIdentity)return vueError('任务身份或独立 Test 隔离范围已变化，请关闭后重新选择');
-    if(!owner.reference && owner.selected.size>2000)return vueError('显式选择超过2000张，请减少选择；大范围训练选择请清空后冻结，Test 不支持大范围冻结');
+    if(!owner.reference && owner.selected.size>2000)return vueError('显式选择超过2000张，请减少选择；大范围训练选择请清空后冻结');
     const pid=projectId(),identity=taskIdentity(),selection=JSON.stringify([owner.reference?.selection_ref,[...owner.selected]]);
-    owner.confirmPending=true;owner.error='';emitVue();
+    owner.confirmPending=true;owner.error='';syncPickerActions(owner);
+    const ownerSignal=owner.vue?.controller.signal||owner.lifetime.signal;
     try{
-      const revision=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/revision?algorithm_asset_id=${encodeURIComponent(taskPayload().algorithm_asset_id || '')}`,{signal}),'素材版本核验失败'),{signal:owner.vue.controller.signal,label:'素材版本核验'});
-      if(picker!==owner || !owner.vue || projectId()!==pid)return false;
-      const expected={repository_revision:owner.repositoryRevision,annotation_revision:owner.annotationRevision,usage_revision:owner.usageRevision,negative_pool_revision:owner.negativePoolRevision,negative_confirmation_revision:owner.negativeConfirmationRevision};
-      if(Object.entries(expected).some(([key,value])=>value!=null && revision[key]!==value))return vueError('素材证据版本已变化，请刷新后重新选择');
+      let finalRef=owner.reference;
+      if(owner.edit&&commit){
+        finalRef=await confirmFrozenEdit(owner.edit,{...taskPayload(),role:owner.role},{
+          write:value=>saveFrozenEdit(owner,value),requestId:()=>window.crypto.randomUUID(),parentExpired:Boolean(owner.parentExpired),
+          derive:body=>pickerPost(owner,'selection-derive',body,ownerSignal),
+        });
+      }else if(owner.edit&&!commit&&owner.edit.excluded.length){
+        return vueError('请先核验并确认排除后的范围。');
+      }
+      const alive=()=>picker===owner&&!ownerSignal.aborted&&projectId()===pid;
+      if(!alive())return false;
+      const revision=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/revision?algorithm_asset_id=${encodeURIComponent(taskPayload().algorithm_asset_id || '')}`,{signal}),'素材版本核验失败'),{signal:ownerSignal,label:'素材版本核验'});
+      if(!alive())return false;
+      const expected=owner.edit?.revision||{repository_revision:owner.repositoryRevision,annotation_revision:owner.annotationRevision,usage_revision:owner.usageRevision,negative_pool_revision:owner.negativePoolRevision,negative_confirmation_revision:owner.negativeConfirmationRevision};
+      if(Object.entries(expected).some(([key,value])=>value!=null && String(revision[key])!==String(value)))return vueError('素材证据版本已变化，请刷新后重新选择');
       const summary=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/selection-summary`,{
         method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({...taskPayload(),summary_only:true,validate_selection:!owner.reference,role:owner.role,
-          ...(owner.reference?{train_selection_ref:owner.reference.selection_ref}:{image_ids:[...owner.selected]})})}),'选择核验失败'),{signal:owner.vue.controller.signal,label:'素材选择核验'});
-      if(picker!==owner || !owner.vue || projectId()!==pid)return false;
+          ...(finalRef?{[owner.role==='test'?'test_selection_ref':'train_selection_ref']:finalRef.selection_ref}:{image_ids:[...owner.selected]})})}),'选择核验失败'),{signal:ownerSignal,label:'素材选择核验'});
+      if(!alive())return false;
       if(taskIdentity()!==identity || identity!==owner.expectedIdentity || selection!==JSON.stringify([owner.reference?.selection_ref,[...owner.selected]]))return vueError('核验期间任务或选择已变化，请重新核验');
-      const count=owner.reference?.count ?? owner.selected.size;
+      const count=finalRef?.count ?? owner.selected.size;
       if(summary.requested_count!==count || summary.matched_count!==count ||
         (owner.repositoryRevision!=null && summary.repository_revision!==owner.repositoryRevision) ||
         (owner.annotationRevision!=null && summary.annotation_revision!==owner.annotationRevision))return vueError('素材数量或版本已变化，请刷新后重新选择');
@@ -212,8 +268,8 @@ export function installTrainingMaterialPickerRuntime({
           (owner.role==='test' && validation.unknown_count!==0))return vueError('所选素材训练或独立 Test 资格未通过，请刷新并重新选择');
         if(Object.keys(expected).some(key=>validation[key]!==revision[key]))return vueError('素材资格核验版本已变化，请刷新后重新选择');
       }
-      const after=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/revision?algorithm_asset_id=${encodeURIComponent(taskPayload().algorithm_asset_id || '')}`,{signal}),'素材版本复核失败'),{signal:owner.vue.controller.signal,label:'素材版本复核'});
-      if(picker!==owner || !owner.vue || projectId()!==pid)return false;
+      const after=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/revision?algorithm_asset_id=${encodeURIComponent(taskPayload().algorithm_asset_id || '')}`,{signal}),'素材版本复核失败'),{signal:ownerSignal,label:'素材版本复核'});
+      if(!alive())return false;
       if(taskIdentity()!==identity || selection!==JSON.stringify([owner.reference?.selection_ref,[...owner.selected]]))return vueError('核验期间任务或选择已变化，请重新核验');
       if(Object.keys(expected).some(key=>after[key]!==revision[key]))return vueError('素材证据在核验期间已变化，请刷新后重新选择');
       owner.summary=Object.fromEntries(['requested_count','matched_count','eligible_count','pending_annotation_count','selectable_count','box_count','repository_revision','annotation_revision'].map(key=>[key,summary[key] ?? null]));
@@ -221,9 +277,9 @@ export function installTrainingMaterialPickerRuntime({
       owner.summary.label_codes=(summary.label_codes || []).slice(0,100);
       if(!commit){emitVue();return owner.summary;}
       // read_selection in the original summary owner validates reference TTL/context/revisions.
-      return window.confirmTrainMaterialPickerV3();
-    }catch(error){if(picker===owner && owner.vue && error?.name!=='AbortError')vueError(error.message || '选择核验失败');return false;}
-    finally{owner.confirmPending=false;if(picker===owner)emitVue();}
+      return commitSelection(finalRef);
+    }catch(error){if(picker===owner && !ownerSignal.aborted && error?.name!=='AbortError')vueError(frozenEditError(error,owner.edit));return false;}
+    finally{owner.confirmPending=false;if(picker===owner)syncPickerActions(owner);}
   }
   function startVue(owner){
     if(!vuePresenter || owner.role==='robustness')return;
@@ -910,7 +966,7 @@ export function installTrainingMaterialPickerRuntime({
       <label>真实训练历史<select class="select" data-filter-key="usageState" onchange="TrainingMaterialPickerRuntime.setFilter('usageState',this.value)"><option value="">全部历史</option><option value="used">已使用</option><option value="possible">可能使用</option><option value="selected">仅选入</option><option value="eval_only">仅参与评测</option><option value="test_reserved">独立 Test 已保留</option><option value="unused">有据未使用</option><option value="unknown">未知</option></select></label>
       <label>算法训练范围<select class="select" data-filter-key="historyScope" onchange="TrainingMaterialPickerRuntime.setFilter('historyScope',this.value)"><option value="">所有算法范围</option><option value="current_only">当前算法训练（含共同使用）</option><option value="other_only">仅其他算法训练（已知证据）</option></select></label><p class="train-v3-history-note">历史未完整回填时，“仅”表示当前已知证据；未知素材不能据此证明独立。</p>
       </div></details></aside><main class="train-v3-results"><div class="train-v3-view"><button class="btn mini" onclick="TrainingMaterialPickerRuntime.setView('grid')">网格</button><button class="btn mini" onclick="TrainingMaterialPickerRuntime.setView('list')">紧凑列表</button><details class="train-v3-selected"><summary>本次已选 <span id="trV3SelectedTotal">0</span></summary><div><input class="input" aria-label="搜索已选素材" placeholder="搜索已选名称或ID" oninput="TrainingMaterialPickerRuntime.searchSelected(this.value)"><p id="trV3SelectedSummary"></p><div id="trV3SelectedList"></div></div></details></div>
-      <div class="picker412-actions train-v3-batch"><button class="btn mini" data-picker-action="select-filtered" onclick="trainMaterialSelectV3('select-filtered')">全选当前筛选</button><details class="train-v3-more"><summary class="btn mini">更多</summary><button class="btn mini" data-picker-action="invert-filtered" onclick="trainMaterialSelectV3('invert-filtered')">反选当前筛选</button><button class="btn mini" data-picker-action="select-all" onclick="trainMaterialSelectV3('select-all')">全选全部可用素材</button><button class="btn mini" onclick="trainMaterialSelectV3('clear-all')">全部不选</button><button class="btn mini" data-picker-action="invert-all" onclick="trainMaterialSelectV3('invert-all')">反选全部</button></details><button class="btn mini" data-picker-action="select-page" onclick="trainMaterialSelectV3('select-page')">全选本页</button><span id="trV3PageMeta" class="train-v3-page-meta"></span></div>
+      <div class="picker412-actions train-v3-batch"><button class="btn mini" data-picker-action="freeze-filtered" onclick="trainMaterialSelectV3('freeze-filtered')">冻结当前筛选</button><button class="btn mini" id="trV3ClearExclusions" hidden onclick="trainMaterialSelectV3('clear-exclusions')">清空排除</button><button class="btn mini" id="trV3RestoreConfirmed" hidden onclick="trainMaterialSelectV3('restore-confirmed')">改用已确认范围</button><button class="btn mini" data-picker-action="select-filtered" onclick="trainMaterialSelectV3('select-filtered')">全选当前筛选</button><details class="train-v3-more"><summary class="btn mini">更多</summary><button class="btn mini" data-picker-action="invert-filtered" onclick="trainMaterialSelectV3('invert-filtered')">反选当前筛选</button><button class="btn mini" data-picker-action="select-all" onclick="trainMaterialSelectV3('select-all')">全选全部可用素材</button><button class="btn mini" onclick="trainMaterialSelectV3('clear-all')">全部不选</button><button class="btn mini" data-picker-action="invert-all" onclick="trainMaterialSelectV3('invert-all')">反选全部</button></details><button class="btn mini" data-picker-action="select-page" onclick="trainMaterialSelectV3('select-page')">全选本页</button><span id="trV3PageMeta" class="train-v3-page-meta"></span></div>
       <label class="train-v3-policy">训练素材使用策略 <select class="select" onchange="TrainingMaterialPickerRuntime.setHistoryPolicy(this.value)"><option value="new_for_algorithm" ${taskPayload().history_policy==='new_for_algorithm'?'selected':''}>仅使用未训练素材</option><option value="include_history" ${taskPayload().history_policy==='include_history'?'selected':''}>允许复用历史训练素材</option></select></label>
       <div id="trV3Grid" class="train-v3-grid"></div>
       <div id="trV3Pager" class="data426-pager"></div>
@@ -984,7 +1040,7 @@ export function installTrainingMaterialPickerRuntime({
   function syncPickerActions(owner = picker) {
     if (!owner || picker !== owner) return;
     if(typeof emitVue==='function' && emitVue())return;
-    const disabled = Boolean(owner.loading || owner.bulkPending || owner.reviewPending);
+    const disabled = Boolean(owner.loading || owner.bulkPending || owner.reviewPending || owner.confirmPending);
     const buttons = modalLayer?.querySelectorAll?.('[data-picker-action], [data-picker-confirm]')
       || document.querySelectorAll('[data-picker-action], [data-picker-confirm]');
     buttons.forEach(button => {
@@ -996,10 +1052,10 @@ export function installTrainingMaterialPickerRuntime({
     const checkboxes = modalLayer?.querySelectorAll?.('#trV3Grid .train-v3-card input[type="checkbox"]')
       || document.querySelectorAll('#trV3Grid .train-v3-card input[type="checkbox"]');
     checkboxes.forEach(input => {
-      if (owner.bulkPending && !input.disabled) {
+      if ((owner.bulkPending||owner.confirmPending) && !input.disabled) {
         input.disabled = true;
         input.dataset.bulkSelectionLocked = '1';
-      } else if (!owner.bulkPending && input.dataset.bulkSelectionLocked === '1') {
+      } else if (!owner.bulkPending && !owner.confirmPending && input.dataset.bulkSelectionLocked === '1') {
         input.disabled = false;
         delete input.dataset.bulkSelectionLocked;
       }
@@ -1011,7 +1067,7 @@ export function installTrainingMaterialPickerRuntime({
     // The badge must stay live, but a collapsed detail panel must not scan
     // 20k explicit selections on every checkbox/page update.
     const selectedTotal=document.getElementById('trV3SelectedTotal');
-    if(selectedTotal)selectedTotal.textContent=String(picker.reference?.count ?? picker.selected.size);
+    if(selectedTotal)selectedTotal.textContent=String(selectedCount(picker));
     const details=modalLayer?.querySelector?.('.train-v3-selected') || document.querySelector?.('.train-v3-selected');
     if(!details?.open)return;
     const records=new Map();
@@ -1019,8 +1075,8 @@ export function installTrainingMaterialPickerRuntime({
     for(const row of picker.items || [])records.set(String(row.id),row);
     const query=String(picker.selectedQuery || '').toLowerCase();
     if(picker.reference){
-      const total=document.getElementById('trV3SelectedTotal');if(total)total.textContent=String(picker.reference.count);
-      const list=document.getElementById('trV3SelectedList');if(list)list.textContent='已冻结筛选结果；正式GT与历史资格在准备任务中逐项复核。修改选择将解除冻结范围。';
+      const total=document.getElementById('trV3SelectedTotal');if(total)total.textContent=String(selectedCount(picker));
+      const list=document.getElementById('trV3SelectedList');if(list)list.textContent='已冻结筛选结果；正式GT与历史资格在准备任务中逐项复核。只可修改原冻结范围内的素材。';
       return;
     }
     const visible=[];let history=0, unknown=0, negative=0;
@@ -1043,7 +1099,19 @@ export function installTrainingMaterialPickerRuntime({
     renderSelectedList();
     if (!picker) return;
     const count = document.getElementById('trV3PickerCount');
-    if(picker.reference){if(count)count.textContent=`服务器已冻结 ${picker.reference.count} 张`;return;}
+    const clear=document.getElementById('trV3ClearExclusions');
+    const restore=document.getElementById('trV3RestoreConfirmed');
+    if(clear)clear.hidden=!picker.edit?.excluded.length||picker.parentExpired;
+    if(restore)restore.hidden=!(picker.parentExpired&&picker.edit?.confirmed&&!settledFrozenEdit(picker.edit));
+    if(picker.reference){
+      const settled=settledFrozenEdit(picker.edit);
+      if(count)count.textContent=picker.parentExpired
+        ? (picker.edit?.confirmed&&!settled
+          ? `原冻结范围已过期 · 已确认 ${picker.edit.confirmed.receipt.count} 张 · 当前已选 ${selectedCount(picker)} 张尚未确认 · 请改用已确认范围或重新冻结`
+          : `原冻结范围已过期 · 已选 ${selectedCount(picker)} 张可继续使用 · 重新编辑请重新冻结`)
+        : `已冻结 ${picker.edit?.parent.count??picker.reference.count} 张 · 已选 ${selectedCount(picker)} 张 · 已排除 ${picker.edit?.excluded.length||0} 张`;
+      return;
+    }
     if (count) count.textContent = picker.total === null
       ? `本页 ${picker.items.length} 张 · 总数按需统计 · 已选 ${picker.selected.size} 张`
       : `筛选结果 ${picker.total} 张 · 已选 ${picker.selected.size} 张`;
@@ -1152,12 +1220,12 @@ export function installTrainingMaterialPickerRuntime({
     const blocked = blockedIds(picker.role);
     grid.innerHTML = picker.items.map((row, index) => {
       const id = String(row.id || '');
-      const selected = picker.reviewing ? picker.reviewSelected.has(id) : picker.reference ? Boolean(row.selection_member) : picker.selected.has(id);
+      const selected = picker.reviewing ? picker.reviewSelected.has(id) : rowSelected(picker,row);
       const crossRoleBlocked = blocked.has(id);
       const missingTestTruth = picker.role === 'test' && String(row.annotation_state || '') === 'unannotated';
       const historyBlocked = Boolean(row.training_usage?.excluded);
       const historyUnknown = picker.role === 'test' && row.training_usage?.state === 'unknown';
-      const unavailable = crossRoleBlocked || missingTestTruth || historyBlocked || historyUnknown || (picker.reviewing && row.sample_role !== 'pending_negative');
+      const unavailable = picker.reference?!canEditFrozen(picker,row):crossRoleBlocked || missingTestTruth || historyBlocked || historyUnknown || (picker.reviewing && row.sample_role !== 'pending_negative');
       const blockReason = historyUnknown ? '历史训练证据尚未核实，不能确认独立 Test 资格' : historyBlocked
         ? (picker.role === 'test' ? '本算法历史训练或验证已接触该素材，不能用于独立 Test' :
           row.training_usage?.benchmark_protected ? '已保留为本算法独立 Test，不能用于训练' : '当前新素材策略不允许复用历史训练素材')
@@ -1167,7 +1235,7 @@ export function installTrainingMaterialPickerRuntime({
       const loading = index < THUMBNAIL_EAGER_COUNT ? 'eager' : 'lazy';
       const priority = index < THUMBNAIL_EAGER_COUNT ? 'high' : 'low';
       return `<label class="train-v3-card ${selected ? 'on' : ''} ${unavailable ? 'blocked' : ''}" data-material-id="${esc(id)}" data-block-reason="${esc(blockReason)}" title="${unavailable ? esc(blockReason) : ''}">
-        <input type="checkbox" ${selected ? 'checked' : ''} ${unavailable && !selected ? 'disabled' : ''} onchange="toggleTrainMaterialV3('${esc(id)}',this.checked,this)">
+        <input type="checkbox" ${selected ? 'checked' : ''} ${unavailable && (!selected || picker.reference) ? 'disabled' : ''} onchange="toggleTrainMaterialV3('${esc(id)}',this.checked,this)">
         ${renderTrainingMaterialPreview(row, {loading, priority})}
         <b title="${esc(row.filename || '')}">${esc(row.filename || id)}</b><span class="train-v3-label-list" title="${esc(labelText)}">${esc((row.labels || []).slice(0,3).map(labelDisplay).join('、') || labelText)}${(row.labels || []).length>3?` +${row.labels.length-3}`:''}</span>${historyBlocked ? `<small class="train-v3-history-blocked" title="${esc(blockReason)}">${esc(blockReason)}</small>` : ''}
         ${picker.role === 'train' && (picker.sampleRole || picker.reviewing) && picker.effectiveLabels?.length ? `<span class="train-v3-sample-role" data-sample-role="${esc(row.sample_role || '')}">${esc(({positive:'含本次目标',confirmed_negative:`已确认不含 ${(picker.effectiveLabels || []).join('、')}`,pending_negative:`尚需确认不含 ${(picker.effectiveLabels || []).join('、')}`,pending_review:({missing_annotation:'未标注',partial_review_scope:'所需目标范围尚未确认',invalid_annotation:'标注数据无效',annotation_needs_review:'标注或来源一致性需核验',material_unavailable:'素材来源不可用',stale_ground_truth:'标注内容与素材不一致'})[row.annotation_issue_type || row.sample_role_issue_type] || '标注异常，请核验原因'})[row.sample_role] || '')}</span>` : ''}
@@ -1202,7 +1270,8 @@ export function installTrainingMaterialPickerRuntime({
     const current=()=>picker===owner && projectId()===pid && sequence===requestSequence && signature()===contextKey && Boolean(owner.vue || document.getElementById('trV3Grid'));
     picker.loading = true;picker.error='';
     syncPickerActions(owner);
-    const cached = pageCache.get(key);
+    if(owner.reference)owner.membershipReady=false;
+    const cached = owner.reference?null:pageCache.get(key);
     if (cached) {
       try {
         const revision=await withRequestDeadline(async signal=>{const r=await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/revision?algorithm_asset_id=${encodeURIComponent(taskPayload().algorithm_asset_id || '')}`,{signal});return readJson(r,'素材版本读取失败');},{signal:controller.signal,label:'素材版本读取'});
@@ -1263,10 +1332,22 @@ export function installTrainingMaterialPickerRuntime({
       });
       const data=await readJson(response, '训练素材读取失败，请重试');
       if(owner.reference){
-        const selected=await readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/selection-membership`,{
-          signal,method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({...taskPayload(),role:picker.role,selection_ref:owner.reference.selection_ref,image_ids:data.items.map(r=>r.id)})}),'冻结选择核验失败');
-        const members=new Set(selected.items);for(const row of data.items)row.selection_member=members.has(row.id);
+        const ids=data.items.map(row=>row.id);
+        const lookup=reference=>pickerPost(owner,'selection-membership',{
+          ...taskPayload(),role:owner.role,selection_ref:reference,image_ids:ids,
+        },signal);
+        let selection;
+        let expired=false;
+        try{selection=await lookup(owner.edit?.parent.selection_ref||owner.reference.selection_ref);}
+        catch(error){
+          if(!owner.edit||!/(过期|失效|no longer exists)/.test(error.message))throw error;
+          expired=true;
+          const confirmed=owner.edit.confirmed?.receipt;
+          selection=confirmed?await lookup(confirmed.selection_ref):{items:[]};
+        }
+        const members=new Set(selection.items);
+        for(const row of data.items)row.selection_member=members.has(row.id);
+        data.frozenParentExpired=expired;
       }
       return data;
       }, {signal:controller.signal,label:'训练素材读取'});
@@ -1274,6 +1355,7 @@ export function installTrainingMaterialPickerRuntime({
       picker.effectiveLabels = body.effective_label_codes || [];
       picker.roleCounts = body.sample_role_counts || null;
       picker.items = Array.isArray(body.items) ? body.items : [];
+      picker.parentExpired=Boolean(body.frozenParentExpired);picker.membershipReady=!!owner.reference&&!picker.parentExpired;
       picker.total = body.total == null ? null : Math.max(0, Number(body.total));
       picker.page = Math.max(1, Number(body.page || requestedPage));
       picker.pageSize = Math.max(1, Number(body.page_size || picker.pageSize));
@@ -1315,7 +1397,7 @@ export function installTrainingMaterialPickerRuntime({
       ...(picker?.role==='robustness'?{image_ids:picker.scopeIds}:{} )};
   }
 
-  async function resolveBulkSelection({allAvailable = false, preferReference = false} = {}) {
+  async function resolveBulkSelection({allAvailable = false, preferReference = false, forceReference = false} = {}) {
     const pid = projectId();
     if (!pid) throw new Error('当前项目不存在');
     return withRequestDeadline(async signal=>{
@@ -1326,7 +1408,7 @@ export function installTrainingMaterialPickerRuntime({
       // Reuse the existing frozen selection owner. Scope and request ID must
       // be identical whether the server cap triggered the fallback or this
       // dialog already knows the filtered count exceeds the fast-path cap.
-      const referenceScope=allAvailable ? taskPayload() : {...taskPayload(),...filterPayload()};
+      const referenceScope=allAvailable ? {...taskPayload(),role:picker.role} : {...taskPayload(),...filterPayload()};
       const requestKey=JSON.stringify({...referenceScope,query:allAvailable?'':picker.query,
         labels:allAvailable?[]:[...picker.labels],sample_role:allAvailable?'':picker.sampleRole,allAvailable});
       if(picker.referenceRequest?.key!==requestKey)picker.referenceRequest={key:requestKey,id:window.crypto.randomUUID()};
@@ -1336,6 +1418,7 @@ export function installTrainingMaterialPickerRuntime({
           labels:allAvailable?[]:[...picker.labels],sort_order:picker.sortOrder,sample_role:allAvailable?'':picker.sampleRole})});
       return {reference:await readJson(plan,'大范围素材选择冻结失败')};
     };
+    if(forceReference)return freezeReference();
     if(preferReference && ((Number.isSafeInteger(picker?.total) && picker.total>2000)
       || (picker?.total == null && (picker?.hasNext === true || picker?.page > 1))))return freezeReference();
     const response = await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/bulk-selection`, {
@@ -1367,20 +1450,26 @@ export function installTrainingMaterialPickerRuntime({
   }
 
   async function bulkAction(action) {
-    if (!picker || picker.bulkPending || picker.reviewing) return;
+    if (!picker || picker.bulkPending || picker.reviewing || picker.confirmPending) return;
     if (picker.loading) return notify('当前筛选结果尚未加载完成，请稍后重试选择');
-    if(picker.vue && picker.reference && action!=='clear-all')return vueError('冻结选择不能合并或逐项修改，请先全部不选');
+    if(picker.reference&&action==='clear-exclusions'){
+      if(!picker.edit||!picker.membershipReady)return false;
+      return setExclusions(picker,[]);
+    }
+    if(picker.reference&&action==='restore-confirmed'){
+      const excluded=confirmedFrozenExclusions(picker.edit);
+      return excluded?setExclusions(picker,excluded):false;
+    }
+    if(picker.reference&&action!=='clear-all')return vueError('请直接勾选原冻结范围内的素材，或先清除选择。');
     if(picker.vue && picker.selected.size && !['clear-all','select-page'].includes(action))return vueError('当前已有逐张选择，不能安全合并全范围；请先清除选择再冻结范围');
-    if(picker.vue && picker.role==='test' && !['clear-all','select-page'].includes(action))return vueError('独立 Test 仅支持逐张或本页有界选择，请回原选择器处理其他范围');
-    if(picker.vue && picker.role==='test' && action!=='clear-all' && action!=='select-page' && (picker.total==null || picker.total>2000))return vueError('Test仅支持不超过2000张的有界显式选择，请缩小筛选范围或逐页选择');
-    if(picker.reference && !['select-filtered','select-all','clear-all'].includes(action)){picker.reference=null;picker.selected.clear();notify('已解除服务器冻结范围，改为显式选择');}
     if (action === 'select-page') {
       const blocked=blockedIds(picker.role);
       if(picker.vue && picker.role==='test' && new Set([...picker.selected,...picker.items.filter(row=>trainingMaterialSelectable(row,picker.role,blocked)).map(row=>String(row.id))]).size>2000)return vueError('Test显式选择最多2000张，请缩小范围');
       picker.items.forEach(row=>{if(trainingMaterialSelectable(row,picker.role,blocked))picker.selected.add(String(row.id));});renderPage();return;
     }
     if (action === 'clear-all') {
-      picker.reference=null;picker.selected.clear();
+      if(picker.editKey)window.sessionStorage.removeItem(picker.editKey);
+      picker.reference=null;picker.edit=null;picker.parentExpired=false;picker.membershipReady=false;picker.selected.clear();
       renderPage();
       return;
     }
@@ -1391,15 +1480,22 @@ export function installTrainingMaterialPickerRuntime({
     const count = document.getElementById('trV3PickerCount');
     if (count) count.textContent = '正在解析批量选择…';
     try {
+      if(!activePicker.editKey)activePicker.editKey=pickerJournalKey(activePicker);
       const result = await resolveBulkSelection({allAvailable: action === 'select-all' || action === 'invert-all',
         // A frozen filter cannot safely union earlier ad-hoc page selections.
         // Preserve those explicit IDs instead of silently dropping them.
-        preferReference: picker.role === 'train' && picker.selected.size === 0 && ['select-filtered','select-all'].includes(action)});
+        preferReference: picker.role === 'train' && picker.selected.size === 0 && ['select-filtered','select-all'].includes(action),
+        forceReference:action==='freeze-filtered'});
       if (picker !== activePicker || projectId() !== pid || signature()!==contextKey) return;
       if(result.reference){
-        if(!['select-filtered','select-all'].includes(action))return notify('大范围冻结选择不支持反选，请使用全选当前筛选');
+        if(!['select-filtered','select-all','freeze-filtered'].includes(action))return notify('大范围冻结选择不支持反选，请使用全选当前筛选');
+        saveFrozenEdit(picker,frozenEdit(result.reference,{
+          repository_revision:picker.repositoryRevision,annotation_revision:picker.annotationRevision,
+          usage_revision:picker.usageRevision,negative_pool_revision:picker.negativePoolRevision,
+          negative_confirmation_revision:picker.negativeConfirmationRevision,
+        }));
         picker.reference=result.reference;picker.selected.clear();pageCache.clear();
-        notify(`已在服务器冻结 ${result.reference.count} 张素材；调整已选内容将解除冻结选择`);
+        notify(`已在服务器冻结 ${result.reference.count} 张素材`);
         updateCounts();return loadPage();
       }
       if(result.total!==result.ids.length ||
@@ -1437,8 +1533,8 @@ export function installTrainingMaterialPickerRuntime({
   async function open(role) {
     const pid = projectId();
     if (!pid) return notify('当前项目不存在');
-    if(typeof vuePresenter==='function' && (typeof role==='object'?role?.role:role)==='test' && draft().trainSelectionRef)return notify('训练素材已冻结，当前无法安全核验独立 Test 隔离；请先选择独立 Test，再冻结训练范围，或返回原界面处理');
     if(typeof disposeVue==='function')disposeVue(picker);
+    picker?.lifetime?.abort();
     cancelViewportFrame();
     activeController?.abort();activePageKey=null;picker?.bulkController?.abort();picker?.historyControllers?.forEach(c=>c.abort());++requestSequence;clearTimeout(searchTimer);
     injectStyles();
@@ -1454,7 +1550,9 @@ export function installTrainingMaterialPickerRuntime({
       blocked: blockedIds(selectedRole),
     });
     picker = {
-      reference:selectedRole==='train' && currentDraft.trainSelectionRef?{selection_ref:currentDraft.trainSelectionRef,count:currentDraft.trainSelectionCount}:null,
+      reference:selectedRole==='train' && currentDraft.trainSelectionRef?{selection_ref:currentDraft.trainSelectionRef,count:currentDraft.trainSelectionCount}
+        :selectedRole==='test' && currentDraft.testSelectionRef?{selection_ref:currentDraft.testSelectionRef,count:currentDraft.testSelectionCount}:null,
+      lifetime:new AbortController(),edit:null,parentExpired:false,membershipReady:false,
       sampleRole:'', effectiveLabels:[], roleCounts:null, reviewing:false, reviewSelected:new Set(),
       role: selectedRole,projectId:pid,expectedIdentity:'',
       filters:{}, view:'grid', historyControllers:new Set(), scopeIds,
@@ -1464,6 +1562,15 @@ export function installTrainingMaterialPickerRuntime({
       annotationRevision: null, usageRevision: null,
       negativePoolRevision: null, negativeConfirmationRevision: null,
     };
+    picker.editKey=pickerJournalKey(picker);
+    if(picker.editKey){
+      picker.edit=readFrozenEdit(window.sessionStorage,picker.editKey);
+      if(picker.edit&&picker.reference&&![picker.edit.parent.selection_ref,picker.edit.confirmed?.receipt.selection_ref].includes(picker.reference.selection_ref))picker.edit=null;
+      if(picker.edit){
+        picker.reference=picker.edit.confirmed?.receipt||picker.edit.parent;
+        picker.selected.clear();
+      }
+    }
     state().trainMaterialPickerV3 = picker;
     const title = picker.role === 'robustness' ? '选择增强训练素材' : picker.role === 'train' ? '选择本次训练素材' : '选择独立试验素材';
     if(typeof taskIdentity==='function')picker.expectedIdentity=taskIdentity();
@@ -1553,23 +1660,29 @@ export function installTrainingMaterialPickerRuntime({
       const progress=document.getElementById('trV3ReviewProgress'); if(progress)progress.textContent=`本批已勾选 ${picker.reviewSelected.size}/50 张`;
       return;
     }
+    if(picker.confirmPending)return;
     const row = (picker.items || []).find(item => String(item?.id || '') === value);
+    if(picker.reference){
+      if(!canEditFrozen(picker,row)){if(checkbox)checkbox.checked=rowSelected(picker,row||{});return false;}
+      const excluded=new Set(picker.edit.excluded);
+      on?excluded.delete(value):excluded.add(value);
+      if(!setExclusions(picker,[...excluded])&&checkbox)checkbox.checked=rowSelected(picker,row);
+      return;
+    }
     if (
       on && !trainingMaterialSelectable(row,picker.role,blockedIds(picker.role))
     ) {
       if (checkbox) checkbox.checked = false;
       return;
     }
-    if(picker.vue && picker.reference){if(checkbox)checkbox.checked=Boolean(row?.selection_member);return typeof vueError==='function'?vueError('冻结选择不能逐项修改，请先全部不选'):false;}
     if(picker.vue && picker.role==='test' && on && picker.selected.size>=2000)return typeof vueError==='function'?vueError('Test显式选择最多2000张'):false;
-    if(picker.reference){picker.reference=null;picker.selected.clear();notify('已解除服务器冻结选择，改为逐张选择');}
     on ? picker.selected.add(value) : picker.selected.delete(value);
     checkbox?.closest('.train-v3-card')?.classList.toggle('on', Boolean(on));
     updateCounts();
   }
 
   async function page(delta) {
-    if (!picker || picker.loading || picker.reviewPending) return;
+    if (!picker || picker.loading || picker.reviewPending || picker.confirmPending) return;
     const direction = Number(delta || 0);
     const targetPage = picker.page + Math.sign(direction);
     if (targetPage < 1 || (direction > 0 && !picker.hasNext) || targetPage > picker.totalPages) return;
@@ -1585,13 +1698,21 @@ export function installTrainingMaterialPickerRuntime({
   window.trainMaterialSelectV3 = bulkAction;
   window.trainMaterialPageV3 = page;
   window.confirmTrainMaterialPickerV3 = function confirmPicker() {
+    return picker?.reference?confirmVue():commitSelection();
+  };
+  function commitSelection(reference) {
     if (!picker || picker.loading || picker.bulkPending || picker.reviewPending) return false;
     const blocked=blockedIds(picker.role);
     if (picker.items.some(row=>picker.selected.has(String(row.id)) && !trainingMaterialSelectable(row,picker.role,blocked))) {
       notify('已选素材中包含当前策略不可用项，请取消这些选择或调整使用策略');return false;
     }
     const current = draft();
-    if(picker.reference){trainingDraftRuntime.update({materialIds:[],trainSelectionRef:picker.reference.selection_ref,trainSelectionCount:picker.reference.count});window.closeModal?.();window.refreshTrainingMaterialSelectionUiV3?.();return true;}
+    if(reference){
+      trainingDraftRuntime.update(picker.role==='test'
+        ?{testMaterialIds:[],testSelectionRef:reference.selection_ref,testSelectionCount:reference.count}
+        :{materialIds:[],trainSelectionRef:reference.selection_ref,trainSelectionCount:reference.count});
+      window.closeModal?.();window.refreshTrainingMaterialSelectionUiV3?.();return true;
+    }
     if(picker.role==='robustness'){
       const policy=current.robustness_policy || {};
       const scope = new Set(picker.scopeIds);
@@ -1605,7 +1726,7 @@ export function installTrainingMaterialPickerRuntime({
       testMaterialIds: current.testMaterialIds || [],
     });
     if(picker.role==='train')trainingDraftRuntime.update({...patch,trainSelectionRef:'',trainSelectionCount:0});
-    else trainingDraftRuntime.update(patch);
+    else trainingDraftRuntime.update({...patch,testSelectionRef:'',testSelectionCount:0});
     window.closeModal?.();
     window.refreshTrainingMaterialSelectionUiV3?.();
     return true;
@@ -1618,7 +1739,7 @@ export function installTrainingMaterialPickerRuntime({
     searchSelected(value) {if(picker){picker.selectedQuery=String(value || '');renderSelectedList();}},
     removeSelected(id) {
       if(!picker || picker.bulkPending || picker.reviewPending)return;
-      if(picker.vue && picker.reference)return vueError('冻结选择不能逐项修改，请先全部不选');
+      if(picker.reference){const row=picker.items.find(item=>String(item.id)===String(id));if(canEditFrozen(picker,row))return setExclusions(picker,[...picker.edit.excluded,String(id)]);return false;}
       picker.selected.delete(String(id));
       const card=[...document.querySelectorAll('#trV3Grid [data-material-id]')].find(row=>row.dataset.materialId===String(id));
       if(card){card.classList.remove('on');const checkbox=card.querySelector('input');if(checkbox)checkbox.checked=false;}
@@ -1648,10 +1769,10 @@ export function installTrainingMaterialPickerRuntime({
       if (!picker || picker.loading || picker.bulkPending || picker.reviewPending) return;
       if (!['new_for_algorithm','include_history'].includes(value)) return;
       if(picker.vue && taskIdentity()!==picker.expectedIdentity)return vueError('任务身份已变化，请关闭后重新选择，不能仅变更策略继续');
-      if(picker.vue && picker.reference)return vueError('请先全部不选以解除冻结，再变更使用策略');
-      if(picker.reference){picker.reference=null;picker.selected.clear();notify('使用策略变化，已解除旧的服务器冻结选择，请重新选择');}
+      if(picker.reference)return vueError('请先清除冻结选择，再变更使用策略。');
       trainingDraftRuntime.update({history_policy:value});
-      if(picker.vue)picker.expectedIdentity=taskIdentity();
+      picker.expectedIdentity=taskIdentity();
+      picker.editKey=pickerJournalKey(picker);
       notify('使用策略已更新；已选素材保留，确认时将校验资格');
       return resetFiltersAndLoad();
     },
@@ -1712,7 +1833,7 @@ export function installTrainingMaterialPickerRuntime({
     },
     beforeModalClose(layer) {
       if(!picker || (modalLayer && layer!==modalLayer))return;
-      disposeVue(picker);
+      disposeVue(picker);picker.lifetime?.abort();
       activeController?.abort();activePageKey=null;picker.bulkController?.abort();picker.historyControllers?.forEach(c=>c.abort());++requestSequence;cancelViewportFrame();clearTimeout(searchTimer);picker=null;modalLayer=null;
     },
     async loadHistory(id,host,page=1) {
@@ -1751,7 +1872,7 @@ export function installTrainingMaterialPickerRuntime({
       sidebar.querySelector('.train-v3-mobile-toggle')?.setAttribute('aria-expanded',String(expanded));
     },
     setView(value) {if(picker){picker.view=value==='list'?'list':'grid';renderPage();}},
-    close() {disposeVue(picker);activeController?.abort();activePageKey=null;picker?.bulkController?.abort();picker?.historyControllers?.forEach(c=>c.abort());++requestSequence;cancelViewportFrame();clearTimeout(searchTimer);picker=null;window.closeModal?.();},
+    close() {disposeVue(picker);picker?.lifetime?.abort();activeController?.abort();activePageKey=null;picker?.bulkController?.abort();picker?.historyControllers?.forEach(c=>c.abort());++requestSequence;cancelViewportFrame();clearTimeout(searchTimer);picker=null;window.closeModal?.();},
     loadPage,
     bulkAction,
     state() {

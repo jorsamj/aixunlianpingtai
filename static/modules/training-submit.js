@@ -659,10 +659,10 @@ export function installTrainingSubmitRuntime({
       }
     }
     if(draft?.benchmarkReuseEnabled&&!benchmarkStatus?.loading){
-      try{benchmarkReuseContext({asset,draft,base,benchmark:benchmarkStatus});if((draft.testMaterialIds||[]).length)add('fixed-test-conflict','复用固定Test基准时不能同时选择独立Test素材')}
+      try{benchmarkReuseContext({asset,draft,base,benchmark:benchmarkStatus});if((draft.testMaterialIds||[]).length||draft.testSelectionRef)add('fixed-test-conflict','复用固定Test基准时不能同时选择独立Test素材')}
       catch(error){add('fixed-test-benchmark',error)}
     }
-    if(draft?.splitMode==='independent_test_set'&&!draft?.benchmarkReuseEnabled&&!(draft.testMaterialIds||[]).length)add('independent-test-insufficient','独立Test素材不足，请补充后重新预检');
+    if(draft?.splitMode==='independent_test_set'&&!draft?.benchmarkReuseEnabled&&!(draft.testMaterialIds||[]).length&&!draft.testSelectionRef)add('independent-test-insufficient','独立Test素材不足，请补充后重新预检');
     if(serverRejection?.root!==currentRoot||serverRejection?.signature!==admissionSignature())serverRejection=null;
     if(serverRejection)add(serverRejection.code,serverRejection.message);
     const blockers=collectTrainingAdmissionBlockers({draft,base,target:selectedTarget,benchmarkStatus,compatibility,submitting,externalReadiness,additional});
@@ -942,7 +942,7 @@ export function installTrainingSubmitRuntime({
         payload.review_all_training_backgrounds=true;
       }
       if (benchmarkContext) {
-        if ((draft.testMaterialIds || []).length) throw new Error('复用固定评测基准时不能同时选择前端独立试验素材');
+        if ((draft.testMaterialIds || []).length || draft.testSelectionRef) throw new Error('复用固定评测基准时不能同时选择前端独立试验素材');
         delete payload.test_image_ids;
         delete payload.experiment_percent;
         payload.benchmark_source_version_id = benchmarkContext.sourceVersionId;

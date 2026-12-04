@@ -1,8 +1,11 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip']) test('native training: '+variant,async({page})=>{
- const fixedZip=variant==='fixed-zip';
+for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b']) test('native training: '+variant,async({page})=>{
+ const fixedZip=variant==='fixed-zip',derived=variant==='sel01b';
+ const selectionMembers=new Map<string,string[]>(),expiredParents=new Set<string>();
+ const deriveRequests:any[]=[];let loseResponse=derived;
+ const fixtureIds=(role:string)=>Array.from({length:8},(_,i)=>role+'-'+(i+1));
  const union=variant==='union-retry',frozen=variant==='frozen'||union,mixed=variant==='mixed'||variant==='negative-first';
  const unions=new Map<string,string>();
  const unionIds:string[]=[];
@@ -49,6 +52,44 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false}});
   }
   if(path.endsWith('/negative-preview'))return route.fulfill({json:{counts:{positive:0,confirmed_negative:1,pending_review:0},pending_count:0,proof_digest:'proof'}});
+  if(derived&&path.endsWith('/page')){
+   const ids=fixtureIds(data.role).slice((data.page-1)*4,data.page*4);
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true})),page:data.page,page_size:40,has_next:data.page===1}});
+  }
+  if(derived&&path.endsWith('/selection-reference')){
+   const ref='parent-'+data.role;
+   selectionMembers.set(ref,fixtureIds(data.role));
+   return route.fulfill({json:{selection_ref:ref,count:8,role:data.role}});
+  }
+  if(derived&&path.endsWith('/selection-derive')){
+   expect(data.expected_revisions).toEqual(revision);
+   expect(data.parent_ref).toBe('parent-'+data.role);
+   expect(data.confirm).toBe(true);
+   deriveRequests.push(data);
+   const ref='child-'+data.request_id;
+   const ids=selectionMembers.get(data.parent_ref)!.filter(id=>!data.excluded_image_ids.includes(id));
+   selectionMembers.set(ref,ids);
+   if(loseResponse){loseResponse=false;return route.abort('connectionreset');}
+   return route.fulfill({json:{selection_ref:ref,parent_ref:data.parent_ref,role:data.role,count:ids.length}});
+  }
+  if(derived&&path.endsWith('/selection-membership')){
+   if(expiredParents.has(data.selection_ref))return route.fulfill({status:422,json:{detail:'冻结素材选择已过期，请重新选择'}});
+   return route.fulfill({json:{items:data.image_ids.filter((id:string)=>selectionMembers.get(data.selection_ref)?.includes(id))}});
+  }
+  if(derived&&path.endsWith('/selection-summary')){
+   const ref=data.train_selection_ref||data.test_selection_ref;
+   expect(ref).toMatch(/^child-/);
+   const count=selectionMembers.get(ref)!.length;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true,positive_label_codes:['smoke']}});
+  }
+  if(derived&&path.endsWith('/train/start')){
+   posts++;
+   expect(data.train_image_ids).toEqual([]);expect(data.test_image_ids).toEqual([]);
+   expect(data.split_mode).toBe('independent_test_set');
+   expect(selectionMembers.get(data.train_selection_ref)).toEqual(fixtureIds('train'));
+   expect(selectionMembers.get(data.test_selection_ref)).toEqual(fixtureIds('test').filter(id=>id!=='test-5'));
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  }
   if(path.endsWith('/page')){expect(r.method()).toBe('POST');expect(data.page_size).toBeLessThanOrEqual(50);const id=data.page===1?'one':'two';return route.fulfill({json:{...revision,items:[{id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true}],page:data.page,page_size:40,has_next:data.page===1,total:null,total_pages:null}})}
   if(path.endsWith('/selection-reference')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -156,6 +197,76 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   return;
  }
  const picker=page.locator('.training-materials');
+ if(derived){
+  const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+  const confirm=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
+  const showTrain=()=>page.getByRole('button',{name:/选择训练素材/}).click();
+  const byFile=(name:string)=>picker.getByRole('row',{name:new RegExp('^选择 '+name)}).locator('.el-checkbox');
+  await showTrain();
+  await freeze.click();
+  await expect(picker.locator('.frozen-range')).toContainText('已冻结 8 张');
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('train-5').click();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 7 张 · 已排除 1 张');
+  await uxSample(page,'native-train-excluded');
+  expect(deriveRequests).toHaveLength(0);
+  await confirm.click();
+  await expect(picker.getByRole('alert')).toBeVisible();
+  await page.reload();
+  await showTrain();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 7 张');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests).toHaveLength(2);
+  expect(deriveRequests[0].request_id).toBe(deriveRequests[1].request_id);
+  await showTrain();
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('train-5').click();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 8 张 · 已排除 0 张');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests[2].excluded_image_ids).toEqual([]);
+  expect(deriveRequests[2].request_id).not.toBe(deriveRequests[1].request_id);
+  // A newer seven-member edit must not be answered with the confirmed eight-member receipt.
+  await showTrain();
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('train-5').click();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 7 张 · 已排除 1 张');
+  expiredParents.add('parent-train');
+  await page.reload();
+  await showTrain();
+  await expect(picker.locator('.frozen-range')).toContainText('原冻结范围已过期');
+  await expect(picker.locator('.frozen-range')).toContainText('已确认 8 张');
+  await expect(picker.locator('.frozen-range')).toContainText('尚未确认');
+  await expect(picker.getByRole('checkbox',{name:'选择 train-1.jpg',exact:true})).toBeDisabled();
+  await uxSample(page,'native-expired-parent-live-child');
+  await confirm.click();
+  await expect(picker.getByRole('alert')).toContainText('尚未确认的排除修改无法提交');
+  expect(deriveRequests).toHaveLength(3);
+  await picker.getByRole('button',{name:'改用已确认的 8 张',exact:true}).click();
+  await expect(picker.locator('.frozen-range')).toContainText('已确认 8 张，可继续使用');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests).toHaveLength(3);
+
+  await page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+  await page.getByRole('option',{name:/独立.*Test/}).click();
+  await page.getByRole('button',{name:/选择独立.*Test/}).click();
+  await freeze.click();
+  await expect(picker.locator('.frozen-range')).toContainText('已冻结 8 张');
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('test-5').click();
+  await uxSample(page,'native-independent-test-excluded');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests.at(-1).role).toBe('test');
+  await page.getByText('smoke',{exact:true}).first().click();
+  await page.getByText('我确认审核本次训练范围内全部背景素材', {exact:false}).click();
+  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  await expect.poll(()=>posts).toBe(1);
+  return;
+ }
  async function selectBackground(){
   await page.getByRole('button',{name:/从公共池添加负样本/}).click();
   await expect(picker).toContainText('background.jpg');
@@ -183,7 +294,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  if(frozen){
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
   await freeze.click();await expect(picker).toContainText('暂时无法冻结');await freeze.click();
-  await expect(picker).toContainText('服务器冻结 22015 张');expect(freezeIds).toHaveLength(2);expect(freezeIds[0]).toBe(freezeIds[1]);
+  await expect(picker).toContainText('已冻结 22015 张');expect(freezeIds).toHaveLength(2);expect(freezeIds[0]).toBe(freezeIds[1]);
   await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
   await expect(page.getByRole('button',{name:/选择训练素材.*22015/})).toBeVisible();
   if(union){

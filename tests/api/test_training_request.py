@@ -3170,3 +3170,87 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         server.shutdown()
         server.server_close()
         inventory.save_config(ModelArtifactConfigPayload(**previous_storage))
+
+def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+    """A derived seven-member selection reaches the real CPU prepare worker."""
+    from uuid import uuid4
+    import app as platform
+    from platform_core.task_runtime import ArtifactStore, TaskRepository, Scheduler, TaskKind
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.training_selection_reference import selection_context, read_selection
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    usage_repository = TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    usage = TrainingMaterialUsage(usage_repository)
+    with usage._connect() as database:
+        prior = database.execute("SELECT COUNT(*) FROM tasks WHERE project_id = ? AND kind = 'TRAINING'", (project_id,)).fetchone()[0]
+    assert prior == 0
+    usage.mark_coverage(project_id, request['algorithm_asset_id'], complete=True)
+    train = list(request['train_image_ids'])
+    for index in range(6):
+        train.append(_upload_training_ready(client, project_id, f'sel01b-{index}.jpg',
+                                             (20 + index * 15, 50 + index * 10, 120))['id'])
+    test_ids = list(request['test_image_ids'])
+    for index in range(2):
+        test_ids.append(_upload_training_ready(client, project_id, f'sel01b-test-{index}.jpg',
+                                               (170 + index * 10, 35, 40 + index * 20))['id'])
+    platform.material_store(project_id).patch({
+        **{image_id: {'filename': f'sel01b-train-{i}.jpg'} for i, image_id in enumerate(train)},
+        **{image_id: {'filename': f'sel01b-test-{i}.jpg'} for i, image_id in enumerate(test_ids)},
+    })
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    scope = {**request, 'role': 'train', 'query': 'sel01b-train-'}
+    parent = client.post(endpoint + '/selection-reference', json=scope)
+    assert parent.status_code == 200, parent.text
+    assert parent.json()['count'] == 8
+    context = selection_context(platform.DATA_DIR, project_id, scope, 'train')
+    keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+            'negative_pool_revision', 'negative_confirmation_revision')
+    derived = client.post(endpoint + '/selection-derive', json={
+        **scope, 'parent_ref': parent.json()['selection_ref'], 'excluded_image_ids': [train[-1]],
+        'expected_revisions': dict(zip(keys, context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert derived.status_code == 200, derived.text
+    selected = set(read_selection(platform.DATA_DIR, derived.json()['selection_ref'], context))
+    assert selected == set(train[:-1]) and len(selected) == 7
+    test_scope = {**request, 'role': 'test', 'query': 'sel01b-test-'}
+    test_parent = client.post(endpoint + '/selection-reference', json=test_scope)
+    assert test_parent.status_code == 200, test_parent.text
+    assert test_parent.json()['count'] == 3
+    test_context = selection_context(platform.DATA_DIR, project_id, test_scope, 'test')
+    test_derived = client.post(endpoint + '/selection-derive', json={
+        **test_scope, 'parent_ref': test_parent.json()['selection_ref'],
+        'excluded_image_ids': [test_ids[-1]],
+        'expected_revisions': dict(zip(keys, test_context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert test_derived.status_code == 200, test_derived.text
+    selected_test = set(read_selection(platform.DATA_DIR, test_derived.json()['selection_ref'], test_context))
+    assert selected_test == set(test_ids[:-1]) and selected.isdisjoint(selected_test)
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [], 'train_selection_ref': derived.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_derived.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel01b-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED'
+    payload = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    assert payload['test_selection_ref'] == test_derived.json()['selection_ref']
+    frozen = artifacts.read_json(parent_id, payload['input_freeze_ref'])
+    split = frozen['split']
+    assert set(split['train_image_ids']) | set(split.get('validation_image_ids') or []) == selected
+    assert set(split['test_image_ids']) == selected_test
+    assert test_ids[-1] not in set(split['test_image_ids'])
+    assert train[-1] not in set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])

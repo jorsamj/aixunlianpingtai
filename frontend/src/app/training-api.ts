@@ -253,7 +253,7 @@ export async function verifyTrainingSelection(
     throw new Error('素材证据版本已变化，请刷新后重新选择');
   }
 
-  const frozen = Boolean(payload.train_selection_ref);
+  const frozen = Boolean(payload.train_selection_ref || payload.test_selection_ref);
   const summary = await summarizeTrainingSelection(projectId, {
     ...payload, summary_only: true, validate_selection: !frozen,
   }, signal);
@@ -426,7 +426,7 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   }
   const fixedTest = fixed ? null : benchmarkReuseContext({asset: fresh, draft, base, benchmark});
   if (fixedTest) {
-    if (draft.testMaterialIds?.length) throw new Error('复用固定评测基准时不能同时选择独立试验素材');
+    if (draft.testMaterialIds?.length || draft.testSelectionRef) throw new Error('复用固定评测基准时不能同时选择独立试验素材');
     delete payload.test_image_ids;
     delete payload.experiment_percent;
     payload.benchmark_source_version_id = fixedTest.sourceVersionId;
@@ -473,6 +473,7 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
     delete payload.train_image_ids; delete payload.test_image_ids;
   } else {
   const testIds = (draft.testMaterialIds || []) as string[];
+  const testReference = String(draft.testSelectionRef || '');
   const trainIds = (draft.materialIds || []) as string[];
   const reference = String(draft.trainSelectionRef || '');
   const trainCount = reference ? Number(draft.trainSelectionCount) : trainIds.length;
@@ -483,11 +484,19 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
     ...selectionContext, role: 'train', ...(reference ? {train_selection_ref: reference} : {image_ids: trainIds}),
   }, evidence(trainSummary, trainRevision), trainCount, signal);
   if (draft.duplicateReview && (draft.duplicateReview.material_revision !== checkedTrain.repository_revision || draft.duplicateReview.annotation_revision !== checkedTrain.annotation_revision)) throw new Error('重复素材排除的证据已变化，请重新诊断并确认排除');
-  if (testIds.length) {
+  if (testIds.length || testReference) {
     if (!testSummary) throw new Error('独立试验素材尚未核验');
-    await verifyTrainingSelection(projectId, {...selectionContext, role: 'test', image_ids: testIds},
-      evidence(testSummary, testRevision), testIds.length, signal);
-    if (reference) {
+    await verifyTrainingSelection(projectId, {...selectionContext, role: 'test',
+      ...(testReference ? {test_selection_ref: testReference} : {image_ids: testIds})},
+      evidence(testSummary, testRevision), testReference ? Number(draft.testSelectionCount) : testIds.length, signal);
+    if (testReference && trainIds.length) {
+      for (let offset = 0; offset < trainIds.length; offset += 100) {
+        const members = await selectionMembership(projectId, {
+          ...selectionContext, role: 'test', selection_ref: testReference, image_ids: trainIds.slice(offset, offset + 100),
+        }, signal);
+        if (members.items.length) throw new Error('训练素材与独立试验素材不能重复');
+      }
+    } else if (reference && testIds.length) {
       for (let offset = 0; offset < testIds.length; offset += 100) {
         const members = await selectionMembership(projectId, {
           ...selectionContext, role: 'train', selection_ref: reference, image_ids: testIds.slice(offset, offset + 100),
@@ -500,7 +509,7 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   if (reference && !backgroundConfirmed) throw new Error('请明确确认冻结训练范围的后台核验');
   payload.expected_material_revision = checkedTrain.repository_revision;
   payload.expected_annotation_revision = checkedTrain.annotation_revision;
-  if (!reference) {
+  if (!reference && !testReference) {
     const compatibility = await trainingCompatibility<CompatibilityResult>(projectId, {...payload, limit: 50}, signal);
     if (compatibility.material_revision !== checkedTrain.repository_revision ||
         compatibility.annotation_revision !== checkedTrain.annotation_revision) {

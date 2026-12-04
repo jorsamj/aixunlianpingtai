@@ -86,6 +86,8 @@ export function createTrainingDraft(values = {}) {
     trainSelectionRef:String(values.trainSelectionRef || ''),
     trainSelectionCount:Math.max(0,Number(values.trainSelectionCount || 0)),
     testMaterialIds,
+    testSelectionRef:splitMode === 'independent_test_set' ? String(values.testSelectionRef || '') : '',
+    testSelectionCount:splitMode === 'independent_test_set' ? Math.max(0,Number(values.testSelectionCount || 0)) : 0,
     ...(values.duplicateReview ? {duplicateReview: {
       ...(values.duplicateReview.review_kind==='EXPLICIT_SELECTION_ADJUSTMENT'?{review_kind:'EXPLICIT_SELECTION_ADJUSTMENT'}:{}),
       original_train_image_ids: unique(values.duplicateReview.original_train_image_ids),
@@ -119,6 +121,90 @@ export function createTrainingDraft(values = {}) {
   };
 }
 
+export const frozenRevisionKeys = ['repository_revision','annotation_revision','usage_revision','negative_pool_revision','negative_confirmation_revision'];
+
+export function frozenEdit(parent, revision) {
+  return {parent, revision, excluded: [], attempt: null, confirmed: null};
+}
+
+export function changeFrozenExclusions(edit, ids) {
+  const excluded = [...new Set(ids)].sort();
+  if (excluded.length > 2000) throw new Error('最多排除 2,000 张素材。请缩小筛选范围后重新冻结。');
+  return {...edit, excluded};
+}
+
+export function frozenEditKey(actor, project, identity, role, kind) {
+  return 'training-frozen-edit:' + JSON.stringify([actor,project,identity.algorithm_asset_id,
+    identity.base_version_id || '',identity.framework || '',identity.history_policy || 'new_for_algorithm',role,kind]);
+}
+
+export function readFrozenEdit(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    if (value?.parent?.selection_ref && Number.isSafeInteger(value.parent.count) &&
+        value.parent.count > 0 && value.revision && Array.isArray(value.excluded) &&
+        value.excluded.length <= 2000) return value;
+  } catch {}
+  return null;
+}
+
+export function pendingFrozenEdit(edit) {
+  return !!edit?.attempt && edit.attempt.key === JSON.stringify(edit.excluded) && edit.confirmed?.key !== edit.attempt.key;
+}
+
+export function settledFrozenEdit(edit) {
+  // A receipt only covers the exact exclusion list it was derived from. A later
+  // tentative edit must never be answered with an older, wider receipt, even
+  // when the parent reference has expired and no new confirmation is possible.
+  return edit?.confirmed && edit.confirmed.key === JSON.stringify(edit.excluded) ? edit.confirmed.receipt : null;
+}
+
+export function confirmedFrozenExclusions(edit) {
+  if (!edit?.confirmed) return null;
+  try {
+    const value = JSON.parse(edit.confirmed.key);
+    return Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function frozenEditError(error, edit) {
+  if (error?.httpStatus === 409) return '素材证据已更新，请重新冻结后确认。已确认范围仍保留供核验。';
+  if (pendingFrozenEdit(edit) && (error instanceof TypeError || error instanceof SyntaxError || error?.code === 'REQUEST_TIMEOUT')) {
+    return '确认结果待核验。再次点击确认将查询同一次操作。';
+  }
+  return error?.message || '冻结范围核验失败，请重试。';
+}
+
+export async function confirmFrozenEdit(edit, identity, {derive, write, requestId, parentExpired = false}) {
+  const count = edit.parent.count - edit.excluded.length;
+  if (count <= 0) throw new Error('请至少保留一张素材。');
+  const key = JSON.stringify(edit.excluded);
+  if (edit.confirmed?.key === key) return edit.confirmed.receipt;
+  // An expired parent can still release a confirmation that was already sent,
+  // but it can never confirm a newer exclusion list. Refuse instead of falling
+  // back to an older receipt that silently drops the unconfirmed edit.
+  if (parentExpired) {
+    if (!pendingFrozenEdit(edit)) {
+      throw new Error('原冻结范围已过期，尚未确认的排除修改无法提交。请改用已确认范围，或清空后重新冻结。');
+    }
+  } else if (identity.role === 'train' && !edit.excluded.length && !edit.confirmed && !edit.attempt) {
+    return edit.parent;
+  }
+  const attempt = edit.attempt?.key === key ? edit.attempt : {key,id:requestId()};
+  // Persist the intent before sending. Losing the response must never
+  // silently allocate another request for the same range.
+  const pending = {...edit,attempt};
+  write(pending);
+  const receipt = await derive({...identity,parent_ref:edit.parent.selection_ref,excluded_image_ids:edit.excluded,
+    expected_revisions:edit.revision,confirm:true,request_id:attempt.id});
+  if (receipt.parent_ref !== edit.parent.selection_ref || receipt.role !== identity.role ||
+      receipt.count !== count || !receipt.selection_ref) throw new Error('冻结范围回执未通过核验，请重试原确认。');
+  write({...pending,confirmed:{key,receipt}});
+  return receipt;
+}
+
 export function trainingDraftToRequest(draft, parameters = {}) {
   const normalized = createTrainingDraft(draft);
   if (!normalized.algorithmId) throw new Error('请选择训练算法');
@@ -136,7 +222,7 @@ export function trainingDraftToRequest(draft, parameters = {}) {
   if (normalized.splitMode === 'random_test_from_training_pool' && normalized.validationPercent + normalized.experimentPercent >= 100) {
     throw new Error('训练集比例必须大于 0；请调整验证集和试验集比例');
   }
-  if (normalized.splitMode === 'independent_test_set' && !normalized.testMaterialIds.length) {
+  if (normalized.splitMode === 'independent_test_set' && !normalized.testMaterialIds.length && !normalized.testSelectionRef) {
     throw new Error('请选择独立试验素材');
   }
   const trainIdSet = normalized.testMaterialIds.length ? new Set(normalized.materialIds) : null;
@@ -157,7 +243,8 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     split_mode: normalized.splitMode,
     train_image_ids: normalized.trainSelectionRef ? [] : normalized.materialIds,
     ...(normalized.trainSelectionRef?{train_selection_ref:normalized.trainSelectionRef}:{}),
-    test_image_ids: normalized.testMaterialIds,
+    test_image_ids: normalized.testSelectionRef ? [] : normalized.testMaterialIds,
+    ...(normalized.testSelectionRef?{test_selection_ref:normalized.testSelectionRef}:{}),
     experiment_percent: normalized.experimentPercent,
     validation_percent: normalized.validationPercent,
     train_labels: normalized.newLabelCodes,

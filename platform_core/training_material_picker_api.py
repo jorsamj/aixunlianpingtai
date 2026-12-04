@@ -2542,6 +2542,7 @@ def training_material_picker_router(
                     # filtered row order or the frozen identity set.
                     result=_gt_material_filter_page(repository,annotations,limit=5000,cursor=cursor or None,
                         query=query,labels=labels,sort_order=str(body.get('sort_order') or 'newest'),
+                        require_ground_truth=role=='test',
                         filters=filters,count_mode='deferred')
                     yield from result['items']
                     cursor=result['next_cursor']
@@ -2637,22 +2638,27 @@ def training_material_picker_router(
 
     @router.post("/selection-summary")
     def training_material_selection_summary(project_id: str, payload: dict):
+        repository = materials(project_id)
         try:
             if 'validate_selection' in payload and type(payload['validate_selection']) is not bool:
                 raise ValueError('validate_selection must be boolean')
-            reference = str(payload.get('train_selection_ref') or '').strip()
+            train_reference = str(payload.get('train_selection_ref') or '').strip()
+            test_reference = str(payload.get('test_selection_ref') or '').strip()
+            if test_reference and (train_reference or payload.get('role') != 'test'):
+                raise ValueError('独立 Test 冻结引用必须单独核验')
+            reference = train_reference or test_reference
             if reference:
                 if payload.get('image_ids'):
                     raise ValueError('不能混用冻结选择引用与显式素材ID')
                 from .training_selection_reference import read_selection,selection_context
-                image_ids=read_selection(data_dir(),reference,selection_context(data_dir(),project_id,payload,'train'))
+                role = 'test' if test_reference else 'train'
+                image_ids=read_selection(data_dir(),reference,selection_context(data_dir(),project_id,payload,role))
             else:
                 image_ids = _normalize_selection_ids(payload.get("image_ids"))
                 if payload.get('validate_selection') and len(image_ids) > 2000:
                     raise ValueError('selection validation supports at most 2000 explicit images')
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        repository = materials(project_id)
         annotations = annotation_repository_for_path(str(repository.project_path))
         try:
             summary = _selection_summary(

@@ -103,7 +103,7 @@ test('negative categories are loaded only after a user selects the pool filter',
 });
 
 
-test('small filtered selection replaces an earlier frozen train reference before confirming', async () => {
+test('small filtered selection replaces an earlier frozen range only after explicit clear', async () => {
   const frozenRef = 'trainselection_' + 'a'.repeat(32);
   const draft = {
     algorithmId: 'alg', materialIds: [], testMaterialIds: [], newLabelCodes: [],
@@ -122,6 +122,10 @@ test('small filtered selection replaces an earlier frozen train reference before
     await h.runtime.open('train');
     await tick();
     assert.equal(h.runtime.state().selected, 0);
+    await h.runtime.bulkAction('select-filtered');
+    assert.equal(calls.filter(url => url.endsWith('/bulk-selection')).length, 0);
+    assert.equal(draft.trainSelectionRef, frozenRef);
+    await h.runtime.bulkAction('clear-all');
     await h.runtime.bulkAction('select-filtered');
     assert.equal(calls.filter(url => url.endsWith('/bulk-selection')).length, 1);
     assert.equal(h.runtime.state().selected, 2);

@@ -31,7 +31,7 @@ def _record(index: int, *, annotated: bool = True) -> dict:
     }
 
 
-def _client(tmp_path):
+def _client(tmp_path, algorithm_provider=None):
     data_dir = tmp_path / "data"
     project_path = data_dir / "projects" / "p1"
     repository = MaterialRepository(project_path)
@@ -82,6 +82,7 @@ def _client(tmp_path):
     app.include_router(training_material_picker_router(
         lambda project_id: {"id": project_id} if project_id == "p1" else None,
         lambda: data_dir,
+        algorithm_provider=algorithm_provider,
     ))
     return TestClient(app)
 
@@ -170,6 +171,66 @@ def test_selection_summary_rejects_non_list_ids(tmp_path):
         json={"image_ids": "s00001"},
     )
     assert response.status_code == 422
+
+
+def test_selection_summary_validates_only_a_matching_frozen_test_reference(tmp_path):
+    import sqlite3
+    from uuid import uuid4
+
+    from platform_core.training_selection_reference import read_selection, selection_context
+
+    client = _client(tmp_path, lambda project_id, algorithm_id: {"id": algorithm_id, "project_id": project_id})
+    runtime = tmp_path / "data" / "task_runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(runtime / "tasks.sqlite3").close()
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    TrainingMaterialUsage(runtime / "tasks.sqlite3").mark_coverage("p1", "a", complete=True)
+    endpoint = "/api/v62/projects/p1/training-materials"
+    keys = ("repository_revision", "annotation_revision", "usage_revision",
+            "negative_pool_revision", "negative_confirmation_revision")
+    scope = {"algorithm_asset_id": "a", "role": "test", "query": "summary-0000"}
+    parent = client.post(endpoint + "/selection-reference", json={**scope, "request_id": str(uuid4())})
+    assert parent.status_code == 200, parent.text
+    assert parent.json()["count"] == 10
+    context = selection_context(tmp_path / "data", "p1", scope, "test")
+    child = client.post(endpoint + "/selection-derive", json={
+        **scope, "parent_ref": parent.json()["selection_ref"], "excluded_image_ids": ["s00001"],
+        "expected_revisions": dict(zip(keys, context["revisions"])), "confirm": True,
+        "request_id": str(uuid4()),
+    })
+    assert child.status_code == 200, child.text
+    assert len(read_selection(tmp_path / "data", child.json()["selection_ref"], context)) == 9
+
+    summary = client.post(endpoint + "/selection-summary", json={
+        "algorithm_asset_id": "a", "role": "test", "summary_only": True,
+        "test_selection_ref": child.json()["selection_ref"],
+    })
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["requested_count"] == summary.json()["matched_count"] == 9
+    assert summary.json()["selection_reference"] is True
+
+    mixed = client.post(endpoint + "/selection-summary", json={
+        "algorithm_asset_id": "a", "role": "test",
+        "test_selection_ref": child.json()["selection_ref"],
+        "train_selection_ref": parent.json()["selection_ref"],
+    })
+    assert mixed.status_code == 422
+    wrong_role = client.post(endpoint + "/selection-summary", json={
+        "algorithm_asset_id": "a", "test_selection_ref": child.json()["selection_ref"],
+    })
+    assert wrong_role.status_code == 422
+
+    # A frozen Test range is gated by formal ground truth; Train keeps its scope.
+    unannotated = {"algorithm_asset_id": "a", "query": "summary-01"}
+    assert client.post(endpoint + "/selection-reference", json={
+        **unannotated, "role": "test", "request_id": str(uuid4()),
+    }).status_code == 422
+    train = client.post(endpoint + "/selection-reference", json={
+        **unannotated, "role": "train", "request_id": str(uuid4()),
+    })
+    assert train.status_code == 200, train.text
+    assert train.json()["count"] == 200
+
 
 
 def test_training_material_picker_supports_authoritative_random_page(tmp_path):

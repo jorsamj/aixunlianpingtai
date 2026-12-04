@@ -82,6 +82,7 @@ test('server-frozen train reference is never reused by independent Test or robus
     "const projectId=()=> 'p1',draft=()=>env.draft,blockedIds=()=>new Set(),state=()=>env.state;",
     'const cancelViewportFrame=()=>{},injectStyles=()=>{},modalHtml=()=>"",renderSkeleton=()=>{},loadPage=async()=>{};',
     'const window={modal:()=>null},document={querySelector:()=>null};',
+    'const pickerJournalKey=()=>"";',
     source.slice(begin, end),
     'return {open, current:()=>picker};',
   ].join('\n'));
@@ -299,8 +300,8 @@ test('large bulk selection has a single server owner', () => {
   assert.doesNotMatch(source, /do \{[\s\S]*\/training-materials\/ids/);
 });
 
-test('all-available frozen fallback does not inherit active picker filters or role', () => {
-  assert.match(source, /const referenceScope=allAvailable \? taskPayload\(\) : \{\.\.\.taskPayload\(\),\.\.\.filterPayload\(\)\}/);
+test('all-available frozen fallback keeps the Train/Test role and omits sample-role filters', () => {
+  assert.match(source, /const referenceScope=allAvailable \? \{\.\.\.taskPayload\(\),role:picker\.role\} : \{\.\.\.taskPayload\(\),\.\.\.filterPayload\(\)\}/);
   assert.match(source, /sample_role:allAvailable\?'':picker\.sampleRole/);
   assert.match(source, /JSON\.stringify\(\{\.\.\.referenceScope,request_id:/);
 });
@@ -500,7 +501,7 @@ test('20k explicit selections do not repeatedly hydrate collapsed selected-detai
   const end=source.indexOf('\n  function updateCounts()',start);
   const segment=source.slice(start,end);
   assert.ok(start>=0&&end>start);
-  assert.match(segment,/selectedTotal\.textContent=String\(picker\.reference\?\.count \?\? picker\.selected\.size\)/);
+  assert.match(segment,/selectedTotal\.textContent=String\(selectedCount\(picker\)\)/);
   assert.match(segment,/const details=modalLayer\?\.querySelector\?\.\('.train-v3-selected'\) \|\| document\.querySelector\?\.\('.train-v3-selected'\)/);
   assert.ok(segment.indexOf('if(!details?.open)return;')>=0);
   assert.ok(segment.indexOf('const records=new Map()')>segment.indexOf('if(!details?.open)return;'));
@@ -520,7 +521,7 @@ test('page-wide selection reuses one blocked-ID set, including independent Test 
 
 
 test('confirming a page does not rebuild 20k blocked IDs per selected row',()=>{
-  const begin=source.indexOf('  window.confirmTrainMaterialPickerV3 = function confirmPicker() {');
+  const begin=source.indexOf('  function commitSelection(reference) {');
   const end=source.indexOf('\n  const runtime = {',begin);
   assert.ok(begin>=0&&end>begin);
   const confirm=source.slice(begin,end);
