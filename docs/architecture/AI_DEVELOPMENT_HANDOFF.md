@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-05 · UI-5B 素材治理与标注等价核查
+
+- 素材库、上传、ZIP、数据集、项目/算法负样本池、标签管理与标注台入口均存在并继续使用原 Owner；未新建平行上传、数据集、池或 GT 链路。
+- 定向浏览器回归：`native-materials`、`native-material-datasets`、`negative-pool`、`label-management`、`native-zip-import-ownership` 共 **10 passed**。
+- 标注台 Vue 页面保留 `FormalAnnotationEditor` 的 Annotorious、快捷键、undo/redo、草稿/待核回执与正式 GT API；完整深度交互未在本轮重新实测，原 Legacy 标注工作台保留，不宣称全量等价。
+- 本轮未发现需要修改的高优先级功能缺口，因此 UI-5B 无业务代码变更；不删除原入口、不改正式 GT Owner。
+
 ## 2026-12-05 · UI-5A 功能与入口等价矩阵
 
 以 Legacy 实际能力、`EXISTING_FEATURE_PRESERVATION.md` 和当前 Vue 路由为基线，增量矩阵已写入台账。结论：
