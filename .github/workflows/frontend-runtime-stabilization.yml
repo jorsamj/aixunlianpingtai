@@ -625,6 +625,17 @@ jobs:
       - name: Build standalone Vue app for real Chrome
         working-directory: frontend
         run: npm run build:app
+      - name: Vue /app/ performance smoke
+        if: matrix.shard == 1
+        working-directory: frontend
+        run: npx playwright test tests/native-vue-performance.spec.ts --reporter=line
+      - name: Preserve Vue /app/ performance evidence
+        if: always() && matrix.shard == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: vue-app-perf-${{ github.sha }}
+          path: test-results/vue-perf/native-vue-performance.json
+          if-no-files-found: warn
       - name: Real Chrome runtime regressions
         # This admission test creates real random .pt weights locally (no GPU or download).
         # Keep heavyweight ML dependencies isolated to the browser job.
