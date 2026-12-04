@@ -2715,7 +2715,7 @@ def training_material_picker_router(
                 raise ValueError('负样本组合需要明确的训练标签范围，请先选择训练标签')
             from .training_selection_reference import replay_selection_request
             replay = replay_selection_request(data_dir(), payload.get('request_id'))
-            if replay is not None and not positive_extra:
+            if replay is not None:
                 stored = replay['request_scope']
                 expected_test_ids = (sorted(_normalize_selection_ids(payload.get('test_image_ids') or []))
                                      if role == 'train' and not payload.get('test_selection_ref') else [])
@@ -2725,7 +2725,7 @@ def training_material_picker_router(
                     stored.get('kind') == f'{role}_union'
                     and stored.get('positive_ref') == reference
                     and list(stored.get('positive_ids') or []) == ([] if reference else sorted(positive))
-                    and list(stored.get('positive_extra_ids') or []) == []
+                    and list(stored.get('positive_extra_ids') or []) == sorted(positive_extra)
                     and stored.get('negative_ref') == negative_ref
                     and list(stored.get('negative_ids') or []) == ([] if negative_ref else sorted(negatives))
                     and stored.get('sample_role') == ('confirmed_negative_union' if has_negatives else '')
@@ -2739,8 +2739,24 @@ def training_material_picker_router(
                 )
                 if replay['context'] != before or not same_scope:
                     raise ValueError('素材选择请求已绑定其他范围或证据已变化')
-                return {'selection_ref': replay['selection_ref'], 'count': replay['count'],
-                        'role': role, 'history_policy': before['history_policy']}
+                receipt = {'selection_ref': replay['selection_ref'], 'count': replay['count']}
+                if reference and positive_extra:
+                    # The legacy API publishes a second deterministic positive
+                    # receipt. Recover both receipts, not just the combined one.
+                    positive_scope = json.dumps({
+                        'kind': 'positive_union', 'positive_ref': reference,
+                        'positive_extra_ids': sorted(positive_extra), 'test_image_ids': [],
+                    }, sort_keys=True)
+                    seed = uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"{payload.get('request_id')}:positive:{positive_scope}",
+                    )
+                    positive_request_id = str(uuid.UUID(bytes=seed.bytes, version=4))
+                    positive_reference = 'trainselection_' + uuid.UUID(positive_request_id).hex
+                    positive_ids = read_selection(data_dir(), positive_reference, before)
+                    receipt['positive_selection_ref'] = positive_reference
+                    receipt['positive_count'] = len(positive_ids)
+                return receipt
             if (reference and positive) or (negative_ref and negatives) or len(positive_extra) > 2000 or max(len(positive), len(negatives), len(positive_extra)) > 2000:
                 raise ValueError('显式选择超出限额，或与同组冻结引用混用')
             if reference:

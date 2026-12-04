@@ -719,6 +719,19 @@ def test_union_replay_returns_same_receipt_after_source_expiry(tmp_path):
     changed = {**body, "source_refs": [
         {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"]}]}
     assert _post(client, "/selection-union", changed).status_code == 422
+    # The combined receipt itself must still be valid: an expired final
+    # reference cannot be replayed as a success.
+    final_path = data_dir / "task_runtime" / "artifacts" / first.json()["selection_ref"] / "selection.sqlite3"
+    with sqlite3.connect(final_path) as database:
+        row = database.execute(
+            "SELECT value FROM meta WHERE key='training_selection'").fetchone()
+        metadata = json.loads(row[0])
+        metadata["expired"] = True
+        database.execute(
+            "UPDATE meta SET value=? WHERE key='training_selection'",
+            (json.dumps(metadata, sort_keys=True),))
+        database.commit()
+    assert _post(client, "/selection-union", body).status_code == 422
 
 
 def test_legacy_union_replay_after_positive_source_expiry(tmp_path):
@@ -749,3 +762,51 @@ def test_legacy_union_replay_after_positive_source_expiry(tmp_path):
     assert replay.json()["selection_ref"] == first.json()["selection_ref"]
     changed = {**body, "negative_ids": ["m0008"]}
     assert _post(client, "/selection-union", changed).status_code == 422
+
+
+def test_legacy_positive_extra_replay_recovers_both_receipts(tmp_path):
+    import json
+    import sqlite3
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    positive = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    payload = {**BASE, "role": "train", "positive_ref": positive.json()["selection_ref"],
+               "positive_extra_ids": ["m0002"]}
+    revisions, _context = _revisions(data_dir, payload)
+    request_id = str(uuid4())
+    body = {**payload, "expected_revisions": revisions, "request_id": request_id}
+    first = _post(client, "/selection-union", body)
+    assert first.status_code == 200, first.text
+    assert first.json()["positive_selection_ref"].startswith("trainselection_")
+    path = data_dir / "task_runtime" / "artifacts" / positive.json()["selection_ref"] / "selection.sqlite3"
+    with sqlite3.connect(path) as database:
+        row = database.execute(
+            "SELECT value FROM meta WHERE key='training_selection'").fetchone()
+        metadata = json.loads(row[0])
+        metadata["expired"] = True
+        database.execute(
+            "UPDATE meta SET value=? WHERE key='training_selection'",
+            (json.dumps(metadata, sort_keys=True),))
+        database.commit()
+    replay = _post(client, "/selection-union", body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+    assert replay.json()["positive_selection_ref"] == first.json()["positive_selection_ref"]
+
+
+def test_union_replay_rejects_corrupted_final_receipt(tmp_path):
+    import sqlite3
+
+    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    positive = _freeze(client, {**BASE, "role": "train", "query": "train"})
+    payload = {**BASE, "role": "train", "positive_ref": positive.json()["selection_ref"],
+               "negative_ids": ["m0004"]}
+    revisions, _context = _revisions(data_dir, payload)
+    body = {**payload, "expected_revisions": revisions, "request_id": str(uuid4())}
+    first = _post(client, "/selection-union", body)
+    assert first.status_code == 200, first.text
+    final_path = data_dir / "task_runtime" / "artifacts" / first.json()["selection_ref"] / "selection.sqlite3"
+    with sqlite3.connect(final_path) as database:
+        database.execute("DELETE FROM selection WHERE image_id=(SELECT image_id FROM selection LIMIT 1)")
+        database.commit()
+    assert _post(client, "/selection-union", body).status_code == 422

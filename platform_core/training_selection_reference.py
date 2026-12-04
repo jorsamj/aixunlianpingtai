@@ -229,8 +229,14 @@ def replay_selection_request(data_dir, request_id):
         raise ValueError('训练素材选择证据不完整') from error
     if not isinstance(scope, dict):
         raise ValueError('训练素材选择证据不完整')
-    return {'selection_ref': reference, 'count': int((metadata or {}).get('count') or 0),
-            'context': (metadata or {}).get('context') or {}, 'request_scope': scope}
+    # Reuse the same manifest validator as normal reads: TTL, byte quota,
+    # member count and SHA-256 integrity must all still hold for the final
+    # combination reference (source references may be expired independently).
+    context = (metadata or {}).get('context') or {}
+    ids, validated = _read_selection(data_dir, reference, context)
+    return {'selection_ref': reference, 'count': len(ids),
+            'context': validated.get('context') or context,
+            'request_scope': json.loads(validated.get('request_scope') or '{}')}
 
 
 def _read_selection(data_dir,reference,context,*,required_scope=None):
