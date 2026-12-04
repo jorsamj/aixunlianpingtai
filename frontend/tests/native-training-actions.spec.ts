@@ -1,5 +1,6 @@
 import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
+import {uxSample} from './ux-sample-evidence';
 
 async function assets(page:Page){
  await page.route('**/app/**',route=>{
@@ -10,7 +11,7 @@ async function assets(page:Page){
 const base={project_id:'p',task_id:'t',kind:'TRAINING',progress_percent:40,created_at:'2026-11-24T09:00:00',
  algorithm_id:'a',algorithm_name:'算法 A',version_id:'v'};
 
-function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;recoveryAvailable?:boolean}){
+function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;recoveryAvailable?:boolean;recoveryStatus?:number}){
  return page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
   if(method!=='GET')state.writes.push(method+' '+path);
@@ -20,9 +21,11 @@ function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pa
    return route.fulfill({json:{ok:true,project_id:'p',items:[state.task],next_cursor:null,filter_options:{status:['RUNNING','PAUSED','QUEUED','SUCCEEDED'],kind:['TRAINING']}}});
   if(path==='/api/v62/projects/p/tasks/t'&&method==='GET')
    return route.fulfill({json:{ok:true,project_id:'p',task:state.task}});
-  if(path==='/api/v62/projects/p/training-tasks/t/recovery'&&method==='GET')
+  if(path==='/api/v62/projects/p/training-tasks/t/recovery'&&method==='GET'){
+   if(state.recoveryStatus)return route.fulfill({status:state.recoveryStatus,json:{detail:'恢复证据读取失败'}});
    return route.fulfill({json:{ok:true,recovery:{task_id:'t',project_id:'p',task_status:String(state.task.status),
     available:state.recoveryAvailable===true,recoverable:false,checkpoint_available:false,recovery_action:null}}});
+  }
   if(path==='/api/projects/p/jobs/t/log')return state.logStatus
    ?route.fulfill({status:state.logStatus,json:{detail:'日志读取失败'}})
    :route.fulfill({contentType:'text/plain',body:'epoch 1 loss 0.4'});
@@ -51,14 +54,27 @@ test('training detail retains previous logs and distinguishes evidence from reco
  await mockApi(page,state);
  await page.goto('/app/#/projects/p/training/tasks?task=t');
  const drawer=page.getByRole('dialog',{name:'任务详情'});
- await expect(drawer.getByText(/服务端未标记可恢复/)).toBeVisible();
- await expect(drawer.locator('pre')).toContainText('epoch 1 loss 0.4');
+ const overview=drawer.getByRole('region',{name:'当前任务状态'});
+ const eligibility=overview.getByRole('status').filter({hasText:'恢复资格'});
+ await expect(eligibility).toContainText('恢复证据可用，服务端未授权恢复');
+ await expect(eligibility).toBeInViewport();
+ const technicalEvidence=drawer.getByText(/恢复证据：证据可用，服务端未标记可恢复/);
+ await expect(technicalEvidence).toBeHidden();
+ await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
+ await uxSample(page,'training-task-recovery-not-authorized');
+ await drawer.getByText('技术诊断',{exact:true}).click();
+ await expect(technicalEvidence).toBeVisible();
+ await drawer.getByText('技术诊断',{exact:true}).click();
+ const logs=drawer.getByRole('region',{name:'训练日志'});
+ await expect(logs.locator('pre')).toContainText('epoch 1 loss 0.4');
  state.logStatus=503;
- await drawer.getByRole('button',{name:'刷新日志'}).click();
- await expect(drawer.getByRole('alert')).toContainText('以下为上次读取内容');
- await expect(drawer.getByText('暂无日志',{exact:true})).toHaveCount(0);
- await expect(drawer.locator('pre')).toContainText('epoch 1 loss 0.4');
+ await logs.getByRole('button',{name:'刷新日志'}).click();
+ await expect(logs.getByRole('alert')).toContainText('日志读取失败');
+ await expect(logs.getByRole('alert')).toContainText('以下为上次读取内容');
+ await expect(logs.getByText('暂无日志',{exact:true})).toHaveCount(0);
+ await expect(logs.locator('pre')).toContainText('epoch 1 loss 0.4');
  expect(state.writes).toEqual([]);
+ await uxSample(page,'training-task-log-read-failed');
  if(process.env.MC_UI3C_EVIDENCE){
   for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
    await page.setViewportSize({width,height});
@@ -76,6 +92,18 @@ test('training detail retains previous logs and distinguishes evidence from reco
    await page.keyboard.press('Escape');
   }
  }
+});
+
+test('a failed recovery eligibility read does not allow recovery',async({page})=>{
+ const state={task:{...base,status:'FAILED',phase:'training'},writes:[] as string[],recoveryStatus:503};
+ await assets(page);
+ await mockApi(page,state);
+ await page.goto('/app/#/projects/p/training/tasks?task=t');
+ const drawer=page.getByRole('dialog',{name:'任务详情'});
+ const overview=drawer.getByRole('region',{name:'当前任务状态'});
+ await expect(overview.getByRole('status').filter({hasText:'恢复资格'})).toContainText('恢复资格读取失败');
+ await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
+ expect(state.writes).toEqual([]);
 });
 
 test('native training page pauses and resumes through the real v48 lifecycle endpoints',async({page})=>{

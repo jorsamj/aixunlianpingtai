@@ -325,6 +325,18 @@ const recoverable=computed(()=>{
     &&truth.recovery_action==='revalidate_checkpoint'
     &&recoveryPendingTaskId.value!==current.task_id;
 });
+const recoveryEligibility=computed(()=>{
+  if(task.value?.kind!=='TRAINING'||task.value.status!=='FAILED')return '';
+  if(recoveryPendingTaskId.value===task.value.task_id)return '恢复请求结果待核验';
+  if(reads.busy.recovery)return '正在读取恢复资格';
+  if(reads.errors.recovery)return '恢复资格读取失败，请刷新详情后重新核验';
+  if(recoverable.value)return '服务端允许恢复结果校验';
+  const truth=recovery.value;
+  if(truth?.task_status!=='FAILED')return '恢复资格待核验';
+  if(truth.available===true&&truth.recoverable===false)return '恢复证据可用，服务端未授权恢复';
+  if(truth.available===false)return '恢复证据不可用，当前无法恢复';
+  return '恢复资格待核验';
+});
 async function recoverResult(){
   const current=task.value;
   if(batchInFlight.value||(current&&pendingIds.value.has(current.task_id))){
@@ -582,6 +594,7 @@ async function deleteTask(){
         <router-link v-if="task.algorithm_id&&task.version_id" :to="{name:'algorithms',params:{projectId},query:{algorithm:task.algorithm_id,version:task.version_id}}">查看版本</router-link>
       </div>
       <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
+      <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
       <div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
         <router-link v-if="task.kind==='TRAINING'" :to="reportLink(task)">训练报告</router-link>
@@ -589,7 +602,7 @@ async function deleteTask(){
         <el-button v-if="task.kind==='TRAINING'" link @click="taskLog?.scrollIntoView()">训练日志</el-button>
       </div>
     </section>
-    <div v-if="task.kind==='TRAINING'" ref="taskLog" class="diagnostic-section"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></div>
+    <section v-if="task.kind==='TRAINING'" ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
     <details class="detail-config">
       <summary>技术诊断</summary>
       <ReadOnlyFacts :fields="[['任务 ID',task.task_id],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
@@ -618,6 +631,8 @@ async function deleteTask(){
 .task-problem,.task-notice{padding:var(--ui-space-3);border-radius:var(--ui-radius-control)}
 .task-problem{background:var(--el-color-danger-light-9);border:1px solid var(--el-color-danger-light-7);color:var(--el-color-danger-dark-2)}
 .task-notice{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7);color:var(--el-color-warning-dark-2)}
+.recovery-eligibility{display:flex;flex-wrap:wrap;gap:var(--ui-space-1) var(--ui-space-2);margin:var(--ui-space-3) var(--ui-space-4);color:var(--workspace-muted);font-size:13px}
+.recovery-eligibility strong{color:var(--workspace-ink)}
 .task-state-context h3,.task-problem h3{margin:0 0 var(--ui-space-1);font-size:14px}
 .task-state-context p,.task-problem p{margin:0 0 var(--ui-space-1)}
 .task-progress-heading{display:flex;justify-content:space-between;margin-bottom:var(--ui-space-2)}
