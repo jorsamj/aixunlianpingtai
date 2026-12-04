@@ -6,6 +6,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import 'element-plus/dist/index.css';
 import {request,login} from './http';
 import App from './App.vue';
+import '../styles/workspace-tokens.css';
 import './style.css';
 interface Project {id:string;name:string}
 interface WorkspaceSession {authenticated:boolean;provider?:string;user?:{username:string}}

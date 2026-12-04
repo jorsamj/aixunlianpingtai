@@ -34,6 +34,7 @@ import type {AiReviewContext} from './types/ai-review';
 import type {AiTaskContext} from './types/ai-tasks';
 import type {BrowseContext} from './types/model-browse';
 import type {Component} from 'vue';
+import './styles/workspace-tokens.css';
 import './styles/theme.css';
 import type {PreviewContext} from './types/catalog';
 export async function mountCatalogPreview(host:HTMLElement,context:PreviewContext){
