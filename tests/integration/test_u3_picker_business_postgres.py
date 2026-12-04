@@ -131,11 +131,12 @@ def _box(label: str, index: int) -> dict:
 
 
 
-def _create_algorithm(project, name):
+def _create_algorithm(project, name, algorithm_id=None):
     from platform_core.algorithms import create_algorithm
     return create_algorithm(
         project / "algorithms.json", {"name": name},
         "2026-11-29T00:00:00+00:00",
+        algorithm_id=algorithm_id,
     )
 
 def _business_project(tmp_path, project_id: str = "p1"):
@@ -1035,18 +1036,69 @@ def test_selection_reference_api_matches_target_algorithm_pool(
         encoding="utf-8",
     )
     monkeypatch.setenv("MC_TRAIN_DATA_DIR", str(project.parent.parent))
+    # The pool source now resolves a real label/weight contract, so the fixture
+    # must own a legitimate algorithm asset instead of a bare id string.
+    _create_algorithm(project, "目标算法负样本池", algorithm_id=ALGORITHM)
+    repository = MaterialRepository(project)
+    repository.upsert_many([
+        _material(12, source="default_local", created_at=_created(12)),
+        _material(13, source="default_local", created_at=_created(13)),
+        _material(14, source="default_local", created_at=_created(14)),
+    ])
+    annotations = AnnotationRepository(project)
+    annotations.upsert_many([
+        {"image_id": "m012", "annotation_state": "confirmed_empty",
+         "boxes": [], "annotation_scope": ["fire"]},
+        {"image_id": "m013", "annotation_state": "unannotated",
+         "boxes": [], "annotation_scope": []},
+        {"image_id": "m014", "annotation_state": "confirmed_empty",
+         "boxes": [], "annotation_scope": ["fire"]},
+    ])
+    with sqlite3.connect(repository.path) as database:
+        for material_id in ("m012", "m013", "m014"):
+            database.execute(
+                "INSERT OR IGNORE INTO negative_pool_members VALUES (?,?)",
+                (material_id, "2026-09-16T00:00:00+00:00"),
+            )
+        # m012 is a formally confirmed negative of the target algorithm, m013 is
+        # an unconfirmed pool member, and m014 is dedicated to another algorithm.
+        for algorithm_id, material_id in ((ALGORITHM, "m012"), (ALGORITHM, "m013"),
+                                          ("algo-other", "m014")):
+            database.execute(
+                "INSERT OR IGNORE INTO negative_pool_algorithm_members VALUES (?,?,?)",
+                (algorithm_id, material_id, "2026-09-16T00:00:00+00:00"),
+            )
     sqlite_business, postgres_business = _providers(pg, project)
+    # ``labels`` here filters material label references; the target scope comes
+    # from train_labels. A formal negative has no target box, so browsing the
+    # pool must not require a fire label reference.
     filters = BusinessFilter(
-        base=PickerFilter(labels=("fire",), negative_pool_only=True),
+        base=PickerFilter(negative_pool_only=True),
         label_codes=("fire",), algorithm_asset_id=ALGORITHM,
         history_policy="include_history",
     )
     sqlite_ids = set(_stream(sqlite_business, filters=filters))
     postgres_ids = set(_stream(postgres_business, filters=filters))
+    # Browsing the pool still shows every member of the target algorithm pool,
+    # including the target-bearing m004 and the unconfirmed m013. Another
+    # algorithm's dedicated negative never enters this source.
+    assert {"m004", "m012", "m013"} <= sqlite_ids
+    assert "m014" not in sqlite_ids
+    assert sqlite_ids == postgres_ids
+    formal_filters = _filter(
+        base=PickerFilter(negative_pool_only=True),
+        sample_role="confirmed_negative", history_policy="include_history",
+    )
+    sqlite_formal = set(_stream(sqlite_business, filters=formal_filters))
+    postgres_formal = set(_stream(postgres_business, filters=formal_filters))
+    assert sqlite_formal == {"m012"}
+    assert sqlite_formal == postgres_formal
+
     payload = {
         "algorithm_asset_id": ALGORITHM, "role": "train",
-        "labels": ["fire"], "train_labels": ["fire"],
-        "negative_pool_only": True, "history_policy": "include_history",
+        "labels": [], "train_labels": ["fire"],
+        "negative_pool_only": True, "negative_pool_scope": "algorithm",
+        "history_policy": "include_history",
         "model": "yolo11n.pt", "framework": "ultralytics",
     }
     response = picker_client.post(
@@ -1058,8 +1110,46 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     api_ids = set(read_selection(
         project.parent.parent, response.json()["selection_ref"], context,
     ))
-    assert "m004" in api_ids
-    assert api_ids == sqlite_ids == postgres_ids
+    # The frozen reference is the formal-negative subset, not the browsed pool.
+    assert api_ids == sqlite_formal == postgres_formal
+    assert "m004" not in api_ids and "m013" not in api_ids
+    assert "m004" in sqlite_ids and "m013" in sqlite_ids
+
+    project_payload = {**payload, "negative_pool_scope": "project"}
+    project_response = picker_client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json=project_payload,
+    )
+    assert project_response.status_code == 200, project_response.text
+    project_context = selection_context(project.parent.parent, "p1", project_payload, "train")
+    project_api_ids = set(read_selection(
+        project.parent.parent, project_response.json()["selection_ref"], project_context,
+    ))
+    # The shared project pool also freezes only formally confirmed negatives;
+    # the target-positive m000/m004 and the unconfirmed m013 stay browse-only.
+    assert project_api_ids == {"m012"}
+    assert "m014" not in sqlite_ids
+
+    def union(negative_ids):
+        return picker_client.post(
+            "/api/v62/projects/p1/training-materials/selection-union",
+            json={
+                "algorithm_asset_id": ALGORITHM, "role": "train",
+                "labels": ["fire"], "train_labels": ["fire"],
+                "history_policy": "include_history",
+                "positive_ids": ["m000"], "negative_ids": negative_ids,
+            },
+        )
+
+    accepted = union(["m012"])
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["count"] == 2
+    for rejected_ids, expected in ((["m004"], "正式负样本资格"),
+                                   (["m013"], "正式负样本资格"),
+                                   (["m014"], "不属于项目公共池或目标算法负样本池")):
+        rejected = union(rejected_ids)
+        assert rejected.status_code == 422, rejected.text
+        assert expected in rejected.json()["detail"]
 
 
 def test_reserved_test_is_browsable_but_not_train_freezable(
