@@ -352,8 +352,22 @@ export function useModelEvaluationWorkspace(
     persistDraft();
   }, {deep: true});
 
+  let previousOperator = operator.value;
+  let previousProject = projectId.value;
+  let previousAlgorithm = algorithmId.value;
   watch(draftStorageKey, () => {
     if (restoring) return;
+    const operatorFillIn = !previousOperator && Boolean(operator.value);
+    const scopeChanged = previousProject !== projectId.value || previousAlgorithm !== algorithmId.value;
+    previousOperator = operator.value;
+    previousProject = projectId.value;
+    previousAlgorithm = algorithmId.value;
+    if (operatorFillIn && !scopeChanged) {
+      // A late session load turns "unknown operator" into the verified one. That is
+      // not an account switch, so the live draft is migrated, never discarded.
+      persistDraft();
+      return;
+    }
     suppressSelectionWatch += 1;
     selected.value = [];
     eligibility.value = undefined;

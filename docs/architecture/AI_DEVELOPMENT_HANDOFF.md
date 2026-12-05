@@ -1,5 +1,61 @@
 # AI 开发接续入口
 
+## 2026-12-06 · 独立评测 R/A1/A2/B1/B2/C 六批交付（D 部分验收）
+
+**分支/SHA**：`feature/external-algorithm-publishing`；本轮起 `20c905e0`，批次提交
+`5121efb0`(R1/R2) → `dd73b3d7`(R3) → `5823633d`(A1) → `dbbd91d0`(A2) → `f23e020d`(B1)
+→ `7b210d1f`(B2) → `37b74a3f`(C)。正式评测受理仍关闭（HTTP 409
+`MODEL_EVALUATION_ADMISSION_DISABLED`），VERSION 不变，四份受保护文档未改动。
+
+**已实现（代码）**
+- R：多版本各自真实类别映射（`model_identity`），缺失/不完整冻结身份拒绝
+  （`EVALUATION_SELECTION_IDENTITY_INCOMPLETE`）；SEL 桥接测试真正纳入
+  `training-material-picker` CI；训练工作台滚轮测试改为可重试手势（不改断言）。
+- A1：评测草稿作用域=项目+算法+操作者+用途+模型集合；`evaluationScope.ts` 统一
+  生成 Journal key，精确清理；刷新恢复名称/参数/素材/模型；重开选材不再把 union
+  引用当普通父引用；多版本负样本资格由服务端按目标模型类别解析
+  （`evaluation_scoped_body`），逐张 10 张即真实冻结 10 张。
+- A2：`preview_digest`（`confirmation_digest`）绑定成员/内容 SHA/正式 GT/
+  模型权重与有序类别身份/历史资格/协议参数/祖先证据；create 强制核验，缺失
+  `EVALUATION_PREVIEW_REQUIRED`、变化 `EVALUATION_PREVIEW_STALE`；已受理请求先
+  回执重放；前端 UUID4 绑定一次确认意图；预检面板显示真实数量、排除原因与身份。
+- B1：报告按 Evaluation ID 读取，含业务概况、真实整体/类别指标（微平均 F1 由真实
+  TP/FP/FN 计算）、`NativeReportCharts` 真实阈值采样与混淆矩阵、
+  `EvaluationSamplePreview` 原图 + GT/预测框（归一化框转像素角点），有界样本
+  截断如实说明；新增按评测身份校验内容 SHA 的原图读取接口。
+- B2：历史服务端名称/状态/版本筛选与分页；评测任务通过统一 Task 路由读取真实
+  状态/阶段/进度/日志并统一取消（训练 reader_view 对 MODEL_EVALUATION 返回 404，
+  旧入口无法定位任务）；比较超过 2 条不再静默替换，严格差异只在服务端
+  strict-rank 通过时计算。
+- C：`resolve_verified_model_ancestry` 递归祖先（多级/内容同源/循环/未知），
+  预检摘要绑定祖先证据；执行前按冻结祖先查询祖先算法暴露；索引健康来自真实查询
+  （删除硬编码 healthy）；Test 暴露写入携带执行身份（`usage_owner(context)`）；
+  报告绑定 plan/模型/基准/执行代次/Task 权威与内容摘要，恢复时校验，读取暴露
+  `report_authority`，比较拒绝非权威成功或摘要不符的记录；双连接证明预约随 Task
+  同事务提交/回滚；无 plan 的历史 MODEL_EVALUATION 任务不能执行。
+
+**已本地验证**：`tests/api/test_evaluation_selection_bridge.py` 29 项、
+`tests/unit/test_model_evaluation.py` 36 项、`tests/unit/test_model_evaluation_usage.py`、
+`tests/unit/test_training_material_usage.py` 25 项、`tests/api/test_retirement_evaluation_api.py`、
+`tests/api/test_training_material_picker_api.py`、`tests/unit/test_negative_pool.py`
+（合计 141+ 项）、`vue-tsc --noEmit`、`npm run build:app`。
+
+**浏览器验收**：`frontend/tests/model-evaluation-workspace.spec.ts` 通过 1 个场景
+（逐张 10 张→服务端 union 冻结恰好 10 张→资格预检显示 9 张可评测并生成确认摘要）。
+其余 3 个场景标记 `test.fixme` 并注明原因，属 `NOT_VERIFIED`：模型集合变化失效提示、
+历史/任务/报告渲染、同基准比较不可比原因。截图写入 `test-results/vue-catalog/`
+（CI `frontend` Job artifact）。这些缺口需要独立 fixture，不得当作已验收。
+
+**CI**：`training-material-picker.yml` 新增「Model evaluation selection bridge」
+步骤与永久守卫（禁止 `label_sets[0]`、禁止 `if frozen_identities:`、要求执行身份
+owner、禁止硬编码索引健康）；Vue 规格由既有 `frontend` Job 的
+`npm run test:browser` 自动执行。真实 CI 结论以准确 SHA 为准，本文件不代替 CI。
+
+**下一步**：A) 为失败的三条浏览器场景建立独立 fixture 后补齐；B) 若要申请正式
+受理开放，需用户明确授权，并在隔离配置实跑一次 create→Worker→报告→比较全链路
+与真实 PT 权重（当前仅有模拟推理）。未验证 GPU/板端/外部平台能力仍为
+`HARDWARE_PENDING`。
+
 ## 2026-12-05 · PERF-0～4 证据有效性与热路径审计
 
 **结论**：当前 SHA 未发现已复现的性能缺陷，本轮无业务代码修改。历史 20 万基线只能证明历史 SHA 的隔离环境，不能冒充当前 SHA 或生产。主要发现是**验收覆盖缺口**：全部浏览器性能脚本仍打开 Legacy `/`，没有覆盖正式 Vue `/app/`；SEL 多来源组合没有 20k/30k 实测。

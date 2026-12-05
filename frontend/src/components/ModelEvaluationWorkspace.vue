@@ -349,6 +349,7 @@ onMounted(() => {
   </el-drawer>
   <!-- The existing SEL workbench, reused as-is for the evaluation cohort. -->
   <el-dialog :model-value="picker" title="选择评测素材" width="90%" top="5vh"
+    class="evaluation-material-dialog"
     :close-on-click-modal="false" append-to-body @close="picker = false">
     <TrainingMaterials v-if="picker" :key="pickerDraftScope"
       :project-id="projectId" :draft-scope="pickerDraftScope" :identity="pickerIdentity"
@@ -366,6 +367,16 @@ onMounted(() => {
   <EvaluationTaskPanel v-if="taskTarget" :key="taskTarget" :project-id="projectId" :task-id="taskTarget"
     @close="taskTarget = ''"/>
 </template>
+
+<style>
+/* The SEL workbench inside the evaluation dialog must keep its own scroll container
+   and its primary action reachable on short viewports; this class only exists here. */
+.evaluation-material-dialog .el-dialog__body { max-height: calc(100vh - 190px); overflow: auto; }
+.evaluation-material-dialog .training-materials footer {
+  position: sticky; bottom: 0; z-index: 2;
+  background: var(--el-bg-color, #fff);
+}
+</style>
 
 <style scoped>
 .workspace-shell { display: flex; flex-direction: column; gap: var(--ui-space-3); min-width: 0; }
