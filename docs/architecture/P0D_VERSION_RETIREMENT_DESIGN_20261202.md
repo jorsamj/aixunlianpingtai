@@ -476,3 +476,13 @@ CREATE INDEX ix_ret_lease ON algorithm_version_retirements(lease_expires_at);
 - PREPARED 在权威事务比对预约水位。测试证明已完成的资产与数值验证任务会使旧预检失效，即使算法 revision 未变。数值验证受理绑定输入冻结、持久 Task 和 request 回执，未改 Task 安全核心。跨 Store 未受预约保护的变化仍待接入。
 - 剩余门槛为独立 Weight/远端主动核验和旧 UNKNOWN 的实际读回释放、危险阶段的可信证据，以及训练冻结、普通/旧远程转换、板端和下载归档等受理链。D3/D9 为 NOT_STARTED，D12 为 DISABLED。
 
+## 21. RET-01～RET-04 实现合同（2026-12-05，起点 `2d7a62c4`）
+
+- **证据声明化（RET-01）**：`version_retirement_asset_evidence` 定义 `ReferenceIndexEvidence(rows, complete, scope, reason, require_generation, diagnostics)` 与 `ProductionBlockedReference`。`EXCLUSIVE` 只在索引 `complete=True`（且要求世代时 `sha256+size` 齐备）时成立；部分枚举一律 `UNKNOWN`。对象身份仍为 `storage_source_id + bucket + object_key`，另记录 `generation`。
+- **部署引用**：`version_retirement_deployment_evidence.internal_deployment_references` 完整枚举平台 `deploy/jobs/*/job.json`（超过上限报 incomplete，不当作无引用）；板端/客户侧部署无可靠清单，统一 `EDGE_BOARD_DEPLOYMENTS` = `PRODUCTION_BLOCKED`，预检保持阻断并输出 `production_blocked_references`。
+- **远端适配（RET-02）**：`external_retirement_adapter.ChangLianRetirementAdapter` 冻结连接指纹/产品/分析/版本/Weight；读回先用 `listByProduct`+`listByAnalysis`+分页走查（声明总量不一致即 UNKNOWN），再核对 Weight 残留；`send` 只对冻结 ID 发一次请求，不假设级联（`weight_removal_contract_verified` 默认 False）。真实新畅联仍 NOT_VERIFIED。
+- **恢复语义（RET-03）**：派发证据写入 `remote_receipts`（`send_state=FAILED|UNPROVEN`）；读回证明仍存在 → `MANUAL_INTERVENTION_REQUIRED/REMOTE_RETIRE_NOT_EFFECTED`；Weight 残留 → `REMOTE_WEIGHT_RESIDUE`；`REMOTE_SEND_AUTHORIZED` 的恢复入口**只读不重发**。
+- **正式受理（RET-04）**：`version_retirement_admission.RetirementAdmissionService` 由服务端重新签发 Confirmed 预检并比对 `algorithm_revision + preflight_digest`，UUID4 作为幂等键，PREPARED 与 Task 半提交由 `recover_pending_admissions` 收敛。生产 `app.py` 工厂返回 `None`，路由一律 409 `EXTERNAL_VERSION_RETIREMENT_DISABLED`；**D12 未解除**。
+- 仍未闭合：真实远端删除/Weight 级联联调、真实 OSS/NAS 对象证据、板端部署清单、PostgreSQL 侧受理链。对应状态 `PRODUCTION_BLOCKED` / `NOT_VERIFIED`。
+
+

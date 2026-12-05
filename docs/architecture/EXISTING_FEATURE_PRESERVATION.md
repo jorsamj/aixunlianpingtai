@@ -1,4 +1,4 @@
-﻿# 既有功能保护与 Vue 试点边界
+# 既有功能保护与 Vue 试点边界
 
 ## P0 永久产品红线：训练素材与正式测试/评测防泄漏（2026-12-03 用户明确确认）
 
@@ -890,6 +890,20 @@ A dd8254b8 / B b3b419ee；C/最终见所在提交与交付消息。完整领域�
 |转换历史、模型转换、训练、部署|保持一致|未改动其代码/API/页面；外部权重只按正式 `artifact_kind`/`target` 登记资产。|
 |外部版本回退与删除|保持一致|`_safe_launch_reject_external_version_retirement` 的 HTTP 409 未解除。|
 |运行时、生产、真实硬件|尚未核实|以本地定向测试与 CI 为准；未访问真实新畅联、OSS、GPU 或生产数据。|
+
+## 2026-12-05 P0-D 退役收口与独立模型评测（起点 2d7a62c4）
+
+|保护对象|结论|证据与边界|
+|---|---|---|
+|菜单、页面、布局|保持一致|未新增顶层菜单、未改名。`AlgorithmRetirementDiagnostics` 仍从算法库原有「退役预检/外部退役诊断」入口打开；独立评测入口挂在既有 `NativeEvaluation.vue` 页签旁。|
+|退役诊断交互|发现差异|同一入口内的弹窗升级为 Drawer：目标、资产影响、检查结果、操作状态分区；阻断原因用业务语言并保留错误码；确认按钮按服务端 `execution_enabled` 显式不可用，不提供重发删除。|
+|既有训练报告与独立 Test|保持一致|`rounding` 未改动任何既有评测页签/指标读取；新页签旁入口打开独立评测工作台，不替换原报告语义。|
+|评测读取 API|保持一致|未修改既有 `/evaluation/*` 路径与响应；新增 `/api/v65/.../model-evaluations` 系列接口。|
+|训练与 Test 安全红线|保持一致|独立评测只读模型；历史已暴露素材由服务端 `query_filter(role='test')` 排除；未改 Train/Val/Test 口径、永久防泄漏与假定独立策略。|
+|任务与调度 Owner|保持一致|新增 `TaskKind.MODEL_EVALUATION` 及 `model-evaluation` 角色，复用既有 TaskRepository/Scheduler；未新增队列或状态机。|
+|退役执行与 D12|保持一致|HTTP 409 保持，生产未注册受理工厂；`RETIREMENT_STATE_PRESENT`、tombstone、gate 未放宽。|
+|真实新畅联/OSS/板端/GPU|尚未核实|本阶段未联调、未删除真实资产；独立评测真实精度、远端级联删除与板端部署清单为 NOT_VERIFIED / PRODUCTION_BLOCKED。|
+
 
 
 

@@ -1593,3 +1593,16 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - ff7a23cc 的 Storage Cache Governance（run 46585785293）与 Portable Deployment（run 46585777940）均 **success**：U3-B/C（picker HTTP、compatibility、review/zip、联合切换、2k scale）与升级安全测试通过，两项真实 CI 失败已修复。
 - 依据该 CI 证据，`PICKER_PG_CAPABILITIES.compatibility` 置 True，`business_capability_report().ready == True`，正式准入能力开启；实际生产 apply 仍需操作者、预检、备份与现场授权，A800 单独待验收。
 - 20k/30k/200k 规模专项仍未 dispatch（本会话无 workflow dispatch 权限）。
+
+### 2026-12-05 P0-D 退役收口与独立模型评测接续（起点 2d7a62c4）
+
+- 基线：`2d7a62c4`（VERSION 42.24.592，四份保护文档哈希一致）。本阶段只新增独立模块，未改 TaskRepository/Scheduler/Node Agent/Supervisor 安全核心。
+- RET-01：新增 `version_retirement_asset_evidence`（`ReferenceIndexEvidence`/`ProductionBlockedReference`/世代身份分类）、`version_retirement_deployment_evidence`（平台部署记录完整枚举 + `EDGE_BOARD_DEPLOYMENTS` PRODUCTION_BLOCKED）、`ModelArtifactRepository.retirement_object_reference_rows`；预检输出 `evidence_scope` 与 `production_blocked_references`，不完整索引一律 UNKNOWN。
+- RET-02：新增 `external_retirement_adapter`（冻结连接指纹/产品/分析/版本/Weight，完整分页核对，不假设 Weight 级联，单次不重试删除）。仅隔离注入，生产未接线。
+- RET-03：`execute_prepared_retirement` 记录派发回执（FAILED/UNPROVEN），仍存在→`MANUAL_INTERVENTION_REQUIRED`/`REMOTE_RETIRE_NOT_EFFECTED`，Weight 残留→`REMOTE_WEIGHT_RESIDUE`；恢复扫描永不重发已授权删除。
+- RET-04：新增 `version_retirement_admission` 服务与路由；服务端重新签发预检并比对 digest，生产工厂返回 None → 保持 HTTP 409 / D12 关闭。
+- RET-05：`AlgorithmRetirementDiagnostics.vue` 重做为业务语言 Drawer（目标/资产影响/检查结果/操作状态），新增 `api/version-retirement.ts` 与 `useVersionRetirement`；入口未变，执行按钮显式不可用。
+- EVAL-01/02：新增 `model_evaluation`（资格/冻结计划/基准身份）、`model_evaluation_store`（仅独立评测记录）、`model_evaluation_service`（批次幂等 + 每版本一个 Task）、`model_evaluation_tasks`（复用 `evaluate_blind_detection`/`build_evaluation_truth`），`TaskKind.MODEL_EVALUATION` 经 `worker_registry` 的 `model-evaluation` 角色注册；不写训练报告/版本/指针。
+- EVAL-03：新增 `ModelEvaluationWorkspace.vue` 与 `useModelEvaluationWorkspace`，入口挂在既有 `NativeEvaluation.vue`，未新增顶层菜单。
+- 验证：本地 `tests/unit/test_retirement_asset_evidence.py`（22）与 `tests/unit/test_model_evaluation.py`（11）通过；退役相关 172 项与评测相关 51 项通过；`vue-tsc` 干净；前端合同测试 1821 通过（10 项为 Node 20 无法导入 .ts 的环境性失败）。CI：**CI_PENDING**，真实新畅联/OSS/板端部署与 A800 仍 NOT_VERIFIED / PRODUCTION_BLOCKED。
+
