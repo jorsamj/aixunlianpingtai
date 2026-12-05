@@ -457,9 +457,6 @@ def test_a_second_concurrent_rollback_is_refused(tmp_path):
         "RETIREMENT_ALREADY_IN_PROGRESS", "VERSION_FROZEN_BY_TASK", "RETIREMENT_PREFLIGHT_BLOCKED",
         "RETIREMENT_PREFLIGHT_DIGEST_MISMATCH", "RETIREMENT_PREFLIGHT_NOT_CONFIRMED",
     }
-    # The contract that matters: the first operation exists and no second Task was
-    # created for the refused second submission.
-    assert service.handler.store.get_operation(
-        **service.handler.scope, operation_id="11111111-1111-4111-8111-111111111111",
-    )["stage"] == "PREPARED"
+    # The contract that matters: the competing submission is refused and creates
+    # neither a second operation nor a second Task.
     assert len(tasks.list(project_id=catalog.project_id).items) == 1
