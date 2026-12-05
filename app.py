@@ -9014,10 +9014,16 @@ app.include_router(create_version_retirement_admission_router(
 def _model_evaluation_service():
     from platform_core.model_evaluation_service import ModelEvaluationDependencies, ModelEvaluationService
     from platform_core.model_evaluation_tasks import open_store
+    from platform_core.pt_model_inspection import inspect_pt_checkpoint
     from platform_core.training_material_usage import TrainingMaterialUsage
 
     catalog_service = _algorithm_catalog_service()
     from platform_core.task_runtime.models import utc_now as evaluation_clock
+
+    def inspect_labels(path: str):
+        # Existing isolated PT inspection owner: class identity only, no load here.
+        return inspect_pt_checkpoint(path)
+
     return ModelEvaluationService(ModelEvaluationDependencies(
         data_dir=lambda: DATA_DIR,
         project_dir=project_dir,
@@ -9030,6 +9036,7 @@ def _model_evaluation_service():
         usage_index=lambda: TrainingMaterialUsage(DATA_DIR / "task_runtime" / "tasks.sqlite3"),
         authorize_project=lambda pid: _authorize_business_file_project(pid),
         now=evaluation_clock,
+        inspect_labels=inspect_labels,
     ))
 
 

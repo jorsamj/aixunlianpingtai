@@ -106,6 +106,7 @@ def _evaluation_client(tmp_path):
         usage_index=lambda: _Usage(),
         authorize_project=authorize,
         now=utc_now,
+        inspect_labels=lambda _path: {"labels": [{"class_id": 0, "code": "smoke"}]},
     ))
     return _client(create_model_evaluation_router(lambda: service)), store, track
 

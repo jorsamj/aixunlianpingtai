@@ -101,12 +101,15 @@ class ModelEvaluationHandler:
 
     # -- execution --------------------------------------------------------
     def _materialize_cohort(self, plan: Mapping[str, Any], project_id: str, root: Path,
-                            heartbeat: Callable[..., None]) -> tuple[Path, Path]:
+                            heartbeat: Callable[..., None],
+                            class_identity: Mapping[str, Any]) -> tuple[Path, Path]:
         images_dir = root / "images"
         truth_dir = root / "evaluation" / "ground_truth"
         images_dir.mkdir(parents=True, exist_ok=True)
         truth_dir.mkdir(parents=True, exist_ok=True)
         materialize = self._materializer(project_id)
+        code_to_id = {str(row["code"]): int(row["class_id"])
+                      for row in class_identity.get("used") or []}
         rows: list[Mapping[str, Any]] = list(plan.get("images") or [])
         total = max(1, len(rows))
         for index, row in enumerate(rows, start=1):
@@ -122,11 +125,31 @@ class ModelEvaluationHandler:
             written = hashlib.sha256(target.read_bytes()).hexdigest()
             if written != expected:
                 raise ValueError(f"评测素材写入校验失败：{image_id}")
-            (truth_dir / f"{image_id}.txt").write_text(str(row.get("label_text") or ""), encoding="utf-8")
+            (truth_dir / f"{image_id}.txt").write_text(
+                self._render_labels(row, code_to_id), encoding="utf-8",
+            )
             if index == 1 or index == total or index % max(1, total // 100) == 0:
                 heartbeat(progress=5 + 55 * index / total, stage="materializing",
                           current_item=f"校验评测素材 {index}/{total}")
         return images_dir, truth_dir
+
+    @staticmethod
+    def _render_labels(row: Mapping[str, Any], code_to_id: Mapping[str, int]) -> str:
+        """Render the frozen code-space truth with this model's real class ids."""
+        frozen = str(row.get("label_text") or "")
+        if hashlib.sha256(frozen.encode("utf-8")).hexdigest() != str(row.get("annotation_hash") or ""):
+            raise ValueError(f"冻结标注在计划内被篡改：{row.get('image_id')}")
+        lines = []
+        for line in frozen.splitlines():
+            parts = line.split()
+            if len(parts) != 5:
+                raise ValueError(f"冻结标注格式无效：{row.get('image_id')}")
+            code = parts[0]
+            class_id = code_to_id.get(code)
+            if class_id is None:
+                raise ValueError(f"模型类别身份缺少标注类别：{code}")
+            lines.append(" ".join([str(class_id), *parts[1:]]))
+        return "\n".join(lines)
 
     def run(self, context):
         task = context.task
@@ -156,14 +179,18 @@ class ModelEvaluationHandler:
         store.start(evaluation_id)
         try:
             root = context.artifacts.artifact_path(task.task_id, "work")
+            class_identity = dict(version.get("class_identity") or {})
+            if not class_identity.get("used") or not class_identity.get("labels"):
+                raise ValueError("评测计划缺少模型类别身份")
             images_dir, truth_dir = self._materialize_cohort(
                 plan, task.project_id, root,
                 lambda **kwargs: context.heartbeat(**kwargs),
+                class_identity,
             )
             if context.cancel_requested():
                 raise InterruptedError("model evaluation cancelled")
             context.heartbeat(progress=65, stage="evaluating", current_item="加载模型并执行盲测")
-            names = {class_id: code for code, class_id in plan.get("class_map") or []}
+            names = {int(row["class_id"]): str(row["code"]) for row in class_identity.get("labels") or []}
             predict = self._predict_for(str(version.get("model_path") or ""))
             result = dict(self._evaluator(
                 images_dir, truth_dir, predict, names=names,

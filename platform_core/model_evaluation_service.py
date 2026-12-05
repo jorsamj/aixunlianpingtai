@@ -62,6 +62,8 @@ class ModelEvaluationDependencies:
     usage_index: Callable[[], Any]
     authorize_project: Callable[[str], None]
     now: Callable[[], str]
+    #: Reads the model's own class identity ({class_id, code}) from its artifact.
+    inspect_labels: Callable[[str], Mapping[str, Any]]
 
 
 def plan_path(data_dir: Path, plan_digest: str) -> Path:
@@ -169,6 +171,59 @@ class ModelEvaluationService:
             raise _conflict("EVALUATION_VERSION_REQUIRED", "至少选择一个模型版本")
         return selected
 
+    def _version_class_labels(self, versions: Sequence[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        """Resolve each version's real class identity from existing owners.
+
+        Preference order, and no guessing:
+        1. the **frozen** training label binding recorded on the version
+           (``model_metadata.frozen_weight_labels``), because that order is what
+           the weights were trained with;
+        2. otherwise the model artifact inspection (isolated PT inspection).
+        If both exist and disagree the run is refused: a mismatched class identity
+        would score predictions against the wrong class, which is worse than no
+        evaluation at all.
+        """
+        from .model_metadata import frozen_weight_labels
+
+        labels_by_version: dict[str, list[dict[str, Any]]] = {}
+        for version in versions:
+            version_id = str(version.get("id") or "")
+            try:
+                frozen = frozen_weight_labels(dict(version))
+            except (OSError, ValueError, RuntimeError):
+                frozen = None
+            inspected: list[dict[str, Any]] | None = None
+            path = str(version.get("stored_path") or version.get("pretrained_model_path") or "").strip()
+            if path:
+                try:
+                    payload = self.dependencies.inspect_labels(path)
+                    inspected = [
+                        {"class_id": int(row["class_id"]), "code": str(row["code"])}
+                        for row in (payload or {}).get("labels") or []
+                        if isinstance(row, Mapping) and str(row.get("code") or "").strip()
+                    ] or None
+                except (OSError, ValueError, RuntimeError) as error:
+                    if not frozen:
+                        raise _conflict(
+                            "EVALUATION_MODEL_INSPECTION_FAILED", "无法读取模型类别身份",
+                            f"{version_id}:{error}", "请确认模型文件完整且可被现有 PT 检视流程读取。",
+                        ) from error
+            if frozen:
+                frozen_labels = [{"class_id": index, "code": str(code)}
+                                 for index, code in enumerate(frozen)]
+                if inspected and [row["code"] for row in inspected] != [row["code"] for row in frozen_labels]:
+                    raise _conflict(
+                        "EVALUATION_CLASS_IDENTITY_CONFLICT", "冻结类别顺序与模型实际输出不一致",
+                        version_id, "请核对该版本的冻结标签与模型文件后重试。",
+                    )
+                labels_by_version[version_id] = frozen_labels
+                continue
+            if inspected:
+                labels_by_version[version_id] = inspected
+                continue
+            raise _conflict("EVALUATION_MODEL_CLASSES_MISSING", "模型没有可用的类别身份", version_id)
+        return labels_by_version
+
     def _qualification(self, project_id: str, algorithm_id: str, reference: str) -> dict[str, Any]:
         image_ids = self._frozen_selection(project_id, algorithm_id, reference)
         if not image_ids:
@@ -222,6 +277,7 @@ class ModelEvaluationService:
                 json.dumps(qualification["counts"], ensure_ascii=False),
             )
         params = normalize_params(payload.protocol, payload.operating_conf, payload.iou_thresholds)
+        version_labels = self._version_class_labels(versions)
         now = self.dependencies.now()
         store = self.dependencies.store()
         batch_id = ("mevalbatch_" + request_id.replace("-", "") if request_id
@@ -265,6 +321,7 @@ class ModelEvaluationService:
             project_id=project_id,
             algorithm=algorithm,
             versions=versions,
+            version_class_labels=version_labels,
             selection_ref=reference,
             evaluation_name=str(getattr(payload, "name", "") or ""),
             description=str(getattr(payload, "description", "") or ""),
@@ -322,7 +379,7 @@ class ModelEvaluationService:
             "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
             "historical_independence": plan["historical_independence"],
             "image_count": len(plan["images"]),
-            "class_count": len(plan["class_map"]),
+            "class_count": len(plan["ground_truth_codes"]),
             "plan_file": str(plan_file.name),
             "evaluations": created,
         }

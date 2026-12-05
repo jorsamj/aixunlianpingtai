@@ -73,15 +73,19 @@ def normalize_params(protocol: str, operating_conf: Any, iou_thresholds: Any) ->
             "iou_thresholds": sorted(set(values))}
 
 
-def _label_lines(boxes: Sequence[Mapping[str, Any]], width: float, height: float,
-                 class_map: Mapping[str, int]) -> list[str]:
-    """YOLO txt lines from the *formal* annotation record only."""
+def _code_lines(boxes: Sequence[Mapping[str, Any]], width: float, height: float) -> list[str]:
+    """GT lines in *code* space: ``code cx cy w h``.
+
+    Code space is model independent, so the frozen ground truth can be rendered
+    with each version's own class ids at execution time without changing what was
+    frozen. Annotation boxes are stored in pixels; YOLO wants normalized centre
+    form.
+    """
     lines = []
     for box in boxes:
         code = str(box.get("label") or box.get("code") or "").strip()
-        class_id = class_map.get(code)
-        if class_id is None:
-            raise ValueError(f"标注类别不在本次评测类别映射中：{code}")
+        if not code:
+            raise ValueError("标注缺少类别代码")
         try:
             x = float(box.get("x")); y = float(box.get("y"))
             w = float(box.get("w") if "w" in box else box.get("width"))
@@ -90,13 +94,54 @@ def _label_lines(boxes: Sequence[Mapping[str, Any]], width: float, height: float
             raise ValueError("标注框坐标无效") from error
         if width <= 0 or height <= 0:
             raise ValueError("素材尺寸无效，无法生成评测标注")
-        # Annotation boxes are stored in pixels; YOLO wants normalized centre form.
         cx = min(1.0, max(0.0, (x + w / 2) / width))
         cy = min(1.0, max(0.0, (y + h / 2) / height))
         nw = min(1.0, max(0.0, w / width))
         nh = min(1.0, max(0.0, h / height))
-        lines.append(f"{class_id} {cx:.6f} {cy:.6f} {nw:.6f} {nh:.6f}")
+        lines.append(f"{code} {cx:.6f} {cy:.6f} {nw:.6f} {nh:.6f}")
     return lines
+
+
+def model_class_identity(
+    labels: Sequence[Mapping[str, Any]], used_codes: Sequence[str],
+) -> dict[str, Any]:
+    """Bind the model's real output ids to the GT codes for one version.
+
+    The mapping comes from the model artifact inspection, never from the labels
+    that happen to appear in this cohort: re-numbering classes by sorted GT codes
+    would silently score predictions against the wrong class as soon as the model
+    order differs from that sort.
+    """
+    by_code: dict[str, list[int]] = {}
+    code_by_id: dict[int, str] = {}
+    for row in labels:
+        try:
+            class_id = int(row.get("class_id"))
+        except (TypeError, ValueError) as error:
+            raise ValueError("模型类别 ID 无效") from error
+        code = str(row.get("code") or "").strip()
+        if not code:
+            raise ValueError("模型类别缺少代码")
+        by_code.setdefault(code, []).append(class_id)
+        if class_id in code_by_id:
+            raise ValueError("模型类别 ID 重复")
+        code_by_id[class_id] = code
+    ambiguous = sorted(code for code, ids in by_code.items() if len(ids) > 1)
+    if ambiguous:
+        raise ValueError(f"模型类别代码重复，身份歧义：{','.join(ambiguous[:5])}")
+    missing = [code for code in used_codes if code not in by_code]
+    if missing:
+        raise ValueError(f"模型缺少评测标注类别：{','.join(sorted(missing)[:5])}")
+    used = [{"code": code, "class_id": by_code[code][0]} for code in sorted(used_codes)]
+    identity = {
+        "labels": [{"class_id": int(row["class_id"]), "code": str(row["code"])}
+                   for row in sorted(labels, key=lambda item: int(item["class_id"]))],
+        "used": used,
+    }
+    identity["digest"] = canonical_digest(used)
+    return identity
+
+
 
 
 def qualify_selection(
@@ -210,6 +255,7 @@ def freeze_plan(
     project_id: str,
     algorithm: Mapping[str, Any],
     versions: Sequence[Mapping[str, Any]],
+    version_class_labels: Mapping[str, Sequence[Mapping[str, Any]]],
     selection_ref: str,
     evaluation_name: str,
     description: str,
@@ -219,7 +265,14 @@ def freeze_plan(
     materials,
     created_at: str,
 ) -> dict[str, Any]:
-    """Freeze one cohort and every version identity that will be evaluated."""
+    """Freeze one cohort and every version identity that will be evaluated.
+
+    ``version_class_labels`` is the *model's own* ``{class_id, code}`` list per
+    version, obtained from the artifact inspection. The frozen ground truth keeps
+    class **codes**; each version renders its ids from its own list at execution
+    time, which is what makes two versions with different index orders comparable
+    without inventing a shared numbering.
+    """
     image_ids = list(qualification.get("eligible_image_ids") or [])
     if not image_ids:
         raise ValueError("没有符合独立评测资格的素材")
@@ -228,18 +281,18 @@ def freeze_plan(
     for start in range(0, len(image_ids), 500):
         records.update(annotations.get_many(image_ids[start:start + 500]) or {})
 
-    # One deterministic class map for the whole cohort. Every version shares it, so
-    # two versions are only compared through the same declared mapping.
     codes: set[str] = set()
     for image_id in image_ids:
         for box in (records.get(image_id) or {}).get("boxes") or []:
             code = str(box.get("label") or box.get("code") or "").strip()
             if code:
                 codes.add(code)
-    class_map = {code: index for index, code in enumerate(sorted(codes))}
-    if not class_map:
+    if not codes:
         raise ValueError("评测素材没有任何正式标注类别，无法评测")
-    label_schema = [{"code": code, "class_id": class_id} for code, class_id in class_map.items()]
+    used_codes = sorted(codes)
+    # Scope identity only: a stable enumeration of the frozen GT codes. It is
+    # never used as an inference class id.
+    label_schema = [{"code": code, "class_id": index} for index, code in enumerate(used_codes)]
 
     truth: list[dict[str, Any]] = []
     manifest_members: list[dict[str, Any]] = []
@@ -253,7 +306,7 @@ def freeze_plan(
             raise ValueError(f"素材缺少内容摘要：{image_id}")
         width = float(row.get("width") or 0)
         height = float(row.get("height") or 0)
-        lines = _label_lines(record.get("boxes") or [], width, height, class_map)
+        lines = _code_lines(record.get("boxes") or [], width, height)
         label_text = "\n".join(lines)
         label_sha = hashlib.sha256(label_text.encode("utf-8")).hexdigest()
         truth.append({
@@ -285,16 +338,22 @@ def freeze_plan(
 
     frozen_versions = []
     for version in versions:
+        version_id = str(version.get("id") or "")
         artifact_sha = str(version.get("model_sha256") or version.get("pretrained_sha256") or "").strip().lower()
         if len(artifact_sha) != 64:
             raise ValueError("模型版本缺少可核验的权重摘要")
+        labels = version_class_labels.get(version_id)
+        if not labels:
+            raise ValueError(f"模型类别身份缺失：{version_id}")
+        identity = model_class_identity(labels, used_codes)
         frozen_versions.append({
-            "version_id": str(version.get("id") or ""),
+            "version_id": version_id,
             "version_name": str(version.get("version_name") or ""),
             "framework": str(version.get("framework") or ""),
             "artifact_id": str(version.get("artifact_id") or ""),
             "model_path": str(version.get("stored_path") or version.get("pretrained_model_path") or ""),
             "model_sha256": artifact_sha,
+            "class_identity": identity,
         })
     if not frozen_versions:
         raise ValueError("至少选择一个模型版本")
@@ -309,7 +368,9 @@ def freeze_plan(
         "created_at": created_at,
         "selection_ref": selection_ref,
         "selection_digest": canonical_digest(truth),
-        "class_map": [[code, class_id] for code, class_id in sorted(class_map.items(), key=lambda item: item[1])],
+        # Frozen GT codes, in the order used for the version-independent label
+        # schema. Per-version ids live in versions[].class_identity.
+        "ground_truth_codes": used_codes,
         "label_schema": label_schema,
         "protocol": dict(params),
         "versions": frozen_versions,
@@ -337,6 +398,7 @@ def plan_evaluation_identity(plan: Mapping[str, Any], version: Mapping[str, Any]
         "plan_digest": str(plan.get("plan_digest") or ""),
         "version_id": str(version.get("version_id") or ""),
         "model_sha256": str(version.get("model_sha256") or ""),
+        "class_identity_digest": str((version.get("class_identity") or {}).get("digest") or ""),
         "protocol": dict(plan.get("protocol") or {}),
         "benchmark_scope_id": str(scope.get("scope_id") or ""),
         "historical_independence": str(plan.get("historical_independence") or ""),

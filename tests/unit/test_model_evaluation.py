@@ -84,6 +84,19 @@ def _annotated(boxes):
 BOX = {"label": "smoke", "x": 4.0, "y": 3.0, "w": 10.0, "h": 8.0}
 
 
+def _model_labels(*codes):
+    """Model class identity in a deliberately non-alphabetical order."""
+    return [{"class_id": index, "code": code} for index, code in enumerate(codes)]
+
+
+# smoke=0, fire=1 (alphabetical would be fire=0), plus an unused extra class.
+MODEL_LABELS = _model_labels("smoke", "fire", "person")
+
+
+def _labels_for(versions):
+    return {str(version["id"]): list(MODEL_LABELS) for version in versions}
+
+
 def _qualification(materials, annotations, usage, ids, *, algorithm_id="a"):
     return qualify_selection(
         materials=materials, annotations=annotations, usage=usage,
@@ -145,22 +158,29 @@ def test_the_frozen_plan_binds_benchmark_identity_and_is_stable():
     params = normalize_params("blind_detection_v1", 0.25, [0.5, 0.75])
     plan = freeze_plan(
         project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
+        version_class_labels=_labels_for(versions),
         selection_ref="trainselection_" + "0" * 32, evaluation_name="现场复核",
         description="", params=params, qualification=qualification,
         annotations=annotations, materials=materials, created_at="2026-12-05T00:00:00+00:00",
     )
     assert plan["benchmark_scope"]["binding_level"] == "bundle_verified"
     assert plan["benchmark_scope"]["test_image_count"] == 2
-    assert plan["class_map"] == [["fire", 0], ["smoke", 1]]
+    # Codes are frozen as codes; the ids belong to the model, not to a sort order.
+    assert plan["ground_truth_codes"] == ["fire", "smoke"]
+    assert plan["versions"][0]["class_identity"]["used"] == [
+        {"code": "fire", "class_id": 1}, {"code": "smoke", "class_id": 0},
+    ]
     assert plan["plan_digest"] == canonical_digest({k: v for k, v in plan.items() if k != "plan_digest"})
     again = freeze_plan(
         project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
+        version_class_labels=_labels_for(versions),
         selection_ref="trainselection_" + "0" * 32, evaluation_name="现场复核",
         description="", params=params, qualification=qualification,
         annotations=annotations, materials=materials, created_at="2026-12-05T00:00:00+00:00",
     )
     assert again["plan_digest"] == plan["plan_digest"]
-    assert plan["images"][0]["label_text"].split()[0] == "1"
+    # The frozen label text is in code space, so it stays model independent.
+    assert plan["images"][0]["label_text"].split()[0] == "smoke"
 
 
 def test_unsupported_protocol_and_thresholds_are_refused():
@@ -251,6 +271,7 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
                  "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"}]
     plan = freeze_plan(
         project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
+        version_class_labels=_labels_for(versions),
         selection_ref="trainselection_" + "0" * 32, evaluation_name="现场复核",
         description="", params=normalize_params("blind_detection_v1", 0.25, [0.5]),
         qualification=qualification, annotations=annotations, materials=materials,
@@ -312,6 +333,7 @@ def test_a_changed_source_aborts_the_run_instead_of_scoring_it(tmp_path):
         project_id="p", algorithm={"id": "a", "name": "A"},
         versions=[{"id": "v1", "framework": "ultralytics", "model_sha256": "a" * 64,
                    "stored_path": "/models/v1.pt"}],
+        version_class_labels={"v1": MODEL_LABELS},
         selection_ref="trainselection_" + "0" * 32, evaluation_name="x", description="",
         params=normalize_params("blind_detection_v1", 0.25, [0.5]),
         qualification=_qualification(materials, annotations, FakeUsage({}), ["m1"]),
@@ -353,7 +375,8 @@ def test_a_changed_source_aborts_the_run_instead_of_scoring_it(tmp_path):
 
 
 # ------------------------------------------------------------- service wiring
-def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selection_ref):
+def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selection_ref,
+                        inspect_labels=None):
     tasks = TaskRepository(tmp_path / "tasks.sqlite3")
     artifacts = ArtifactStore(tmp_path / "artifacts")
     store = open_store(tmp_path)
@@ -369,6 +392,7 @@ def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selectio
         usage_index=lambda: FakeUsage({}),
         authorize_project=lambda _pid: None,
         now=utc_now,
+        inspect_labels=inspect_labels or (lambda _path: {"labels": list(MODEL_LABELS)}),
     )), tasks, store
 
 
@@ -500,6 +524,7 @@ def test_a_cancelled_run_is_recorded_as_cancelled_not_as_success(tmp_path):
         project_id="p", algorithm={"id": "a", "name": "A"},
         versions=[{"id": "v1", "framework": "ultralytics", "model_sha256": "a" * 64,
                    "stored_path": "/models/v1.pt"}],
+        version_class_labels={"v1": MODEL_LABELS},
         selection_ref="trainselection_" + "0" * 32, evaluation_name="x", description="",
         params=normalize_params("blind_detection_v1", 0.25, [0.5]),
         qualification=_qualification(materials, annotations, FakeUsage({}), ["m1"]),
@@ -532,3 +557,174 @@ def test_a_cancelled_run_is_recorded_as_cancelled_not_as_success(tmp_path):
     assert status is TaskStatus.CANCELLED and ref is None
     assert store.get("p", "meval_cancel")["status"] == "CANCELLED"
     assert store.get("p", "meval_cancel")["metrics"] == {}
+
+
+# ------------------------------------------------- class identity (FIX-02)
+def _freeze(tmp_path, *, annotations_by_id, models, model_labels_by_version):
+    materials = FakeMaterials([_material(key, _image_bytes()) for key in annotations_by_id])
+    annotations = FakeAnnotations(annotations_by_id)
+    versions = [{"id": version_id, "framework": "ultralytics", "model_sha256": "a" * 64,
+                 "stored_path": f"/models/{version_id}.pt"} for version_id in models]
+    qualification = _qualification(materials, annotations, FakeUsage({}), list(annotations_by_id))
+    return freeze_plan(
+        project_id="p", algorithm={"id": "a", "name": "A"}, versions=versions,
+        version_class_labels=model_labels_by_version,
+        selection_ref="trainselection_" + "0" * 32, evaluation_name="x", description="",
+        params=normalize_params("blind_detection_v1", 0.25, [0.5]),
+        qualification=qualification, annotations=annotations, materials=materials,
+        created_at=utc_now(),
+    )
+
+
+def test_the_model_class_order_wins_over_an_alphabetical_derivation(tmp_path):
+    """smoke=1/fire=0 must render the frozen smoke box as id 1, not sorted order."""
+    plan = _freeze(
+        tmp_path,
+        annotations_by_id={"m1": _annotated([BOX])},
+        models=["v1"],
+        model_labels_by_version={"v1": _model_labels("fire", "smoke")},
+    )
+    version = plan["versions"][0]
+    assert version["class_identity"]["used"] == [{"code": "smoke", "class_id": 1}]
+    row = plan["images"][0]
+    code_to_id = {item["code"]: item["class_id"] for item in version["class_identity"]["used"]}
+    rendered = ModelEvaluationHandler._render_labels(row, code_to_id)
+    assert rendered.split()[0] == "1", "the frozen smoke box must use the model's smoke id"
+
+
+def test_only_the_cohort_classes_are_bound_but_other_model_classes_stay_legal(tmp_path):
+    plan = _freeze(
+        tmp_path,
+        annotations_by_id={"m1": _annotated([BOX])},
+        models=["v1"],
+        model_labels_by_version={"v1": MODEL_LABELS},  # smoke=0, fire=1, person=2
+    )
+    identity = plan["versions"][0]["class_identity"]
+    assert identity["used"] == [{"code": "smoke", "class_id": 0}]
+    # Unused classes remain part of the model identity, so a class without test GT
+    # is reported as unscored rather than silently dropped.
+    assert [row["code"] for row in identity["labels"]] == ["smoke", "fire", "person"]
+
+
+def test_two_models_with_different_index_orders_are_mapped_independently(tmp_path):
+    a_first = _freeze(
+        tmp_path,
+        annotations_by_id={"m1": _annotated([BOX]), "m2": _annotated([BOX])},
+        models=["v1", "v2"],
+        model_labels_by_version={
+            "v1": _model_labels("smoke", "fire"),
+            "v2": _model_labels("fire", "smoke"),
+        },
+    )
+    row = a_first["images"][0]
+    v1 = {item["code"]: item["class_id"] for item in a_first["versions"][0]["class_identity"]["used"]}
+    v2 = {item["code"]: item["class_id"] for item in a_first["versions"][1]["class_identity"]["used"]}
+    assert (v1["smoke"], v2["smoke"]) == (0, 1)
+    # Same frozen code-space truth, translated per model: both stay comparable.
+    assert ModelEvaluationHandler._render_labels(row, v1) != ModelEvaluationHandler._render_labels(row, v2)
+    assert a_first["versions"][0]["class_identity"]["digest"] != a_first["versions"][1]["class_identity"]["digest"]
+
+
+def test_a_missing_gt_class_or_duplicate_model_code_fails_closed(tmp_path):
+    annotations = {"m1": _annotated([BOX, {"label": "fire", "x": 1.0, "y": 2.0, "w": 4.0, "h": 6.0}])}
+    with pytest.raises(ValueError, match="模型缺少评测标注类别"):
+        _freeze(tmp_path, annotations_by_id=annotations, models=["v1"],
+                model_labels_by_version={"v1": _model_labels("smoke", "person")})
+    with pytest.raises(ValueError, match="身份歧义"):
+        _freeze(tmp_path / "dup", annotations_by_id=annotations, models=["v1"],
+                model_labels_by_version={"v1": [
+                    {"class_id": 0, "code": "smoke"}, {"class_id": 1, "code": "fire"},
+                    {"class_id": 2, "code": "smoke"},
+                ]})
+    with pytest.raises(ValueError, match="模型类别身份缺失"):
+        _freeze(tmp_path / "none", annotations_by_id=annotations, models=["v1"],
+                model_labels_by_version={})
+
+
+def test_the_frozen_training_label_binding_is_preferred_and_must_agree(tmp_path):
+    from types import SimpleNamespace
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    selection = freeze_selection(tmp_path, context, ["m1"], request_id=str(uuid.uuid4()))
+    base_version = {
+        "id": "v1", "version_name": "V1", "framework": "ultralytics",
+        "model_sha256": "a" * 64, "stored_path": "/models/v1.pt",
+        # Frozen at training: smoke is class 1 for this model.
+        "label_schema": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+    }
+
+    def build(labels, version):
+        algorithm = {"id": "a", "name": "A", "current_version_id": "v1", "versions": [version]}
+        service, _tasks, _store = _evaluation_service(
+            tmp_path, materials=materials, annotations=annotations,
+            algorithm=algorithm, selection_ref=selection["selection_ref"],
+            inspect_labels=lambda _path: {"labels": labels},
+        )
+        payload = SimpleNamespace(
+            name="x", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
+            protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5], request_id="",
+        )
+        return service.create("p", "a", payload, operator="tester"), service
+
+    created, service = build(
+        [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}], dict(base_version),
+    )
+    assert created["evaluations"][0]["version_id"] == "v1"
+    plan = read_plan(tmp_path, created["plan_digest"])
+    assert plan["versions"][0]["class_identity"]["used"] == [{"code": "smoke", "class_id": 1}]
+
+    from platform_core.errors import PlatformError
+
+    with pytest.raises(PlatformError) as conflict:
+        build([{"class_id": 0, "code": "smoke"}, {"class_id": 1, "code": "fire"}], dict(base_version))
+    assert conflict.value.code == "EVALUATION_CLASS_IDENTITY_CONFLICT"
+
+
+def test_a_single_class_cohort_still_scores_correctly(tmp_path):
+    plan = _freeze(
+        tmp_path,
+        annotations_by_id={"m1": _annotated([BOX])},
+        models=["v1"],
+        model_labels_by_version={"v1": _model_labels("smoke")},
+    )
+    write_plan(tmp_path, plan)
+
+    class Task:
+        task_id = "modeleval-meval_single"
+        project_id = "p"
+        kind = TaskKind.MODEL_EVALUATION
+        resource_key = "model.evaluation"
+        payload_ref = "payload.json"
+        attempt = 1
+
+    payload = {"evaluation_id": "meval_single", "plan_digest": plan["plan_digest"], "version_id": "v1"}
+    store = open_store(tmp_path)
+    store.create({
+        "evaluation_id": "meval_single", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": plan["plan_digest"],
+        "model_sha256": "a" * 64, "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+        "status": "QUEUED", "created_at": utc_now(),
+    })
+    artifacts = FakeArtifacts(tmp_path / "artifacts", payload)
+
+    def materialize(_row):
+        data = _image_bytes()
+        class Resolved:
+            path = tmp_path / "single.jpg"
+            content_sha256 = hashlib.sha256(data).hexdigest()
+        Resolved.path.write_bytes(data)
+        return Resolved()
+
+    handler = ModelEvaluationHandler(
+        tmp_path, materialize=materialize,
+        predictor=lambda _p: (lambda _i: [{"class_id": 0, "confidence": 0.9,
+                                           "box": [4.0, 3.0, 14.0, 11.0]}]),
+    )
+    status, _ref = handler.run(FakeContext(Task(), artifacts, payload))
+    assert status is TaskStatus.SUCCEEDED
+    assert store.get("p", "meval_single")["metrics"]["metrics/mAP50(B)"] == pytest.approx(1.0)
