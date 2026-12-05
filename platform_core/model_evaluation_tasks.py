@@ -105,6 +105,12 @@ class ModelEvaluationHandler:
         # The index health comes from the real query, never from an assumed value.
         probe = usage.query_filter(project_id, algorithm_id, rows, role="test")
         index_health = str(probe.get("index_health") or "unknown")
+        # The real verified parent Tasks join the formal history contract, so their
+        # Train/Val exposure is queried through the same owner, not only the target.
+        parent_task_ids = tuple(sorted({
+            str(row.get("task_id") or "") for row in ancestry
+            if row.get("ancestry_proven") and str(row.get("task_id") or "")
+        }))
         declared = str(plan.get("historical_independence") or "assumed_unseen")
         admission = {
             "revision": "evaluation",
@@ -112,12 +118,13 @@ class ModelEvaluationHandler:
             "history_policy_version": "assumed_unseen_v1",
             "index_health": index_health,
             "historical_independence": declared,
-            "parent_task_ids": [],
+            "parent_task_ids": list(parent_task_ids),
             "model_ancestry": ancestry,
             "unknown_parent_version_ids": unresolved,
         }
         gate = assert_formal_test_independence(
-            usage, snapshot, project_id, algorithm_id, parent_task_ids=(), admission=admission,
+            usage, snapshot, project_id, algorithm_id,
+            parent_task_ids=parent_task_ids, admission=admission,
         )
         # Verified independence requires a fully proven, acyclic ancestry with real
         # ancestor evidence *and* a verified plan; everything else stays unproven.

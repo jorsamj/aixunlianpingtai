@@ -161,7 +161,7 @@ def test_a_frozen_evaluation_cohort_qualifies_with_the_unified_identity(tmp_path
 
     algorithm = {"id": "a1", "name": "A", "versions": [dict(version)]}
     service = _service(tmp_path, data_dir, project_path, task_path, algorithm)
-    preview = service.preview_eligibility("p1", "a1", ["v1"], reference)
+    preview = _preview(service, reference)
     assert preview["final_image_count"] == 2
     assert preview["counts"]["legal_positive"] == 2
 
@@ -300,7 +300,7 @@ def test_a_complete_identity_written_by_the_owner_is_accepted(tmp_path):
     reference = _freeze_custom_scope(data_dir, scope)
     service = _service(tmp_path, data_dir, project_path, task_path,
                        {"id": "a1", "name": "A", "versions": [dict(version)]})
-    preview = service.preview_eligibility("p1", "a1", ["v1"], reference)
+    preview = _preview(service, reference)
     assert preview["final_image_count"] == 1
 
 
@@ -906,6 +906,64 @@ def test_compensation_only_removes_its_own_unbound_admission(tmp_path):
     # The exact evidence removes only its own row.
     assert store.discard_unbound("meval_legal", batch_id="batch_a", plan_digest="a" * 64) is True
     assert store.get("p1", "meval_legal") is None
+
+
+def test_ancestor_training_exposure_is_excluded_at_preview_not_only_in_the_worker(tmp_path):
+    """The preview and the execution gate use one ancestor-history semantics."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir,
+                        image_ids=("m0000", "m0001", "m0002"))["selection_ref"]
+    usage = TrainingMaterialUsage(task_path)
+    usage.ensure_schema_ready()
+    exposed = MaterialRepository(project_path).get("m0001")
+    usage.record_selected("p1", "a0", "train-ancestor", {"snapshot_id": "s-anc", "images": [{
+        "image_id": "m0001", "role": "train",
+        "content_sha256": exposed["content_sha256"]}]})
+    usage.record_execution("train-ancestor", first_batch=True)
+    usage.mark_coverage("p1", "a0", complete=True)
+
+    ancestry = {"ancestry": [{
+        "algorithm_id": "a0", "version_id": "v0", "task_id": "train-ancestor",
+        "snapshot_id": "s-anc", "evidence": "recorded_lineage", "content_proven": False,
+        "ancestry_proven": True}],
+        "unknown_parent_version_ids": [], "cycle_evidence": [], "complete": True,
+        "verified_parent_task_ids": ["train-ancestor"]}
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION),
+                       resolve_ancestry=lambda _pid, _aid, _ids: ancestry)
+    preview = _preview(service, reference)
+    assert preview["counts"]["excluded_historical_exposure"] == 1
+    assert preview["final_image_count"] == 2
+    assert preview["counts"]["legal_positive"] == 2
+    assert preview["ancestry_complete"] is True
+    assert preview["historical_independence"] == "verified_independent"
+
+    from platform_core.model_evaluation_service import read_plan
+    created = service.create("p1", "a1", _create_payload(reference, preview["preview_digest"]),
+                             operator="tester")
+    plan = read_plan(data_dir, created["plan_digest"])
+    assert [row["image_id"] for row in plan["images"]] == ["m0000", "m0002"]
+    assert plan["model_ancestry"]["complete"] is True
+    assert plan["model_ancestry"]["verified_parent_task_ids"] == ["train-ancestor"]
+    assert plan["qualification"]["ancestry_complete"] is True
+
+
+def test_unknown_ancestor_evidence_never_claims_verified_independence(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    unknown = {"ancestry": [], "unknown_parent_version_ids": ["a0:v0"],
+               "cycle_evidence": [], "complete": False, "verified_parent_task_ids": []}
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION),
+                       resolve_ancestry=lambda _pid, _aid, _ids: unknown)
+    preview = _preview(service, reference)
+    assert preview["ancestry_complete"] is False
+    assert preview["unknown_ancestor_count"] == 1
+    assert preview["historical_independence"] == "assumed_unseen"
+    from platform_core.model_evaluation_service import read_plan
+    created = service.create("p1", "a1", _create_payload(reference, preview["preview_digest"]),
+                             operator="tester")
+    plan = read_plan(data_dir, created["plan_digest"])
+    assert plan["historical_independence"] == "assumed_unseen"
+    assert plan["qualification"]["ancestry_complete"] is False
 
 
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):

@@ -9027,10 +9027,22 @@ def _model_evaluation_service():
         return inspect_pt_checkpoint(path)
 
     def resolve_ancestry(project_id: str, algorithm_id: str, version_ids):
-        # The existing lineage owner decides ancestry and reads the project's own
-        # algorithm catalog; this only supplies the project root.
+        # The existing lineage owner decides ancestry; the Task and snapshot owners
+        # prove (or refuse) the recorded parent evidence. Two non-empty ids are never
+        # accepted as proof on their own.
+        def task_lookup(_node_algorithm: str, task_id: str) -> str:
+            repository = shared_task_repository()
+            task = repository.get(task_id)
+            if task is not None:
+                return 'live' if str(task.project_id) == str(project_id) else 'foreign_project'
+            return 'archived' if repository.deleted_task_identity(task_id) else 'missing'
+
+        def snapshot_lookup(task_id: str):
+            return shared_task_artifacts().read_json(task_id, 'snapshot.json', default={}) or {}
+
         return resolve_verified_model_ancestry(
-            project_dir(project_id), algorithm_id, list(version_ids))
+            project_dir(project_id), algorithm_id, list(version_ids),
+            task_lookup=task_lookup, snapshot_lookup=snapshot_lookup)
 
     return ModelEvaluationService(ModelEvaluationDependencies(
         data_dir=lambda: DATA_DIR,

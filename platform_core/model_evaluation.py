@@ -161,6 +161,7 @@ def qualify_selection(
     project_id: str,
     algorithm_id: str,
     image_ids: Sequence[str],
+    ancestor_algorithm_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Server-side qualification of a frozen selection.
 
@@ -168,6 +169,10 @@ def qualify_selection(
     count by arithmetic on the response, because categories can overlap by nature
     (an exposed image can also lack formal ground truth). ``eligible_image_ids`` is
     the only authoritative answer.
+
+    ``ancestor_algorithm_ids`` applies the same permanent exclusion through proven
+    ancestor algorithms: material those ancestors trained or validated on can never
+    be an independent benchmark for the derived model either.
     """
     ordered = [str(value).strip() for value in image_ids]
     unique = list(dict.fromkeys(value for value in ordered if value))
@@ -176,16 +181,31 @@ def qualify_selection(
     rows = materials.get_many(unique)
     by_id = {str(row.get("id")): row for row in rows}
     missing = [value for value in unique if value not in by_id]
+    present = [value for value in unique if value in by_id]
 
     history = usage.query_filter(
         project_id, algorithm_id,
-        [by_id[value] for value in unique if value in by_id],
+        [by_id[value] for value in present],
         role="test",
     )
     history_by_id = history.get("by_image_id") or {}
 
+    # Ancestor algorithms are queried with the same owner and the same frozen pixel
+    # identities; known exposure there is permanent exclusion for this cohort too.
+    ancestor_exposed: set[str] = set()
+    ancestor_history_incomplete: list[str] = []
+    for ancestor_id in dict.fromkeys(
+            str(value) for value in ancestor_algorithm_ids if str(value or "").strip()):
+        if ancestor_id == str(algorithm_id):
+            continue
+        observed = usage.query_filter(
+            project_id, ancestor_id, [by_id[value] for value in present], role="test",
+        )
+        ancestor_exposed.update(str(value) for value in observed.get("excluded_image_ids") or [])
+        if str(observed.get("coverage") or "") != "complete":
+            ancestor_history_incomplete.append(ancestor_id)
+
     annotation_records: dict[str, Mapping[str, Any]] = {}
-    present = [value for value in unique if value in by_id]
     for start in range(0, len(present), 500):
         annotation_records.update(annotations.get_many(present[start:start + 500]) or {})
 
@@ -197,7 +217,7 @@ def qualify_selection(
     for image_id in present:
         state = str((annotation_records.get(image_id) or {}).get("annotation_state") or "").strip()
         item = history_by_id.get(image_id) or {}
-        if item.get("excluded") or item.get("benchmark_protected"):
+        if item.get("excluded") or item.get("benchmark_protected") or image_id in ancestor_exposed:
             exposed.append(image_id)
             continue
         if not item.get("history_scope_complete", False) or item.get("state") == "unknown":
@@ -210,7 +230,9 @@ def qualify_selection(
             unqualified.append(image_id)
 
     eligible = positives + negatives
-    level = VERIFIED_INDEPENDENT if not unknown_history else ASSUMED_UNSEEN
+    level = (VERIFIED_INDEPENDENT
+             if not unknown_history and not ancestor_history_incomplete
+             else ASSUMED_UNSEEN)
     return {
         "selected_count": len(ordered),
         "unique_count": len(unique),
@@ -221,6 +243,8 @@ def qualify_selection(
         "historically_exposed_image_ids": exposed[:500],
         "unqualified_image_ids": unqualified[:500],
         "unknown_history_image_ids": unknown_history[:500],
+        "ancestor_exposed_image_ids": sorted(ancestor_exposed)[:500],
+        "ancestor_history_incomplete_algorithm_ids": ancestor_history_incomplete,
         "final_count": len(eligible),
         "historical_independence": level,
         "history_coverage": str(history.get("coverage") or "unknown"),
@@ -395,6 +419,9 @@ def freeze_plan(
             key: qualification.get(key) for key in (
                 "counts", "historical_independence", "history_coverage",
                 "historically_exposed_image_ids", "unqualified_image_ids", "unknown_history_image_ids",
+                # Ancestor-history evidence is part of the frozen benchmark identity.
+                "ancestor_exposed_image_ids", "ancestor_history_incomplete_algorithm_ids",
+                "ancestry_complete", "ancestry_unknown", "ancestry_cycles", "ancestry_downgraded",
             )
         },
     }

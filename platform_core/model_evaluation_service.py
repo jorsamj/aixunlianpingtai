@@ -425,21 +425,38 @@ class ModelEvaluationService:
         return dict(value or {})
 
     def _qualification(self, project_id: str, algorithm_id: str, reference: str,
-                       version_ids: Sequence[str] = ()) -> dict[str, Any]:
+                       version_ids: Sequence[str] = (),
+                       ancestry: Mapping[str, Any] | None = None) -> dict[str, Any]:
         image_ids = self._frozen_selection(project_id, algorithm_id, reference, version_ids)
         if not image_ids:
             raise _conflict("EVALUATION_SET_EMPTY", "冻结评测集为空")
         if len(image_ids) > MAX_EVALUATION_IMAGES:
             raise _conflict("EVALUATION_SET_TOO_LARGE", f"单次评测最多 {MAX_EVALUATION_IMAGES} 张素材")
-        project_path = self.dependencies.project_dir(project_id)
-        return qualify_selection(
+        ancestor_algorithms = sorted({
+            str(row.get("algorithm_id") or "")
+            for row in (ancestry or {}).get("ancestry") or []
+            if isinstance(row, Mapping) and str(row.get("algorithm_id") or "")
+        })
+        qualification = qualify_selection(
             materials=self.dependencies.material_repository(project_id),
             annotations=self.dependencies.annotation_repository(project_id),
             usage=self.dependencies.usage_index(),
             project_id=project_id,
             algorithm_id=algorithm_id,
             image_ids=image_ids,
+            ancestor_algorithm_ids=ancestor_algorithms,
         )
+        if ancestry is not None:
+            # Unknown or cyclic ancestor evidence can never be verified independence.
+            complete = bool(ancestry.get("complete"))
+            qualification["ancestry_complete"] = complete
+            qualification["ancestry_unknown"] = list(
+                ancestry.get("unknown_parent_version_ids") or [])
+            qualification["ancestry_cycles"] = list(ancestry.get("cycle_evidence") or [])
+            if not complete and qualification.get("historical_independence") == "verified_independent":
+                qualification["historical_independence"] = "assumed_unseen"
+                qualification["ancestry_downgraded"] = True
+        return qualification
 
     def preview_eligibility(self, project_id: str, algorithm_id: str,
                             version_ids: Sequence[str], reference: str, *,
@@ -450,13 +467,14 @@ class ModelEvaluationService:
         algorithm = self._algorithm(project_id, algorithm_id)
         versions = self._eligible_versions(algorithm, version_ids)
         params = normalize_params(protocol, operating_conf, iou_thresholds)
+        ancestry = self._ancestry(project_id, algorithm_id, [str(row.get("id")) for row in versions])
         qualification = self._qualification(
             project_id, algorithm_id, reference, [str(row.get("id")) for row in versions],
+            ancestry=ancestry,
         )
         ground_truth_codes: list[str] = []
         preview_digest = ""
         plan: dict[str, Any] | None = None
-        ancestry = self._ancestry(project_id, algorithm_id, [str(row.get("id")) for row in versions])
         if qualification["final_count"]:
             # One qualification, one plan: the preview digest is the digest of the
             # very plan that a formal create would freeze, so the numbers the user
@@ -694,9 +712,11 @@ class ModelEvaluationService:
                 return self._replay_batch(project_id, algorithm_id, batch_id, existing_batch, now)
         algorithm = self._algorithm(project_id, algorithm_id)
         versions = self._eligible_versions(algorithm, list(payload.version_ids))
+        ancestry = self._ancestry(project_id, algorithm_id, [str(row.get("id")) for row in versions])
         qualification = self._qualification(
             project_id, algorithm_id, reference,
             [str(row.get("id")) for row in versions],
+            ancestry=ancestry,
         )
         if not qualification["final_count"]:
             raise _conflict(
@@ -719,8 +739,7 @@ class ModelEvaluationService:
             annotations=self.dependencies.annotation_repository(project_id),
             materials=self.dependencies.material_repository(project_id),
             created_at=now,
-            ancestry=self._ancestry(project_id, algorithm_id,
-                                    [str(row.get("id")) for row in versions]),
+            ancestry=ancestry,
         )
         # The user confirms one exact scope. Recompute it from the facts that are
         # true right now and refuse a stale confirmation: same count but different

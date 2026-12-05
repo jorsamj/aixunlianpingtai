@@ -610,20 +610,25 @@ def _verified_weight_parents(project, base_selection, *, catalog=None):
     return sorted(set(matches)), selected_sha
 
 
-def resolve_verified_model_ancestry(project, algorithm_id, version_ids, *, catalog=None):
+def resolve_verified_model_ancestry(project, algorithm_id, version_ids, *, catalog=None,
+                                    task_lookup=None, snapshot_lookup=None):
     """Read-only recursive provenance of the given model versions.
 
     One authority for the independent-evaluation gate and the confirmation digest:
-    the existing algorithm catalog and the existing training lineage fields decide
-    ancestry, never a name, model family or remote URL.
+    the existing algorithm catalog, the existing training lineage fields and the
+    existing Task/snapshot evidence decide ancestry; never a name, family or URL.
 
     A node is *proven* only when
     * its checkpoint content is byte-identical to a verified platform version
       (``_verified_weight_parents``), or
-    * the frozen training lineage names a task and snapshot identity that exist.
+    * its frozen training lineage names a Task and snapshot that can actually be
+      verified through the injected owners: the Task must exist (or have a legitimate
+      tombstone) in this project and the frozen snapshot artifact must still match
+      the recorded snapshot identity.
 
-    Missing parents, lineage without a frozen task/snapshot identity, and cycles are
-    reported as unknown: unknown history is never treated as unused.
+    Two non-empty strings are not evidence. Missing parents, unverifiable lineage and
+    real cycles are reported as unknown; a shared ancestor reached by several paths
+    is one node, not a cycle.
     """
     from .algorithms import list_algorithms
 
@@ -635,96 +640,145 @@ def resolve_verified_model_ancestry(project, algorithm_id, version_ids, *, catal
         return next((row for row in origin.get('versions') or []
                      if str(row.get('id') or '') == str(node_version)), None)
 
-    nodes: list[dict[str, object]] = []
+    def lineage_evidence(node_algorithm: str, version, task_id: str, snapshot_id: str) -> tuple[bool, str]:
+        """True only when the Task and its frozen snapshot can be verified.
+
+        The task/snapshot owners are optional so the function stays usable without
+        them; without them a recorded lineage is *unproven*, never assumed good.
+        """
+        if not task_id or not snapshot_id:
+            return False, 'lineage_incomplete'
+        if task_lookup is not None:
+            try:
+                state = task_lookup(str(node_algorithm), str(task_id))
+            except (OSError, ValueError, KeyError):
+                return False, 'lineage_unverifiable'
+            if state not in {'live', 'archived'}:
+                return False, f'lineage_task_{state or "missing"}'
+        if snapshot_lookup is not None:
+            try:
+                frozen = snapshot_lookup(str(task_id))
+            except (OSError, ValueError, KeyError):
+                return False, 'lineage_unverifiable'
+            if str((frozen or {}).get('snapshot_id') or '') != str(snapshot_id):
+                return False, 'lineage_snapshot_mismatch'
+        if version is not None and version.get('artifact_verified') is False:
+            return False, 'lineage_unverified_artifact'
+        return True, ''
+
+    nodes: dict[tuple[str, str], dict[str, object]] = {}
     unknown: list[str] = []
     cycles: list[str] = []
-    visited: set[tuple[str, str]] = set()
-    queue: list[tuple[str, str, str, bool]] = []
+    completed: set[tuple[str, str]] = set()
     # An evaluated model is not its own ancestor: a content match against its own
     # stored file must never enter the chain.
     targets = {(str(algorithm_id), str(version_id)) for version_id in version_ids}
 
-    def enqueue(node_algorithm: str, node_version: str, evidence: str, content_proven: bool):
+    def roots_for(node_algorithm: str, version, *, content_check: bool) -> list[tuple[str, str, str, bool]]:
+        children: list[tuple[str, str, str, bool]] = []
+        if version is None:
+            return children
+        if content_check:
+            # Content identity proves the *immediate* parent of an evaluated model.
+            # Deeper nodes use their recorded lineage only: a sibling copy of the same
+            # weights is not an ancestor of the parent.
+            version_path = str(version.get('stored_path') or version.get('pretrained_model_path') or '')
+            if version_path:
+                matches, _digest = _verified_weight_parents(
+                    str(project), {'base_model_path': version_path}, catalog=resolved)
+                children.extend((parent_algorithm, parent_version, 'verified_weight_match', True)
+                                for parent_algorithm, parent_version in matches)
+        lineage = version.get('training_lineage') or {}
+        base_version = str((lineage.get('base') or {}).get('version_id') or '')
+        if base_version:
+            children.append((node_algorithm, base_version, 'recorded_lineage', False))
+        for inherited in lineage.get('model_ancestry') or []:
+            if not isinstance(inherited, dict):
+                unknown.append(f'{node_algorithm}:invalid_lineage')
+                continue
+            children.append((str(inherited.get('algorithm_id') or ''),
+                             str(inherited.get('version_id') or ''), 'recorded_lineage', False))
+        return children
+
+    def walk(node_algorithm: str, node_version: str, evidence: str, content_proven: bool,
+             path: set[tuple[str, str]]) -> None:
         key = (str(node_algorithm), str(node_version))
         if not key[0] or not key[1]:
             unknown.append(f'{node_algorithm}:{node_version}')
+            return
+        if key in path:
+            # A real recursive cycle: the same node on the current path.
+            cycles.append(f'{key[0]}:{key[1]}')
             return
         if key in targets:
             # A content match against the model's own file is not an ancestor; a
             # recorded lineage edge back into the evaluated set is a real cycle.
             if evidence != 'verified_weight_match':
-                cycles.append(f'{node_algorithm}:{node_version}')
+                cycles.append(f'{key[0]}:{key[1]}')
             return
-        queue.append((key[0], key[1], evidence, content_proven))
+        if key in completed:
+            # A shared ancestor reached again by another legitimate path: merge, never
+            # report it as a cycle.
+            previous = nodes.get(key) or {}
+            nodes[key] = {
+                **previous,
+                'content_proven': bool(previous.get('content_proven')) or bool(content_proven),
+                'evidence': (previous.get('evidence') if previous.get('content_proven')
+                             else ('verified_weight_match' if content_proven else previous.get('evidence'))),
+            }
+            return
+        if len(completed) >= 100:
+            unknown.append('ancestry_exceeds_safety_bound')
+            return
+        version = version_of(key[0], key[1])
+        if version is None:
+            unknown.append(f'{key[0]}:{key[1]}')
+            return
+        lineage = version.get('training_lineage') or {}
+        task_id = str(version.get('training_job_id') or version.get('task_id')
+                      or lineage.get('task_id') or '')
+        snapshot_id = str(version.get('snapshot_id') or lineage.get('snapshot_id') or '')
+        if content_proven:
+            proven, reason = True, ''
+        else:
+            proven, reason = lineage_evidence(key[0], version, task_id, snapshot_id)
+        nodes[key] = {
+            'algorithm_id': key[0],
+            'version_id': key[1],
+            'task_id': task_id,
+            'snapshot_id': snapshot_id,
+            'evidence': 'verified_weight_match' if content_proven else 'recorded_lineage',
+            'content_proven': bool(content_proven),
+            'ancestry_proven': proven,
+            'evidence_issue': reason,
+        }
+        if not proven:
+            unknown.append(f'{key[0]}:{key[1]}')
+        path.add(key)
+        for child_algorithm, child_version, child_evidence, child_proven in roots_for(key[0], version, content_check=False):
+            walk(child_algorithm, child_version, child_evidence, child_proven, path)
+        path.discard(key)
+        completed.add(key)
 
     for version_id in version_ids:
         target = version_of(algorithm_id, version_id)
         if target is None:
             unknown.append(f'{algorithm_id}:{version_id}')
             continue
-        version_path = str(target.get('stored_path') or target.get('pretrained_model_path') or '')
-        if version_path:
-            matches, _digest = _verified_weight_parents(
-                str(project), {'base_model_path': version_path}, catalog=resolved)
-            for parent_algorithm, parent_version in matches:
-                enqueue(parent_algorithm, parent_version, 'verified_weight_match', True)
-        lineage = target.get('training_lineage') or {}
-        base_version = str((lineage.get('base') or {}).get('version_id') or '')
-        if base_version:
-            enqueue(algorithm_id, base_version, 'recorded_lineage', False)
-        for inherited in lineage.get('model_ancestry') or []:
-            if not isinstance(inherited, dict):
-                unknown.append(f'{algorithm_id}:invalid_lineage')
-                continue
-            enqueue(str(inherited.get('algorithm_id') or ''),
-                    str(inherited.get('version_id') or ''), 'recorded_lineage', False)
+        for child_algorithm, child_version, child_evidence, child_proven in roots_for(
+                algorithm_id, target, content_check=True):
+            walk(child_algorithm, child_version, child_evidence, child_proven, set())
 
-    while queue:
-        node_algorithm, node_version, evidence, content_proven = queue.pop(0)
-        key = (node_algorithm, node_version)
-        if key in visited:
-            cycles.append(f'{node_algorithm}:{node_version}')
-            continue
-        if len(visited) >= 100:
-            cycles.append('ancestry_exceeds_safety_bound')
-            break
-        visited.add(key)
-        version = version_of(node_algorithm, node_version)
-        if version is None:
-            unknown.append(f'{node_algorithm}:{node_version}')
-            continue
-        lineage = version.get('training_lineage') or {}
-        task_id = str(version.get('training_job_id') or version.get('task_id')
-                      or lineage.get('task_id') or '')
-        snapshot_id = str(version.get('snapshot_id') or lineage.get('snapshot_id') or '')
-        proven = content_proven or bool(task_id and snapshot_id)
-        nodes.append({
-            'algorithm_id': node_algorithm,
-            'version_id': node_version,
-            'task_id': task_id,
-            'snapshot_id': snapshot_id,
-            'evidence': evidence if content_proven else 'recorded_lineage',
-            'content_proven': bool(content_proven),
-            'ancestry_proven': proven,
-        })
-        if not proven:
-            unknown.append(f'{node_algorithm}:{node_version}')
-        base_version = str((lineage.get('base') or {}).get('version_id') or '')
-        if base_version:
-            enqueue(node_algorithm, base_version, 'recorded_lineage', False)
-        for inherited in lineage.get('model_ancestry') or []:
-            if not isinstance(inherited, dict):
-                unknown.append(f'{node_algorithm}:invalid_lineage')
-                continue
-            enqueue(str(inherited.get('algorithm_id') or ''),
-                    str(inherited.get('version_id') or ''), 'recorded_lineage', False)
-
-    nodes.sort(key=lambda row: (str(row['algorithm_id']), str(row['version_id'])))
+    ordered = sorted(nodes.values(), key=lambda row: (str(row['algorithm_id']), str(row['version_id'])))
     return {
-        'ancestry': nodes,
+        'ancestry': ordered,
         'unknown_parent_version_ids': sorted(set(unknown)),
         'cycle_evidence': sorted(set(cycles)),
         'complete': not unknown and not cycles,
+        'verified_parent_task_ids': sorted({
+            str(row['task_id']) for row in ordered
+            if row.get('ancestry_proven') and str(row.get('task_id') or '')
+        }),
     }
 
 
