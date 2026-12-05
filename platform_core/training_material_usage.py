@@ -610,6 +610,124 @@ def _verified_weight_parents(project, base_selection, *, catalog=None):
     return sorted(set(matches)), selected_sha
 
 
+def resolve_verified_model_ancestry(project, algorithm_id, version_ids, *, catalog=None):
+    """Read-only recursive provenance of the given model versions.
+
+    One authority for the independent-evaluation gate and the confirmation digest:
+    the existing algorithm catalog and the existing training lineage fields decide
+    ancestry, never a name, model family or remote URL.
+
+    A node is *proven* only when
+    * its checkpoint content is byte-identical to a verified platform version
+      (``_verified_weight_parents``), or
+    * the frozen training lineage names a task and snapshot identity that exist.
+
+    Missing parents, lineage without a frozen task/snapshot identity, and cycles are
+    reported as unknown: unknown history is never treated as unused.
+    """
+    from .algorithms import list_algorithms
+
+    resolved = catalog if catalog is not None else list_algorithms(Path(project) / 'algorithms.json')
+    catalog_by_id = {str(row.get('id') or ''): row for row in resolved or [] if isinstance(row, dict)}
+
+    def version_of(node_algorithm: str, node_version: str):
+        origin = catalog_by_id.get(str(node_algorithm)) or {}
+        return next((row for row in origin.get('versions') or []
+                     if str(row.get('id') or '') == str(node_version)), None)
+
+    nodes: list[dict[str, object]] = []
+    unknown: list[str] = []
+    cycles: list[str] = []
+    visited: set[tuple[str, str]] = set()
+    queue: list[tuple[str, str, str, bool]] = []
+    # An evaluated model is not its own ancestor: a content match against its own
+    # stored file must never enter the chain.
+    targets = {(str(algorithm_id), str(version_id)) for version_id in version_ids}
+
+    def enqueue(node_algorithm: str, node_version: str, evidence: str, content_proven: bool):
+        key = (str(node_algorithm), str(node_version))
+        if not key[0] or not key[1]:
+            unknown.append(f'{node_algorithm}:{node_version}')
+            return
+        if key in targets:
+            # A content match against the model's own file is not an ancestor; a
+            # recorded lineage edge back into the evaluated set is a real cycle.
+            if evidence != 'verified_weight_match':
+                cycles.append(f'{node_algorithm}:{node_version}')
+            return
+        queue.append((key[0], key[1], evidence, content_proven))
+
+    for version_id in version_ids:
+        target = version_of(algorithm_id, version_id)
+        if target is None:
+            unknown.append(f'{algorithm_id}:{version_id}')
+            continue
+        version_path = str(target.get('stored_path') or target.get('pretrained_model_path') or '')
+        if version_path:
+            matches, _digest = _verified_weight_parents(
+                str(project), {'base_model_path': version_path}, catalog=resolved)
+            for parent_algorithm, parent_version in matches:
+                enqueue(parent_algorithm, parent_version, 'verified_weight_match', True)
+        lineage = target.get('training_lineage') or {}
+        base_version = str((lineage.get('base') or {}).get('version_id') or '')
+        if base_version:
+            enqueue(algorithm_id, base_version, 'recorded_lineage', False)
+        for inherited in lineage.get('model_ancestry') or []:
+            if not isinstance(inherited, dict):
+                unknown.append(f'{algorithm_id}:invalid_lineage')
+                continue
+            enqueue(str(inherited.get('algorithm_id') or ''),
+                    str(inherited.get('version_id') or ''), 'recorded_lineage', False)
+
+    while queue:
+        node_algorithm, node_version, evidence, content_proven = queue.pop(0)
+        key = (node_algorithm, node_version)
+        if key in visited:
+            cycles.append(f'{node_algorithm}:{node_version}')
+            continue
+        if len(visited) >= 100:
+            cycles.append('ancestry_exceeds_safety_bound')
+            break
+        visited.add(key)
+        version = version_of(node_algorithm, node_version)
+        if version is None:
+            unknown.append(f'{node_algorithm}:{node_version}')
+            continue
+        lineage = version.get('training_lineage') or {}
+        task_id = str(version.get('training_job_id') or version.get('task_id')
+                      or lineage.get('task_id') or '')
+        snapshot_id = str(version.get('snapshot_id') or lineage.get('snapshot_id') or '')
+        proven = content_proven or bool(task_id and snapshot_id)
+        nodes.append({
+            'algorithm_id': node_algorithm,
+            'version_id': node_version,
+            'task_id': task_id,
+            'snapshot_id': snapshot_id,
+            'evidence': evidence if content_proven else 'recorded_lineage',
+            'content_proven': bool(content_proven),
+            'ancestry_proven': proven,
+        })
+        if not proven:
+            unknown.append(f'{node_algorithm}:{node_version}')
+        base_version = str((lineage.get('base') or {}).get('version_id') or '')
+        if base_version:
+            enqueue(node_algorithm, base_version, 'recorded_lineage', False)
+        for inherited in lineage.get('model_ancestry') or []:
+            if not isinstance(inherited, dict):
+                unknown.append(f'{node_algorithm}:invalid_lineage')
+                continue
+            enqueue(str(inherited.get('algorithm_id') or ''),
+                    str(inherited.get('version_id') or ''), 'recorded_lineage', False)
+
+    nodes.sort(key=lambda row: (str(row['algorithm_id']), str(row['version_id'])))
+    return {
+        'ancestry': nodes,
+        'unknown_parent_version_ids': sorted(set(unknown)),
+        'cycle_evidence': sorted(set(cycles)),
+        'complete': not unknown and not cycles,
+    }
+
+
 def assert_formal_test_independence(index, snapshot, project_id, algorithm_id, *,
                                     parent_task_ids=(), benchmark_reuse=False, admission=None):
     """Mandatory late fence before publishing any independent-Test scores.

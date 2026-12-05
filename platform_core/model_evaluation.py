@@ -273,6 +273,7 @@ def freeze_plan(
     annotations,
     materials,
     created_at: str,
+    ancestry: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Freeze one cohort and every version identity that will be evaluated.
 
@@ -386,6 +387,10 @@ def freeze_plan(
         "images": truth,
         "benchmark_scope": scope,
         "historical_independence": str(qualification.get("historical_independence") or ASSUMED_UNSEEN),
+        # Real recursive provenance of the evaluated models. It is part of the
+        # confirmation identity: new ancestor evidence must force a new confirmation.
+        "model_ancestry": dict(ancestry or {"ancestry": [], "unknown_parent_version_ids": [],
+                                            "cycle_evidence": [], "complete": False}),
         "qualification": {
             key: qualification.get(key) for key in (
                 "counts", "historical_independence", "history_coverage",
@@ -404,7 +409,7 @@ CONFIRMATION_CONTRACT = "model-evaluation-confirmation-v1"
 _CONFIRMATION_FIELDS = (
     "project_id", "algorithm_id", "selection_ref", "selection_digest",
     "ground_truth_codes", "label_schema", "protocol", "versions", "images",
-    "benchmark_scope", "historical_independence", "qualification",
+    "benchmark_scope", "historical_independence", "qualification", "model_ancestry",
 )
 
 
@@ -419,6 +424,21 @@ def confirmation_digest(plan: Mapping[str, Any]) -> str:
     """
     return canonical_digest({"contract": CONFIRMATION_CONTRACT,
                              **{key: plan.get(key) for key in _CONFIRMATION_FIELDS}})
+
+
+def report_content_digest(truth: Mapping[str, Any]) -> str:
+    """Stable identity of one published evaluation report.
+
+    Covers the report's real content and its execution identity, but not timing:
+    re-publishing the same result twice cannot silently change the evidence, and a
+    recovery read can prove the persisted document is still the one that was
+    published.
+    """
+    return canonical_digest({key: truth.get(key) for key in (
+        "evaluation_id", "task_id", "plan_digest", "model_sha256", "benchmark_scope",
+        "metrics", "per_class", "error_samples", "confidence_curves", "confusion_matrix",
+        "execution_generation", "historical_independence", "image_count",
+    )})
 
 
 def plan_evaluation_identity(plan: Mapping[str, Any], version: Mapping[str, Any]) -> dict[str, Any]:

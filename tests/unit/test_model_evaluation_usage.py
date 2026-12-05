@@ -98,6 +98,9 @@ def _deps(tmp_path, *, materials, annotations, algorithm, usage, tasks, artifact
         authorize_project=lambda _pid: None,
         now=utc_now,
         inspect_labels=lambda _path: {"labels": list(LABELS)},
+        resolve_ancestry=lambda _pid, _aid, _ids: {"ancestry": [],
+                                                   "unknown_parent_version_ids": [],
+                                                   "cycle_evidence": [], "complete": True},
     )
 
 

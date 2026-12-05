@@ -67,45 +67,13 @@ class ModelEvaluationHandler:
 
         return TrainingMaterialUsage(self.data_dir / "task_runtime" / "tasks.sqlite3")
 
-    def _model_ancestry(self, plan: Mapping[str, Any], project_id: str,
-                        versions: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-        """Resolve the real provenance of every evaluated model.
-
-        A verified checkpoint that is byte-identical to a platform version is the only
-        accepted ancestry evidence; names, families and remote URLs are not. Versions
-        whose ancestry cannot be resolved are reported as unknown, which forbids a
-        `verified_independent` result for the cohort.
-        """
-        from .training_material_usage import _verified_weight_parents
-
-        project_dir = self.data_dir / "projects" / project_id
-        ancestry: list[dict[str, Any]] = []
-        unresolved: list[str] = []
-        for version in versions:
-            path = str(version.get("model_path") or "")
-            version_id = str(version.get("version_id") or "")
-            matches, digest = ([], "")
-            if path:
-                try:
-                    matches, digest = _verified_weight_parents(
-                        str(project_dir), {"base_model_path": path},
-                    )
-                except (OSError, ValueError):
-                    matches, digest = ([], "")
-            rows = [{"algorithm_id": str(algorithm_id), "version_id": str(parent_id),
-                     "checkpoint_sha256": str(digest)}
-                    for algorithm_id, parent_id in matches]
-            ancestry.extend(rows)
-            if not rows:
-                unresolved.append(version_id)
-        return ancestry, unresolved
-
     def _formal_independence_gate(self, plan: Mapping[str, Any], project_id: str) -> dict[str, Any]:
         """The late historical fence that must pass before publishing scores.
 
         This reuses the formal Test independence contract with the frozen pixel
-        identities, adds the evaluated models' real provenance, and refuses to claim
-        verified independence when any ancestry or parent task identity is unknown.
+        identities, the *frozen* recursive ancestry of the evaluated models, and the
+        real usage-index health. It refuses to claim verified independence when any
+        ancestor identity, parent task identity or index health is unknown.
         """
         from .training_material_usage import assert_formal_test_independence
 
@@ -118,13 +86,15 @@ class ModelEvaluationHandler:
             "images": [{"image_id": str(row["image_id"]), "role": "test",
                         "content_sha256": str(row["content_sha256"])} for row in images],
         }
-        versions = list(plan.get("versions") or [])
-        ancestry, unresolved = self._model_ancestry(plan, project_id, versions)
         algorithm_id = str(plan.get("algorithm_id") or "")
         usage = self._usage_owner()
+        frozen_ancestry = dict(plan.get("model_ancestry") or {})
+        ancestry = [dict(row) for row in frozen_ancestry.get("ancestry") or []]
+        unresolved = [str(value) for value in frozen_ancestry.get("unknown_parent_version_ids") or []]
+        cycles = [str(value) for value in frozen_ancestry.get("cycle_evidence") or []]
         # A proven ancestor algorithm that trained on this material also exposes it.
-        for ancestor_algorithm in sorted({row["algorithm_id"] for row in ancestry
-                                          if row["algorithm_id"] and row["algorithm_id"] != algorithm_id}):
+        for ancestor_algorithm in sorted({str(row.get("algorithm_id") or "") for row in ancestry
+                                          if row.get("algorithm_id") and str(row.get("algorithm_id")) != algorithm_id}):
             observed = usage.query_filter(project_id, ancestor_algorithm, rows, role="test")
             exposed = sorted(observed.get("excluded_image_ids") or [])
             if exposed:
@@ -132,12 +102,15 @@ class ModelEvaluationHandler:
                     "TRAINING_TEST_HISTORY_EXPOSURE: 评测素材已被模型祖先算法训练使用: "
                     + ",".join(exposed[:5])
                 )
+        # The index health comes from the real query, never from an assumed value.
+        probe = usage.query_filter(project_id, algorithm_id, rows, role="test")
+        index_health = str(probe.get("index_health") or "unknown")
         declared = str(plan.get("historical_independence") or "assumed_unseen")
         admission = {
             "revision": "evaluation",
             "schema_version": 2,
             "history_policy_version": "assumed_unseen_v1",
-            "index_health": "healthy",
+            "index_health": index_health,
             "historical_independence": declared,
             "parent_task_ids": [],
             "model_ancestry": ancestry,
@@ -146,32 +119,36 @@ class ModelEvaluationHandler:
         gate = assert_formal_test_independence(
             usage, snapshot, project_id, algorithm_id, parent_task_ids=(), admission=admission,
         )
-        # Verified independence requires a fully proven ancestry *and* a verified plan.
+        # Verified independence requires a fully proven, acyclic ancestry with real
+        # ancestor evidence *and* a verified plan; everything else stays unproven.
+        ancestry_proven = (bool(ancestry) and not unresolved and not cycles
+                           and all(row.get("ancestry_proven") for row in ancestry))
         independence = (
             "verified_independent"
             if declared == "verified_independent"
             and gate.get("historical_independence") == "verified_independent"
-            and not unresolved
-            and bool(ancestry)
+            and ancestry_proven
             else "assumed_unseen"
         )
         return {**gate, "historical_independence": independence,
-                "model_ancestry": ancestry, "unknown_parent_version_ids": unresolved}
+                "model_ancestry": ancestry, "unknown_parent_version_ids": unresolved,
+                "ancestry_cycle_evidence": cycles, "index_health": index_health,
+                "ancestry_complete": ancestry_proven}
 
     def _assert_still_qualified(self, plan: Mapping[str, Any], project_id: str) -> None:
         """Re-check history eligibility right before the real evaluation runs.
 
         A training run admitted after the evaluation was frozen may have exposed the
-        same material to this algorithm; scoring it anyway would publish an
-        evaluation that the permanent anti-leakage rule forbids.
+        same material to this algorithm *or to a proven ancestor algorithm*; scoring
+        it anyway would publish an evaluation that the permanent anti-leakage rule
+        forbids.
         """
         images = list(plan.get("images") or [])
         rows = [{"id": str(row["image_id"]), "content_sha256": str(row["content_sha256"])}
                 for row in images]
         usage = self._usage_owner()
-        current = usage.query_filter(
-            project_id, str(plan.get("algorithm_id") or ""), rows, role="test",
-        )
+        algorithm_id = str(plan.get("algorithm_id") or "")
+        current = usage.query_filter(project_id, algorithm_id, rows, role="test")
         by_id = current.get("by_image_id") or {}
         exposed = [str(row["image_id"]) for row in images
                    if (by_id.get(str(row["image_id"])) or {}).get("excluded")]
@@ -179,6 +156,17 @@ class ModelEvaluationHandler:
             raise ValueError(
                 "评测素材在冻结后已被该算法训练暴露，不能出具正式评测：" + ",".join(exposed[:5])
             )
+        blind_ids = {str(row["image_id"]) for row in images} - set(
+            str(row["image_id"]) for row in images if (by_id.get(str(row["image_id"])) or {}).get("excluded"))
+        for ancestor_algorithm in sorted({str(row.get("algorithm_id") or "")
+                                          for row in (plan.get("model_ancestry") or {}).get("ancestry") or []
+                                          if row.get("algorithm_id") and str(row.get("algorithm_id")) != algorithm_id}):
+            observed = usage.query_filter(project_id, ancestor_algorithm, rows, role="test")
+            leaked = sorted(set(observed.get("excluded_image_ids") or []) & blind_ids)
+            if leaked:
+                raise ValueError(
+                    "评测素材在冻结后已被模型祖先算法训练暴露，不能出具正式评测：" + ",".join(leaked[:5])
+                )
 
     # -- collaborators ----------------------------------------------------
     @staticmethod
@@ -413,8 +401,15 @@ class ModelEvaluationHandler:
             # role observation: `test_observed=True` is the only flag that writes Test
             # evidence (first_batch/completed_epoch only cover train/validation).
             self._assert_still_qualified(plan, task.project_id)
+            from .training_material_usage import usage_owner
+            # The Test observation is written with the executing identity: the usage
+            # owner verifies task status, lease token, execution generation and lease
+            # expiry *inside the same write transaction*, so a stale generation, a lost
+            # lease, a cancelled task or a late worker cannot register exposure.
             self._usage_owner().record_execution(
-                task.task_id, test_observed=True, generation=int(task.attempt or 1),
+                task.task_id, test_observed=True, generation=int(
+                    getattr(context, "execution_generation", None) or task.attempt or 1),
+                owner=usage_owner(context),
             )
             context.heartbeat(progress=70, stage="evaluating", current_item="加载模型并执行盲测")
             names = {int(row["class_id"]): str(row["code"]) for row in class_identity.get("labels") or []}
@@ -450,10 +445,19 @@ class ModelEvaluationHandler:
                 "evaluation_id": evaluation_id,
                 "version_id": str(version.get("version_id")),
                 "algorithm_id": str(plan.get("algorithm_id")),
+                "project_id": str(task.project_id),
                 "evaluation_name": str(plan.get("evaluation_name") or ""),
                 "plan_digest": str(plan.get("plan_digest")),
+                "execution_generation": int(task.attempt or 1),
+                # The Task authority at publication time. A report is only final when
+                # the attempt that produced it owns the Task and reached SUCCEEDED.
+                "task_authority": {"task_id": task.task_id, "attempt": int(task.attempt or 1),
+                                   "status": "SUCCEEDED",
+                                   "worker_id": str(getattr(task, "worker_id", "") or "")},
                 "source": "independent_model_evaluation",
             })
+            from .model_evaluation import report_content_digest
+            truth["report_digest"] = report_content_digest(truth)
             ref = f"evaluation-attempt-{int(task.attempt or 1)}.json"
             context.artifacts.atomic_write_json(task.task_id, ref, truth)
             if not self._can_write(context):
@@ -501,10 +505,30 @@ class ModelEvaluationHandler:
         if record is None:
             raise ValueError("评测运行记录不存在")
         if record["status"] == "SUCCEEDED":
-            # A published result is only usable while its immutable evidence exists.
+            # A published result is only usable while its immutable evidence exists
+            # *and* still describes this evaluation, plan, model and benchmark.
             ref = str(record.get("result_ref") or "")
-            if not ref or not context.artifacts.artifact_path(task.task_id, ref).is_file():
+            if not ref:
                 raise ValueError("已成功评测的结果产物缺失，需要人工核对，不能重新出具")
+            if not context.artifacts.artifact_path(task.task_id, ref).is_file():
+                raise ValueError("已成功评测的结果产物缺失，需要人工核对，不能重新出具")
+            try:
+                published = context.artifacts.read_json(task.task_id, ref, default={}) or {}
+            except (OSError, ValueError) as error:
+                raise ValueError("已成功评测的结果产物无法读取，需要人工核对，不能重新出具") from error
+            from .model_evaluation import report_content_digest
+            checks = {
+                "evaluation": str(published.get("evaluation_id") or "") == evaluation_id,
+                "plan": str(published.get("plan_digest") or "") == str(record.get("plan_digest") or ""),
+                "model": str(published.get("model_sha256") or "") == str(record.get("model_sha256") or ""),
+                "benchmark": str((published.get("benchmark_scope") or {}).get("scope_id") or "")
+                == str(record.get("benchmark_scope_id") or ""),
+                "task": str(published.get("task_id") or "") == task.task_id,
+                "report": bool(published.get("report_digest"))
+                and str(published.get("report_digest")) == report_content_digest(published),
+            }
+            if not all(checks.values()):
+                raise ValueError("已成功评测的结果证据与持久记录不一致，需要人工核对，不能重新出具")
             return TaskStatus.SUCCEEDED, ref
         if record["status"] == "CANCELLED":
             return TaskStatus.CANCELLED, None

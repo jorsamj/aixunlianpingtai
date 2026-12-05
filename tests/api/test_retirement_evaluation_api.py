@@ -107,6 +107,9 @@ def _evaluation_client(tmp_path):
         authorize_project=authorize,
         now=utc_now,
         inspect_labels=lambda _path: {"labels": [{"class_id": 0, "code": "smoke"}]},
+        resolve_ancestry=lambda _pid, _aid, _ids: {"ancestry": [],
+                                                   "unknown_parent_version_ids": [],
+                                                   "cycle_evidence": [], "complete": True},
     ))
     return _client(create_model_evaluation_router(
         lambda: service, operator_from_request=lambda _request: "tester",
@@ -362,6 +365,9 @@ def test_formal_evaluation_admission_is_closed_by_default(tmp_path):
         material_repository=lambda _p: _Materials(), annotation_repository=lambda _p: _Annotations(),
         usage_index=lambda: _Usage(), authorize_project=lambda _p: None, now=utc_now,
         inspect_labels=lambda _path: {"labels": [{"class_id": 0, "code": "smoke"}]},
+        resolve_ancestry=lambda _pid, _aid, _ids: {"ancestry": [],
+                                                   "unknown_parent_version_ids": [],
+                                                   "cycle_evidence": [], "complete": True},
     ))
     client = _client(create_model_evaluation_router(
         lambda: service, operator_from_request=lambda _request: "tester",

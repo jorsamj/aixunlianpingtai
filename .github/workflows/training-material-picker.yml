@@ -227,6 +227,18 @@ jobs:
             exit 1
           fi
           grep -Fq 'EVALUATION_SELECTION_IDENTITY_INCOMPLETE' platform_core/model_evaluation_service.py
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          source = Path('platform_core/model_evaluation_tasks.py').read_text(encoding='utf-8')
+          # The Test observation must be written with the executing identity so the
+          # usage owner can fence stale generations inside its own transaction.
+          call = re.search(r'record_execution\((.*?)\n\s*\)', source, re.S)
+          if not call or 'owner=usage_owner(context)' not in call.group(1):
+              raise SystemExit('model evaluation Test exposure must carry its execution identity')
+          if 'index_health": "healthy' in source:
+              raise SystemExit('index health must come from the usage query, never be assumed')
+          PY
 
   real-chrome-picker:
     runs-on: ubuntu-24.04

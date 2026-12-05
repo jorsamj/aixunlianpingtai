@@ -9015,7 +9015,9 @@ def _model_evaluation_service():
     from platform_core.model_evaluation_service import ModelEvaluationDependencies, ModelEvaluationService
     from platform_core.model_evaluation_tasks import open_store
     from platform_core.pt_model_inspection import inspect_pt_checkpoint
-    from platform_core.training_material_usage import TrainingMaterialUsage
+    from platform_core.training_material_usage import (
+        TrainingMaterialUsage, resolve_verified_model_ancestry,
+    )
 
     catalog_service = _algorithm_catalog_service()
     from platform_core.task_runtime.models import utc_now as evaluation_clock
@@ -9023,6 +9025,12 @@ def _model_evaluation_service():
     def inspect_labels(path: str):
         # Existing isolated PT inspection owner: class identity only, no load here.
         return inspect_pt_checkpoint(path)
+
+    def resolve_ancestry(project_id: str, algorithm_id: str, version_ids):
+        # The existing lineage owner decides ancestry and reads the project's own
+        # algorithm catalog; this only supplies the project root.
+        return resolve_verified_model_ancestry(
+            project_dir(project_id), algorithm_id, list(version_ids))
 
     return ModelEvaluationService(ModelEvaluationDependencies(
         data_dir=lambda: DATA_DIR,
@@ -9037,6 +9045,7 @@ def _model_evaluation_service():
         authorize_project=lambda pid: _authorize_business_file_project(pid),
         now=evaluation_clock,
         inspect_labels=inspect_labels,
+        resolve_ancestry=resolve_ancestry,
     ))
 
 

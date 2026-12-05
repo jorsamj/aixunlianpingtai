@@ -21,6 +21,7 @@ from platform_core.model_evaluation import (
     freeze_plan,
     normalize_params,
     qualify_selection,
+    report_content_digest,
 )
 from platform_core.model_evaluation_service import (
     ModelEvaluationDependencies,
@@ -400,7 +401,8 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
     store.create({
         "evaluation_id": "meval_1", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
         "version_id": "v1", "evaluation_key": "k1", "plan_digest": plan["plan_digest"],
-        "model_sha256": "a" * 64, "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+        "model_sha256": versions[0]["model_sha256"],
+        "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
         "status": "QUEUED", "created_at": utc_now(),
     })
     artifacts = FakeArtifacts(tmp_path / "artifacts", payload)
@@ -428,8 +430,93 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
     assert truth["source"] == "independent_model_evaluation"
     assert truth["evaluation_id"] == "meval_1"
     assert truth["benchmark_scope"]["binding_level"] == "bundle_verified"
+    # The published report is bound to its own execution identity and content.
+    assert truth["report_digest"] == report_content_digest(truth)
+    assert truth["execution_generation"] == 1
+    assert truth["project_id"] == "p"
+    assert truth["task_authority"] == {
+        "task_id": Task.task_id, "attempt": 1, "status": "SUCCEEDED", "worker_id": "",
+    }
+    # Recovery proves the persisted evidence still describes this exact report.
+    assert handler.recover(FakeContext(Task(), artifacts, payload))[0] is TaskStatus.SUCCEEDED
+    tampered = {**truth, "metrics": {**truth["metrics"], "metrics/mAP50(B)": 0.0}}
+    artifacts.atomic_write_json(Task.task_id, "evaluation-attempt-1.json", tampered)
+    with pytest.raises(ValueError, match="不一致"):
+        handler.recover(FakeContext(Task(), artifacts, payload))
     # The evaluation never writes a version or a training report: only its own record.
     assert not (tmp_path / "algorithms.json").exists()
+
+
+def test_a_legacy_evaluation_task_without_a_plan_cannot_run(tmp_path):
+    """No second admission path: an existing MODEL_EVALUATION task still needs a plan."""
+    from platform_core.errors import PlatformError
+
+    class Task:
+        task_id = "legacy-meval"
+        project_id = "p"
+        kind = TaskKind.MODEL_EVALUATION
+        resource_key = "model.evaluation"
+        payload_ref = "payload.json"
+        attempt = 1
+
+    artifacts = FakeArtifacts(tmp_path / "artifacts", {"evaluation_id": "meval_legacy"})
+    handler = ModelEvaluationHandler(
+        tmp_path, materialize=lambda _row: None, predictor=lambda _path: (lambda _p: []),
+        usage=FakeUsage({}),
+    )
+    with pytest.raises((PlatformError, ValueError)):
+        handler.run(FakeContext(Task(), artifacts, {"evaluation_id": "meval_legacy"}))
+    assert not open_store(tmp_path).list("p")["items"]
+
+
+def test_the_evaluation_preview_binds_the_recursive_ancestry_evidence(tmp_path):
+    """Ancestor evidence is part of what the user confirms; it cannot drift silently."""
+    from platform_core.model_evaluation_service import (
+        ModelEvaluationDependencies, ModelEvaluationService,
+    )
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    selection = freeze_selection(tmp_path, context, ["m1"], request_id=str(uuid.uuid4()))
+    versions = [{"id": "v1", "version_name": "V1", "framework": "ultralytics",
+                 "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"}]
+    ancestry = {"ancestry": [{"algorithm_id": "a", "version_id": "v0", "task_id": "t0",
+                              "snapshot_id": "s0", "evidence": "recorded_lineage",
+                              "content_proven": False, "ancestry_proven": True}],
+                "unknown_parent_version_ids": [], "cycle_evidence": [], "complete": True}
+
+    def service(resolve_ancestry):
+        return ModelEvaluationService(ModelEvaluationDependencies(
+            data_dir=lambda: tmp_path,
+            project_dir=lambda _pid: tmp_path / "projects" / "p",
+            read_algorithm=lambda _pid, _aid: {"id": "a", "name": "A", "versions": versions},
+            task_repository=lambda: TaskRepository(tmp_path / "task_runtime" / "tasks.sqlite3"),
+            task_artifacts=lambda: ArtifactStore(tmp_path / "artifacts"),
+            store=lambda: open_store(tmp_path),
+            material_repository=lambda _pid: materials,
+            annotation_repository=lambda _pid: annotations,
+            usage_index=lambda: FakeUsage({}),
+            authorize_project=lambda _pid: None, now=utc_now,
+            inspect_labels=lambda _path: {"labels": list(MODEL_LABELS)},
+            resolve_ancestry=resolve_ancestry,
+        ))
+
+    bound = service(lambda _pid, _aid, _ids: ancestry).preview_eligibility(
+        "p", "a", ["v1"], selection["selection_ref"])
+    assert bound["ancestry_complete"] is True
+    assert bound["model_ancestry"]["ancestry"][0]["version_id"] == "v0"
+    unknown = service(lambda _pid, _aid, ids: {"ancestry": [],
+                                               "unknown_parent_version_ids": list(ids),
+                                               "cycle_evidence": [], "complete": False}
+                      ).preview_eligibility("p", "a", ["v1"], selection["selection_ref"])
+    # New/unknown ancestor evidence changes the confirmation digest.
+    assert unknown["preview_digest"] != bound["preview_digest"]
+    assert unknown["ancestry_complete"] is False
 
 
 def test_a_changed_source_aborts_the_run_instead_of_scoring_it(tmp_path):
@@ -501,6 +588,11 @@ def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selectio
         authorize_project=lambda _pid: None,
         now=utc_now,
         inspect_labels=inspect_labels or (lambda _path: {"labels": list(MODEL_LABELS)}),
+        # The real lineage owner is exercised in the API bridge test; these unit
+        # cases isolate the evaluation contracts with an explicit "no ancestors yet".
+        resolve_ancestry=lambda _pid, _aid, _ids: {"ancestry": [],
+                                                   "unknown_parent_version_ids": [],
+                                                   "cycle_evidence": [], "complete": True},
     )), tasks, store
 
 

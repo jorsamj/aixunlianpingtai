@@ -122,7 +122,8 @@ def _freeze(client, data_dir, *, image_ids=("m0000", "m0001"), versions=("v1",))
     return response.json()
 
 
-def _service(tmp_path, data_dir, project_path, task_path, algorithm, *, inspect_labels=None):
+def _service(tmp_path, data_dir, project_path, task_path, algorithm, *, inspect_labels=None,
+             resolve_ancestry=None):
     tasks = TaskRepository(task_path)
     artifacts = ArtifactStore(tmp_path / "artifacts")
     store = open_store(tmp_path / "eval")
@@ -140,6 +141,9 @@ def _service(tmp_path, data_dir, project_path, task_path, algorithm, *, inspect_
         now=utc_now,
         inspect_labels=inspect_labels
         or (lambda _path: {"labels": list(VERSION["label_schema"])}),
+        resolve_ancestry=resolve_ancestry
+        or (lambda _pid, _aid, ids: {"ancestry": [], "unknown_parent_version_ids": list(ids),
+                                     "cycle_evidence": [], "complete": False}),
     ))
 
 
@@ -594,6 +598,59 @@ def test_the_evaluation_task_is_readable_and_cancellable_through_the_unified_rou
     assert cancelled.status_code == 200, cancelled.text
     assert tasks.get(task_id).status.value != "QUEUED"
     assert cancelled.json()["status"] == tasks.get(task_id).status.value
+
+
+def test_the_reservation_commits_and_rolls_back_with_its_own_task(tmp_path):
+    """Two real connections: there is no claimable task without its reservation."""
+    from contextlib import closing
+
+    from platform_core.task_runtime import TaskKind, TaskRecord
+
+    task_path = tmp_path / "task_runtime" / "tasks.sqlite3"
+    task_path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(task_path).close()
+    tasks = TaskRepository(task_path)
+    usage = TrainingMaterialUsage(task_path)
+    # The admission hook never creates DDL inside the caller's transaction.
+    usage.ensure_schema_ready()
+    snapshot = {"snapshot_id": "s", "images": [
+        {"image_id": "m0000", "role": "test", "content_sha256": "a" * 64}]}
+    observed = {}
+
+    def commit_hook(connection):
+        # A separate connection must not see the reservation before COMMIT.
+        with closing(sqlite3.connect(task_path)) as other:
+            observed["before_commit"] = other.execute(
+                "SELECT COUNT(*) FROM training_material_usage WHERE task_id=?",
+                ("t-commit",),
+            ).fetchone()[0]
+        usage.record_selected_in(connection, "p1", "a1", "t-commit", snapshot,
+                                 enforce_isolation=True)
+
+    tasks.create(TaskRecord.new(task_id="t-commit", project_id="p1",
+                                kind=TaskKind.MODEL_EVALUATION,
+                                resource_key="model.evaluation",
+                                payload_ref="payload.json"), pre_admit=commit_hook)
+    assert observed["before_commit"] == 0
+    with closing(sqlite3.connect(task_path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM training_material_usage WHERE task_id=?",
+                          ("t-commit",)).fetchone()[0] == 1
+
+    def failing_hook(connection):
+        usage.record_selected_in(connection, "p1", "a1", "t-rollback", snapshot,
+                                 enforce_isolation=True)
+        raise RuntimeError("admission failed after the reservation was written")
+
+    with pytest.raises(RuntimeError):
+        tasks.create(TaskRecord.new(task_id="t-rollback", project_id="p1",
+                                    kind=TaskKind.MODEL_EVALUATION,
+                                    resource_key="model.evaluation",
+                                    payload_ref="payload.json"), pre_admit=failing_hook)
+    # Neither the task nor its reservation survived the failed admission.
+    assert tasks.get("t-rollback") is None
+    with closing(sqlite3.connect(task_path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM training_material_usage WHERE task_id=?",
+                          ("t-rollback",)).fetchone()[0] == 0
 
 
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):

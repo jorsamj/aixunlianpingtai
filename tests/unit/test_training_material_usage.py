@@ -572,6 +572,78 @@ def test_new_format_parent_freeze_evidence_feeds_usage_inheritance(tmp_path):
     # snapshot row alone carries no camera-session identity.
     assert ('camera_session', 'camera-session-1') in tokens
 
+def test_recursive_ancestry_is_proven_only_by_content_or_frozen_lineage(tmp_path):
+    """The evaluation gate needs the whole chain, not just a direct parent."""
+    import hashlib
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    root_weight = project / 'root.pt'
+    root_weight.write_bytes(b'root checkpoint')
+    child_weight = project / 'child.pt'
+    child_weight.write_bytes(b'child checkpoint')
+    copy_weight = project / 'copy.pt'
+    copy_weight.write_bytes(b'root checkpoint')
+    root_sha = hashlib.sha256(b'root checkpoint').hexdigest()
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'stored_path': str(root_weight), 'artifact_verified': True,
+             'training_job_id': 'train-root', 'snapshot_id': 'snap-root',
+             'verified_models': [{'sha256': root_sha, 'verified': True}]},
+            {'id': 'v2', 'stored_path': str(child_weight), 'artifact_verified': True,
+             'training_job_id': 'train-child', 'snapshot_id': 'snap-child',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+        {'id': 'b', 'versions': [
+            {'id': 'v9', 'stored_path': '',
+             'training_lineage': {'model_ancestry': [
+                 {'algorithm_id': 'a', 'version_id': 'v2'}]}},
+        ]},
+        {'id': 'c', 'versions': [
+            {'id': 'v21', 'training_lineage': {'base': {'version_id': 'v22'}}},
+            {'id': 'v22', 'training_lineage': {'base': {'version_id': 'v21'}}},
+        ]},
+        {'id': 'd', 'versions': [
+            {'id': 'v31', 'training_lineage': {'base': {'version_id': 'ghost'}}},
+        ]},
+        {'id': 'e', 'versions': [
+            {'id': 'v41', 'stored_path': str(copy_weight), 'artifact_verified': True,
+             'verified_models': [{'sha256': root_sha, 'verified': True}]},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+
+    def nodes(resolved):
+        return [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']]
+
+    resolved = resolve_verified_model_ancestry(project, 'a', ['v2'])
+    assert nodes(resolved) == [('a', 'v1')]
+    assert resolved['complete'] is True
+    assert resolved['ancestry'][0]['ancestry_proven'] is True
+
+    # Multi-level: b/v9 -> a/v2 -> a/v1.
+    multi = resolve_verified_model_ancestry(project, 'b', ['v9'])
+    assert nodes(multi) == [('a', 'v1'), ('a', 'v2')]
+    assert multi['complete'] is True
+
+    # Identical content proves an edge even when no lineage was recorded.
+    content = resolve_verified_model_ancestry(project, 'e', ['v41'])
+    assert ('a', 'v1') in nodes(content)
+    assert content['ancestry'][0]['content_proven'] is True
+
+    # A missing ancestor is unknown, never "unused".
+    unknown = resolve_verified_model_ancestry(project, 'd', ['v31'])
+    assert unknown['complete'] is False
+    assert 'd:ghost' in unknown['unknown_parent_version_ids']
+
+    # A cycle is reported instead of being silently accepted.
+    cycle = resolve_verified_model_ancestry(project, 'c', ['v21'])
+    assert cycle['cycle_evidence']
+    assert cycle['complete'] is False
+
+
 def test_record_context_snapshot_requires_matching_frozen_evidence(tmp_path):
     from types import SimpleNamespace
     from platform_core.task_runtime import ArtifactStore, TaskRepository

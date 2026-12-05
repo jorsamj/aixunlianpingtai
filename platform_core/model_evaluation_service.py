@@ -34,6 +34,7 @@ from .model_evaluation import (
     normalize_params,
     plan_evaluation_identity,
     qualify_selection,
+    report_content_digest,
 )
 from .model_evaluation_store import ModelEvaluationStore
 from .task_runtime import TaskKind, TaskRecord
@@ -67,6 +68,8 @@ class ModelEvaluationDependencies:
     now: Callable[[], str]
     #: Reads the model's own class identity ({class_id, code}) from its artifact.
     inspect_labels: Callable[[str], Mapping[str, Any]]
+    #: Read-only recursive provenance of the evaluated versions (existing lineage owner).
+    resolve_ancestry: Callable[[str, str, Sequence[str]], Mapping[str, Any]]
 
 
 def plan_path(data_dir: Path, plan_digest: str) -> Path:
@@ -410,6 +413,17 @@ class ModelEvaluationService:
                                 f"{version_id}:{error}", "请重新登记该版本模型。") from error
         return identities
 
+    def _ancestry(self, project_id: str, algorithm_id: str,
+                  version_ids: Sequence[str]) -> dict[str, Any]:
+        """Recursive provenance from the existing lineage owner; never reassembled here."""
+        try:
+            value = self.dependencies.resolve_ancestry(
+                project_id, algorithm_id, [str(row) for row in version_ids])
+        except (OSError, ValueError) as error:
+            return {"ancestry": [], "unknown_parent_version_ids": [str(error)[:200]],
+                    "cycle_evidence": [], "complete": False}
+        return dict(value or {})
+
     def _qualification(self, project_id: str, algorithm_id: str, reference: str,
                        version_ids: Sequence[str] = ()) -> dict[str, Any]:
         image_ids = self._frozen_selection(project_id, algorithm_id, reference, version_ids)
@@ -442,6 +456,7 @@ class ModelEvaluationService:
         ground_truth_codes: list[str] = []
         preview_digest = ""
         plan: dict[str, Any] | None = None
+        ancestry = self._ancestry(project_id, algorithm_id, [str(row.get("id")) for row in versions])
         if qualification["final_count"]:
             # One qualification, one plan: the preview digest is the digest of the
             # very plan that a formal create would freeze, so the numbers the user
@@ -460,6 +475,7 @@ class ModelEvaluationService:
                     annotations=self.dependencies.annotation_repository(project_id),
                     materials=self.dependencies.material_repository(project_id),
                     created_at=self.dependencies.now(),
+                    ancestry=ancestry,
                 )
             except ValueError as error:
                 raise _conflict(
@@ -514,6 +530,9 @@ class ModelEvaluationService:
             "protocol": params,
             "ground_truth_codes": ground_truth_codes,
             "preview_digest": preview_digest,
+            "model_ancestry": ancestry,
+            "ancestry_complete": bool(ancestry.get("complete")),
+            "unknown_ancestor_count": len(ancestry.get("unknown_parent_version_ids") or []),
         }
 
     # -- writes -----------------------------------------------------------
@@ -647,6 +666,8 @@ class ModelEvaluationService:
             annotations=self.dependencies.annotation_repository(project_id),
             materials=self.dependencies.material_repository(project_id),
             created_at=now,
+            ancestry=self._ancestry(project_id, algorithm_id,
+                                    [str(row.get("id")) for row in versions]),
         )
         # The user confirms one exact scope. Recompute it from the facts that are
         # true right now and refuse a stale confirmation: same count but different
@@ -801,6 +822,13 @@ class ModelEvaluationService:
         algorithm = self.dependencies.read_algorithm(project_id, algorithm_id) or {}
         version = next((row for row in algorithm.get("versions") or []
                         if str(row.get("id") or "") == str(record["version_id"])), {})
+        # A report is only a formal success when its own Task reached its
+        # authoritative terminal success *and* the stored document still matches the
+        # digest that was published. Anything else is reported as not authoritative.
+        report_digest = str(document.get("report_digest") or "")
+        digest_verified = bool(report_digest) and report_digest == report_content_digest(document)
+        authoritative = (str(projected.get("effective_status") or "") == "SUCCEEDED"
+                         and bool(document) and digest_verified)
         class_identity: dict[str, Any] = {}
         try:
             plan = read_plan(self.dependencies.data_dir(), str(record.get("plan_digest") or ""))
@@ -829,6 +857,13 @@ class ModelEvaluationService:
             "effective_status": str(projected.get("effective_status") or record.get("status") or ""),
             "plan_digest": str(record.get("plan_digest") or ""),
             "class_identity": class_identity,
+            "report_authority": {
+                "task_status": str(projected.get("task_status") or ""),
+                "effective_status": str(projected.get("effective_status") or ""),
+                "report_digest": report_digest,
+                "report_digest_verified": digest_verified,
+                "authoritative_success": authoritative,
+            },
             "evaluation": document,
         }
 
@@ -895,15 +930,28 @@ class ModelEvaluationService:
                 raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
             document = store.read_evaluation(project_id, evaluation_id) or {}
             document = {**document, "evaluation_id": evaluation_id}
+            projected = self._with_task_state([record])[0]
+            effective = str(projected.get("effective_status") or record["status"])
+            digest = str(document.get("report_digest") or "")
+            digest_verified = bool(digest) and digest == report_content_digest(document)
+            strict = evaluation_strict_rank_evidence(document)
+            # A report whose own Task did not reach its authoritative success, or
+            # whose published digest no longer matches, can never be strictly ranked.
+            if effective != "SUCCEEDED" or not digest_verified:
+                strict = {"strict_rank_eligible": False,
+                          "reasons": sorted(set(list(strict.get("reasons") or []) + ["evaluation_missing"])),
+                          "key": None}
             entries.append({
                 "evaluation_id": evaluation_id,
                 "version_id": record["version_id"],
                 "status": record["status"],
+                "effective_status": effective,
                 "benchmark_scope_id": record["benchmark_scope_id"],
                 "historical_independence": record["historical_independence"],
                 "model_sha256": record["model_sha256"],
                 "metrics": record.get("metrics") or {},
-                "strict_rank": evaluation_strict_rank_evidence(document),
+                "report_digest_verified": digest_verified,
+                "strict_rank": strict,
             })
         base = entries[0]
         comparisons = []
