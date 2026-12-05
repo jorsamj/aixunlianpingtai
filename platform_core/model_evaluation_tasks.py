@@ -67,23 +67,71 @@ class ModelEvaluationHandler:
 
         return TrainingMaterialUsage(self.data_dir / "task_runtime" / "tasks.sqlite3")
 
+    def _model_ancestry(self, plan: Mapping[str, Any], project_id: str,
+                        versions: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+        """Resolve the real provenance of every evaluated model.
+
+        A verified checkpoint that is byte-identical to a platform version is the only
+        accepted ancestry evidence; names, families and remote URLs are not. Versions
+        whose ancestry cannot be resolved are reported as unknown, which forbids a
+        `verified_independent` result for the cohort.
+        """
+        from .training_material_usage import _verified_weight_parents
+
+        project_dir = self.data_dir / "projects" / project_id
+        ancestry: list[dict[str, Any]] = []
+        unresolved: list[str] = []
+        for version in versions:
+            path = str(version.get("model_path") or "")
+            version_id = str(version.get("version_id") or "")
+            matches, digest = ([], "")
+            if path:
+                try:
+                    matches, digest = _verified_weight_parents(
+                        str(project_dir), {"base_model_path": path},
+                    )
+                except (OSError, ValueError):
+                    matches, digest = ([], "")
+            rows = [{"algorithm_id": str(algorithm_id), "version_id": str(parent_id),
+                     "checkpoint_sha256": str(digest)}
+                    for algorithm_id, parent_id in matches]
+            ancestry.extend(rows)
+            if not rows:
+                unresolved.append(version_id)
+        return ancestry, unresolved
+
     def _formal_independence_gate(self, plan: Mapping[str, Any], project_id: str) -> dict[str, Any]:
         """The late historical fence that must pass before publishing scores.
 
         This reuses the formal Test independence contract with the frozen pixel
-        identities. It is not a ranking helper: it decides whether a formal result may
-        exist at all. Ancestry is not claimed here, so the resulting independence is
-        never upgraded above what the frozen policy already allows.
+        identities, adds the evaluated models' real provenance, and refuses to claim
+        verified independence when any ancestry or parent task identity is unknown.
         """
         from .training_material_usage import assert_formal_test_independence
 
         images = list(plan.get("images") or [])
+        rows = [{"id": str(row["image_id"]), "content_sha256": str(row["content_sha256"])}
+                for row in images]
         snapshot = {
             "snapshot_id": "evaluation_" + str(plan.get("plan_digest") or "")[:24],
             "test_image_ids": [str(row["image_id"]) for row in images],
             "images": [{"image_id": str(row["image_id"]), "role": "test",
                         "content_sha256": str(row["content_sha256"])} for row in images],
         }
+        versions = list(plan.get("versions") or [])
+        ancestry, unresolved = self._model_ancestry(plan, project_id, versions)
+        algorithm_id = str(plan.get("algorithm_id") or "")
+        usage = self._usage_owner()
+        # A proven ancestor algorithm that trained on this material also exposes it.
+        for ancestor_algorithm in sorted({row["algorithm_id"] for row in ancestry
+                                          if row["algorithm_id"] and row["algorithm_id"] != algorithm_id}):
+            observed = usage.query_filter(project_id, ancestor_algorithm, rows, role="test")
+            exposed = sorted(observed.get("excluded_image_ids") or [])
+            if exposed:
+                raise ValueError(
+                    "TRAINING_TEST_HISTORY_EXPOSURE: 评测素材已被模型祖先算法训练使用: "
+                    + ",".join(exposed[:5])
+                )
         declared = str(plan.get("historical_independence") or "assumed_unseen")
         admission = {
             "revision": "evaluation",
@@ -92,21 +140,23 @@ class ModelEvaluationHandler:
             "index_health": "healthy",
             "historical_independence": declared,
             "parent_task_ids": [],
-            "model_ancestry": [],
-            "unknown_parent_version_ids": [],
+            "model_ancestry": ancestry,
+            "unknown_parent_version_ids": unresolved,
         }
         gate = assert_formal_test_independence(
-            self._usage_owner(), snapshot, project_id, str(plan.get("algorithm_id") or ""),
-            parent_task_ids=(), admission=admission,
+            usage, snapshot, project_id, algorithm_id, parent_task_ids=(), admission=admission,
         )
-        # A verified plan may stay verified; an assumed plan never becomes verified
-        # merely because this particular query happened to look complete.
+        # Verified independence requires a fully proven ancestry *and* a verified plan.
         independence = (
             "verified_independent"
-            if declared == "verified_independent" and gate.get("historical_independence") == "verified_independent"
+            if declared == "verified_independent"
+            and gate.get("historical_independence") == "verified_independent"
+            and not unresolved
+            and bool(ancestry)
             else "assumed_unseen"
         )
-        return {**gate, "historical_independence": independence}
+        return {**gate, "historical_independence": independence,
+                "model_ancestry": ancestry, "unknown_parent_version_ids": unresolved}
 
     def _assert_still_qualified(self, plan: Mapping[str, Any], project_id: str) -> None:
         """Re-check history eligibility right before the real evaluation runs.
@@ -131,6 +181,15 @@ class ModelEvaluationHandler:
             )
 
     # -- collaborators ----------------------------------------------------
+    @staticmethod
+    def _can_write(context) -> bool:
+        """A fenced or expired worker must not write business state."""
+        try:
+            context.assert_current_execution()
+            return True
+        except Exception:  # noqa: BLE001 - losing the lease is a normal stop
+            return False
+
     def _materializer(self, project_id: str):
         if self._materialize is not None:
             return self._materialize
@@ -149,20 +208,18 @@ class ModelEvaluationHandler:
     def _predict_for(self, model_path: str, *, guard: Callable[[], None] | None = None):
         if self._predictor is not None:
             return self._predictor(model_path)
-        import os
 
         from ultralytics import YOLO
 
-        # Never take a production training GPU implicitly: CPU is the default and a
-        # device must be chosen explicitly by the deployment.
-        device = str(os.environ.get("MC_MODEL_EVALUATION_DEVICE") or "cpu").strip() or "cpu"
+        # CPU only: this stage has no admitted GPU reservation or isolation contract,
+        # so no environment variable may put the evaluation on a production GPU.
         model = YOLO(model_path)
 
         def predict(image_path: Path) -> Sequence[Mapping[str, Any]]:
             if guard is not None:
                 guard()
             results = model.predict(source=str(image_path), conf=0.001, iou=0.7,
-                                    device=device, verbose=False)
+                                    device="cpu", verbose=False)
             result = results[0] if results else None
             rows: list[dict[str, Any]] = []
             boxes = getattr(result, "boxes", None)
@@ -324,6 +381,8 @@ class ModelEvaluationHandler:
         record = store.get(task.project_id, evaluation_id)
         if record is None:
             raise ValueError("评测运行记录不存在")
+        if not self._can_write(context):
+            raise RuntimeError("evaluation lost its execution lease before start")
         if context.cancel_requested():
             # Do not materialize a cohort or load a model for work already cancelled.
             store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
@@ -397,6 +456,8 @@ class ModelEvaluationHandler:
             })
             ref = f"evaluation-attempt-{int(task.attempt or 1)}.json"
             context.artifacts.atomic_write_json(task.task_id, ref, truth)
+            if not self._can_write(context):
+                raise InterruptedError("model evaluation lost its execution lease before publishing")
             published = store.finish(
                 evaluation_id, task_id=task.task_id, attempt=task.attempt, status="SUCCEEDED",
                 metrics=truth.get("metrics") or {}, per_class=truth.get("per_class") or [],
@@ -409,16 +470,19 @@ class ModelEvaluationHandler:
             context.heartbeat(progress=100, stage="completed", current_item="评测完成")
             return TaskStatus.SUCCEEDED, ref
         except InterruptedError:
-            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
-                         status="CANCELLED", error="评测已取消")
+            if self._can_write(context):
+                store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                             status="CANCELLED", error="评测已取消")
             return TaskStatus.CANCELLED, None
         except PlatformError as error:
-            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
-                         status="FAILED", error=f"{error.code}: {error.detail}")
+            if self._can_write(context):
+                store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                             status="FAILED", error=f"{error.code}: {error.detail}")
             raise
         except Exception as error:  # noqa: BLE001 - recorded, then re-raised to the scheduler
-            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
-                         status="FAILED", error=f"{type(error).__name__}: {error}")
+            if self._can_write(context):
+                store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                             status="FAILED", error=f"{type(error).__name__}: {error}")
             raise
 
     def recover(self, context):
