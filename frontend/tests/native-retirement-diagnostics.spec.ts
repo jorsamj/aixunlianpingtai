@@ -72,6 +72,9 @@ test('external retirement previews both operations and shows original CAS confli
   await dialog.getByText('相邻版本回退',{exact:true}).click();
   await expect(dialog.getByText('待退役 v5 · 已查制品 1',{exact:true})).toBeVisible();
   await expect(dialog.getByRole('button',{name:'执行退役'})).toHaveCount(0);
+  // D12 is closed: the only execution affordance is disabled and says why.
+  await expect(dialog.getByRole('button',{name:'确认退役'})).toBeDisabled();
+  await expect(dialog.getByText('正式退役执行尚未开放',{exact:false})).toBeVisible();
   expect(requests).toEqual(['delete_version', 'rollback']);
   cleanupBlocked = true;
   await dialog.getByRole('button',{name:'查询退役状态'}).click();

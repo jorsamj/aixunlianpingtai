@@ -12,8 +12,14 @@ export type RetirementObjectEvidence = {
   state: 'EXCLUSIVE' | 'SHARED' | 'UNKNOWN';
   reason?: string;
   proof_basis?: string;
+  tooltip?: string;
   generation?: {sha256?: string; size_bytes?: number};
   artifact_id?: string;
+  /** Positive-but-incomplete candidate counts reported for an unproven object. */
+  legacy_publication_candidates?: number;
+  aliased_catalog_candidates?: number;
+  aliased_publication_candidates?: number;
+  catalog_candidates?: number;
 };
 
 export type RetirementPreflight = {
@@ -129,10 +135,10 @@ export function retirementStageLabel(stage: string): {text: string; tone: 'waiti
     case 'ASSET_CLEANUP_PENDING': return {text: '资产清理中', tone: 'running'};
     case 'CLEANED': return {text: '资产已清理，等待最终核对', tone: 'running'};
     case 'MANUAL_INTERVENTION_REQUIRED': return {text: '需要人工核对', tone: 'attention'};
-    case 'REMOTE_RETIRED_LOCAL_CONFLICT': return {text: '远端已退役，本地版本存在冲突', tone: 'attention'};
+    case 'REMOTE_RETIRED_LOCAL_CONFLICT': return {text: '远端已退役，本地版本冲突', tone: 'attention'};
     case 'BLOCKED': return {text: '已阻断，等待处理', tone: 'blocked'};
     case 'FAILED_RETRYABLE': return {text: '执行失败，等待恢复', tone: 'blocked'};
-    case 'COMPLETED': return {text: '已完成', tone: 'done'};
+    case 'COMPLETED': return {text: '完成', tone: 'done'};
     case 'CANCELLED': return {text: '已取消', tone: 'done'};
     default: return {text: stage || '状态未知', tone: 'attention'};
   }

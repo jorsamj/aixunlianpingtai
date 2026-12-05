@@ -59,7 +59,6 @@ export function useVersionRetirement(props: RetirementPanelProps, context: {sign
   }
 
   watch(action, () => { void loadPreflight(); });
-  watch(() => [props.versionId, props.currentVersionId], () => { void loadPreflight(); });
 
   const nothingToRelease = computed(() =>
     (preflight.value?.exclusive_object_evidence.length ?? 0) === 0 &&
@@ -75,6 +74,41 @@ export function useVersionRetirement(props: RetirementPanelProps, context: {sign
       ? [{label, count: entry.count}]
       : [];
   }));
+
+  /** Cache completeness in business words; never implies "no cache" when unknown. */
+  const cacheStateLabel = computed(() => {
+    switch (preflight.value?.cache_reference_state) {
+      case 'NONE': return '无';
+      case 'REFERENCED': return '有引用';
+      default: return '未知';
+    }
+  });
+
+  /**
+   * Aggregate diagnostics for objects whose reference identity is unproven. These
+   * are the *reason* an object cannot be cleaned, so they stay visible.
+   */
+  const objectCandidates = computed(() => {
+    const fields: [keyof RetirementObjectEvidence, string][] = [
+      ['legacy_publication_candidates', '有历史发布引用候选的制品'],
+      ['aliased_catalog_candidates', '有同址 OSS 制品引用候选的制品'],
+      ['aliased_publication_candidates', '有同址 OSS 历史发布引用候选的制品'],
+    ];
+    const rows = preflight.value?.unknown_object_evidence ?? [];
+    return fields.flatMap(([field, label]) => {
+      const count = rows.filter(row => Number(row[field] ?? 0) > 0).length;
+      return count ? [{label, count}] : [];
+    });
+  });
+
+  /** The server field decides; an identical target is the only local fallback. */
+  const rollbackIsAdjacent = computed(() => {
+    const current = preflight.value;
+    if (!current) return false;
+    if (current.rollback_target_is_previous) return true;
+    return Boolean(current.authoritative_previous_version_id
+      && current.requested_target_version_id === current.authoritative_previous_version_id);
+  });
 
   const blockers = computed(() => (preflight.value?.blockers ?? []).map(blocker => ({
     code: blocker.code,
@@ -106,7 +140,8 @@ export function useVersionRetirement(props: RetirementPanelProps, context: {sign
 
   return {
     reads, preflight, diagnosis, action, hasVersion, canOfferRollback,
-    exclusives, shared, unknown, cacheInventory, blockers, warnings, productionBlocked,
+    exclusives, shared, unknown, cacheInventory, cacheStateLabel, objectCandidates,
+    rollbackIsAdjacent, blockers, warnings, productionBlocked,
     nothingToRelease, canConfirm, confirmDisabledReason,
     loadPreflight, loadStatus,
   };

@@ -13,8 +13,9 @@ onBeforeUnmount(() => controller.abort());
 
 const panel = useVersionRetirement(props, {signal: controller.signal});
 const {
-  reads, preflight, diagnosis, action, canOfferRollback,
-  exclusives, shared, unknown, cacheInventory, blockers, warnings, productionBlocked,
+  reads, preflight, diagnosis, action, canOfferRollback, rollbackIsAdjacent,
+  exclusives, shared, unknown, cacheInventory, cacheStateLabel, objectCandidates,
+  blockers, warnings, productionBlocked,
   nothingToRelease, canConfirm, confirmDisabledReason, loadPreflight, loadStatus,
 } = panel;
 
@@ -30,19 +31,16 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 </script>
 
 <template>
-  <el-drawer :model-value="true" :with-header="false" size="min(760px,100vw)"
+  <el-drawer :model-value="true" title="外部版本退役预检" size="min(760px,100vw)"
     class="retirement-drawer" :close-on-click-modal="false" @close="emit('close')">
     <div class="retirement-shell">
       <header class="retirement-head">
         <div>
-          <p class="eyebrow">算法版本退役</p>
-          <h2 v-if="versionId">退役 {{ versionId }}<template v-if="currentVersionId"> 并回退到上一相邻版本</template></h2>
-          <h2 v-else>退役诊断</h2>
           <p class="lead">
-            退役会删除所选版本及其可证明独占的存储产物。共享资产会被保留，无法证明独占的资产一律阻断。
+            <template v-if="versionId">退役会删除所选版本及其可证明独占的存储产物。</template>
+            共享资产会被保留，无法证明独占的资产一律阻断。
           </p>
         </div>
-        <el-button text aria-label="关闭退役面板" @click="emit('close')">关闭</el-button>
       </header>
 
       <el-alert type="warning" :closable="false" show-icon
@@ -53,25 +51,28 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
           <h3>退役目标</h3>
           <el-radio-group v-model="action" size="small" aria-label="退役方式">
             <el-radio-button value="delete_version">删除历史版本</el-radio-button>
-            <el-radio-button v-if="canOfferRollback" value="rollback">回退到上一版本</el-radio-button>
+            <el-radio-button v-if="canOfferRollback" value="rollback">相邻版本回退</el-radio-button>
           </el-radio-group>
         </header>
+        <p v-if="preflight" class="summary-line">
+          待退役 {{ preflight.retirement_version_id || versionId }}
+          · 已查制品 {{ preflight.artifact_count ?? 0 }}
+        </p>
         <dl class="facts">
           <div><dt>当前版本</dt><dd>{{ preflight?.persisted_current_version_id || currentVersionId || '未记录' }}</dd></div>
-          <div><dt>{{ action === 'rollback' ? '回退目标' : '退役版本' }}</dt>
-            <dd>{{ action === 'rollback' ? (preflight?.authoritative_previous_version_id || '待确定')
-              : (preflight?.retirement_version_id || versionId) }}</dd></div>
+          <div><dt>退役版本</dt><dd>{{ preflight?.retirement_version_id || versionId }}</dd></div>
+          <div v-if="action === 'rollback'"><dt>回退目标</dt>
+            <dd>{{ preflight?.authoritative_previous_version_id || '待确定' }}</dd></div>
           <div><dt>相邻关系</dt>
             <dd>
-              <el-tag v-if="action === 'rollback' && preflight?.rollback_target_is_previous" type="success" effect="plain">合法相邻版本</el-tag>
+              <el-tag v-if="action === 'rollback' && rollbackIsAdjacent" type="success" effect="plain">合法相邻版本</el-tag>
               <el-tag v-else-if="action === 'rollback' && preflight" type="danger" effect="plain">非相邻，禁止回退</el-tag>
               <span v-else>仅删除，不切换当前版本</span>
             </dd></div>
           <div><dt>新畅联关联版本</dt>
             <dd>{{ preflight?.retirement_external_version_id || '不涉及外部平台' }}</dd></div>
           <div><dt>关联 Weight</dt>
-            <dd>{{ preflight?.external_weight_ids.length ? preflight.external_weight_ids.join('、') : '无已证明的 Weight' }}</dd></div>
-          <div><dt>模型产物</dt><dd>{{ preflight?.artifact_count ?? 0 }} 个已登记产物</dd></div>
+            <dd>{{ preflight?.external_weight_ids?.length ? preflight.external_weight_ids.join('、') : '无已证明的 Weight' }}</dd></div>
         </dl>
       </section>
 
@@ -100,12 +101,17 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
             </div>
             <div>
               <h4>下载缓存</h4>
-              <p v-if="preflight.cache_reference_state === 'NONE'" class="hint">没有发现缓存引用。</p>
-              <p v-else-if="preflight.cache_reference_state === 'UNKNOWN'" class="hint">缓存引用无法完整核对。</p>
+              <p class="hint">下载缓存引用 {{ cacheStateLabel }}</p>
               <ul v-if="cacheInventory.length" class="list">
-                <li v-for="item in cacheInventory" :key="item.label">{{ item.label }}<small>{{ item.count }}</small></li>
+                <li v-for="item in cacheInventory" :key="item.label">{{ item.label }} {{ item.count }}</li>
               </ul>
             </div>
+          </div>
+          <div v-if="objectCandidates.length" class="candidate-list">
+            <h4>待核对的对象引用候选</h4>
+            <ul class="list">
+              <li v-for="item in objectCandidates" :key="item.label">{{ item.label }} {{ item.count }}</li>
+            </ul>
           </div>
           <details v-if="preflight.object_evidence.length" class="diagnostics-details">
             <summary>对象明细（{{ preflight.object_evidence.length }}）</summary>
@@ -146,14 +152,14 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 
       <section class="retirement-card" aria-label="退役操作状态">
         <header class="card-head"><h3>退役操作</h3>
-          <el-button text :loading="reads.busy.status" @click="loadStatus">刷新状态</el-button>
+          <el-button text :loading="reads.busy.status" @click="loadStatus">查询退役状态</el-button>
         </header>
         <p v-if="reads.errors.status" role="alert" class="error">{{ browseError(new Error(reads.errors.status)) }}</p>
         <template v-else-if="diagnosis?.operation">
           <div class="stage-row">
             <el-tag :type="stage().tone === 'done' ? 'success' : stage().tone === 'blocked' ? 'danger'
               : stage().tone === 'attention' ? 'warning' : 'info'" effect="plain">{{ stage().text }}</el-tag>
-            <span class="hint">操作 {{ diagnosis.operation.operation_id }}</span>
+            <span class="operation-line">{{ diagnosis.operation.operation_id }} · {{ stage().text }}</span>
           </div>
           <dl class="facts">
             <div><dt>退役版本</dt><dd>{{ diagnosis.operation.retirement_version_id }}</dd></div>
@@ -198,6 +204,9 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 .retirement-head h2 { margin: 2px 0 4px; font-size: var(--ui-font-heading); font-weight: var(--ui-weight-heading); color: var(--ui-text); }
 .eyebrow { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); letter-spacing: .04em; }
 .lead { margin: 0; max-width: 58ch; font-size: 13px; color: var(--ui-text-secondary); line-height: var(--ui-leading); }
+.summary-line { margin: 0; font-size: 13px; font-weight: var(--ui-weight-label); color: var(--ui-text); }
+.operation-line { font-size: 13px; color: var(--ui-text); }
+.candidate-list h4 { margin: 0 0 var(--ui-space-1); font-size: 13px; color: var(--ui-text); }
 .retirement-card { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); background: var(--ui-surface); padding: var(--ui-space-3); display: flex; flex-direction: column; gap: var(--ui-space-2); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); }
 .card-head h3 { margin: 0; font-size: var(--ui-font-body); font-weight: var(--ui-weight-heading); color: var(--ui-text); }
