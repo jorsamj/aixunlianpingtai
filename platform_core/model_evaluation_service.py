@@ -531,3 +531,67 @@ class ModelEvaluationService:
             "model_sha256": record["model_sha256"],
             "evaluation": document,
         }
+
+    def compare(self, project_id: str, algorithm_id: str,
+                evaluation_ids: Sequence[str]) -> dict[str, Any]:
+        """Compare two or more runs by Evaluation ID using the existing contracts.
+
+        Strict ranking is never inferred from version names: it comes from
+        ``compare_evaluations`` plus the existing strict-ranking evidence, so a
+        different cohort, protocol, class identity or unverified independence is
+        reported as an explicit non-comparable reason instead of a fake ranking.
+        """
+        from .training_evaluation import compare_evaluations, evaluation_strict_rank_evidence
+
+        self.dependencies.authorize_project(project_id)
+        wanted = [str(value) for value in dict.fromkeys(evaluation_ids) if str(value or "").strip()]
+        if len(wanted) < 2:
+            raise PlatformError("EVALUATION_COMPARE_REQUIRES_TWO", "至少选择两条评测记录", "", "", 422)
+        if len(wanted) > 5:
+            raise PlatformError("EVALUATION_COMPARE_TOO_MANY", "一次最多比较五条评测记录", "", "", 422)
+        store = self.dependencies.store()
+        entries = []
+        for evaluation_id in wanted:
+            record = store.get(project_id, evaluation_id)
+            if record is None or record["algorithm_id"] != algorithm_id:
+                raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
+            document = store.read_evaluation(project_id, evaluation_id) or {}
+            document = {**document, "evaluation_id": evaluation_id}
+            entries.append({
+                "evaluation_id": evaluation_id,
+                "version_id": record["version_id"],
+                "status": record["status"],
+                "benchmark_scope_id": record["benchmark_scope_id"],
+                "historical_independence": record["historical_independence"],
+                "model_sha256": record["model_sha256"],
+                "metrics": record.get("metrics") or {},
+                "strict_rank": evaluation_strict_rank_evidence(document),
+            })
+        base = entries[0]
+        comparisons = []
+        for entry in entries[1:]:
+            # The comparator identifies each side by its evaluation identity, so the
+            # stored documents are projected with the id they are stored under.
+            source_document = {**(store.read_evaluation(project_id, base["evaluation_id"]) or {}),
+                               "evaluation_id": base["evaluation_id"]}
+            target_document = {**(store.read_evaluation(project_id, entry["evaluation_id"]) or {}),
+                               "evaluation_id": entry["evaluation_id"]}
+            pair = compare_evaluations(source_document, target_document)
+            comparisons.append({
+                "source_evaluation_id": base["evaluation_id"],
+                "target_evaluation_id": entry["evaluation_id"],
+                "comparable": bool(pair.get("comparable")),
+                "reasons": sorted(set(pair.get("reasons") or [])),
+                "metrics": pair.get("metrics") or pair.get("delta") or {},
+            })
+        return {
+            "ok": True,
+            "evaluations": entries,
+            "comparisons": comparisons,
+            "strict_rank_eligible": all(entry["strict_rank"]["strict_rank_eligible"] for entry in entries),
+            "non_comparable_reasons": sorted({
+                reason for comparison in comparisons for reason in comparison["reasons"]
+            } | {
+                reason for entry in entries for reason in entry["strict_rank"]["reasons"]
+            }),
+        }

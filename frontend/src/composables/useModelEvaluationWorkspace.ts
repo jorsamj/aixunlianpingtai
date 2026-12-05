@@ -133,9 +133,15 @@ export function useModelEvaluationWorkspace(
     });
   }
 
-  function loadHistory() {
+  const historyOffset = ref(0);
+  const historyVersion = ref('');
+  const historyPageSize = 10;
+
+  function loadHistory(offset = historyOffset.value, versionId = historyVersion.value) {
+    historyOffset.value = Math.max(0, offset);
     return reads.run('history', signal => listEvaluations(
-      scope.projectId, scope.algorithmId, {offset: 0, limit: 10}, signal,
+      scope.projectId, scope.algorithmId,
+      {offset: historyOffset.value, limit: historyPageSize, versionId}, signal,
     ), value => {
       history.value = Array.isArray(value.items) ? value.items : [];
       historyTotal.value = typeof value.total === 'number' ? value.total : 0;
@@ -208,7 +214,8 @@ export function useModelEvaluationWorkspace(
   });
 
   return {
-    reads, versions, selected, eligibility, history, historyTotal, form, counts,
+    reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
+    historyPageSize, form, counts,
     selection, pickerIdentity, setSelection, clearSelection, restoreSelection,
     canPreview, canSubmit, submitted, submitError, thresholds, loadVersions, loadHistory, preview, submit,
   };

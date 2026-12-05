@@ -121,3 +121,72 @@ export const metricText = (metrics: Record<string, number>, key: string): string
   const value = metrics?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(4) : '尚未生成';
 };
+
+export type EvaluationReport = {
+  ok: boolean;
+  evaluation_id: string;
+  version_id: string;
+  status: string;
+  historical_independence: string;
+  benchmark_scope_id: string;
+  model_sha256: string;
+  evaluation: {
+    status?: string;
+    image_count?: number;
+    metrics?: Record<string, number>;
+    per_class?: {class_id: number; label?: string; evaluation_status?: string;
+      precision?: number | null; recall?: number | null; map50?: number | null;
+      map50_95?: number | null; ground_truth_count?: number; prediction_count?: number;
+      true_positive?: number; false_positive?: number; false_negative?: number}[];
+    error_samples?: {image?: string; image_id?: string; fp_count?: number; fn_count?: number;
+      pred_boxes?: {class_id: number; label?: string; box: number[]; confidence?: number}[];
+      gt_boxes?: {class_id: number; label?: string; box: number[]}[]}[];
+    protocol?: Record<string, unknown>;
+    benchmark_scope?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+};
+
+export type EvaluationComparison = {
+  ok: boolean;
+  evaluations: {evaluation_id: string; version_id: string; status: string;
+    benchmark_scope_id: string; historical_independence: string; model_sha256: string;
+    metrics: Record<string, number>;
+    strict_rank: {strict_rank_eligible: boolean; reasons: string[]; key?: string | null}}[];
+  comparisons: {source_evaluation_id: string; target_evaluation_id: string;
+    comparable: boolean; reasons: string[]; metrics: Record<string, unknown>}[];
+  strict_rank_eligible: boolean;
+  non_comparable_reasons: string[];
+};
+
+export function readEvaluationReport(
+  projectId: string, algorithmId: string, evaluationId: string, signal?: AbortSignal,
+): Promise<EvaluationReport> {
+  return request<EvaluationReport>(base(projectId, algorithmId) + '/' +
+    encodeURIComponent(evaluationId) + '/report', {signal});
+}
+
+export function compareEvaluations(
+  projectId: string, algorithmId: string, evaluationIds: string[], signal?: AbortSignal,
+): Promise<EvaluationComparison> {
+  const params = new URLSearchParams({evaluation_ids: evaluationIds.join(',')});
+  return request<EvaluationComparison>(
+    base(projectId, algorithmId) + '-compare?' + params, {signal},
+  );
+}
+
+/** Business wording for a strict-comparability rejection reason. */
+export const comparabilityReason = (reason: string): string => {
+  switch (reason) {
+    case 'benchmark_evidence_missing': return '缺少冻结基准证据';
+    case 'benchmark_input_binding_missing': return '冻结输入未完成绑定核验';
+    case 'benchmark_historical_independence_unverified': return '历史独立性未获证明';
+    case 'evaluation_protocol_missing': return '缺少评测协议身份';
+    case 'class_identity_ambiguous': return '类别身份歧义或缺失';
+    case 'evaluation_missing': return '评测记录不完整或未成功';
+    case 'benchmark_mismatch': return '不同冻结评测集，不能直接比较';
+    case 'ground_truth_mismatch': return '正式 GT 不一致';
+    case 'protocol_mismatch': return '评测协议不一致';
+    default: return reason || '不可比原因未提供';
+  }
+};

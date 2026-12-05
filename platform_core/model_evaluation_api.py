@@ -62,4 +62,11 @@ def create_model_evaluation_router(
         """Full result by Evaluation ID; never "the latest evaluation of a version"."""
         return service().report(project_id, algorithm_id, evaluation_id)
 
+    @router.get("/model-evaluations-compare")
+    def compare_model_evaluations(project_id: str, algorithm_id: str,
+                                  evaluation_ids: str = Query(..., max_length=200)):
+        """Strict same-benchmark comparison by Evaluation ID, never by version name."""
+        wanted = [value.strip() for value in evaluation_ids.split(",") if value.strip()]
+        return service().compare(project_id, algorithm_id, wanted)
+
     return router

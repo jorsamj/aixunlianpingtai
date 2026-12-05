@@ -4,6 +4,7 @@ import {browseError} from '../api/model-browse';
 import {independenceLabel, metricText, runStatusLabel} from '../api/model-evaluation';
 import {useModelEvaluationWorkspace} from '../composables/useModelEvaluationWorkspace';
 import TrainingMaterials from '../app/TrainingMaterials.vue';
+import ModelEvaluationReport from './ModelEvaluationReport.vue';
 import {useWorkspace} from '../app/main';
 
 const props = defineProps<{projectId:string; algorithmId:string; versionId?:string}>();
@@ -18,13 +19,33 @@ const workspace = useModelEvaluationWorkspace(
   {signal: controller.signal},
 );
 const {
-  reads, versions, selected, eligibility, history, historyTotal, form, counts,
+  reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
+  historyPageSize, form, counts,
   selection, pickerIdentity, setSelection, clearSelection, restoreSelection,
   canPreview, canSubmit, submitted, submitError, loadVersions, loadHistory, preview, submit,
 } = workspace;
 
 // The SEL workbench is the only way to produce a frozen evaluation cohort.
 const picker = ref(false);
+// Independent report/compare surface, addressed by Evaluation ID.
+const reportTarget = ref<{evaluationId: string; compareWith?: string}>();
+const compareIds = ref<string[]>([]);
+function toggleCompare(id: string) {
+  const next = compareIds.value.includes(id)
+    ? compareIds.value.filter(value => value !== id)
+    : [...compareIds.value, id].slice(-2);
+  compareIds.value = next;
+}
+function openReport(id: string) {
+  reportTarget.value = {evaluationId: id};
+}
+function openCompare() {
+  if (compareIds.value.length !== 2) return;
+  reportTarget.value = {evaluationId: compareIds.value[0], compareWith: compareIds.value[1]};
+}
+function changeHistoryPage(page: number) {
+  void loadHistory(Math.max(0, (page - 1) * historyPageSize), historyVersion.value);
+}
 const pickerDraftScope = JSON.stringify(['model-evaluation', props.projectId, props.algorithmId]);
 const selectionSourceText = computed(() => {
   const summary = selection.value.summary as Record<string, unknown> | null;
@@ -183,6 +204,13 @@ onMounted(() => {
         <p v-if="reads.errors.history" role="alert" class="error">{{ browseError(new Error(reads.errors.history)) }}</p>
         <el-empty v-else-if="!history.length && !reads.busy.history" description="暂无独立评测记录" :image-size="60" />
         <el-table v-else :data="history" size="small" row-key="evaluation_id" empty-text="暂无记录">
+          <el-table-column label="比较" width="64">
+            <template #default="{row}">
+              <el-checkbox :aria-label="`比较 ${row.evaluation_id}`"
+                :model-value="compareIds.includes(row.evaluation_id)"
+                @change="toggleCompare(row.evaluation_id)"/>
+            </template>
+          </el-table-column>
           <el-table-column label="评测" min-width="150">
             <template #default="{row}">
               <strong>{{ row.evaluation_name || '独立评测' }}</strong>
@@ -202,8 +230,23 @@ onMounted(() => {
             <template #default="{row}"><span class="hint">{{ independenceLabel(row.historical_independence) }}</span></template>
           </el-table-column>
           <el-table-column label="时间" min-width="150" prop="created_at" />
+          <el-table-column label="操作" min-width="150">
+            <template #default="{row}">
+              <el-button link @click="openReport(row.evaluation_id)">查看报告</el-button>
+              <router-link v-if="row.task_id" :to="{name: 'training-tasks',
+                params: {projectId: projectId}, query: {query: row.task_id}}">任务</router-link>
+            </template>
+          </el-table-column>
         </el-table>
-        <p v-if="historyTotal > history.length" class="hint">共 {{ historyTotal }} 条，仅显示最近 {{ history.length }} 条。</p>
+        <div class="history-foot">
+          <span class="hint">共 {{ historyTotal }} 条</span>
+          <el-button size="small" :disabled="historyOffset === 0 || reads.busy.history"
+            @click="changeHistoryPage(1)">上一页</el-button>
+          <span class="hint">第 {{ Math.floor(historyOffset / historyPageSize) + 1 }} 页</span>
+          <el-button size="small" :disabled="historyOffset + history.length >= historyTotal || reads.busy.history"
+            @click="changeHistoryPage(Math.floor(historyOffset / historyPageSize) + 2)">下一页</el-button>
+          <el-button size="small" :disabled="compareIds.length !== 2" @click="openCompare">同基准比较</el-button>
+        </div>
       </section>
     </div>
   </el-drawer>
@@ -219,6 +262,9 @@ onMounted(() => {
       <span class="hint">在选材工作台内点击确认后，评测范围才会生效。</span>
     </template>
   </el-dialog>
+  <ModelEvaluationReport v-if="reportTarget" :key="reportTarget.evaluationId + ':' + (reportTarget.compareWith || '')"
+    :project-id="projectId" :algorithm-id="algorithmId" :evaluation-id="reportTarget.evaluationId"
+    :compare-with="reportTarget.compareWith" @close="reportTarget = undefined"/>
 </template>
 
 <style scoped>
@@ -248,5 +294,6 @@ onMounted(() => {
 .mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
 .selection-row { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
 .selection-summary { font-size: 13px; color: var(--ui-text); font-weight: var(--ui-weight-label); }
+.history-foot { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
 @media (max-width: 640px) { .count-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

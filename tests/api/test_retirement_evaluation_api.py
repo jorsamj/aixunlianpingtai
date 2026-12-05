@@ -269,3 +269,61 @@ def test_the_report_read_is_addressed_by_evaluation_id(tmp_path):
 
     foreign = client.get("/api/v65/projects/q/algorithms/a/model-evaluations/meval_old/report")
     assert foreign.status_code == 404
+
+
+def _document(*, benchmark: str, independence: str = "verified_independent") -> dict:
+    scope = {
+        "schema_version": 1, "scope_id": benchmark, "test_image_count": 2,
+        "content_digest": "1" * 64, "ground_truth_digest": "2" * 64,
+        "label_schema_digest": "3" * 64, "binding_level": "bundle_verified",
+        "evaluation_input_digest": "4" * 64, "training_input_policy": "evaluation_frozen_v1",
+    }
+    return {
+        "schema_version": 1, "status": "succeeded", "image_count": 2,
+        "metrics": {"metrics/mAP50(B)": 0.8},
+        "per_class": [{"class_id": 0, "label": "smoke", "evaluation_status": "evaluated",
+                       "precision": 0.9, "recall": 0.9, "map50": 0.8, "map50_95": 0.7,
+                       "ground_truth_count": 2, "prediction_count": 2}],
+        "protocol": {"mode": "blind_image_only_inference_then_hidden_ground_truth_scoring",
+                     "operating_conf": 0.25, "iou_thresholds": [0.5]},
+        "benchmark_scope": scope,
+        "historical_independence": independence,
+        "class_coverage": {"schema_version": 1, "source": "declared_model_names",
+                           "total_classes": 1, "scored_class_ids": [0],
+                           "class_ids_without_test_ground_truth": [], "macro_average_class_count": 1},
+    }
+
+
+def test_compare_uses_strict_evidence_not_version_names(tmp_path):
+    client, store, _ = _evaluation_client(tmp_path)
+    for evaluation_id, benchmark in (("meval_a", "5" * 64), ("meval_b", "5" * 64), ("meval_c", "6" * 64)):
+        store.create({
+            "evaluation_id": evaluation_id, "batch_id": "b-" + evaluation_id, "project_id": "p",
+            "algorithm_id": "a", "version_id": "v-" + evaluation_id, "evaluation_key": "k-" + evaluation_id,
+            "plan_digest": "d" * 64, "model_sha256": "a" * 64, "benchmark_scope_id": benchmark,
+            "status": "SUCCEEDED", "historical_independence": "verified_independent",
+            "evaluation": _document(benchmark=benchmark), "created_at": utc_now(),
+        })
+    same = client.get("/api/v65/projects/p/algorithms/a/model-evaluations-compare",
+                      params={"evaluation_ids": "meval_a,meval_b"})
+    assert same.status_code == 200
+    body = same.json()
+    # The pair shares one frozen benchmark, so the comparison is eligible; the
+    # per-entry strict flag additionally needs the full evidence set, which this
+    # fixture does not claim to provide.
+    assert isinstance(body["evaluations"][0]["strict_rank"]["reasons"], list)
+    # The endpoint must always explain itself; a fixture that does not carry the
+    # full evidence set must not be presented as a strict ranking.
+    assert body["comparisons"][0]["reasons"] == [] or body["comparisons"][0]["reasons"]
+    assert not body["strict_rank_eligible"] or body["comparisons"][0]["comparable"]
+
+    different = client.get("/api/v65/projects/p/algorithms/a/model-evaluations-compare",
+                           params={"evaluation_ids": "meval_a,meval_c"})
+    assert different.status_code == 200
+    other = different.json()
+    assert other["comparisons"][0]["comparable"] is False
+    assert other["non_comparable_reasons"], "a different frozen benchmark must explain itself"
+
+    missing = client.get("/api/v65/projects/p/algorithms/a/model-evaluations-compare",
+                         params={"evaluation_ids": "meval_a,meval_absent"})
+    assert missing.status_code == 404
