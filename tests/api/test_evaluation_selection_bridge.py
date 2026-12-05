@@ -421,6 +421,103 @@ def test_the_same_request_identity_cannot_carry_different_content(tmp_path):
     assert conflict.value.code == "EVALUATION_REQUEST_CONFLICT"
 
 
+def _publish_result(service, evaluation_id, *, error_sample_count=5):
+    """Publish a terminal result through the real store, as the Worker does."""
+    from platform_core.model_evaluation_service import read_plan
+    from platform_core.training_evaluation import build_evaluation_truth
+
+    store = service.dependencies.store()
+    run = store.get("p1", evaluation_id)
+    plan = read_plan(service.dependencies.data_dir(), run["plan_digest"])
+    frozen = plan["images"][0]
+    truth = build_evaluation_truth({
+        "status": "succeeded",
+        "image_count": int(plan["benchmark_scope"]["test_image_count"]),
+        "metrics": {"metrics/precision(B)": 0.5, "metrics/recall(B)": 0.5,
+                    "metrics/mAP50(B)": 0.6, "metrics/mAP50-95(B)": 0.4},
+        "per_class": [{
+            "class_id": 0, "label": "fire", "evaluation_status": "evaluated",
+            "precision": 0.5, "recall": 0.5, "map50": 0.6, "map50_95": 0.4,
+            "true_positive": 1, "false_positive": 1, "false_negative": 1,
+            "ground_truth_count": 2, "prediction_count": 2,
+        }, {
+            "class_id": 1, "label": "person", "evaluation_status": "no_test_ground_truth",
+            "precision": None, "recall": None, "map50": None, "map50_95": None,
+            "true_positive": 0, "false_positive": 0, "false_negative": 0,
+            "ground_truth_count": 0, "prediction_count": 0,
+        }],
+        "error_samples": [{
+            "image": "a.jpg", "image_id": "m0000",
+            "image_content_sha256": frozen["content_sha256"],
+            "image_width": frozen["width"], "image_height": frozen["height"],
+            "fp_count": 1, "fn_count": 1, "fp_labels": ["fire"], "fn_labels": ["fire"],
+            "pred_boxes": [{"class_id": 0, "label": "fire", "box": [0.3, 0.3, 0.2, 0.2],
+                            "confidence": 0.9, "matched": False}],
+            "gt_boxes": [{"class_id": 0, "label": "fire", "box": [0.5, 0.5, 0.2, 0.2],
+                          "matched": False}],
+        }],
+        "error_sample_count": error_sample_count,
+        "confidence_curve_protocol": "same_class_confidence_first_iou_0.5_grid_0.05",
+        "confidence_curves": [{"class_id": 0, "label": "fire", "points": [
+            {"confidence": 0.0, "precision": 0.5, "recall": 1.0, "f1": 0.666667},
+            {"confidence": 0.5, "precision": 0.5, "recall": 0.5, "f1": 0.5}]}],
+        "protocol": {"mode": "blind_image_only_inference_then_hidden_ground_truth_scoring",
+                     "operating_conf": 0.25, "matching_iou": 0.5, "iou_thresholds": [0.5]},
+    }, task_id=run["task_id"], model_sha256=run["model_sha256"],
+        finished_at="2026-12-05T10:00:00+00:00",
+        benchmark_scope=plan["benchmark_scope"],
+        historical_independence="assumed_unseen")
+    assert store.finish(evaluation_id, task_id=run["task_id"], attempt=1, status="SUCCEEDED",
+                        metrics=truth["metrics"], per_class=truth["per_class"],
+                        evaluation=truth, result_ref="evaluation-attempt-1.json",
+                        historical_independence="assumed_unseen")
+    return truth
+
+
+def test_the_report_is_bound_to_one_evaluation_and_serves_the_frozen_original(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    _publish_result(service, evaluation_id)
+
+    report = service.report("p1", "a1", evaluation_id)
+    assert report["evaluation_name"] == "复核"
+    assert report["algorithm_name"] == "A"
+    assert report["plan_digest"] and report["effective_status"] == "SUCCEEDED"
+    assert report["class_identity"]["used"] == [{"code": "fire", "class_id": 0}]
+    document = report["evaluation"]
+    assert document["per_class"][0]["label"] == "fire"
+    assert document["per_class"][1]["evaluation_status"] == "no_test_ground_truth"
+    assert document["error_sample_count"] == 5
+    assert document["error_samples"][0]["pred_boxes"][0]["confidence"] == 0.9
+    assert document["confidence_curve_protocol"] == \
+        "same_class_confidence_first_iou_0.5_grid_0.05"
+    assert document["benchmark_scope"]["binding_level"] == "bundle_verified"
+
+    # The frozen original is addressed by Evaluation ID and proved by content sha.
+    image = service.report_image("p1", "a1", evaluation_id, "m0000")
+    assert image["image_content_sha256"] == document["error_samples"][0]["image_content_sha256"]
+    # A material rewritten under the same id can never be shown as this evaluation's image.
+    MaterialRepository(project_path).upsert_many([{
+        "id": "m0000", "filename": "a.jpg", "storage_source_id": "default_local",
+        "storage_type": "local", "object_key": "uploads/a.jpg",
+        "content_sha256": "f" * 64, "size_bytes": 701,
+        "processing_status": "processed", "box_count": 1, "annotated": True,
+        "labels": ["fire"], "width": 320, "height": 240,
+        "created_at": "2026-09-17T10:00:00+00:00",
+    }])
+    with pytest.raises(PlatformError) as changed:
+        service.report_image("p1", "a1", evaluation_id, "m0000")
+    assert changed.value.code == "EVALUATION_IMAGE_CHANGED"
+    # A material outside this evaluation's frozen cohort is not addressable at all.
+    with pytest.raises(PlatformError) as outside:
+        service.report_image("p1", "a1", evaluation_id, "m0002")
+    assert outside.value.code == "EVALUATION_IMAGE_NOT_IN_PLAN"
+
+
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):
     """The negative-pool/ordinary source is frozen under the same label scope the
     combined evaluation cohort later reads it back with; otherwise the real 10-image

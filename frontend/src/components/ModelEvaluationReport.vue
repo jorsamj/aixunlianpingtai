@@ -2,10 +2,12 @@
 import {computed, onBeforeUnmount, onMounted, ref} from 'vue';
 import {browseError} from '../api/model-browse';
 import {
-  compareEvaluations, comparabilityReason, independenceLabel, metricText, readEvaluationReport,
-  runStatusLabel, type EvaluationComparison, type EvaluationReport,
+  compareEvaluations, comparabilityReason, evaluationImageUrl, independenceLabel, metricText,
+  readEvaluationReport, runStatusLabel, type EvaluationComparison, type EvaluationReport,
 } from '../api/model-evaluation';
 import {useReadScope} from '../composables/useReadScope';
+import EvaluationSamplePreview from '../app/EvaluationSamplePreview.vue';
+import NativeReportCharts from '../app/NativeReportCharts.vue';
 import ReadOnlyFacts from './ReadOnlyFacts.vue';
 
 const props = defineProps<{projectId: string; algorithmId: string; evaluationId: string;
@@ -19,11 +21,114 @@ const report = ref<EvaluationReport>();
 const comparison = ref<EvaluationComparison>();
 const tab = ref<'report' | 'compare'>('report');
 
-const evaluation = computed(() => report.value?.evaluation || {});
+const evaluation = computed<Record<string, any>>(() => (report.value?.evaluation || {}) as Record<string, any>);
 const metrics = computed(() => evaluation.value.metrics || {});
 const perClass = computed(() => evaluation.value.per_class || []);
-const samples = computed(() => (evaluation.value.error_samples || []).slice(0, 20));
-const noMetric = computed(() => Object.keys(metrics.value).length === 0);
+const identity = computed(() => report.value?.class_identity || {});
+const protocol = computed<Record<string, any>>(() => (evaluation.value.protocol || {}) as Record<string, any>);
+
+/** Real counted classes only; a class without GT is shown as not evaluated. */
+const scoredClasses = computed(() => perClass.value.filter(
+  (row: any) => row.evaluation_status !== 'no_test_ground_truth'));
+const totals = computed(() => perClass.value.reduce((acc: any, row: any) => ({
+  tp: acc.tp + Number(row.true_positive || 0),
+  fp: acc.fp + Number(row.false_positive || 0),
+  fn: acc.fn + Number(row.false_negative || 0),
+}), {tp: 0, fp: 0, fn: 0}));
+/** Micro F1 from real counts; never invented from a single number. */
+const microF1 = computed(() => {
+  const {tp, fp, fn} = totals.value;
+  const denominator = 2 * tp + fp + fn;
+  return denominator ? (2 * tp) / denominator : null;
+});
+const f1Text = computed(() => microF1.value === null ? '未计算' : microF1.value.toFixed(4));
+
+const classLabel = (classId: number | null | undefined): string => {
+  if (classId === null || classId === undefined) return '背景';
+  const row = perClass.value.find((item: any) => Number(item.class_id) === Number(classId));
+  return String(row?.label || classId);
+};
+const classCode = (classId: number | null | undefined): string => {
+  const used = (identity.value.used || []) as {class_id: number; code: string}[];
+  const found = used.find(row => Number(row.class_id) === Number(classId));
+  return found?.code || '';
+};
+
+const images = computed(() => evaluation.value.image_count ?? 0);
+const gtBoxes = computed(() => evaluation.value.ground_truth_box_count ?? 0);
+const predBoxes = computed(() => evaluation.value.prediction_box_count ?? 0);
+const retainedSamples = computed(() => (evaluation.value.error_samples || []) as any[]);
+const errorSampleTotal = computed(() => Number(evaluation.value.error_sample_count ?? retainedSamples.value.length));
+const samplesTruncated = computed(() => errorSampleTotal.value > retainedSamples.value.length);
+const independence = computed(() => report.value?.historical_independence
+  || String(evaluation.value.historical_independence || ''));
+const finishedText = computed(() => report.value?.finished_at || '尚未产出结果');
+const statusText = computed(() => runStatusLabel(
+  String(report.value?.effective_status || report.value?.status || '')).text);
+
+const issue = ref<'all' | 'fp' | 'fn'>('all');
+const classFilter = ref('');
+const page = ref(1);
+const pageSize = 6;
+const expanded = ref('');
+const filteredSamples = computed(() => retainedSamples.value.filter((row: any) => {
+  if (classFilter.value) {
+    const labels = [...(row.fp_labels || []), ...(row.fn_labels || [])].map(String);
+    if (!labels.includes(classFilter.value)) return false;
+  }
+  if (issue.value === 'fp') return Number(row.fp_count || 0) > 0;
+  if (issue.value === 'fn') return Number(row.fn_count || 0) > 0;
+  return true;
+}));
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredSamples.value.length / pageSize)));
+const pageRows = computed(() => filteredSamples.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+
+function setIssue(value: 'all' | 'fp' | 'fn') {
+  issue.value = value;
+  page.value = 1;
+}
+
+/** Frozen bytes only when the sample carries a real content identity. */
+function frozenUrl(row: any): string {
+  const digest = String(row?.image_content_sha256 || '');
+  const imageId = String(row?.image_id || '');
+  if (!/^[0-9a-f]{64}$/i.test(digest) || !imageId) return '';
+  return evaluationImageUrl(props.projectId, props.algorithmId, props.evaluationId, imageId);
+}
+
+const numberOr = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+/** Frozen boxes are normalized centre form; the preview draws pixel corners. */
+function previewSample(row: any): Record<string, unknown> {
+  const width = numberOr(row.image_width) || 0;
+  const height = numberOr(row.image_height) || 0;
+  const toPixels = (rows: any[]) => (rows || []).flatMap((box: any) => {
+    const coords = Array.isArray(box?.box) ? box.box : [];
+    if (coords.length !== 4 || !width || !height) return [];
+    const [cx, cy, w, h] = coords.map(Number);
+    if (![cx, cy, w, h].every(Number.isFinite)) return [];
+    return [{
+      ...box,
+      label: box.label || classLabel(box.class_id),
+      box: [Math.round((cx - w / 2) * width), Math.round((cy - h / 2) * height),
+        Math.round((cx + w / 2) * width), Math.round((cy + h / 2) * height)],
+    }];
+  });
+  return {
+    ...row,
+    filename: row.image || row.image_id,
+    width, height,
+    gt_boxes: toPixels(row.gt_boxes),
+    pred_boxes: toPixels(row.pred_boxes),
+  };
+}
+
+const hasCurveEvidence = computed(() =>
+  evaluation.value.confidence_curve_protocol === 'same_class_confidence_first_iou_0.5_grid_0.05'
+  && Array.isArray(evaluation.value.confidence_curves) && evaluation.value.confidence_curves.length > 0);
+const hasConfusion = computed(() =>
+  evaluation.value.confusion_matrix?.protocol === 'confidence_first_class_agnostic_iou_0.5');
 
 const METRIC_LABELS: Record<string, string> = {
   'metrics/precision(B)': 'Precision', 'metrics/recall(B)': 'Recall',
@@ -52,14 +157,18 @@ onMounted(() => {
 </script>
 
 <template>
-  <el-drawer :model-value="true" :with-header="false" size="min(880px,100vw)"
+  <el-drawer :model-value="true" :with-header="false" size="min(960px,100vw)"
     class="evaluation-report" @close="emit('close')">
     <div class="report-shell">
       <header class="report-head">
         <div>
-          <p class="eyebrow">独立模型评测</p>
-          <h2>{{ evaluation.evaluation_name || '评测报告' }}</h2>
-          <p class="hint">按评测身份读取；与训练报告相互独立，不覆盖原训练 Test。</p>
+          <p class="eyebrow">独立模型评测报告</p>
+          <h2>{{ report?.evaluation_name || '评测报告' }}</h2>
+          <p class="hint">
+            {{ report?.algorithm_name || '算法' }} ·
+            {{ report?.version_name || report?.version_id || '模型版本' }} ·
+            {{ statusText }}
+          </p>
         </div>
         <el-button text aria-label="关闭评测报告" @click="emit('close')">关闭</el-button>
       </header>
@@ -75,73 +184,157 @@ onMounted(() => {
       <template v-if="tab === 'report' && report">
         <section class="report-card">
           <header class="card-head"><h3>评测概况</h3>
-            <el-tag :type="runStatusLabel(report.status).tone" effect="plain">{{ runStatusLabel(report.status).text }}</el-tag>
+            <el-tag :type="runStatusLabel(String(report.effective_status || report.status)).tone" effect="plain">
+              {{ runStatusLabel(String(report.effective_status || report.status)).text }}</el-tag>
           </header>
           <ReadOnlyFacts :fields="[
-            ['评测 ID', report.evaluation_id], ['模型版本', report.version_id],
-            ['样本数', evaluation.image_count], ['可信度', independenceLabel(report.historical_independence)],
-            ['冻结基准', report.benchmark_scope_id], ['模型摘要', report.model_sha256],
+            ['评测名称', report.evaluation_name || '未命名评测'],
+            ['算法', report.algorithm_name || '未记录'],
+            ['模型版本', report.version_name || report.version_id],
+            ['权重摘要', (report.model_sha256 || '').slice(0, 16) + '…'],
+            ['评测类别', (identity.used || []).map((row: any) => row.code).join('、') || '未记录'],
+            ['创建时间', report.created_at || '未记录'],
+            ['完成时间', finishedText],
+            ['素材数量', images],
+            ['正式 GT 框', gtBoxes],
+            ['预测框', predBoxes],
+            ['评测协议', String(protocol.mode || 'blind_image_only_inference_then_hidden_ground_truth_scoring')],
+            ['置信度 / IoU', `${protocol.operating_conf ?? '—'} / ${(protocol.iou_thresholds || []).join(', ') || '—'}`],
+            ['独立性', independenceLabel(independence)],
           ]"/>
-        </section>
-
-        <section class="report-card">
-          <header class="card-head"><h3>主要指标</h3></header>
-          <p v-if="noMetric" class="hint">该评测尚未生成指标。</p>
-          <dl v-else class="metric-grid">
-            <div v-for="(value, key) in metrics" :key="key">
-              <dt>{{ METRIC_LABELS[key] || key }}</dt><dd>{{ value }}</dd>
-            </div>
-          </dl>
-          <details v-if="evaluation.protocol" class="diagnostics-details">
-            <summary>评测协议与基准</summary>
-            <pre class="mono">{{ {protocol: evaluation.protocol, benchmark: evaluation.benchmark_scope} }}</pre>
+          <p class="hint">
+            本报告只读取本次评测冻结的素材与权重，不包含训练结果，也不能替代原训练报告的 Validation / 独立 Test 结论。
+            <template v-if="independence !== 'verified_independent'">
+              历史使用证据未完全证实，本报告不作为严格排名依据。
+            </template>
+          </p>
+          <details class="diagnostics-details">
+            <summary>技术身份</summary>
+            <p class="mono">评测 ID {{ report.evaluation_id }}</p>
+            <p class="mono">冻结基准 {{ report.benchmark_scope_id }}</p>
+            <p class="mono">计划摘要 {{ report.plan_digest }}</p>
+            <p class="mono">任务 {{ report.task_id || '未关联' }}</p>
+            <p class="mono">类别身份 {{ identity.digest }}</p>
           </details>
         </section>
 
-        <section class="report-card">
-          <header class="card-head"><h3>类别指标</h3><span class="hint">仅显示本次评测已记录的类别</span></header>
-          <el-table :data="perClass" size="small" empty-text="没有已记录类别指标">
-            <el-table-column label="类别" min-width="120">
-              <template #default="{row}">{{ row.label || row.class_id }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="130">
-              <template #default="{row}">
-                <span class="hint">{{ row.evaluation_status === 'no_test_ground_truth' ? '本次无 GT' : '已评测' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="Precision" width="110">
-              <template #default="{row}">{{ row.precision ?? '未记录' }}</template>
-            </el-table-column>
-            <el-table-column label="Recall" width="100">
-              <template #default="{row}">{{ row.recall ?? '未记录' }}</template>
-            </el-table-column>
-            <el-table-column label="mAP50" width="100">
-              <template #default="{row}">{{ row.map50 ?? '未记录' }}</template>
-            </el-table-column>
-            <el-table-column label="GT / 预测" min-width="110">
-              <template #default="{row}">{{ row.ground_truth_count ?? 0 }} / {{ row.prediction_count ?? 0 }}</template>
-            </el-table-column>
-          </el-table>
+        <section class="report-card" aria-label="整体指标">
+          <header class="card-head"><h3>整体指标</h3>
+            <span class="hint">仅显示本次评测真实计算出的数值</span></header>
+          <p v-if="!Object.keys(metrics).length" class="hint">本次评测未产出整体指标。</p>
+          <dl v-else class="metric-grid">
+            <div v-for="key in ['metrics/precision(B)','metrics/recall(B)','metrics/mAP50(B)','metrics/mAP50-95(B)']"
+              :key="key">
+              <dt>{{ METRIC_LABELS[key] }}</dt>
+              <dd>{{ metrics[key] === undefined ? '未计算' : metricText(metrics, key) }}</dd>
+            </div>
+            <div><dt>F1（微平均）</dt><dd>{{ f1Text }}</dd></div>
+            <div><dt>TP / FP / FN</dt><dd class="counts">{{ totals.tp }} / {{ totals.fp }} / {{ totals.fn }}</dd></div>
+          </dl>
+          <p class="hint">
+            Precision / Recall / mAP 为该评测协议下的宏平均；TP、FP、FN 统计于置信度阈值
+            {{ protocol.operating_conf ?? '—' }}、匹配 IoU {{ protocol.matching_iou ?? 0.5 }}。
+          </p>
         </section>
 
-        <section class="report-card">
+        <section class="report-card" aria-label="类别指标">
+          <header class="card-head"><h3>类别指标</h3>
+            <span class="hint">按模型自身类别映射输出，共 {{ perClass.length }} 类</span></header>
+          <el-table :data="perClass" size="small" empty-text="没有已记录的类别指标">
+            <el-table-column label="类别" min-width="130">
+              <template #default="{row}">
+                <strong>{{ row.label || row.class_id }}</strong>
+                <small class="mono">{{ classCode(row.class_id) || '—' }}</small>
+              </template>
+            </el-table-column>
+            <el-table-column label="GT" width="70" prop="ground_truth_count" />
+            <el-table-column label="TP" width="60" prop="true_positive" />
+            <el-table-column label="FP" width="60" prop="false_positive" />
+            <el-table-column label="FN" width="60" prop="false_negative" />
+            <el-table-column label="Precision" width="100">
+              <template #default="{row}">{{ row.precision ?? '未计算' }}</template>
+            </el-table-column>
+            <el-table-column label="Recall" width="90">
+              <template #default="{row}">{{ row.recall ?? '未计算' }}</template>
+            </el-table-column>
+            <el-table-column label="mAP50" width="90">
+              <template #default="{row}">{{ row.map50 ?? '未计算' }}</template>
+            </el-table-column>
+            <el-table-column label="mAP50-95" width="100">
+              <template #default="{row}">{{ row.map50_95 ?? '未计算' }}</template>
+            </el-table-column>
+            <el-table-column label="证据" min-width="120">
+              <template #default="{row}">
+                <span class="hint">{{ row.evaluation_status === 'no_test_ground_truth'
+                  ? '本次无 GT，未评测' : '已按正式 GT 评测' }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p v-if="scoredClasses.length !== perClass.length" class="hint">
+            含 {{ perClass.length - scoredClasses.length }} 个本次没有 GT 的类别：它们的指标为未评测，而不是 0。
+          </p>
+        </section>
+
+        <section class="report-card" aria-label="曲线与混淆矩阵">
+          <header class="card-head"><h3>曲线与混淆矩阵</h3></header>
+          <NativeReportCharts v-if="hasCurveEvidence || hasConfusion" :evaluation="evaluation" />
+          <p v-else class="hint">
+            本次评测未记录置信度阈值采样或混淆矩阵证据，因此不绘制曲线（不会根据单个 Precision 值伪造曲线）。
+          </p>
+          <p v-if="hasCurveEvidence" class="hint">
+            曲线为置信度阈值网格上的真实采样点（{{ evaluation.confidence_curve_protocol }}），不是 AP 积分曲线。
+          </p>
+        </section>
+
+        <section class="report-card" aria-label="误报漏报样本">
           <header class="card-head"><h3>误报与漏报样本</h3>
-            <span class="hint">框证据来自本次评测冻结结果</span></header>
-          <p v-if="!samples.length" class="hint">本次评测没有记录样本级证据。</p>
-          <ul v-else class="sample-list">
-            <li v-for="(row, index) in samples" :key="row.image_id || index">
-              <div class="sample-head">
+            <span class="hint">
+              全部错误样本 {{ errorSampleTotal }} 张 · 已保留可查看 {{ retainedSamples.length }} 张
+            </span></header>
+          <p v-if="samplesTruncated" class="hint">
+            样本证据按有界保留策略截断：被截断的 {{ errorSampleTotal - retainedSamples.length }} 张不在本报告中，
+            不能把已保留样本当作全部错误样本。
+          </p>
+          <div class="sample-filters">
+            <el-radio-group :model-value="issue" size="small" @change="setIssue">
+              <el-radio-button value="all">全部错误样本</el-radio-button>
+              <el-radio-button value="fp">仅误报 FP</el-radio-button>
+              <el-radio-button value="fn">仅漏检 FN</el-radio-button>
+            </el-radio-group>
+            <el-select v-model="classFilter" size="small" clearable placeholder="全部类别" aria-label="类别筛选"
+              class="class-filter">
+              <el-option v-for="label in perClass.map((row: any) => String(row.label || row.class_id))"
+                :key="label" :value="label" :label="label"/>
+            </el-select>
+          </div>
+          <p v-if="!retainedSamples.length" class="hint">本次评测没有记录样本级误报/漏报证据。</p>
+          <p v-else-if="!pageRows.length" class="hint">当前筛选条件下没有已保留样本。</p>
+          <div v-else class="sample-grid">
+            <article v-for="row in pageRows" :key="String(row.image_id || row.image)" class="sample">
+              <header class="sample-head">
                 <strong>{{ row.image || row.image_id }}</strong>
                 <span class="hint">FP {{ row.fp_count ?? 0 }} · FN {{ row.fn_count ?? 0 }}</span>
-              </div>
-              <details>
-                <summary>查看 GT 与预测框</summary>
-                <p class="hint">GT：{{ (row.gt_boxes || []).length }} 个 · 预测：{{ (row.pred_boxes || []).length }} 个</p>
-                <pre class="mono">{{ {gt: row.gt_boxes, predictions: row.pred_boxes} }}</pre>
-              </details>
-            </li>
-          </ul>
-          <p class="hint">原图预览需要按本次评测身份提供的图片证据；当前评测未持久化图片字节。</p>
+              </header>
+              <EvaluationSamplePreview :key="frozenUrl(row)" :src="frozenUrl(row)"
+                :sample="previewSample(row)" :expanded="expanded === String(row.image_id)"/>
+              <el-button link :disabled="!frozenUrl(row)"
+                @click="expanded = expanded === String(row.image_id) ? '' : String(row.image_id)">
+                {{ expanded === String(row.image_id) ? '收起原图' : '放大原图并显示 GT / 预测框' }}
+              </el-button>
+              <p v-if="row.boxes_truncated" class="hint">该样本的框证据已截断，仅显示前 120 个框。</p>
+              <p v-if="row.fp_labels?.length" class="hint">误报类别：{{ row.fp_labels.join('、') }}</p>
+              <p v-if="row.fn_labels?.length" class="hint">漏检类别：{{ row.fn_labels.join('、') }}</p>
+              <p class="mono">内容摘要 {{ (row.image_content_sha256 || '').slice(0, 16) }}…</p>
+            </article>
+          </div>
+          <div v-if="filteredSamples.length > pageSize" class="sample-pages">
+            <el-button size="small" :disabled="page === 1" @click="page = Math.max(1, page - 1)">上一页</el-button>
+            <span class="hint">第 {{ page }} / {{ pageCount }} 页</span>
+            <el-button size="small" :disabled="page >= pageCount" @click="page = Math.min(pageCount, page + 1)">下一页</el-button>
+          </div>
+          <p class="hint">
+            灰色说明：GT 为本次评测冻结的正式标注；预测为本次评测实际推理结果。两者都只属于本次 Evaluation ID。
+          </p>
         </section>
       </template>
 
@@ -200,10 +393,15 @@ onMounted(() => {
 .metric-grid { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--ui-space-2); }
 .metric-grid dt { font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
 .metric-grid dd { margin: 2px 0 0; font-size: 18px; font-weight: var(--ui-weight-heading); color: var(--ui-text); }
-.sample-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--ui-space-2); }
+.metric-grid dd.counts { font-size: 15px; }
+.sample-filters { display: flex; gap: var(--ui-space-2); flex-wrap: wrap; align-items: center; }
+.class-filter { width: 180px; }
+.sample-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--ui-space-3); }
+.sample { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-2); display: flex; flex-direction: column; gap: 4px; min-width: 0; background: var(--ui-surface-muted); }
 .sample-head { display: flex; justify-content: space-between; gap: var(--ui-space-2); }
+.sample-pages { display: flex; align-items: center; gap: var(--ui-space-2); }
 .hint { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
 .error { margin: 0; font-size: 13px; color: var(--ui-danger); }
-.mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+.mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); overflow-wrap: anywhere; margin: 0; }
 .diagnostics-details summary { cursor: pointer; font-size: 13px; color: var(--ui-text-secondary); }
 </style>

@@ -796,6 +796,20 @@ class ModelEvaluationService:
         if record is None or record["algorithm_id"] != algorithm_id:
             raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
         document = store.read_evaluation(project_id, evaluation_id) or {}
+        projected = self._with_task_state([record])[0]
+        algorithm = self.dependencies.read_algorithm(project_id, algorithm_id) or {}
+        version = next((row for row in algorithm.get("versions") or []
+                        if str(row.get("id") or "") == str(record["version_id"])), {})
+        class_identity: dict[str, Any] = {}
+        try:
+            plan = read_plan(self.dependencies.data_dir(), str(record.get("plan_digest") or ""))
+            frozen = next((row for row in plan.get("versions") or []
+                           if str(row.get("version_id") or "") == str(record["version_id"])), {})
+            class_identity = dict(frozen.get("class_identity") or {})
+        except PlatformError:
+            # A report still renders its stored metrics without the plan; the class
+            # identity then stays explicitly missing instead of being guessed.
+            class_identity = {}
         return {
             "ok": True,
             "evaluation_id": evaluation_id,
@@ -804,7 +818,55 @@ class ModelEvaluationService:
             "historical_independence": record["historical_independence"],
             "benchmark_scope_id": record["benchmark_scope_id"],
             "model_sha256": record["model_sha256"],
+            "evaluation_name": str(record.get("evaluation_name") or ""),
+            "algorithm_name": str(algorithm.get("name") or ""),
+            "version_name": str(version.get("version_name") or ""),
+            "created_at": str(record.get("created_at") or ""),
+            "finished_at": str(document.get("finished_at") or ""),
+            "task_id": str(record.get("task_id") or ""),
+            "task_status": str(projected.get("task_status") or ""),
+            "effective_status": str(projected.get("effective_status") or record.get("status") or ""),
+            "plan_digest": str(record.get("plan_digest") or ""),
+            "class_identity": class_identity,
             "evaluation": document,
+        }
+
+    def report_image(self, project_id: str, algorithm_id: str, evaluation_id: str,
+                     image_id: str) -> dict[str, Any]:
+        """The frozen image identity of one retained evaluation sample.
+
+        Pixels are only served when today's stored material still carries the exact
+        content SHA256 the plan froze: a deleted, replaced or re-uploaded material
+        must never be displayed as this evaluation's image.
+        """
+        self.dependencies.authorize_project(project_id)
+        store = self.dependencies.store()
+        record = store.get(project_id, evaluation_id)
+        if record is None or record["algorithm_id"] != algorithm_id:
+            raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
+        plan = read_plan(self.dependencies.data_dir(), str(record.get("plan_digest") or ""))
+        wanted = str(image_id or "").strip()
+        row = next((item for item in plan.get("images") or []
+                    if str(item.get("image_id") or "") == wanted), None)
+        if row is None:
+            raise PlatformError("EVALUATION_IMAGE_NOT_IN_PLAN", "该素材不属于本次评测",
+                                wanted, "请从本次评测的样本证据中打开原图。", 404)
+        frozen_sha = str(row.get("content_sha256") or "").strip().lower()
+        material = self.dependencies.material_repository(project_id).get(wanted)
+        if material is None:
+            raise PlatformError("EVALUATION_IMAGE_MISSING", "评测原图已不存在", wanted,
+                                "历史评测结果不可变，但该素材原图已不可用。", 410)
+        current_sha = str(material.get("content_sha256") or "").strip().lower()
+        if current_sha != frozen_sha:
+            raise PlatformError("EVALUATION_IMAGE_CHANGED", "评测原图内容已变化", wanted,
+                                "不能用其他图片替代本次评测原图。", 409)
+        return {
+            "image_id": wanted,
+            "image_content_sha256": frozen_sha,
+            "image_width": int(row.get("width") or 0),
+            "image_height": int(row.get("height") or 0),
+            "filename": str(material.get("filename") or row.get("filename") or wanted),
+            "plan_digest": str(record.get("plan_digest") or ""),
         }
 
     def compare(self, project_id: str, algorithm_id: str,

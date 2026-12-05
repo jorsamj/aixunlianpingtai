@@ -152,6 +152,17 @@ export type EvaluationReport = {
   historical_independence: string;
   benchmark_scope_id: string;
   model_sha256: string;
+  evaluation_name?: string;
+  algorithm_name?: string;
+  version_name?: string;
+  created_at?: string;
+  finished_at?: string;
+  task_id?: string;
+  task_status?: string;
+  effective_status?: string;
+  plan_digest?: string;
+  class_identity?: {digest?: string; labels?: {class_id: number; code: string}[];
+    used?: {class_id: number; code: string}[]};
   evaluation: {
     status?: string;
     image_count?: number;
@@ -161,10 +172,24 @@ export type EvaluationReport = {
       map50_95?: number | null; ground_truth_count?: number; prediction_count?: number;
       true_positive?: number; false_positive?: number; false_negative?: number}[];
     error_samples?: {image?: string; image_id?: string; fp_count?: number; fn_count?: number;
-      pred_boxes?: {class_id: number; label?: string; box: number[]; confidence?: number}[];
-      gt_boxes?: {class_id: number; label?: string; box: number[]}[]}[];
+      fp_labels?: string[]; fn_labels?: string[];
+      image_content_sha256?: string; image_width?: number; image_height?: number;
+      boxes_truncated?: boolean;
+      pred_boxes?: {class_id: number; label?: string; box: number[]; confidence?: number;
+        matched?: boolean | null}[];
+      gt_boxes?: {class_id: number; label?: string; box: number[];
+        matched?: boolean | null}[]}[];
+    error_sample_count?: number;
+    ground_truth_box_count?: number;
+    prediction_box_count?: number;
+    confidence_curve_protocol?: string;
+    confidence_curves?: {class_id: number; label?: string;
+      points: {confidence: number; precision: number; recall: number; f1: number}[]}[];
+    confusion_matrix?: {protocol?: string; operating_conf?: number;
+      cells: {actual: number | null; predicted: number | null; count: number}[]};
     protocol?: Record<string, unknown>;
     benchmark_scope?: Record<string, unknown>;
+    historical_independence?: string;
     [key: string]: unknown;
   };
 };
@@ -186,6 +211,13 @@ export function readEvaluationReport(
 ): Promise<EvaluationReport> {
   return request<EvaluationReport>(base(projectId, algorithmId) + '/' +
     encodeURIComponent(evaluationId) + '/report', {signal});
+}
+
+/** The frozen original of one retained sample, addressed by Evaluation ID. */
+export function evaluationImageUrl(projectId: string, algorithmId: string,
+                                   evaluationId: string, imageId: string): string {
+  return base(projectId, algorithmId) + '/' + encodeURIComponent(evaluationId) +
+    '/images/' + encodeURIComponent(imageId);
 }
 
 export function compareEvaluations(

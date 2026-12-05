@@ -9046,6 +9046,8 @@ app.include_router(create_model_evaluation_router(
     operator_from_request=lambda request: _material_governance_actor(
         request, request.path_params.get("project_id") or "",
     ).get("actor_id") or "",
+    # The existing catalog owner remains the only reader of original image bytes.
+    material_content_reader=lambda pid, iid: _material_catalog_service().material_content_v61(pid, iid),
 ))
 
 

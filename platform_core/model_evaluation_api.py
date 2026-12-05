@@ -20,6 +20,7 @@ def create_model_evaluation_router(
     *,
     operator_from_request: Callable[[Any], str] | None = None,
     admission_enabled: Callable[[], bool] | None = None,
+    material_content_reader: Callable[[str, str], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v65/projects/{project_id}/algorithms/{algorithm_id}")
 
@@ -83,6 +84,29 @@ def create_model_evaluation_router(
     def get_model_evaluation_report(project_id: str, algorithm_id: str, evaluation_id: str):
         """Full result by Evaluation ID; never "the latest evaluation of a version"."""
         return service().report(project_id, algorithm_id, evaluation_id)
+
+    @router.get("/model-evaluations/{evaluation_id}/images/{image_id}")
+    def get_model_evaluation_image(project_id: str, algorithm_id: str, evaluation_id: str,
+                                   image_id: str):
+        """The frozen original of one retained sample, bound to this Evaluation ID.
+
+        The stored bytes are only served when the material still matches the frozen
+        content digest; a missing or changed original stays an explicit error so the
+        report can say "unavailable" instead of showing another picture.
+        """
+        evidence = service().report_image(project_id, algorithm_id, evaluation_id, image_id)
+        if material_content_reader is None:
+            from .errors import PlatformError
+
+            raise PlatformError("EVALUATION_IMAGE_READER_UNAVAILABLE", "评测原图读取不可用",
+                                image_id, "", 503)
+        response = material_content_reader(project_id, image_id)
+        headers = getattr(response, "headers", None)
+        if headers is not None:
+            # The client can pin the served bytes to the frozen identity it showed.
+            headers["X-Content-SHA256"] = evidence["image_content_sha256"]
+            headers["Cache-Control"] = "private, max-age=300"
+        return response
 
     @router.get("/model-evaluations-compare")
     def compare_model_evaluations(project_id: str, algorithm_id: str,
