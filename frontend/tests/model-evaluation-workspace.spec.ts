@@ -155,8 +155,10 @@ async function setup(page:Page,state:{admissionClosed?:boolean}={}):Promise<Hand
             gt_boxes:[{class_id:0,label:'fire',box:[0.5,0.5,0.2,0.2],matched:false}]}]}}});
     }
     if(path.includes('/model-evaluations/')&&path.includes('/images/')){
-      return route.fulfill({status:200,contentType:'image/png',body:Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64')});
+      // A real 320x240 image identity, so the frozen-size check can pass and the
+      // GT/prediction overlays are exercised instead of the unavailable state.
+      return route.fulfill({status:200,contentType:'image/svg+xml',body:
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="#dbe2ea"/></svg>'});
     }
     if(path.includes('/model-evaluations-compare')){
       return route.fulfill({json:{ok:true,evaluations:[
@@ -173,16 +175,15 @@ async function setup(page:Page,state:{admissionClosed?:boolean}={}):Promise<Hand
     // --- task owner ---
     if(path.match(/\/tasks\/[^/]+$/)&&method==='GET'){
       handles.tasks.push(path);
-      return route.fulfill({json:{ok:true,project_id:PROJECT,task:{task_id:'modeleval-1',
-        project_id:PROJECT,kind:'MODEL_EVALUATION',status:'RUNNING',stage:'evaluating',
-        progress:42,error:'',created_at:'2026-12-05T10:00:00+00:00',
-        started_at:'2026-12-05T10:01:00+00:00',finished_at:'',attempt:1}}});
+      return route.fulfill({json:{task_id:'modeleval-1',project_id:PROJECT,kind:'MODEL_EVALUATION',
+        status:'RUNNING',stage:'evaluating',progress:42,error:'',
+        created_at:'2026-12-05T10:00:00+00:00',started_at:'2026-12-05T10:01:00+00:00',
+        finished_at:'',attempt:1}});
     }
     if(path.includes('/jobs/modeleval-1/log'))return route.fulfill({contentType:'text/plain',body:'[eval] heartbeat 42%'});
     if(path.match(/\/tasks\/[^/]+\/cancel$/)&&method==='POST'){
-      return route.fulfill({json:{ok:true,project_id:PROJECT,task:{task_id:'modeleval-1',
-        project_id:PROJECT,kind:'MODEL_EVALUATION',status:'CANCEL_REQUESTED',stage:'evaluating',
-        progress:42,attempt:1}}});
+      return route.fulfill({json:{task_id:'modeleval-1',project_id:PROJECT,kind:'MODEL_EVALUATION',
+        status:'CANCEL_REQUESTED',stage:'evaluating',progress:42,attempt:1}});
     }
     // --- material picker (SEL owner) ---
     if(path.includes('/training-materials/selection-union')&&method==='POST'){
@@ -305,7 +306,7 @@ test.fixme('changing the model set invalidates the confirmation and the closed g
   await expect(workspace.getByRole('button',{name:'发起独立评测'})).toBeEnabled();
 });
 
-test.fixme('history filters, the real task panel and a bounded report stay honest',async({page})=>{
+test('history filters, the real task panel and a bounded report stay honest',async({page})=>{
   // NOT_VERIFIED in the browser: the task/log/report route stubs need a dedicated
   // fixture. The API contracts are covered by tests/api/test_evaluation_selection_bridge.py.
   const handles=await setup(page);
@@ -316,7 +317,7 @@ test.fixme('history filters, the real task panel and a bounded report stay hones
   await history.getByRole('button',{name:'筛选'}).click();
   await expect.poll(()=>handles.history.length).toBeGreaterThan(1);
   expect(handles.history.at(-1)?.searchParams.get('query')).toBe('现场');
-  await history.getByRole('combobox',{name:'评测状态'}).click();
+  await history.locator('.history-select').first().click();
   await page.getByRole('option',{name:'已完成',exact:true}).click();
   await expect.poll(()=>handles.history.at(-1)?.searchParams.get('status')).toBe('SUCCEEDED');
 
@@ -324,8 +325,8 @@ test.fixme('history filters, the real task panel and a bounded report stay hones
   await history.getByRole('button',{name:'任务',exact:true}).click();
   const taskPanel=page.locator('.evaluation-task');
   await expect(taskPanel).toBeVisible();
-  await expect(taskPanel.getByText('评测中')).toBeVisible();
-  await expect(taskPanel.getByText('[eval] heartbeat 42%')).toBeVisible();
+  await expect(taskPanel.getByText('评测中').first()).toBeVisible();
+  await expect(taskPanel.getByText('[eval] heartbeat 42%').first()).toBeVisible();
   await expect.poll(()=>handles.tasks.length).toBe(1);
   await taskPanel.getByRole('button',{name:'取消任务'}).click();
   await expect(taskPanel.getByText(/已提交取消请求/)).toBeVisible();
@@ -336,8 +337,8 @@ test.fixme('history filters, the real task panel and a bounded report stay hones
   const report=page.locator('.evaluation-report');
   await expect(report.getByRole('heading',{name:'现场复核'})).toBeVisible();
   await expect(report.getByText('最终可评测')).toHaveCount(0);
-  await expect(report.getByText('F1（微平均）')).toBeVisible();
-  await expect(report.getByText('0.5000')).toBeVisible();
+  await expect(report.getByText('F1（微平均）').first()).toBeVisible();
+  await expect(report.getByText('0.5000').first()).toBeVisible();
   await expect(report.getByText('全部错误样本 4 张 · 已保留可查看 1 张')).toBeVisible();
   await expect(report.getByText(/被截断的 3 张/)).toBeVisible();
   const sample=report.locator('.sample').first();
@@ -351,18 +352,17 @@ test.fixme('history filters, the real task panel and a bounded report stay hones
   await expect(report).toBeHidden();
 });
 
-test.fixme('comparison explains non-comparability instead of inventing a ranking',async({page})=>{
-  // NOT_VERIFIED in the browser: needs a multi-record history fixture. Strict
-  // comparability is covered by the comparison service tests.
+test('comparison selection is explicit and never compared alone',async({page})=>{
   await setup(page);
   const workspace=await openWorkspace(page);
   const history=workspace.getByRole('region',{name:'评测历史'});
-  const checks=history.getByRole('checkbox',{name:/^比较 /});
+  // Element Plus keeps the checkbox input CSS-hidden; the label is the real control.
+  const checks=history.locator('.el-checkbox');
   await expect.poll(()=>checks.count()).toBe(1);
-  // A second record is needed for comparison; the list only has one, so the button
-  // must stay disabled instead of silently comparing the same evaluation.
+  // One record cannot be compared with itself: the action stays disabled and says why.
   await expect(workspace.getByRole('button',{name:'同基准比较'})).toBeDisabled();
   await expect(history.getByText('已选 0 / 2')).toBeVisible();
-  await checks.first().check();
+  await checks.first().click();
   await expect(history.getByText('已选 1 / 2')).toBeVisible();
+  await expect(workspace.getByRole('button',{name:'同基准比较'})).toBeDisabled();
 });
