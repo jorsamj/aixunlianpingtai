@@ -7842,6 +7842,7 @@ def algorithm_presentation_store(project_id: str):
 from platform_core.algorithm_catalog_service import AlgorithmCatalogDependencies, AlgorithmCatalogService
 from platform_core.algorithm_catalog_api import create_algorithm_catalog_router
 from platform_core.version_retirement_admission_api import create_version_retirement_admission_router
+from platform_core.model_evaluation_api import create_model_evaluation_router
 
 
 def _publish_algorithm_catalog_snapshot(project_id, revision, algorithms):
@@ -9007,6 +9008,32 @@ app.include_router(create_version_retirement_admission_router(
     lambda _project_id: None,
     authorize_project=_authorize_business_file_project,
 ))
+
+# Independent model evaluation reuses the existing catalog, TaskRepository and
+# ArtifactStore owners; it never trains and never writes a training report.
+def _model_evaluation_service():
+    from platform_core.model_evaluation_service import ModelEvaluationDependencies, ModelEvaluationService
+    from platform_core.model_evaluation_tasks import open_store
+    from platform_core.training_material_usage import TrainingMaterialUsage
+
+    catalog_service = _algorithm_catalog_service()
+    from platform_core.model_evaluation_store import utc_now as evaluation_clock
+    return ModelEvaluationService(ModelEvaluationDependencies(
+        data_dir=lambda: DATA_DIR,
+        project_dir=project_dir,
+        read_algorithm=lambda pid, aid: catalog_service.dependencies.repository(pid).read_one(aid),
+        task_repository=shared_task_repository,
+        task_artifacts=shared_task_artifacts,
+        store=lambda: open_store(DATA_DIR),
+        material_repository=material_store,
+        annotation_repository=lambda pid: open_annotation_repository(project_dir(pid)),
+        usage_index=lambda: TrainingMaterialUsage(DATA_DIR / "task_runtime" / "tasks.sqlite3"),
+        authorize_project=lambda pid: _authorize_business_file_project(pid),
+        now=evaluation_clock,
+    ))
+
+
+app.include_router(create_model_evaluation_router(_model_evaluation_service))
 
 
 def v12_list_algorithms(project_id: str, summary_only: bool=False, asset_view: bool=False, page: int=1, page_size: int=20, query: str='', algorithm_type: str='', industry: str='', source_type: str='', status: str='', sort: str='updated', library_view: bool=False, training_state: str='', category_ids: str=''):

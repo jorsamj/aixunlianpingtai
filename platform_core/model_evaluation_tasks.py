@@ -1,0 +1,215 @@
+"""Durable executor for one independent evaluation run (EVAL-02).
+
+One ``MODEL_EVALUATION`` Task performs exactly one version against one frozen plan:
+
+* the plan is read by digest and re-verified, so a Task cannot evaluate a cohort
+  that was not frozen;
+* every image is materialized through the existing storage owner and its content
+  digest must still equal the frozen digest - a changed source aborts the run
+  instead of producing a plausible-looking score;
+* ground truth is written from the frozen label text, never re-read from the live
+  annotation store, so a later edit cannot silently change the answers;
+* scoring reuses ``evaluate_blind_detection`` and ``build_evaluation_truth``; this
+  module owns no metric maths and no second evaluation authority;
+* the model is only read. No version, report, pointer or artifact is written.
+"""
+from __future__ import annotations
+
+import hashlib
+import shutil
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from .errors import PlatformError
+from .model_evaluation_service import read_plan
+from .model_evaluation_store import ModelEvaluationStore
+from .task_runtime import TaskKind, TaskStatus
+from .task_runtime.models import utc_now
+from .training_evaluation import build_evaluation_truth, evaluate_blind_detection
+
+STORE_FILENAME = "model_evaluations.sqlite3"
+
+
+def store_path(data_dir: str | Path) -> Path:
+    return Path(data_dir).resolve() / STORE_FILENAME
+
+
+def open_store(data_dir: str | Path) -> ModelEvaluationStore:
+    return ModelEvaluationStore(store_path(data_dir), clock=utc_now)
+
+
+class ModelEvaluationHandler:
+    """Scheduler handler; registered only through the existing worker registry."""
+
+    resource_key = "model.evaluation"
+
+    def __init__(
+        self,
+        data_dir: str | Path,
+        *,
+        materialize: Callable[[Mapping[str, Any]], Any] | None = None,
+        predictor: Callable[[str], Callable[[Path], Sequence[Mapping[str, Any]]]] | None = None,
+        evaluator: Callable[..., Mapping[str, Any]] | None = None,
+        repository: Callable[[str], Any] | None = None,
+    ):
+        self.data_dir = Path(data_dir).resolve()
+        self._materialize = materialize
+        self._predictor = predictor
+        self._evaluator = evaluator or evaluate_blind_detection
+        self._repository = repository
+
+    # -- collaborators ----------------------------------------------------
+    def _materializer(self, project_id: str):
+        if self._materialize is not None:
+            return self._materialize
+        from .secrets import SecretCredentialStore, KeyringSecretStore
+        from .storage import StorageManager
+        from .material_repository import open_material_repository
+
+        repository = (self._repository(project_id) if self._repository is not None
+                      else open_material_repository(self.data_dir / "projects" / project_id))
+        storage = StorageManager(
+            data_dir=self.data_dir, project_id=project_id, materials=repository,
+            credentials=SecretCredentialStore(KeyringSecretStore()),
+        )
+        return storage.materialize
+
+    def _predict_for(self, model_path: str):
+        if self._predictor is not None:
+            return self._predictor(model_path)
+        from ultralytics import YOLO
+
+        model = YOLO(model_path)
+
+        def predict(image_path: Path) -> Sequence[Mapping[str, Any]]:
+            results = model.predict(source=str(image_path), conf=0.001, iou=0.7, verbose=False)
+            result = results[0] if results else None
+            rows: list[dict[str, Any]] = []
+            boxes = getattr(result, "boxes", None)
+            if boxes is None:
+                return rows
+            for box, class_id, confidence in zip(
+                boxes.xyxy.detach().cpu().tolist(),
+                boxes.cls.detach().cpu().tolist(),
+                boxes.conf.detach().cpu().tolist(),
+            ):
+                rows.append({"class_id": int(class_id), "confidence": float(confidence),
+                             "box": [float(value) for value in box]})
+            return rows
+
+        return predict
+
+    # -- execution --------------------------------------------------------
+    def _materialize_cohort(self, plan: Mapping[str, Any], project_id: str, root: Path,
+                            heartbeat: Callable[..., None]) -> tuple[Path, Path]:
+        images_dir = root / "images"
+        truth_dir = root / "evaluation" / "ground_truth"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        truth_dir.mkdir(parents=True, exist_ok=True)
+        materialize = self._materializer(project_id)
+        rows: list[Mapping[str, Any]] = list(plan.get("images") or [])
+        total = max(1, len(rows))
+        for index, row in enumerate(rows, start=1):
+            image_id = str(row["image_id"])
+            expected = str(row["content_sha256"])
+            resolved = materialize({"id": image_id})
+            source = Path(getattr(resolved, "path", resolved))
+            actual = str(getattr(resolved, "content_sha256", "") or "").strip().lower()
+            if actual != expected:
+                raise ValueError(f"评测素材内容在冻结后发生变化：{image_id}")
+            target = images_dir / f"{image_id}{row.get('suffix') or '.jpg'}"
+            shutil.copyfile(source, target)
+            written = hashlib.sha256(target.read_bytes()).hexdigest()
+            if written != expected:
+                raise ValueError(f"评测素材写入校验失败：{image_id}")
+            (truth_dir / f"{image_id}.txt").write_text(str(row.get("label_text") or ""), encoding="utf-8")
+            if index == 1 or index == total or index % max(1, total // 100) == 0:
+                heartbeat(progress=5 + 55 * index / total, stage="materializing",
+                          current_item=f"校验评测素材 {index}/{total}")
+        return images_dir, truth_dir
+
+    def run(self, context):
+        task = context.task
+        if task.kind is not TaskKind.MODEL_EVALUATION or task.resource_key != self.resource_key:
+            raise ValueError("模型评测任务身份无效")
+        request = context.artifacts.read_payload_version(task.task_id, task.payload_ref).data
+        if not isinstance(request, Mapping):
+            raise ValueError("模型评测请求无效")
+        plan = read_plan(self.data_dir, str(request.get("plan_digest") or ""))
+        if str(plan.get("project_id")) != task.project_id:
+            raise ValueError("评测计划与任务项目不一致")
+        version = next(
+            (row for row in plan.get("versions") or [] if str(row.get("version_id")) == str(request.get("version_id"))),
+            None,
+        )
+        if version is None:
+            raise ValueError("评测计划不包含该模型版本")
+        store = open_store(self.data_dir)
+        evaluation_id = str(request.get("evaluation_id") or "")
+        record = store.get(task.project_id, evaluation_id)
+        if record is None:
+            raise ValueError("评测运行记录不存在")
+        store.start(evaluation_id)
+        try:
+            root = context.artifacts.artifact_path(task.task_id, "work")
+            images_dir, truth_dir = self._materialize_cohort(
+                plan, task.project_id, root,
+                lambda **kwargs: context.heartbeat(**kwargs),
+            )
+            if context.cancel_requested():
+                raise InterruptedError("model evaluation cancelled")
+            context.heartbeat(progress=65, stage="evaluating", current_item="加载模型并执行盲测")
+            names = {class_id: code for code, class_id in plan.get("class_map") or []}
+            predict = self._predict_for(str(version.get("model_path") or ""))
+            result = dict(self._evaluator(
+                images_dir, truth_dir, predict, names=names,
+                operating_conf=float((plan.get("protocol") or {}).get("operating_conf") or 0.25),
+                iou_thresholds=tuple((plan.get("protocol") or {}).get("iou_thresholds") or (0.5,)),
+            ))
+            result.setdefault("protocol", {})
+            result["protocol"] = {**dict(result.get("protocol") or {}), **dict(plan.get("protocol") or {})}
+            if str(result.get("status")) != "succeeded":
+                raise ValueError(f"评测未成功：{result.get('status')}")
+            truth = build_evaluation_truth(
+                result,
+                task_id=task.task_id,
+                model_sha256=version.get("model_sha256"),
+                finished_at=utc_now(),
+                benchmark_scope=plan.get("benchmark_scope"),
+                historical_independence=str(plan.get("historical_independence") or "assumed_unseen"),
+            )
+            truth.update({
+                "evaluation_id": evaluation_id,
+                "version_id": str(version.get("version_id")),
+                "algorithm_id": str(plan.get("algorithm_id")),
+                "evaluation_name": str(plan.get("evaluation_name") or ""),
+                "plan_digest": str(plan.get("plan_digest")),
+                "source": "independent_model_evaluation",
+            })
+            ref = "evaluation.json"
+            context.artifacts.atomic_write_json(task.task_id, ref, truth)
+            store.finish(
+                evaluation_id, status="SUCCEEDED", metrics=truth.get("metrics") or {},
+                per_class=truth.get("per_class") or [], evaluation=truth, result_ref=ref,
+                historical_independence=str(plan.get("historical_independence") or ""),
+            )
+            context.heartbeat(progress=100, stage="completed", current_item="评测完成")
+            return TaskStatus.SUCCEEDED, ref
+        except InterruptedError:
+            store.finish(evaluation_id, status="CANCELLED", error="评测已取消")
+            return TaskStatus.CANCELLED, None
+        except PlatformError as error:
+            store.finish(evaluation_id, status="FAILED", error=f"{error.code}: {error.detail}")
+            raise
+        except Exception as error:  # noqa: BLE001 - recorded, then re-raised to the scheduler
+            store.finish(evaluation_id, status="FAILED", error=f"{type(error).__name__}: {error}")
+            raise
+
+    recover = run
+
+
+def worker_registration(data_dir: Path):
+    return {
+        "handlers": {TaskKind.MODEL_EVALUATION: ModelEvaluationHandler(data_dir)},
+        "capabilities": {"evaluation.runtime"},
+    }

@@ -1,0 +1,438 @@
+"""EVAL-01/EVAL-02: qualification, frozen plan, durable runs and one real execution."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import uuid
+
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from platform_core.model_evaluation import (
+    ASSUMED_UNSEEN,
+    VERIFIED_INDEPENDENT,
+    canonical_digest,
+    freeze_plan,
+    normalize_params,
+    qualify_selection,
+)
+from platform_core.model_evaluation_service import (
+    ModelEvaluationDependencies,
+    ModelEvaluationService,
+    read_plan,
+    write_plan,
+)
+from platform_core.model_evaluation_store import ModelEvaluationStore
+from platform_core.model_evaluation_tasks import ModelEvaluationHandler, open_store
+from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRepository, TaskStatus
+from platform_core.task_runtime.models import utc_now
+from platform_core.training_selection_reference import freeze_selection
+
+
+# ------------------------------------------------------------------ fixtures
+def _image_bytes(color=(200, 30, 30)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (32, 24), color).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+class FakeMaterials:
+    def __init__(self, rows):
+        self.rows = {str(row["id"]): row for row in rows}
+
+    def get_many(self, image_ids):
+        return [self.rows[value] for value in image_ids if value in self.rows]
+
+
+class FakeAnnotations:
+    def __init__(self, records):
+        self.records = {str(key): value for key, value in records.items()}
+
+    def get_many(self, image_ids):
+        return {value: self.records[value] for value in image_ids if value in self.records}
+
+
+class FakeUsage:
+    def __init__(self, by_image_id, *, coverage="complete"):
+        self.by_image_id = by_image_id
+        self.coverage = coverage
+
+    def query_filter(self, project_id, algorithm_id, rows, *, role="test", **kwargs):
+        base = {"excluded": False, "state": "unused", "history_scope_complete": True,
+                "benchmark_protected": False}
+        return {"revision": 7, "coverage": self.coverage, "index_health": "ok",
+                "by_image_id": {str(row["id"]): {**base, **self.by_image_id.get(str(row["id"]), {})}
+                                for row in rows},
+                "excluded_image_ids": [], "unknown_image_ids": []}
+
+
+def _material(image_id: str, data: bytes, *, width=32, height=24):
+    return {
+        "id": image_id, "filename": f"{image_id}.jpg", "content_sha256": hashlib.sha256(data).hexdigest(),
+        "size_bytes": len(data), "width": width, "height": height,
+    }
+
+
+def _annotated(boxes):
+    return {"annotation_state": "annotated", "boxes": boxes}
+
+
+BOX = {"label": "smoke", "x": 4.0, "y": 3.0, "w": 10.0, "h": 8.0}
+
+
+def _qualification(materials, annotations, usage, ids, *, algorithm_id="a"):
+    return qualify_selection(
+        materials=materials, annotations=annotations, usage=usage,
+        project_id="p", algorithm_id=algorithm_id, image_ids=ids,
+    )
+
+
+# -------------------------------------------------------------- qualification
+def test_formal_states_decide_eligibility_and_never_guess():
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data), _material("m2", data), _material("m3", data)])
+    annotations = FakeAnnotations({
+        "m1": _annotated([BOX]),
+        "m2": {"annotation_state": "confirmed_empty", "boxes": []},
+        "m3": {"annotation_state": "unannotated", "boxes": []},
+    })
+    usage = FakeUsage({})
+    result = _qualification(materials, annotations, usage, ["m1", "m2", "m3", "m1"])
+    assert result["counts"] == {
+        "selected": 4, "unique": 3, "legal_positive": 1, "legal_negative": 1,
+        "excluded_historical_exposure": 0, "excluded_unqualified": 1,
+        "assumed_unseen": 0, "final_evaluation_set": 2,
+    }
+    assert result["eligible_image_ids"] == ["m1", "m2"]
+    assert result["historical_independence"] == VERIFIED_INDEPENDENT
+
+
+def test_history_exposure_and_unknown_history_keep_their_own_meaning():
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data), _material("m2", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX]), "m2": _annotated([BOX])})
+    usage = FakeUsage({"m1": {"excluded": True, "state": "used", "history_scope_complete": True},
+                       "m2": {"excluded": False, "state": "unknown", "history_scope_complete": False}})
+    result = _qualification(materials, annotations, usage, ["m1", "m2"])
+    assert result["historically_exposed_image_ids"] == ["m1"]
+    assert result["historical_independence"] == ASSUMED_UNSEEN
+    assert result["eligible_image_ids"] == ["m2"]
+
+
+def test_unknown_material_is_reported_not_silently_dropped():
+    materials = FakeMaterials([_material("m1", _image_bytes())])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    result = _qualification(materials, annotations, FakeUsage({}), ["m1", "ghost"])
+    assert result["missing_material_ids"] == ["ghost"]
+    assert result["eligible_image_ids"] == ["m1"]
+
+
+# ------------------------------------------------------------------- freezing
+def test_the_frozen_plan_binds_benchmark_identity_and_is_stable():
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data), _material("m2", data)])
+    annotations = FakeAnnotations({
+        "m1": _annotated([BOX, {"label": "fire", "x": 1.0, "y": 2.0, "w": 4.0, "h": 6.0}]),
+        "m2": {"annotation_state": "confirmed_empty", "boxes": []},
+    })
+    qualification = _qualification(materials, annotations, FakeUsage({}), ["m1", "m2"])
+    versions = [{"id": "v1", "version_name": "V1", "framework": "ultralytics",
+                 "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"}]
+    params = normalize_params("blind_detection_v1", 0.25, [0.5, 0.75])
+    plan = freeze_plan(
+        project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
+        selection_ref="trainselection_" + "0" * 32, evaluation_name="现场复核",
+        description="", params=params, qualification=qualification,
+        annotations=annotations, materials=materials, created_at="2026-12-05T00:00:00+00:00",
+    )
+    assert plan["benchmark_scope"]["binding_level"] == "bundle_verified"
+    assert plan["benchmark_scope"]["test_image_count"] == 2
+    assert plan["class_map"] == [["fire", 0], ["smoke", 1]]
+    assert plan["plan_digest"] == canonical_digest({k: v for k, v in plan.items() if k != "plan_digest"})
+    again = freeze_plan(
+        project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
+        selection_ref="trainselection_" + "0" * 32, evaluation_name="现场复核",
+        description="", params=params, qualification=qualification,
+        annotations=annotations, materials=materials, created_at="2026-12-05T00:00:00+00:00",
+    )
+    assert again["plan_digest"] == plan["plan_digest"]
+    assert plan["images"][0]["label_text"].split()[0] == "1"
+
+
+def test_unsupported_protocol_and_thresholds_are_refused():
+    with pytest.raises(ValueError):
+        normalize_params("other", 0.25, [0.5])
+    with pytest.raises(ValueError):
+        normalize_params("blind_detection_v1", 0, [0.5])
+    with pytest.raises(ValueError):
+        normalize_params("blind_detection_v1", 0.3, [1.5])
+
+
+# ---------------------------------------------------------------------- store
+def test_the_run_store_is_idempotent_and_scoped(tmp_path):
+    store = ModelEvaluationStore(tmp_path / "runs.sqlite3", clock=utc_now)
+    record = {
+        "evaluation_id": "meval_1", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": "d" * 64,
+        "model_sha256": "a" * 64, "benchmark_scope_id": "s1", "status": "QUEUED",
+        "created_at": utc_now(),
+    }
+    first = store.create(record)
+    second = store.create({**record, "evaluation_id": "meval_2"})
+    assert first["evaluation_id"] == second["evaluation_id"] == "meval_1"
+    assert store.list("p")["total"] == 1
+    assert store.list("other")["total"] == 0
+    store.finish("meval_1", status="SUCCEEDED", metrics={"metrics/mAP50(B)": 0.5})
+    assert store.get("p", "meval_1")["status"] == "SUCCEEDED"
+    assert store.get("p", "meval_1")["metrics"]["metrics/mAP50(B)"] == 0.5
+
+
+def test_a_plan_is_content_addressed_and_verified(tmp_path):
+    plan = {"contract": "model-evaluation-plan-v1", "plan_digest": "b" * 64, "images": []}
+    path = write_plan(tmp_path, plan)
+    assert path.name == "b" * 64 + ".json"
+    assert read_plan(tmp_path, "b" * 64)["plan_digest"] == "b" * 64
+    path.write_text(json.dumps({**plan, "plan_digest": "c" * 64}), encoding="utf-8")
+    from platform_core.errors import PlatformError
+
+    with pytest.raises(PlatformError):
+        read_plan(tmp_path, "b" * 64)
+
+
+# ------------------------------------------------------------ full execution
+class FakeContext:
+    def __init__(self, task, artifacts, payload):
+        self.task = task
+        self.artifacts = artifacts
+        self._payload = payload
+        self.steps = []
+
+    def heartbeat(self, **kwargs):
+        self.steps.append(kwargs)
+
+    def cancel_requested(self):
+        return False
+
+    def assert_current_execution(self):
+        return None
+
+
+class FakePayloads:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def read_payload_version(self, task_id, ref):
+        class _Read:
+            data = self.payload
+        return _Read()
+
+
+class FakeArtifacts(ArtifactStore):
+    def __init__(self, root, payload):
+        super().__init__(root)
+        self._payloads = FakePayloads(payload)
+
+    def read_payload_version(self, task_id, ref):
+        return self._payloads.read_payload_version(task_id, ref)
+
+
+def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouched(tmp_path):
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data), _material("m2", data)])
+    annotations = FakeAnnotations({
+        "m1": _annotated([BOX]), "m2": _annotated([BOX]),
+    })
+    qualification = _qualification(materials, annotations, FakeUsage({}), ["m1", "m2"])
+    versions = [{"id": "v1", "version_name": "V1", "framework": "ultralytics",
+                 "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"}]
+    plan = freeze_plan(
+        project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
+        selection_ref="trainselection_" + "0" * 32, evaluation_name="现场复核",
+        description="", params=normalize_params("blind_detection_v1", 0.25, [0.5]),
+        qualification=qualification, annotations=annotations, materials=materials,
+        created_at=utc_now(),
+    )
+    write_plan(tmp_path, plan)
+
+    class Task:
+        task_id = "modeleval-meval_1"
+        project_id = "p"
+        kind = TaskKind.MODEL_EVALUATION
+        resource_key = "model.evaluation"
+        payload_ref = "payload.json"
+        attempt = 1
+
+    payload = {"evaluation_id": "meval_1", "plan_digest": plan["plan_digest"],
+               "version_id": "v1", "algorithm_id": "a"}
+    store = open_store(tmp_path)
+    store.create({
+        "evaluation_id": "meval_1", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": plan["plan_digest"],
+        "model_sha256": "a" * 64, "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+        "status": "QUEUED", "created_at": utc_now(),
+    })
+    artifacts = FakeArtifacts(tmp_path / "artifacts", payload)
+
+    def materialize(row):
+        class Resolved:
+            path = tmp_path / "source.jpg"
+            content_sha256 = hashlib.sha256(data).hexdigest()
+        Resolved.path.write_bytes(data)
+        return Resolved()
+
+    # The fake detector finds exactly the ground-truth box, so the metrics must be 1.0.
+    def predictor(_model_path):
+        def predict(image_path):
+            return [{"class_id": 0, "confidence": 0.9, "box": [4.0, 3.0, 14.0, 11.0]}]
+        return predict
+
+    handler = ModelEvaluationHandler(tmp_path, materialize=materialize, predictor=predictor)
+    status, ref = handler.run(FakeContext(Task(), artifacts, payload))
+    assert status is TaskStatus.SUCCEEDED and ref == "evaluation.json"
+    record = store.get("p", "meval_1")
+    assert record["status"] == "SUCCEEDED"
+    assert record["metrics"]["metrics/mAP50(B)"] == pytest.approx(1.0)
+    truth = artifacts.read_json(Task.task_id, "evaluation.json")
+    assert truth["source"] == "independent_model_evaluation"
+    assert truth["evaluation_id"] == "meval_1"
+    assert truth["benchmark_scope"]["binding_level"] == "bundle_verified"
+    # The evaluation never writes a version or a training report: only its own record.
+    assert not (tmp_path / "algorithms.json").exists()
+
+
+def test_a_changed_source_aborts_the_run_instead_of_scoring_it(tmp_path):
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    plan = freeze_plan(
+        project_id="p", algorithm={"id": "a", "name": "A"},
+        versions=[{"id": "v1", "framework": "ultralytics", "model_sha256": "a" * 64,
+                   "stored_path": "/models/v1.pt"}],
+        selection_ref="trainselection_" + "0" * 32, evaluation_name="x", description="",
+        params=normalize_params("blind_detection_v1", 0.25, [0.5]),
+        qualification=_qualification(materials, annotations, FakeUsage({}), ["m1"]),
+        annotations=annotations, materials=materials, created_at=utc_now(),
+    )
+    write_plan(tmp_path, plan)
+
+    class Task:
+        task_id = "modeleval-meval_1"
+        project_id = "p"
+        kind = TaskKind.MODEL_EVALUATION
+        resource_key = "model.evaluation"
+        payload_ref = "payload.json"
+        attempt = 1
+
+    payload = {"evaluation_id": "meval_1", "plan_digest": plan["plan_digest"], "version_id": "v1"}
+    store = open_store(tmp_path)
+    store.create({
+        "evaluation_id": "meval_1", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": plan["plan_digest"],
+        "model_sha256": "a" * 64, "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+        "status": "QUEUED", "created_at": utc_now(),
+    })
+    artifacts = FakeArtifacts(tmp_path / "artifacts", payload)
+
+    def materialize(_row):
+        other = _image_bytes((1, 2, 3))
+        class Resolved:
+            path = tmp_path / "changed.jpg"
+            content_sha256 = hashlib.sha256(other).hexdigest()
+        Resolved.path.write_bytes(other)
+        return Resolved()
+
+    handler = ModelEvaluationHandler(tmp_path, materialize=materialize,
+                                     predictor=lambda _p: (lambda _i: []))
+    with pytest.raises(ValueError, match="冻结后发生变化"):
+        handler.run(FakeContext(Task(), artifacts, payload))
+    assert store.get("p", "meval_1")["status"] == "FAILED"
+
+
+# ------------------------------------------------------------- service wiring
+def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selection_ref):
+    tasks = TaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    store = open_store(tmp_path)
+    return ModelEvaluationService(ModelEvaluationDependencies(
+        data_dir=lambda: tmp_path,
+        project_dir=lambda pid: tmp_path / "projects" / pid,
+        read_algorithm=lambda _pid, _aid: algorithm,
+        task_repository=lambda: tasks,
+        task_artifacts=lambda: artifacts,
+        store=lambda: store,
+        material_repository=lambda _pid: materials,
+        annotation_repository=lambda _pid: annotations,
+        usage_index=lambda: FakeUsage({}),
+        authorize_project=lambda _pid: None,
+        now=utc_now,
+    )), tasks, store
+
+
+def test_creating_an_evaluation_admits_one_task_per_version_and_never_trains(tmp_path):
+    from types import SimpleNamespace
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data), _material("m2", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX]), "m2": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    request_id = str(uuid.uuid4())
+    selection = freeze_selection(tmp_path, context, ["m1", "m2"], request_id=request_id)
+    algorithm = {
+        "id": "a", "name": "烟火判断", "current_version_id": "v2",
+        "versions": [
+            {"id": "v1", "version_name": "V1", "framework": "ultralytics",
+             "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"},
+            {"id": "v2", "version_name": "V2", "framework": "ultralytics",
+             "model_sha256": "b" * 64, "stored_path": "/models/v2.pt"},
+        ],
+    }
+    service, tasks, store = _evaluation_service(
+        tmp_path, materials=materials, annotations=annotations,
+        algorithm=algorithm, selection_ref=selection["selection_ref"],
+    )
+    payload = SimpleNamespace(
+        name="现场复核", description="", version_ids=["v1", "v2"],
+        selection_ref=selection["selection_ref"], protocol="blind_detection_v1",
+        operating_conf=0.25, iou_thresholds=[0.5], request_id=str(uuid.uuid4()),
+    )
+    created = service.create("p", "a", payload, operator="tester")
+    assert created["image_count"] == 2 and len(created["evaluations"]) == 2
+    assert {row["version_id"] for row in created["evaluations"]} == {"v1", "v2"}
+    listed = tasks.list(project_id="p")
+    assert all(task.kind is TaskKind.MODEL_EVALUATION for task in listed.items)
+    assert len(listed.items) == 2
+    # The same request identity converges on the same runs and tasks.
+    again = service.create("p", "a", payload, operator="tester")
+    assert [row["evaluation_id"] for row in again["evaluations"]] == [
+        row["evaluation_id"] for row in created["evaluations"]
+    ]
+    assert store.list("p")["total"] == 2
+    # No training Task and no algorithm version were created by the evaluation.
+    assert not [task for task in tasks.list(project_id="p").items if task.kind is TaskKind.TRAINING]
+    assert algorithm["current_version_id"] == "v2" and len(algorithm["versions"]) == 2
+
+
+def test_an_unsupported_framework_is_refused_before_any_plan(tmp_path):
+    from types import SimpleNamespace
+
+    service, tasks, _ = _evaluation_service(
+        tmp_path, materials=FakeMaterials([]), annotations=FakeAnnotations({}),
+        algorithm={"id": "a", "name": "A", "versions": [
+            {"id": "v1", "framework": "onnx", "model_sha256": "a" * 64, "stored_path": "/m.onnx"}]},
+        selection_ref="trainselection_" + "0" * 32,
+    )
+    payload = SimpleNamespace(
+        name="x", description="", version_ids=["v1"], selection_ref="trainselection_" + "0" * 32,
+        protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5], request_id="",
+    )
+    from platform_core.errors import PlatformError
+
+    with pytest.raises(PlatformError) as refused:
+        service.create("p", "a", payload, operator="tester")
+    assert refused.value.code == "EVALUATION_VERSION_NOT_ELIGIBLE"
+    assert not tasks.list(project_id="p").items

@@ -1,0 +1,44 @@
+"""HTTP surface for independent model evaluation (EVAL-02).
+
+Routes only parse, authorize and delegate; every rule lives in
+``ModelEvaluationService``. Existing evaluation report routes are untouched: this
+module adds the "start a new independent evaluation on an existing version" path
+and its own history/read endpoints.
+"""
+from __future__ import annotations
+
+from typing import Callable
+
+from fastapi import APIRouter, Query
+
+from .model_evaluation_contracts import ModelEvaluationCreateReq, ModelEvaluationEligibilityReq
+from .model_evaluation_service import ModelEvaluationService
+
+
+def create_model_evaluation_router(service: Callable[[], ModelEvaluationService]) -> APIRouter:
+    router = APIRouter(prefix="/api/v65/projects/{project_id}/algorithms/{algorithm_id}")
+
+    @router.post("/model-evaluations/eligibility-preview")
+    def preview_model_evaluation_eligibility(project_id: str, algorithm_id: str,
+                                             payload: ModelEvaluationEligibilityReq):
+        """Read-only qualification preview; creates no plan, run or Task."""
+        return service().preview_eligibility(
+            project_id, algorithm_id, payload.version_ids, payload.selection_ref,
+        )
+
+    @router.post("/model-evaluations", status_code=202)
+    def create_model_evaluation(project_id: str, algorithm_id: str, payload: ModelEvaluationCreateReq):
+        return service().create(project_id, algorithm_id, payload, operator="")
+
+    @router.get("/model-evaluations")
+    def list_model_evaluations(project_id: str, algorithm_id: str,
+                               version_id: str = Query('', max_length=128),
+                               offset: int = Query(0, ge=0),
+                               limit: int = Query(20, ge=1, le=100)):
+        return service().list(project_id, algorithm_id, version_id=version_id, offset=offset, limit=limit)
+
+    @router.get("/model-evaluations/{evaluation_id}")
+    def get_model_evaluation(project_id: str, algorithm_id: str, evaluation_id: str):
+        return service().get(project_id, algorithm_id, evaluation_id)
+
+    return router

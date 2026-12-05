@@ -22,14 +22,18 @@ def test_public_status_and_kind_values_are_locked():
         "MATERIAL_BATCH",
         "CLEANING",
         "AI_ANNOTATION",
+        "ANNOTATION_FORMAL_BULK",
         "VIDEO_FRAMES",
         "TRAINING_PREPARE",
         "TRAINING",
+        "MODEL_EVALUATION",
         "MODEL_CONVERSION",
         "MODEL_INSTALL",
         "DEPLOYMENT_TEST",
         "DEPLOYMENT_PREPARE",
         "EXTERNAL_ALGORITHM_CLEANUP",
+        "EXTERNAL_WEIGHT_DOWNLOAD",
+        "LEGACY_MIGRATION",
     ]
 
 
