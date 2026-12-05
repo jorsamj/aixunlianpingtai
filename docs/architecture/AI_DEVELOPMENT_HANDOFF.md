@@ -40,11 +40,19 @@
 `tests/api/test_training_material_picker_api.py`、`tests/unit/test_negative_pool.py`
 （合计 141+ 项）、`vue-tsc --noEmit`、`npm run build:app`。
 
-**浏览器验收**：`frontend/tests/model-evaluation-workspace.spec.ts` 通过 1 个场景
-（逐张 10 张→服务端 union 冻结恰好 10 张→资格预检显示 9 张可评测并生成确认摘要）。
-其余 3 个场景标记 `test.fixme` 并注明原因，属 `NOT_VERIFIED`：模型集合变化失效提示、
-历史/任务/报告渲染、同基准比较不可比原因。截图写入 `test-results/vue-catalog/`
-（CI `frontend` Job artifact）。这些缺口需要独立 fixture，不得当作已验收。
+**浏览器验收**：`frontend/tests/model-evaluation-workspace.spec.ts` 针对构建后的真实
+Vue 应用，**3 个场景通过、1 个场景显式跳过**：
+1. 逐张勾选 10 张 → 服务端一次 union 冻结恰好 10 个成员 → 资格预检显示 9 张可评测并生成
+   确认摘要（含真实数字、排除原因、模型身份）；
+2. 评测历史名称/状态筛选命中真实服务端参数 → 统一任务面板显示真实状态/阶段/进度/日志 →
+   取消走统一接口；报告渲染真实微平均 F1、全部/已保留样本数与截断说明、原图 + GT 实线 /
+   预测虚线图例与预测框；
+3. 同基准比较的选择显式化：仅 1 条记录时按钮禁用、计数 0/2→1/2，不会与自身比较。
+第 4 条「模型集合变化使旧确认失效的界面提示」仍为 `test.fixme`（`NOT_VERIFIED`）：Element
+Plus 多选 popper/键盘在本地 harness 中无法稳定复现（多次尝试只选中后一个或未选中）。该合同由
+composable 集合比较与 `EVALUATION_SELECTION_IDENTITY_MISMATCH` / `EVALUATION_PREVIEW_STALE`
+API 测试覆盖，但缺少浏览器证据。截图写入 `test-results/vue-catalog/`（CI `frontend` Job
+artifact）。上述缺口需要独立 fixture，不得当作已验收。
 
 **CI**：`training-material-picker.yml` 新增「Model evaluation selection bridge」
 步骤与永久守卫（禁止 `label_sets[0]`、禁止 `if frozen_identities:`、要求执行身份
