@@ -48,11 +48,12 @@ Vue 应用，**3 个场景通过、1 个场景显式跳过**：
    取消走统一接口；报告渲染真实微平均 F1、全部/已保留样本数与截断说明、原图 + GT 实线 /
    预测虚线图例与预测框；
 3. 同基准比较的选择显式化：仅 1 条记录时按钮禁用、计数 0/2→1/2，不会与自身比较。
-第 4 条「模型集合变化使旧确认失效的界面提示」仍为 `test.fixme`（`NOT_VERIFIED`）：Element
-Plus 多选 popper/键盘在本地 harness 中无法稳定复现（多次尝试只选中后一个或未选中）。该合同由
-composable 集合比较与 `EVALUATION_SELECTION_IDENTITY_MISMATCH` / `EVALUATION_PREVIEW_STALE`
-API 测试覆盖，但缺少浏览器证据。截图写入 `test-results/vue-catalog/`（CI `frontend` Job
-artifact）。上述缺口需要独立 fixture，不得当作已验收。
+第 4 条「模型集合变化使旧确认失效的界面提示」仍为 `test.fixme`（`NOT_VERIFIED`），且本轮
+发现一条**待查线索**：通过选择器成功取消唯一模型后，版本标签确实清空、提交按钮确实禁用，但
+`提交确认` 区域没有出现「评测模型已变化，请重新选择并确认评测素材。」文案（`submitError`
+为空）。这可能只是测试时序，也可能是 `invalidateSelection()` 的提示被后续 watch/preview 覆盖，
+属真实产品缺陷候选，须在独立 fixture 下确认，**不得**先下"已实现"结论。该合同的服务端部分由
+`EVALUATION_SELECTION_IDENTITY_MISMATCH` / `EVALUATION_PREVIEW_STALE` 测试覆盖。
 
 **CI**：`training-material-picker.yml` 新增「Model evaluation selection bridge」
 步骤与永久守卫（禁止 `label_sets[0]`、禁止 `if frozen_identities:`、要求执行身份
