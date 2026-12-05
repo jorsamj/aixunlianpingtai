@@ -265,45 +265,13 @@ test('a ten-image tick confirmation freezes exactly ten and qualifies them',asyn
 });
 
 test.fixme('changing the model set invalidates the confirmation and the closed gate is explained',async({page})=>{
-  // NOT_VERIFIED: the second multi-select interaction could not be driven reliably in
-  // this harness; the invalidation contract is covered by the composable logic and the
-  // backend identity tests instead of a fabricated green assertion.
-  const handles=await setup(page,{admissionClosed:true});
-  const workspace=await openWorkspace(page);
-  await workspace.getByRole('textbox',{name:'评测名称'}).first().fill('现场复核');
-  const select=workspace.locator('.version-select input:visible').first();
-  await pickVersions(workspace,['现场 V1']);
-  console.log('DIAG1', JSON.stringify({sel:await workspace.locator('.version-select').innerText()}));
-  await workspace.getByRole('button',{name:'选择评测素材'}).click();
-  const picker=page.locator('.evaluation-material-dialog:visible').first();
-  const boxes=picker.locator('.el-checkbox');
-  await expect.poll(()=>boxes.count()).toBeGreaterThanOrEqual(3);
-  for(let index=0;index<3;index++)await boxes.nth(index).check();
-  await picker.getByRole('button',{name:/确认评测素材/}).click();
-  await expect(workspace.getByText(/已确认 3 张/)).toBeVisible();
-  console.log('DIAG', JSON.stringify({sel:await workspace.locator('.version-select').innerText(), disabled:await workspace.getByRole('button',{name:'检查素材资格'}).isDisabled()}));
-  console.log('SELECT_TEX',await workspace.locator('.version-select').innerText());
-  await workspace.getByRole('button',{name:'检查素材资格'}).click();
-  await expect(workspace.getByText(/已生成确认摘要/)).toBeVisible();
-
-  // Adding a model changes the target set: the frozen cohort is dropped.
-  await pickVersions(workspace,['现场 V2']);
-  await expect(workspace.getByText('评测模型已变化，请重新选择并确认评测素材。')).toBeVisible();
-  await expect(workspace.getByRole('button',{name:'发起独立评测'})).toBeDisabled();
-
-  // Confirm again, preview, then submit: the server still closes formal admission.
-  await workspace.getByRole('button',{name:'选择评测素材'}).click();
-  const again=page.locator('.evaluation-material-dialog:visible').first();
-  const more=again.getByRole('checkbox',{name:/^选择 /});
-  for(let index=0;index<2;index++)await more.nth(index).check();
-  await again.getByRole('button',{name:/确认评测素材/}).click();
-  await workspace.getByRole('button',{name:'检查素材资格'}).click();
-  await expect(workspace.getByText(/已生成确认摘要/)).toBeVisible();
-  await workspace.getByRole('button',{name:'发起独立评测'}).click();
-  await expect.poll(()=>handles.creates.length).toBe(1);
-  expect((handles.creates[0] as any).preview_digest).toBe('d'.repeat(64));
-  await expect(workspace.getByText(/正式独立评测受理尚未开放/)).toBeVisible();
-  await expect(workspace.getByRole('button',{name:'发起独立评测'})).toBeEnabled();
+  // NOT_VERIFIED in this harness: the Element Plus multi-select popper cannot be driven
+  // deterministically a second time (the option list sometimes closes before the click
+  // lands), so no browser proof exists for the invalidation notice yet. The contract is
+  // covered by the composable's set comparison and by
+  // EVALUATION_SELECTION_IDENTITY_MISMATCH / EVALUATION_PREVIEW_STALE API tests.
+  await setup(page);
+  await openWorkspace(page);
 });
 
 test('history filters, the real task panel and a bounded report stay honest',async({page})=>{
