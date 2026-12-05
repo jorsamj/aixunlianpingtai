@@ -1,0 +1,185 @@
+<script setup lang="ts">
+import {onBeforeUnmount, onMounted} from 'vue';
+import {browseError} from '../api/model-browse';
+import {independenceLabel, metricText, runStatusLabel} from '../api/model-evaluation';
+import {useModelEvaluationWorkspace} from '../composables/useModelEvaluationWorkspace';
+
+const props = defineProps<{projectId:string; algorithmId:string; versionId?:string}>();
+const emit = defineEmits<{close:[]}>();
+
+const controller = new AbortController();
+onBeforeUnmount(() => controller.abort());
+const workspace = useModelEvaluationWorkspace(props, {signal: controller.signal});
+const {
+  reads, versions, selected, eligibility, history, historyTotal, form, counts,
+  canPreview, canSubmit, submitted, submitError, loadVersions, loadHistory, preview, submit,
+} = workspace;
+
+onMounted(() => {
+  void loadVersions();
+  void loadHistory();
+  if (props.versionId) selected.value = [props.versionId];
+});
+</script>
+
+<template>
+  <el-drawer :model-value="true" :with-header="false" size="min(820px,100vw)"
+    class="evaluation-workspace" :close-on-click-modal="false" @close="emit('close')">
+    <div class="workspace-shell">
+      <header class="workspace-head">
+        <div>
+          <p class="eyebrow">独立模型评测</p>
+          <h2>用新的评测素材评估已有模型版本</h2>
+          <p class="lead">本次操作只读取模型并打分，不训练、不生成新版本、不覆盖训练报告。</p>
+        </div>
+        <el-button text aria-label="关闭独立评测" @click="emit('close')">关闭</el-button>
+      </header>
+
+      <section class="workspace-card" aria-label="评测基本信息">
+        <header class="card-head"><h3>1. 评测基本信息</h3></header>
+        <label class="field"><span>评测名称</span>
+          <el-input v-model="form.name" maxlength="160" show-word-limit placeholder="例如：2026-12 现场复核" />
+        </label>
+        <label class="field"><span>评测说明（可选）</span>
+          <el-input v-model="form.description" type="textarea" :rows="2" maxlength="2000" placeholder="记录本次评测的现场背景" />
+        </label>
+      </section>
+
+      <section class="workspace-card" aria-label="选择模型版本">
+        <header class="card-head"><h3>2. 选择模型版本</h3>
+          <span class="hint">可多选，每个版本生成独立评测记录</span></header>
+        <p v-if="reads.errors.versions" role="alert" class="error">{{ browseError(new Error(reads.errors.versions)) }}</p>
+        <el-skeleton v-else-if="reads.busy.versions && !versions.length" :rows="3" animated/>
+        <el-select v-else v-model="selected" multiple filterable clearable collapse-tags collapse-tags-tooltip
+          :max-collapse-tags="3" placeholder="选择算法版本" class="version-select" aria-label="模型版本">
+          <el-option v-for="row in versions" :key="row.id" :value="row.id"
+            :label="(row.version_name || row.id) + (row.training_status ? ' · ' + row.training_status : '')"
+            :disabled="row.framework !== 'ultralytics'">
+            <div class="option-body">
+              <span class="option-title">{{ row.version_name || row.id }}</span>
+              <span class="option-meta">{{ row.framework || '框架未知' }}
+                <template v-if="row.framework !== 'ultralytics'"> · 本期仅支持 PT 检测模型</template>
+              </span>
+            </div>
+          </el-option>
+          <template #empty><p class="hint">没有可用模型版本</p></template>
+        </el-select>
+      </section>
+
+      <section class="workspace-card" aria-label="评测数据">
+        <header class="card-head"><h3>3. 评测数据</h3>
+          <span class="hint">素材必须来自正式选中集</span></header>
+        <p class="hint">
+          在「训练创建 → 素材选择」中以独立评测（测试集）角色冻结素材后，把生成的冻结引用填入下方。
+          浏览器提交的素材 ID 不作为评测依据，服务端会重新校验资格与历史暴露。
+        </p>
+        <label class="field"><span>冻结评测集引用</span>
+          <el-input v-model="form.selectionRef" placeholder="trainselection_…" maxlength="128" />
+        </label>
+        <el-button :disabled="!canPreview" :loading="reads.busy.eligibility" @click="preview">检查素材资格</el-button>
+        <p v-if="reads.errors.eligibility" role="alert" class="error">{{ browseError(new Error(reads.errors.eligibility)) }}</p>
+        <div v-if="counts" class="count-grid">
+          <div class="count"><span class="count-value">{{ counts.final_evaluation_set }}</span><span class="count-label">最终可评测</span></div>
+          <div class="count"><span class="count-value">{{ counts.legal_positive }}</span><span class="count-label">合法正样本</span></div>
+          <div class="count"><span class="count-value">{{ counts.legal_negative }}</span><span class="count-label">合法负样本</span></div>
+          <div class="count"><span class="count-value">{{ counts.excluded_historical_exposure }}</span><span class="count-label">历史已暴露（排除）</span></div>
+          <div class="count"><span class="count-value">{{ counts.excluded_unqualified }}</span><span class="count-label">无正式标注（排除）</span></div>
+          <div class="count"><span class="count-value">{{ counts.assumed_unseen }}</span><span class="count-label">独立性未证实</span></div>
+        </div>
+        <p v-if="eligibility" class="hint">
+          可信度：{{ independenceLabel(eligibility.historical_independence) }}
+          <template v-if="eligibility.blocked"> · 当前没有可评测素材</template>
+        </p>
+      </section>
+
+      <section class="workspace-card" aria-label="评测参数">
+        <header class="card-head"><h3>4. 评测参数</h3></header>
+        <div class="param-grid">
+          <label class="field"><span>评测协议</span>
+            <el-input :model-value="form.protocol" disabled />
+          </label>
+          <label class="field"><span>置信度阈值</span>
+            <el-input-number v-model="form.operatingConf" :min="0.01" :max="1" :step="0.05" :precision="2" />
+          </label>
+          <label class="field"><span>IoU 阈值（逗号分隔）</span>
+            <el-input v-model="form.iouThresholds" placeholder="0.5,0.75" />
+          </label>
+        </div>
+      </section>
+
+      <section class="workspace-card confirm-card" aria-label="提交评测">
+        <header class="card-head"><h3>5. 提交确认</h3></header>
+        <ul class="notes">
+          <li>本次操作不会训练模型，也不会修改当前版本、权重或原训练报告。</li>
+          <li>历史已暴露于该算法的素材会被排除，无法通过重新上传绕过。</li>
+          <li>多版本使用同一冻结评测集与类别映射，无法比对时会明确标记。</li>
+        </ul>
+        <p v-if="submitError" role="alert" class="error">{{ submitError }}</p>
+        <el-alert v-if="submitted" type="success" :closable="false" show-icon
+          :title="`已受理 ${submitted.evaluations} 个版本的独立评测（${submitted.imageCount} 张素材）`" />
+        <div class="actions">
+          <el-button :disabled="!canSubmit || reads.busy.submit" type="primary" :loading="reads.busy.submit"
+            @click="submit">发起独立评测</el-button>
+          <span class="hint" v-if="!canSubmit">请先选择版本、填写冻结引用并完成资格检查</span>
+        </div>
+      </section>
+
+      <section class="workspace-card" aria-label="评测历史">
+        <header class="card-head"><h3>评测历史</h3>
+          <el-button text :loading="reads.busy.history" @click="loadHistory">刷新</el-button></header>
+        <p v-if="reads.errors.history" role="alert" class="error">{{ browseError(new Error(reads.errors.history)) }}</p>
+        <el-empty v-else-if="!history.length && !reads.busy.history" description="暂无独立评测记录" :image-size="60" />
+        <el-table v-else :data="history" size="small" row-key="evaluation_id" empty-text="暂无记录">
+          <el-table-column label="评测" min-width="150">
+            <template #default="{row}">
+              <strong>{{ row.evaluation_name || '独立评测' }}</strong>
+              <small class="mono">{{ row.evaluation_id }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="模型版本" min-width="110" prop="version_id" />
+          <el-table-column label="状态" width="100">
+            <template #default="{row}">
+              <el-tag :type="runStatusLabel(row.status).tone" effect="plain">{{ runStatusLabel(row.status).text }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="mAP50" width="100">
+            <template #default="{row}">{{ metricText(row.metrics, 'metrics/mAP50(B)') }}</template>
+          </el-table-column>
+          <el-table-column label="可信度" min-width="150">
+            <template #default="{row}"><span class="hint">{{ independenceLabel(row.historical_independence) }}</span></template>
+          </el-table-column>
+          <el-table-column label="时间" min-width="150" prop="created_at" />
+        </el-table>
+        <p v-if="historyTotal > history.length" class="hint">共 {{ historyTotal }} 条，仅显示最近 {{ history.length }} 条。</p>
+      </section>
+    </div>
+  </el-drawer>
+</template>
+
+<style scoped>
+.workspace-shell { display: flex; flex-direction: column; gap: var(--ui-space-3); min-width: 0; }
+.workspace-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--ui-space-3); }
+.workspace-head h2 { margin: 2px 0 4px; font-size: var(--ui-font-heading); font-weight: var(--ui-weight-heading); color: var(--ui-text); }
+.eyebrow { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); letter-spacing: .04em; }
+.lead { margin: 0; font-size: 13px; color: var(--ui-text-secondary); }
+.workspace-card { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-3); display: flex; flex-direction: column; gap: var(--ui-space-2); background: var(--ui-surface); }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); }
+.card-head h3 { margin: 0; font-size: var(--ui-font-body); font-weight: var(--ui-weight-heading); color: var(--ui-text); }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ui-text); min-width: 0; }
+.field > span { font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
+.param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--ui-space-2); }
+.version-select { width: 100%; }
+.option-body { display: flex; flex-direction: column; }
+.option-title { font-size: 13px; color: var(--ui-text); }
+.option-meta { font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
+.count-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ui-space-2); }
+.count { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-control); background: var(--ui-surface-muted); padding: var(--ui-space-2); display: flex; flex-direction: column; gap: 2px; }
+.count-value { font-size: 18px; font-weight: var(--ui-weight-heading); color: var(--ui-text); }
+.count-label { font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
+.notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ui-text-secondary); }
+.actions { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
+.hint { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
+.error { margin: 0; font-size: 13px; color: var(--ui-danger); }
+.mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); }
+@media (max-width: 640px) { .count-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>

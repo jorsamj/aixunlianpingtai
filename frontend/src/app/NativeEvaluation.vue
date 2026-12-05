@@ -8,11 +8,15 @@ import NativeReportCharts from './NativeReportCharts.vue';
 import EvaluationSamplePreview from './EvaluationSamplePreview.vue';
 import EvaluationSampleReview from './EvaluationSampleReview.vue';
 import TrainingIteration from './TrainingIteration.vue';
+import ModelEvaluationWorkspace from '../components/ModelEvaluationWorkspace.vue';
 import {request} from './http';
 const props=defineProps<{projectId:string;algorithmId:string;versionId:string;jobId:string;legacyHref:string}>();
 const route=useRoute(),controller=new AbortController();onBeforeUnmount(()=>controller.abort());
 const reads=useReadScope(controller),api=trainingReaderApi({projectId:props.projectId,get:request,memory:{}}),selection={jobId:props.jobId,algorithmId:props.algorithmId,versionId:props.versionId,returnPage:'assets' as const};
 const tab=ref('classes'),summary=ref<EvaluationPage|null>(null),detail=ref<EvaluationPage|null>(null),offset=ref(0),classId=ref(''),issue=ref('fp'),sort=ref('severity'),versions=ref<{id:string;version_name?:string}[]>([]),versionPage=ref(1),versionTotal=ref(0),other=ref(''),comparison=ref<Record<string,unknown>|null>(null),comparisonOffset=ref(0),expanded=ref('');
+// Independent evaluation is a separate surface: it never replaces the training
+// Test report above, and it starts from the version this report belongs to.
+const evaluationWorkspace=ref(false);
 const records=(v:unknown):Record<string,unknown>[]=>Array.isArray(v)?v.filter(x=>x&&typeof x==='object'):[];
 const facts=(v:unknown):[string,unknown][]=>v&&typeof v==='object'?Object.entries(v).filter(([,x])=>x===null||['string','number','boolean'].includes(typeof x)):[];
 const tableRows=(v:unknown)=>v&&typeof v==='object'?Object.entries(v).map(([metric,data])=>({metric,...(data as Record<string,unknown>)})):[];
@@ -68,7 +72,7 @@ onMounted(()=>{
   void load();
 });
 </script>
-<template><EvaluationSampleReview v-if="reviewTarget" :key="reviewTarget.evaluationId+reviewTarget.imageId" v-bind="reviewTarget" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" @close="reviewTarget=undefined"/><section aria-label="独立评测"><nav class="actions"><el-button v-for="[key,label] in [['classes','类别指标'],['curves','PR 阈值曲线'],['confusion','混淆矩阵'],['samples','TP / FP / FN 样本'],['compare','版本对比'],['iteration','困难样本与继续训练']]" :key="key" :type="tab===key?'primary':'default'" @click="select(key)">{{label}}</el-button><a :href="originalEvaluation">原高级评测</a></nav>
+<template><ModelEvaluationWorkspace v-if="evaluationWorkspace" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" @close="evaluationWorkspace=false"/><EvaluationSampleReview v-if="reviewTarget" :key="reviewTarget.evaluationId+reviewTarget.imageId" v-bind="reviewTarget" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" @close="reviewTarget=undefined"/><section aria-label="独立评测"><nav class="actions"><el-button v-for="[key,label] in [['classes','类别指标'],['curves','PR 阈值曲线'],['confusion','混淆矩阵'],['samples','TP / FP / FN 样本'],['compare','版本对比'],['iteration','困难样本与继续训练']]" :key="key" :type="tab===key?'primary':'default'" @click="select(key)">{{label}}</el-button><el-button @click="evaluationWorkspace=true">新建独立评测</el-button><el-button link @click="evaluationWorkspace=true">评测历史</el-button><a :href="originalEvaluation">原高级评测</a></nav>
 <p v-if="reads.errors.detail||reads.errors.versions||reads.errors.comparison" role="alert">{{reads.errors.detail||reads.errors.versions||reads.errors.comparison}} <el-button @click="retry">重试</el-button></p><el-skeleton v-if="reads.busy.detail||reads.busy.versions||reads.busy.comparison" :rows="4" animated/>
 <section v-if="summary" class="evaluation-overview">
  <h3>独立 Test 记录</h3>
