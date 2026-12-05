@@ -4,7 +4,7 @@ import {request} from './http';
 import {legacyUrl} from './navigation';
 import {trainingMaterialRevision,verifyTrainingSelection,selectionMembership,listTrainingMaterials,trainingSelectionRequestId} from './training-api';
 import {changeFrozenExclusions,confirmFrozenEdit,confirmedFrozenExclusions,frozenEdit,frozenEditError,frozenEditKey,frozenRevisionKeys,readFrozenEdit,settledFrozenEdit} from '../../../static/modules/training-draft.js';
-const props=defineProps<{projectId:string;draftScope:string;identity:Record<string,any>;role:'train'|'test';allowedReference?:string;allowedIds?:string[];explicitOnly?:boolean;hideFullWorkbench?:boolean;poolOnly?:boolean;positiveOnly?:boolean;trainScope?:{reference?:string;ids?:string[];count?:number};initial?:{ids:string[];reference?:string;count:number}}>();
+const props=defineProps<{projectId:string;draftScope:string;identity:Record<string,any>;role:'train'|'test';allowedReference?:string;allowedIds?:string[];explicitOnly?:boolean;hideFullWorkbench?:boolean;poolOnly?:boolean;positiveOnly?:boolean;trainScope?:{reference?:string;ids?:string[];count?:number};initial?:{ids:string[];reference?:string;count:number};selectionPurpose?:'model_evaluation';evaluationModelVersionIds?:string[]}>();
 const fullWorkbench=computed(()=>props.identity.algorithm_asset_id&&!props.explicitOnly&&!props.hideFullWorkbench
   ?legacyUrl(props.projectId,'算法列表',props.identity.algorithm_asset_id,'','train'):'');
 const emit=defineEmits<{confirm:[value:any];cancel:[]}>();
@@ -190,7 +190,7 @@ function toggle(id:string){
   if(!allowedMembers.value.has(id))return;
   const next=new Set(selected.value);
   if(next.has(id)){next.delete(id);provenance.value.delete(id);}
-  else if(next.size<2000){next.add(id);if(poolScope.value)provenance.value.set(id,poolScope.value);}
+  else if(next.size<2000){next.add(id);provenance.value.set(id,poolScope.value||'ordinary');}
   else{error.value='逐张选择最多 2,000 张，请缩小范围或使用服务器冻结。';return;}
   selected.value=next;
   count.value=next.size;
@@ -230,7 +230,12 @@ function writeUnionJournal(value:any){try{sessionStorage.setItem(unionStorageKey
 function clearUnionJournal(){sessionStorage.removeItem(unionStorageKey())}
 function explicitByKind(){
   const grouped:Record<string,string[]>={};
-  for(const id of selected.value){const kind=String(provenance.value.get(id)||source.value);(grouped[kind]||=[]).push(id);}
+  for(const id of selected.value){
+    const recorded=provenance.value.get(id);
+    if(!recorded&&props.selectionPurpose)throw new Error('素材来源证据缺失，请重新选择这些素材');
+    const kind=String(recorded||source.value);
+    (grouped[kind]||=[]).push(id);
+  }
   for(const kind of Object.keys(grouped))grouped[kind]=[...new Set(grouped[kind])].sort();
   return grouped;
 }
@@ -248,8 +253,10 @@ async function confirm(){
       &&frozenEntries.value[0][0]===source.value
       &&explicitKinds.length===0
       &&frozenEntries.value[0][1].reference===reference.value;
-    const multiSource=!singleCurrent&&(frozenEntries.value.length>0||explicitKinds.length>1
-      ||(explicitKinds.length===1&&explicitKinds[0]!==source.value));
+    const multiSource=props.selectionPurpose==='model_evaluation'
+      ? (frozenEntries.value.length>0||explicitKinds.length>0)
+      : (!singleCurrent&&(frozenEntries.value.length>0||explicitKinds.length>1
+        ||(explicitKinds.length===1&&explicitKinds[0]!==source.value)));
     if(multiSource){
       const sourceStates=frozenEntries.value.map(([kind])=>({kind,journal:readFrozenEdit(sessionStorage,journalKeyFor(kind))}));
       const stableScope:any={...baseIdentity,
@@ -281,7 +288,11 @@ async function confirm(){
           sourceRefs.push({kind,image_ids:grouped[kind]});
         }
         const scope:any={...baseIdentity,role:props.role,source_refs:sourceRefs,expected_revisions:revision.value};
-        if(props.role==='test'){
+        if(props.selectionPurpose==='model_evaluation'){
+          scope.selection_purpose='model_evaluation';
+          scope.evaluation_model_version_ids=[...(props.evaluationModelVersionIds||[])];
+        }
+        if(props.role==='test'&&props.selectionPurpose!=='model_evaluation'){
           if(props.trainScope?.reference)scope.train_selection_ref=props.trainScope.reference;
           else scope.train_image_ids=[...(props.trainScope?.ids||[])];
         }
@@ -293,6 +304,14 @@ async function confirm(){
         writeUnionJournal({stableKey,key,id,receipt:combined});
       }
       const expected=revision.value;
+      if(props.selectionPurpose==='model_evaluation'){
+        const receiptSummary={evaluation_ready:true,count:combined.count,sources:combined.sources,
+          requested_count:combined.requested_count,deduplicated_count:combined.deduplicated_count};
+        summary.value=receiptSummary;
+        emit('confirm',{ids:[],reference:combined.selection_ref,count:combined.count,
+          summary:receiptSummary,revision:expected});
+        return;
+      }
       const result=await verifyTrainingSelection(props.projectId,{
         ...identity(),algorithm_asset_id:props.identity.algorithm_asset_id,
         ...(props.role==='test'?{test_selection_ref:combined.selection_ref}:{train_selection_ref:combined.selection_ref}),

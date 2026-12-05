@@ -2759,7 +2759,8 @@ def training_material_picker_router(
                     'train_selection_ref': train_ref if role == 'test' else '',
                     'train_image_ids': sorted(train_ids) if role == 'test' and not train_ref else [],
                     **({'selection_purpose': 'model_evaluation',
-                        'evaluation_model_version_ids': list(evaluation_version_ids)}
+                        'evaluation_model_version_ids': list(evaluation_version_ids),
+                        'evaluation_model_identities': payload.get('evaluation_model_identities') or []}
                        if model_evaluation else {}),
                 }, sort_keys=True)
                 receipt = freeze_selection(data_dir(), before, members,
