@@ -622,14 +622,25 @@ class ModelEvaluationService:
                 "source_evaluation_id": base["evaluation_id"],
                 "target_evaluation_id": entry["evaluation_id"],
                 "comparable": bool(pair.get("comparable")),
-                "reasons": sorted(set(pair.get("reasons") or [])),
-                "metrics": pair.get("metrics") or pair.get("delta") or {},
+                # The comparator reports ``reason_codes``; these are the authoritative
+                # non-comparability reasons surfaced to the UI.
+                "reasons": sorted(set(pair.get("reason_codes") or [])),
+                "metrics": pair.get("metrics") or {},
+                "classes": pair.get("classes") or [],
             })
         return {
             "ok": True,
             "evaluations": entries,
             "comparisons": comparisons,
-            "strict_rank_eligible": all(entry["strict_rank"]["strict_rank_eligible"] for entry in entries),
+            # A strict ranking needs each run to be strictly eligible *and* every
+            # actual pair to be comparable under the same ranking key; eligibility of
+            # the individual runs alone is not enough.
+            "strict_rank_eligible": bool(
+                all(entry["strict_rank"]["strict_rank_eligible"] for entry in entries)
+                and all(comparison["comparable"] for comparison in comparisons)
+                and len({str(entry["strict_rank"].get("key") or "") for entry in entries}) == 1
+                and all(entry["strict_rank"].get("key") for entry in entries)
+            ),
             "non_comparable_reasons": sorted({
                 reason for comparison in comparisons for reason in comparison["reasons"]
             } | {

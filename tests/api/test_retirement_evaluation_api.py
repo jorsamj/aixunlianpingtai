@@ -286,6 +286,8 @@ def _document(*, benchmark: str, independence: str = "verified_independent") -> 
                        "ground_truth_count": 2, "prediction_count": 2}],
         "protocol": {"mode": "blind_image_only_inference_then_hidden_ground_truth_scoring",
                      "operating_conf": 0.25, "iou_thresholds": [0.5]},
+        "evaluation_protocol_id": "7" * 64,
+        "evaluation_protocol_version": 1,
         "benchmark_scope": scope,
         "historical_independence": independence,
         "class_coverage": {"schema_version": 1, "source": "declared_model_names",
@@ -312,16 +314,17 @@ def test_compare_uses_strict_evidence_not_version_names(tmp_path):
     # per-entry strict flag additionally needs the full evidence set, which this
     # fixture does not claim to provide.
     assert isinstance(body["evaluations"][0]["strict_rank"]["reasons"], list)
-    # The endpoint must always explain itself; a fixture that does not carry the
-    # full evidence set must not be presented as a strict ranking.
-    assert body["comparisons"][0]["reasons"] == [] or body["comparisons"][0]["reasons"]
-    assert not body["strict_rank_eligible"] or body["comparisons"][0]["comparable"]
+    # Two runs on the same frozen benchmark with the same protocol are comparable.
+    assert body["comparisons"][0]["comparable"] is True
+    assert body["comparisons"][0]["reasons"] == []
 
     different = client.get("/api/v65/projects/p/algorithms/a/model-evaluations-compare",
                            params={"evaluation_ids": "meval_a,meval_c"})
     assert different.status_code == 200
     other = different.json()
     assert other["comparisons"][0]["comparable"] is False
+    assert "benchmark_scope_mismatch" in other["comparisons"][0]["reasons"]
+    assert other["strict_rank_eligible"] is False
     assert other["non_comparable_reasons"], "a different frozen benchmark must explain itself"
 
     missing = client.get("/api/v65/projects/p/algorithms/a/model-evaluations-compare",

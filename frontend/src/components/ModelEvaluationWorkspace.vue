@@ -220,7 +220,8 @@ onMounted(() => {
           <el-table-column label="模型版本" min-width="110" prop="version_id" />
           <el-table-column label="状态" width="100">
             <template #default="{row}">
-              <el-tag :type="runStatusLabel(row.status).tone" effect="plain">{{ runStatusLabel(row.status).text }}</el-tag>
+              <el-tag :type="runStatusLabel(row.effective_status || row.status).tone" effect="plain">
+                {{ runStatusLabel(row.effective_status || row.status).text }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column label="mAP50" width="100">
@@ -241,7 +242,7 @@ onMounted(() => {
         <div class="history-foot">
           <span class="hint">共 {{ historyTotal }} 条</span>
           <el-button size="small" :disabled="historyOffset === 0 || reads.busy.history"
-            @click="changeHistoryPage(1)">上一页</el-button>
+            @click="changeHistoryPage(Math.max(1, Math.floor(historyOffset / historyPageSize)))">上一页</el-button>
           <span class="hint">第 {{ Math.floor(historyOffset / historyPageSize) + 1 }} 页</span>
           <el-button size="small" :disabled="historyOffset + history.length >= historyTotal || reads.busy.history"
             @click="changeHistoryPage(Math.floor(historyOffset / historyPageSize) + 2)">下一页</el-button>

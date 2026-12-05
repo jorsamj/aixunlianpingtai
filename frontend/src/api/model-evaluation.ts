@@ -43,6 +43,9 @@ export type EvaluationRun = {
   error: string;
   created_at: string;
   finished_at: string;
+  /** Task authority projection; when the Task ends first this wins. */
+  task_status?: string;
+  effective_status?: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
 };
 
 export type EvaluationRunPage = {
