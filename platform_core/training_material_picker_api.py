@@ -1595,7 +1595,61 @@ def training_material_picker_router(
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
-    @stage("training.role_contract")
+    def evaluation_label_scope(project_id, body, algorithm=None):
+        """The authoritative class scope of the declared evaluation models.
+
+        An independent evaluation chooses models, not labels: with several target
+        versions there is no ``base_version_id`` and no client label list to borrow
+        a schema from. The model owner is the only authority for what those weights
+        can predict, so the code set is resolved here, once, and every picker path
+        that needs a label contract (browse roles, negative-pool freeze, combined
+        selection, summary) uses it instead of a client claim.
+        """
+        from .model_metadata import frozen_weight_labels
+        raw_versions = body.get('evaluation_model_version_ids')
+        if raw_versions is None:
+            single = str(body.get('base_version_id') or '').strip()
+            model_evaluation = str(body.get('selection_purpose') or '') == 'model_evaluation'
+            raw_versions = [single] if single and model_evaluation else []
+        if not isinstance(raw_versions, list):
+            raise ValueError('evaluation model versions must be a list')
+        requested = list(dict.fromkeys(str(value).strip() for value in raw_versions
+                                       if str(value or '').strip()))
+        if not requested:
+            return []
+        if algorithm_provider is None:
+            raise HTTPException(status_code=503, detail="训练标签适配服务不可用")
+        if algorithm is None:
+            algorithm = algorithm_provider(project_id, str(body.get('algorithm_asset_id') or '')) or {}
+        versions = {str(row.get('id') or ''): row for row in algorithm.get('versions') or []}
+        codes = []
+        for version_id in requested:
+            row = versions.get(version_id)
+            if row is None:
+                raise ValueError('model evaluation target versions are missing')
+            frozen = [str(code) for code in (frozen_weight_labels(row) or [])]
+            if not frozen:
+                raise ValueError('target model has no frozen label contract')
+            codes.append(frozen)
+        if any(set(row) != set(codes[0]) for row in codes):
+            raise ValueError('target models disagree on the frozen label contract')
+        return sorted({code for row in codes for code in row})
+
+    def evaluation_scoped_body(project_id, body, algorithm=None):
+        """Bind the model-owned label scope to a picker request, or fail closed.
+
+        A client that declares a different label set than its target models is
+        refused instead of being allowed to widen or narrow the formal-negative
+        scope; the authoritative codes then replace the declared list.
+        """
+        codes = evaluation_label_scope(project_id, body, algorithm)
+        if not codes:
+            return dict(body)
+        declared = sorted({str(code) for code in (body.get('train_labels') or []) if str(code or '')})
+        if declared and declared != codes:
+            raise ValueError('训练标签范围与目标模型类别不一致，请重新选择目标模型')
+        return {**body, 'train_labels': codes}
+
     def task_contract(project_id, body, repository):
         from .training_label_tasks import resolve_training_label_contract
         if algorithm_provider is None:
@@ -1603,6 +1657,11 @@ def training_material_picker_router(
         algorithm = algorithm_provider(project_id, str(body.get("algorithm_asset_id") or ""))
         if algorithm is None:
             raise HTTPException(status_code=404, detail="训练算法不存在")
+        # An independent-evaluation request declares models, not labels; the model
+        # owner's frozen class scope replaces any client list before the contract is
+        # resolved, so multi-version evaluation browses and freezes negative pools
+        # without a fabricated base version or a guessed label schema.
+        body = evaluation_scoped_body(project_id, body, algorithm)
         # Role previews resolve canonical task labels only. Benchmark scope,
         # identity checks and admission remain in the explicit compatibility call.
         # A role preview needs the verified effective label schema, not a
@@ -1707,6 +1766,9 @@ def training_material_picker_router(
             limit = int(payload.get("page_size") or payload.get("limit") or DEFAULT_PAGE_SIZE)
             if not 1 <= limit <= MAX_PAGE_SIZE:
                 raise ValueError("page_size exceeds page limit")
+            # Browsing negative pools for an independent evaluation resolves the
+            # real target-model class scope; the client cannot supply it.
+            payload = evaluation_scoped_body(project_id, payload)
             payload, usage = _usage_filters(repository, {**payload, "browse_only":True})
             usage_revision = usage['revision']
             contract = task_contract(project_id, payload, repository)
@@ -2387,6 +2449,10 @@ def training_material_picker_router(
         role = payload.get('role', 'train')
         algorithm_id = payload.get('algorithm_asset_id')
         try:
+            # A derived evaluation range must bind the same model-owned label scope
+            # as its parent, or the exclusion evidence would be read under another
+            # label contract.
+            payload = evaluation_scoped_body(project_id, payload)
             if payload.get('confirm') is not True:
                 raise ValueError('确认排除范围后才可冻结派生选择')
             if role not in ('train', 'test') or not isinstance(algorithm_id, str) or not algorithm_id:
@@ -2554,12 +2620,14 @@ def training_material_picker_router(
                     label_sets.append(tuple(codes))
                 if any(set(codes) != set(label_sets[0]) for codes in label_sets):
                     raise ValueError('target models disagree on the frozen label contract')
+                payload['selection_purpose'] = 'model_evaluation'
+                payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
                 # The cohort-level label contract is a code *set*: two target models
                 # may legitimately order the same classes differently, so the shared
                 # negative-material scope must not inherit one model's class order.
-                payload['train_labels'] = sorted({code for codes in label_sets for code in codes})
-                payload['selection_purpose'] = 'model_evaluation'
-                payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
+                # The same server-owned rule binds the source freezes, so a combined
+                # selection can read them back.
+                payload = evaluation_scoped_body(project_id, payload, target)
                 from .model_identity import model_identity
                 identities = []
                 # Each evaluated model binds its *own* ordered class mapping; sharing
@@ -2990,6 +3058,10 @@ def training_material_picker_router(
         role=str(body.get('role') or 'train')
         try:
             if not str(body.get('algorithm_asset_id') or ''):raise ValueError('请选择目标算法')
+            # The evaluation cohort's label scope comes from the target models, not
+            # from a client list, and the same scope must be bound into the frozen
+            # context so a later combined selection reads this source back exactly.
+            body = evaluation_scoped_body(project_id, body)
             pool_scope=_negative_pool_scope(body)
             if pool_scope:
                 # A pool source can only freeze formal confirmed negatives. The
@@ -3045,7 +3117,8 @@ def training_material_picker_router(
         body = payload if isinstance(payload, dict) else {}
         try:
             if body.get("all_available"):
-                body = {k:v for k,v in body.items() if k in {"algorithm_asset_id","role","all_available","train_labels","base_version_id","model","framework","image_ids","history_policy","label_mode","prefer_reference_over"}}
+                body = {k:v for k,v in body.items() if k in {"algorithm_asset_id","role","all_available","train_labels","base_version_id","model","framework","image_ids","history_policy","label_mode","prefer_reference_over","evaluation_model_version_ids","selection_purpose"}}
+            body = evaluation_scoped_body(project_id, body)
             body, usage = _usage_filters(repository, {**body, "browse_only":False})
             labels = _normalize_labels(body.get("labels"))
             query = "" if bool(body.get("all_available")) else str(body.get("query") or "").strip()
@@ -3124,6 +3197,9 @@ def training_material_picker_router(
         try:
             if 'validate_selection' in payload and type(payload['validate_selection']) is not bool:
                 raise ValueError('validate_selection must be boolean')
+            # Reading a frozen evaluation reference back must bind the same
+            # model-owned label scope it was frozen with.
+            payload = evaluation_scoped_body(project_id, payload)
             train_reference = str(payload.get('train_selection_ref') or '').strip()
             test_reference = str(payload.get('test_selection_ref') or '').strip()
             if test_reference and (train_reference or payload.get('role') != 'test'):

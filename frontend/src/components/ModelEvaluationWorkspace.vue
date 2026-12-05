@@ -12,18 +12,27 @@ const emit = defineEmits<{close:[]}>();
 
 const controller = new AbortController();
 onBeforeUnmount(() => controller.abort());
-// The draft and its frozen journals are scoped to the verified operator.
-const username = useWorkspace().username;
+// The draft and its frozen journals are scoped to the verified operator. The store
+// property is read inside a computed so a late session load or an account switch is
+// reflected instead of freezing the first render's empty name.
+const username = computed(() => String(useWorkspace().username || ''));
 const workspace = useModelEvaluationWorkspace(
-  {projectId: props.projectId, algorithmId: props.algorithmId, operator: String(username || '')},
+  () => ({projectId: props.projectId, algorithmId: props.algorithmId, operator: username.value}),
   {signal: controller.signal},
 );
 const {
   reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
   historyPageSize, form, counts,
-  selection, pickerIdentity, setSelection, clearSelection, restoreSelection,
-  canPreview, canSubmit, submitted, submitError, loadVersions, loadHistory, preview, submit,
+  selection, pickerIdentity, draftScope, setSelection, clearSelection,
+  canPreview, canSubmit, submitted, submitError, loadHistory, preview, submit,
 } = workspace;
+
+// The workspace summary is not a parent reference: a combined evaluation cohort is a
+// test-role union, not one ordinary source. Re-opening the picker therefore seeds the
+// ticked members only; the real sources and journals are restored by the SEL owner.
+const pickerInitial = computed(() => (selection.value.ids.length || selection.value.count
+  ? {ids: [...selection.value.ids], reference: '', count: selection.value.count}
+  : undefined));
 
 // The SEL workbench is the only way to produce a frozen evaluation cohort.
 const picker = ref(false);
@@ -46,13 +55,10 @@ function openCompare() {
 function changeHistoryPage(page: number) {
   void loadHistory(Math.max(0, (page - 1) * historyPageSize), historyVersion.value);
 }
-// The draft identity is derived from the live scope, so a project, algorithm or
-// operator switch cannot inherit another scope's journal.
-const currentOperator = String(username || '');
-const pickerDraftScope = computed(() => JSON.stringify([
-  'model-evaluation', props.projectId, props.algorithmId,
-  currentOperator, 'model_evaluation',
-]));
+// The draft identity is derived from the live scope (project, algorithm, operator,
+// purpose and model set) inside the composable, so a project, algorithm, operator or
+// model-set switch cannot inherit another scope's journal.
+const pickerDraftScope = draftScope;
 const selectionSourceText = computed(() => {
   const summary = selection.value.summary as Record<string, unknown> | null;
   const sources = summary?.sources;
@@ -70,23 +76,21 @@ function onSelectionConfirmed(value: {reference?: string; count?: number; ids?: 
                                         summary?: Record<string, unknown> | null}) {
   picker.value = false;
   if (!value || typeof value.reference !== 'string' || !value.reference) {
-    // The SEL workbench returns explicit ids for ticked rows; an evaluation must be
-    // a frozen cohort, so ask for the freeze instead of inventing a reference.
-    submitError.value = '评测需要冻结的评测集：请在选材工作台点击「冻结全部筛选结果」后再确认。'
-      + '逐张勾选仅用于训练直接提交。';
+    // Ticked rows, pool sources and filtered freezes all produce a frozen receipt;
+    // a result without one is an incomplete selection, not a reason to ask the user
+    // to freeze every filtered row.
+    submitError.value = '选材工作台没有返回冻结回执，请重新选择评测素材后再确认。';
     picker.value = true;
     return;
   }
+  submitError.value = '';
   setSelection(value);
 }
 
 onMounted(() => {
-  // Restore the previous evaluation draft (same operator/project/algorithm) before
-  // the first render of the selection summary.
-  restoreSelection();
-  void loadVersions();
-  void loadHistory();
-  if (props.versionId) selected.value = [props.versionId];
+  // The composable restores the draft for this exact scope before the first render
+  // of the selection summary; only an explicitly addressed version is applied on top.
+  if (props.versionId && !selected.value.length) selected.value = [props.versionId];
 });
 </script>
 
@@ -200,7 +204,7 @@ onMounted(() => {
         <div class="actions">
           <el-button :disabled="!canSubmit || reads.busy.submit" type="primary" :loading="reads.busy.submit"
             @click="submit">发起独立评测</el-button>
-          <span class="hint" v-if="!canSubmit">请先选择版本、填写冻结引用并完成资格检查</span>
+          <span class="hint" v-if="!canSubmit">请先选择模型版本与评测素材，并完成资格检查</span>
         </div>
       </section>
 
@@ -263,8 +267,8 @@ onMounted(() => {
     <TrainingMaterials v-if="picker" :key="pickerDraftScope"
       :project-id="projectId" :draft-scope="pickerDraftScope" :identity="pickerIdentity"
       role="test" :hide-full-workbench="true"
-      selection-purpose="model_evaluation" :evaluation-model-version-ids="selected" :initial="selection.reference
-        ? {ids: selection.ids, reference: selection.reference, count: selection.count} : undefined"
+      selection-purpose="model_evaluation" :evaluation-model-version-ids="selected"
+      :initial="pickerInitial"
       @confirm="onSelectionConfirmed" @cancel="picker = false"/>
     <template #footer>
       <span class="hint">在选材工作台内点击确认后，评测范围才会生效。</span>

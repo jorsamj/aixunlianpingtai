@@ -293,3 +293,53 @@ def test_a_complete_identity_written_by_the_owner_is_accepted(tmp_path):
     preview = service.preview_eligibility("p1", "a1", ["v1"], reference)
     assert preview["final_image_count"] == 1
 
+
+def test_the_role_page_resolves_the_target_models_label_scope(tmp_path):
+    """A multi-version evaluation has no base version: the model owner decides."""
+    client, _data_dir, _pp, _tp, _v = _fixture(tmp_path, [VERSION, VERSION_REORDERED])
+    body = {"algorithm_asset_id": "a1", "role": "test", "train_labels": [],
+            "history_policy": "include_history",
+            "evaluation_model_version_ids": ["v1", "v2"],
+            "negative_pool_only": True, "negative_pool_scope": "algorithm",
+            "sample_role": "confirmed_negative", "page": 1, "page_size": 10}
+    response = client.post(ENDPOINT + "/role-page", json=body)
+    assert response.status_code == 200, response.text
+    # The same class set, bound by the server from the two models' frozen schemas.
+    # Only the set is shared: each model keeps its own ordered mapping.
+    assert sorted(response.json()["effective_label_codes"]) == ["fire", "person"]
+
+    # A client that declares another scope cannot widen or narrow formal negatives.
+    refused = client.post(ENDPOINT + "/role-page", json={**body, "train_labels": ["fire"]})
+    assert refused.status_code == 422
+    assert "目标模型类别" in refused.json()["detail"]
+
+
+def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):
+    """The negative-pool/ordinary source is frozen under the same label scope the
+    combined evaluation cohort later reads it back with; otherwise the real 10-image
+    confirmation could never be consumed."""
+    client, data_dir, _pp, _tp, _v = _fixture(tmp_path, [VERSION, VERSION_REORDERED])
+    versions = ["v1", "v2"]
+    source_payload = {"algorithm_asset_id": "a1", "role": "test", "train_labels": [],
+                      "history_policy": "include_history",
+                      # A source freeze declares the model set, never the purpose.
+                      "evaluation_model_version_ids": versions}
+    frozen = client.post(ENDPOINT + "/selection-reference", json={
+        **source_payload, "request_id": str(uuid4())})
+    assert frozen.status_code == 200, frozen.text
+    reference = frozen.json()["selection_ref"]
+    assert frozen.json()["count"] == 3
+    assert selection_request_scope(data_dir, reference)["train_labels"] == ["fire", "person"]
+
+    union_payload = _identity_payload(tuple(versions))
+    context = selection_context(data_dir, "p1", union_payload, "test")
+    union = client.post(ENDPOINT + "/selection-union", json={
+        **union_payload, "evaluation_model_version_ids": versions,
+        "source_refs": [{"kind": "ordinary", "selection_ref": reference}],
+        "expected_revisions": dict(zip(KEYS, context["revisions"])),
+        "request_id": str(uuid4()),
+    })
+    assert union.status_code == 200, union.text
+    assert union.json()["count"] == 3
+    assert union.json()["deduplicated_count"] == 0
+

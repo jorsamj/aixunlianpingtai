@@ -1,5 +1,5 @@
 /** State and business ordering for the independent evaluation workspace. */
-import {computed, reactive, ref, watch} from 'vue';
+import {computed, nextTick, reactive, ref, watch} from 'vue';
 import {browseError} from '../api/model-browse';
 import {
   createEvaluation, listEvaluations, previewEligibility,
@@ -7,16 +7,31 @@ import {
 } from '../api/model-evaluation';
 import {request} from '../app/http';
 import {useReadScope} from './useReadScope';
+import {
+  EVALUATION_PURPOSE, evaluationDraftScope, evaluationJournalKeys, modelSetKey,
+  type EvaluationDraftIdentity,
+} from './evaluationScope';
 
 type VersionRow = {id: string; version_name?: string; framework?: string; training_status?: string;
   model_sha256?: string};
 
+export type EvaluationSelection = {
+  reference: string; count: number; ids: string[]; summary: Record<string, unknown> | null;
+};
+
 const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const EMPTY_SELECTION: EvaluationSelection = {reference: '', count: 0, ids: [], summary: null};
 
 export function useModelEvaluationWorkspace(
-  scope: {projectId: string; algorithmId: string; operator?: string},
-                                            context: {signal: AbortSignal}) {
+  scopeOf: () => {projectId: string; algorithmId: string; operator?: string},
+  context: {signal: AbortSignal}) {
   const reads = useReadScope(context);
+  const projectId = computed(() => String(scopeOf().projectId || ''));
+  const algorithmId = computed(() => String(scopeOf().algorithmId || ''));
+  // The operator is read from the live session: a static snapshot would let two
+  // signed-in users inherit each other's evaluation draft.
+  const operator = computed(() => String(scopeOf().operator || ''));
+
   const versions = ref<VersionRow[]>([]);
   const selected = ref<string[]>([]);
   const eligibility = ref<EvaluationEligibility>();
@@ -29,24 +44,120 @@ export function useModelEvaluationWorkspace(
     operatingConf: 0.25, iouThresholds: '0.5,0.75',
   });
   /** The frozen selection the existing SEL workbench confirmed, plus its receipt. */
-  const selection = ref<{reference: string; count: number; ids: string[]; summary: Record<string, unknown> | null}>({
-    reference: '', count: 0, ids: [], summary: null,
-  });
+  const selection = ref<EvaluationSelection>({...EMPTY_SELECTION});
 
-  const selectionStorageKey = () => 'model-evaluation-selection:' + JSON.stringify([
-    scope.projectId, scope.algorithmId, scope.operator || '',
-  ]);
+  /** The SEL identity of this evaluation cohort; never a fabricated training scope. */
+  const pickerIdentity = computed<Record<string, unknown>>(() => {
+    const framework = versions.value.find(row => row.id === selected.value[0])?.framework;
+    return {
+      algorithm_asset_id: algorithmId.value,
+      // One frozen cohort serves every selected version, so it is only bound to a
+      // version when exactly one is chosen; otherwise the cohort stays version free
+      // and the model owner resolves the class scope from the target set below.
+      base_version_id: selected.value.length === 1 ? selected.value[0] : '',
+      train_labels: [] as string[],
+      framework: framework || 'ultralytics',
+      model: '',
+      history_policy: 'new_for_algorithm',
+      // The target set is declared so the model owner - not the client - resolves
+      // the class scope. The evaluation purpose itself is bound to the combined
+      // cohort, never to an individual source freeze.
+      evaluation_model_version_ids: [...selected.value],
+    };
+  });
+  const draftIdentity = computed<EvaluationDraftIdentity>(() => ({
+    projectId: projectId.value,
+    algorithmId: algorithmId.value,
+    operator: operator.value,
+    versionIds: selected.value,
+    baseVersionId: String(pickerIdentity.value.base_version_id || ''),
+    framework: String(pickerIdentity.value.framework || ''),
+    historyPolicy: String(pickerIdentity.value.history_policy || ''),
+  }));
+  /** The one draft scope the SEL picker keys its frozen journals by. */
+  const draftScope = computed(() => evaluationDraftScope(draftIdentity.value));
+  const journalKeys = computed(() => evaluationJournalKeys(draftIdentity.value));
+
+  // The evaluation draft lives at one key per (project, algorithm, operator) so a
+  // reload can restore it before the model list arrives; the stored model set is
+  // then compared with the live one instead of being trusted.
+  const draftStorageKey = computed(() => 'model-evaluation-draft:' + JSON.stringify([
+    projectId.value, algorithmId.value, operator.value, EVALUATION_PURPOSE,
+  ]));
+  let restoring = true;
+  // Programmatic restores assign the model set too; their flush must not be read
+  // as a user edit that invalidates the draft it just restored.
+  let suppressSelectionWatch = 0;
+  async function suppressSelectionFlush() {
+    suppressSelectionWatch += 1;
+    await nextTick();
+    suppressSelectionWatch = Math.max(0, suppressSelectionWatch - 1);
+  }
+
+  function selectableVersions(): Set<string> {
+    return new Set(versions.value.map(row => row.id));
+  }
+
+  function invalidateSelection(message: string) {
+    removeJournals(draftIdentity.value);
+    selection.value = {...EMPTY_SELECTION};
+    form.selectionRef = '';
+    eligibility.value = undefined;
+    if (message) submitError.value = message;
+  }
+
+  /** Remove exactly this scope's SEL drafts; never a fuzzy substring of another. */
+  function removeJournals(identity: EvaluationDraftIdentity) {
+    try {
+      for (const key of evaluationJournalKeys(identity)) sessionStorage.removeItem(key);
+    } catch {
+      // Storage cleanup is best effort; the server receipt stays authoritative.
+    }
+  }
+
+  function persistDraft() {
+    if (restoring) return;
+    try {
+      sessionStorage.setItem(draftStorageKey.value, JSON.stringify({
+        modelSet: modelSetKey(selected.value),
+        versionIds: [...selected.value],
+        name: form.name, description: form.description,
+        protocol: form.protocol, operatingConf: form.operatingConf,
+        iouThresholds: form.iouThresholds,
+        selection: selection.value,
+      }));
+    } catch {
+      // Storage is a convenience; the server receipt remains the evidence.
+    }
+  }
 
   function restoreSelection() {
     try {
-      const raw = JSON.parse(sessionStorage.getItem(selectionStorageKey()) || 'null');
-      if (!raw || typeof raw.reference !== 'string') return;
-      selection.value = {
-        reference: raw.reference, count: Number(raw.count) || 0,
-        ids: Array.isArray(raw.ids) ? raw.ids.filter((id: unknown) => typeof id === 'string') : [],
-        summary: raw.summary && typeof raw.summary === 'object' ? raw.summary : null,
-      };
-      form.selectionRef = raw.reference;
+      const raw = JSON.parse(sessionStorage.getItem(draftStorageKey.value) || 'null');
+      if (!raw || typeof raw !== 'object') return;
+      const storedIds = Array.isArray(raw.versionIds)
+        ? raw.versionIds.filter((id: unknown) => typeof id === 'string') : [];
+      // A draft belongs to exactly the model set it was written for. Reordering the
+      // same set is the same set; a different set cannot inherit its confirmation.
+      if (storedIds.length && typeof raw.modelSet === 'string'
+          && raw.modelSet !== modelSetKey(storedIds)) return;
+      selected.value = storedIds;
+      void suppressSelectionFlush();
+      if (typeof raw.name === 'string') form.name = raw.name;
+      if (typeof raw.description === 'string') form.description = raw.description;
+      if (typeof raw.protocol === 'string' && raw.protocol) form.protocol = raw.protocol;
+      if (Number.isFinite(raw.operatingConf)) form.operatingConf = Number(raw.operatingConf);
+      if (typeof raw.iouThresholds === 'string') form.iouThresholds = raw.iouThresholds;
+      const stored = raw.selection;
+      if (stored && typeof stored.reference === 'string' && stored.reference) {
+        selection.value = {
+          reference: stored.reference,
+          count: Number(stored.count) || 0,
+          ids: Array.isArray(stored.ids) ? stored.ids.filter((id: unknown) => typeof id === 'string') : [],
+          summary: stored.summary && typeof stored.summary === 'object' ? stored.summary : null,
+        };
+        form.selectionRef = stored.reference;
+      }
     } catch {
       // A corrupt draft is ignored; the user simply selects again.
     }
@@ -63,46 +174,13 @@ export function useModelEvaluationWorkspace(
     };
     form.selectionRef = reference;
     eligibility.value = undefined;
-    try {
-      if (reference) {
-        sessionStorage.setItem(selectionStorageKey(), JSON.stringify(selection.value));
-      } else {
-        sessionStorage.removeItem(selectionStorageKey());
-      }
-    } catch {
-      // Storage is a convenience; the server receipt remains the evidence.
-    }
+    persistDraft();
   }
 
   function clearSelection() {
-    setSelection({reference: '', count: 0, ids: [], summary: null});
-    // Remove only this evaluation scope's journals. The shared component keys them by
-    // (draftScope, project, identity, role, source), so the evaluation draft scope
-    // prefix is the precise discriminator - never a fuzzy substring match.
-    const prefix = JSON.stringify(['model-evaluation', scope.projectId, scope.algorithmId]);
-    try {
-      for (const key of Object.keys(sessionStorage)) {
-        if (!key.includes(prefix)) continue;
-        if (key.includes('training-explicit:') || key.includes('training-union:')) {
-          sessionStorage.removeItem(key);
-        }
-      }
-    } catch {
-      // Storage cleanup is best effort; the server receipt stays authoritative.
-    }
+    removeJournals(draftIdentity.value);
+    setSelection({...EMPTY_SELECTION});
   }
-
-  /** The SEL identity of this evaluation cohort; never a fabricated training scope. */
-  const pickerIdentity = computed(() => ({
-    algorithm_asset_id: scope.algorithmId,
-    // One frozen cohort serves every selected version, so it is only bound to a
-    // version when exactly one is chosen; otherwise the cohort stays version free.
-    base_version_id: selected.value.length === 1 ? selected.value[0] : '',
-    train_labels: [] as string[],
-    framework: versions.value.find(row => row.id === selected.value[0])?.framework || 'ultralytics',
-    model: '',
-    history_policy: 'new_for_algorithm',
-  }));
 
   const requestId = ref('');
   function newRequestId(): string {
@@ -124,11 +202,18 @@ export function useModelEvaluationWorkspace(
   const counts = computed(() => eligibility.value?.counts);
 
   function loadVersions() {
-    const url = '/api/v12/projects/' + encodeURIComponent(scope.projectId) + '/algorithms/' +
-      encodeURIComponent(scope.algorithmId);
+    const project = projectId.value, algorithm = algorithmId.value;
+    const url = '/api/v12/projects/' + encodeURIComponent(project) + '/algorithms/' +
+      encodeURIComponent(algorithm);
     return reads.run('versions', signal => request<{versions?: VersionRow[]}>(url, {signal}), value => {
       const rows = Array.isArray(value.versions) ? value.versions : [];
       versions.value = rows.filter(row => row && typeof row.id === 'string');
+      const selectable = selectableVersions();
+      const kept = selected.value.filter(id => selectable.has(id));
+      if (kept.length !== selected.value.length) {
+        selected.value = kept;
+        if (!kept.length) invalidateSelection('原评测草稿的模型版本已不可用，请重新选择。');
+      }
     });
   }
 
@@ -139,7 +224,7 @@ export function useModelEvaluationWorkspace(
   function loadHistory(offset = historyOffset.value, versionId = historyVersion.value) {
     historyOffset.value = Math.max(0, offset);
     return reads.run('history', signal => listEvaluations(
-      scope.projectId, scope.algorithmId,
+      projectId.value, algorithmId.value,
       {offset: historyOffset.value, limit: historyPageSize, versionId}, signal,
     ), value => {
       history.value = Array.isArray(value.items) ? value.items : [];
@@ -153,7 +238,7 @@ export function useModelEvaluationWorkspace(
     const reference = selection.value.reference;
     if (!canPreview.value) return Promise.resolve();
     return reads.run('eligibility', signal => previewEligibility(
-      scope.projectId, scope.algorithmId,
+      projectId.value, algorithmId.value,
       {version_ids: selected.value, selection_ref: reference}, signal,
     ), value => { eligibility.value = value; });
   }
@@ -168,7 +253,7 @@ export function useModelEvaluationWorkspace(
     }
     try {
       reads.busy.submit = true;
-      const result = await createEvaluation(scope.projectId, scope.algorithmId, {
+      const result = await createEvaluation(projectId.value, algorithmId.value, {
         name: form.name.trim(), description: form.description.trim(),
         version_ids: selected.value, selection_ref: selection.value.reference,
         protocol: form.protocol, operating_conf: form.operatingConf,
@@ -194,16 +279,21 @@ export function useModelEvaluationWorkspace(
     if (!submitted.value) return;
     submitted.value = undefined;
     requestId.value = '';
-  });
+  }, {deep: true});
 
-  // A frozen evaluation cohort is bound to the target model set: when the set
-  // changes, the previous receipt is no longer consumable, so it is dropped with a
-  // clear notice instead of being silently reused.
   watch(selected, (next, previous) => {
-    if (!selection.value.reference) return;
-    if (next.length === previous.length && next.every((value, index) => value === previous[index])) return;
-    clearSelection();
-    submitError.value = '评测模型已变化，请重新选择并确认评测素材。';
+    if (restoring || suppressSelectionWatch) return;
+    // A model set is a set: reordering the same versions is not a change.
+    if (modelSetKey(next) === modelSetKey(previous)) return;
+    const previousIdentity = {...draftIdentity.value, versionIds: [...previous]};
+    if (selection.value.reference) {
+      removeJournals(previousIdentity);
+      invalidateSelection('评测模型已变化，请重新选择并确认评测素材。');
+      return;
+    }
+    // No confirmed cohort yet: only this set's own leftover drafts are dropped.
+    removeJournals(previousIdentity);
+    persistDraft();
   });
 
   watch([() => selection.value.reference, selected, () => form.protocol,
@@ -212,20 +302,39 @@ export function useModelEvaluationWorkspace(
     // re-establish a qualification for a range the user has already changed.
     reads.cancel('eligibility');
     eligibility.value = undefined;
-  });
-  watch(() => [scope.projectId, scope.algorithmId], () => {
+    persistDraft();
+  }, {deep: true});
+
+  watch(draftStorageKey, () => {
+    if (restoring) return;
+    suppressSelectionWatch += 1;
     selected.value = [];
     eligibility.value = undefined;
-    restoreSelection();
     submitted.value = undefined;
+    requestId.value = '';
+    restoreSelection();
+    void suppressSelectionFlush();
     void loadVersions();
     void loadHistory();
   });
 
+  watch([() => form.name, () => form.description, () => form.protocol,
+         () => form.operatingConf, () => form.iouThresholds], persistDraft);
+
+  async function initialize() {
+    restoring = true;
+    restoreSelection();
+    void loadVersions();
+    void loadHistory();
+    await nextTick();
+    restoring = false;
+  }
+  void initialize();
+
   return {
     reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
-    historyPageSize, form, counts,
-    selection, pickerIdentity, setSelection, clearSelection, restoreSelection,
+    historyPageSize, form, counts, projectId, algorithmId, operator,
+    selection, pickerIdentity, draftScope, setSelection, clearSelection, restoreSelection,
     canPreview, canSubmit, submitted, submitError, thresholds, loadVersions, loadHistory, preview, submit,
   };
 }

@@ -90,8 +90,15 @@ const allowedMembers=ref(new Set<string>());
 const controller=new AbortController();
 async function allowed(ids:string[]){if(props.allowedReference){const found:string[]=[];for(let offset=0;offset<ids.length;offset+=100){const response=await selectionMembership(props.projectId,{...identity(),selection_ref:props.allowedReference,image_ids:ids.slice(offset,offset+100)},controller.signal);found.push(...response.items);}return new Set(found);}return new Set(props.allowedIds||ids);}onBeforeUnmount(()=>controller.abort());
 const base=`/api/v62/projects/${encodeURIComponent(props.projectId)}/training-materials`;
-const identity=()=>({...props.identity,role:props.role,...(poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value}:{})});
-const hasTargetLabels=computed(()=>Boolean(props.identity.base_version_id||props.identity.train_labels?.length));
+// A source freeze is not the purpose-bound cohort itself: it declares the target
+// model set (so the server resolves the real class scope) but never borrows the
+// model_evaluation purpose, which belongs to the combined cohort only.
+const identity=()=>({...props.identity,role:props.role,...(poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value}:{}),...(props.selectionPurpose==='model_evaluation'?{evaluation_model_version_ids:[...(props.evaluationModelVersionIds||[])]}:{})});
+// An independent evaluation chooses models, not labels: with several targets there is
+// neither a base version nor a client label list. The server resolves the real class
+// scope from the model owner, so the negative-pool views stay usable rather than
+// silently disappearing when more than one version is selected.
+const hasTargetLabels=computed(()=>Boolean(props.identity.base_version_id||props.identity.train_labels?.length||(props.selectionPurpose==='model_evaluation'&&props.evaluationModelVersionIds?.length)));
 const provenance=ref(new Map<string,string>());
 const explicitStorageKey=()=>'training-explicit:'+JSON.stringify([props.draftScope,props.projectId,props.role,props.identity.algorithm_asset_id||'',props.poolOnly?'negative':'selection']);
 function persistExplicit(){
@@ -105,12 +112,21 @@ function persistExplicit(){
   try{sessionStorage.setItem(explicitStorageKey(),JSON.stringify({ids:[...selected.value],sources}))}catch{}
 }
 function restoreExplicit(){
-  if(props.explicitOnly || props.initial?.ids?.length)return;
+  if(props.explicitOnly)return;
   try{
     const raw=JSON.parse(sessionStorage.getItem(explicitStorageKey())||'null');
-    if(!raw||!Array.isArray(raw.ids))return;
-    selected.value=new Set(raw.ids.filter((id:unknown)=>typeof id==='string'));
-    provenance.value=new Map(Object.entries(raw.sources||{}) as [string,string][]);
+    if(!raw)return;
+    const storedIds=(Array.isArray(raw.ids)?raw.ids:[]).filter((id:unknown)=>typeof id==='string');
+    const sources=new Map(Object.entries(raw.sources||{}) as [string,string][]);
+    if(props.initial?.ids?.length){
+      // Re-opening seeds the ticked members; each one's real pool source must come
+      // from the recorded provenance. A member without evidence is never guessed -
+      // the confirm path refuses it instead of silently losing the source.
+      for(const id of props.initial.ids){const recorded=sources.get(id);if(recorded)provenance.value.set(id,recorded);}
+      return;
+    }
+    selected.value=new Set(storedIds);
+    provenance.value=sources;
     if(!reference.value)count.value=selected.value.size;
   }catch{}
 }
