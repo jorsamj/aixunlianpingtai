@@ -1,0 +1,199 @@
+"""HTTP acceptance for the two new surfaces: closed retirement vs. open evaluation.
+
+These tests build a minimal application instead of importing the whole platform app,
+so they assert the *route contracts* that this batch added:
+
+* the production retirement admission wiring answers HTTP 409 and never executes;
+* the independent evaluation router creates, lists and scopes records, and leaks
+  nothing across projects.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+
+from platform_core.errors import PlatformError, error_body
+from platform_core.model_evaluation_api import create_model_evaluation_router
+from platform_core.model_evaluation_service import (
+    ModelEvaluationDependencies,
+    ModelEvaluationService,
+)
+from platform_core.model_evaluation_store import ModelEvaluationStore
+from platform_core.model_evaluation_tasks import open_store
+from platform_core.task_runtime import ArtifactStore, TaskRepository
+from platform_core.task_runtime.models import utc_now
+from platform_core.version_retirement_admission_api import create_version_retirement_admission_router
+
+
+def _client(*routers) -> TestClient:
+    app = FastAPI()
+
+    @app.exception_handler(PlatformError)
+    def _platform_error(_request, error: PlatformError):
+        return JSONResponse(error_body(error), status_code=error.status_code)
+
+    for router in routers:
+        app.include_router(router)
+    return TestClient(app)
+
+
+def test_retirement_admission_is_closed_in_the_production_wiring():
+    """The factory ``app.py`` passes returns None, so the route is the 409 guard."""
+    client = _client(create_version_retirement_admission_router(
+        lambda _project_id: None, authorize_project=lambda _project_id: None,
+    ))
+    response = client.post(
+        "/api/v12/projects/p/algorithms/a/version-retirement/admit",
+        json={
+            "action": "rollback", "expected_current_version_id": "v5",
+            "preflight_revision": 0, "preflight_digest": "0" * 64, "confirmed": True,
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "EXTERNAL_VERSION_RETIREMENT_DISABLED"
+
+
+def test_retirement_recovery_route_is_closed_too():
+    client = _client(create_version_retirement_admission_router(
+        lambda _project_id: None, authorize_project=lambda _project_id: None,
+    ))
+    response = client.post(
+        "/api/v12/projects/p/algorithms/a/version-retirement/recover", json={"limit": 10},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "EXTERNAL_VERSION_RETIREMENT_DISABLED"
+
+
+class _Materials:
+    def get_many(self, _ids):
+        return []
+
+
+class _Annotations:
+    def get_many(self, _ids):
+        return {}
+
+
+class _Usage:
+    def query_filter(self, *_args, **_kwargs):
+        return {"revision": 1, "coverage": "complete", "index_health": "ok", "by_image_id": {}}
+
+
+def _evaluation_client(tmp_path):
+    store = ModelEvaluationStore(tmp_path / "runs.sqlite3", clock=utc_now)
+    tasks = TaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    track = {"authorized": []}
+
+    def authorize(project_id: str) -> None:
+        track["authorized"].append(project_id)
+        if project_id not in {"p", "q"}:
+            raise PlatformError("PROJECT_FORBIDDEN", "无权访问该项目", project_id, "", 403)
+
+    service = ModelEvaluationService(ModelEvaluationDependencies(
+        data_dir=lambda: tmp_path,
+        project_dir=lambda pid: tmp_path / "projects" / pid,
+        read_algorithm=lambda _pid, _aid: {"id": "a", "name": "A", "versions": []},
+        task_repository=lambda: tasks,
+        task_artifacts=lambda: artifacts,
+        store=lambda: store,
+        material_repository=lambda _pid: _Materials(),
+        annotation_repository=lambda _pid: _Annotations(),
+        usage_index=lambda: _Usage(),
+        authorize_project=authorize,
+        now=utc_now,
+    ))
+    return _client(create_model_evaluation_router(lambda: service)), store, track
+
+
+def test_evaluation_routes_create_list_and_read_their_own_records(tmp_path):
+    client, store, track = _evaluation_client(tmp_path)
+    store.create({
+        "evaluation_id": "meval_api_1", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": "d" * 64,
+        "model_sha256": "a" * 64, "benchmark_scope_id": "s1", "status": "SUCCEEDED",
+        "historical_independence": "verified_independent",
+        "metrics": {"metrics/mAP50(B)": 0.81}, "created_at": utc_now(),
+    })
+    listed = client.get("/api/v65/projects/p/algorithms/a/model-evaluations")
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["total"] == 1 and body["items"][0]["evaluation_id"] == "meval_api_1"
+    assert body["items"][0]["metrics"]["metrics/mAP50(B)"] == pytest.approx(0.81)
+
+    read = client.get("/api/v65/projects/p/algorithms/a/model-evaluations/meval_api_1")
+    assert read.status_code == 200 and read.json()["version_id"] == "v1"
+
+    missing = client.get("/api/v65/projects/p/algorithms/a/model-evaluations/meval_absent")
+    assert missing.status_code == 404 and missing.json()["code"] == "EVALUATION_NOT_FOUND"
+    assert track["authorized"] == ["p", "p", "p"]
+
+
+def test_an_evaluation_is_not_readable_from_another_project(tmp_path):
+    client, store, _ = _evaluation_client(tmp_path)
+    store.create({
+        "evaluation_id": "meval_private", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": "d" * 64,
+        "model_sha256": "a" * 64, "benchmark_scope_id": "s1", "status": "SUCCEEDED",
+        "created_at": utc_now(),
+    })
+    response = client.get("/api/v65/projects/q/algorithms/a/model-evaluations/meval_private")
+    assert response.status_code == 404
+    assert response.json()["code"] == "EVALUATION_NOT_FOUND"
+
+
+def test_an_unauthorized_project_is_refused_before_any_read(tmp_path):
+    client, _store, _ = _evaluation_client(tmp_path)
+    response = client.get("/api/v65/projects/forbidden/algorithms/a/model-evaluations")
+    assert response.status_code == 403
+    assert response.json()["code"] == "PROJECT_FORBIDDEN"
+
+
+def test_a_create_without_eligible_versions_is_refused_not_accepted(tmp_path):
+    client, store, _ = _evaluation_client(tmp_path)
+    response = client.post(
+        "/api/v65/projects/p/algorithms/a/model-evaluations",
+        json={
+            "name": "现场复核", "description": "", "version_ids": ["missing-version"],
+            "selection_ref": "trainselection_" + "0" * 32, "protocol": "blind_detection_v1",
+            "operating_conf": 0.25, "iou_thresholds": [0.5], "request_id": "",
+        },
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "EVALUATION_VERSION_NOT_FOUND"
+    assert store.list("p")["total"] == 0
+
+
+def test_a_create_requires_a_formal_selection_reference(tmp_path):
+    client, store, _ = _evaluation_client(tmp_path)
+    response = client.post(
+        "/api/v65/projects/p/algorithms/a/model-evaluations",
+        json={
+            "name": "现场复核", "description": "", "version_ids": ["v1"],
+            "selection_ref": "short", "protocol": "blind_detection_v1",
+            "operating_conf": 0.25, "iou_thresholds": [0.5], "request_id": "",
+        },
+    )
+    # The body validator rejects a value that cannot be a frozen selection reference.
+    assert response.status_code == 422
+    assert store.list("p")["total"] == 0
+
+
+def test_a_frozen_selection_reference_that_does_not_exist_is_refused(tmp_path):
+    """A well-formed reference still needs an eligible version before it is read."""
+    client, store, _ = _evaluation_client(tmp_path)
+    response = client.post(
+        "/api/v65/projects/p/algorithms/a/model-evaluations",
+        json={
+            "name": "现场复核", "description": "", "version_ids": ["v1"],
+            "selection_ref": "trainselection_" + "f" * 32, "protocol": "blind_detection_v1",
+            "operating_conf": 0.25, "iou_thresholds": [0.5], "request_id": "",
+        },
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "EVALUATION_VERSION_NOT_FOUND"
+    assert store.list("p")["total"] == 0
