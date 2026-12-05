@@ -76,15 +76,14 @@ export function useModelEvaluationWorkspace(
 
   function clearSelection() {
     setSelection({reference: '', count: 0, ids: [], summary: null});
-    // The frozen journals live under the evaluation draft scope; drop only those.
-    const scopeKey = JSON.stringify(['model-evaluation', scope.projectId, scope.algorithmId]);
+    // Remove only this evaluation scope's journals. The shared component keys them by
+    // (draftScope, project, identity, role, source), so the evaluation draft scope
+    // prefix is the precise discriminator - never a fuzzy substring match.
+    const prefix = JSON.stringify(['model-evaluation', scope.projectId, scope.algorithmId]);
     try {
       for (const key of Object.keys(sessionStorage)) {
-        if (!key.startsWith('training-explicit:') && !key.startsWith('training-union:')) continue;
-        if (key.includes(scopeKey.slice(1, -1))) sessionStorage.removeItem(key);
-      }
-      for (const key of Object.keys(sessionStorage)) {
-        if (key.includes(scopeKey) && key.includes('model-evaluation')) {
+        if (!key.includes(prefix)) continue;
+        if (key.includes('training-explicit:') || key.includes('training-union:')) {
           sessionStorage.removeItem(key);
         }
       }

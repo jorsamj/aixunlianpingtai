@@ -143,6 +143,22 @@ class ModelEvaluationService:
         # benchmark. Ordinary test-role selections keep their existing contract.
         scope = selection_request_scope(data_dir, reference)
         if str((scope or {}).get("selection_purpose") or "") == "model_evaluation":
+            # The frozen collection bound real model identities (version, weight
+            # digest, ordered class mapping). A cohort frozen for another weight or
+            # class mapping is not the same benchmark, even if the version ids match.
+            frozen_identities = sorted(
+                ((scope or {}).get("evaluation_model_identities") or []),
+                key=lambda row: str(row.get("version_id") or ""),
+            )
+            if frozen_identities:
+                current = self._current_model_identities(project_id, algorithm_id, version_ids)
+                if current != frozen_identities:
+                    raise _conflict(
+                        "EVALUATION_SELECTION_IDENTITY_MISMATCH",
+                        "评测素材绑定的模型身份与当前所选版本不一致",
+                        ",".join(str(row.get("version_id") or "") for row in current),
+                        "请为当前模型重新冻结评测素材。",
+                    )
             raw_bound = (scope or {}).get("evaluation_model_version_ids")
             if raw_bound is None:
                 single = str((scope or {}).get("evaluation_model_version_id") or "")
@@ -307,6 +323,35 @@ class ModelEvaluationService:
                 "EVALUATION_ROLE_CONFLICT", "评测素材与活动的训练角色冲突",
                 str(error)[:300], "请等待相关训练结束，或改用未被训练占用的评测素材。",
             ) from error
+
+    def _current_model_identities(self, project_id: str, algorithm_id: str,
+                                  version_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """The authoritative identity of the selected versions, from the model owner."""
+        from .model_metadata import frozen_weight_labels
+
+        algorithm = self.dependencies.read_algorithm(project_id, algorithm_id) or {}
+        versions = {str(row.get("id") or ""): row for row in algorithm.get("versions") or []}
+        identities = []
+        for version_id in sorted(str(value) for value in version_ids):
+            row = versions.get(version_id)
+            if row is None:
+                raise _conflict("EVALUATION_VERSION_NOT_FOUND", "所选模型版本不存在", version_id)
+            digest = str(row.get("model_sha256") or row.get("pretrained_sha256") or "").strip().lower()
+            if len(digest) != 64:
+                raise _conflict("EVALUATION_VERSION_NOT_ELIGIBLE", "模型版本缺少可核验的权重摘要",
+                                version_id, "请重新登记该版本模型。")
+            codes = [str(code) for code in (frozen_weight_labels(row) or [])]
+            if not codes:
+                raise _conflict("EVALUATION_MODEL_CLASSES_MISSING", "模型没有可用的类别身份", version_id)
+            # The ordered mapping is the model identity; the code set is only used for
+            # the shared negative-sample qualification.
+            ordered = [[index, code] for index, code in enumerate(codes)]
+            identities.append({
+                "version_id": version_id,
+                "model_sha256": digest,
+                "class_digest": canonical_digest({"ordered": ordered, "set": sorted(codes)}),
+            })
+        return identities
 
     def _qualification(self, project_id: str, algorithm_id: str, reference: str,
                        version_ids: Sequence[str] = ()) -> dict[str, Any]:

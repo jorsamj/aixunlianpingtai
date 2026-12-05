@@ -46,11 +46,13 @@ function openCompare() {
 function changeHistoryPage(page: number) {
   void loadHistory(Math.max(0, (page - 1) * historyPageSize), historyVersion.value);
 }
-// The selection draft belongs to this operator, project, algorithm and purpose.
-const pickerDraftScope = JSON.stringify([
+// The draft identity is derived from the live scope, so a project, algorithm or
+// operator switch cannot inherit another scope's journal.
+const currentOperator = String(username || '');
+const pickerDraftScope = computed(() => JSON.stringify([
   'model-evaluation', props.projectId, props.algorithmId,
-  String(username || ''), 'model_evaluation',
-]);
+  currentOperator, 'model_evaluation',
+]));
 const selectionSourceText = computed(() => {
   const summary = selection.value.summary as Record<string, unknown> | null;
   const sources = summary?.sources;
