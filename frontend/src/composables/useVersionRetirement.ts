@@ -1,13 +1,17 @@
 /** One owner for the retirement panel state: preflight, persisted status, derived facts. */
-import {computed, ref, watch, type Ref} from 'vue';
+import {computed, ref, watch} from 'vue';
 import {useReadScope} from './useReadScope';
 import {
   cacheReferenceLabel,
+  normalizeRetirementDiagnosis,
+  normalizeRetirementPreflight,
   readRetirementPreflight,
   readRetirementStatus,
   retirementBlockerText,
+  RetirementContractError,
   type RetirementAction,
   type RetirementDiagnosis,
+  type RetirementEvidencePresence,
   type RetirementObjectEvidence,
   type RetirementPreflight,
 } from '../api/version-retirement';
@@ -19,46 +23,76 @@ export type RetirementPanelProps = {
   versionId?: string;
 };
 
+const EMPTY_PRESENCE: RetirementEvidencePresence = {
+  objects: false, objectClasses: false, weights: false,
+  cache: false, activeReferences: false, deployments: false,
+};
+
 export function useVersionRetirement(props: RetirementPanelProps, context: {signal: AbortSignal}) {
   const reads = useReadScope(context);
   const preflight = ref<RetirementPreflight>();
+  const presence = ref<RetirementEvidencePresence>(EMPTY_PRESENCE);
+  const missingEvidence = ref<string[]>([]);
   const diagnosis = ref<RetirementDiagnosis>();
   const action = ref<RetirementAction>('delete_version');
 
-  const hasVersion = computed(() => Boolean(props.versionId));
   const canOfferRollback = computed(() => Boolean(props.versionId && props.currentVersionId));
 
-  function assertIdentity(projectId: string, algorithmId: string, enabled: unknown) {
-    if (enabled !== false || projectId !== props.projectId || algorithmId !== props.algorithmId)
-      throw new Error('退役诊断回执身份不一致');
+  function assertIdentity(projectId: string, algorithmId: string) {
+    if (projectId !== props.projectId || algorithmId !== props.algorithmId)
+      throw new RetirementContractError('退役诊断回执身份与当前算法不一致');
   }
 
   function loadPreflight() {
     const versionId = props.versionId;
     if (!versionId) return Promise.resolve();
     preflight.value = undefined;
+    presence.value = EMPTY_PRESENCE;
+    missingEvidence.value = [];
+    // The identity of this read: a late response for another version must not be
+    // applied, even if it arrives after the user switched again.
+    const requested = {projectId: props.projectId, algorithmId: props.algorithmId,
+      versionId, currentVersionId: props.currentVersionId || '', action: action.value};
     return reads.run('preflight', signal => readRetirementPreflight(
       props.projectId, props.algorithmId,
       {action: action.value, expectedCurrentVersionId: props.currentVersionId || '', versionId},
       signal,
-    ), value => {
-      assertIdentity(value.identity.project_id, value.identity.algorithm_id, value.execution_enabled);
-      preflight.value = value;
+    ), raw => {
+      if (props.projectId !== requested.projectId || props.algorithmId !== requested.algorithmId
+        || props.versionId !== requested.versionId || action.value !== requested.action) return;
+      const view = normalizeRetirementPreflight(raw);
+      assertIdentity(view.preflight.identity.project_id, view.preflight.identity.algorithm_id);
+      preflight.value = view.preflight;
+      presence.value = view.presence;
+      missingEvidence.value = view.missingEvidence;
     });
   }
 
   function loadStatus() {
     const operationId = diagnosis.value?.operation?.operation_id;
+    const projectId = props.projectId;
+    const algorithmId = props.algorithmId;
     return reads.run('status', signal => readRetirementStatus(
-      props.projectId, props.algorithmId,
+      projectId, algorithmId,
       operationId ? {operationId} : {includeLatest: true}, signal,
-    ), value => {
-      assertIdentity(value.project_id, value.algorithm_id, value.execution_enabled);
-      diagnosis.value = value;
+    ), raw => {
+      const view = normalizeRetirementDiagnosis(raw);
+      assertIdentity(view.project_id, view.algorithm_id);
+      diagnosis.value = view;
     });
   }
 
   watch(action, () => { void loadPreflight(); });
+  // A project or version switch must refresh both reads; identical values never
+  // refetch, so an ordinary re-render cannot duplicate preflight requests.
+  watch(() => [props.projectId, props.algorithmId, props.versionId, props.currentVersionId], (
+    next, previous,
+  ) => {
+    if (next.every((value, index) => value === previous[index])) return;
+    diagnosis.value = undefined;
+    void loadPreflight();
+    void loadStatus();
+  });
 
   const nothingToRelease = computed(() =>
     (preflight.value?.exclusive_object_evidence.length ?? 0) === 0 &&
@@ -67,6 +101,9 @@ export function useVersionRetirement(props: RetirementPanelProps, context: {sign
   const exclusives = computed<RetirementObjectEvidence[]>(() => preflight.value?.exclusive_object_evidence ?? []);
   const shared = computed<RetirementObjectEvidence[]>(() => preflight.value?.shared_object_evidence ?? []);
   const unknown = computed<RetirementObjectEvidence[]>(() => preflight.value?.unknown_object_evidence ?? []);
+
+  /** Object counts are only shown when the response actually carried them. */
+  const objectClassesProvided = computed(() => presence.value.objectClasses);
 
   const cacheInventory = computed(() => (preflight.value?.cache_references ?? []).flatMap(entry => {
     const label = cacheReferenceLabel(entry.kind);
@@ -77,11 +114,18 @@ export function useVersionRetirement(props: RetirementPanelProps, context: {sign
 
   /** Cache completeness in business words; never implies "no cache" when unknown. */
   const cacheStateLabel = computed(() => {
+    if (!presence.value.cache) return '未知（该回执未提供）';
     switch (preflight.value?.cache_reference_state) {
       case 'NONE': return '无';
       case 'REFERENCED': return '有引用';
       default: return '未知';
     }
+  });
+
+  const weightsLabel = computed(() => {
+    if (!presence.value.weights) return '未提供';
+    const ids = preflight.value?.external_weight_ids ?? [];
+    return ids.length ? ids.join('、') : '无已证明的 Weight';
   });
 
   /**
@@ -139,12 +183,11 @@ export function useVersionRetirement(props: RetirementPanelProps, context: {sign
   });
 
   return {
-    reads, preflight, diagnosis, action, hasVersion, canOfferRollback,
-    exclusives, shared, unknown, cacheInventory, cacheStateLabel, objectCandidates,
+    reads, preflight, presence, missingEvidence, diagnosis, action, canOfferRollback,
+    exclusives, shared, unknown, objectClassesProvided,
+    cacheInventory, cacheStateLabel, weightsLabel, objectCandidates,
     rollbackIsAdjacent, blockers, warnings, productionBlocked,
     nothingToRelease, canConfirm, confirmDisabledReason,
     loadPreflight, loadStatus,
   };
 }
-
-export type VersionRetirementPanel = ReturnType<typeof useVersionRetirement> & {versionId?: Ref<string | undefined>};

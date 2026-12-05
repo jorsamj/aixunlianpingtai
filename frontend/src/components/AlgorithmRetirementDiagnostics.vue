@@ -13,9 +13,9 @@ onBeforeUnmount(() => controller.abort());
 
 const panel = useVersionRetirement(props, {signal: controller.signal});
 const {
-  reads, preflight, diagnosis, action, canOfferRollback, rollbackIsAdjacent,
-  exclusives, shared, unknown, cacheInventory, cacheStateLabel, objectCandidates,
-  blockers, warnings, productionBlocked,
+  reads, preflight, presence, missingEvidence, diagnosis, action, canOfferRollback, rollbackIsAdjacent,
+  exclusives, shared, unknown, objectClassesProvided, cacheInventory, cacheStateLabel, weightsLabel,
+  objectCandidates, blockers, warnings, productionBlocked,
   nothingToRelease, canConfirm, confirmDisabledReason, loadPreflight, loadStatus,
 } = panel;
 
@@ -71,8 +71,7 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
             </dd></div>
           <div><dt>新畅联关联版本</dt>
             <dd>{{ preflight?.retirement_external_version_id || '不涉及外部平台' }}</dd></div>
-          <div><dt>关联 Weight</dt>
-            <dd>{{ preflight?.external_weight_ids?.length ? preflight.external_weight_ids.join('、') : '无已证明的 Weight' }}</dd></div>
+          <div><dt>关联 Weight</dt><dd>{{ weightsLabel }}</dd></div>
         </dl>
       </section>
 
@@ -82,13 +81,17 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
         <p v-if="reads.errors.preflight" role="alert" class="error">{{ browseError(new Error(reads.errors.preflight)) }}</p>
         <el-skeleton v-else-if="reads.busy.preflight && !preflight" :rows="4" animated/>
         <template v-else-if="preflight">
-          <div class="stat-row">
+          <p v-if="missingEvidence.length" class="hint evidence-missing">
+            本回执未提供：{{ missingEvidence.join('、') }}。未提供的证据按未知处理，不作为“无引用”。
+          </p>
+          <div v-if="objectClassesProvided" class="stat-row">
             <div class="stat"><span class="stat-value">{{ exclusives.length }}</span><span class="stat-label">已证明独占</span></div>
             <div class="stat"><span class="stat-value">{{ shared.length }}</span><span class="stat-label">共享，将保留</span></div>
             <div class="stat"><span class="stat-value">{{ unknown.length }}</span><span class="stat-label">未知，阻断清理</span></div>
             <div class="stat"><span class="stat-value">{{ preflight.active_references.length }}</span><span class="stat-label">活动引用</span></div>
           </div>
-          <p v-if="nothingToRelease" class="hint">本次退役不需要清理独占文件。</p>
+          <p v-else class="hint">对象引用分类未提供，无法判断独占与共享。</p>
+          <p v-if="nothingToRelease && objectClassesProvided" class="hint">本次退役不需要清理独占文件。</p>
           <div class="section-grid">
             <div>
               <h4>活动引用</h4>
@@ -97,6 +100,7 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
                   {{ item.reason || item.kind }}<small>{{ item.id }}</small>
                 </li>
               </ul>
+              <p v-else-if="!presence.activeReferences" class="hint">活动引用证据未提供。</p>
               <p v-else class="hint">没有发现活动引用。</p>
             </div>
             <div>
@@ -113,7 +117,7 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
               <li v-for="item in objectCandidates" :key="item.label">{{ item.label }} {{ item.count }}</li>
             </ul>
           </div>
-          <details v-if="preflight.object_evidence.length" class="diagnostics-details">
+          <details v-if="presence.objects && preflight.object_evidence.length" class="diagnostics-details">
             <summary>对象明细（{{ preflight.object_evidence.length }}）</summary>
             <ul class="list mono">
               <li v-for="item in preflight.object_evidence" :key="item.artifact_id || item.object_key">
@@ -156,11 +160,9 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
         </header>
         <p v-if="reads.errors.status" role="alert" class="error">{{ browseError(new Error(reads.errors.status)) }}</p>
         <template v-else-if="diagnosis?.operation">
-          <div class="stage-row">
-            <el-tag :type="stage().tone === 'done' ? 'success' : stage().tone === 'blocked' ? 'danger'
-              : stage().tone === 'attention' ? 'warning' : 'info'" effect="plain">{{ stage().text }}</el-tag>
-            <span class="operation-line">{{ diagnosis.operation.operation_id }} · {{ stage().text }}</span>
-          </div>
+          <p class="operation-line" :class="'tone-' + stage().tone">
+            {{ diagnosis.operation.operation_id }} · {{ stage().text }}
+          </p>
           <dl class="facts">
             <div><dt>退役版本</dt><dd>{{ diagnosis.operation.retirement_version_id }}</dd></div>
             <div><dt>目标版本</dt><dd>{{ diagnosis.operation.target_version_id || '无需切换' }}</dd></div>
@@ -205,8 +207,15 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 .eyebrow { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); letter-spacing: .04em; }
 .lead { margin: 0; max-width: 58ch; font-size: 13px; color: var(--ui-text-secondary); line-height: var(--ui-leading); }
 .summary-line { margin: 0; font-size: 13px; font-weight: var(--ui-weight-label); color: var(--ui-text); }
-.operation-line { font-size: 13px; color: var(--ui-text); }
+.operation-line { margin: 0; padding: 6px 10px; border-radius: var(--ui-radius-control);
+  border-left: 3px solid var(--ui-border); background: var(--ui-surface-muted);
+  font-size: 13px; color: var(--ui-text); }
+.operation-line.tone-done { border-left-color: var(--ui-success); }
+.operation-line.tone-blocked { border-left-color: var(--ui-danger); }
+.operation-line.tone-attention { border-left-color: var(--ui-warning); }
+.operation-line.tone-running { border-left-color: var(--ui-primary); }
 .candidate-list h4 { margin: 0 0 var(--ui-space-1); font-size: 13px; color: var(--ui-text); }
+.evidence-missing { color: var(--ui-warning); }
 .retirement-card { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); background: var(--ui-surface); padding: var(--ui-space-3); display: flex; flex-direction: column; gap: var(--ui-space-2); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); }
 .card-head h3 { margin: 0; font-size: var(--ui-font-body); font-weight: var(--ui-weight-heading); color: var(--ui-text); }
