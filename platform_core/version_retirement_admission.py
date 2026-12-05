@@ -129,7 +129,59 @@ class RetirementAdmissionService:
         if not self.execution_enabled:
             raise AdmissionDisabled("execution_enabled=false")
         request = request.validated()
+        # A retry after a successful admission must converge on the same operation
+        # even though the algorithm now carries a gate and a newer preflight would
+        # be blocked. The operation identity is checked first for that reason.
+        replay = self._replay(request)
+        if replay is not None:
+            return replay
         return self.admit_preflight(self._preflight(), request)
+
+    def _read_operation(self, operation_id: str) -> dict[str, Any] | None:
+        """The retirement journal belongs to the handler's store/scope."""
+        store = getattr(self.handler, "store", None)
+        scope = getattr(self.handler, "scope", None)
+        if store is None or not isinstance(scope, Mapping):
+            return None
+        try:
+            return store.get_operation(**scope, operation_id=operation_id)
+        except PlatformError as error:
+            if error.code == "RETIREMENT_NOT_FOUND":
+                return None
+            raise
+
+    def _replay(self, request: AdmissionRequest) -> dict[str, Any] | None:
+        if not request.operation_id:
+            return None
+        existing = self._read_operation(request.operation_id)
+        if existing is None:
+            return None
+        if (str(existing.get("expected_current_version_id") or "") != request.expected_current_version_id
+                or (request.target_version_id
+                    and str(existing.get("target_version_id") or "") != request.target_version_id)
+                or (request.retirement_version_id
+                    and str(existing.get("retirement_version_id") or "") != request.retirement_version_id)):
+            raise PlatformError(
+                "RETIREMENT_IDEMPOTENCY_CONFLICT",
+                "同一操作身份对应了不同的退役请求", request.operation_id,
+                "请刷新后重新预检。", 409,
+            )
+        task = self.handler.enqueue(
+            self._repository(), self._artifacts(), project_id=self.project_id,
+            operation_id=request.operation_id,
+        )
+        return {
+            "ok": True,
+            "operation_id": request.operation_id,
+            "task_id": task.task_id,
+            "action": str(existing.get("action")),
+            "stage": str(existing.get("stage")),
+            "idempotent": True,
+            "algorithm_revision": int(existing.get("expected_algorithm_revision") or 0),
+            "retirement_version_id": str(existing.get("retirement_version_id") or ""),
+            "target_version_id": str(existing.get("target_version_id") or ""),
+            "execution_enabled": True,
+        }
 
     def admit_preflight(self, preflight: Mapping[str, Any], request: AdmissionRequest) -> dict[str, Any]:
         if not self.execution_enabled:
@@ -154,6 +206,14 @@ class RetirementAdmissionService:
         action = str(preflight.get("action") or "")
         if action not in ACTIONS:
             raise PlatformError("RETIREMENT_ACTION_INVALID", "退役动作非法", action, "", 409)
+        # A second, different submission while one operation is live is refused for
+        # the real reason, not for a digest difference caused by that live gate.
+        if any(str(row.get("code") or "") == "RETIREMENT_ALREADY_IN_PROGRESS"
+               for row in preflight.get("blockers") or []):
+            raise PlatformError(
+                "RETIREMENT_ALREADY_IN_PROGRESS", "该算法已有未完成的退役操作",
+                str(identity.get("algorithm_id") or ""), "请先完成或核对现有退役操作。", 409,
+            )
         # The confirmation must name this exact preflight: a later Revision, a stale
         # panel or a hand-edited payload cannot authorise a different plan.
         if request.preflight_revision != preflight.get("algorithm_revision"):
