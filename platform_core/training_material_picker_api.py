@@ -2506,6 +2506,16 @@ def training_material_picker_router(
             role = str(payload.get('role') or 'train')
             if role not in {'train', 'test'}:
                 raise ValueError('组合选择需要明确的 Train/Test 角色')
+            purpose = str(payload.get('selection_purpose') or '').strip()
+            if purpose and purpose != 'model_evaluation':
+                raise ValueError('unknown selection purpose')
+            model_evaluation = purpose == 'model_evaluation'
+            evaluation_version_id = str(payload.get('evaluation_model_version_id') or '').strip()
+            if model_evaluation:
+                if role != 'test':
+                    raise ValueError('model evaluation selection requires the test role')
+                if not evaluation_version_id:
+                    raise ValueError('model evaluation selection requires a bound model version')
             if not payload.get('algorithm_asset_id'):
                 raise ValueError('请选择目标算法')
             algorithm = (
@@ -2661,6 +2671,20 @@ def training_material_picker_router(
                         facts = _validate_explicit_selection(repository, annotations, batch, validate)
                         if facts['eligible_count'] != len(batch):
                             raise ValueError('多来源显式补选含当前策略不可用或不符合独立 Test 资格的素材')
+                if model_evaluation and not labels:
+                    from .model_metadata import frozen_weight_labels
+                    target = algorithm_provider(project_id, str(payload['algorithm_asset_id'])) \
+                        if algorithm_provider is not None else None
+                    target_version = next(
+                        (row for row in (target or {}).get('versions') or []
+                         if str(row.get('id') or '') == evaluation_version_id), None,
+                    )
+                    if target_version is None:
+                        raise ValueError('model evaluation target version is missing')
+                    labels = [str(code) for code in (frozen_weight_labels(target_version) or [])]
+                    if not labels:
+                        raise ValueError('target model has no frozen label contract')
+                    payload['train_labels'] = labels
                 if labels:
                     task_contract(project_id, payload, repository)
                 test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
@@ -2681,7 +2705,7 @@ def training_material_picker_router(
                     if train_ref:
                         train_ids = read_selection(data_dir(), train_ref,
                                                    selection_context(data_dir(), project_id, payload, 'train'))
-                    if not train_ids and not train_ref:
+                    if not train_ids and not train_ref and not model_evaluation:
                         raise ValueError('独立 Test 组合需要 Train 范围用于真实成员冲突校验')
                     if set(train_ids).intersection(members):
                         raise ValueError('独立 Test 与训练素材不能重叠')
@@ -2693,6 +2717,9 @@ def training_material_picker_router(
                     'test_selection_ref': test_ref if role == 'train' else '',
                     'train_selection_ref': train_ref if role == 'test' else '',
                     'train_image_ids': sorted(train_ids) if role == 'test' and not train_ref else [],
+                    **({'selection_purpose': 'model_evaluation',
+                        'evaluation_model_version_id': evaluation_version_id}
+                       if model_evaluation else {}),
                 }, sort_keys=True)
                 receipt = freeze_selection(data_dir(), before, members,
                                            request_id=payload.get('request_id'), request_scope=multi_scope)

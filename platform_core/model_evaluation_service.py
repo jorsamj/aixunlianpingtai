@@ -37,7 +37,9 @@ from .model_evaluation import (
 from .model_evaluation_store import ModelEvaluationStore
 from .task_runtime import TaskKind, TaskRecord
 from .task_runtime.payload_publications import PayloadPublicationIdentity
-from .training_selection_reference import read_selection, replay_selection_request
+from .training_selection_reference import (
+    read_selection, replay_selection_request, selection_request_scope,
+)
 
 PLAN_DIRECTORY = "model_evaluation_plans"
 RESOURCE_KEY = "model.evaluation"
@@ -118,7 +120,8 @@ class ModelEvaluationService:
             raise PlatformError("ALGORITHM_ID_MISMATCH", "算法身份不一致", algorithm_id, "", 409)
         return algorithm
 
-    def _frozen_selection(self, project_id: str, algorithm_id: str, reference: str) -> list[str]:
+    def _frozen_selection(self, project_id: str, algorithm_id: str, reference: str,
+                          version_ids: Sequence[str] = ()) -> list[str]:
         data_dir = self.dependencies.data_dir()
         request_id = _request_id(reference)
         receipt = replay_selection_request(data_dir, request_id)
@@ -135,6 +138,18 @@ class ModelEvaluationService:
                 "评测素材必须通过正式选中集以独立评测角色冻结",
                 str(context.get("role") or ""),
             )
+        # A cohort frozen for the model-evaluation purpose is bound to a target
+        # version; consuming it for another version would silently change the
+        # benchmark. Ordinary test-role selections keep their existing contract.
+        scope = selection_request_scope(data_dir, reference)
+        if str((scope or {}).get("selection_purpose") or "") == "model_evaluation":
+            bound = str((scope or {}).get("evaluation_model_version_id") or "")
+            if bound and version_ids and bound not in {str(value) for value in version_ids}:
+                raise _conflict(
+                    "EVALUATION_SELECTION_SCOPE_MISMATCH",
+                    "评测素材绑定的是其他模型版本", bound,
+                    "请为所选版本重新冻结评测素材。",
+                )
         return list(read_selection(data_dir, reference, context))
 
     def _eligible_versions(self, algorithm: Mapping[str, Any], version_ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -286,8 +301,9 @@ class ModelEvaluationService:
                 str(error)[:300], "请等待相关训练结束，或改用未被训练占用的评测素材。",
             ) from error
 
-    def _qualification(self, project_id: str, algorithm_id: str, reference: str) -> dict[str, Any]:
-        image_ids = self._frozen_selection(project_id, algorithm_id, reference)
+    def _qualification(self, project_id: str, algorithm_id: str, reference: str,
+                       version_ids: Sequence[str] = ()) -> dict[str, Any]:
+        image_ids = self._frozen_selection(project_id, algorithm_id, reference, version_ids)
         if not image_ids:
             raise _conflict("EVALUATION_SET_EMPTY", "冻结评测集为空")
         if len(image_ids) > MAX_EVALUATION_IMAGES:
@@ -306,7 +322,9 @@ class ModelEvaluationService:
                             version_ids: Sequence[str], reference: str) -> dict[str, Any]:
         algorithm = self._algorithm(project_id, algorithm_id)
         versions = self._eligible_versions(algorithm, version_ids)
-        qualification = self._qualification(project_id, algorithm_id, reference)
+        qualification = self._qualification(
+            project_id, algorithm_id, reference, [str(row.get("id")) for row in versions],
+        )
         return {
             "ok": True,
             "algorithm_id": algorithm_id,
