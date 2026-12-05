@@ -2854,6 +2854,230 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
     _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, use_pg=True, tmp_path=tmp_path)
 
 
+@pytest.mark.parametrize('batch_size', [20_000, 30_000])
+def test_sel_sqlite_multi_source_full_consumption(client, seeded_project, monkeypatch, batch_size, tmp_path):
+    """Three-source SEL reference -> train/start -> real Scheduler/Prepare -> input freeze."""
+    if os.environ.get('SEL_SQLITE_SCALE') != '1':
+        pytest.skip('SEL SQLite 20k/30k requires SEL_SQLITE_SCALE=1 on GitHub CI')
+    import app as platform
+    from uuid import uuid4
+    from time import perf_counter
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.material_repository import open_material_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_selection_reference import read_selection, selection_context
+    from platform_core.training_tasks import SplitRequest, resolve_training_input_freeze
+
+    project_id, _seed = seeded_project
+    project = platform.project_dir(project_id)
+    isolated_repository = TaskRepository(tmp_path / 'task_runtime' / 'tasks.sqlite3')
+    isolated_artifacts = ArtifactStore(tmp_path / 'task_runtime' / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: isolated_repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: isolated_artifacts)
+
+    ordinary_count = batch_size - 1
+    ordinary_ids = [f'sel-train-{index:06d}' for index in range(ordinary_count)]
+    project_negative_ids = ordinary_ids[:2]
+    algorithm_negative_ids = ordinary_ids[2:4]
+    negative_ids = [*project_negative_ids, *algorithm_negative_ids]
+    test_ids = [f'sel-test-{index:06d}' for index in range(2)]
+    supplement_id = 'sel-supplement-000001'
+    rows, images = [], []
+    upload_root = project / 'uploads'
+    upload_root.mkdir(parents=True, exist_ok=True)
+    for index, image_id in enumerate([*ordinary_ids, *test_ids, supplement_id]):
+        data = _scale_image_bytes(index)
+        name = image_id + '.jpg'
+        (upload_root / name).write_bytes(data)
+        rows.append({'id': image_id, 'filename': name, 'object_key': 'uploads/' + name,
+                     'processing_status': 'processed',
+                     'content_sha256': hashlib.sha256(data).hexdigest(),
+                     'width': 128, 'height': 128, 'size_bytes': len(data),
+                     'storage_source_id': 'default_local'})
+        images.append(image_id)
+    materials = open_material_repository(project)
+    materials.upsert_many(rows)
+    annotations = open_annotation_repository(project)
+    annotation_rows = [{
+        'image_id': image_id,
+        'annotation_state': 'confirmed_empty' if image_id in negative_ids else 'annotated',
+        'annotation_scope': [] if image_id in negative_ids else ['fire'],
+        'boxes': [] if image_id in negative_ids else [
+            {'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}],
+    } for image_id in images]
+    for offset in range(0, len(annotation_rows), 500):
+        annotations.upsert_many(annotation_rows[offset:offset + 500])
+
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': f'SEL SQLite {batch_size}', 'algorithm_type': 'yolo_ultralytics'})
+    assert algorithm.status_code == 200, algorithm.text
+    algorithm_id = algorithm.json()['algorithm']['id']
+    from platform_core.training_label_tasks import task_negative_context, task_negative_identity
+    contract = {'algorithm_id': algorithm_id, 'effective_label_codes': ['fire'],
+                'task_negative_confirmations': []}
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity({**annotations.get(image_id),
+                                 'content_sha256': materials.get(image_id)['content_sha256'],
+                                 'id': image_id}, contract) for image_id in negative_ids],
+        {'actor_id': 'sel-sqlite-scale'})
+    open_negative_pool(materials).members(
+        negative_ids, action='add', algorithm_id=algorithm_id, require_empty_gt=False)
+
+    request = {
+        'task_id': 'train_' + hashlib.sha256(f'sel-sqlite-{batch_size}'.encode()).hexdigest()[:24],
+        'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
+        'model': 'yolo11n.pt', 'device': 'cpu', 'admission_mode': 'background',
+        'split_mode': 'independent_test_set', 'train_labels': ['fire'],
+        'train_image_ids': [], 'test_image_ids': test_ids,
+        'validation_percent': 20, 'experiment_percent': None,
+        'history_policy': 'new_for_algorithm',
+    }
+    phase = {}
+    started = perf_counter()
+    parent = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': 'sel-train-'})
+    assert parent.status_code == 200, parent.text
+    phase['selection_reference_ms'] = round((perf_counter() - started) * 1000, 3)
+    parent_ref = parent.json()['selection_ref']
+    assert parent.json()['count'] == ordinary_count
+    context = selection_context(platform.DATA_DIR, project_id, request, 'train')
+    assert set(read_selection(platform.DATA_DIR, parent_ref, context)) == set(ordinary_ids)
+
+    started = perf_counter()
+    project_pool = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': '', 'negative_pool_only': True,
+              'negative_pool_scope': 'project', 'sample_role': 'confirmed_negative'})
+    assert project_pool.status_code == 200, project_pool.text
+    algorithm_pool = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': '', 'negative_pool_only': True,
+              'negative_pool_scope': 'algorithm', 'sample_role': 'confirmed_negative'})
+    assert algorithm_pool.status_code == 200, algorithm_pool.text
+    phase['pool_reference_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert project_pool.json()['count'] >= 2 and algorithm_pool.json()['count'] >= 2
+
+    excluded = [image_id for image_id in ordinary_ids if image_id not in negative_ids][:100]
+    revisions = dict(zip(
+        ('repository_revision', 'annotation_revision', 'usage_revision',
+         'negative_pool_revision', 'negative_confirmation_revision'), context['revisions']))
+    started = perf_counter()
+    derived = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-derive',
+        json={**request, 'role': 'train', 'parent_ref': parent_ref,
+              'excluded_image_ids': excluded, 'expected_revisions': revisions,
+              'confirm': True, 'request_id': str(uuid4())})
+    assert derived.status_code == 200, derived.text
+    phase['derive_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert derived.json()['count'] == ordinary_count - 100
+
+    union_request = {
+        **request, 'role': 'train', 'expected_revisions': revisions,
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': derived.json()['selection_ref'],
+             'image_ids': [supplement_id]},
+            {'kind': 'project', 'selection_ref': project_pool.json()['selection_ref']},
+            {'kind': 'algorithm', 'selection_ref': algorithm_pool.json()['selection_ref']},
+        ],
+    }
+    request_id = str(uuid4())
+    started = perf_counter()
+    combined = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-union',
+        json={**union_request, 'request_id': request_id})
+    assert combined.status_code == 200, combined.text
+    phase['union_ms'] = round((perf_counter() - started) * 1000, 3)
+    expected_count = ordinary_count - 100 + 1
+    assert combined.json()['count'] == expected_count
+    assert combined.json()['deduplicated_count'] == 8
+    replay = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-union',
+        json={**union_request, 'request_id': request_id})
+    assert replay.status_code == 200 and replay.json() == combined.json()
+
+    combined_ref = combined.json()['selection_ref']
+    expected_members = (set(ordinary_ids) - set(excluded)) | {supplement_id}
+    assert set(read_selection(platform.DATA_DIR, combined_ref, context)) == expected_members
+
+    started = perf_counter()
+    summary = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-summary',
+        json={**request, 'train_selection_ref': combined_ref, 'image_ids': [],
+              'summary_only': True})
+    assert summary.status_code == 200, summary.text
+    phase['summary_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert summary.json()['requested_count'] == expected_count
+    assert summary.json()['matched_count'] == expected_count
+    assert summary.json()['selection_reference'] is True
+
+    start_request = {**request, 'train_selection_ref': combined_ref, 'train_image_ids': []}
+    started = perf_counter()
+    started_response = client.post(f'/api/v12/projects/{project_id}/train/start', json=start_request)
+    assert started_response.status_code == 202, started_response.text
+    phase['train_start_ms'] = round((perf_counter() - started) * 1000, 3)
+    parent_id = started_response.json()['task']['id']
+    prepare_id = started_response.json()['preparation_task_id']
+    persisted = isolated_artifacts.read_json(
+        parent_id, isolated_repository.get(parent_id).payload_ref)
+    assert persisted['train_selection_ref'] == combined_ref
+    assert set(persisted['train_image_ids']) == expected_members
+
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    scheduler = Scheduler(
+        isolated_repository, isolated_artifacts, 'sel-sqlite-scale-worker',
+        {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'})
+    started = perf_counter()
+    assert scheduler.run_once() is True
+    phase['prepare_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert isolated_repository.get(prepare_id).status.value == 'SUCCEEDED'
+    parent_task = isolated_repository.get(parent_id)
+    payload = isolated_artifacts.read_json(parent_id, parent_task.payload_ref)
+    assert payload['training_input_state'] == 'READY'
+    ref = payload['input_freeze_ref']
+    frozen = isolated_artifacts.read_json(parent_id, ref)
+    split_request = SplitRequest.from_payload(payload)
+    _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(payload.get('seed') or 0))
+    train = set(manifest.ids['train'])
+    validation = set(manifest.ids.get('validation') or ())
+    test = set(manifest.ids['test'])
+    assert train | validation == expected_members
+    assert test == set(test_ids)
+    assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
+    assert set(excluded).isdisjoint(train | validation | test)
+    assert set(negative_ids) <= (train | validation)
+    assert frozen.get('input_freeze_id') and frozen.get('schema_version')
+
+    artifact = os.environ.get('SEL_SQLITE_SCALE_ARTIFACT')
+    if artifact:
+        from pathlib import Path
+        target = Path(artifact).with_name(f'{Path(artifact).stem}-{batch_size}{Path(artifact).suffix}')
+        target.write_text(json.dumps({
+            'sha': os.environ.get('GITHUB_SHA', ''), 'provider': 'sqlite',
+            'mode': 'SEL_MULTI_SOURCE_FULL_CONSUMPTION', 'batch_size': batch_size,
+            'phase_ms': phase, 'ordinary_source_count': ordinary_count,
+            'project_source_count': project_pool.json()['count'],
+            'algorithm_source_count': algorithm_pool.json()['count'],
+            'supplement_count': 1, 'excluded_count': 100,
+            'unique_before_exclusion': ordinary_count + 1,
+            'unique_after_exclusion': expected_count,
+            'train_count': len(train), 'validation_count': len(validation),
+            'test_count': len(test), 'negative_count': len(negative_ids),
+            'union_selection_ref': combined_ref, 'input_freeze_ref': ref,
+            'request_bytes': len(json.dumps(start_request).encode()),
+            'union_response_bytes': len(combined.content),
+            'summary_response_bytes': len(summary.content),
+        }, ensure_ascii=False, sort_keys=True), encoding='utf-8')
+
+
+
 def test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu(
     client, seeded_project,
 ):
