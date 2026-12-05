@@ -34,6 +34,42 @@ class _BorrowedConnection:
         return None
 
 
+SCHEMA_STATEMENTS = (
+    "CREATE TABLE IF NOT EXISTS training_material_usage ("
+    " project_id TEXT NOT NULL, algorithm_id TEXT NOT NULL, task_id TEXT NOT NULL,"
+    " snapshot_id TEXT NOT NULL, image_id TEXT NOT NULL, role TEXT NOT NULL,"
+    " tokens_json TEXT NOT NULL, annotation_hash TEXT NOT NULL,"
+    " evidence INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0,"
+    " PRIMARY KEY(task_id,image_id,role))",
+    "CREATE INDEX IF NOT EXISTS training_usage_scope"
+    " ON training_material_usage(project_id,algorithm_id)",
+    "CREATE TABLE IF NOT EXISTS training_usage_tokens ("
+    " project_id TEXT NOT NULL, token_kind TEXT NOT NULL, token_value TEXT NOT NULL,"
+    " task_id TEXT NOT NULL, image_id TEXT NOT NULL, role TEXT NOT NULL,"
+    " PRIMARY KEY(project_id,token_kind,token_value,task_id,image_id,role))",
+    "CREATE INDEX IF NOT EXISTS training_usage_token_task"
+    " ON training_usage_tokens(task_id,image_id,role)",
+    "CREATE TABLE IF NOT EXISTS training_usage_token_schema (version INTEGER PRIMARY KEY)",
+    "INSERT OR IGNORE INTO training_usage_token_schema SELECT 1"
+    " WHERE NOT EXISTS(SELECT 1 FROM training_material_usage LIMIT 1)",
+    "CREATE TABLE IF NOT EXISTS training_usage_coverage ("
+    " project_id TEXT NOT NULL, algorithm_id TEXT NOT NULL, complete INTEGER NOT NULL,"
+    " PRIMARY KEY(project_id,algorithm_id))",
+    "CREATE TABLE IF NOT EXISTS training_usage_meta (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)",
+    "INSERT OR IGNORE INTO training_usage_meta VALUES(1,0)",
+    "CREATE TRIGGER IF NOT EXISTS usage_insert_revision AFTER INSERT ON training_material_usage"
+    " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
+    "CREATE TRIGGER IF NOT EXISTS usage_update_revision AFTER UPDATE ON training_material_usage"
+    " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
+    "CREATE TRIGGER IF NOT EXISTS training_usage_token_revision AFTER INSERT"
+    " ON training_usage_tokens"
+    " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
+    "CREATE TRIGGER IF NOT EXISTS training_usage_coverage_revision AFTER INSERT"
+    " ON training_usage_coverage"
+    " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
+)
+
+
 class TrainingMaterialUsage:
     # A frozen role is a temporary reservation only while its original Task
     # remains live. Terminal failures without execution do not become locks.
@@ -62,36 +98,15 @@ class TrainingMaterialUsage:
 
     @staticmethod
     def _schema(db):
-        db.executescript('''
-        CREATE TABLE IF NOT EXISTS training_material_usage (
-          project_id TEXT NOT NULL, algorithm_id TEXT NOT NULL, task_id TEXT NOT NULL,
-          snapshot_id TEXT NOT NULL, image_id TEXT NOT NULL, role TEXT NOT NULL,
-          tokens_json TEXT NOT NULL, annotation_hash TEXT NOT NULL,
-          evidence INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY(task_id,image_id,role));
-        CREATE INDEX IF NOT EXISTS training_usage_scope ON training_material_usage(project_id,algorithm_id);
-        CREATE TABLE IF NOT EXISTS training_usage_tokens (
-          project_id TEXT NOT NULL, token_kind TEXT NOT NULL, token_value TEXT NOT NULL,
-          task_id TEXT NOT NULL, image_id TEXT NOT NULL, role TEXT NOT NULL,
-          PRIMARY KEY(project_id,token_kind,token_value,task_id,image_id,role));
-        CREATE INDEX IF NOT EXISTS training_usage_token_task ON training_usage_tokens(task_id,image_id,role);
-        CREATE TABLE IF NOT EXISTS training_usage_token_schema (version INTEGER PRIMARY KEY);
-        INSERT OR IGNORE INTO training_usage_token_schema SELECT 1
-          WHERE NOT EXISTS(SELECT 1 FROM training_material_usage LIMIT 1);
-        CREATE TABLE IF NOT EXISTS training_usage_coverage (
-          project_id TEXT NOT NULL, algorithm_id TEXT NOT NULL, complete INTEGER NOT NULL,
-          PRIMARY KEY(project_id,algorithm_id));
-        CREATE TABLE IF NOT EXISTS training_usage_meta (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
-        INSERT OR IGNORE INTO training_usage_meta VALUES(1,0);
-        CREATE TRIGGER IF NOT EXISTS usage_insert_revision AFTER INSERT ON training_material_usage
-        BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END;
-        CREATE TRIGGER IF NOT EXISTS usage_update_revision AFTER UPDATE ON training_material_usage
-        BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END;
-        CREATE TRIGGER IF NOT EXISTS usage_token_revision AFTER INSERT ON training_usage_tokens
-        BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END;
-        CREATE TRIGGER IF NOT EXISTS usage_coverage_revision AFTER INSERT ON training_usage_coverage
-        BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END;
-        ''')
+        """Create the usage structures without leaving the caller's transaction.
+
+        ``executescript`` commits whatever transaction is already open, so it must
+        never run inside a caller-owned admission transaction. Each statement is
+        executed on its own instead; the DDL is idempotent and therefore safe both
+        standalone and inside a task transaction.
+        """
+        for statement in SCHEMA_STATEMENTS:
+            db.execute(statement)
 
     @staticmethod
     def _check_owner(db, owner):
@@ -107,7 +122,10 @@ class TrainingMaterialUsage:
     def record_selected(self, project_id, algorithm_id, task_id, snapshot, *, source_images=(), owner=None,
                         enforce_isolation=False, parent_task_ids=()):
         with closing(self._connect(True)) as db:
+            # The schema is prepared outside the write transaction: in deferred
+            # isolation mode a DDL/DML statement would otherwise already own one.
             self._schema(db)
+            db.commit()
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 self.record_selected_in(
@@ -115,8 +133,14 @@ class TrainingMaterialUsage:
                     owner=owner, enforce_isolation=enforce_isolation, parent_task_ids=parent_task_ids,
                 )
 
+    def ensure_schema_ready(self):
+        """Create the usage structures before a caller opens its write transaction."""
+        with closing(self._connect(True)) as db:
+            self._schema(db)
+            db.commit()
+
     def record_selected_in(self, db, project_id, algorithm_id, task_id, snapshot, *, source_images=(),
-                           owner=None, enforce_isolation=False, parent_task_ids=()):
+                           owner=None, enforce_isolation=False, parent_task_ids=(), ensure_schema=False):
         """The same reservation inside a caller-owned write transaction.
 
         The caller controls BEGIN/COMMIT/ROLLBACK; this method only checks the owner
@@ -140,7 +164,8 @@ class TrainingMaterialUsage:
                 tokens.extend(_relation_tokens(source))
             records.append((str(project_id), str(algorithm_id), str(task_id), str(snapshot['snapshot_id']),
                             image_id, role, json.dumps(tokens), str(row.get('annotation_hash') or '')))
-        self._schema(db)
+        if ensure_schema:
+            self._schema(db)
         self._check_owner(db, owner)
         old = db.execute('SELECT DISTINCT snapshot_id FROM training_material_usage WHERE task_id=?', (str(task_id),)).fetchall()
         if any(row[0] != str(snapshot['snapshot_id']) for row in old):
@@ -220,7 +245,10 @@ class TrainingMaterialUsage:
         if not level and not validation_observed and not test_observed:
             return
         with closing(self._connect(True)) as db:
+            # Schema preparation must finish before the write transaction starts;
+            # in deferred isolation a DDL/DML statement would already own one.
             self._schema(db)
+            db.commit()
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 self._check_owner(db, owner)

@@ -66,6 +66,9 @@ class FakeUsage:
         self.executed = []
         self.conflict = None
 
+    def ensure_schema_ready(self):
+        return None
+
     def record_selected(self, project_id, algorithm_id, task_id, snapshot, **kwargs):
         if self.conflict:
             raise ValueError(self.conflict)

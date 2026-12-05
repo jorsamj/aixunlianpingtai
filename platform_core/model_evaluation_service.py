@@ -232,6 +232,9 @@ class ModelEvaluationService:
         the reservation: no claimable task can exist without its reserved material.
         """
         usage = self.dependencies.usage_index()
+        # The usage schema must exist before the Task transaction opens: creating it
+        # inside would risk DDL that ends the caller's transaction.
+        usage.ensure_schema_ready()
         snapshot = self._role_snapshot(plan)
         from .errors import PlatformError as _PlatformError
 
@@ -239,7 +242,7 @@ class ModelEvaluationService:
             try:
                 usage.record_selected_in(
                     connection, project_id, algorithm_id, task_id, snapshot,
-                    enforce_isolation=True,
+                    enforce_isolation=True, ensure_schema=False,
                 )
             except ValueError as error:
                 raise _PlatformError(
