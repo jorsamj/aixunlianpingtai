@@ -425,8 +425,32 @@ def test_the_same_request_identity_cannot_carry_different_content(tmp_path):
     assert conflict.value.code == "EVALUATION_REQUEST_CONFLICT"
 
 
-def _publish_result(service, evaluation_id, *, error_sample_count=5):
-    """Publish a terminal result through the real store, as the Worker does."""
+def _set_task_status(task_path, task_id, status, *, attempt=None):
+    """Fixture control of the durable Task row (the read projection is under test)."""
+    with sqlite3.connect(task_path) as db:
+        if attempt is None:
+            db.execute("UPDATE tasks SET status=?, stage=? WHERE task_id=?",
+                       (status, status.lower(), task_id))
+        else:
+            db.execute("UPDATE tasks SET status=?, stage=?, attempt=? WHERE task_id=?",
+                       (status, status.lower(), int(attempt), task_id))
+        db.commit()
+
+
+def _drop_task(task_path, task_id):
+    with sqlite3.connect(task_path) as db:
+        db.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
+        db.commit()
+
+
+def _publish_result(service, evaluation_id, *, task_path, error_sample_count=5,
+                    task_status="SUCCEEDED", task_attempt=None):
+    """Publish a terminal result through the real store, as the Worker does.
+
+    The Task row is set by the caller's request so the read projection can be proven
+    against every terminal/non-terminal authority state; the business row always says
+    SUCCEEDED, which is exactly the case that must not lie.
+    """
     from platform_core.model_evaluation_service import read_plan
     from platform_core.training_evaluation import build_evaluation_truth
 
@@ -471,10 +495,28 @@ def _publish_result(service, evaluation_id, *, error_sample_count=5):
         finished_at="2026-12-05T10:00:00+00:00",
         benchmark_scope=plan["benchmark_scope"],
         historical_independence="assumed_unseen")
+    # Mirror exactly what the handler publishes (identity + execution + content digest).
+    from platform_core.model_evaluation import report_content_digest
+    truth.update({
+        "evaluation_id": evaluation_id,
+        "version_id": run["version_id"],
+        "algorithm_id": run["algorithm_id"],
+        "project_id": run["project_id"],
+        "evaluation_name": run["evaluation_name"],
+        "plan_digest": run["plan_digest"],
+        "execution_generation": 1,
+        "task_authority": {"task_id": run["task_id"], "attempt": 1, "status": "SUCCEEDED"},
+        "source": "independent_model_evaluation",
+    })
+    truth["report_digest"] = report_content_digest(truth)
     assert store.finish(evaluation_id, task_id=run["task_id"], attempt=1, status="SUCCEEDED",
                         metrics=truth["metrics"], per_class=truth["per_class"],
                         evaluation=truth, result_ref="evaluation-attempt-1.json",
                         historical_independence="assumed_unseen")
+    task_path = str(task_path)
+    if task_status is not None:
+        # A real worker claims the Task (attempt 1) before it can publish attempt 1.
+        _set_task_status(task_path, run["task_id"], task_status, attempt=task_attempt or 1)
     return truth
 
 
@@ -485,7 +527,7 @@ def test_the_report_is_bound_to_one_evaluation_and_serves_the_frozen_original(tm
     digest = _preview(service, reference)["preview_digest"]
     created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
     evaluation_id = created["evaluations"][0]["evaluation_id"]
-    _publish_result(service, evaluation_id)
+    _publish_result(service, evaluation_id, task_path=task_path)
 
     report = service.report("p1", "a1", evaluation_id)
     assert report["evaluation_name"] == "复核"
@@ -532,7 +574,7 @@ def test_the_history_list_filters_by_name_status_and_version_on_the_server(tmp_p
     service.create("p1", "a1", _create_payload(reference, digest, name="夜间回归"),
                    operator="tester")
     evaluation_id = first["evaluations"][0]["evaluation_id"]
-    _publish_result(service, evaluation_id)
+    _publish_result(service, evaluation_id, task_path=task_path)
 
     all_rows = service.list("p1", "a1")
     assert all_rows["total"] == 2
@@ -651,6 +693,101 @@ def test_the_reservation_commits_and_rolls_back_with_its_own_task(tmp_path):
     with closing(sqlite3.connect(task_path)) as db:
         assert db.execute("SELECT COUNT(*) FROM training_material_usage WHERE task_id=?",
                           ("t-rollback",)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("task_status, expected, state", [
+    (None, "SUCCEEDED", "authoritative_success"),          # None = leave the created Task
+    ("RUNNING", "RUNNING", "staged_result"),
+    ("FAILED", "FAILED", "task_failed"),
+    ("CANCELLED", "CANCELLED", "task_cancelled"),
+])
+def test_formal_success_requires_the_task_authority(tmp_path, task_status, expected, state):
+    """A business SUCCEEDED row is not a formal success by itself."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    task_id = created["evaluations"][0]["task_id"]
+    if task_status is None:
+        _set_task_status(task_path, task_id, "SUCCEEDED", attempt=1)
+        _publish_result(service, evaluation_id, task_path=task_path, task_status=None)
+    else:
+        _publish_result(service, evaluation_id, task_path=task_path, task_status=task_status)
+
+    projected = service.get("p1", "a1", evaluation_id)
+    assert projected["status"] == "SUCCEEDED"           # the business row always claims it
+    assert projected["effective_status"] == expected, projected["task_authority"]
+    assert projected["task_authority"]["state"] == state
+    assert projected["formal_success"] is (state == "authoritative_success")
+
+    report = service.report("p1", "a1", evaluation_id)
+    assert report["report_authority"]["authoritative_success"] is (state == "authoritative_success")
+    assert report["report_authority"]["state"] == state
+    # Historical content is preserved even when it is not a formal success.
+    assert report["evaluation"]["metrics"]["metrics/mAP50(B)"] == 0.6
+
+
+def test_a_missing_task_cannot_be_a_formal_success(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    task_id = created["evaluations"][0]["task_id"]
+    _publish_result(service, evaluation_id, task_path=task_path, task_status=None)
+    _drop_task(task_path, task_id)
+
+    projected = service.get("p1", "a1", evaluation_id)
+    assert projected["effective_status"] == "UNVERIFIED"
+    assert projected["task_authority"]["state"] == "task_missing"
+    assert projected["formal_success"] is False
+    report = service.report("p1", "a1", evaluation_id)
+    assert report["report_authority"]["authoritative_success"] is False
+    assert report["evaluation"]["metrics"]["metrics/mAP50(B)"] == 0.6
+
+
+def test_a_generation_mismatch_cannot_be_a_formal_success(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    # The record published attempt 1; the Task has already moved to attempt 2.
+    _publish_result(service, evaluation_id, task_path=task_path,
+                    task_status="SUCCEEDED", task_attempt=2)
+    projected = service.get("p1", "a1", evaluation_id)
+    assert projected["effective_status"] == "UNVERIFIED"
+    assert projected["task_authority"]["state"] == "generation_mismatch"
+    assert projected["formal_success"] is False
+
+
+def test_the_status_filter_matches_what_the_user_sees(tmp_path):
+    """Business-status filtering must agree with the Task-authoritative projection."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    formal = service.create("p1", "a1", _create_payload(reference, digest, name="正式成功"),
+                            operator="tester")
+    staged = service.create("p1", "a1", _create_payload(reference, digest, name="暂存未核验"),
+                            operator="tester")
+    formal_id = formal["evaluations"][0]["evaluation_id"]
+    staged_id = staged["evaluations"][0]["evaluation_id"]
+    _publish_result(service, formal_id, task_path=task_path, task_status="SUCCEEDED")
+    _publish_result(service, staged_id, task_path=task_path, task_status="FAILED")
+
+    succeeded = service.list("p1", "a1", status="SUCCEEDED")
+    assert [row["evaluation_id"] for row in succeeded["items"]] == [formal_id]
+    assert succeeded["authority_filter"] is True
+
+    failed = service.list("p1", "a1", status="FAILED")
+    assert [row["evaluation_id"] for row in failed["items"]] == [staged_id]
+    # Both rows still exist as business SUCCEEDED: the filter is about authority.
+    assert service.list("p1", "a1")["total"] == 2
 
 
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):

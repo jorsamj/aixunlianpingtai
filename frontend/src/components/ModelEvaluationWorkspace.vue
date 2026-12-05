@@ -21,6 +21,28 @@ const workspace = useModelEvaluationWorkspace(
   () => ({projectId: props.projectId, algorithmId: props.algorithmId, operator: username.value}),
   {signal: controller.signal},
 );
+/** Business words for the Task-authority reason behind a non-formal status. */
+function authorityText(row: Record<string, any>): string {
+  const reasons: string[] = (row.task_authority?.reasons || []).map(String);
+  const state = String(row.task_authority?.state || '');
+  if (state === 'staged_result') return '结果已暂存，任务尚未结束';
+  if (state === 'task_missing') return '对应任务不存在，无法确认真实完成';
+  if (state === 'generation_mismatch') return '执行代次与记录不一致';
+  if (state === 'identity_mismatch') return '任务身份与记录不一致';
+  if (state === 'evidence_mismatch') return '报告证据与冻结记录不一致';
+  if (state === 'task_failed') return '对应任务已失败';
+  if (state === 'task_cancelled') return '对应任务已取消';
+  const known: Record<string, string> = {
+    task_missing: '任务不存在', generation_mismatch: '代次不一致',
+    task_kind_mismatch: '任务类型不符', task_project_mismatch: '任务项目不符',
+    task_not_terminal: '任务未结束', evaluation_id: '报告评测身份不符',
+    plan_digest: '计划摘要不符', model_sha256: '权重摘要不符',
+    benchmark_scope: '评测基准不符', report_digest: '报告摘要不符',
+    plan_identity: '计划身份不符', execution_generation: '报告代次不符',
+  };
+  return reasons.map(reason => known[reason] || reason).join('；');
+}
+
 const {
   reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
   historyStatus, historyQuery, historyPageSize, form, counts,
@@ -283,6 +305,7 @@ onMounted(() => {
             <el-option value="SUCCEEDED" label="已完成"/>
             <el-option value="FAILED" label="评测失败"/>
             <el-option value="CANCELLED" label="已取消"/>
+            <el-option value="UNVERIFIED" label="待核验"/>
           </el-select>
           <el-select v-model="historyVersion" clearable placeholder="全部模型版本" aria-label="模型版本"
             class="history-select" @change="applyHistoryFilters">
@@ -317,6 +340,8 @@ onMounted(() => {
             <template #default="{row}">
               <el-tag :type="runStatusLabel(row.effective_status || row.status).tone" effect="plain">
                 {{ runStatusLabel(row.effective_status || row.status).text }}</el-tag>
+              <small v-if="row.effective_status === 'UNVERIFIED' || row.effective_status === 'RUNNING'"
+                class="mono">{{ authorityText(row) }}</small>
             </template>
           </el-table-column>
           <el-table-column label="mAP50" width="100">

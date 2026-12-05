@@ -43,6 +43,17 @@ export type EvaluationEligibility = {
   ground_truth_codes: string[];
 };
 
+export type EvaluationTaskAuthority = {
+  state: string;
+  formal_success: boolean;
+  effective_status: string;
+  task_id: string;
+  task_status: string;
+  execution_generation: number;
+  task_attempt: number;
+  reasons: string[];
+};
+
 export type EvaluationRun = {
   evaluation_id: string;
   batch_id: string;
@@ -61,7 +72,10 @@ export type EvaluationRun = {
   finished_at: string;
   /** Task authority projection; when the Task ends first this wins. */
   task_status?: string;
-  effective_status?: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
+  /** Business success is only formal when the Task authority and evidence agree. */
+  effective_status?: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'UNVERIFIED';
+  formal_success?: boolean;
+  task_authority?: EvaluationTaskAuthority;
 };
 
 export type EvaluationRunPage = {
@@ -172,9 +186,13 @@ export const runStatusLabel = (status: string): {text: string; tone: 'info' | 's
   switch (status) {
     case 'QUEUED': return {text: '排队中', tone: 'info'};
     case 'RUNNING': return {text: '评测中', tone: 'info'};
+    case 'CANCEL_REQUESTED': return {text: '取消中', tone: 'warning'};
     case 'SUCCEEDED': return {text: '已完成', tone: 'success'};
     case 'FAILED': return {text: '评测失败', tone: 'danger'};
     case 'CANCELLED': return {text: '已取消', tone: 'warning'};
+    // The business row claims success but the Task authority or the stored evidence
+    // does not, so the result is not a formal success and must not look like one.
+    case 'UNVERIFIED': return {text: '待核验', tone: 'warning'};
     default: return {text: status || '状态未知', tone: 'warning'};
   }
 };

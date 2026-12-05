@@ -63,6 +63,20 @@ const errorSampleTotal = computed(() => Number(evaluation.value.error_sample_cou
 const samplesTruncated = computed(() => errorSampleTotal.value > retainedSamples.value.length);
 const independence = computed(() => report.value?.historical_independence
   || String(evaluation.value.historical_independence || ''));
+/** Only a Task-authoritative, evidence-verified report is a formal success. */
+const reportAuthority = computed(() => (report.value as any)?.report_authority || {});
+const formalSuccess = computed(() => reportAuthority.value.authoritative_success === true);
+const authorityNotice = computed(() => {
+  if (formalSuccess.value) return '';
+  const state = String(reportAuthority.value.state || '');
+  if (state === 'staged_result') return '结果已由执行者写入，但对应任务尚未成功结束：当前仅供诊断，不作为正式评测结论。';
+  if (state === 'task_failed') return '对应任务已失败：报告内容保留为历史证据，但不作为正式评测结论。';
+  if (state === 'task_cancelled') return '对应任务已取消：报告内容保留为历史证据，但不作为正式评测结论。';
+  if (state === 'task_missing') return '对应任务已不存在：无法确认真实完成，报告不做正式结论。';
+  if (state === 'generation_mismatch') return '报告执行代次与任务不一致：结果不作为正式评测结论。';
+  if (state === 'evidence_mismatch') return '报告证据与冻结记录不一致：结果不作为正式评测结论。';
+  return '该评测尚未取得正式成功权威，结果仅供诊断。';
+});
 const finishedText = computed(() => report.value?.finished_at || '尚未产出结果');
 const statusText = computed(() => runStatusLabel(
   String(report.value?.effective_status || report.value?.status || '')).text);
@@ -227,6 +241,7 @@ onMounted(() => {
       <el-skeleton v-else-if="reads.busy.report && !report" :rows="5" animated/>
 
       <template v-if="tab === 'report' && report">
+        <el-alert v-if="authorityNotice" type="warning" :closable="false" show-icon :title="authorityNotice"/>
         <section class="report-card">
           <header class="card-head"><h3>评测概况</h3>
             <el-tag :type="runStatusLabel(String(report.effective_status || report.status)).tone" effect="plain">

@@ -769,41 +769,180 @@ class ModelEvaluationService:
         )
 
     # -- result reads -----------------------------------------------------
-    def _with_task_state(self, records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _task_authority(self, record: Mapping[str, Any], project_id: str,
+                        algorithm_id: str) -> dict[str, Any]:
+        """The formal-success verdict of one run: the Task is the only authority.
+
+        A business record that says SUCCEEDED proves only that a worker wrote a
+        result. Formal success additionally needs the *own* Task to be the same
+        evaluation, at the same execution generation, in its authoritative SUCCEEDED
+        terminal state, with a stored report whose identity and digest still verify
+        against the run, the plan and the frozen benchmark. Anything else is clearly
+        reported as not formal instead of being presented as a finished evaluation.
+        """
+        task_id = str(record.get("task_id") or "")
+        evaluation_id = str(record.get("evaluation_id") or "")
+        business = str(record.get("status") or "")
+        repository = self.dependencies.task_repository()
+        task = repository.get(task_id) if task_id else None
+        task_status = task.status.value if task is not None else ""
+        reasons: list[str] = []
+        state = ""
+
+        def settle(value: str, reason: str = "") -> None:
+            nonlocal state
+            state = state or value
+            if reason:
+                reasons.append(reason)
+
+        if task is None:
+            settle("task_missing", "task_missing")
+        else:
+            if task.kind is not TaskKind.MODEL_EVALUATION:
+                settle("identity_mismatch", "task_kind_mismatch")
+            if str(task.project_id) != str(record.get("project_id")):
+                settle("identity_mismatch", "task_project_mismatch")
+            if str(task.task_id) != task_id:
+                settle("identity_mismatch", "task_id_mismatch")
+
+        if business == "SUCCEEDED":
+            if task is not None and int(record.get("attempt") or 0) != int(task.attempt or 0):
+                settle("generation_mismatch", "generation_mismatch")
+            document = self.dependencies.store().read_evaluation(project_id, evaluation_id) or {}
+            plan: Mapping[str, Any] = {}
+            try:
+                plan = read_plan(self.dependencies.data_dir(), str(record.get("plan_digest") or ""))
+            except PlatformError:
+                plan = {}
+            plan_versions = {str(row.get("version_id") or "") for row in plan.get("versions") or []}
+            checks = {
+                "evaluation_id": str(document.get("evaluation_id") or "") == evaluation_id,
+                "task_id": str(document.get("task_id") or "") == task_id,
+                "plan_digest": str(document.get("plan_digest") or "") == str(record.get("plan_digest") or ""),
+                "model_sha256": str(document.get("model_sha256") or "") == str(record.get("model_sha256") or ""),
+                "version_id": str(document.get("version_id") or "") == str(record.get("version_id") or ""),
+                "project_id": str(document.get("project_id") or "") == str(project_id),
+                "algorithm_id": str(document.get("algorithm_id") or "") == str(algorithm_id),
+                "benchmark_scope": str((document.get("benchmark_scope") or {}).get("scope_id") or "")
+                == str(record.get("benchmark_scope_id") or ""),
+                "execution_generation": int(document.get("execution_generation") or 0)
+                == int(record.get("attempt") or 0),
+                "report_digest": bool(str(document.get("report_digest") or ""))
+                and str(document.get("report_digest")) == report_content_digest(document),
+                "plan_identity": bool(plan)
+                and str(plan.get("project_id") or "") == str(project_id)
+                and str(plan.get("algorithm_id") or "") == str(algorithm_id)
+                and str(record.get("version_id") or "") in plan_versions,
+            }
+            failed = sorted(key for key, ok in checks.items() if not ok)
+            if failed:
+                settle("evidence_mismatch", ",".join(failed))
+            if task_status == "SUCCEEDED":
+                settle("authoritative_success")
+            elif task_status == "FAILED":
+                settle("task_failed", "task_failed")
+            elif task_status == "CANCELLED":
+                settle("task_cancelled", "task_cancelled")
+            elif task_status in {"QUEUED", "RUNNING", "CANCEL_REQUESTED"}:
+                settle("staged_result", "task_not_terminal")
+        elif task_status == "FAILED":
+            settle("task_failed", "task_failed")
+        elif task_status == "CANCELLED":
+            settle("task_cancelled", "task_cancelled")
+        else:
+            settle(f"business_{business.lower() or 'unknown'}")
+
+        formal_success = state == "authoritative_success"
+        if formal_success:
+            effective = "SUCCEEDED"
+        elif state == "task_failed":
+            effective = "FAILED"
+        elif state == "task_cancelled":
+            effective = "CANCELLED"
+        elif state == "staged_result":
+            effective = task_status or "RUNNING"
+        elif state.startswith("business_"):
+            effective = business
+        else:
+            # Missing Task, mismatched identity/generation or unverifiable evidence.
+            effective = "UNVERIFIED"
+        return {
+            "state": state,
+            "formal_success": formal_success,
+            "effective_status": effective,
+            "task_id": task_id,
+            "task_status": task_status,
+            "execution_generation": int(record.get("attempt") or 0),
+            "task_attempt": int(getattr(task, "attempt", 0) or 0),
+            "reasons": sorted(set(reasons)),
+        }
+
+    def _with_task_state(self, records: Sequence[dict[str, Any]], *,
+                         project_id: str = "", algorithm_id: str = "") -> list[dict[str, Any]]:
         """Project the Task authority beside the run status, read-only.
 
-        A run cannot be more advanced than its Task: a Task cancelled while queued
-        must not keep looking like a live QUEUED evaluation forever. The Task remains
-        the only lifecycle authority; this projection never writes either side.
+        A run cannot be more advanced than its own Task, and a business SUCCEEDED row
+        is not a formal success unless the Task authority and the stored evidence
+        agree. The Task remains the only lifecycle authority; this projection never
+        writes either side and never deletes historical evidence.
         """
-        repository = self.dependencies.task_repository()
         projected = []
         for row in records:
-            task_id = str(row.get("task_id") or "")
-            task = repository.get(task_id) if task_id else None
-            task_status = task.status.value if task is not None else ""
-            effective = str(row.get("status") or "")
-            if task_status in {"CANCELLED", "FAILED"} and effective in {"QUEUED", "RUNNING"}:
-                effective = task_status
-            projected.append({**row, "task_status": task_status, "effective_status": effective})
+            authority = self._task_authority(
+                row,
+                str(project_id or row.get("project_id") or ""),
+                str(algorithm_id or row.get("algorithm_id") or ""),
+            )
+            projected.append({
+                **row,
+                "task_status": authority["task_status"],
+                "effective_status": authority["effective_status"],
+                "task_authority": authority,
+                "formal_success": authority["formal_success"],
+            })
         return projected
 
     def list(self, project_id: str, algorithm_id: str, *, version_id: str = "",
              status: str = "", query: str = "", offset: int = 0, limit: int = 20) -> dict[str, Any]:
         self.dependencies.authorize_project(project_id)
-        page = self.dependencies.store().list(
-            project_id, algorithm_id=algorithm_id, version_id=version_id,
-            statuses=(status,) if status else (), query=query, offset=offset, limit=limit,
-        )
+        store = self.dependencies.store()
+        # A status filter must describe what the user actually sees, i.e. the
+        # Task-authoritative effective status, not only the business row. The store
+        # is queried without the status filter and the bounded candidate window is
+        # projected before pagination; a truncated scan says so instead of inventing
+        # a total it did not verify.
+        rows: list[dict[str, Any]] = []
+        truncated = False
+        if status:
+            scan_limit = max(200, min(1000, offset + limit + 100))
+            candidates = store.list(project_id, algorithm_id=algorithm_id, version_id=version_id,
+                                    query=query, offset=0, limit=scan_limit)
+            projected_all = self._with_task_state(
+                candidates["items"], project_id=project_id, algorithm_id=algorithm_id)
+            rows = [row for row in projected_all if row["effective_status"] == status]
+            truncated = bool(candidates.get("has_next")) or len(candidates["items"]) >= scan_limit
+            total = len(rows)
+            window = rows[max(0, offset):max(0, offset) + limit]
+            return {
+                "ok": True, "project_id": project_id, "algorithm_id": algorithm_id,
+                "items": window, "total": total, "offset": offset, "limit": limit,
+                "has_next": offset + limit < total,
+                "authority_filter": True, "scan_truncated": truncated,
+            }
+        page = store.list(project_id, algorithm_id=algorithm_id, version_id=version_id,
+                          query=query, offset=offset, limit=limit)
         return {"ok": True, "project_id": project_id, "algorithm_id": algorithm_id,
-                **{**page, "items": self._with_task_state(page["items"])}}
+                **{**page, "items": self._with_task_state(
+                    page["items"], project_id=project_id, algorithm_id=algorithm_id)},
+                "authority_filter": False, "scan_truncated": False}
 
     def get(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
         self.dependencies.authorize_project(project_id)
         record = self.dependencies.store().get(project_id, evaluation_id)
         if record is None or record["algorithm_id"] != algorithm_id:
             raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
-        return {"ok": True, **self._with_task_state([record])[0]}
+        return {"ok": True, **self._with_task_state(
+            [record], project_id=project_id, algorithm_id=algorithm_id)[0]}
 
     def report(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
         """The full frozen result document for one evaluation id.
@@ -818,17 +957,19 @@ class ModelEvaluationService:
         if record is None or record["algorithm_id"] != algorithm_id:
             raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
         document = store.read_evaluation(project_id, evaluation_id) or {}
-        projected = self._with_task_state([record])[0]
+        projected = self._with_task_state(
+            [record], project_id=project_id, algorithm_id=algorithm_id)[0]
+        authority = dict(projected.get("task_authority") or {})
         algorithm = self.dependencies.read_algorithm(project_id, algorithm_id) or {}
         version = next((row for row in algorithm.get("versions") or []
                         if str(row.get("id") or "") == str(record["version_id"])), {})
         # A report is only a formal success when its own Task reached its
         # authoritative terminal success *and* the stored document still matches the
-        # digest that was published. Anything else is reported as not authoritative.
+        # plan, the run and the digest that was published. A staged result stays
+        # readable as historical evidence but is never presented as formal success.
         report_digest = str(document.get("report_digest") or "")
         digest_verified = bool(report_digest) and report_digest == report_content_digest(document)
-        authoritative = (str(projected.get("effective_status") or "") == "SUCCEEDED"
-                         and bool(document) and digest_verified)
+        authoritative = bool(authority.get("formal_success"))
         class_identity: dict[str, Any] = {}
         try:
             plan = read_plan(self.dependencies.data_dir(), str(record.get("plan_digest") or ""))
@@ -858,11 +999,16 @@ class ModelEvaluationService:
             "plan_digest": str(record.get("plan_digest") or ""),
             "class_identity": class_identity,
             "report_authority": {
+                "state": str(authority.get("state") or ""),
                 "task_status": str(projected.get("task_status") or ""),
                 "effective_status": str(projected.get("effective_status") or ""),
+                "execution_generation": int(authority.get("execution_generation") or 0),
+                "task_attempt": int(authority.get("task_attempt") or 0),
+                "reasons": list(authority.get("reasons") or []),
                 "report_digest": report_digest,
                 "report_digest_verified": digest_verified,
                 "authoritative_success": authoritative,
+                "formal_success": authoritative,
             },
             "evaluation": document,
         }
@@ -930,14 +1076,16 @@ class ModelEvaluationService:
                 raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
             document = store.read_evaluation(project_id, evaluation_id) or {}
             document = {**document, "evaluation_id": evaluation_id}
-            projected = self._with_task_state([record])[0]
+            projected = self._with_task_state(
+                [record], project_id=project_id, algorithm_id=algorithm_id)[0]
+            authority = dict(projected.get("task_authority") or {})
             effective = str(projected.get("effective_status") or record["status"])
             digest = str(document.get("report_digest") or "")
             digest_verified = bool(digest) and digest == report_content_digest(document)
             strict = evaluation_strict_rank_evidence(document)
-            # A report whose own Task did not reach its authoritative success, or
-            # whose published digest no longer matches, can never be strictly ranked.
-            if effective != "SUCCEEDED" or not digest_verified:
+            # A run that is not Task-authoritative formal success (and whose stored
+            # evidence does not verify) can never be strictly ranked.
+            if not authority.get("formal_success") or not digest_verified:
                 strict = {"strict_rank_eligible": False,
                           "reasons": sorted(set(list(strict.get("reasons") or []) + ["evaluation_missing"])),
                           "key": None}
@@ -951,6 +1099,7 @@ class ModelEvaluationService:
                 "model_sha256": record["model_sha256"],
                 "metrics": record.get("metrics") or {},
                 "report_digest_verified": digest_verified,
+                "task_authority": authority,
                 "strict_rank": strict,
             })
         base = entries[0]
