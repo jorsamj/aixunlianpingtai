@@ -224,6 +224,40 @@ class ModelEvaluationService:
             raise _conflict("EVALUATION_MODEL_CLASSES_MISSING", "模型没有可用的类别身份", version_id)
         return labels_by_version
 
+    def _admission_hook(self, plan: Mapping[str, Any], project_id: str,
+                        algorithm_id: str, task_id: str):
+        """Reserve the Test role inside the Task's own SQLite transaction.
+
+        The same connection is used, so a role conflict rolls the task row back with
+        the reservation: no claimable task can exist without its reserved material.
+        """
+        usage = self.dependencies.usage_index()
+        snapshot = self._role_snapshot(plan)
+        from .errors import PlatformError as _PlatformError
+
+        def admit(connection):
+            try:
+                usage.record_selected_in(
+                    connection, project_id, algorithm_id, task_id, snapshot,
+                    enforce_isolation=True,
+                )
+            except ValueError as error:
+                raise _PlatformError(
+                    "EVALUATION_ROLE_CONFLICT", "评测素材与活动的训练角色冲突",
+                    str(error)[:300], "请等待相关训练结束，或改用未被训练占用的评测素材。", 409,
+                ) from error
+
+        return admit
+
+    def _role_snapshot(self, plan: Mapping[str, Any]) -> dict[str, Any]:
+        images = [{
+            "image_id": str(row["image_id"]), "role": "test",
+            "content_sha256": str(row["content_sha256"]),
+            "annotation_hash": str(row["annotation_hash"]),
+        } for row in plan.get("images") or []]
+        return {"snapshot_id": "evaluation_" + str(plan.get("plan_digest") or "")[:24],
+                "images": images}
+
     def _reserve_evaluation_role(self, plan: Mapping[str, Any], project_id: str,
                                  algorithm_id: str, task_id: str) -> None:
         """Claim the frozen cohort as a `test` role through the existing usage owner.
@@ -337,10 +371,11 @@ class ModelEvaluationService:
                     ).hexdigest()[:32]
                     task_id = "modeleval-" + evaluation_id
                     run = store.get(project_id, evaluation_id)
-                    if run is None:
-                        # A repaired member goes through the same role reservation as a
-                        # first admission: recovery must not bypass history eligibility.
+                    if run is None and repository.get(task_id) is not None:
+                        # The Task survived an earlier attempt, so it is active and the
+                        # reservation can be re-established in its own transaction.
                         self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
+                    if run is None:
                         run = store.create({
                             "evaluation_id": evaluation_id, "batch_id": batch_id,
                             "project_id": project_id, "algorithm_id": algorithm_id,
@@ -361,6 +396,7 @@ class ModelEvaluationService:
                         project_id=project_id,
                         intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
                                 "version_id": str(version["version_id"]), "algorithm_id": algorithm_id},
+                        pre_admit=self._admission_hook(plan, project_id, algorithm_id, "modeleval-" + evaluation_id),
                     )
                     if run.get("task_id") != task.task_id:
                         store.bind_task(evaluation_id, task.task_id)
@@ -410,9 +446,6 @@ class ModelEvaluationService:
                 json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
             ).hexdigest()[:32]
             task_id = "modeleval-" + evaluation_id
-            # Claim the role *before* any durable run row exists, so a refused
-            # reservation cannot leave a half-committed evaluation behind.
-            self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
             record = store.create({
                 "evaluation_id": evaluation_id,
                 "batch_id": batch_id,
@@ -430,11 +463,18 @@ class ModelEvaluationService:
                 "benchmark_scope": plan["benchmark_scope"],
                 "created_at": now,
             })
-            task = self._ensure_task(
-                repository, artifacts, task_id=task_id, project_id=project_id,
-                intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
-                        "version_id": version["version_id"], "algorithm_id": algorithm_id},
-            )
+            try:
+                task = self._ensure_task(
+                    repository, artifacts, task_id=task_id, project_id=project_id,
+                    intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
+                            "version_id": version["version_id"], "algorithm_id": algorithm_id},
+                    pre_admit=self._admission_hook(plan, project_id, algorithm_id, task_id),
+                )
+            except BaseException:
+                # The Task transaction rolled back with its reservation, so this run has
+                # no claimable task: drop the unbound record instead of leaving a phantom.
+                store.discard_unbound(evaluation_id)
+                raise
             if record.get("task_id") != task.task_id:
                 store.bind_task(evaluation_id, task.task_id)
             created.append({"evaluation_id": evaluation_id, "version_id": version["version_id"],
@@ -452,7 +492,7 @@ class ModelEvaluationService:
         }
 
     def _ensure_task(self, repository, artifacts, *, task_id: str, project_id: str,
-                     intent: Mapping[str, Any]):
+                     intent: Mapping[str, Any], pre_admit=None):
         existing = repository.get(task_id)
         if existing is not None:
             if existing.project_id != project_id or existing.kind is not TaskKind.MODEL_EVALUATION:
@@ -470,6 +510,7 @@ class ModelEvaluationService:
                            # claim this Task; a GPU-only training worker must not.
                            required_capabilities=("evaluation.runtime",)),
             artifacts=artifacts,
+            pre_admit=pre_admit,
         )
 
     # -- result reads -----------------------------------------------------

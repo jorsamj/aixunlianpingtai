@@ -209,6 +209,20 @@ class ModelEvaluationStore:
             return None
         return json.loads(row["evaluation_json"] or "{}")
 
+    def discard_unbound(self, evaluation_id: str) -> bool:
+        """Remove a run that never acquired a Task (rolled-back admission).
+
+        Only an unbound row may be discarded; a bound or terminal row is evidence and
+        is never deleted here.
+        """
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                "DELETE FROM model_evaluation_runs WHERE evaluation_id=? AND task_id=''"
+                " AND status='QUEUED'",
+                (str(evaluation_id),),
+            )
+            return cursor.rowcount > 0
+
     def bind_task(self, evaluation_id: str, task_id: str) -> None:
         with closing(self._connect()) as connection:
             connection.execute(

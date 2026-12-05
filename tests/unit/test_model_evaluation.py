@@ -71,6 +71,11 @@ class FakeUsage:
             raise ValueError(self.conflict)
         self.selected.append({"task_id": task_id, "snapshot": snapshot, **kwargs})
 
+    def record_selected_in(self, connection, project_id, algorithm_id, task_id, snapshot, **kwargs):
+        # The fake joins the caller's transaction the same way the real owner does.
+        assert connection is not None
+        return self.record_selected(project_id, algorithm_id, task_id, snapshot, **kwargs)
+
     def record_execution(self, task_id, **kwargs):
         self.executed.append({"task_id": task_id, **kwargs})
 

@@ -371,7 +371,16 @@ class TaskRepository(InferenceResourceMethods):
         with closing(self._connect()) as database:
             return str(database.execute("PRAGMA journal_mode").fetchone()[0]).lower()
 
-    def create(self, record: TaskRecord, *, artifacts=None) -> TaskRecord:
+    def create(self, record: TaskRecord, *, artifacts=None,
+               pre_admit=None) -> TaskRecord:
+        """Insert a task row; ``pre_admit`` joins this same transaction.
+
+        The hook receives the open connection after the row and tombstone checks
+        and before COMMIT, so an admission contract (for example a material role
+        reservation in the same database) either commits with the task or rolls
+        back with it. The hook must not commit, roll back or open its own write
+        transaction.
+        """
         from .artifacts import ArtifactStore
         from .task_logs import create_task_log
 
@@ -410,6 +419,8 @@ class TaskRepository(InferenceResourceMethods):
             # Resolve the return value before publishing the row. A failed read
             # must roll back rather than report failure for a claimable task.
             created = _from_row(row)
+            if pre_admit is not None:
+                pre_admit(database)
             database.commit()
         return created
 

@@ -106,6 +106,23 @@ class TrainingMaterialUsage:
 
     def record_selected(self, project_id, algorithm_id, task_id, snapshot, *, source_images=(), owner=None,
                         enforce_isolation=False, parent_task_ids=()):
+        with closing(self._connect(True)) as db:
+            self._schema(db)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                self.record_selected_in(
+                    db, project_id, algorithm_id, task_id, snapshot, source_images=source_images,
+                    owner=owner, enforce_isolation=enforce_isolation, parent_task_ids=parent_task_ids,
+                )
+
+    def record_selected_in(self, db, project_id, algorithm_id, task_id, snapshot, *, source_images=(),
+                           owner=None, enforce_isolation=False, parent_task_ids=()):
+        """The same reservation inside a caller-owned write transaction.
+
+        The caller controls BEGIN/COMMIT/ROLLBACK; this method only checks the owner
+        and writes the reservation rows, so a task row and its role reservation can
+        commit or fail together.
+        """
         records = []
         sources = {str(row.get('id') or ''): row for row in source_images}
         for row in snapshot.get('images') or []:
@@ -123,27 +140,24 @@ class TrainingMaterialUsage:
                 tokens.extend(_relation_tokens(source))
             records.append((str(project_id), str(algorithm_id), str(task_id), str(snapshot['snapshot_id']),
                             image_id, role, json.dumps(tokens), str(row.get('annotation_hash') or '')))
-        with closing(self._connect(True)) as db:
-            self._schema(db)
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                self._check_owner(db, owner)
-                old = db.execute('SELECT DISTINCT snapshot_id FROM training_material_usage WHERE task_id=?', (str(task_id),)).fetchall()
-                if any(row[0] != str(snapshot['snapshot_id']) for row in old):
-                    raise ValueError('usage task snapshot identity changed')
-                prior = {(row['image_id'],row['role']): json.loads(row['tokens_json']) for row in db.execute(
-                    'SELECT image_id,role,tokens_json FROM training_material_usage WHERE task_id=?', (str(task_id),))}
-                records = [(*record[:6], json.dumps(sorted({tuple(token) for token in
-                    [*json.loads(record[6]), *prior.get((record[4],record[5]), [])]})), record[7]) for record in records]
-                if enforce_isolation:
-                    self._assert_role_reservations(db, records, parent_task_ids=parent_task_ids)
-                db.executemany('INSERT OR IGNORE INTO training_material_usage(project_id,algorithm_id,task_id,snapshot_id,image_id,role,tokens_json,annotation_hash) VALUES(?,?,?,?,?,?,?,?)', records)
-                for record in records:
-                    db.execute('UPDATE training_material_usage SET tokens_json=? WHERE task_id=? AND image_id=? AND role=? AND tokens_json<>?',
-                               (record[6], record[2], record[4], record[5], record[6]))
-                    db.executemany('INSERT OR IGNORE INTO training_usage_tokens VALUES(?,?,?,?,?,?)',
-                        [(record[0], key, value, record[2], record[4], record[5])
-                         for key, value in json.loads(record[6])])
+        self._schema(db)
+        self._check_owner(db, owner)
+        old = db.execute('SELECT DISTINCT snapshot_id FROM training_material_usage WHERE task_id=?', (str(task_id),)).fetchall()
+        if any(row[0] != str(snapshot['snapshot_id']) for row in old):
+            raise ValueError('usage task snapshot identity changed')
+        prior = {(row['image_id'],row['role']): json.loads(row['tokens_json']) for row in db.execute(
+            'SELECT image_id,role,tokens_json FROM training_material_usage WHERE task_id=?', (str(task_id),))}
+        records = [(*record[:6], json.dumps(sorted({tuple(token) for token in
+            [*json.loads(record[6]), *prior.get((record[4],record[5]), [])]})), record[7]) for record in records]
+        if enforce_isolation:
+            self._assert_role_reservations(db, records, parent_task_ids=parent_task_ids)
+        db.executemany('INSERT OR IGNORE INTO training_material_usage(project_id,algorithm_id,task_id,snapshot_id,image_id,role,tokens_json,annotation_hash) VALUES(?,?,?,?,?,?,?,?)', records)
+        for record in records:
+            db.execute('UPDATE training_material_usage SET tokens_json=? WHERE task_id=? AND image_id=? AND role=? AND tokens_json<>?',
+                       (record[6], record[2], record[4], record[5], record[6]))
+            db.executemany('INSERT OR IGNORE INTO training_usage_tokens VALUES(?,?,?,?,?,?)',
+                [(record[0], key, value, record[2], record[4], record[5])
+                 for key, value in json.loads(record[6])])
 
     def _assert_role_reservations(self, db, records, *, parent_task_ids=()):
         """Serialize role claims with the existing usage index under BEGIN IMMEDIATE.
