@@ -72,9 +72,12 @@ def create_model_evaluation_router(
     @router.get("/model-evaluations")
     def list_model_evaluations(project_id: str, algorithm_id: str,
                                version_id: str = Query('', max_length=128),
+                               status: str = Query('', max_length=32),
+                               query: str = Query('', max_length=160),
                                offset: int = Query(0, ge=0),
                                limit: int = Query(20, ge=1, le=100)):
-        return service().list(project_id, algorithm_id, version_id=version_id, offset=offset, limit=limit)
+        return service().list(project_id, algorithm_id, version_id=version_id,
+                              status=status, query=query, offset=offset, limit=limit)
 
     @router.get("/model-evaluations/{evaluation_id}")
     def get_model_evaluation(project_id: str, algorithm_id: str, evaluation_id: str):

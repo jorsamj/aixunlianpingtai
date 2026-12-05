@@ -4,6 +4,7 @@ import {browseError} from '../api/model-browse';
 import {independenceLabel, metricText, runStatusLabel} from '../api/model-evaluation';
 import {useModelEvaluationWorkspace} from '../composables/useModelEvaluationWorkspace';
 import TrainingMaterials from '../app/TrainingMaterials.vue';
+import EvaluationTaskPanel from './EvaluationTaskPanel.vue';
 import ModelEvaluationReport from './ModelEvaluationReport.vue';
 import {useWorkspace} from '../app/main';
 
@@ -22,9 +23,10 @@ const workspace = useModelEvaluationWorkspace(
 );
 const {
   reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
-  historyPageSize, form, counts,
+  historyStatus, historyQuery, historyPageSize, form, counts,
   selection, pickerIdentity, draftScope, setSelection, clearSelection,
-  canPreview, canSubmit, previewDigest, submitted, submitError, loadHistory, preview, submit,
+  canPreview, canSubmit, previewDigest, submitted, submitError, loadHistory,
+  applyHistoryFilters, preview, submit,
 } = workspace;
 
 // The workspace summary is not a parent reference: a combined evaluation cohort is a
@@ -60,12 +62,24 @@ const qualificationNotes = computed(() => {
 const picker = ref(false);
 // Independent report/compare surface, addressed by Evaluation ID.
 const reportTarget = ref<{evaluationId: string; compareWith?: string}>();
+// One evaluation Task, read through the existing task owner.
+const taskTarget = ref<string>('');
 const compareIds = ref<string[]>([]);
+const compareNotice = ref('');
+const COMPARE_LIMIT = 2;
 function toggleCompare(id: string) {
-  const next = compareIds.value.includes(id)
-    ? compareIds.value.filter(value => value !== id)
-    : [...compareIds.value, id].slice(-2);
-  compareIds.value = next;
+  if (compareIds.value.includes(id)) {
+    compareIds.value = compareIds.value.filter(value => value !== id);
+    compareNotice.value = '';
+    return;
+  }
+  if (compareIds.value.length >= COMPARE_LIMIT) {
+    // Never silently replace a record the user already chose.
+    compareNotice.value = `一次最多比较 ${COMPARE_LIMIT} 条评测记录，请先取消一条已选记录。`;
+    return;
+  }
+  compareNotice.value = '';
+  compareIds.value = [...compareIds.value, id];
 }
 function openReport(id: string) {
   reportTarget.value = {evaluationId: id};
@@ -75,7 +89,13 @@ function openCompare() {
   reportTarget.value = {evaluationId: compareIds.value[0], compareWith: compareIds.value[1]};
 }
 function changeHistoryPage(page: number) {
-  void loadHistory(Math.max(0, (page - 1) * historyPageSize), historyVersion.value);
+  void loadHistory(Math.max(0, (page - 1) * historyPageSize),
+    historyVersion.value, historyStatus.value, historyQuery.value);
+}
+/** Business name of a version; the raw id stays as secondary identity. */
+function versionLabel(id: string): string {
+  const row = versions.value.find(item => item.id === id);
+  return row?.version_name || '';
 }
 // The draft identity is derived from the live scope (project, algorithm, operator,
 // purpose and model set) inside the composable, so a project, algorithm, operator or
@@ -253,6 +273,24 @@ onMounted(() => {
       <section class="workspace-card" aria-label="评测历史">
         <header class="card-head"><h3>评测历史</h3>
           <el-button text :loading="reads.busy.history" @click="loadHistory">刷新</el-button></header>
+        <div class="history-filters">
+          <el-input v-model="historyQuery" clearable maxlength="160" placeholder="按评测名称搜索"
+            aria-label="评测名称搜索" class="history-search" @keyup.enter="applyHistoryFilters"/>
+          <el-select v-model="historyStatus" clearable placeholder="全部状态" aria-label="评测状态"
+            class="history-select" @change="applyHistoryFilters">
+            <el-option value="QUEUED" label="排队中"/>
+            <el-option value="RUNNING" label="评测中"/>
+            <el-option value="SUCCEEDED" label="已完成"/>
+            <el-option value="FAILED" label="评测失败"/>
+            <el-option value="CANCELLED" label="已取消"/>
+          </el-select>
+          <el-select v-model="historyVersion" clearable placeholder="全部模型版本" aria-label="模型版本"
+            class="history-select" @change="applyHistoryFilters">
+            <el-option v-for="row in versions" :key="row.id" :value="row.id"
+              :label="row.version_name || row.id"/>
+          </el-select>
+          <el-button :loading="reads.busy.history" @click="applyHistoryFilters">筛选</el-button>
+        </div>
         <p v-if="reads.errors.history" role="alert" class="error">{{ browseError(new Error(reads.errors.history)) }}</p>
         <el-empty v-else-if="!history.length && !reads.busy.history" description="暂无独立评测记录" :image-size="60" />
         <el-table v-else :data="history" size="small" row-key="evaluation_id" empty-text="暂无记录">
@@ -269,7 +307,12 @@ onMounted(() => {
               <small class="mono">{{ row.evaluation_id }}</small>
             </template>
           </el-table-column>
-          <el-table-column label="模型版本" min-width="110" prop="version_id" />
+          <el-table-column label="模型版本" min-width="110">
+            <template #default="{row}">
+              {{ versionLabel(row.version_id) }}
+              <small class="mono">{{ row.version_id }}</small>
+            </template>
+          </el-table-column>
           <el-table-column label="状态" width="100">
             <template #default="{row}">
               <el-tag :type="runStatusLabel(row.effective_status || row.status).tone" effect="plain">
@@ -283,11 +326,10 @@ onMounted(() => {
             <template #default="{row}"><span class="hint">{{ independenceLabel(row.historical_independence) }}</span></template>
           </el-table-column>
           <el-table-column label="时间" min-width="150" prop="created_at" />
-          <el-table-column label="操作" min-width="150">
+          <el-table-column label="操作" min-width="160">
             <template #default="{row}">
               <el-button link @click="openReport(row.evaluation_id)">查看报告</el-button>
-              <router-link v-if="row.task_id" :to="{name: 'training-tasks',
-                params: {projectId: projectId}, query: {query: row.task_id}}">任务</router-link>
+              <el-button v-if="row.task_id" link @click="taskTarget = row.task_id">任务</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -299,7 +341,9 @@ onMounted(() => {
           <el-button size="small" :disabled="historyOffset + history.length >= historyTotal || reads.busy.history"
             @click="changeHistoryPage(Math.floor(historyOffset / historyPageSize) + 2)">下一页</el-button>
           <el-button size="small" :disabled="compareIds.length !== 2" @click="openCompare">同基准比较</el-button>
+          <span class="hint">已选 {{ compareIds.length }} / {{ COMPARE_LIMIT }}</span>
         </div>
+        <p v-if="compareNotice" class="hint" role="status">{{ compareNotice }}</p>
       </section>
     </div>
   </el-drawer>
@@ -319,6 +363,8 @@ onMounted(() => {
   <ModelEvaluationReport v-if="reportTarget" :key="reportTarget.evaluationId + ':' + (reportTarget.compareWith || '')"
     :project-id="projectId" :algorithm-id="algorithmId" :evaluation-id="reportTarget.evaluationId"
     :compare-with="reportTarget.compareWith" @close="reportTarget = undefined"/>
+  <EvaluationTaskPanel v-if="taskTarget" :key="taskTarget" :project-id="projectId" :task-id="taskTarget"
+    @close="taskTarget = ''"/>
 </template>
 
 <style scoped>
@@ -348,6 +394,9 @@ onMounted(() => {
 .mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
 .selection-row { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
 .selection-summary { font-size: 13px; color: var(--ui-text); font-weight: var(--ui-weight-label); }
+.history-filters { display: flex; gap: var(--ui-space-2); flex-wrap: wrap; align-items: center; }
+.history-search { width: 220px; }
+.history-select { width: 170px; }
 .qualification-notes { margin-top: var(--ui-space-1); }
 .identity-list { display: flex; flex-direction: column; gap: 2px; padding: var(--ui-space-2); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-control); background: var(--ui-surface-muted); }
 .identity-list > p { margin: 0; }

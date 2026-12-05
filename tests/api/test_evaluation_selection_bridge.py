@@ -518,6 +518,84 @@ def test_the_report_is_bound_to_one_evaluation_and_serves_the_frozen_original(tm
     assert outside.value.code == "EVALUATION_IMAGE_NOT_IN_PLAN"
 
 
+def test_the_history_list_filters_by_name_status_and_version_on_the_server(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    first = service.create("p1", "a1", _create_payload(reference, digest, name="现场复核"),
+                           operator="tester")
+    service.create("p1", "a1", _create_payload(reference, digest, name="夜间回归"),
+                   operator="tester")
+    evaluation_id = first["evaluations"][0]["evaluation_id"]
+    _publish_result(service, evaluation_id)
+
+    all_rows = service.list("p1", "a1")
+    assert all_rows["total"] == 2
+    by_name = service.list("p1", "a1", query="现场")
+    assert [row["evaluation_name"] for row in by_name["items"]] == ["现场复核"]
+    by_status = service.list("p1", "a1", status="SUCCEEDED")
+    assert [row["evaluation_id"] for row in by_status["items"]] == [evaluation_id]
+    assert by_status["items"][0]["effective_status"] == "SUCCEEDED"
+    assert service.list("p1", "a1", version_id="other-version")["total"] == 0
+    # The wildcard a user could type is a literal, not a match-everything pattern.
+    assert service.list("p1", "a1", query="%")["total"] == 0
+
+
+def test_the_evaluation_task_is_readable_and_cancellable_through_the_unified_routes(tmp_path):
+    from fastapi import FastAPI, HTTPException
+
+    from platform_core.task_runtime.management_api import create_task_management_router
+    from platform_core.task_runtime.public import task_to_public
+    from platform_core.task_runtime.query_api import create_task_query_router
+
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    created = service.create("p1", "a1",
+                             _create_payload(reference, _preview(service, reference)["preview_digest"]),
+                             operator="tester")
+    task_id = created["evaluations"][0]["task_id"]
+    tasks = TaskRepository(task_path)
+
+    def task_for(project: str, wanted: str):
+        task = tasks.get(wanted)
+        if task is None or task.project_id != project:
+            raise HTTPException(404, detail="任务不存在")
+        return task
+
+    def must_not_kill(*_args):
+        raise AssertionError("an evaluation task has no training prepare child")
+
+    app = FastAPI()
+    app.include_router(create_task_query_router(
+        get_project=lambda pid: {"id": pid},
+        shared_task_repository=lambda: tasks,
+        shared_task_artifacts=lambda: ArtifactStore(tmp_path / "artifacts"),
+        algorithms_file=lambda _pid: project_path / "algorithms.json",
+        _runtime_task_for_project=task_for,
+    ))
+    app.include_router(create_task_management_router(
+        task_for_project=task_for,
+        repository=lambda: tasks,
+        cancel_prepare_child=must_not_kill,
+        terminate_tree=must_not_kill,
+        public_task=task_to_public,
+    ))
+    task_client = TestClient(app)
+    detail = task_client.get(f"/api/v62/projects/p1/tasks/{task_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["kind"] == "MODEL_EVALUATION"
+    assert detail.json()["task_id"] == task_id
+    # A foreign project cannot read it.
+    assert task_client.get(f"/api/v62/projects/p2/tasks/{task_id}").status_code == 404
+
+    cancelled = task_client.post(f"/api/v62/projects/p1/tasks/{task_id}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    assert tasks.get(task_id).status.value != "QUEUED"
+    assert cancelled.json()["status"] == tasks.get(task_id).status.value
+
+
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):
     """The negative-pool/ordinary source is frozen under the same label scope the
     combined evaluation cohort later reads it back with; otherwise the real 10-image

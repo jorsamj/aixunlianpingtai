@@ -339,7 +339,7 @@ class ModelEvaluationStore:
 
     def list(
         self, project_id: str, *, algorithm_id: str = "", version_id: str = "",
-        statuses: Iterable[str] = (), limit: int = 20, offset: int = 0,
+        statuses: Iterable[str] = (), query: str = "", limit: int = 20, offset: int = 0,
     ) -> dict[str, Any]:
         clauses = ["project_id = ?"]
         args: list[Any] = [str(project_id)]
@@ -353,6 +353,13 @@ class ModelEvaluationStore:
         if wanted:
             clauses.append("status IN (" + ",".join("?" for _ in wanted) + ")")
             args.extend(wanted)
+        wanted_query = str(query or "").strip()
+        if wanted_query:
+            # Bounded, escaped substring search over the recorded evaluation name.
+            escaped = (wanted_query.replace("\\", "\\\\")
+                       .replace("%", "\\%").replace("_", "\\_"))
+            clauses.append("evaluation_name LIKE ? ESCAPE '\\'")
+            args.append(f"%{escaped}%")
         where = " AND ".join(clauses)
         size = max(1, min(100, int(limit)))
         start = max(0, int(offset))

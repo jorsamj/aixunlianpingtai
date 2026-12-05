@@ -238,17 +238,34 @@ export function useModelEvaluationWorkspace(
 
   const historyOffset = ref(0);
   const historyVersion = ref('');
+  const historyStatus = ref('');
+  const historyQuery = ref('');
   const historyPageSize = 10;
 
-  function loadHistory(offset = historyOffset.value, versionId = historyVersion.value) {
+  function loadHistory(offset = historyOffset.value, versionId = historyVersion.value,
+                       status = historyStatus.value, query = historyQuery.value) {
     historyOffset.value = Math.max(0, offset);
+    historyVersion.value = versionId;
+    historyStatus.value = status;
+    historyQuery.value = query;
+    const project = projectId.value, algorithm = algorithmId.value;
     return reads.run('history', signal => listEvaluations(
-      projectId.value, algorithmId.value,
-      {offset: historyOffset.value, limit: historyPageSize, versionId}, signal,
+      project, algorithm,
+      {offset: historyOffset.value, limit: historyPageSize, versionId, status, query}, signal,
     ), value => {
       history.value = Array.isArray(value.items) ? value.items : [];
       historyTotal.value = typeof value.total === 'number' ? value.total : 0;
+      // A filter that shrinks the result set can leave the last page empty; return
+      // to the first page instead of showing an empty table with a stale offset.
+      if (!history.value.length && historyOffset.value > 0 && historyTotal.value > 0) {
+        void loadHistory(0, versionId, status, query);
+      }
     });
+  }
+
+  /** Apply the server-side filters from the first page; never filter client-side. */
+  function applyHistoryFilters() {
+    return loadHistory(0);
   }
 
   function preview() {
@@ -363,9 +380,9 @@ export function useModelEvaluationWorkspace(
 
   return {
     reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
-    historyPageSize, form, counts, projectId, algorithmId, operator,
+    historyStatus, historyQuery, historyPageSize, form, counts, projectId, algorithmId, operator,
     selection, pickerIdentity, draftScope, setSelection, clearSelection, restoreSelection,
     canPreview, canSubmit, previewDigest, submitted, submitError, thresholds,
-    loadVersions, loadHistory, preview, submit,
+    loadVersions, loadHistory, applyHistoryFilters, preview, submit,
   };
 }

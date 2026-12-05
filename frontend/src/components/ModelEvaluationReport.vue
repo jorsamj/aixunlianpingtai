@@ -18,6 +18,7 @@ const controller = new AbortController();
 onBeforeUnmount(() => controller.abort());
 const reads = useReadScope(controller);
 const report = ref<EvaluationReport>();
+const otherReport = ref<EvaluationReport>();
 const comparison = ref<EvaluationComparison>();
 const tab = ref<'report' | 'compare'>('report');
 
@@ -149,9 +150,53 @@ function loadComparison() {
   ), value => { comparison.value = value; });
 }
 
+function loadOtherReport() {
+  if (!props.compareWith) return Promise.resolve();
+  return reads.run('other-report', signal => readEvaluationReport(
+    props.projectId, props.algorithmId, props.compareWith as string, signal,
+  ), value => { otherReport.value = value; });
+}
+
+/** Strict comparison is a server decision; the UI never upgrades it. */
+const strictlyComparable = computed(() => comparison.value?.strict_rank_eligible === true);
+
+function classTotals(document: EvaluationReport | undefined) {
+  const rows = (document?.evaluation?.per_class || []) as any[];
+  return rows.reduce((acc: any, row: any) => ({
+    tp: acc.tp + Number(row.true_positive || 0),
+    fp: acc.fp + Number(row.false_positive || 0),
+    fn: acc.fn + Number(row.false_negative || 0),
+  }), {tp: 0, fp: 0, fn: 0});
+}
+const currentTotals = computed(() => classTotals(report.value));
+const otherTotals = computed(() => classTotals(otherReport.value));
+
+/** Per-class side-by-side with deltas only where strict comparison is allowed. */
+const classComparison = computed(() => {
+  const left = (report.value?.evaluation?.per_class || []) as any[];
+  const right = (otherReport.value?.evaluation?.per_class || []) as any[];
+  return left.map((row: any) => {
+    const match = right.find((item: any) => String(item.label) === String(row.label)
+      || Number(item.class_id) === Number(row.class_id));
+    const delta = (key: string): number | null => {
+      const a = Number(row[key]); const b = Number(match?.[key]);
+      if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+      return Number((a - b).toFixed(6));
+    };
+    return {
+      label: row.label || row.class_id,
+      current: row, other: match || null,
+      deltaMap50: delta('map50'), deltaPrecision: delta('precision'), deltaRecall: delta('recall'),
+      deltaFp: match ? Number(row.false_positive || 0) - Number(match.false_positive || 0) : null,
+      deltaFn: match ? Number(row.false_negative || 0) - Number(match.false_negative || 0) : null,
+    };
+  });
+});
+
 onMounted(() => {
   if (props.compareWith) tab.value = 'compare';
   void loadReport();
+  void loadOtherReport();
   void loadComparison();
 });
 </script>
@@ -355,6 +400,73 @@ onMounted(() => {
           </section>
 
           <section class="report-card">
+            <header class="card-head"><h3>比较对象</h3>
+              <span class="hint">按 Evaluation ID 读取，不使用“版本最新评测”</span></header>
+            <el-table :data="[report, otherReport].filter(Boolean)" size="small">
+              <el-table-column label="评测" min-width="150">
+                <template #default="{row}">
+                  <strong>{{ row.evaluation_name || '独立评测' }}</strong>
+                  <small class="mono">{{ row.evaluation_id }}</small>
+                </template>
+              </el-table-column>
+              <el-table-column label="模型版本" min-width="120">
+                <template #default="{row}">{{ row.version_name || row.version_id }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{row}">{{ runStatusLabel(String(row.effective_status || row.status)).text }}</template>
+              </el-table-column>
+              <el-table-column label="评测基准" min-width="120">
+                <template #default="{row}"><span class="mono">{{ (row.benchmark_scope_id || '').slice(0, 12) }}…</span></template>
+              </el-table-column>
+              <el-table-column label="独立性" min-width="130">
+                <template #default="{row}"><span class="hint">{{ independenceLabel(row.historical_independence) }}</span></template>
+              </el-table-column>
+              <el-table-column label="TP / FP / FN" width="130">
+                <template #default="{row}">
+                  <template v-if="row.evaluation_id === report?.evaluation_id">
+                    {{ currentTotals.tp }} / {{ currentTotals.fp }} / {{ currentTotals.fn }}
+                  </template>
+                  <template v-else>{{ otherTotals.tp }} / {{ otherTotals.fp }} / {{ otherTotals.fn }}</template>
+                </template>
+              </el-table-column>
+            </el-table>
+          </section>
+
+          <section class="report-card">
+            <header class="card-head"><h3>类别差异</h3>
+              <el-tag :type="strictlyComparable ? 'success' : 'warning'" effect="plain">
+                {{ strictlyComparable ? '可计算差异' : '仅描述性对照' }}</el-tag>
+            </header>
+            <el-table :data="classComparison" size="small" empty-text="没有可对照的类别指标">
+              <el-table-column label="类别" min-width="110" prop="label" />
+              <el-table-column label="本评测 mAP50" width="120">
+                <template #default="{row}">{{ row.current?.map50 ?? '未计算' }}</template>
+              </el-table-column>
+              <el-table-column label="对照 mAP50" width="120">
+                <template #default="{row}">{{ row.other?.map50 ?? '未计算' }}</template>
+              </el-table-column>
+              <el-table-column label="mAP50 差异" width="110">
+                <template #default="{row}">
+                  {{ strictlyComparable && row.deltaMap50 !== null ? row.deltaMap50 : '不计算' }}
+                </template>
+              </el-table-column>
+              <el-table-column label="FP 差异" width="90">
+                <template #default="{row}">
+                  {{ strictlyComparable && row.deltaFp !== null ? row.deltaFp : '不计算' }}
+                </template>
+              </el-table-column>
+              <el-table-column label="FN 差异" width="90">
+                <template #default="{row}">
+                  {{ strictlyComparable && row.deltaFn !== null ? row.deltaFn : '不计算' }}
+                </template>
+              </el-table-column>
+            </el-table>
+            <p v-if="!strictlyComparable" class="hint">
+              当前两条评测不满足严格比较合同，因此不计算差异、不给出最佳版本或提升幅度结论。
+            </p>
+          </section>
+
+          <section class="report-card">
             <header class="card-head"><h3>版本指标对照</h3></header>
             <el-table :data="comparison.evaluations" size="small">
               <el-table-column label="评测" min-width="170">
@@ -370,6 +482,11 @@ onMounted(() => {
               </el-table-column>
               <el-table-column label="可信度" min-width="150">
                 <template #default="{row}"><span class="hint">{{ independenceLabel(row.historical_independence) }}</span></template>
+              </el-table-column>
+              <el-table-column label="严格排名资格" min-width="150">
+                <template #default="{row}">
+                  <span class="hint">{{ row.strict_rank?.strict_rank_eligible ? '满足' : '不满足' }}</span>
+                </template>
               </el-table-column>
             </el-table>
             <p v-if="!comparison.strict_rank_eligible" class="hint">

@@ -1,5 +1,5 @@
 /** Independent model evaluation read/write client. */
-import {request} from '../app/http';
+import {request, requestText} from '../app/http';
 
 export type EvaluationVersionOption = {
   id: string;
@@ -112,13 +112,54 @@ export function createEvaluation(
 
 export function listEvaluations(
   projectId: string, algorithmId: string,
-  query: {versionId?: string; offset?: number; limit?: number}, signal?: AbortSignal,
+  query: {versionId?: string; status?: string; query?: string; offset?: number; limit?: number},
+  signal?: AbortSignal,
 ): Promise<EvaluationRunPage> {
   const params = new URLSearchParams();
   if (query.versionId) params.set('version_id', query.versionId);
+  if (query.status) params.set('status', query.status);
+  if (query.query) params.set('query', query.query);
   params.set('offset', String(query.offset ?? 0));
   params.set('limit', String(query.limit ?? 10));
   return request<EvaluationRunPage>(base(projectId, algorithmId) + '?' + params, {signal});
+}
+
+/** One durable Task of an independent evaluation, read through the task owner. */
+export type EvaluationTaskTruth = {
+  task_id: string;
+  project_id: string;
+  kind: string;
+  status: string;
+  stage?: string;
+  progress?: number;
+  error?: string;
+  created_at?: string;
+  started_at?: string;
+  finished_at?: string;
+  attempt?: number;
+  resource_key?: string;
+  [key: string]: unknown;
+};
+
+export function readEvaluationTask(
+  projectId: string, taskId: string, signal?: AbortSignal,
+): Promise<EvaluationTaskTruth> {
+  return request<EvaluationTaskTruth>('/api/v62/projects/' + encodeURIComponent(projectId) +
+    '/tasks/' + encodeURIComponent(taskId), {signal});
+}
+
+export function readEvaluationTaskLog(
+  projectId: string, taskId: string, signal?: AbortSignal,
+): Promise<string> {
+  return requestText('/api/projects/' + encodeURIComponent(projectId) + '/jobs/' +
+    encodeURIComponent(taskId) + '/log', {signal});
+}
+
+export function cancelEvaluationTask(
+  projectId: string, taskId: string, signal?: AbortSignal,
+): Promise<EvaluationTaskTruth> {
+  return request<EvaluationTaskTruth>('/api/v62/projects/' + encodeURIComponent(projectId) +
+    '/tasks/' + encodeURIComponent(taskId) + '/cancel', {method: 'POST', signal});
 }
 
 export const independenceLabel = (value: string): string =>

@@ -768,10 +768,11 @@ class ModelEvaluationService:
         return projected
 
     def list(self, project_id: str, algorithm_id: str, *, version_id: str = "",
-             offset: int = 0, limit: int = 20) -> dict[str, Any]:
+             status: str = "", query: str = "", offset: int = 0, limit: int = 20) -> dict[str, Any]:
         self.dependencies.authorize_project(project_id)
         page = self.dependencies.store().list(
-            project_id, algorithm_id=algorithm_id, version_id=version_id, offset=offset, limit=limit,
+            project_id, algorithm_id=algorithm_id, version_id=version_id,
+            statuses=(status,) if status else (), query=query, offset=offset, limit=limit,
         )
         return {"ok": True, "project_id": project_id, "algorithm_id": algorithm_id,
                 **{**page, "items": self._with_task_state(page["items"])}}
