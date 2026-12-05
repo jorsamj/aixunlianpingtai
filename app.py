@@ -9017,7 +9017,7 @@ def _model_evaluation_service():
     from platform_core.training_material_usage import TrainingMaterialUsage
 
     catalog_service = _algorithm_catalog_service()
-    from platform_core.model_evaluation_store import utc_now as evaluation_clock
+    from platform_core.task_runtime.models import utc_now as evaluation_clock
     return ModelEvaluationService(ModelEvaluationDependencies(
         data_dir=lambda: DATA_DIR,
         project_dir=project_dir,

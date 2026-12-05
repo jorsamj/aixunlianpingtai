@@ -197,3 +197,35 @@ def test_a_frozen_selection_reference_that_does_not_exist_is_refused(tmp_path):
     assert response.status_code == 404
     assert response.json()["code"] == "EVALUATION_VERSION_NOT_FOUND"
     assert store.list("p")["total"] == 0
+
+
+# The two tests below run against the real assembled platform app (session `client`
+# fixture), so they prove the production wiring rather than a test double.
+def test_the_real_app_keeps_retirement_admission_closed(client, seeded_project):
+    project_id, _ = seeded_project
+    response = client.post(
+        f"/api/v12/projects/{project_id}/algorithms/any-algorithm/version-retirement/admit",
+        json={
+            "action": "rollback", "expected_current_version_id": "v5",
+            "preflight_revision": 0, "preflight_digest": "0" * 64, "confirmed": True,
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "EXTERNAL_VERSION_RETIREMENT_DISABLED"
+
+
+def test_the_real_app_serves_the_independent_evaluation_history(client, seeded_project):
+    from app import _model_evaluation_service
+
+    # The lazy factory must construct for real (this caught a broken import).
+    service = _model_evaluation_service()
+    assert service.dependencies.now() >= "2026-"
+    project_id, _ = seeded_project
+    response = client.get(f"/api/v65/projects/{project_id}/algorithms/any-algorithm/model-evaluations")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True and body["total"] == 0 and body["items"] == []
+    missing = client.get(
+        f"/api/v65/projects/{project_id}/algorithms/any-algorithm/model-evaluations/meval_absent",
+    )
+    assert missing.status_code == 404 and missing.json()["code"] == "EVALUATION_NOT_FOUND"
