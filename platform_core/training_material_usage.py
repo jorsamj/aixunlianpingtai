@@ -530,8 +530,11 @@ class TrainingMaterialUsage:
         """
         probe = self._query_candidates(project_id, algorithm_id, ())
         if probe['index_health'] == 'uninitialized':
-            with closing(self._connect(True)) as db:
-                self._schema(db)
+            # The initializer owns its transaction. ``_schema`` prepares the DDL and
+            # its metadata rows but never commits, so the caller must persist them
+            # before the connection closes; otherwise the marker and metadata vanish
+            # and the next read reports an unusable index.
+            self.ensure_schema_ready()
             probe = self._query_candidates(project_id, algorithm_id, ())
         if probe['index_health'] != 'healthy':
             raise ValueError('TRAINING_HISTORY_INDEX_UNAVAILABLE: usage index is '
