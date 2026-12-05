@@ -481,7 +481,22 @@ def prepare_from_confirmed_preflight_postgres(
 
 
 def execute_prepared_retirement(store, scope, *, operation_id, owner, token, send, read, assert_execution=lambda: None):
-    """Drive an isolated retirement. The send adapter must recheck before its side effect."""
+    """Drive an isolated retirement. The send adapter must recheck before its side effect.
+
+    Outcome discipline (RET-03):
+
+    * the send authorization is committed before the request, so a crash between
+      the two leaves ``REMOTE_SEND_AUTHORIZED`` - the request may or may not have
+      left this machine. Recovery therefore never resends; it goes to
+      ``REMOTE_RETIRE_UNKNOWN`` and only reads.
+    * a send that raised is recorded with its error class, again without resending.
+    * a read that proves the version is *still present* does not stay UNKNOWN
+      forever: it moves to ``MANUAL_INTERVENTION_REQUIRED`` with an explicit code,
+      because the only alternative would be an unproven second delete.
+    * a read that proves the version is gone but leaves Weight residue also stops
+      at ``MANUAL_INTERVENTION_REQUIRED``: the version-level fact is not allowed to
+      hide an unproven Weight compensation.
+    """
     assert_execution()
     operation = store.get_operation(**scope, operation_id=operation_id)
     plan = operation.get("plan") or operation.get("plan_json") or {}
@@ -501,6 +516,15 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
         operation = store.advance(
             **scope, operation_id=operation_id, expected_stage=operation["stage"], next_stage=stage,
             owner=owner, fence_token=token, evidence=retirement_step_evidence(operation, stage, receipt),
+        )
+
+    def park(stage, receipt):
+        """Non-execution stages take the receipt itself, not an execution step."""
+        nonlocal operation
+        assert_execution()
+        operation = store.advance(
+            **scope, operation_id=operation_id, expected_stage=operation["stage"], next_stage=stage,
+            owner=owner, fence_token=token, evidence=dict(receipt),
         )
 
     def assert_send_authorized():
@@ -523,23 +547,50 @@ def execute_prepared_retirement(store, scope, *, operation_id, owner, token, sen
                     "RETIREMENT_FENCED", "RETIREMENT_LEASE_EXPIRED", "RETIREMENT_STAGE_CONFLICT",
                 }:
                     raise
-                advance("REMOTE_RETIRE_UNKNOWN")
+                advance("REMOTE_RETIRE_UNKNOWN", {
+                    "event": "remote_retire_dispatch", "send_state": "FAILED",
+                    "operation_id": operation_id, "external_version_id": remote_id,
+                    "error_class": type(error).__name__,
+                })
                 return operation
     if operation["stage"] == "REMOTE_SEND_AUTHORIZED" and not remote_id:
         receipt = {"operation_id": operation_id, "external_version_id": "", "retired": True, "local_only": True}
     if operation["stage"] == "REMOTE_SEND_AUTHORIZED" and remote_id:
-        advance("REMOTE_RETIRE_UNKNOWN")
+        # Recovery entry: the authorization is durable but this attempt did not
+        # send, so the request may already be in flight from the previous owner.
+        # Record that ambiguity instead of resending, then reconcile by reading.
+        advance("REMOTE_RETIRE_UNKNOWN", {
+            "event": "remote_retire_dispatch", "send_state": "UNPROVEN",
+            "operation_id": operation_id, "external_version_id": remote_id,
+        })
     if operation["stage"] == "REMOTE_RETIRE_UNKNOWN":
         assert_execution()
         try:
             observed = read(operation_id, remote_id)
         except (OSError, RuntimeError, PlatformError):
             return operation
-        if (not isinstance(observed, Mapping) or observed.get("retired") is not True
-                or observed.get("operation_id") != operation_id
-                or observed.get("external_version_id") != remote_id or observed.get("local_only")):
+        if not isinstance(observed, Mapping):
             return operation
-        receipt = {"operation_id": operation_id, "external_version_id": remote_id, "retired": True}
+        if (observed.get("retired") is True
+                and observed.get("operation_id") == operation_id
+                and observed.get("external_version_id") == remote_id
+                and not observed.get("local_only")):
+            receipt = {"operation_id": operation_id, "external_version_id": remote_id, "retired": True}
+        elif observed.get("present") is True:
+            park("MANUAL_INTERVENTION_REQUIRED", {
+                "event": "remote_retire_reconciliation", "code": "REMOTE_RETIRE_NOT_EFFECTED",
+                "operation_id": operation_id, "external_version_id": remote_id,
+            })
+            return operation
+        elif observed.get("weight_residue"):
+            park("MANUAL_INTERVENTION_REQUIRED", {
+                "event": "remote_retire_reconciliation", "code": "REMOTE_WEIGHT_RESIDUE",
+                "operation_id": operation_id, "external_version_id": remote_id,
+                "weight_ids": sorted(str(value) for value in list(observed["weight_residue"])[:20]),
+            })
+            return operation
+        else:
+            return operation
     if receipt is not None:
         advance("REMOTE_RETIRED", receipt)
     if operation["stage"] == "REMOTE_RETIRED":

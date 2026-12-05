@@ -25,6 +25,15 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .algorithms import is_trainable_version, resolve_current_version_id
 from .pt_model_inspection import verify_checkpoint_bytes
+from .version_retirement_asset_evidence import (
+    EXCLUSIVE,
+    SHARED,
+    UNKNOWN,
+    ObjectEvidence,
+    ProductionBlockedReference,
+    ReferenceIndexEvidence,
+    classify_object,
+)
 from .version_retirement_store import _delivery_effect_log, _parse_ts
 
 EXECUTION_DISABLED = False
@@ -32,10 +41,6 @@ HTTP_409_PROTECTION_ACTIVE = True
 
 _VERSION_NUMBER = re.compile(r"^\d+(?:\.\d+)*$")
 _LOCAL_MODEL_SUFFIXES = {".pt", ".pth"}
-
-EXCLUSIVE = "EXCLUSIVE"
-SHARED = "SHARED"
-UNKNOWN = "UNKNOWN"
 
 
 class _IssuedRetirementPreflight(dict):
@@ -57,6 +62,19 @@ def issued_preflight_snapshot(value: Mapping[str, Any]) -> dict[str, Any] | None
     if value._server_snapshot != _IssuedRetirementPreflight._encode(value):
         return None
     return json.loads(value._server_snapshot)
+
+
+def preflight_digest(value: Mapping[str, Any]) -> str:
+    """Stable digest of one preflight, so a confirmation can name what it confirms.
+
+    The digest is computed over the canonical encoding, which is also the encoding
+    an issued preflight compares itself against.
+    """
+    import hashlib
+
+    return hashlib.sha256(
+        _IssuedRetirementPreflight._encode(dict(value)).encode("utf-8")
+    ).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -274,31 +292,22 @@ def _model_available(
     return True, ""
 
 
-def _classify_object(
+def _object_evidence(
     artifact: Mapping[str, Any],
-    references: Sequence[Mapping[str, Any]] | None,
+    evidence: ReferenceIndexEvidence | None,
     *,
-    failed: bool,
+    failed_reason: str = "",
 ) -> dict[str, Any]:
-    identity = {
-        "storage_source_id": str(artifact.get("storage_source_id") or ""),
-        "bucket": str(artifact.get("bucket") or ""),
-        "object_key": str(artifact.get("object_key") or ""),
+    classified: ObjectEvidence = classify_object(artifact, evidence, failed_reason=failed_reason)
+    return {
+        **classified.location,
+        "state": classified.state,
+        "reason": classified.reason,
+        "proof_basis": classified.proof_basis,
+        "generation": classified.generation,
+        "tooltip": classified.reason or classified.proof_basis,
+        **({"references": [dict(row) for row in classified.references]} if classified.references else {}),
     }
-    if not all(identity.values()):
-        return {**identity, "state": UNKNOWN, "reason": "OBJECT_IDENTITY_INCOMPLETE"}
-    if failed or references is None:
-        return {**identity, "state": UNKNOWN, "reason": "REFERENCE_EVIDENCE_UNAVAILABLE"}
-    others = [
-        row for row in references
-        if str(row.get("artifact_id") or "") != str(artifact.get("artifact_id") or "")
-        and str(row.get("storage_source_id") or "") == identity["storage_source_id"]
-        and str(row.get("bucket") or "") == identity["bucket"]
-        and str(row.get("object_key") or "") == identity["object_key"]
-    ]
-    if others:
-        return {**identity, "state": SHARED, "references": [dict(row) for row in others]}
-    return {**identity, "state": EXCLUSIVE, "references": []}
 
 
 def retirement_preflight(
@@ -457,6 +466,7 @@ def retirement_preflight(
     references: list[Mapping[str, Any]] = []
     publication: Mapping[str, Any] | None = None
     evidence_complete = True
+    production_blocked: list[ProductionBlockedReference] = []
     retired_id = str((retirement_row or {}).get("id") or "")
 
     def probe(fn, code: str, what: str):
@@ -472,7 +482,20 @@ def retirement_preflight(
                 evidence_complete = False
                 blockers.append(_blocker(code, what, result.reason))
                 return list(result.references)
-            return list(result)
+            if isinstance(result, ProductionBlockedReference):
+                # An external reference class with no reliable contract: the
+                # platform must not claim the object is unreferenced.
+                evidence_complete = False
+                production_blocked.append(result)
+                blockers.append(_blocker(result.code, f"{what}（外部权威不可核实）", result.reason))
+                return None
+            rows = list(result)
+            live = [row for row in rows if not isinstance(row, ProductionBlockedReference)]
+            for blocked in (row for row in rows if isinstance(row, ProductionBlockedReference)):
+                evidence_complete = False
+                production_blocked.append(blocked)
+                blockers.append(_blocker(blocked.code, f"{what}（外部权威不可核实）", blocked.reason))
+            return live
         except Exception as error:  # noqa: BLE001 - any failure is missing evidence
             evidence_complete = False
             blockers.append(_blocker(code, what, str(error)[:200]))
@@ -641,20 +664,31 @@ def retirement_preflight(
     exclusive_objects: list[dict[str, Any]] = []
     unknown_objects: list[dict[str, Any]] = []
     for artifact in artifacts:
-        rows = None
-        failed = False
+        facts: Any = None
+        failed_reason = ""
         observed_candidates = None
         if dependencies.list_object_references is not None:
             try:
                 facts = dependencies.list_object_references(artifact)
-                if isinstance(facts, PartialReferences):
-                    failed = True
-                    observed_candidates = dict(facts.references[0]) if facts.references else {}
-                else:
-                    rows = list(facts)
             except Exception:
-                failed = True
-        classification = _classify_object(artifact, rows, failed=failed)
+                facts = None
+                failed_reason = "REFERENCE_EVIDENCE_UNAVAILABLE"
+        if isinstance(facts, PartialReferences):
+            # Positive observations without completeness: keep them as a hint,
+            # never as an authorisation.
+            observed_candidates = dict(facts.references[0]) if facts.references else {}
+            failed_reason = facts.reason or "REFERENCE_INDEX_INCOMPLETE"
+            facts = None
+        if isinstance(facts, ProductionBlockedReference):
+            failed_reason = facts.reason
+            facts = None
+        if facts is not None and not isinstance(facts, ReferenceIndexEvidence):
+            # A plain sequence means "this adapter enumerated its whole scope".
+            facts = ReferenceIndexEvidence(rows=list(facts), complete=True, scope="injected_adapter")
+        classification = _object_evidence(artifact, facts, failed_reason=failed_reason)
+        if isinstance(facts, ReferenceIndexEvidence) and facts.diagnostics:
+            for field, value in facts.diagnostics.items():
+                classification.setdefault(field, value)
         if observed_candidates is not None:
             classification["catalog_candidates"] = observed_candidates.get("candidate_count", 0)
             for field in ("legacy_publication_candidates", "aliased_catalog_candidates", "aliased_publication_candidates"):
@@ -767,6 +801,23 @@ def retirement_preflight(
         "shared_object_evidence": shared_objects,
         "exclusive_object_evidence": exclusive_objects,
         "unknown_object_evidence": unknown_objects,
+        # Declared evidence scope: what was actually enumerated, and what could
+        # not be. Consumers must read this before claiming an asset is unused.
+        "evidence_scope": {
+            "object_references": (
+                "MISSING_ADAPTER" if dependencies.list_object_references is None
+                else ("UNKNOWN" if unknown_objects else "PROVIDED")
+            ),
+            "deployment_references": (
+                "PRODUCTION_BLOCKED" if any(
+                    row.code == "DEPLOYMENT_REFERENCE_PRODUCTION_BLOCKED" for row in production_blocked
+                ) else ("MISSING_ADAPTER" if dependencies.list_deployment_references is None else "PROVIDED")
+            ),
+        },
+        "production_blocked_references": [
+            {"scope": row.scope, "reason": row.reason, "code": row.code} for row in production_blocked
+        ],
+        "unproven_object_evidence": unknown_objects,
         "cache_references": cache_references if cache_references is not None else [],
         "cache_reference_state": UNKNOWN if not cache_complete else ("NONE" if not cache_references else "REFERENCED"),
         "active_references": [dict(item) for item in references],

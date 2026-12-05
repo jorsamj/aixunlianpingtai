@@ -7841,6 +7841,7 @@ def algorithm_presentation_store(project_id: str):
 
 from platform_core.algorithm_catalog_service import AlgorithmCatalogDependencies, AlgorithmCatalogService
 from platform_core.algorithm_catalog_api import create_algorithm_catalog_router
+from platform_core.version_retirement_admission_api import create_version_retirement_admission_router
 
 
 def _publish_algorithm_catalog_snapshot(project_id, revision, algorithms):
@@ -8998,6 +8999,14 @@ def v12_delete_job(project_id: str, job_id: str):
 
 
 app.include_router(create_algorithm_catalog_router(_algorithm_catalog_service))
+
+# D12 stays closed: no deployment builds the formal retirement executor yet, so the
+# admission route resolves to None and answers the same HTTP 409 as delete/rollback.
+# Enabling it requires an explicit isolated deployment, not a request flag.
+app.include_router(create_version_retirement_admission_router(
+    lambda _project_id: None,
+    authorize_project=_authorize_business_file_project,
+))
 
 
 def v12_list_algorithms(project_id: str, summary_only: bool=False, asset_view: bool=False, page: int=1, page_size: int=20, query: str='', algorithm_type: str='', industry: str='', source_type: str='', status: str='', sort: str='updated', library_view: bool=False, training_state: str='', category_ids: str=''):

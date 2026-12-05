@@ -750,21 +750,59 @@ class AlgorithmCatalogService:
             return [{"kind": kind, "count": count} for kind, count in counts.items() if count]
 
         def objects(artifact):
+            """One artifact location, with the enumerations that were actually finished."""
+            from .version_retirement_asset_evidence import ReferenceIndexEvidence
+
             key = str(artifact.get("object_key") or "")
             artifact_id = str(artifact.get("artifact_id") or "")
             source_id = str(artifact.get("storage_source_id") or "")
-            evidence = {}
+            bucket = str(artifact.get("bucket") or "")
+            diagnostics: dict[str, int] = {}
+            rows: list[dict[str, Any]] = []
+            incomplete: list[str] = []
             if key and artifact_id:
-                evidence["candidate_count"] = artifacts.retirement_object_candidates(key, artifact_id)
+                try:
+                    count = artifacts.retirement_object_candidates(key, artifact_id)
+                    diagnostics["catalog_candidates"] = count
+                    if count:
+                        page = artifacts.retirement_object_reference_rows(key, artifact_id, limit=50)
+                        rows.extend(page)
+                        if count > len(page):
+                            incomplete.append("同址制品记录超过单页上限，无法逐条核对")
+                except (OSError, sqlite3.DatabaseError, ValueError):
+                    incomplete.append("制品目录无法完整读取")
             if source_id and key and publication_candidates is not None:
-                evidence["legacy_publication_candidates"] = publication_candidates.get((source_id, key), 0)
+                count = publication_candidates.get((source_id, key), 0)
+                diagnostics["legacy_publication_candidates"] = count
+                if count:
+                    # Legacy publication rows keep their own artifact identity; the
+                    # address is all the preflight needs to prove sharing.
+                    rows.extend(
+                        {"artifact_id": "", "storage_source_id": source_id,
+                         "bucket": bucket, "object_key": key}
+                        for _ in range(count)
+                    )
+            elif source_id and key:
+                incomplete.append("历史发布映射无法完整读取")
             aliases = aliases_by_address.get((source_id, key))
             if aliases and aliased_catalog_counts is not None:
-                evidence["aliased_catalog_candidates"] = sum(aliased_catalog_counts.get(alias, 0) for alias in aliases)
+                count = sum(aliased_catalog_counts.get(alias, 0) for alias in aliases)
+                diagnostics["aliased_catalog_candidates"] = count
+                if count:
+                    incomplete.append("当前存储配置下存在同址别名制品，物理对象身份无法由路径证明")
             if aliases and publication_candidates is not None:
-                evidence["aliased_publication_candidates"] = sum(publication_candidates.get(alias, 0) for alias in aliases)
-            observations = [evidence] if evidence else []
-            return PartialReferences(observations, "现有存储配置可定位部分同址记录，历史配置、对象代际和线上部署的完整引用仍待核验")
+                count = sum(publication_candidates.get(alias, 0) for alias in aliases)
+                diagnostics["aliased_publication_candidates"] = count
+                if count:
+                    incomplete.append("当前存储配置下存在同址别名发布记录")
+            return ReferenceIndexEvidence(
+                rows=rows,
+                complete=not incomplete,
+                scope="model_artifacts+legacy_publications",
+                reason="；".join(incomplete),
+                require_generation=True,
+                diagnostics=diagnostics,
+            )
 
         def cache(pid, version):
             paths, locks, targets = set(), set(), set()
@@ -825,6 +863,20 @@ class AlgorithmCatalogService:
                 reason += "，部分已登记项目的 Weight 目录无法核对"
             return PartialReferences(observations, reason)
 
+        def deployment_references(pid, version):
+            """Platform deployment records plus the reference class we cannot prove."""
+            from .version_retirement_deployment_evidence import (
+                external_deployment_scope,
+                internal_deployment_references,
+            )
+
+            self.dependencies.authorize_business_file_project(pid)
+            records = internal_deployment_references(
+                self.dependencies.deploy_root(pid), self.dependencies.read_json,
+                algorithm_id=algorithm_id, version_id=str(version.get("id") or ""),
+            )
+            return [*records, external_deployment_scope()]
+
         sources = PreflightDependencies(
             read_algorithm=lambda _pid, aid: catalog.read_one(aid), list_artifacts=version_artifacts,
             active_references=lambda algorithm, version: self._algorithm_version_active_references(project_id, algorithm, version),
@@ -832,6 +884,7 @@ class AlgorithmCatalogService:
             list_incomplete_retirements=incomplete,
             list_frozen_task_references=lambda pid, version:training_references(pid, version)[0],
             list_object_references=objects, list_cache_references=cache,
+            list_deployment_references=deployment_references,
             read_algorithm_revision=lambda _pid, aid: catalog.algorithm_revision(aid),
             read_reservation_watermark=lambda _pid, aid: store.reservation_watermark(**scope, algorithm_id=aid),
         )

@@ -1227,6 +1227,26 @@ class ModelArtifactRepository:
             ).fetchone()
         return int(row[0])
 
+    def retirement_object_reference_rows(
+        self, object_key: str, artifact_id: str, *, limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Bounded projection of the *other* records that share one object key.
+
+        ``retirement_object_candidates`` stays authoritative for "how many"; these
+        rows only let the retirement preflight show *why* an object is shared.
+        """
+        if not object_key or not artifact_id:
+            raise ValueError("object reference lookup requires the stored key and artifact ID")
+        fields = ("artifact_id", "project_id", "algorithm_id", "version_id",
+                  "storage_source_id", "bucket", "object_key")
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                f"SELECT {', '.join(fields)} FROM model_artifacts"
+                " WHERE object_key = ? AND artifact_id <> ? ORDER BY artifact_id LIMIT ?",
+                (object_key, artifact_id, max(1, min(200, int(limit)))),
+            ).fetchall()
+        return [{field: row[field] for field in fields} for row in rows]
+
     def retirement_object_address_counts(self, addresses: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
         """Count catalog rows at exact source and storage-relative key pairs."""
         if not addresses:
