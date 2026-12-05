@@ -28,7 +28,7 @@ from platform_core.task_runtime.models import utc_now
 from platform_core.training_material_picker_api import training_material_picker_router
 from platform_core.training_material_usage import TrainingMaterialUsage
 from platform_core.training_selection_reference import (
-    read_selection, selection_context, selection_request_scope,
+    freeze_selection, read_selection, selection_context, selection_request_scope,
 )
 
 ENDPOINT = "/api/v62/projects/p1/training-materials"
@@ -42,9 +42,17 @@ VERSION = {
     "label_schema": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "person"}],
 }
 MATERIALS = [("m0000", "a.jpg"), ("m0001", "b.jpg"), ("m0002", "c.jpg")]
+# Same class set as VERSION, different ordered mapping: a legitimately comparable
+# pair that must not be described with one model's class order.
+VERSION_REORDERED = {
+    "id": "v2", "version_name": "V2", "framework": "ultralytics",
+    "model_sha256": "b" * 64,
+    "training_status": "SUCCEEDED", "artifact_verified": True, "trainable": True,
+    "label_schema": [{"class_id": 0, "code": "person"}, {"class_id": 1, "code": "fire"}],
+}
 
 
-def _fixture(tmp_path):
+def _fixture(tmp_path, versions=None):
     data_dir = tmp_path / "data"
     project_path = data_dir / "projects" / "p1"
     repository = MaterialRepository(project_path)
@@ -66,10 +74,13 @@ def _fixture(tmp_path):
         "boxes": [{"id": f"box-{material_id}", "label": "fire",
                    "x1": 20, "y1": 15, "x2": 160, "y2": 120}],
     } for material_id, _name in MATERIALS])
-    model_path = data_dir / "models" / "v1.pt"
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    model_path.write_bytes(b"weights-v1")
-    version = {**VERSION, "stored_path": str(model_path)}
+    wanted = [dict(row) for row in (versions or [VERSION])]
+    for row in wanted:
+        model_path = data_dir / "models" / f"{row['id']}.pt"
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        model_path.write_bytes(f"weights-{row['id']}".encode())
+        row["stored_path"] = str(model_path)
+    version = wanted[0]
     task_path = data_dir / "task_runtime" / "tasks.sqlite3"
     task_path.parent.mkdir(parents=True, exist_ok=True)
     sqlite3.connect(task_path).close()
@@ -79,10 +90,15 @@ def _fixture(tmp_path):
         lambda project_id: {"id": project_id} if project_id == "p1" else None,
         lambda: data_dir,
         algorithm_provider=lambda _project, algorithm_id: {
-            "id": algorithm_id, "name": "A", "versions": [dict(version)],
+            "id": algorithm_id, "name": "A", "versions": [dict(row) for row in wanted],
         },
     ))
     return TestClient(app), data_dir, project_path, task_path, version
+
+
+def _algorithm(data_dir, *rows):
+    return {"id": "a1", "name": "A", "versions": [
+        {**row, "stored_path": str(data_dir / "models" / f"{row['id']}.pt")} for row in rows]}
 
 
 def _identity_payload(versions=("v1",), purpose="model_evaluation"):
@@ -195,3 +211,85 @@ def test_the_evaluation_freeze_is_idempotent_for_the_same_request(tmp_path):
     assert first.status_code == 200 and second.status_code == 200
     assert first.json()["selection_ref"] == second.json()["selection_ref"]
     assert first.json()["count"] == second.json()["count"] == 1
+
+
+def test_two_models_with_reordered_classes_freeze_and_qualify(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(
+        tmp_path, [VERSION, VERSION_REORDERED])
+    versions = ("v1", "v2")
+    receipt = _freeze(client, data_dir, versions=versions)
+    scope = selection_request_scope(data_dir, receipt["selection_ref"])
+    identities = {row["version_id"]: row for row in scope["evaluation_model_identities"]}
+    assert sorted(identities) == ["v1", "v2"]
+    # Each target model binds its own ordered mapping, so identical class sets do
+    # not collapse into one digest describing only the first model.
+    assert identities["v1"]["class_digest"] != identities["v2"]["class_digest"]
+    assert identities["v1"]["class_codes"] == identities["v2"]["class_codes"] == ["fire", "person"]
+    assert sorted(scope["evaluation_model_version_ids"]) == ["v1", "v2"]
+
+    algorithm = _algorithm(data_dir, VERSION, VERSION_REORDERED)
+    service = _service(tmp_path, data_dir, project_path, task_path, algorithm)
+    preview = service.preview_eligibility("p1", "a1", list(versions), receipt["selection_ref"])
+    assert preview["final_image_count"] == 2
+    assert [row["version_id"] for row in preview["versions"]] == ["v1", "v2"]
+
+    # The cohort is bound to the whole target set: scoring just one member against
+    # it is a different benchmark and stays refused.
+    with pytest.raises(PlatformError) as mismatch:
+        service.preview_eligibility("p1", "a1", ["v1"], receipt["selection_ref"])
+    assert mismatch.value.code == "EVALUATION_SELECTION_IDENTITY_MISMATCH"
+
+
+def _freeze_custom_scope(data_dir, scope, image_ids=("m0000",)):
+    payload = _identity_payload()
+    context = selection_context(data_dir, "p1", payload, "test")
+    return freeze_selection(
+        data_dir, context, list(image_ids), request_id=str(uuid4()),
+        request_scope=json.dumps(scope, sort_keys=True),
+    )["selection_ref"]
+
+
+_IDENTITY_V1 = {"version_id": "v1", "model_sha256": "a" * 64, "class_digest": "c" * 64,
+                "class_codes": ["fire", "person"], "class_count": 2}
+
+
+@pytest.mark.parametrize("identities, versions", [
+    (None, ["v1"]),                     # evidence frozen before the identity contract
+    ([], ["v1"]),                       # empty identity list
+    ([_IDENTITY_V1], []),               # no bound version set
+    ([{**_IDENTITY_V1, "model_sha256": "abc"}], ["v1"]),
+    ([{**_IDENTITY_V1, "class_digest": "not-a-digest"}], ["v1"]),
+    ([{**_IDENTITY_V1, "class_count": 3}], ["v1"]),
+    ([{**_IDENTITY_V1, "version_id": ""}], ["v1"]),
+    ([_IDENTITY_V1, dict(_IDENTITY_V1)], ["v1"]),   # duplicated version
+    ([_IDENTITY_V1], ["v1", "v2"]),                 # identity set != bound set
+])
+def test_a_cohort_without_a_complete_model_identity_is_refused(tmp_path, identities, versions):
+    _client, data_dir, project_path, task_path, version = _fixture(tmp_path)
+    scope = {"selection_purpose": "model_evaluation",
+             "evaluation_model_version_ids": list(versions)}
+    if identities is not None:
+        scope["evaluation_model_identities"] = identities
+    reference = _freeze_custom_scope(data_dir, scope)
+    service = _service(tmp_path, data_dir, project_path, task_path,
+                       {"id": "a1", "name": "A", "versions": [dict(version)]})
+    with pytest.raises(PlatformError) as incomplete:
+        service.preview_eligibility("p1", "a1", ["v1"], reference)
+    assert incomplete.value.code == "EVALUATION_SELECTION_IDENTITY_INCOMPLETE"
+    # Never auto-upgrade the evidence: the user is told to freeze again.
+    assert "重新冻结" in str(incomplete.value.solution)
+
+
+def test_a_complete_identity_written_by_the_owner_is_accepted(tmp_path):
+    from platform_core.model_identity import model_identity
+
+    _client, data_dir, project_path, task_path, version = _fixture(tmp_path)
+    scope = {"selection_purpose": "model_evaluation",
+             "evaluation_model_version_ids": ["v1"],
+             "evaluation_model_identities": [model_identity(version, ["fire", "person"])]}
+    reference = _freeze_custom_scope(data_dir, scope)
+    service = _service(tmp_path, data_dir, project_path, task_path,
+                       {"id": "a1", "name": "A", "versions": [dict(version)]})
+    preview = service.preview_eligibility("p1", "a1", ["v1"], reference)
+    assert preview["final_image_count"] == 1
+

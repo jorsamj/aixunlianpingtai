@@ -15,6 +15,9 @@ on:
       - 'tests/performance/test_training_picker_workbench_scale.py'
       - 'platform_core/training_material_picker_api.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/model_evaluation_service.py'
+      - 'platform_core/model_identity.py'
+      - 'tests/api/test_evaluation_selection_bridge.py'
       - 'tests/unit/test_training_selection_reference.py'
       - 'tests/unit/test_training_material_picker_history_sql.py'
       - 'static/modules/training-draft.js'
@@ -96,6 +99,10 @@ jobs:
           python -m pytest -q -s
           tests/api/test_training_request.py::test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard
           tests/api/test_training_request.py::test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu
+      - name: Model evaluation selection bridge and frozen identity contract
+        run: >-
+          python -m pytest -q
+          tests/api/test_evaluation_selection_bridge.py
       - name: Isolated picker timing evidence (not production)
         env:
           MC_PERF_AUDIT_OUTPUT: ${{ runner.temp }}/picker-perf-report
@@ -210,6 +217,15 @@ jobs:
             echo 'training material picker must not be nested under recovery runtime' >&2
             exit 1
           fi
+          if grep -Fq 'model_identity(row, label_sets[0])' platform_core/training_material_picker_api.py; then
+            echo 'each evaluation target must bind its own ordered class mapping' >&2
+            exit 1
+          fi
+          if grep -Fq 'if frozen_identities:' platform_core/model_evaluation_service.py; then
+            echo 'missing frozen model identity must be refused, never skipped' >&2
+            exit 1
+          fi
+          grep -Fq 'EVALUATION_SELECTION_IDENTITY_INCOMPLETE' platform_core/model_evaluation_service.py
 
   real-chrome-picker:
     runs-on: ubuntu-24.04

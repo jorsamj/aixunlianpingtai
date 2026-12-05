@@ -100,6 +100,55 @@ def read_plan(data_dir: Path, plan_digest: str) -> dict[str, Any]:
     return plan
 
 
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _frozen_identity_defect(scope: Mapping[str, Any]) -> str:
+    """Why a ``model_evaluation`` cohort does not carry a complete model identity.
+
+    A cohort frozen for the evaluation purpose is only a benchmark when it names
+    *which* models, with *which* weights and *which* ordered class mapping, were
+    meant to be scored against it. Evidence frozen before that contract existed, or
+    written partially, is not silently upgraded: the answer is a new freeze.
+    """
+    identities = scope.get("evaluation_model_identities")
+    if not isinstance(identities, list) or not identities:
+        return "NO_MODEL_IDENTITIES"
+    bound = scope.get("evaluation_model_version_ids")
+    if bound is None:
+        single = str(scope.get("evaluation_model_version_id") or "")
+        bound = [single] if single else []
+    if not isinstance(bound, list):
+        return "VERSION_SET_INVALID"
+    bound_ids = sorted({str(value) for value in bound if str(value or "").strip()})
+    if not bound_ids:
+        return "NO_VERSION_SET"
+    seen: set[str] = set()
+    for row in identities:
+        if not isinstance(row, Mapping):
+            return "IDENTITY_ROW_INVALID"
+        version_id = str(row.get("version_id") or "").strip()
+        if not version_id:
+            return "IDENTITY_VERSION_MISSING"
+        if version_id in seen:
+            return "IDENTITY_VERSION_DUPLICATED"
+        seen.add(version_id)
+        weight = str(row.get("model_sha256") or "").strip().lower()
+        if not _DIGEST.fullmatch(weight):
+            return "IDENTITY_WEIGHT_DIGEST_INVALID"
+        if not _DIGEST.fullmatch(str(row.get("class_digest") or "").strip().lower()):
+            return "IDENTITY_CLASS_DIGEST_INVALID"
+        codes = row.get("class_codes")
+        count = row.get("class_count")
+        if not isinstance(codes, list) or not codes or not all(isinstance(code, str) and code for code in codes):
+            return "IDENTITY_CLASS_CODES_INVALID"
+        if not isinstance(count, int) or count != len(codes):
+            return "IDENTITY_CLASS_COUNT_INVALID"
+    if sorted(seen) != bound_ids:
+        return "IDENTITY_VERSION_SET_MISMATCH"
+    return ""
+
+
 def _request_id(reference: str) -> str:
     if not re.fullmatch(_SELECTION_PREFIX + r"[0-9a-f]{32}", str(reference or "")):
         raise _conflict("EVALUATION_SELECTION_INVALID", "评测素材冻结引用无效", str(reference or ""))
@@ -146,25 +195,32 @@ class ModelEvaluationService:
             # The frozen collection bound real model identities (version, weight
             # digest, ordered class mapping). A cohort frozen for another weight or
             # class mapping is not the same benchmark, even if the version ids match.
+            defect = _frozen_identity_defect(scope or {})
+            if defect:
+                raise _conflict(
+                    "EVALUATION_SELECTION_IDENTITY_INCOMPLETE",
+                    "评测素材未完整绑定目标模型身份",
+                    defect,
+                    "请为当前模型重新冻结评测素材。",
+                )
             frozen_identities = sorted(
                 ((scope or {}).get("evaluation_model_identities") or []),
                 key=lambda row: str(row.get("version_id") or ""),
             )
-            if frozen_identities:
-                current = self._current_model_identities(project_id, algorithm_id, version_ids)
-                comparable = lambda rows: [
-                    {"version_id": str(row.get("version_id") or ""),
-                     "model_sha256": str(row.get("model_sha256") or ""),
-                     "class_digest": str(row.get("class_digest") or "")}
-                    for row in rows
-                ]
-                if comparable(current) != comparable(frozen_identities):
-                    raise _conflict(
-                        "EVALUATION_SELECTION_IDENTITY_MISMATCH",
-                        "评测素材绑定的模型身份与当前所选版本不一致",
-                        ",".join(str(row.get("version_id") or "") for row in current),
-                        "请为当前模型重新冻结评测素材。",
-                    )
+            current = self._current_model_identities(project_id, algorithm_id, version_ids)
+            comparable = lambda rows: [
+                {"version_id": str(row.get("version_id") or ""),
+                 "model_sha256": str(row.get("model_sha256") or ""),
+                 "class_digest": str(row.get("class_digest") or "")}
+                for row in rows
+            ]
+            if comparable(current) != comparable(frozen_identities):
+                raise _conflict(
+                    "EVALUATION_SELECTION_IDENTITY_MISMATCH",
+                    "评测素材绑定的模型身份与当前所选版本不一致",
+                    ",".join(str(row.get("version_id") or "") for row in current),
+                    "请为当前模型重新冻结评测素材。",
+                )
             raw_bound = (scope or {}).get("evaluation_model_version_ids")
             if raw_bound is None:
                 single = str((scope or {}).get("evaluation_model_version_id") or "")

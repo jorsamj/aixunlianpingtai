@@ -2554,15 +2554,21 @@ def training_material_picker_router(
                     label_sets.append(tuple(codes))
                 if any(set(codes) != set(label_sets[0]) for codes in label_sets):
                     raise ValueError('target models disagree on the frozen label contract')
-                payload['train_labels'] = list(label_sets[0])
+                # The cohort-level label contract is a code *set*: two target models
+                # may legitimately order the same classes differently, so the shared
+                # negative-material scope must not inherit one model's class order.
+                payload['train_labels'] = sorted({code for codes in label_sets for code in codes})
                 payload['selection_purpose'] = 'model_evaluation'
                 payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
                 from .model_identity import model_identity
                 identities = []
-                for version_id in evaluation_version_ids:
+                # Each evaluated model binds its *own* ordered class mapping; sharing
+                # label_sets[0] would describe the whole cohort with one model's
+                # output order and reject legitimately comparable versions.
+                for version_id, codes in zip(evaluation_version_ids, label_sets):
                     row = versions_by_id[version_id]
                     try:
-                        identities.append(model_identity(row, label_sets[0]))
+                        identities.append(model_identity(row, codes))
                     except ValueError as error:
                         raise ValueError('model evaluation target identity is incomplete: ' + str(error)) from error
                 payload['evaluation_model_identities'] = sorted(identities, key=lambda row: row['version_id'])
