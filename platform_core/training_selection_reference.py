@@ -186,7 +186,24 @@ def freeze_selection(data_dir,context,image_ids,*,request_id=None,request_scope=
         raise ValueError('冻结选择正在发布，请用原请求重试') from error
 
 
-def read_selection(data_dir,reference,context,*,required_scope=None):
+def _require_selection_purpose(data_dir, reference, allow_purpose):
+    """A purpose-bound cohort is only consumable by the same purpose.
+
+    Ordinary training selections carry no purpose and stay universally readable; a
+    purpose-bound freeze (the independent model evaluation) is refused unless the
+    caller declares that purpose, so training cannot borrow an evaluation cohort to
+    skip the Train/Test contract.
+    """
+    scope = selection_request_scope(data_dir, reference) or {}
+    declared = str((scope or {}).get('selection_purpose') or '').strip()
+    if not declared:
+        return
+    if declared != str(allow_purpose or '').strip():
+        raise ValueError('selection purpose mismatch: ' + declared)
+
+
+def read_selection(data_dir,reference,context,*,required_scope=None,allow_purpose=''):
+    _require_selection_purpose(data_dir, reference, allow_purpose)
     return _read_selection(data_dir, reference, context, required_scope=required_scope)[0]
 
 

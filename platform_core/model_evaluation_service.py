@@ -150,7 +150,9 @@ class ModelEvaluationService:
                     "评测素材绑定的是其他模型版本", bound,
                     "请为所选版本重新冻结评测素材。",
                 )
-        return list(read_selection(data_dir, reference, context))
+        return list(read_selection(
+            data_dir, reference, context, allow_purpose="model_evaluation",
+        ))
 
     def _eligible_versions(self, algorithm: Mapping[str, Any], version_ids: Sequence[str]) -> list[dict[str, Any]]:
         rows = {str(row.get("id") or ""): row for row in algorithm.get("versions") or []}

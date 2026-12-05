@@ -2510,20 +2510,53 @@ def training_material_picker_router(
             if purpose and purpose != 'model_evaluation':
                 raise ValueError('unknown selection purpose')
             model_evaluation = purpose == 'model_evaluation'
-            evaluation_version_id = str(payload.get('evaluation_model_version_id') or '').strip()
+            raw_versions = payload.get('evaluation_model_version_ids')
+            if raw_versions is None:
+                single = str(payload.get('evaluation_model_version_id') or '').strip()
+                raw_versions = [single] if single else []
+            if not isinstance(raw_versions, list):
+                raise ValueError('evaluation model versions must be a list')
+            evaluation_version_ids = [str(value).strip() for value in raw_versions
+                                      if str(value or '').strip()]
+            evaluation_version_ids = list(dict.fromkeys(evaluation_version_ids))
             if model_evaluation:
                 if role != 'test':
                     raise ValueError('model evaluation selection requires the test role')
-                if not evaluation_version_id:
-                    raise ValueError('model evaluation selection requires a bound model version')
-            if not payload.get('algorithm_asset_id'):
-                raise ValueError('请选择目标算法')
+                if not evaluation_version_ids:
+                    raise ValueError('model evaluation selection requires bound model versions')
+                if not str(payload.get('algorithm_asset_id') or ''):
+                    raise ValueError('model evaluation selection requires a target algorithm')
             algorithm = (
                 algorithm_provider(project_id, str(payload['algorithm_asset_id']))
                 if algorithm_provider is not None else None
             )
             if algorithm is None:
                 raise ValueError('训练算法不存在')
+            if model_evaluation:
+                # The model owner is the authority for the class contract and for the
+                # version identities; a client-supplied label list never decides it.
+                from .model_metadata import frozen_weight_labels
+                target = algorithm_provider(project_id, str(payload['algorithm_asset_id'])) \
+                    if algorithm_provider is not None else None
+                if target is None:
+                    raise ValueError('model evaluation target algorithm is missing')
+                versions_by_id = {str(row.get('id') or ''): row
+                                  for row in (target or {}).get('versions') or []}
+                missing = [value for value in evaluation_version_ids if value not in versions_by_id]
+                if missing:
+                    raise ValueError('model evaluation target versions are missing')
+                label_sets = []
+                for version_id in evaluation_version_ids:
+                    codes = [str(code) for code in
+                             (frozen_weight_labels(versions_by_id[version_id]) or [])]
+                    if not codes:
+                        raise ValueError('target model has no frozen label contract')
+                    label_sets.append(tuple(codes))
+                if len(set(label_sets)) != 1:
+                    raise ValueError('target models disagree on the frozen label contract')
+                payload['train_labels'] = list(label_sets[0])
+                payload['selection_purpose'] = 'model_evaluation'
+                payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
             before = selection_context(data_dir(), project_id, payload, role)
             if 'expected_revisions' in payload:
                 revision_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
@@ -2577,6 +2610,9 @@ def training_material_picker_router(
                         and stored_entries == requested_entries
                         and str(stored.get('test_selection_ref') or '') == str(payload.get('test_selection_ref') or '')
                         and str(stored.get('train_selection_ref') or '') == str(payload.get('train_selection_ref') or '')
+                        and str(stored.get('selection_purpose') or '') == str(payload.get('selection_purpose') or '')
+                        and sorted(str(value) for value in (stored.get('evaluation_model_version_ids') or []))
+                        == sorted(evaluation_version_ids)
                         and (bool(payload.get('test_selection_ref'))
                              or sorted(stored.get('test_image_ids') or []) == expected_test_ids)
                         and (bool(payload.get('train_selection_ref'))
@@ -2671,20 +2707,6 @@ def training_material_picker_router(
                         facts = _validate_explicit_selection(repository, annotations, batch, validate)
                         if facts['eligible_count'] != len(batch):
                             raise ValueError('多来源显式补选含当前策略不可用或不符合独立 Test 资格的素材')
-                if model_evaluation and not labels:
-                    from .model_metadata import frozen_weight_labels
-                    target = algorithm_provider(project_id, str(payload['algorithm_asset_id'])) \
-                        if algorithm_provider is not None else None
-                    target_version = next(
-                        (row for row in (target or {}).get('versions') or []
-                         if str(row.get('id') or '') == evaluation_version_id), None,
-                    )
-                    if target_version is None:
-                        raise ValueError('model evaluation target version is missing')
-                    labels = [str(code) for code in (frozen_weight_labels(target_version) or [])]
-                    if not labels:
-                        raise ValueError('target model has no frozen label contract')
-                    payload['train_labels'] = labels
                 if labels:
                     task_contract(project_id, payload, repository)
                 test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
@@ -2718,7 +2740,7 @@ def training_material_picker_router(
                     'train_selection_ref': train_ref if role == 'test' else '',
                     'train_image_ids': sorted(train_ids) if role == 'test' and not train_ref else [],
                     **({'selection_purpose': 'model_evaluation',
-                        'evaluation_model_version_id': evaluation_version_id}
+                        'evaluation_model_version_ids': list(evaluation_version_ids)}
                        if model_evaluation else {}),
                 }, sort_keys=True)
                 receipt = freeze_selection(data_dir(), before, members,
