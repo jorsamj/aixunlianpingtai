@@ -219,6 +219,39 @@ async function pickVersions(workspace:any,names:string[]){
   await page.keyboard.press('Escape');
 }
 
+/** Select one version, retrying the real gesture when the popper drops the click. */
+async function selectVersion(workspace:any,name:string){
+  const page=workspace.page();
+  const tag=workspace.locator('.version-select .el-tag').filter({hasText:name}).first();
+  for(let attempt=0;attempt<3;attempt+=1){
+    if(await tag.isVisible().catch(()=>false))return;
+    await workspace.locator('.version-select').first().click();
+    const option=page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+      .filter({hasText:name}).first();
+    await option.waitFor({state:'visible',timeout:5000}).catch(()=>{});
+    if(await option.isVisible().catch(()=>false))await option.click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+  }
+  await expect(tag).toBeVisible();
+}
+
+/** Deselect one version with the same retry policy (the tag must disappear). */
+async function deselectVersion(workspace:any,name:string){
+  const page=workspace.page();
+  for(let attempt=0;attempt<3;attempt+=1){
+    if(await workspace.locator('.version-select .el-tag').count()===0)return;
+    await workspace.locator('.version-select').first().click();
+    const option=page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+      .filter({hasText:name}).first();
+    await option.waitFor({state:'visible',timeout:5000}).catch(()=>{});
+    if(await option.isVisible().catch(()=>false))await option.click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+  }
+  await expect(workspace.locator('.version-select .el-tag')).toHaveCount(0);
+}
+
 async function openWorkspace(page:Page){
   await page.goto(REPORT_URL);
   await expect(page.getByRole('button',{name:'新建独立评测',exact:true}).first()).toBeVisible();
@@ -264,14 +297,34 @@ test('a ten-image tick confirmation freezes exactly ten and qualifies them',asyn
   expect(errors).toEqual([]);
 });
 
-test.fixme('changing the model set invalidates the confirmation and the closed gate is explained',async({page})=>{
-  // NOT_VERIFIED in this harness: the Element Plus multi-select popper cannot be driven
-  // deterministically a second time (the option list sometimes closes before the click
-  // lands), so no browser proof exists for the invalidation notice yet. The contract is
-  // covered by the composable's set comparison and by
-  // EVALUATION_SELECTION_IDENTITY_MISMATCH / EVALUATION_PREVIEW_STALE API tests.
-  await setup(page);
-  await openWorkspace(page);
+test('clearing the target model invalidates the confirmed evaluation scope',async({page})=>{
+  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
+  const handles=await setup(page);
+  const workspace=await openWorkspace(page);
+  await workspace.getByRole('textbox',{name:'评测名称'}).first().fill('现场复核');
+  await selectVersion(workspace,'现场 V1');
+  await expect(workspace.locator('.version-select .el-tag')).toHaveCount(1);
+
+  await workspace.getByRole('button',{name:'选择评测素材'}).click();
+  const picker=page.locator('.evaluation-material-dialog:visible').first();
+  const boxes=picker.locator('.el-checkbox');
+  await expect.poll(()=>boxes.count()).toBeGreaterThanOrEqual(3);
+  for(let index=0;index<3;index++)await boxes.nth(index).click();
+  await picker.getByRole('button',{name:/确认评测素材/}).click();
+  await expect(workspace.getByText(/已确认 3 张/)).toBeVisible();
+  await workspace.getByRole('button',{name:'检查素材资格'}).click();
+  await expect(workspace.getByText(/已生成确认摘要/)).toBeVisible();
+  await expect(workspace.getByRole('button',{name:'发起独立评测'})).toBeEnabled();
+
+  // The target model set really changes (the only version is deselected): the frozen
+  // cohort and its confirmation belong to another model set, so they are dropped with
+  // an explicit, persistent notice instead of being silently reused.
+  await deselectVersion(workspace,'现场 V1');
+  await expect(workspace.getByText('评测模型已变化，请重新选择并确认评测素材。')).toBeVisible();
+  await expect(workspace.getByRole('button',{name:'发起独立评测'})).toBeDisabled();
+  await expect(workspace.getByText('请先通过素材选择工作台确认评测素材。')).toBeVisible();
+  expect(handles.creates).toHaveLength(0);
+  expect(errors).toEqual([]);
 });
 
 test('history filters, the real task panel and a bounded report stay honest',async({page})=>{

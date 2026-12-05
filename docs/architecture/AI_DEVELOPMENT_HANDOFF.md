@@ -41,20 +41,22 @@
 （合计 141+ 项）、`vue-tsc --noEmit`、`npm run build:app`。
 
 **浏览器验收**：`frontend/tests/model-evaluation-workspace.spec.ts` 针对构建后的真实
-Vue 应用，**3 个场景通过、1 个场景显式跳过**：
+Vue 应用，**4 个场景全部通过**（本地连续两次运行均 4/4）：
 1. 逐张勾选 10 张 → 服务端一次 union 冻结恰好 10 个成员 → 资格预检显示 9 张可评测并生成
    确认摘要（含真实数字、排除原因、模型身份）；
 2. 评测历史名称/状态筛选命中真实服务端参数 → 统一任务面板显示真实状态/阶段/进度/日志 →
    取消走统一接口；报告渲染真实微平均 F1、全部/已保留样本数与截断说明、原图 + GT 实线 /
    预测虚线图例与预测框；
-3. 同基准比较的选择显式化：仅 1 条记录时按钮禁用、计数 0/2→1/2，不会与自身比较。
-第 4 条「模型集合变化使旧确认失效的界面提示」仍为 `test.fixme`（`NOT_VERIFIED`）。本轮做了
-一项针对性加固：失效原因改由独立的 `scopeNotice` 渲染在「选择模型版本」区域（`el-alert`），不再
-复用提交错误 `submitError`，因此后续 `preview()`/提交不会把它清掉——这是"提示可能被覆盖"这一
-嫌疑的防御性修复。但浏览器验收未取得稳定证据（Element Plus 多选 popper 在同一 harness 中仍会
-偶发未选中，本轮两次运行结果不同），因此该场景保持 `NOT_VERIFIED`，不得据 `scopeNotice` 已落地
-就宣称界面提示已验收。服务端合同由 `EVALUATION_SELECTION_IDENTITY_MISMATCH` /
-`EVALUATION_PREVIEW_STALE` 测试覆盖。
+3. 同基准比较的选择显式化：仅 1 条记录时按钮禁用、计数 0/2→1/2，不会与自身比较；
+4. 取消唯一目标模型 → 版本集合真实变化 → 冻结评测集与旧确认被丢弃，模型区域出现持久
+   「评测模型已变化，请重新选择并确认评测素材。」提示、提交按钮禁用、且没有发出任何 create
+   请求。该场景的失效原因由独立 `scopeNotice` 承载（不再复用提交错误，避免被后续
+   `preview()`/提交清空）。
+
+选择器交互使用**重试真实手势**（最多 3 次重新打开并点击选项），与训练工作台滚轮测试同一原则：
+重试动作、不放宽断言；若选择始终无法落地，最终断言仍会失败。断言（标签数、提示文本、按钮
+禁用、`creates` 为空、无 pageerror）均未削弱。截图写入 `test-results/vue-catalog/`（CI
+`frontend` Job artifact）。
 
 **CI**：`training-material-picker.yml` 新增「Model evaluation selection bridge」
 步骤与永久守卫（禁止 `label_sets[0]`、禁止 `if frozen_identities:`、要求执行身份
