@@ -2557,20 +2557,14 @@ def training_material_picker_router(
                 payload['train_labels'] = list(label_sets[0])
                 payload['selection_purpose'] = 'model_evaluation'
                 payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
+                from .model_identity import model_identity
                 identities = []
                 for version_id in evaluation_version_ids:
                     row = versions_by_id[version_id]
-                    digest = str(row.get('model_sha256') or row.get('pretrained_sha256') or '').strip().lower()
-                    if len(digest) != 64:
-                        raise ValueError('model evaluation target version has no weight digest')
-                    identities.append({
-                        'version_id': version_id,
-                        'model_sha256': digest,
-                        'class_digest': __import__('hashlib').sha256(
-                            ','.join(sorted(str(code) for code in
-                                            (frozen_weight_labels(row) or []))).encode()
-                        ).hexdigest(),
-                    })
+                    try:
+                        identities.append(model_identity(row, label_sets[0]))
+                    except ValueError as error:
+                        raise ValueError('model evaluation target identity is incomplete: ' + str(error)) from error
                 payload['evaluation_model_identities'] = sorted(identities, key=lambda row: row['version_id'])
             before = selection_context(data_dir(), project_id, payload, role)
             if 'expected_revisions' in payload:
