@@ -41,4 +41,9 @@ def create_model_evaluation_router(service: Callable[[], ModelEvaluationService]
     def get_model_evaluation(project_id: str, algorithm_id: str, evaluation_id: str):
         return service().get(project_id, algorithm_id, evaluation_id)
 
+    @router.get("/model-evaluations/{evaluation_id}/report")
+    def get_model_evaluation_report(project_id: str, algorithm_id: str, evaluation_id: str):
+        """Full result by Evaluation ID; never "the latest evaluation of a version"."""
+        return service().report(project_id, algorithm_id, evaluation_id)
+
     return router

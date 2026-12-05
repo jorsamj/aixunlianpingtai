@@ -360,3 +360,27 @@ class ModelEvaluationService:
         if record is None or record["algorithm_id"] != algorithm_id:
             raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
         return {"ok": True, **record}
+
+    def report(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
+        """The full frozen result document for one evaluation id.
+
+        This is the read path an independent run needs for sample diagnosis: it is
+        addressed by ``evaluation_id`` (a version may hold many runs) and never
+        falls back to "the latest evaluation of this version".
+        """
+        self.dependencies.authorize_project(project_id)
+        store = self.dependencies.store()
+        record = store.get(project_id, evaluation_id)
+        if record is None or record["algorithm_id"] != algorithm_id:
+            raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
+        document = store.read_evaluation(project_id, evaluation_id) or {}
+        return {
+            "ok": True,
+            "evaluation_id": evaluation_id,
+            "version_id": record["version_id"],
+            "status": record["status"],
+            "historical_independence": record["historical_independence"],
+            "benchmark_scope_id": record["benchmark_scope_id"],
+            "model_sha256": record["model_sha256"],
+            "evaluation": document,
+        }

@@ -229,3 +229,40 @@ def test_the_real_app_serves_the_independent_evaluation_history(client, seeded_p
         f"/api/v65/projects/{project_id}/algorithms/any-algorithm/model-evaluations/meval_absent",
     )
     assert missing.status_code == 404 and missing.json()["code"] == "EVALUATION_NOT_FOUND"
+    missing_report = client.get(
+        f"/api/v65/projects/{project_id}/algorithms/any-algorithm/model-evaluations/meval_absent/report",
+    )
+    assert missing_report.status_code == 404
+    assert missing_report.json()["code"] == "EVALUATION_NOT_FOUND"
+
+
+def test_the_report_read_is_addressed_by_evaluation_id(tmp_path):
+    client, store, _ = _evaluation_client(tmp_path)
+    document = {
+        "schema_version": 1, "evaluation_id": "meval_old", "status": "succeeded",
+        "version_id": "v1", "metrics": {"metrics/mAP50(B)": 0.86},
+        "benchmark_scope": {"scope_id": "s-old", "binding_level": "bundle_verified"},
+    }
+    store.create({
+        "evaluation_id": "meval_old", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k-old", "plan_digest": "d" * 64,
+        "model_sha256": "a" * 64, "benchmark_scope_id": "s-old", "status": "SUCCEEDED",
+        "historical_independence": "verified_independent", "evaluation": document,
+        "created_at": utc_now(),
+    })
+    store.create({
+        "evaluation_id": "meval_new", "batch_id": "b2", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k-new", "plan_digest": "e" * 64,
+        "model_sha256": "a" * 64, "benchmark_scope_id": "s-new", "status": "SUCCEEDED",
+        "evaluation": {**document, "evaluation_id": "meval_new", "metrics": {"metrics/mAP50(B)": 0.81}},
+        "created_at": utc_now(),
+    })
+    read = client.get("/api/v65/projects/p/algorithms/a/model-evaluations/meval_old/report")
+    assert read.status_code == 200
+    body = read.json()
+    # The older run is still readable after a newer run exists on the same version.
+    assert body["evaluation"]["metrics"]["metrics/mAP50(B)"] == pytest.approx(0.86)
+    assert body["benchmark_scope_id"] == "s-old"
+
+    foreign = client.get("/api/v65/projects/q/algorithms/a/model-evaluations/meval_old/report")
+    assert foreign.status_code == 404
