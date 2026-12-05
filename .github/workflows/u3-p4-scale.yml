@@ -208,7 +208,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --disable-pip-version-check \
             fastapi uvicorn python-multipart pillow pyyaml requests \
-            psutil keyring cryptography filelock boto3 oss2 pytest httpx numpy
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx numpy opencv-python-headless
       - name: Run 200k platform baseline
         run: |
           set -o pipefail
@@ -224,3 +224,4 @@ jobs:
             scale-200k-baseline.log
           if-no-files-found: error
           retention-days: 14
+
