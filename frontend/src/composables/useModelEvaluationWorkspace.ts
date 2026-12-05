@@ -27,6 +27,67 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
     name: '', description: '', selectionRef: '', protocol: 'blind_detection_v1',
     operatingConf: 0.25, iouThresholds: '0.5,0.75',
   });
+  /** The frozen selection the existing SEL workbench confirmed, plus its receipt. */
+  const selection = ref<{reference: string; count: number; ids: string[]; summary: Record<string, unknown> | null}>({
+    reference: '', count: 0, ids: [], summary: null,
+  });
+
+  const selectionStorageKey = () => 'model-evaluation-selection:' + JSON.stringify([
+    scope.projectId, scope.algorithmId,
+  ]);
+
+  function restoreSelection() {
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(selectionStorageKey()) || 'null');
+      if (!raw || typeof raw.reference !== 'string') return;
+      selection.value = {
+        reference: raw.reference, count: Number(raw.count) || 0,
+        ids: Array.isArray(raw.ids) ? raw.ids.filter((id: unknown) => typeof id === 'string') : [],
+        summary: raw.summary && typeof raw.summary === 'object' ? raw.summary : null,
+      };
+      form.selectionRef = raw.reference;
+    } catch {
+      // A corrupt draft is ignored; the user simply selects again.
+    }
+  }
+
+  function setSelection(value: {reference?: string; count?: number; ids?: string[];
+                                summary?: Record<string, unknown> | null}) {
+    const reference = typeof value.reference === 'string' ? value.reference : '';
+    selection.value = {
+      reference,
+      count: Number(value.count) || 0,
+      ids: Array.isArray(value.ids) ? value.ids.filter(id => typeof id === 'string') : [],
+      summary: value.summary && typeof value.summary === 'object' ? value.summary : null,
+    };
+    form.selectionRef = reference;
+    eligibility.value = undefined;
+    try {
+      if (reference) {
+        sessionStorage.setItem(selectionStorageKey(), JSON.stringify(selection.value));
+      } else {
+        sessionStorage.removeItem(selectionStorageKey());
+      }
+    } catch {
+      // Storage is a convenience; the server receipt remains the evidence.
+    }
+  }
+
+  function clearSelection() {
+    setSelection({reference: '', count: 0, ids: [], summary: null});
+  }
+
+  /** The SEL identity of this evaluation cohort; never a fabricated training scope. */
+  const pickerIdentity = computed(() => ({
+    algorithm_asset_id: scope.algorithmId,
+    // One frozen cohort serves every selected version, so it is only bound to a
+    // version when exactly one is chosen; otherwise the cohort stays version free.
+    base_version_id: selected.value.length === 1 ? selected.value[0] : '',
+    train_labels: [] as string[],
+    framework: versions.value.find(row => row.id === selected.value[0])?.framework || 'ultralytics',
+    model: '',
+    history_policy: 'new_for_algorithm',
+  }));
 
   const requestId = ref('');
   function newRequestId(): string {
@@ -40,7 +101,7 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
     .split(',').map(value => Number(value.trim())).filter(value => Number.isFinite(value) && value > 0 && value <= 1));
 
   const canPreview = computed(() =>
-    selected.value.length > 0 && /^trainselection_[0-9a-f]{32}$/.test(form.selectionRef.trim()));
+    selected.value.length > 0 && /^trainselection_[0-9a-f]{32}$/.test(selection.value.reference));
 
   const canSubmit = computed(() =>
     canPreview.value && form.name.trim().length > 0 && Boolean(eligibility.value?.final_image_count));
@@ -68,7 +129,7 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
   function preview() {
     eligibility.value = undefined;
     submitError.value = '';
-    const reference = form.selectionRef.trim();
+    const reference = selection.value.reference;
     if (!canPreview.value) return Promise.resolve();
     return reads.run('eligibility', signal => previewEligibility(
       scope.projectId, scope.algorithmId,
@@ -88,7 +149,7 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
       reads.busy.submit = true;
       const result = await createEvaluation(scope.projectId, scope.algorithmId, {
         name: form.name.trim(), description: form.description.trim(),
-        version_ids: selected.value, selection_ref: form.selectionRef.trim(),
+        version_ids: selected.value, selection_ref: selection.value.reference,
         protocol: form.protocol, operating_conf: form.operatingConf,
         iou_thresholds: thresholds.value, request_id: requestId.value,
       });
@@ -104,10 +165,22 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
     }
   }
 
-  watch([() => form.selectionRef, selected], () => { eligibility.value = undefined; });
+  // Any change to the model set, the frozen cohort or the protocol invalidates the
+  // previous qualification: the confirmed range must match what is submitted.
+  // A completed submission keeps its UUID4 for a safe replay of *that* request.
+  // Changing the setup starts a genuinely new evaluation, which needs a new one.
+  watch([() => form.name, () => selection.value.reference, selected], () => {
+    if (!submitted.value) return;
+    submitted.value = undefined;
+    requestId.value = '';
+  });
+
+  watch([() => selection.value.reference, selected, () => form.protocol,
+         () => form.operatingConf, () => form.iouThresholds], () => { eligibility.value = undefined; });
   watch(() => [scope.projectId, scope.algorithmId], () => {
     selected.value = [];
     eligibility.value = undefined;
+    restoreSelection();
     submitted.value = undefined;
     void loadVersions();
     void loadHistory();
@@ -115,6 +188,7 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
 
   return {
     reads, versions, selected, eligibility, history, historyTotal, form, counts,
+    selection, pickerIdentity, setSelection, clearSelection, restoreSelection,
     canPreview, canSubmit, submitted, submitError, thresholds, loadVersions, loadHistory, preview, submit,
   };
 }

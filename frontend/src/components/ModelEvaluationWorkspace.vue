@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted} from 'vue';
+import {computed, onBeforeUnmount, onMounted, ref} from 'vue';
 import {browseError} from '../api/model-browse';
 import {independenceLabel, metricText, runStatusLabel} from '../api/model-evaluation';
 import {useModelEvaluationWorkspace} from '../composables/useModelEvaluationWorkspace';
+import TrainingMaterials from '../app/TrainingMaterials.vue';
 
 const props = defineProps<{projectId:string; algorithmId:string; versionId?:string}>();
 const emit = defineEmits<{close:[]}>();
@@ -12,8 +13,35 @@ onBeforeUnmount(() => controller.abort());
 const workspace = useModelEvaluationWorkspace(props, {signal: controller.signal});
 const {
   reads, versions, selected, eligibility, history, historyTotal, form, counts,
+  selection, pickerIdentity, setSelection, clearSelection,
   canPreview, canSubmit, submitted, submitError, loadVersions, loadHistory, preview, submit,
 } = workspace;
+
+// The SEL workbench is the only way to produce a frozen evaluation cohort.
+const picker = ref(false);
+const pickerDraftScope = JSON.stringify(['model-evaluation', props.projectId, props.algorithmId]);
+const selectionSourceText = computed(() => {
+  const summary = selection.value.summary as Record<string, unknown> | null;
+  const sources = summary?.sources;
+  if (!Array.isArray(sources) || !sources.length) return '';
+  return sources
+    .map(row => (row && typeof row === 'object'
+      ? String((row as Record<string, unknown>).kind || '') : ''))
+    .filter(Boolean)
+    .map(kind => (kind === 'project' ? '项目公共负样本池'
+      : kind === 'algorithm' ? '当前算法负样本池' : '普通素材'))
+    .join(' · ');
+});
+
+function onSelectionConfirmed(value: {reference?: string; count?: number; ids?: string[];
+                                        summary?: Record<string, unknown> | null}) {
+  picker.value = false;
+  if (!value || typeof value.reference !== 'string' || !value.reference) {
+    submitError.value = '本次选择没有生成可用的冻结评测集，请重新选择。';
+    return;
+  }
+  setSelection(value);
+}
 
 onMounted(() => {
   void loadVersions();
@@ -68,15 +96,27 @@ onMounted(() => {
 
       <section class="workspace-card" aria-label="评测数据">
         <header class="card-head"><h3>3. 评测数据</h3>
-          <span class="hint">素材必须来自正式选中集</span></header>
+          <span class="hint">素材来自正式选中集与合法负样本池</span></header>
         <p class="hint">
-          在「训练创建 → 素材选择」中以独立评测（测试集）角色冻结素材后，把生成的冻结引用填入下方。
-          浏览器提交的素材 ID 不作为评测依据，服务端会重新校验资格与历史暴露。
+          通过现有素材选择工作台选择普通素材、项目公共负样本池或当前算法负样本池；
+          跨页选择、排除与冻结由服务端完成，评测资格以服务端核验为准。
         </p>
-        <label class="field"><span>冻结评测集引用</span>
-          <el-input v-model="form.selectionRef" placeholder="trainselection_…" maxlength="128" />
-        </label>
+        <div class="selection-row">
+          <el-button type="primary" plain @click="picker = true">
+            {{ selection.reference ? '重新选择评测素材' : '选择评测素材' }}
+          </el-button>
+          <span v-if="selection.reference" class="selection-summary">
+            已确认 {{ selection.count }} 张
+            <template v-if="selectionSourceText"> · {{ selectionSourceText }}</template>
+          </span>
+          <el-button v-if="selection.reference" link @click="clearSelection">清除评测素材</el-button>
+        </div>
+        <details v-if="selection.reference" class="diagnostics-details">
+          <summary>冻结引用（技术身份）</summary>
+          <p class="mono">{{ selection.reference }}</p>
+        </details>
         <el-button :disabled="!canPreview" :loading="reads.busy.eligibility" @click="preview">检查素材资格</el-button>
+        <p v-if="!selection.reference" class="hint">请先通过素材选择工作台确认评测素材。</p>
         <p v-if="reads.errors.eligibility" role="alert" class="error">{{ browseError(new Error(reads.errors.eligibility)) }}</p>
         <div v-if="counts" class="count-grid">
           <div class="count"><span class="count-value">{{ counts.final_evaluation_set }}</span><span class="count-label">最终可评测</span></div>
@@ -154,6 +194,18 @@ onMounted(() => {
       </section>
     </div>
   </el-drawer>
+  <!-- The existing SEL workbench, reused as-is for the evaluation cohort. -->
+  <el-dialog :model-value="picker" title="选择评测素材" width="90%" top="5vh"
+    :close-on-click-modal="false" append-to-body @close="picker = false">
+    <TrainingMaterials v-if="picker" :key="pickerDraftScope"
+      :project-id="projectId" :draft-scope="pickerDraftScope" :identity="pickerIdentity"
+      role="test" :hide-full-workbench="false" :initial="selection.reference
+        ? {ids: selection.ids, reference: selection.reference, count: selection.count} : undefined"
+      @confirm="onSelectionConfirmed" @cancel="picker = false"/>
+    <template #footer>
+      <span class="hint">在选材工作台内点击确认后，评测范围才会生效。</span>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -180,6 +232,8 @@ onMounted(() => {
 .actions { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
 .hint { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
 .error { margin: 0; font-size: 13px; color: var(--ui-danger); }
-.mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); }
+.mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+.selection-row { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
+.selection-summary { font-size: 13px; color: var(--ui-text); font-weight: var(--ui-weight-label); }
 @media (max-width: 640px) { .count-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
