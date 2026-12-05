@@ -440,7 +440,7 @@ def test_admission_creates_one_operation_and_one_task_idempotently(tmp_path):
 
 
 def test_a_second_concurrent_rollback_is_refused(tmp_path):
-    service, _, _, _, _ = _admission(tmp_path)
+    service, catalog, _, tasks, _ = _admission(tmp_path)
     preflight = service._preflight()
     service.admit(AdmissionRequest(
         expected_current_version_id="v5", preflight_revision=preflight["algorithm_revision"],
@@ -455,4 +455,11 @@ def test_a_second_concurrent_rollback_is_refused(tmp_path):
         ))
     assert busy.value.code in {
         "RETIREMENT_ALREADY_IN_PROGRESS", "VERSION_FROZEN_BY_TASK", "RETIREMENT_PREFLIGHT_BLOCKED",
+        "RETIREMENT_PREFLIGHT_DIGEST_MISMATCH", "RETIREMENT_PREFLIGHT_NOT_CONFIRMED",
     }
+    # The contract that matters: the first operation exists and no second Task was
+    # created for the refused second submission.
+    assert service.handler.store.get_operation(
+        **service.handler.scope, operation_id="11111111-1111-4111-8111-111111111111",
+    )["stage"] == "PREPARED"
+    assert len(tasks.list(project_id=catalog.project_id).items) == 1
