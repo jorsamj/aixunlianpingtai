@@ -96,6 +96,23 @@ jobs:
       (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-freeze]'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: changlian_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MC_TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/changlian_test
+      MC_REQUIRE_POSTGRES: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -107,27 +124,37 @@ jobs:
           python -m pip install --disable-pip-version-check \
             fastapi uvicorn python-multipart pillow pyyaml requests \
             psutil keyring cryptography filelock boto3 oss2 pytest httpx opencv-python-headless numpy "psycopg[binary]"
-      - name: Run 20k/30k full input freeze
+      - name: Run 12 SQLite and 12/20k/30k PostgreSQL full input freezes
         env:
           U3_SCALE_FULL_FREEZE: "1"
           U3_FULL_FREEZE_ARTIFACT: full-freeze-evidence.json
         run: |
           set -o pipefail
-          python -m pytest -q -p no:cacheprovider -s \
+          python -m pytest -q -p no:cacheprovider -s --junitxml=full-freeze-junit.xml \
+            tests/api/test_training_request.py::test_full_input_freeze_12_sqlite_handler_run \
+            tests/api/test_training_request.py::test_full_input_freeze_12_pg_handler_run \
             tests/api/test_training_request.py::test_full_input_freeze_scale_real_handler_run \
             2>&1 | tee training-full-freeze.log
-      - name: Verify full-freeze evidence
+      - name: Reject skipped and verify full-freeze evidence
         run: |
           python - <<'PY'
-          import json, os
+          import json, os, xml.etree.ElementTree as ET
           from pathlib import Path
-          expected = {12, 20000, 30000}
+          report = ET.parse('full-freeze-junit.xml').getroot()
+          suite = report.find('testsuite') if report.tag == 'testsuites' else report
+          tests = int(suite.get('tests', '0'))
+          skipped = int(suite.get('skipped', '0'))
+          failures = int(suite.get('failures', '0')) + int(suite.get('errors', '0'))
+          assert tests == 4, f'expected 12 SQLite + 12/20k/30k PostgreSQL, collected {tests}'
+          assert skipped == 0, f'unexpected skipped full-freeze cases: {skipped}'
+          assert failures == 0, f'full-freeze failures: {failures}'
+          expected = {(12, 'sqlite'), (12, 'postgresql'), (20000, 'postgresql'), (30000, 'postgresql')}
           seen = set()
           for path in sorted(Path('.').glob('full-freeze-evidence-*.json')):
               data = json.loads(path.read_text(encoding='utf-8'))
-              size = int(data['batch_size'])
-              assert size in expected and size not in seen, path
-              seen.add(size)
+              key = (int(data['batch_size']), str(data.get('provider') or ''))
+              assert key in expected and key not in seen, path
+              seen.add(key)
               assert data['sha'] == os.environ['GITHUB_SHA'], path
               assert data['handler_run_status'] == 'SUCCEEDED', path
               assert data['parent_status'] in {'QUEUED','READY'}, path
@@ -137,18 +164,18 @@ jobs:
               assert data['negative_count'] == 2, path
               assert data['excluded_count'] == 1, path
               assert data.get('duplicate_review_present') is True, path
-              assert data['original_candidate_count'] == size + 1, path
-              assert data['total_material_count'] == size + 3, path
-              assert data['requested_train_pool_count'] == size, path
-              assert data['selected_train_count'] == size, path
-              assert data['train_count'] + data['validation_count'] == size, path
+              assert data['original_candidate_count'] == key[0] + 1, path
+              assert data['total_material_count'] == key[0] + 3, path
+              assert data['requested_train_pool_count'] == key[0], path
+              assert data['selected_train_count'] == key[0], path
+              assert data['train_count'] + data['validation_count'] == key[0], path
               assert isinstance(data.get('excluded_digest'), str) and len(data['excluded_digest']) == 64 and all(ch in '0123456789abcdef' for ch in data['excluded_digest']), path
-              for key in ('train_digest','validation_digest','test_digest','input_freeze_ref','input_freeze_id','frozen_digest'):
-                  assert data.get(key), (path, key)
+              for field in ('train_digest','validation_digest','test_digest','input_freeze_ref','input_freeze_id','frozen_digest'):
+                  assert data.get(field), (path, field)
           assert seen == expected, f'missing evidence: {expected - seen}'
+          assert (12, 'sqlite') in seen and (12, 'postgresql') in seen
           print('FULL_FREEZE_EVIDENCE_OK', sorted(seen))
           PY
-
       - name: Upload full-freeze evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -156,9 +183,44 @@ jobs:
           name: training-full-freeze-evidence
           path: |
             training-full-freeze.log
+            full-freeze-junit.xml
             full-freeze-evidence-*.json
           if-no-files-found: error
           retention-days: 14
 
-
-
+  scale-200k-baseline:
+    if: >-
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[scale-200k]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      RUN_SCALE_PERF: "1"
+      SCALE_MATERIALS: "200000"
+      SCALE_GT: "40000"
+      SCALE_PERF_REPORT: scale-200k-results.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install 200k baseline dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx numpy
+      - name: Run 200k platform baseline
+        run: |
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -s tests/performance/test_scale_200k_baseline.py \
+            2>&1 | tee scale-200k-baseline.log
+      - name: Preserve 200k baseline evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scale-200k-baseline-results
+          path: |
+            scale-200k-results.json
+            scale-200k-baseline.log
+          if-no-files-found: error
+          retention-days: 14

@@ -2670,6 +2670,7 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     digest = lambda values: hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
     evidence = {
         'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
+        'provider': 'postgresql' if use_pg else 'sqlite',
         'batch_size': batch_size, 'total_material_count': len(rows), 'requested_train_pool_count': len(pool_ids),
         'gt_count': len(rows), 'negative_count': len(negative_ids),
         'original_candidate_count': len(review['original_train_image_ids']), 'duplicate_review_present': True,
@@ -2686,7 +2687,7 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     artifact_path = os.environ.get('U3_FULL_FREEZE_ARTIFACT')
     if artifact_path:
         base = Path(artifact_path)
-        target = base.with_name(f'{base.stem}-{batch_size}{base.suffix}')
+        target = base.with_name(f'{base.stem}-{batch_size}-{'postgresql' if use_pg else 'sqlite'}{base.suffix}')
         with open(target, 'w', encoding='utf-8') as stream:
             json.dump(evidence, stream, ensure_ascii=False, sort_keys=True)
 
@@ -3544,4 +3545,5 @@ def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
     assert record.status.value != 'SUCCEEDED'
     assert ('content hash' in str(record.error or '').lower()
             or 'CONTENT_HASH' in str(record.error or '')), record.error
+
 
