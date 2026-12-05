@@ -149,6 +149,10 @@ class ModelEvaluationHandler:
         record = store.get(task.project_id, evaluation_id)
         if record is None:
             raise ValueError("评测运行记录不存在")
+        if context.cancel_requested():
+            # Do not materialize a cohort or load a model for work already cancelled.
+            store.finish(evaluation_id, status="CANCELLED", error="评测在开始前被取消")
+            return TaskStatus.CANCELLED, None
         store.start(evaluation_id)
         try:
             root = context.artifacts.artifact_path(task.task_id, "work")

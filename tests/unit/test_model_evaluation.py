@@ -30,6 +30,7 @@ from platform_core.model_evaluation_tasks import ModelEvaluationHandler, open_st
 from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRepository, TaskStatus
 from platform_core.task_runtime.models import utc_now
 from platform_core.training_selection_reference import freeze_selection
+from platform_core.training_evaluation import build_evaluation_truth
 
 
 # ------------------------------------------------------------------ fixtures
@@ -436,3 +437,98 @@ def test_an_unsupported_framework_is_refused_before_any_plan(tmp_path):
         service.create("p", "a", payload, operator="tester")
     assert refused.value.code == "EVALUATION_VERSION_NOT_ELIGIBLE"
     assert not tasks.list(project_id="p").items
+
+
+# ------------------------------------------------- red lines on ranking/identity
+def _truth(*, independence: str, protocol_conf: float = 0.25) -> dict:
+    scope = {
+        "schema_version": 1, "scope_id": "1" * 64, "test_image_count": 2,
+        "content_digest": "2" * 64, "ground_truth_digest": "3" * 64,
+        "label_schema_digest": "4" * 64, "binding_level": "bundle_verified",
+        "evaluation_input_digest": "5" * 64, "training_input_policy": "evaluation_frozen_v1",
+    }
+    return build_evaluation_truth(
+        {"status": "succeeded", "metrics": {"metrics/mAP50(B)": 0.8}, "image_count": 2,
+         "per_class": [{"class_id": 0, "label": "smoke", "evaluation_status": "evaluated",
+                        "precision": 0.9, "recall": 0.9, "map50": 0.8, "map50_95": 0.7,
+                        "true_positive": 2, "false_positive": 0, "false_negative": 0,
+                        "ground_truth_count": 2, "prediction_count": 2}],
+         "class_coverage": {"schema_version": 1, "source": "declared_model_names", "total_classes": 1,
+                            "scored_class_ids": [0], "class_ids_without_test_ground_truth": [],
+                            "macro_average_class_count": 1},
+         "protocol": {"mode": "blind_image_only_inference_then_hidden_ground_truth_scoring",
+                      "operating_conf": protocol_conf, "iou_thresholds": [0.5]}},
+        task_id="task-1", model_sha256="a" * 64, benchmark_scope=scope,
+        historical_independence=independence,
+    )
+
+
+def test_an_unverified_independence_run_cannot_join_strict_ranking():
+    from platform_core.training_evaluation import evaluation_strict_rank_evidence
+
+    assumed = {"evaluation_id": "meval_assumed", **_truth(independence="assumed_unseen")}
+    verified = {"evaluation_id": "meval_verified", **_truth(independence="verified_independent")}
+    assumed_rank = evaluation_strict_rank_evidence(assumed)
+    verified_rank = evaluation_strict_rank_evidence(verified)
+    assert assumed_rank["strict_rank_eligible"] is False
+    assert "benchmark_historical_independence_unverified" in assumed_rank["reasons"]
+    assert verified_rank["strict_rank_eligible"] is True
+    # The protocol is part of the ranking key: different operating parameters never
+    # share one ranking identity.
+    other_protocol = {"evaluation_id": "meval_other", **_truth(independence="verified_independent",
+                                                             protocol_conf=0.5)}
+    assert evaluation_strict_rank_evidence(other_protocol)["key"] != verified_rank["key"]
+
+
+def test_a_changed_weight_digest_is_a_new_run_identity():
+    from platform_core.model_evaluation import plan_evaluation_identity
+
+    plan = {"plan_digest": "p" * 64, "protocol": {"operating_conf": 0.25}, "historical_independence": "verified_independent",
+            "benchmark_scope": {"scope_id": "s" * 64}}
+    first = plan_evaluation_identity(plan, {"version_id": "v1", "model_sha256": "a" * 64})
+    same = plan_evaluation_identity(plan, {"version_id": "v1", "model_sha256": "a" * 64})
+    changed = plan_evaluation_identity(plan, {"version_id": "v1", "model_sha256": "b" * 64})
+    assert first["evaluation_key"] == same["evaluation_key"]
+    assert changed["evaluation_key"] != first["evaluation_key"]
+
+
+def test_a_cancelled_run_is_recorded_as_cancelled_not_as_success(tmp_path):
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    plan = freeze_plan(
+        project_id="p", algorithm={"id": "a", "name": "A"},
+        versions=[{"id": "v1", "framework": "ultralytics", "model_sha256": "a" * 64,
+                   "stored_path": "/models/v1.pt"}],
+        selection_ref="trainselection_" + "0" * 32, evaluation_name="x", description="",
+        params=normalize_params("blind_detection_v1", 0.25, [0.5]),
+        qualification=_qualification(materials, annotations, FakeUsage({}), ["m1"]),
+        annotations=annotations, materials=materials, created_at=utc_now(),
+    )
+    write_plan(tmp_path, plan)
+
+    class Task:
+        task_id = "modeleval-meval_cancel"
+        project_id = "p"
+        kind = TaskKind.MODEL_EVALUATION
+        resource_key = "model.evaluation"
+        payload_ref = "payload.json"
+        attempt = 1
+
+    payload = {"evaluation_id": "meval_cancel", "plan_digest": plan["plan_digest"], "version_id": "v1"}
+    store = open_store(tmp_path)
+    store.create({
+        "evaluation_id": "meval_cancel", "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": "k1", "plan_digest": plan["plan_digest"],
+        "model_sha256": "a" * 64, "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+        "status": "QUEUED", "created_at": utc_now(),
+    })
+    artifacts = FakeArtifacts(tmp_path / "artifacts", payload)
+    context = FakeContext(Task(), artifacts, payload)
+    context.cancel_requested = lambda: True
+    handler = ModelEvaluationHandler(tmp_path, materialize=lambda _row: None,
+                                     predictor=lambda _p: (lambda _i: []))
+    status, ref = handler.run(context)
+    assert status is TaskStatus.CANCELLED and ref is None
+    assert store.get("p", "meval_cancel")["status"] == "CANCELLED"
+    assert store.get("p", "meval_cancel")["metrics"] == {}
