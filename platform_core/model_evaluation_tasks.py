@@ -51,12 +51,43 @@ class ModelEvaluationHandler:
         predictor: Callable[[str], Callable[[Path], Sequence[Mapping[str, Any]]]] | None = None,
         evaluator: Callable[..., Mapping[str, Any]] | None = None,
         repository: Callable[[str], Any] | None = None,
+        usage=None,
     ):
         self.data_dir = Path(data_dir).resolve()
         self._materialize = materialize
         self._predictor = predictor
         self._evaluator = evaluator or evaluate_blind_detection
         self._repository = repository
+        self._usage = usage
+
+    def _usage_owner(self):
+        if self._usage is not None:
+            return self._usage
+        from .training_material_usage import TrainingMaterialUsage
+
+        return TrainingMaterialUsage(self.data_dir / "task_runtime" / "tasks.sqlite3")
+
+    def _assert_still_qualified(self, plan: Mapping[str, Any], project_id: str) -> None:
+        """Re-check history eligibility right before the real evaluation runs.
+
+        A training run admitted after the evaluation was frozen may have exposed the
+        same material to this algorithm; scoring it anyway would publish an
+        evaluation that the permanent anti-leakage rule forbids.
+        """
+        images = list(plan.get("images") or [])
+        rows = [{"id": str(row["image_id"]), "content_sha256": str(row["content_sha256"])}
+                for row in images]
+        usage = self._usage_owner()
+        current = usage.query_filter(
+            project_id, str(plan.get("algorithm_id") or ""), rows, role="test",
+        )
+        by_id = current.get("by_image_id") or {}
+        exposed = [str(row["image_id"]) for row in images
+                   if (by_id.get(str(row["image_id"])) or {}).get("excluded")]
+        if exposed:
+            raise ValueError(
+                "评测素材在冻结后已被该算法训练暴露，不能出具正式评测：" + ",".join(exposed[:5])
+            )
 
     # -- collaborators ----------------------------------------------------
     def _materializer(self, project_id: str):
@@ -74,15 +105,23 @@ class ModelEvaluationHandler:
         )
         return storage.materialize
 
-    def _predict_for(self, model_path: str):
+    def _predict_for(self, model_path: str, *, guard: Callable[[], None] | None = None):
         if self._predictor is not None:
             return self._predictor(model_path)
+        import os
+
         from ultralytics import YOLO
 
+        # Never take a production training GPU implicitly: CPU is the default and a
+        # device must be chosen explicitly by the deployment.
+        device = str(os.environ.get("MC_MODEL_EVALUATION_DEVICE") or "cpu").strip() or "cpu"
         model = YOLO(model_path)
 
         def predict(image_path: Path) -> Sequence[Mapping[str, Any]]:
-            results = model.predict(source=str(image_path), conf=0.001, iou=0.7, verbose=False)
+            if guard is not None:
+                guard()
+            results = model.predict(source=str(image_path), conf=0.001, iou=0.7,
+                                    device=device, verbose=False)
             result = results[0] if results else None
             rows: list[dict[str, Any]] = []
             boxes = getattr(result, "boxes", None)
@@ -266,9 +305,19 @@ class ModelEvaluationHandler:
             model_path = self._verify_model(version, plan, task.project_id, root)
             if context.cancel_requested():
                 raise InterruptedError("model evaluation cancelled")
+            # Eligibility is re-checked against the authority right before the real
+            # inference; the exposure is then registered through the same owner, so it
+            # survives cancellation, failure and task deletion.
+            self._assert_still_qualified(plan, task.project_id)
+            self._usage_owner().record_execution(task.task_id, first_batch=True)
             context.heartbeat(progress=70, stage="evaluating", current_item="加载模型并执行盲测")
             names = {int(row["class_id"]): str(row["code"]) for row in class_identity.get("labels") or []}
-            predict = self._predict_for(str(model_path))
+            predict = self._predict_for(
+                str(model_path),
+                # Per-image cancellation: a cancelled run must not publish a result.
+                guard=lambda: (_ for _ in ()).throw(InterruptedError("model evaluation cancelled"))
+                if context.cancel_requested() else None,
+            )
             result = dict(self._evaluator(
                 images_dir, truth_dir, predict, names=names,
                 operating_conf=float((plan.get("protocol") or {}).get("operating_conf") or 0.25),

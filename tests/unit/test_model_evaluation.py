@@ -62,6 +62,17 @@ class FakeUsage:
     def __init__(self, by_image_id, *, coverage="complete"):
         self.by_image_id = by_image_id
         self.coverage = coverage
+        self.selected = []
+        self.executed = []
+        self.conflict = None
+
+    def record_selected(self, project_id, algorithm_id, task_id, snapshot, **kwargs):
+        if self.conflict:
+            raise ValueError(self.conflict)
+        self.selected.append({"task_id": task_id, "snapshot": snapshot, **kwargs})
+
+    def record_execution(self, task_id, **kwargs):
+        self.executed.append({"task_id": task_id, **kwargs})
 
     def query_filter(self, project_id, algorithm_id, rows, *, role="test", **kwargs):
         base = {"excluded": False, "state": "unused", "history_scope_complete": True,
@@ -350,7 +361,7 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
             return [{"class_id": 0, "confidence": 0.9, "box": [4.0, 3.0, 14.0, 11.0]}]
         return predict
 
-    handler = ModelEvaluationHandler(tmp_path, materialize=materialize, predictor=predictor)
+    handler = ModelEvaluationHandler(tmp_path, materialize=materialize, predictor=predictor, usage=FakeUsage({}))
     status, ref = handler.run(FakeContext(Task(), artifacts, payload))
     assert status is TaskStatus.SUCCEEDED and ref == "evaluation.json"
     record = store.get("p", "meval_1")
@@ -407,7 +418,7 @@ def test_a_changed_source_aborts_the_run_instead_of_scoring_it(tmp_path):
         return Resolved()
 
     handler = ModelEvaluationHandler(tmp_path, materialize=materialize,
-                                     predictor=lambda _p: (lambda _i: []))
+                                     predictor=lambda _p: (lambda _i: []), usage=FakeUsage({}))
     with pytest.raises(ValueError, match="冻结后发生变化"):
         handler.run(FakeContext(Task(), artifacts, payload))
     assert store.get("p", "meval_1")["status"] == "FAILED"
@@ -643,7 +654,7 @@ def test_a_cancelled_run_is_recorded_as_cancelled_not_as_success(tmp_path):
     context = FakeContext(Task(), artifacts, payload)
     context.cancel_requested = lambda: True
     handler = ModelEvaluationHandler(tmp_path, materialize=lambda _row: None,
-                                     predictor=lambda _p: (lambda _i: []))
+                                     predictor=lambda _p: (lambda _i: []), usage=FakeUsage({}))
     status, ref = handler.run(context)
     assert status is TaskStatus.CANCELLED and ref is None
     assert store.get("p", "meval_cancel")["status"] == "CANCELLED"
@@ -775,6 +786,63 @@ def test_the_frozen_training_label_binding_is_preferred_and_must_agree(tmp_path)
     assert conflict.value.code == "EVALUATION_CLASS_IDENTITY_CONFLICT"
 
 
+# ------------------------------------------------- lifetime exposure (FIX-04)
+def test_admission_refuses_a_material_role_conflict(tmp_path):
+    from types import SimpleNamespace
+    from platform_core.errors import PlatformError
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    selection = freeze_selection(tmp_path, context, ["m1"], request_id=str(uuid.uuid4()))
+    usage = FakeUsage({})
+    usage.conflict = "role already claimed by an active training run"
+    service, tasks, store = _evaluation_service(
+        tmp_path, materials=materials, annotations=annotations,
+        algorithm={"id": "a", "name": "A", "current_version_id": "v1", "versions": [
+            {"id": "v1", "framework": "ultralytics", "model_sha256": "b" * 64,
+             "stored_path": "/models/v1.pt"}]},
+        selection_ref=selection["selection_ref"],
+    )
+    service.dependencies = type(service.dependencies)(**{
+        **service.dependencies.__dict__, "usage_index": lambda: usage,
+    })
+    payload = SimpleNamespace(
+        name="x", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
+        protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5], request_id="",
+    )
+    with pytest.raises(PlatformError) as conflict:
+        service.create("p", "a", payload, operator="tester")
+    assert conflict.value.code == "EVALUATION_ROLE_CONFLICT"
+    assert store.list("p")["total"] == 0
+
+
+def test_the_run_registers_real_exposure_before_inference(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    usage = FakeUsage({})
+    handler, context, store = _run_fixture(tmp_path, plan)
+    handler._usage = usage
+    assert handler.run(context)[0] is TaskStatus.SUCCEEDED
+    assert usage.executed and usage.executed[0]["task_id"] == context.task.task_id
+    assert usage.executed[0]["first_batch"] is True
+
+
+def test_material_exposed_after_freezing_blocks_a_formal_result(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    usage = FakeUsage({})
+    handler, context, store = _run_fixture(tmp_path, plan)
+    handler._usage = usage
+    # The same material became training-exposed after the plan was frozen.
+    usage.by_image_id = {"m1": {"excluded": True, "state": "used", "history_scope_complete": True}}
+    with pytest.raises(ValueError, match="已被该算法训练暴露"):
+        handler.run(context)
+    assert store.get("p", "meval_w")["status"] == "FAILED"
+    assert usage.executed == [], "no exposure may be registered when the run is refused"
+
+
 def test_a_single_class_cohort_still_scores_correctly(tmp_path):
     plan = _freeze(
         tmp_path,
@@ -813,6 +881,7 @@ def test_a_single_class_cohort_still_scores_correctly(tmp_path):
         tmp_path, materialize=materialize,
         predictor=lambda _p: (lambda _i: [{"class_id": 0, "confidence": 0.9,
                                            "box": [4.0, 3.0, 14.0, 11.0]}]),
+        usage=FakeUsage({}),
     )
     status, _ref = handler.run(FakeContext(Task(), artifacts, payload))
     assert status is TaskStatus.SUCCEEDED
@@ -851,6 +920,7 @@ def _run_fixture(tmp_path, plan, *, evaluation_id="meval_w"):
         tmp_path, materialize=materialize,
         predictor=lambda _p: (lambda _i: [{"class_id": 0, "confidence": 0.9,
                                            "box": [4.0, 3.0, 14.0, 11.0]}]),
+        usage=FakeUsage({}),
     )
     return handler, FakeContext(Task(), FakeArtifacts(tmp_path / "artifacts", payload), payload), store
 

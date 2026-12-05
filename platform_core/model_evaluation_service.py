@@ -224,6 +224,31 @@ class ModelEvaluationService:
             raise _conflict("EVALUATION_MODEL_CLASSES_MISSING", "模型没有可用的类别身份", version_id)
         return labels_by_version
 
+    def _reserve_evaluation_role(self, plan: Mapping[str, Any], project_id: str,
+                                 algorithm_id: str, task_id: str) -> None:
+        """Claim the frozen cohort as a `test` role through the existing usage owner.
+
+        This is the same role-reservation contract training uses, so an active
+        training claim on the same material and an independent evaluation cannot
+        silently coexist. Evidence is registered later, when inference really starts.
+        """
+        images = [{
+            "image_id": str(row["image_id"]), "role": "test",
+            "content_sha256": str(row["content_sha256"]),
+            "annotation_hash": str(row["annotation_hash"]),
+        } for row in plan.get("images") or []]
+        snapshot = {"snapshot_id": "evaluation_" + str(plan.get("plan_digest") or "")[:24],
+                    "images": images}
+        try:
+            self.dependencies.usage_index().record_selected(
+                project_id, algorithm_id, task_id, snapshot, enforce_isolation=True,
+            )
+        except ValueError as error:
+            raise _conflict(
+                "EVALUATION_ROLE_CONFLICT", "评测素材与活动的训练角色冲突",
+                str(error)[:300], "请等待相关训练结束，或改用未被训练占用的评测素材。",
+            ) from error
+
     def _qualification(self, project_id: str, algorithm_id: str, reference: str) -> dict[str, Any]:
         image_ids = self._frozen_selection(project_id, algorithm_id, reference)
         if not image_ids:
@@ -380,6 +405,10 @@ class ModelEvaluationService:
             evaluation_id = "meval_" + hashlib.sha256(
                 json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
             ).hexdigest()[:32]
+            task_id = "modeleval-" + evaluation_id
+            # Claim the role *before* any durable run row exists, so a refused
+            # reservation cannot leave a half-committed evaluation behind.
+            self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
             record = store.create({
                 "evaluation_id": evaluation_id,
                 "batch_id": batch_id,
@@ -397,7 +426,6 @@ class ModelEvaluationService:
                 "benchmark_scope": plan["benchmark_scope"],
                 "created_at": now,
             })
-            task_id = "modeleval-" + evaluation_id
             task = self._ensure_task(
                 repository, artifacts, task_id=task_id, project_id=project_id,
                 intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
@@ -433,7 +461,10 @@ class ModelEvaluationService:
         payload = artifacts.prepare_payload_publication(identity, dict(intent))
         return repository.create(
             TaskRecord.new(task_id, project_id, TaskKind.MODEL_EVALUATION,
-                           payload.version.payload_ref, RESOURCE_KEY),
+                           payload.version.payload_ref, RESOURCE_KEY,
+                           # Only a worker that registered the evaluation runtime may
+                           # claim this Task; a GPU-only training worker must not.
+                           required_capabilities=("evaluation.runtime",)),
             artifacts=artifacts,
         )
 
