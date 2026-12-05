@@ -1,0 +1,195 @@
+/** Independent model evaluation read/write client. */
+import {request} from '../app/http';
+
+export type EvaluationVersionOption = {
+  id: string;
+  version_name?: string;
+  framework?: string;
+  training_status?: string;
+  model_sha256?: string;
+  current?: boolean;
+};
+
+export type EvaluationCounts = {
+  selected: number; unique: number; legal_positive: number; legal_negative: number;
+  excluded_historical_exposure: number; excluded_unqualified: number;
+  assumed_unseen: number; final_evaluation_set: number;
+};
+
+export type EvaluationEligibility = {
+  ok: boolean;
+  algorithm_id: string;
+  versions: {version_id: string; version_name: string}[];
+  counts: EvaluationCounts;
+  historical_independence: string;
+  history_coverage: string;
+  final_image_count: number;
+  blocked: boolean;
+};
+
+export type EvaluationRun = {
+  evaluation_id: string;
+  batch_id: string;
+  version_id: string;
+  task_id: string;
+  evaluation_name: string;
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
+  model_sha256: string;
+  benchmark_scope_id: string;
+  historical_independence: string;
+  protocol: Record<string, unknown>;
+  metrics: Record<string, number>;
+  per_class: {class_id: number; label: string; map50?: number | null; evaluation_status?: string}[];
+  error: string;
+  created_at: string;
+  finished_at: string;
+  /** Task authority projection; when the Task ends first this wins. */
+  task_status?: string;
+  effective_status?: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
+};
+
+export type EvaluationRunPage = {
+  ok: boolean;
+  total: number;
+  has_next: boolean;
+  items: EvaluationRun[];
+};
+
+export type EvaluationCreateResult = {
+  ok: boolean;
+  batch_id: string;
+  plan_digest: string;
+  benchmark_scope_id: string;
+  historical_independence: string;
+  image_count: number;
+  evaluations: {evaluation_id: string; version_id: string; task_id: string; status: string}[];
+  idempotent?: boolean;
+};
+
+const base = (projectId: string, algorithmId: string) =>
+  '/api/v65/projects/' + encodeURIComponent(projectId) + '/algorithms/' +
+  encodeURIComponent(algorithmId) + '/model-evaluations';
+
+export function previewEligibility(
+  projectId: string, algorithmId: string,
+  body: {version_ids: string[]; selection_ref: string}, signal?: AbortSignal,
+): Promise<EvaluationEligibility> {
+  return request<EvaluationEligibility>(base(projectId, algorithmId) + '/eligibility-preview', {
+    method: 'POST', body: JSON.stringify(body), signal,
+  });
+}
+
+export function createEvaluation(
+  projectId: string, algorithmId: string,
+  body: {
+    name: string; description: string; version_ids: string[]; selection_ref: string;
+    protocol: string; operating_conf: number; iou_thresholds: number[]; request_id: string;
+  },
+): Promise<EvaluationCreateResult> {
+  return request<EvaluationCreateResult>(base(projectId, algorithmId), {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+export function listEvaluations(
+  projectId: string, algorithmId: string,
+  query: {versionId?: string; offset?: number; limit?: number}, signal?: AbortSignal,
+): Promise<EvaluationRunPage> {
+  const params = new URLSearchParams();
+  if (query.versionId) params.set('version_id', query.versionId);
+  params.set('offset', String(query.offset ?? 0));
+  params.set('limit', String(query.limit ?? 10));
+  return request<EvaluationRunPage>(base(projectId, algorithmId) + '?' + params, {signal});
+}
+
+export const independenceLabel = (value: string): string =>
+  value === 'verified_independent' ? '已验证独立'
+    : value === 'assumed_unseen' ? '历史未证实（不计入严格排名）'
+      : value === 'known_exposed' ? '已确认暴露'
+        : '可信度未知';
+
+export const runStatusLabel = (status: string): {text: string; tone: 'info' | 'success' | 'warning' | 'danger'} => {
+  switch (status) {
+    case 'QUEUED': return {text: '排队中', tone: 'info'};
+    case 'RUNNING': return {text: '评测中', tone: 'info'};
+    case 'SUCCEEDED': return {text: '已完成', tone: 'success'};
+    case 'FAILED': return {text: '评测失败', tone: 'danger'};
+    case 'CANCELLED': return {text: '已取消', tone: 'warning'};
+    default: return {text: status || '状态未知', tone: 'warning'};
+  }
+};
+
+/** Only a recorded, succeeding run with a metric may show a number. */
+export const metricText = (metrics: Record<string, number>, key: string): string => {
+  const value = metrics?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(4) : '尚未生成';
+};
+
+export type EvaluationReport = {
+  ok: boolean;
+  evaluation_id: string;
+  version_id: string;
+  status: string;
+  historical_independence: string;
+  benchmark_scope_id: string;
+  model_sha256: string;
+  evaluation: {
+    status?: string;
+    image_count?: number;
+    metrics?: Record<string, number>;
+    per_class?: {class_id: number; label?: string; evaluation_status?: string;
+      precision?: number | null; recall?: number | null; map50?: number | null;
+      map50_95?: number | null; ground_truth_count?: number; prediction_count?: number;
+      true_positive?: number; false_positive?: number; false_negative?: number}[];
+    error_samples?: {image?: string; image_id?: string; fp_count?: number; fn_count?: number;
+      pred_boxes?: {class_id: number; label?: string; box: number[]; confidence?: number}[];
+      gt_boxes?: {class_id: number; label?: string; box: number[]}[]}[];
+    protocol?: Record<string, unknown>;
+    benchmark_scope?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+};
+
+export type EvaluationComparison = {
+  ok: boolean;
+  evaluations: {evaluation_id: string; version_id: string; status: string;
+    benchmark_scope_id: string; historical_independence: string; model_sha256: string;
+    metrics: Record<string, number>;
+    strict_rank: {strict_rank_eligible: boolean; reasons: string[]; key?: string | null}}[];
+  comparisons: {source_evaluation_id: string; target_evaluation_id: string;
+    comparable: boolean; reasons: string[]; metrics: Record<string, unknown>}[];
+  strict_rank_eligible: boolean;
+  non_comparable_reasons: string[];
+};
+
+export function readEvaluationReport(
+  projectId: string, algorithmId: string, evaluationId: string, signal?: AbortSignal,
+): Promise<EvaluationReport> {
+  return request<EvaluationReport>(base(projectId, algorithmId) + '/' +
+    encodeURIComponent(evaluationId) + '/report', {signal});
+}
+
+export function compareEvaluations(
+  projectId: string, algorithmId: string, evaluationIds: string[], signal?: AbortSignal,
+): Promise<EvaluationComparison> {
+  const params = new URLSearchParams({evaluation_ids: evaluationIds.join(',')});
+  return request<EvaluationComparison>(
+    base(projectId, algorithmId) + '-compare?' + params, {signal},
+  );
+}
+
+/** Business wording for a strict-comparability rejection reason. */
+export const comparabilityReason = (reason: string): string => {
+  switch (reason) {
+    case 'benchmark_evidence_missing': return '缺少冻结基准证据';
+    case 'benchmark_input_binding_missing': return '冻结输入未完成绑定核验';
+    case 'benchmark_historical_independence_unverified': return '历史独立性未获证明';
+    case 'evaluation_protocol_missing': return '缺少评测协议身份';
+    case 'class_identity_ambiguous': return '类别身份歧义或缺失';
+    case 'evaluation_missing': return '评测记录不完整或未成功';
+    case 'benchmark_mismatch': return '不同冻结评测集，不能直接比较';
+    case 'ground_truth_mismatch': return '正式 GT 不一致';
+    case 'protocol_mismatch': return '评测协议不一致';
+    default: return reason || '不可比原因未提供';
+  }
+};

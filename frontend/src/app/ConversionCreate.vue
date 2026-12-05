@@ -1,0 +1,487 @@
+<script setup lang="ts">
+import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {ElDialog} from 'element-plus';
+import {Connection, Document, Setting, CircleCheck, TopRight} from '@element-plus/icons-vue';
+import {useRoute,useRouter} from 'vue-router';
+import {legacyUrl} from './navigation';
+import {useReadScope} from '../composables/useReadScope';
+import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import {browseError} from '../api/model-browse';
+import {createConversionJob,findConversionByRequest,loadConversionCatalog,loadConversionResources,loadConversionSources,newConversionRequestId,resolveConversion} from '../api/conversion-jobs';
+import type {ConversionCatalog,ConversionContractResult,ConversionJobRequest,ConversionSource,DeployResource} from '../types/conversion-job';
+const props=defineProps<{projectId:string;embedded?:boolean;visible?:boolean;sourceAlgorithm?:string;sourceVersion?:string}>();
+const emit=defineEmits<{close:[]}>();
+const projectId=props.projectId,route=useRoute(),router=useRouter(),controller=new AbortController();
+const reads=useReadScope(controller);
+const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
+const sourceId=ref(''),targetId=ref('onnx'),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
+const precisionEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
+const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),contractSignature=ref(''),resolving=ref(false);
+const submitting=ref(false),error=ref(''),notice=ref('');
+let contractController:AbortController|null=null,contractTimer:number|undefined,contractTicket=0;
+let mutationController:AbortController|null=null;
+const pendingKey=`native-conversion-pending:${projectId}`;
+interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number}
+const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false);
+const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
+const algorithmId=props.sourceAlgorithm||query('algorithm'),versionId=props.sourceVersion||query('version');
+const legacy=legacyUrl(projectId,'算法列表',algorithmId,versionId,'conversion');
+onBeforeUnmount(()=>{
+  contractController?.abort();
+  mutationController?.abort();
+  window.clearTimeout(contractTimer);
+  controller.abort();
+});
+function readPending():PendingConversion|null{
+  try{
+    const value=JSON.parse(sessionStorage.getItem(pendingKey)||'null') as PendingConversion|null;
+    return value?.requestId&&value?.payload?.request_id===value.requestId?value:null;
+  }catch{return null}
+}
+function savePending(body:ConversionJobRequest){pending.value={requestId:String(body.request_id),payload:body,createdAt:Date.now()};try{sessionStorage.setItem(pendingKey,JSON.stringify(pending.value))}catch{/* private mode keeps the in-memory guard */}}
+function clearPending(){pending.value=null;try{sessionStorage.removeItem(pendingKey)}catch{/* nothing to clear */}}
+const vendor=computed(()=>catalog.value?.vendors.find(row=>row.id===vendorId.value));
+const template=computed(()=>catalog.value?.templates.find(row=>row.id===vendor.value?.template_id));
+const target=computed(()=>targetId.value);
+// The target format is chosen first; vendor/chip only apply to silicon formats.
+// ONNX and Paddle Inference come from the built-in export environments.
+const targetOptions=computed(()=>{
+  const rows=[
+    {value:'onnx',label:'ONNX（通用中间格式）'},
+    {value:'paddle_inference',label:'Paddle Inference'},
+    {value:'tensorrt',label:'TensorRT Engine'},
+  ];
+  for(const item of catalog.value?.templates||[]){
+    if(!item.implemented||!item.adapter)continue;
+    if(rows.some(row=>row.value===item.adapter))continue;
+    rows.push({value:item.adapter,label:item.name});
+  }
+  return rows;
+});
+const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
+const sourceLoading=computed(()=>reads.busy.sources===true);
+const dialogProps=computed(()=>props.embedded?{
+  modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',
+  width:'min(960px, calc(100vw - 48px))',alignCenter:true,appendToBody:true,closeOnClickModal:false,
+  closeOnPressEscape:!submitting.value,showClose:!submitting.value,
+}:{class:'conversion-workspace'});
+const catalogIncomplete=computed(()=>!!target.value&&requiresSilicon.value&&(!catalog.value?.vendors?.length||!catalog.value?.chips?.length));
+const historicalSource=computed(()=>source.value?.source_origin==='changlian_pretrained');
+const resource=computed(()=>resources.value.find(row=>row.id===resourceId.value));
+const chip=computed(()=>catalog.value?.chips.find(row=>row.id===chipId.value));
+// Only catalog-templated silicon formats need a vendor + chip + SDK resource.
+const VENDOR_TARGETS=new Set(['rockchip','sophon','ascend']);
+const requiresSilicon=computed(()=>VENDOR_TARGETS.has(String(target.value||'')));
+const chipCapability=computed(()=>chipId.value?catalog.value?.chip_capabilities?.[chipId.value]:undefined);
+const advancedFields=computed(()=>template.value?.advanced_fields||[]);
+const vendorOptions=computed(()=>{
+  const adapter=String(target.value||'');
+  return (catalog.value?.vendors||[]).filter(row=>{
+    if(row.enabled===false)return false;
+    const item=catalog.value?.templates.find(template=>template.id===row.template_id);
+    return !adapter||item?.adapter===adapter;
+  });
+});
+const chipOptions=computed(()=>(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value));
+const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((row.targets||[]).includes(target.value)||String(row.kind||'')===target.value)));
+const precisionOptions=computed(()=>contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]));
+const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
+const inputSizeError=computed(()=>{
+  const raw=inputSize.value.trim();
+  if(!raw)return '';
+  const value=Number(raw);
+  return Number.isInteger(value)&&value>=32&&value<=8192&&value%32===0?'':'输入尺寸必须为 32 的倍数，范围 32 到 8192；留空则按版本/ONNX 推断';
+});
+const formSignature=()=>JSON.stringify([sourceId.value,target.value,vendorId.value,chipId.value,resourceId.value,precisionEdited.value?precision.value:'',inputSize.value.trim(),advanced.value]);
+const canSubmit=computed(()=>!!contract.value?.ready&&contractSignature.value===formSignature()&&confirmed.value&&!submitting.value&&!resolving.value);
+const parameterFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.params||{}).slice(0,80).map(([key,value])=>[key,fact(value)]));
+const parameterSourceFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.parameter_sources||{}));
+const contractErrorFacts=computed(()=>contract.value?.errors||[]);
+const resourceFacts=computed<[string,unknown][]>(()=>resource.value?[
+  ['资源名称',resource.value.name||resource.value.id],['资源类型',resource.value.kind],['执行模式',resource.value.mode],
+  ['资源状态',resource.value.status],['SDK 检测状态',resource.value.detection?.state],['检测时间',resource.value.detection?.checked_at],
+  ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',(resource.value.supported_chips||[]).join(' / ')],
+  ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
+]:[]);
+function sourceOptionLabel(row:ConversionSource){
+  return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id]
+    .filter((value,index,parts)=>value&&parts.indexOf(value)===index).join(' · ');
+}
+function resourceOptionDetail(row:DeployResource){
+  return [row.version,row.status!=='ready'?row.detection?.reason||row.message||row.status||'资格待核验':null].filter(Boolean).join(' · ');
+}
+function resourceOptionLabel(row:DeployResource){
+  return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
+}
+function chipOptionLabel(row:{id:string;name:string;reason?:string}){
+  const label=catalog.value?.chip_capabilities?.[row.id]?.status_label;
+  return [row.name,label,row.reason].filter(Boolean).join(' · ');
+}
+function fact(value:unknown):string{
+  if(value===null||value===undefined||value==='')return '未提供';
+  if(Array.isArray(value)||typeof value==='object'){
+    try{const text=JSON.stringify(value);return text.length>400?`${text.slice(0,400)}…`:text}catch{return String(value)}
+  }
+  return String(value);
+}
+function resetAdvanced(){
+  const next:Record<string,string|number|boolean>={};
+  for(const field of template.value?.advanced_fields||[])if(field.default!==undefined&&field.default!==null)next[field.key]=field.default;
+  advanced.value=next;
+}
+function setAdvanced(key:string,value:string|number|boolean){advanced.value={...advanced.value,[key]:value};confirmed.value=false}
+function toggleAdvanced(key:string,event:unknown){setAdvanced(key,event===true)}
+function inputAdvanced(key:string,type:string,event:unknown){
+  const text=String(event??'');
+  setAdvanced(key,type==='number'?(text===''?'':Number(text)):text);
+}
+function chipPrecisionText(){
+  const values=chipCapability.value?.allowed_precisions||[];
+  return values.length?`SDK 可用精度：${values.map(value=>value.toUpperCase()).join(' / ')}`:'芯片能力尚未确认';
+}
+function params(){
+  const values:Record<string,unknown>={};
+  if(vendorId.value)values.local_vendor_id=vendorId.value;
+  if(chipId.value)values.local_chip_id=chipId.value;
+  if(precisionEdited.value&&precision.value)values.precision=precision.value;
+  const size=inputSize.value.trim();
+  if(size&&!inputSizeError.value)values.input_size=Number(size);
+  for(const [key,value] of Object.entries(advanced.value))if(value!==''&&value!==null&&value!==undefined)values[key]=value;
+  return values;
+}
+function requiredReady(){return !!(sourceId.value&&resourceId.value&&target.value&&!inputSizeError.value&&(!requiresSilicon.value||(vendorId.value&&chipId.value)))}
+function scheduleResolve(){
+  window.clearTimeout(contractTimer);
+  contract.value=null;contractSignature.value='';contractError.value='';confirmed.value=false;
+  if(!requiredReady())return;
+  contractTimer=window.setTimeout(()=>void resolveNow(),300);
+}
+async function resolveNow(){
+  if(!requiredReady())return;
+  const signature=formSignature();
+  contractController?.abort();
+  const current=new AbortController();
+  contractController=current;
+  const ticket=++contractTicket;
+  resolving.value=true;contractError.value='';confirmed.value=false;
+  try{
+    const result=await resolveConversion(projectId,{source_id:sourceId.value,target:target.value,resource_id:resourceId.value,params:params()},current.signal);
+    if(current.signal.aborted||ticket!==contractTicket||signature!==formSignature())return;
+    contract.value=result;contractSignature.value=signature;
+    const resolved=String(result.params?.precision||'');
+    if(result.ready&&!precisionEdited.value&&resolved&&precisionOptions.value.includes(resolved))precision.value=resolved;
+  }catch(cause){
+    if(current.signal.aborted||ticket!==contractTicket)return;
+    contractError.value=browseError(cause);
+  }finally{if(ticket===contractTicket)resolving.value=false}
+}
+function mutationSignal(){
+  mutationController?.abort();
+  mutationController=new AbortController();
+  return mutationController.signal;
+}
+function detailTarget(jobId:string){
+  const values:Partial<ConversionSource>=source.value||{};
+  return {name:'conversion-detail-native',params:{projectId,jobId},query:{
+    ...(values.algorithm_id?{algorithm:values.algorithm_id}:{}),...(values.version_id?{version:values.version_id}:{}),
+    ...(values.algorithm_name?{algorithm_name:values.algorithm_name}:{}),...(values.version_name?{version_name:values.version_name}:{}),
+  }};
+}
+function back(){if(props.embedded){emit('close');return}void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
+async function submit(){
+  if(pending.value||!canSubmit.value)return;
+  const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
+    params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
+  error.value='';notice.value='';
+  savePending(body);
+  submitting.value=true;
+  try{
+    const job=await createConversionJob(projectId,body,mutationSignal());
+    if(controller.signal.aborted)return;
+    clearPending();
+    await router.push(detailTarget(job.id));
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    const status=(cause as {httpStatus?:number}).httpStatus;
+    const code=(cause as {code?:unknown}).code;
+    if(code==='CONVERSION_CREATE_IN_PROGRESS'){
+      notice.value='相同转换请求正在创建：请按原请求 ID 核验结果，不要换用新的请求 ID 重复提交。';
+    }else if(status!==undefined&&status>=400&&status<500){
+      clearPending();
+      error.value=`转换任务未受理：${browseError(cause)}`;
+    }else{
+      notice.value='转换创建结果待核验：未收到有效回执，原请求 ID 已保留；请先核验，不要重复创建。';
+    }
+  }finally{submitting.value=false}
+}
+async function verifyPending(){
+  const value=pending.value;
+  if(!value||verifying.value)return;
+  verifying.value=true;error.value='';notice.value='';
+  try{
+    const result=await findConversionByRequest(projectId,value.requestId,mutationSignal());
+    if(controller.signal.aborted)return;
+    if(result.found&&result.job?.id){
+      clearPending();
+      const values=result.job;
+      await router.push({name:'conversion-detail-native',params:{projectId,jobId:result.job.id},query:{
+        ...(values.source_trace?.algorithm_id?{algorithm:String(values.source_trace.algorithm_id)}:{}),
+        ...(values.source_trace?.version_id?{version:String(values.source_trace.version_id)}:{})}});
+      return;
+    }
+    notice.value=result.pending?'服务器正在准备该转换请求，请稍后继续核验。':'尚未查到原转换请求；可保留原请求 ID 继续核验，或按原请求安全重试。';
+  }catch(cause){
+    if(!controller.signal.aborted)notice.value=`核验失败：${browseError(cause)}。原请求可能仍在执行，不要使用新的请求 ID。`;
+  }finally{verifying.value=false}
+}
+async function retryPending(){
+  const value=pending.value;
+  if(!value||retrying.value)return;
+  retrying.value=true;error.value='';notice.value='';
+  try{
+    const job=await createConversionJob(projectId,value.payload,mutationSignal());
+    if(controller.signal.aborted)return;
+    clearPending();
+    await router.push(detailTarget(job.id));
+  }catch(cause){
+    if(!controller.signal.aborted)notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
+  }finally{retrying.value=false}
+}
+onMounted(()=>{
+  void (async()=>{
+    await Promise.all([reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value}),
+      reads.run('resources',loadConversionResources,value=>{resources.value=value}),
+      reads.run('sources',signal=>loadConversionSources(projectId,signal),value=>{sources.value=value})]);
+    if(controller.signal.aborted)return;
+    const wanted=algorithmId&&versionId?`version::${algorithmId}::${versionId}`:query('source');
+    if(wanted&&!sources.value.some(row=>row.id===wanted)){
+      sourceId.value='';
+      error.value='指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
+      return;
+    }
+    sourceId.value=wanted||sources.value[0]?.id||'';
+  })();
+});
+watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
+watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
+watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
+watch(resourceOptions,rows=>{if(resourceId.value&&!rows.some(row=>row.id===resourceId.value))resourceId.value=''});
+watch(()=>[sourceId.value,precision.value,inputSize.value,resourceId.value].join('\0'),()=>{confirmed.value=false});
+watch(formSignature,scheduleResolve);
+</script>
+<template>
+ <component :is="embedded?ElDialog:'section'" v-bind="dialogProps" @close="embedded&&visible&&emit('close')">
+  <template v-if="embedded" #header="{titleId}">
+   <div class="conversion-title">
+    <span class="conversion-icon"><el-icon><Connection/></el-icon></span>
+    <div><h2 :id="titleId">创建模型转换</h2><p v-if="source?.algorithm_name||source?.version_name">{{ [source.algorithm_name,source.version_name].filter(Boolean).join(' · ') }}</p></div>
+    <a class="conversion-workbench-link" :href="legacy">完整转换工作台 <el-icon><TopRight/></el-icon></a>
+   </div>
+  </template>
+  <div class="conversion-body">
+   <nav v-if="!embedded" class="conversion-links" aria-label="转换工作台入口">
+    <el-button link @click="back">返回转换记录</el-button>
+    <a :href="legacy">完整转换工作台</a>
+   </nav>
+   <section v-if="pending" class="conversion-pending" aria-label="转换提交待核验">
+    <h3>转换提交待核验</h3>
+    <p role="status">{{ notice||'请先核验原请求。核验前无法再次创建。' }}</p>
+    <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }}</details>
+    <div class="pending-actions">
+     <el-button size="small" :loading="verifying" @click="verifyPending">核验原请求</el-button>
+     <el-button size="small" :loading="retrying" @click="retryPending">按原请求安全重试</el-button>
+    </div>
+   </section>
+   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+   <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
+   <el-alert v-for="area in (['catalog','resources','sources'] as const)" v-show="reads.errors[area]" :key="area"
+    :title="reads.errors[area]" type="error" :closable="false"/>
+   <el-alert v-if="catalogIncomplete" title="当前缺少可用的厂商或芯片配置" type="warning" :closable="false">
+    请在模型转换环境中配置厂商、芯片与 SDK。
+   </el-alert>
+   <div class="conversion-columns">
+    <div class="conversion-fields">
+     <section aria-label="源模型">
+      <h3><el-icon><Document/></el-icon>源模型</h3>
+      <el-skeleton v-if="sourceLoading" :rows="1" animated/>
+      <label v-else-if="sources.length" class="source-field">
+       <span class="sr-only">源模型</span>
+       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options">
+        <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
+         <div class="conversion-option" :title="sourceOptionLabel(row)">
+          <strong>{{ row.label||row.name||row.id }}</strong>
+          <span>{{ [row.algorithm_name||row.algorithm_id,row.version_name||row.version_id].filter(Boolean).join(' · ') }}</span>
+         </div>
+        </el-option>
+       </el-select>
+      </label>
+      <p v-else class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <p v-if="historicalSource" class="conversion-muted">使用新畅联历史 PT 权重及其类别与精度记录。</p>
+     </section>
+     <section aria-label="输出配置">
+      <h3><el-icon><Setting/></el-icon>输出配置</h3>
+      <div class="form-grid">
+       <label>目标格式
+        <el-select v-model="targetId" aria-label="目标格式" popper-class="conversion-options">
+         <el-option v-for="row in targetOptions" :key="row.value" :label="row.label" :value="row.value"/>
+        </el-select>
+       </label>
+       <label v-if="requiresSilicon">厂商
+        <el-select v-model="vendorId" aria-label="目标厂商" placeholder="选择厂商" popper-class="conversion-options">
+         <el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/>
+        </el-select>
+       </label>
+       <label v-if="requiresSilicon">芯片
+        <el-select v-model="chipId" filterable :disabled="!vendorId" aria-label="目标芯片" placeholder="搜索芯片" popper-class="conversion-options">
+         <el-option v-for="row in chipOptions" :key="row.id" :label="chipOptionLabel(row)" :value="row.id" :disabled="row.enabled===false"/>
+        </el-select>
+        <small v-if="chipCapability">{{ chipPrecisionText() }}</small>
+       </label>
+       <label>转换环境
+        <el-select v-model="resourceId" filterable :disabled="!target" aria-label="转换资源" placeholder="搜索转换环境" popper-class="conversion-options">
+         <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="row.status!=='ready'">
+          <div class="conversion-option resource-option" :title="resourceOptionLabel(row)">
+           <strong>{{row.name||row.id}}</strong>
+           <span v-if="resourceOptionDetail(row)">{{resourceOptionDetail(row)}}</span>
+          </div>
+         </el-option>
+        </el-select>
+        <small v-if="!resourceOptions.length&&target">暂无匹配环境。<router-link :to="{name:'conversion-environment',params:{projectId}}">管理转换环境</router-link></small>
+       </label>
+       <label>精度
+        <el-select v-model="precision" :disabled="!precisionOptions.length" placeholder="自动推荐" aria-label="转换精度" @change="precisionEdited=true" popper-class="conversion-options">
+         <el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/>
+        </el-select>
+       </label>
+      </div>
+     </section>
+     <details class="conversion-disclosure">
+      <summary>高级参数</summary>
+      <div class="form-grid">
+       <label>输入尺寸
+        <el-input v-model="inputSize" inputmode="numeric" placeholder="自动推断" aria-label="输入尺寸" :aria-invalid="!!inputSizeError"/>
+        <small v-if="inputSizeError" class="conversion-error" role="alert">{{ inputSizeError }}</small>
+       </label>
+       <label v-for="field in advancedFields" :key="field.key">
+        {{ field.label }}
+        <el-checkbox v-if="field.type==='checkbox'" :model-value="advanced[field.key]===true" :disabled="field.locked" @change="toggleAdvanced(field.key,$event)">{{ field.locked?'模板锁定':'启用' }}</el-checkbox>
+        <el-input v-else :model-value="String(advanced[field.key]??'')" :disabled="field.locked" @update:model-value="inputAdvanced(field.key,field.type,$event)"/>
+       </label>
+      </div>
+     </details>
+    </div>
+    <aside class="conversion-review" aria-label="配置检查">
+     <h3><el-icon><CircleCheck/></el-icon>配置检查</h3>
+     <div v-if="source" class="conversion-source">
+      <strong>{{ source.label||source.name||source.id }}</strong>
+      <span v-if="source.version_name||source.version_id">{{ source.version_name||source.version_id }}</span>
+      <small v-if="source.framework||source.size_mb!=null">{{ [source.framework,source.size_mb!=null?source.size_mb+' MB':null].filter(Boolean).join(' · ') }}</small>
+     </div>
+     <p v-if="resolving" class="check-status" role="status">正在检查配置…</p>
+     <p v-else-if="!requiredReady()" class="check-status">完成必填配置后自动检查。</p>
+     <p v-else-if="contract?.ready" class="check-status success" role="status"><el-icon><CircleCheck/></el-icon>配置通过</p>
+     <dl v-if="contract?.ready&&(contract.params?.precision||contract.params?.input_width)" class="conversion-effective" aria-label="本次生效参数">
+      <div v-if="contract.params?.precision"><dt>生效精度</dt><dd>{{ String(contract.params.precision).toUpperCase() }}</dd></div>
+      <div v-if="contract.params?.input_width"><dt>输入尺寸</dt><dd>{{ contract.params.input_width }}<template v-if="contract.params?.input_height"> × {{ contract.params.input_height }}</template></dd></div>
+     </dl>
+     <p v-if="contractError||(contract&&!contract.ready)" class="check-status conversion-error" role="alert">{{ contractError||'配置未通过' }}</p>
+     <div v-if="contract?.precision_adjustment_reason" class="conversion-muted">{{ contract.precision_adjustment_reason }}</div>
+     <ul v-if="contractErrorFacts.length" class="contract-errors"><li v-for="(message,index) in contractErrorFacts" :key="index">{{ message }}</li></ul>
+     <el-button v-if="contractError||contract&&!contract.ready" link type="primary" :disabled="resolving" @click="resolveNow">重新检查</el-button>
+     <details v-if="contract||resource||cscCapability" class="conversion-disclosure diagnostics">
+      <summary>实际参数与技术详情</summary>
+      <template v-if="contract">
+       <h4>实际转换参数</h4>
+       <ReadOnlyFacts :fields="parameterFacts"/>
+       <h4 v-if="parameterSourceFacts.length">参数来源</h4>
+       <ReadOnlyFacts v-if="parameterSourceFacts.length" :fields="parameterSourceFacts"/>
+       <h4 v-if="contract.source_input_shapes?.length">ONNX 输入形状</h4>
+       <pre v-if="contract.source_input_shapes?.length">{{ JSON.stringify(contract.source_input_shapes) }}</pre>
+      </template>
+      <template v-if="resource"><h4>环境与能力</h4><ReadOnlyFacts :fields="resourceFacts"/></template>
+      <template v-if="cscCapability"><h4>颜色转换能力</h4>
+       <ReadOnlyFacts :fields="[['能力',cscCapability.capability],['执行位置',cscCapability.execution_location],['板端验证',cscCapability.board_verification]]"/>
+      </template>
+     </details>
+    </aside>
+   </div>
+  </div>
+  <footer class="conversion-footer">
+   <el-checkbox v-model="confirmed" :disabled="!!pending||!contract?.ready||contractSignature!==formSignature()">我已核对源模型、转换资源和解析参数。</el-checkbox>
+   <div>
+    <el-button :disabled="submitting" @click="back">{{ embedded?'关闭':'返回' }}</el-button>
+    <el-button type="primary" :loading="submitting" :disabled="!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
+   </div>
+  </footer>
+ </component>
+</template>
+
+<style scoped>
+:global(.el-dialog.conversion-dialog) { --el-dialog-padding-primary:0; border:1px solid var(--workspace-line); border-radius:var(--ui-radius-dialog); overflow:hidden; }
+:global(.el-dialog.conversion-dialog > .el-dialog__header) { padding:20px 48px 16px 24px; margin:0; border-bottom:1px solid var(--workspace-line); }
+:global(.conversion-dialog .el-dialog__headerbtn) { width:44px; height:48px; }
+:global(.el-dialog.conversion-dialog > .el-dialog__body) { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:0; }
+:global(.conversion-options .el-select-dropdown__item) { border-radius:6px; margin:2px 0; height:auto; min-height:34px; line-height:1.45; padding:8px 12px; }
+.conversion-title,.conversion-links,.conversion-footer,.conversion-footer>div { display:flex; align-items:center; gap:12px; }
+.conversion-title h2 { font-size:20px; margin:0; font-weight:650; color:var(--workspace-ink); letter-spacing:-.015em; }
+.conversion-title > div { min-width:0; }
+.conversion-title .conversion-workbench-link { display:inline-flex; gap:4px; align-items:center; margin-inline-start:auto; font-size:12px; color:var(--ui-primary-strong); white-space:nowrap; }
+.conversion-title p { margin:3px 0 0; font-size:12px; color:var(--workspace-muted); }
+.conversion-icon { display:grid; place-items:center; width:38px; height:38px; border-radius:10px; background:var(--el-color-primary-light-9); color:var(--el-color-primary); font-size:19px; }
+.conversion-body { display:grid; align-content:start; gap:12px; padding:16px 24px 24px; color:var(--workspace-ink); }
+.conversion-dialog .conversion-body { min-height:0; overflow:auto; overscroll-behavior:contain; scroll-padding:16px; }
+.conversion-pending { padding:12px 16px; border:1px solid var(--el-color-warning-light-7); border-radius:10px; background:var(--el-color-warning-light-9); }
+.conversion-pending h3,.conversion-pending p { margin:0 0 8px; }
+.conversion-pending h3 { font-size:14px; }
+.conversion-pending details { font-size:12px; margin-bottom:10px; overflow-wrap:anywhere; }
+.conversion-pending summary { cursor:pointer; }
+.pending-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.pending-actions :deep(.el-button+.el-button) { margin:0; }
+.conversion-links { justify-content:flex-end; font-size:12px; }
+.conversion-links a { color:var(--el-color-primary); text-decoration:none; }
+.conversion-links a:hover { text-decoration:underline; }
+.conversion-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(230px,278px); align-items:start; gap:24px; }
+.conversion-fields { display:grid; gap:20px; min-width:0; }
+.conversion-fields h3,.conversion-review h3 { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:14px; font-weight:650; }
+.conversion-fields h3 .el-icon,.conversion-review h3 .el-icon { font-size:16px; color:var(--workspace-muted); }
+.form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px; }
+.form-grid label { display:grid; gap:6px; font-size:13px; min-width:0; }
+.conversion-body :deep(.el-select),.conversion-body :deep(.el-input) { width:100%; min-width:0; }
+.conversion-body :deep(.el-select__wrapper),.conversion-body :deep(.el-input__wrapper) { min-height:36px; border-radius:8px; }
+.conversion-option { display:grid; gap:2px; min-width:0; }
+.conversion-option strong,.conversion-option span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.conversion-option strong { font-size:13px; font-weight:600; }
+.resource-option span { white-space:normal;overflow-wrap:anywhere; }
+.conversion-option span,.conversion-muted,.form-grid small { font-size:12px; color:var(--workspace-muted); line-height:1.55; }
+.conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
+.conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
+.conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }
+.check-status { margin:12px 0 0; font-size:13px; overflow-wrap:anywhere; }
+.check-status.success { display:flex; align-items:center; gap:6px; width:fit-content; color:var(--el-color-success-dark-2); background:var(--el-color-success-light-9); border:1px solid var(--el-color-success-light-7); padding:4px 8px; border-radius:6px; font-weight:650; }
+.conversion-effective { margin:12px 0 0; display:grid; gap:8px; font-size:12px; }
+.conversion-effective > div { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.conversion-effective dt { color:var(--workspace-muted); }
+.conversion-effective dd { margin:0; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.conversion-body .conversion-error,.contract-errors { color:var(--el-color-danger-dark-2); }
+.contract-errors { padding-left:18px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.conversion-disclosure { padding:10px 12px; border:1px solid var(--workspace-line); border-radius:8px; min-width:0; font-size:13px; }
+.conversion-disclosure summary { cursor:pointer; font-weight:600; }
+.conversion-disclosure[open]>summary { margin-bottom:12px; }
+.diagnostics { margin-top:12px; padding:8px 0 0; border-width:1px 0 0; border-radius:0; }
+.diagnostics :deep(.readonly-facts) { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px 8px; font-size:12px; }
+.diagnostics :deep(dt),.diagnostics :deep(dd) { overflow-wrap:anywhere; }
+.diagnostics h4 { margin:12px 0 8px; }
+.diagnostics pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.conversion-footer { flex:none; justify-content:space-between; padding:12px 24px; border-top:1px solid var(--workspace-line); background:var(--workspace-surface,#fff); }
+.conversion-footer :deep(.el-checkbox) { white-space:normal; height:auto; }
+.conversion-footer :deep(.el-checkbox__label) { white-space:normal; line-height:1.5; }
+.conversion-footer :deep(.el-button+.el-button) { margin:0; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+@media(max-width:700px) {
+ .conversion-columns { grid-template-columns:minmax(0,1fr); gap:16px; }
+ .conversion-body,.conversion-footer { padding-inline:16px; }
+ .conversion-footer { flex-wrap:wrap; }
+ .conversion-title { flex-wrap:wrap; }
+ .conversion-title .conversion-workbench-link { margin-inline-start:0; }
+}
+</style>

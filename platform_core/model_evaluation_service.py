@@ -1,0 +1,652 @@
+"""Business service for independent model evaluation (EVAL-01 / EVAL-02).
+
+Router -> this service -> existing owners. The service owns three decisions and
+nothing else:
+
+1. **What may be evaluated** - a version qualifies only when its framework is the
+   supported PT detection path and its recorded weight digest exists; material
+   qualifies only through qualification over the frozen SEL set.
+2. **What is frozen** - one immutable plan per (algorithm, cohort, protocol), plus
+   one durable run row per version.
+3. **What is admitted as work** - one existing ``MODEL_EVALUATION`` Task per
+   version through the existing TaskRepository, with an immutable payload that
+   names the plan digest. No scheduler, queue or evaluation engine is created.
+
+The service never writes a training report, a version record or the current pointer.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from .errors import PlatformError
+from .model_evaluation import (
+    CONTRACT,
+    MAX_EVALUATION_IMAGES,
+    canonical_digest,
+    freeze_plan,
+    normalize_params,
+    plan_evaluation_identity,
+    qualify_selection,
+)
+from .model_evaluation_store import ModelEvaluationStore
+from .task_runtime import TaskKind, TaskRecord
+from .task_runtime.payload_publications import PayloadPublicationIdentity
+from .training_selection_reference import read_selection, replay_selection_request
+
+PLAN_DIRECTORY = "model_evaluation_plans"
+RESOURCE_KEY = "model.evaluation"
+_SELECTION_PREFIX = "trainselection_"
+_SUPPORTED_FRAMEWORKS = {"ultralytics"}
+
+
+def _conflict(code: str, message: str, detail: str = "", solution: str = "") -> PlatformError:
+    return PlatformError(code, message, detail, solution or "请调整后重试。", 409)
+
+
+@dataclass(frozen=True)
+class ModelEvaluationDependencies:
+    data_dir: Callable[[], Path]
+    project_dir: Callable[[str], Path]
+    read_algorithm: Callable[[str, str], Mapping[str, Any] | None]
+    task_repository: Callable[[], Any]
+    task_artifacts: Callable[[], Any]
+    store: Callable[[], ModelEvaluationStore]
+    material_repository: Callable[[str], Any]
+    annotation_repository: Callable[[str], Any]
+    usage_index: Callable[[], Any]
+    authorize_project: Callable[[str], None]
+    now: Callable[[], str]
+    #: Reads the model's own class identity ({class_id, code}) from its artifact.
+    inspect_labels: Callable[[str], Mapping[str, Any]]
+
+
+def plan_path(data_dir: Path, plan_digest: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{64}", str(plan_digest or "")):
+        raise ValueError("invalid evaluation plan digest")
+    return Path(data_dir).resolve() / PLAN_DIRECTORY / f"{plan_digest}.json"
+
+
+def write_plan(data_dir: Path, plan: Mapping[str, Any]) -> Path:
+    """Write the frozen plan once; the digest is its address and its proof."""
+    digest = str(plan.get("plan_digest") or "")
+    target = plan_path(data_dir, digest)
+    if target.is_file():
+        existing = json.loads(target.read_text(encoding="utf-8"))
+        if str(existing.get("plan_digest")) != digest:
+            raise _conflict("EVALUATION_PLAN_CONFLICT", "评测计划摘要冲突", digest)
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.with_suffix(".staging")
+    staging.write_text(json.dumps(plan, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    staging.replace(target)
+    return target
+
+
+def read_plan(data_dir: Path, plan_digest: str) -> dict[str, Any]:
+    path = plan_path(data_dir, plan_digest)
+    if not path.is_file():
+        raise PlatformError("EVALUATION_PLAN_MISSING", "评测计划不存在", plan_digest, "请重新发起评测。", 409)
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    if str(plan.get("plan_digest")) != plan_digest or str(plan.get("contract")) != CONTRACT:
+        raise PlatformError("EVALUATION_PLAN_CORRUPT", "评测计划摘要不一致", plan_digest, "请重新发起评测。", 409)
+    return plan
+
+
+def _request_id(reference: str) -> str:
+    if not re.fullmatch(_SELECTION_PREFIX + r"[0-9a-f]{32}", str(reference or "")):
+        raise _conflict("EVALUATION_SELECTION_INVALID", "评测素材冻结引用无效", str(reference or ""))
+    return str(uuid.UUID(hex=str(reference)[len(_SELECTION_PREFIX):]))
+
+
+class ModelEvaluationService:
+    def __init__(self, dependencies: ModelEvaluationDependencies):
+        self.dependencies = dependencies
+
+    # -- reads ------------------------------------------------------------
+    def _algorithm(self, project_id: str, algorithm_id: str) -> Mapping[str, Any]:
+        self.dependencies.authorize_project(project_id)
+        algorithm = self.dependencies.read_algorithm(project_id, algorithm_id)
+        if not isinstance(algorithm, Mapping):
+            raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", algorithm_id, "", 404)
+        if str(algorithm.get("id") or "") != str(algorithm_id):
+            raise PlatformError("ALGORITHM_ID_MISMATCH", "算法身份不一致", algorithm_id, "", 409)
+        return algorithm
+
+    def _frozen_selection(self, project_id: str, algorithm_id: str, reference: str) -> list[str]:
+        data_dir = self.dependencies.data_dir()
+        request_id = _request_id(reference)
+        receipt = replay_selection_request(data_dir, request_id)
+        if not receipt:
+            raise _conflict("EVALUATION_SELECTION_MISSING", "评测素材冻结引用不存在", reference)
+        context = dict(receipt.get("context") or {})
+        if str(context.get("project_id") or "") != str(project_id):
+            raise _conflict("EVALUATION_SELECTION_SCOPE_MISMATCH", "评测素材不属于当前项目", "")
+        if str(context.get("algorithm_id") or "") != str(algorithm_id):
+            raise _conflict("EVALUATION_SELECTION_SCOPE_MISMATCH", "评测素材不属于当前算法", "")
+        if str(context.get("role") or "") not in {"test", "validation"}:
+            raise _conflict(
+                "EVALUATION_SELECTION_ROLE_INVALID",
+                "评测素材必须通过正式选中集以独立评测角色冻结",
+                str(context.get("role") or ""),
+            )
+        return list(read_selection(data_dir, reference, context))
+
+    def _eligible_versions(self, algorithm: Mapping[str, Any], version_ids: Sequence[str]) -> list[dict[str, Any]]:
+        rows = {str(row.get("id") or ""): row for row in algorithm.get("versions") or []}
+        selected, missing, unsupported = [], [], []
+        for version_id in dict.fromkeys(str(value) for value in version_ids):
+            row = rows.get(version_id)
+            if row is None:
+                missing.append(version_id)
+                continue
+            framework = str(row.get("framework") or "").strip().lower()
+            if framework not in _SUPPORTED_FRAMEWORKS:
+                unsupported.append(f"{version_id}:{framework or 'unknown'}")
+                continue
+            sha = str(row.get("model_sha256") or row.get("pretrained_sha256") or "").strip().lower()
+            if len(sha) != 64:
+                unsupported.append(f"{version_id}:NO_WEIGHT_DIGEST")
+                continue
+            path = str(row.get("stored_path") or row.get("pretrained_model_path") or "").strip()
+            if not path:
+                unsupported.append(f"{version_id}:NO_MODEL_FILE")
+                continue
+            selected.append(row)
+        if missing:
+            raise PlatformError("EVALUATION_VERSION_NOT_FOUND", "所选模型版本不存在", ",".join(missing[:5]), "", 404)
+        if unsupported:
+            raise _conflict(
+                "EVALUATION_VERSION_NOT_ELIGIBLE",
+                "所选版本不满足本期独立评测资格",
+                ",".join(unsupported[:5]),
+                "本期仅支持已登记权重摘要的 PT 检测模型。",
+            )
+        if not selected:
+            raise _conflict("EVALUATION_VERSION_REQUIRED", "至少选择一个模型版本")
+        return selected
+
+    def _version_class_labels(self, versions: Sequence[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        """Resolve each version's real class identity from existing owners.
+
+        Preference order, and no guessing:
+        1. the **frozen** training label binding recorded on the version
+           (``model_metadata.frozen_weight_labels``), because that order is what
+           the weights were trained with;
+        2. otherwise the model artifact inspection (isolated PT inspection).
+        If both exist and disagree the run is refused: a mismatched class identity
+        would score predictions against the wrong class, which is worse than no
+        evaluation at all.
+        """
+        from .model_metadata import frozen_weight_labels
+
+        labels_by_version: dict[str, list[dict[str, Any]]] = {}
+        for version in versions:
+            version_id = str(version.get("id") or "")
+            try:
+                frozen = frozen_weight_labels(dict(version))
+            except (OSError, ValueError, RuntimeError):
+                frozen = None
+            inspected: list[dict[str, Any]] | None = None
+            path = str(version.get("stored_path") or version.get("pretrained_model_path") or "").strip()
+            if path:
+                try:
+                    payload = self.dependencies.inspect_labels(path)
+                    inspected = [
+                        {"class_id": int(row["class_id"]), "code": str(row["code"])}
+                        for row in (payload or {}).get("labels") or []
+                        if isinstance(row, Mapping) and str(row.get("code") or "").strip()
+                    ] or None
+                except (OSError, ValueError, RuntimeError) as error:
+                    if not frozen:
+                        raise _conflict(
+                            "EVALUATION_MODEL_INSPECTION_FAILED", "无法读取模型类别身份",
+                            f"{version_id}:{error}", "请确认模型文件完整且可被现有 PT 检视流程读取。",
+                        ) from error
+            if frozen:
+                frozen_labels = [{"class_id": index, "code": str(code)}
+                                 for index, code in enumerate(frozen)]
+                if inspected and [row["code"] for row in inspected] != [row["code"] for row in frozen_labels]:
+                    raise _conflict(
+                        "EVALUATION_CLASS_IDENTITY_CONFLICT", "冻结类别顺序与模型实际输出不一致",
+                        version_id, "请核对该版本的冻结标签与模型文件后重试。",
+                    )
+                labels_by_version[version_id] = frozen_labels
+                continue
+            if inspected:
+                labels_by_version[version_id] = inspected
+                continue
+            raise _conflict("EVALUATION_MODEL_CLASSES_MISSING", "模型没有可用的类别身份", version_id)
+        return labels_by_version
+
+    def _admission_hook(self, plan: Mapping[str, Any], project_id: str,
+                        algorithm_id: str, task_id: str):
+        """Reserve the Test role inside the Task's own SQLite transaction.
+
+        The same connection is used, so a role conflict rolls the task row back with
+        the reservation: no claimable task can exist without its reserved material.
+        """
+        usage = self.dependencies.usage_index()
+        # The usage schema must exist before the Task transaction opens: creating it
+        # inside would risk DDL that ends the caller's transaction.
+        usage.ensure_schema_ready()
+        snapshot = self._role_snapshot(plan)
+        from .errors import PlatformError as _PlatformError
+
+        def admit(connection):
+            try:
+                usage.record_selected_in(
+                    connection, project_id, algorithm_id, task_id, snapshot,
+                    enforce_isolation=True, ensure_schema=False,
+                )
+            except ValueError as error:
+                raise _PlatformError(
+                    "EVALUATION_ROLE_CONFLICT", "评测素材与活动的训练角色冲突",
+                    str(error)[:300], "请等待相关训练结束，或改用未被训练占用的评测素材。", 409,
+                ) from error
+
+        return admit
+
+    def _role_snapshot(self, plan: Mapping[str, Any]) -> dict[str, Any]:
+        images = [{
+            "image_id": str(row["image_id"]), "role": "test",
+            "content_sha256": str(row["content_sha256"]),
+            "annotation_hash": str(row["annotation_hash"]),
+        } for row in plan.get("images") or []]
+        return {"snapshot_id": "evaluation_" + str(plan.get("plan_digest") or "")[:24],
+                "images": images}
+
+    def _reserve_evaluation_role(self, plan: Mapping[str, Any], project_id: str,
+                                 algorithm_id: str, task_id: str) -> None:
+        """Claim the frozen cohort as a `test` role through the existing usage owner.
+
+        This is the same role-reservation contract training uses, so an active
+        training claim on the same material and an independent evaluation cannot
+        silently coexist. Evidence is registered later, when inference really starts.
+        """
+        images = [{
+            "image_id": str(row["image_id"]), "role": "test",
+            "content_sha256": str(row["content_sha256"]),
+            "annotation_hash": str(row["annotation_hash"]),
+        } for row in plan.get("images") or []]
+        snapshot = {"snapshot_id": "evaluation_" + str(plan.get("plan_digest") or "")[:24],
+                    "images": images}
+        try:
+            self.dependencies.usage_index().record_selected(
+                project_id, algorithm_id, task_id, snapshot, enforce_isolation=True,
+            )
+        except ValueError as error:
+            raise _conflict(
+                "EVALUATION_ROLE_CONFLICT", "评测素材与活动的训练角色冲突",
+                str(error)[:300], "请等待相关训练结束，或改用未被训练占用的评测素材。",
+            ) from error
+
+    def _qualification(self, project_id: str, algorithm_id: str, reference: str) -> dict[str, Any]:
+        image_ids = self._frozen_selection(project_id, algorithm_id, reference)
+        if not image_ids:
+            raise _conflict("EVALUATION_SET_EMPTY", "冻结评测集为空")
+        if len(image_ids) > MAX_EVALUATION_IMAGES:
+            raise _conflict("EVALUATION_SET_TOO_LARGE", f"单次评测最多 {MAX_EVALUATION_IMAGES} 张素材")
+        project_path = self.dependencies.project_dir(project_id)
+        return qualify_selection(
+            materials=self.dependencies.material_repository(project_id),
+            annotations=self.dependencies.annotation_repository(project_id),
+            usage=self.dependencies.usage_index(),
+            project_id=project_id,
+            algorithm_id=algorithm_id,
+            image_ids=image_ids,
+        )
+
+    def preview_eligibility(self, project_id: str, algorithm_id: str,
+                            version_ids: Sequence[str], reference: str) -> dict[str, Any]:
+        algorithm = self._algorithm(project_id, algorithm_id)
+        versions = self._eligible_versions(algorithm, version_ids)
+        qualification = self._qualification(project_id, algorithm_id, reference)
+        return {
+            "ok": True,
+            "algorithm_id": algorithm_id,
+            "versions": [{"version_id": str(row.get("id")), "version_name": str(row.get("version_name") or "")}
+                         for row in versions],
+            "counts": qualification["counts"],
+            "historical_independence": qualification["historical_independence"],
+            "history_coverage": qualification["history_coverage"],
+            "final_image_count": qualification["final_count"],
+            "blocked": qualification["final_count"] == 0,
+        }
+
+    # -- writes -----------------------------------------------------------
+    def create(self, project_id: str, algorithm_id: str, payload: Any, *, operator: str) -> dict[str, Any]:
+        algorithm = self._algorithm(project_id, algorithm_id)
+        request_id = str(getattr(payload, "request_id", "") or "").strip()
+        if request_id:
+            try:
+                if uuid.UUID(request_id).version != 4:
+                    raise ValueError("not uuid4")
+            except (ValueError, AttributeError) as error:
+                raise _conflict("EVALUATION_REQUEST_ID_INVALID", "评测请求身份必须为 UUID4", request_id) from error
+        versions = self._eligible_versions(algorithm, list(payload.version_ids))
+        reference = str(payload.selection_ref or "")
+        qualification = self._qualification(project_id, algorithm_id, reference)
+        if not qualification["final_count"]:
+            raise _conflict(
+                "EVALUATION_SET_NOT_QUALIFIED",
+                "没有符合独立评测资格的素材",
+                json.dumps(qualification["counts"], ensure_ascii=False),
+            )
+        params = normalize_params(payload.protocol, payload.operating_conf, payload.iou_thresholds)
+        version_labels = self._version_class_labels(versions)
+        now = self.dependencies.now()
+        store = self.dependencies.store()
+        batch_id = ("mevalbatch_" + request_id.replace("-", "") if request_id
+                    else "mevalbatch_" + hashlib.sha256(
+                        json.dumps([algorithm_id, reference, params], sort_keys=True).encode()
+                    ).hexdigest()[:32])
+        request_digest = canonical_digest({
+            "algorithm_id": algorithm_id, "versions": [str(row.get("id")) for row in versions],
+            "selection_ref": reference, "params": params,
+            "name": str(getattr(payload, "name", "") or ""),
+        })
+        if request_id:
+            existing_batch = store.batch(project_id, batch_id)
+            if existing_batch is not None:
+                if existing_batch["request_digest"] != request_digest:
+                    raise _conflict(
+                        "EVALUATION_REQUEST_CONFLICT",
+                        "同一评测请求身份对应了不同的评测内容", batch_id,
+                        "请使用新的请求身份重新提交。",
+                    )
+                # A retried submit must converge on the *complete* batch: if the
+                # first attempt created only some members, finish the missing ones
+                # instead of reporting a partial success.
+                plan = read_plan(self.dependencies.data_dir(), existing_batch["plan_digest"])
+                repository = self.dependencies.task_repository()
+                artifacts = self.dependencies.task_artifacts()
+                repaired = []
+                for version in plan.get("versions") or []:
+                    identity = plan_evaluation_identity(plan, version)
+                    evaluation_id = "meval_" + hashlib.sha256(
+                        json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
+                    ).hexdigest()[:32]
+                    task_id = "modeleval-" + evaluation_id
+                    run = store.get(project_id, evaluation_id)
+                    if run is None and repository.get(task_id) is not None:
+                        # The Task survived an earlier attempt, so it is active and the
+                        # reservation can be re-established in its own transaction.
+                        self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
+                    if run is None:
+                        run = store.create({
+                            "evaluation_id": evaluation_id, "batch_id": batch_id,
+                            "project_id": project_id, "algorithm_id": algorithm_id,
+                            "version_id": str(version["version_id"]),
+                            "evaluation_name": str(plan.get("evaluation_name") or ""),
+                            "status": "QUEUED", "plan_digest": plan["plan_digest"],
+                            "evaluation_key": identity["evaluation_key"],
+                            "model_sha256": str(version["model_sha256"]),
+                            "benchmark_scope_id": identity["benchmark_scope_id"],
+                            "historical_independence": str(plan.get("historical_independence") or ""),
+                            "protocol": plan.get("protocol") or {},
+                            "benchmark_scope": plan.get("benchmark_scope") or {},
+                            "created_at": now,
+                        })
+                        repaired.append(evaluation_id)
+                    task = self._ensure_task(
+                        repository, artifacts, task_id="modeleval-" + evaluation_id,
+                        project_id=project_id,
+                        intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
+                                "version_id": str(version["version_id"]), "algorithm_id": algorithm_id},
+                        pre_admit=self._admission_hook(plan, project_id, algorithm_id, "modeleval-" + evaluation_id),
+                    )
+                    if run.get("task_id") != task.task_id:
+                        store.bind_task(evaluation_id, task.task_id)
+                runs = store.list_batch(project_id, batch_id)
+                return {
+                    "ok": True,
+                    "batch_id": batch_id,
+                    "plan_digest": existing_batch["plan_digest"],
+                    "benchmark_scope_id": runs[0]["benchmark_scope_id"] if runs else "",
+                    "historical_independence": runs[0]["historical_independence"] if runs else "",
+                    "image_count": len(plan.get("images") or []),
+                    "evaluations": [
+                        {"evaluation_id": run["evaluation_id"], "version_id": run["version_id"],
+                         "task_id": run["task_id"], "status": run["status"]}
+                        for run in runs
+                    ],
+                    "repaired_evaluation_ids": repaired,
+                    "idempotent": True,
+                }
+        project_path = self.dependencies.project_dir(project_id)
+        plan = freeze_plan(
+            project_id=project_id,
+            algorithm=algorithm,
+            versions=versions,
+            version_class_labels=version_labels,
+            selection_ref=reference,
+            evaluation_name=str(getattr(payload, "name", "") or ""),
+            description=str(getattr(payload, "description", "") or ""),
+            params=params,
+            qualification=qualification,
+            annotations=self.dependencies.annotation_repository(project_id),
+            materials=self.dependencies.material_repository(project_id),
+            created_at=now,
+        )
+        plan_file = write_plan(self.dependencies.data_dir(), plan)
+        store.bind_batch(
+            batch_id=batch_id, project_id=project_id, algorithm_id=algorithm_id,
+            request_digest=request_digest, plan_digest=plan["plan_digest"], created_at=now,
+        )
+        repository = self.dependencies.task_repository()
+        artifacts = self.dependencies.task_artifacts()
+
+        created = []
+        for version in plan["versions"]:
+            identity = plan_evaluation_identity(plan, version)
+            evaluation_id = "meval_" + hashlib.sha256(
+                json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
+            ).hexdigest()[:32]
+            task_id = "modeleval-" + evaluation_id
+            record = store.create({
+                "evaluation_id": evaluation_id,
+                "batch_id": batch_id,
+                "project_id": project_id,
+                "algorithm_id": algorithm_id,
+                "version_id": version["version_id"],
+                "evaluation_name": plan["evaluation_name"],
+                "status": "QUEUED",
+                "plan_digest": plan["plan_digest"],
+                "evaluation_key": identity["evaluation_key"],
+                "model_sha256": version["model_sha256"],
+                "benchmark_scope_id": identity["benchmark_scope_id"],
+                "historical_independence": plan["historical_independence"],
+                "protocol": params,
+                "benchmark_scope": plan["benchmark_scope"],
+                "created_at": now,
+            })
+            try:
+                task = self._ensure_task(
+                    repository, artifacts, task_id=task_id, project_id=project_id,
+                    intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
+                            "version_id": version["version_id"], "algorithm_id": algorithm_id},
+                    pre_admit=self._admission_hook(plan, project_id, algorithm_id, task_id),
+                )
+            except BaseException:
+                # The Task transaction rolled back with its reservation, so this run has
+                # no claimable task: drop the unbound record instead of leaving a phantom.
+                store.discard_unbound(evaluation_id)
+                raise
+            if record.get("task_id") != task.task_id:
+                store.bind_task(evaluation_id, task.task_id)
+            created.append({"evaluation_id": evaluation_id, "version_id": version["version_id"],
+                            "task_id": task.task_id, "status": record.get("status", "QUEUED")})
+        return {
+            "ok": True,
+            "batch_id": batch_id,
+            "plan_digest": plan["plan_digest"],
+            "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+            "historical_independence": plan["historical_independence"],
+            "image_count": len(plan["images"]),
+            "class_count": len(plan["ground_truth_codes"]),
+            "plan_file": str(plan_file.name),
+            "evaluations": created,
+        }
+
+    def _ensure_task(self, repository, artifacts, *, task_id: str, project_id: str,
+                     intent: Mapping[str, Any], pre_admit=None):
+        existing = repository.get(task_id)
+        if existing is not None:
+            if existing.project_id != project_id or existing.kind is not TaskKind.MODEL_EVALUATION:
+                raise _conflict("EVALUATION_TASK_CONFLICT", "评测任务身份冲突", task_id)
+            return existing
+        identity = PayloadPublicationIdentity(
+            task_id=task_id, project_id=project_id, kind=TaskKind.MODEL_EVALUATION.value,
+            phase="create", expected_ref="", expected_parent_attempt=0, intent=dict(intent),
+        )
+        payload = artifacts.prepare_payload_publication(identity, dict(intent))
+        return repository.create(
+            TaskRecord.new(task_id, project_id, TaskKind.MODEL_EVALUATION,
+                           payload.version.payload_ref, RESOURCE_KEY,
+                           # Only a worker that registered the evaluation runtime may
+                           # claim this Task; a GPU-only training worker must not.
+                           required_capabilities=("evaluation.runtime",)),
+            artifacts=artifacts,
+            pre_admit=pre_admit,
+        )
+
+    # -- result reads -----------------------------------------------------
+    def _with_task_state(self, records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Project the Task authority beside the run status, read-only.
+
+        A run cannot be more advanced than its Task: a Task cancelled while queued
+        must not keep looking like a live QUEUED evaluation forever. The Task remains
+        the only lifecycle authority; this projection never writes either side.
+        """
+        repository = self.dependencies.task_repository()
+        projected = []
+        for row in records:
+            task_id = str(row.get("task_id") or "")
+            task = repository.get(task_id) if task_id else None
+            task_status = task.status.value if task is not None else ""
+            effective = str(row.get("status") or "")
+            if task_status in {"CANCELLED", "FAILED"} and effective in {"QUEUED", "RUNNING"}:
+                effective = task_status
+            projected.append({**row, "task_status": task_status, "effective_status": effective})
+        return projected
+
+    def list(self, project_id: str, algorithm_id: str, *, version_id: str = "",
+             offset: int = 0, limit: int = 20) -> dict[str, Any]:
+        self.dependencies.authorize_project(project_id)
+        page = self.dependencies.store().list(
+            project_id, algorithm_id=algorithm_id, version_id=version_id, offset=offset, limit=limit,
+        )
+        return {"ok": True, "project_id": project_id, "algorithm_id": algorithm_id,
+                **{**page, "items": self._with_task_state(page["items"])}}
+
+    def get(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
+        self.dependencies.authorize_project(project_id)
+        record = self.dependencies.store().get(project_id, evaluation_id)
+        if record is None or record["algorithm_id"] != algorithm_id:
+            raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
+        return {"ok": True, **self._with_task_state([record])[0]}
+
+    def report(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
+        """The full frozen result document for one evaluation id.
+
+        This is the read path an independent run needs for sample diagnosis: it is
+        addressed by ``evaluation_id`` (a version may hold many runs) and never
+        falls back to "the latest evaluation of this version".
+        """
+        self.dependencies.authorize_project(project_id)
+        store = self.dependencies.store()
+        record = store.get(project_id, evaluation_id)
+        if record is None or record["algorithm_id"] != algorithm_id:
+            raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
+        document = store.read_evaluation(project_id, evaluation_id) or {}
+        return {
+            "ok": True,
+            "evaluation_id": evaluation_id,
+            "version_id": record["version_id"],
+            "status": record["status"],
+            "historical_independence": record["historical_independence"],
+            "benchmark_scope_id": record["benchmark_scope_id"],
+            "model_sha256": record["model_sha256"],
+            "evaluation": document,
+        }
+
+    def compare(self, project_id: str, algorithm_id: str,
+                evaluation_ids: Sequence[str]) -> dict[str, Any]:
+        """Compare two or more runs by Evaluation ID using the existing contracts.
+
+        Strict ranking is never inferred from version names: it comes from
+        ``compare_evaluations`` plus the existing strict-ranking evidence, so a
+        different cohort, protocol, class identity or unverified independence is
+        reported as an explicit non-comparable reason instead of a fake ranking.
+        """
+        from .training_evaluation import compare_evaluations, evaluation_strict_rank_evidence
+
+        self.dependencies.authorize_project(project_id)
+        wanted = [str(value) for value in dict.fromkeys(evaluation_ids) if str(value or "").strip()]
+        if len(wanted) < 2:
+            raise PlatformError("EVALUATION_COMPARE_REQUIRES_TWO", "至少选择两条评测记录", "", "", 422)
+        if len(wanted) > 5:
+            raise PlatformError("EVALUATION_COMPARE_TOO_MANY", "一次最多比较五条评测记录", "", "", 422)
+        store = self.dependencies.store()
+        entries = []
+        for evaluation_id in wanted:
+            record = store.get(project_id, evaluation_id)
+            if record is None or record["algorithm_id"] != algorithm_id:
+                raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
+            document = store.read_evaluation(project_id, evaluation_id) or {}
+            document = {**document, "evaluation_id": evaluation_id}
+            entries.append({
+                "evaluation_id": evaluation_id,
+                "version_id": record["version_id"],
+                "status": record["status"],
+                "benchmark_scope_id": record["benchmark_scope_id"],
+                "historical_independence": record["historical_independence"],
+                "model_sha256": record["model_sha256"],
+                "metrics": record.get("metrics") or {},
+                "strict_rank": evaluation_strict_rank_evidence(document),
+            })
+        base = entries[0]
+        comparisons = []
+        for entry in entries[1:]:
+            # The comparator identifies each side by its evaluation identity, so the
+            # stored documents are projected with the id they are stored under.
+            source_document = {**(store.read_evaluation(project_id, base["evaluation_id"]) or {}),
+                               "evaluation_id": base["evaluation_id"]}
+            target_document = {**(store.read_evaluation(project_id, entry["evaluation_id"]) or {}),
+                               "evaluation_id": entry["evaluation_id"]}
+            pair = compare_evaluations(source_document, target_document)
+            comparisons.append({
+                "source_evaluation_id": base["evaluation_id"],
+                "target_evaluation_id": entry["evaluation_id"],
+                "comparable": bool(pair.get("comparable")),
+                # The comparator reports ``reason_codes``; these are the authoritative
+                # non-comparability reasons surfaced to the UI.
+                "reasons": sorted(set(pair.get("reason_codes") or [])),
+                "metrics": pair.get("metrics") or {},
+                "classes": pair.get("classes") or [],
+            })
+        return {
+            "ok": True,
+            "evaluations": entries,
+            "comparisons": comparisons,
+            # A strict ranking needs each run to be strictly eligible *and* every
+            # actual pair to be comparable under the same ranking key; eligibility of
+            # the individual runs alone is not enough.
+            "strict_rank_eligible": bool(
+                all(entry["strict_rank"]["strict_rank_eligible"] for entry in entries)
+                and all(comparison["comparable"] for comparison in comparisons)
+                and len({str(entry["strict_rank"].get("key") or "") for entry in entries}) == 1
+                and all(entry["strict_rank"].get("key") for entry in entries)
+            ),
+            "non_comparable_reasons": sorted({
+                reason for comparison in comparisons for reason in comparison["reasons"]
+            } | {
+                reason for entry in entries for reason in entry["strict_rank"]["reasons"]
+            }),
+        }

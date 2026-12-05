@@ -1,0 +1,152 @@
+/* Both Vue entries load this stylesheet. Popper and modal styles apply to
+   Element Plus surfaces teleported outside either application container. */
+.el-button, .el-form-item__label { font-weight: var(--ui-weight-label); }
+.el-button:focus-visible,
+.el-dropdown-menu__item:focus-visible,
+.el-tabs__item:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+.el-select__wrapper.is-focused,
+.el-input__wrapper.is-focus,
+.el-cascader:focus-within .el-input__wrapper,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--ui-focus) inset, 0 0 0 3px var(--ui-primary-soft);
+}
+.el-input__wrapper, .el-select__wrapper, .el-textarea__inner {
+  transition: box-shadow var(--ui-motion-fast) var(--ui-ease), background-color var(--ui-motion-fast) var(--ui-ease);
+}
+.el-input__inner:focus-visible, .el-select__input:focus-visible {
+  outline: none;
+}
+.el-table {
+  --el-table-header-bg-color: var(--workspace-page);
+  --el-table-border-color: var(--workspace-line);
+  --el-table-row-hover-bg-color: var(--workspace-hover);
+  --el-table-header-text-color: var(--workspace-muted);
+}
+.el-table .el-table__cell { padding-block: 9px; }
+.el-table th.el-table__cell { font-weight: 600; }
+.el-tag { --el-tag-border-radius: 6px; font-weight: var(--ui-weight-label); }
+.el-empty__description p, .el-pagination { color: var(--workspace-muted); }
+.el-progress-bar__outer { background: var(--ui-surface-muted); }
+
+.el-popper.is-light {
+  border-color: var(--workspace-line);
+  border-radius: 12px;
+  background: var(--workspace-surface);
+  box-shadow: var(--ui-shadow-float);
+}
+.el-popper.is-dark { border-radius: var(--ui-radius-control); }
+.el-popper.is-light .el-popper__arrow::before {
+  border-color: var(--workspace-line);
+  background: var(--workspace-surface);
+}
+.el-select__popper .el-scrollbar__view,
+.el-dropdown__popper .el-scrollbar__view {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+.el-select__popper .el-select-dropdown__list,
+.el-dropdown__popper .el-dropdown-menu {
+  padding: var(--ui-space-1);
+}
+.el-select__popper .el-select-dropdown__item,
+.el-dropdown__popper .el-dropdown-menu__item {
+  border-radius: var(--ui-space-1);
+  min-width: 0;
+}
+.el-select__popper .el-select-dropdown__item.is-selected {
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary-strong);
+}
+.el-select__popper .el-select-dropdown__item.is-hovering:not(.is-disabled) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-7) inset;
+}
+.el-picker-panel { color: var(--workspace-ink); }
+.el-date-table td.current:not(.disabled) .el-date-table-cell__text {
+  background: var(--ui-primary);
+}
+.el-popper .el-select-dropdown__item.is-disabled {
+  color: var(--workspace-muted);
+  cursor: not-allowed;
+}
+.el-popper .el-select-dropdown__item.is-disabled:hover { background: transparent; }
+
+.el-overlay { background: var(--ui-scrim); }
+@supports (backdrop-filter: blur(4px)) {
+  .el-overlay { backdrop-filter: blur(var(--ui-blur)); }
+}
+.el-dialog:not(.is-fullscreen) {
+  --el-dialog-border-radius: var(--ui-radius-dialog);
+  --el-dialog-padding-primary: 0;
+  --el-dialog-margin-top: min(8dvh,64px);
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100% - var(--ui-space-6));
+  max-height: calc(100dvh - min(16dvh,128px));
+  box-shadow: var(--workspace-shadow);
+}
+.el-dialog:not(.is-fullscreen) > .el-dialog__header {
+  flex: none;
+  padding: 16px 48px 14px 20px;
+  border-block-end: 1px solid var(--workspace-line);
+}
+.el-dialog:not(.is-fullscreen) > .el-dialog__body {
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  color: var(--workspace-ink);
+}
+.el-dialog:not(.is-fullscreen) > .el-dialog__body > :first-child { margin-block-start: 0; }
+.el-dialog:not(.is-fullscreen) > .el-dialog__body > :last-child { margin-block-end: 0; }
+.el-dialog:not(.is-fullscreen) > .el-dialog__footer {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-block-start: 1px solid var(--workspace-line);
+  padding: 12px 20px;
+}
+.el-dialog__footer .el-button + .el-button { margin: 0; }
+.el-dialog__title { color: var(--workspace-ink); font-size: 17px; font-weight: 650; }
+.el-dialog__body .el-alert + .el-alert { margin-top: 8px; }
+
+
+.el-drawer {
+  --el-drawer-bg-color: var(--workspace-surface);
+  box-shadow: var(--ui-shadow-dialog);
+}
+.el-drawer.rtl { border-start-start-radius: var(--ui-radius-dialog); border-end-start-radius: var(--ui-radius-dialog); }
+.el-drawer.ltr { border-start-end-radius: var(--ui-radius-dialog); border-end-end-radius: var(--ui-radius-dialog); }
+.el-drawer__header {
+  margin-bottom: 0;
+  padding-block: var(--ui-space-4);
+  border-block-end: 1px solid var(--workspace-line);
+  color: var(--workspace-ink);
+  font-weight: var(--ui-weight-heading);
+}
+.el-drawer__body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.el-drawer__footer { border-block-start: 1px solid var(--workspace-line); }
+.el-dialog:not(.is-fullscreen) > .el-dialog__footer, .el-drawer__footer {
+  background: var(--workspace-surface);
+}
+.el-dialog:not(.is-fullscreen) > .el-dialog__footer { border-end-start-radius: var(--ui-radius-dialog); border-end-end-radius: var(--ui-radius-dialog); }
+@supports (backdrop-filter: blur(4px)) {
+  .el-dialog:not(.is-fullscreen) > .el-dialog__footer, .el-drawer__footer {
+    background: var(--ui-frost);
+    backdrop-filter: blur(var(--ui-blur));
+  }
+}
+.el-zoom-in-top-enter-active, .el-zoom-in-top-leave-active {
+  transition-duration: var(--ui-motion-fast);
+  transition-timing-function: var(--ui-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dialog-fade-enter-active, .dialog-fade-leave-active,
+  .dialog-fade-enter-active .el-dialog, .dialog-fade-leave-active .el-dialog {
+    animation-duration: .01ms;
+  }
+  .el-drawer, .el-overlay, .el-skeleton.is-animated .el-skeleton__item { transition-duration: 0ms; animation-duration: .01ms; }
+}

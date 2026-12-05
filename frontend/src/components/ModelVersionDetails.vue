@@ -1,0 +1,148 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue';
+import {request} from '../app/http';
+import type {VersionDetail} from '../types/model-browse';
+import ReadOnlyFacts from './ReadOnlyFacts.vue';
+import TaskStatusTag from './TaskStatusTag.vue';
+import {shownValue} from '../api/model-browse';
+const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string}>();
+// Lineage identity is never guessed from version names: a parent/base version is
+// resolved only when the server returned its id and the caller already loaded that
+// page; otherwise the raw id is shown as unresolved.
+const resolve=(id?:string)=>id?(props.versionNames?.[id]||''):'';
+const lineageFacts=computed(()=>Object.entries(props.detail.version.training_lineage||{}));
+const trainingStatus=computed(()=>{
+ const reported=props.detail.version.training_status?.toUpperCase();
+ if(reported&&['SUCCESS','COMPLETED','TRAINED','FINISHED'].includes(reported))return 'SUCCEEDED';
+ if(reported==='CANCELED')return 'CANCELLED';
+ return reported&&['ACCEPTED','QUEUED','WAITING_RESOURCE','PREPARING','RUNNING','PAUSED','FAILED','SUCCEEDED','PARTIAL_SUCCESS','CANCELLED'].includes(reported)?reported:'';
+});
+const displaySource=computed(()=>{
+ const source=props.detail.version.source_type?.toUpperCase();
+ return ({EXTERNAL_IMPORT:'外部导入',EXTERNAL:'外部来源',LOCAL:'本平台',TRAINING:'训练生成'} as Record<string,string>)[source||'']||(source?'来源待核验':'未提供');
+});
+const displayTime=(value?:string)=>value?.replace('T',' ');
+function presentFields(fields:[string,unknown][]){
+ return fields.filter(([,value])=>value!==undefined&&value!==null&&value!=='');
+}
+const versionBasics=computed(()=>presentFields([
+ ['来源',displaySource.value],['框架',props.detail.version.framework],
+ ['创建时间',displayTime(props.detail.version.created_at)],['完成时间',displayTime(props.detail.version.finished_at)],
+ ['模型文件',props.detail.version.model_file?.file_name],['大小（MB）',props.detail.version.model_file?.size_mb],
+]));
+const modelFacts=computed(()=>presentFields([
+ ['输入宽度',props.detail.version.model_metadata?.image_width],['输入高度',props.detail.version.model_metadata?.image_height],
+ ['框架版本',props.detail.version.model_metadata?.framework_version],
+ ['类别数',props.detail.version.class_count??props.detail.version.model_metadata?.class_count],
+ ['类别证据',props.detail.version.model_metadata?.label_validation_status],['类别',props.detail.version.classes?.join(' / ')],
+]));
+const relatedVersions=computed(()=>presentFields([
+ ['父版本',resolve(props.detail.version.parent_version_id)||props.detail.version.parent_version_id],
+ ['基础版本',resolve(props.detail.version.base_version_id)||props.detail.version.base_version_id],
+]));
+const metricGroups=[['metrics','版本保存指标'],['val_metrics','Val 指标'],['test_metrics','Test / 独立评测指标']] as const;
+const artifactTypes:Record<string,string>={original:'原始模型',conversion:'转换产物',converted:'转换产物'};
+const storageStatuses:Record<string,string>={PENDING:'待上传',UPLOADING:'上传中',UPLOADED:'已上传',FAILED:'上传失败'};
+interface ExternalWeight {weight_id:string;file_name?:string;file_path?:string;chip_code?:string;compute_platform_code?:string;file_size?:number;file_sha256?:string;local_sha256?:string;download_status?:string;download_error?:string;processing_label?:string;processing_reason?:string;artifact_id?:string;storage_status?:string;remote_sha256_verified?:boolean;remote_sha256_missing?:boolean;}
+type VersionBrief={version_id:string;version_name?:string;version_no?:string;training_status?:string;source_type?:string;pretrained_eligible?:boolean};
+const versionStates=ref<{current?:VersionBrief|null;latest?:VersionBrief|null;latest_trainable?:VersionBrief|null;latest_pretrained?:VersionBrief|null}|null>(null);
+const externalWeights=ref<ExternalWeight[]>([]),weightsBusy=ref(false),weightsError=ref(''),downloading=ref(''),batchBusy=ref(false),batchMessage=ref('');
+let weightRead=0;
+async function loadVersionStates(epoch:number){if(!props.projectId){versionStates.value=null;return;}try{const result=await request<NonNullable<typeof versionStates.value>>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/version-states`);if(epoch===weightRead)versionStates.value=result;}catch{if(epoch===weightRead)versionStates.value=null;}}
+async function loadExternalWeights(){const epoch=++weightRead;void loadVersionStates(epoch);if(!props.projectId){externalWeights.value=[];return;}weightsBusy.value=true;weightsError.value='';try{const result=await request<{ok:boolean;items:ExternalWeight[]}>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/external-weights`);if(epoch===weightRead)externalWeights.value=result.items||[];}catch(cause){if(epoch!==weightRead)return;externalWeights.value=[];weightsError.value=cause instanceof Error?cause.message:'读取外部权重失败';}finally{if(epoch===weightRead)weightsBusy.value=false;}}
+async function downloadWeight(weight:ExternalWeight){if(!props.projectId||downloading.value)return;if(!window.confirm(`确认下载外部权重 ${weight.file_name||weight.weight_id}？`))return;downloading.value=weight.weight_id;weightsError.value='';try{await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/weights/${encodeURIComponent(weight.weight_id)}/download`,{method:'POST',body:JSON.stringify({})});await loadExternalWeights();}catch(cause){weightsError.value=cause instanceof Error?cause.message:'下载失败';}finally{downloading.value='';}}
+async function downloadPending(){if(!props.projectId||batchBusy.value)return;if(!window.confirm('确认创建后台任务，下载本项目全部待处理外部权重？'))return;batchBusy.value=true;batchMessage.value='正在读取待处理权重';weightsError.value='';try{const created=await request<{ok:boolean;reason?:string;task:{task_id:string}|null}>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/external-weights/download-task?limit=20`,{method:'POST',body:JSON.stringify({})});const taskId=created.task?.task_id;if(!taskId){batchMessage.value=created.reason==='NOTHING_PENDING'?'没有待处理权重':created.reason==='DISPATCH_BUSY'?'下载任务正在调度，请刷新后再试':'后台任务尚未受理';return;}batchMessage.value='后台下载任务已受理';for(let attempt=0;attempt<150;attempt++){await new Promise(resolve=>setTimeout(resolve,2000));const state=await request<{task:{status:string;stage?:string;progress?:number;error?:string}}>(`/api/v62/projects/${encodeURIComponent(props.projectId)}/tasks/${encodeURIComponent(taskId)}`);const status=state.task.status;batchMessage.value=`后台任务 ${status} · ${state.task.stage||'运行中'}`;if(['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED'].includes(status)){if(status==='FAILED')weightsError.value=state.task.error||'后台下载任务失败';break;}}await loadExternalWeights();}catch(cause){weightsError.value=cause instanceof Error?cause.message:'后台下载任务创建失败';}finally{batchBusy.value=false;}}
+watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()=>{externalWeights.value=[];void loadExternalWeights();},{immediate:true});
+</script>
+<template><div class="evidence-details">
+ <header class="version-summary">
+  <div><p>模型版本</p><strong>{{detail.version.version_name||detail.version.version_no||'版本名称未提供'}}</strong></div>
+  <TaskStatusTag v-if="trainingStatus" :status="trainingStatus"/>
+  <el-tag v-else type="info" effect="plain">训练状态未确认</el-tag>
+ </header>
+ <section class="version-section metrics-section" aria-label="质量指标">
+  <h3>质量指标</h3>
+  <div class="version-metrics">
+   <section v-for="[key,label] in metricGroups" :key="key" class="metric-group" :aria-label="label">
+    <h4>{{label}}</h4>
+    <ReadOnlyFacts v-if="Object.keys(detail.version[key]||{}).length" :fields="Object.entries(detail.version[key]||{})"/>
+    <p v-else class="evidence-note">未提供</p>
+   </section>
+  </div>
+ </section>
+ <section v-if="versionBasics.length" class="version-section">
+  <h3>常用信息</h3>
+  <ReadOnlyFacts :fields="versionBasics"/>
+ </section>
+ <section v-if="modelFacts.length||detail.version.classes_truncated||Object.keys(detail.version.training_parameters||{}).length" class="version-section">
+  <h3>模型参数</h3>
+  <ReadOnlyFacts v-if="modelFacts.length" :fields="modelFacts"/>
+  <p v-if="detail.version.classes_truncated" class="evidence-note">类别仅展示前256项，数量来自正式记录。</p>
+  <details v-if="Object.keys(detail.version.training_parameters||{}).length"><summary>训练配置摘要</summary><ReadOnlyFacts :fields="Object.entries(detail.version.training_parameters||{})"/></details>
+ </section>
+ <section v-if="projectId||relatedVersions.length" class="version-section">
+  <h3>关联业务</h3>
+  <ReadOnlyFacts v-if="relatedVersions.length" :fields="relatedVersions"/>
+ <p class="evidence-links">
+  <router-link v-if="projectId&&detail.version.training_job_id" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id}}">训练报告</router-link>
+  <router-link v-if="projectId&&detail.version.has_evaluation" :to="{name:'version-report',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id},query:{tab:'evaluation'}}">独立评测</router-link>
+  <router-link v-if="projectId" :to="{name:'version-conversions',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id}}">转换记录</router-link>
+  <router-link v-if="projectId&&detail.version.has_model" :to="{name:'external-publish-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">交付记录</router-link>
+  <a v-if="projectId&&detail.version.has_model" :href="`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(detail.algorithm_id)}/versions/${encodeURIComponent(detail.version.id)}/download`" target="_blank" rel="noopener">下载模型</a>
+ </p>
+ </section>
+ <section v-if="detail.version.source_type==='EXTERNAL_IMPORT'||externalWeights.length||weightsError" class="version-section" aria-label="新畅联权重">
+  <h3>新畅联权重</h3>
+  <el-button size="small" :loading="weightsBusy" @click="loadExternalWeights">刷新状态</el-button>
+  <el-button size="small" :loading="batchBusy" @click="downloadPending">重试待处理权重</el-button>
+  <p v-if="batchMessage" role="status">{{batchMessage}}</p>
+  <p v-if="weightsError" role="alert">{{weightsError}}</p>
+  <p v-else-if="!weightsBusy&&!externalWeights.length">该版本尚无权重记录</p>
+  <ul v-if="externalWeights.length">
+   <li v-for="weight in externalWeights" :key="weight.weight_id">
+    <strong>{{weight.file_name||weight.weight_id}}</strong> · {{weight.processing_label||'状态未知'}}
+    <span v-if="weight.processing_reason"> · {{weight.processing_reason}}</span>
+    <el-button v-if="weight.file_path&&(weight.download_status==='FAILED'||weight.download_status==='REMOTE_CHANGED')" size="small" :loading="downloading===weight.weight_id" @click="downloadWeight(weight)">重试下载</el-button>
+   </li>
+  </ul>
+ </section>
+ <section class="version-section" aria-label="模型资产">
+  <h3>已登记模型资产 · {{detail.artifacts.total}}</h3>
+  <p v-if="!detail.artifacts.total" class="evidence-note">没有匹配的登记记录；未执行存储扫描。</p>
+  <article v-for="artifact in detail.artifacts.items" :key="artifact.artifact_id" class="artifact-evidence" :aria-label="artifact.file_name||'未命名资产'">
+   <strong>{{artifact.file_name||'未命名资产'}}</strong>
+   <ReadOnlyFacts :fields="presentFields([['资产类型',artifactTypes[artifact.artifact_kind]],['目标',artifact.target],['芯片',artifact.chip_code],['存储状态（非发布状态）',storageStatuses[artifact.storage_status||'']],['上传时间',displayTime(artifact.uploaded_at)]])"/>
+   <details>
+    <summary>资产技术详情</summary>
+    <ReadOnlyFacts :fields="[['资产 ID',artifact.artifact_id],['原资产类型',artifact.artifact_kind],['转换记录 ID',artifact.conversion_job_id],['SHA256',artifact.sha256],['大小（字节）',artifact.size_bytes],['存储来源 ID',artifact.storage_source_id],['原存储状态',artifact.storage_status]]"/>
+   </details>
+  </article>
+  <p v-if="detail.artifacts.truncated">共{{detail.artifacts.total}}项，本次详情展示前20项。</p>
+ </section>
+ <details class="version-section version-technical"><summary>技术详情与诊断</summary>
+  <ReadOnlyFacts :fields="[['稳定版本 ID',detail.version.id],['归属算法 ID',detail.algorithm_id],['原来源字段',detail.version.source_type],['原训练状态',detail.version.training_status],['原版本状态',detail.version.status],['记录格式',detail.version.model_file?.format],['文件后缀（不代表兼容）',detail.version.model_file?.extension],['大小（字节）',detail.version.model_file?.size_bytes],['SHA256',detail.version.model_file?.sha256||detail.version.model_file?.model_sha256],['文件可下载性','未核验，请使用原授权入口'],['原版本产物校验字段',detail.version.artifact_verified===true?'已记录校验':detail.version.artifact_verified===false?'未记录通过':'未提供'],['训练任务 ID',detail.version.training_job_id],['父版本 ID',detail.version.parent_version_id],['基础版本 ID',detail.version.base_version_id],['ModelArtifact ID',detail.version.artifact_id]]"/>
+  <ReadOnlyFacts v-if="lineageFacts.length" :fields="lineageFacts"/>
+  <p v-else class="evidence-note">服务端未记录该版本的血缘字段。</p>
+ <p class="evidence-note">登记记录、文件校验、OSS 上传和发布是独立证据。版本发布字段：{{ shownValue(detail.version.external_publish_status) }}。</p>
+ </details>
+</div></template>
+<style scoped>
+.version-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; border:1px solid var(--ui-border,#e2e8f0); border-radius:var(--ui-radius-panel); background:var(--workspace-page); overflow-wrap:anywhere; }
+.version-summary p { margin:0 0 2px; color:var(--ui-text-secondary,#687386); font-size:12px; }
+.version-summary strong { font-size:19px; }
+.version-section { margin-block:var(--ui-space-3); padding:var(--ui-space-3) var(--ui-space-2); border-bottom:1px solid var(--workspace-line); }
+.metrics-section,.version-technical { padding:var(--ui-space-3); border:1px solid var(--workspace-line); border-radius:var(--ui-radius-panel); }
+.version-section h3 { margin:0 0 10px; font-size:14px; }
+.version-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,164px),1fr)); gap:8px; }
+.version-metrics .metric-group { min-width:0; padding:var(--ui-space-3); background:var(--workspace-page); border-radius:var(--ui-radius-control); }
+.version-metrics h4 { margin:0 0 6px; font-size:13px; }
+.version-metrics .evidence-note { margin:0; }
+.version-metrics :deep(.readonly-facts) { grid-template-columns:minmax(0,1fr) minmax(3.5em,auto); gap:4px 8px; margin:0; }
+.version-metrics :deep(dt) { overflow-wrap:anywhere; }
+.version-metrics :deep(dd) { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+.artifact-evidence + .artifact-evidence { margin-top:12px; }
+.version-section details { margin-top:8px; }
+.version-section summary { cursor:pointer; font-size:13px; font-weight:600; }
+.version-technical[open] > summary { margin-bottom:10px; }
+.evidence-links { display:flex; flex-wrap:wrap; gap:8px 14px; color:var(--ui-primary-strong,#1d4ed8); }
+</style>

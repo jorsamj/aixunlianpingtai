@@ -1,0 +1,100 @@
+<script setup lang="ts">
+import {computed,ref,onMounted,watch} from 'vue';
+import {useRoute,useRouter} from 'vue-router';
+import {FolderOpened, SwitchButton, User} from '@element-plus/icons-vue';
+import {useWorkspace} from './main';
+import {request,login} from './http';
+import {menus,menuIcons,legacyUrl} from './navigation';
+const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref(''),advanced=ref(false),collapsed=ref(false);
+const projectId=computed(()=>String(route.params.projectId||store.projects[0]?.id||''));
+const immersive=computed(()=>route.meta.immersive===true);
+const nativePreviews:Record<string,string>={
+  '质量中心':'quality-centre','部署资源':'conversion-environment','模型配置':'ai-configuration',
+  '存储配置':'storage-management','畅联云数据':'changlian-data','服务节点':'service-nodes-native',
+};
+const previewTitle=computed(()=>menus.flatMap(group=>group.pages).find(([,page])=>nativePreviews[page]===route.name)?.[0]);
+const subpageTitles:Record<string,string>={
+ 'algorithm-negative-pool':'算法负样本池','native-cleaning':'自动清洗','scenario-validation':'场景实测',
+ 'version-delivery-native':'模型交付','external-migration':'新畅联迁移',
+};
+const title=computed(()=>previewTitle.value||subpageTitles[String(route.name)]||(route.name==='overview'?'总览':route.name==='video-tasks'?'视频切帧':route.name==='formal-annotation'?'人工标注':route.name==='labels'?'标签管理':route.name==='ai-create'?'创建 AI 标注任务':route.name==='ai-tasks'?'AI 标注任务':route.name==='external-publish-native'?'外部发布（新畅联交付）':route.name==='platform-integration'?'平台对接':route.name==='migration-center'?'历史数据迁移中心':route.name==='ai-review-native'?'AI 候选审核':route.name==='public-negative-pool'?'项目公共负样本池':route.name==='materials'?'素材库':route.name==='material-upload'?'上传图片':route.name==='material-zip-import'?'ZIP 数据集导入':route.name==='upload-tasks'?'上传任务':route.name==='training-tasks'?'训练任务':route.name==='training-create'?'创建训练任务':route.name==='training-report'||route.name==='version-report'?'训练报告与评测':route.name==='version-conversions'?'转换记录与诊断':route.name==='conversion-create-native'?'创建模型转换':route.name==='conversion-detail-native'?'转换任务详情':route.name==='service-nodes-native'?'服务节点与算力':route.name==='training-environments-native'?'训练环境与母模型':route.name==='algorithms'?'算法库':menus.flatMap(group=>group.pages).find(([,page])=>page===route.params.page)?.[0]||'畅联云算法训练平台'));
+const projectLanding = new Set([
+ 'overview','algorithms','materials','video-tasks','labels','training-tasks','ai-tasks',
+ 'public-negative-pool','algorithm-negative-pool','native-cleaning','scenario-validation','training-environments-native','external-migration','migration-center','platform-integration','material-upload','material-zip-import','upload-tasks',
+]);
+function projectChange(id:string){
+ const name=String(route.name);
+ const menu=menus.flatMap(group=>group.pages).find(([,page])=>activePage(page));
+ const fallback=menu?target(menu[1]):{name:'algorithms',params:{}};
+ const destination=previewTitle.value||projectLanding.has(name)?{name,params:{}}:fallback;
+ void router.push({...destination,params:{...destination.params,projectId:id}});
+
+}
+function target(page:string){
+ const project={projectId:projectId.value};
+ if(page==='算法列表')return {name:'algorithms',params:project};
+ if(page==='总览')return {name:'overview',params:project};
+ if(page==='视频切帧')return {name:'video-tasks',params:project};
+ if(page==='数据集')return {name:'materials',params:project};
+ if(page==='自动标注及清洗')return {name:'ai-tasks',params:project};
+ if(page==='标签管理')return {name:'labels',params:project};
+ if(page==='训练任务')return {name:'training-tasks',params:project};
+ if(page==='平台对接')return {name:'platform-integration',params:project};
+ if(page==='历史数据迁移中心')return {name:'migration-center',params:project};
+ const native=nativePreviews[page];
+ if(native)return {name:native,params:project};
+ return {name:'legacy',params:{...project,page}};
+}
+function activePage(page:string){
+ const destination=target(page);
+ if(destination.name===route.name)return destination.name!=='legacy'||route.params.page===page;
+ const path=route.path.slice(route.path.indexOf('/projects/')+10).replace(/^[^/]+/,'');
+ if(page==='算法列表')return /^\/(algorithms|conversions)(\/|$)/.test(path)||route.name==='external-publish-native';
+ if(page==='质量中心')return route.name==='scenario-validation';
+ if(page==='数据集')return path.startsWith('/materials/');
+ if(page==='自动标注及清洗')return path.startsWith('/ai/');
+ if(page==='训练任务')return path.startsWith('/training/');
+ if(page==='服务节点')return path.startsWith('/nodes/');
+ return page==='平台对接'&&path.startsWith('/platform-integration/');
+}
+watch(()=>route.path,()=>{
+ if(menus.slice(3).some(group=>group.pages.some(([,page])=>activePage(page))))advanced.value=true;
+},{immediate:true});
+async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
+onMounted(()=>{void store.load().catch(cause=>{error.value=cause.message})});
+</script>
+<template><div class="application-shell" :class="{'sidebar-collapsed':collapsed}">
+ <aside v-if="!immersive" class="sidebar">
+  <a class="brand" href="/app/" aria-label="畅联云算法训练平台"><span class="brand-mark" aria-hidden="true">AI</span><span class="brand-copy"><span class="brand-name">算法训练</span><span class="brand-caption">畅联云</span></span></a>
+  <nav v-if="projectId" aria-label="主导航">
+   <section v-for="(group,index) in menus" v-show="index<3||advanced" :key="group.name" :class="{'sidebar-advanced-group':index===3}">
+    <h2>{{ group.name }}</h2>
+    <router-link v-for="[label,page] in group.pages" :key="page" :to="target(page)" :aria-current="activePage(page)?'page':undefined" :title="collapsed?label:undefined" :aria-label="label">
+     <el-icon class="menu-icon" aria-hidden="true"><component :is="menuIcons[page as keyof typeof menuIcons]"/></el-icon><span class="menu-label">{{ label }}</span>
+    </router-link>
+   </section>
+   <button class="sidebar-control" type="button" :aria-expanded="advanced" :title="advanced?'收起高级功能':'展开高级功能'" :aria-label="advanced?'收起高级功能':'展开高级功能'" @click="advanced=!advanced"><el-icon class="menu-icon" aria-hidden="true"><component :is="advanced?menuIcons.fold:menuIcons.expand"/></el-icon><span class="menu-label">{{ advanced?'收起高级功能':'展开高级功能' }}</span></button>
+   <a class="demo-link" :href="legacyUrl(projectId,'AI算法底座')" aria-label="AI算法底座 · 独立业务演示系统" title="AI算法底座 · 独立业务演示系统"><el-icon class="menu-icon" aria-hidden="true"><component :is="menuIcons['AI算法底座']"/></el-icon><span class="menu-label">AI算法底座<small>独立业务演示系统</small></span></a>
+  </nav>
+  <button type="button" class="sidebar-control collapse-control" :aria-expanded="!collapsed" :aria-label="collapsed?'展开菜单':'收起菜单'" :title="collapsed?'展开菜单':'收起菜单'" @click="collapsed=!collapsed"><el-icon class="menu-icon" aria-hidden="true"><component :is="collapsed?menuIcons.restore:menuIcons.collapse"/></el-icon><span class="menu-label">收起菜单</span></button>
+ </aside>
+ <div class="application-main">
+  <header class="app-header">
+   <div class="app-page-heading">
+    <h1>{{ title }}</h1>
+   </div>
+   <div class="session-tools">
+    <el-select :model-value="projectId" aria-label="当前项目" placeholder="选择项目" filterable :fit-input-width="true" popper-class="workspace-project-picker" @change="projectChange">
+     <template #prefix><el-icon aria-hidden="true"><FolderOpened/></el-icon></template>
+     <el-option v-for="project in store.projects" :key="project.id" :label="project.name" :value="project.id"><span class="project-option-label" :title="project.name">{{project.name}}</span></el-option>
+    </el-select>
+    <span v-if="store.username" class="session-user" :title="store.username"><el-icon aria-hidden="true"><User/></el-icon><span>{{ store.username }}</span></span>
+    <el-button text :icon="SwitchButton" @click="logout">退出</el-button>
+   </div>
+  </header>
+  <main class="app-content" :class="{immersive}"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
+   <section v-if="route.name==='legacy'" class="legacy-page"><router-link v-if="nativePreviews[String(route.params.page)]" :to="{name:nativePreviews[String(route.params.page)],params:{projectId}}">{{ route.params.page==='服务节点'?'服务节点总览':title+'概览' }}</router-link><router-link v-if="route.params.page==='训练任务'" :to="{name:'training-create',params:{projectId}}">创建训练任务</router-link><router-link v-if="route.params.page==='自动标注及清洗'" :to="{name:'ai-tasks',params:{projectId}}">AI 标注任务</router-link><router-link v-if="route.params.page==='平台对接'" :to="{name:'platform-integration',params:{projectId}}">平台对接配置</router-link><p v-if="route.params.page==='平台对接'">打开平台对接工作台可管理总开关、立即同步、测试连接和查看联调诊断。</p><el-button tag="a" :href="legacyUrl(projectId,String(route.params.page))" type="primary">打开{{ title }}工作台</el-button><router-link :to="target('算法列表')">返回算法库</router-link></section>
+   <router-view v-else :key="route.name==='training-create'?route.fullPath:route.path"/>
+  </main>
+ </div>
+</div></template>
