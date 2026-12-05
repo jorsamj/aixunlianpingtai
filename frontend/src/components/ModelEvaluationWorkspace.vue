@@ -24,7 +24,7 @@ const workspace = useModelEvaluationWorkspace(
 const {
   reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
   historyStatus, historyQuery, historyPageSize, form, counts,
-  selection, pickerIdentity, draftScope, setSelection, clearSelection,
+  selection, pickerIdentity, draftScope, scopeNotice, setSelection, clearSelection,
   canPreview, canSubmit, previewDigest, submitted, submitError, loadHistory,
   applyHistoryFilters, preview, submit,
 } = workspace;
@@ -161,7 +161,7 @@ onMounted(() => {
 
       <section class="workspace-card" aria-label="选择模型版本">
         <header class="card-head"><h3>2. 选择模型版本</h3>
-          <span class="hint">可多选，每个版本生成独立评测记录</span></header>
+          <span class="hint">可多选，每个版本生成独立评测记录</span></header>`r`n        <el-alert v-if="scopeNotice" type="warning" :closable="false" show-icon :title="scopeNotice"/>
         <p v-if="reads.errors.versions" role="alert" class="error">{{ browseError(new Error(reads.errors.versions)) }}</p>
         <el-skeleton v-else-if="reads.busy.versions && !versions.length" :rows="3" animated/>
         <el-select v-else v-model="selected" multiple filterable clearable collapse-tags collapse-tags-tooltip

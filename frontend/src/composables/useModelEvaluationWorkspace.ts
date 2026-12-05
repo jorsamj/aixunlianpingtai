@@ -38,6 +38,10 @@ export function useModelEvaluationWorkspace(
   const history = ref<EvaluationRun[]>([]);
   const historyTotal = ref(0);
   const submitError = ref('');
+  //: A scope-level notice (for example "the target model set changed"). It lives
+  //: outside the submit error so a later preview or submit cannot silently erase the
+  //: reason the previous confirmation was dropped.
+  const scopeNotice = ref('');
   const submitted = ref<{batchId: string; imageCount: number; evaluations: number}>();
   const form = reactive({
     name: '', description: '', selectionRef: '', protocol: 'blind_detection_v1',
@@ -103,7 +107,7 @@ export function useModelEvaluationWorkspace(
     selection.value = {...EMPTY_SELECTION};
     form.selectionRef = '';
     eligibility.value = undefined;
-    if (message) submitError.value = message;
+    if (message) scopeNotice.value = message;
   }
 
   /** Remove exactly this scope's SEL drafts; never a fuzzy substring of another. */
@@ -174,6 +178,7 @@ export function useModelEvaluationWorkspace(
     };
     form.selectionRef = reference;
     eligibility.value = undefined;
+    if (reference) scopeNotice.value = '';
     persistDraft();
   }
 
@@ -395,7 +400,7 @@ export function useModelEvaluationWorkspace(
   return {
     reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
     historyStatus, historyQuery, historyPageSize, form, counts, projectId, algorithmId, operator,
-    selection, pickerIdentity, draftScope, setSelection, clearSelection, restoreSelection,
+    selection, pickerIdentity, draftScope, scopeNotice, setSelection, clearSelection, restoreSelection,
     canPreview, canSubmit, previewDigest, submitted, submitError, thresholds,
     loadVersions, loadHistory, applyHistoryFilters, preview, submit,
   };
