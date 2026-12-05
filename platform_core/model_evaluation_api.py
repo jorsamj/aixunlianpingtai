@@ -19,6 +19,7 @@ def create_model_evaluation_router(
     service: Callable[[], ModelEvaluationService],
     *,
     operator_from_request: Callable[[Any], str] | None = None,
+    admission_enabled: Callable[[], bool] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v65/projects/{project_id}/algorithms/{algorithm_id}")
 
@@ -41,9 +42,27 @@ def create_model_evaluation_router(
             project_id, algorithm_id, payload.version_ids, payload.selection_ref,
         )
 
+    def _assert_admission_enabled() -> None:
+        """The formal executor stays closed until its P0 contracts are closed.
+
+        This is a server-side refusal, not a UI convention: no request field can
+        enable it, and it is deliberately independent of the external retirement 409.
+        """
+        if admission_enabled is None or not admission_enabled():
+            from .errors import PlatformError
+
+            raise PlatformError(
+                "MODEL_EVALUATION_ADMISSION_DISABLED",
+                "正式独立评测受理尚未开放",
+                "执行闸门、祖先血缘与执行身份合同尚未闭环",
+                "仅可在隔离验证环境中使用明确的测试配置。",
+                409,
+            )
+
     @router.post("/model-evaluations", status_code=202)
     def create_model_evaluation(project_id: str, algorithm_id: str, payload: ModelEvaluationCreateReq,
                                 request: Request):
+        _assert_admission_enabled()
         return service().create(project_id, algorithm_id, payload, operator=_operator(request))
 
     @router.get("/model-evaluations")

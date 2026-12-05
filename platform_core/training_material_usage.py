@@ -61,10 +61,10 @@ SCHEMA_STATEMENTS = (
     " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
     "CREATE TRIGGER IF NOT EXISTS usage_update_revision AFTER UPDATE ON training_material_usage"
     " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
-    "CREATE TRIGGER IF NOT EXISTS training_usage_token_revision AFTER INSERT"
+    "CREATE TRIGGER IF NOT EXISTS usage_token_revision AFTER INSERT"
     " ON training_usage_tokens"
     " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
-    "CREATE TRIGGER IF NOT EXISTS training_usage_coverage_revision AFTER INSERT"
+    "CREATE TRIGGER IF NOT EXISTS usage_coverage_revision AFTER INSERT"
     " ON training_usage_coverage"
     " BEGIN UPDATE training_usage_meta SET revision=revision+1 WHERE id=1; END",
 )

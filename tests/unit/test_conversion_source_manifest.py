@@ -229,11 +229,13 @@ def test_new_conversion_requests_freeze_the_manifest_schema():
         ("onnx", {}),
         ("sophon", {"chip": "bm1684x", "precision": "fp16"}),
         ("rockchip", {"chip": "rk3568", "precision": "fp16"}),
+        # RK3588 is part of the supported conversion contract today.
+        ("rockchip", {"chip": "rk3588", "precision": "fp16"}),
         ("ascend", {"soc_version": "Ascend310P3", "precision": "fp16"}),
         ("tensorrt", {"precision": "fp16", "target_environment": "gpu/cuda/trt"}),
     ):
         resolved = validate_target(target, params)
         assert resolved["source_manifest_schema"] == 1, target
-    # `validate_target` still rejects invalid contracts exactly as before.
+    # An unknown chip is still rejected: the refusal contract is unchanged.
     with pytest.raises(ValueError):
-        validate_target("rockchip", {"chip": "rk3588", "precision": "fp16"})
+        validate_target("rockchip", {"chip": "rk9999", "precision": "fp16"})

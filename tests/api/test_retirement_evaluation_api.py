@@ -110,7 +110,15 @@ def _evaluation_client(tmp_path):
     ))
     return _client(create_model_evaluation_router(
         lambda: service, operator_from_request=lambda _request: "tester",
+        # Isolated verification only: the formal admission gate stays closed by
+        # default, so this test configuration opts in explicitly.
+        admission_enabled=lambda: True,
     )), store, track
+
+
+def _closed_evaluation_client(tmp_path):
+    service_client, store, track = _evaluation_client(tmp_path)
+    return service_client, store, track
 
 
 def test_evaluation_routes_create_list_and_read_their_own_records(tmp_path):
@@ -330,3 +338,42 @@ def test_compare_uses_strict_evidence_not_version_names(tmp_path):
     missing = client.get("/api/v65/projects/p/algorithms/a/model-evaluations-compare",
                          params={"evaluation_ids": "meval_a,meval_absent"})
     assert missing.status_code == 404
+
+
+def test_formal_evaluation_admission_is_closed_by_default(tmp_path):
+    """The executor is refused server-side until its P0 contracts are closed."""
+    from platform_core.errors import PlatformError
+    from platform_core.model_evaluation_api import create_model_evaluation_router
+    from platform_core.model_evaluation_service import (
+        ModelEvaluationDependencies, ModelEvaluationService,
+    )
+    from platform_core.model_evaluation_store import ModelEvaluationStore
+    from platform_core.model_evaluation_tasks import open_store
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+    from platform_core.task_runtime.models import utc_now
+
+    tasks = TaskRepository(tmp_path / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    store = open_store(tmp_path)
+    service = ModelEvaluationService(ModelEvaluationDependencies(
+        data_dir=lambda: tmp_path, project_dir=lambda pid: tmp_path / "projects" / pid,
+        read_algorithm=lambda _p, _a: {"id": "a", "name": "A", "versions": []},
+        task_repository=lambda: tasks, task_artifacts=lambda: artifacts, store=lambda: store,
+        material_repository=lambda _p: _Materials(), annotation_repository=lambda _p: _Annotations(),
+        usage_index=lambda: _Usage(), authorize_project=lambda _p: None, now=utc_now,
+        inspect_labels=lambda _path: {"labels": [{"class_id": 0, "code": "smoke"}]},
+    ))
+    client = _client(create_model_evaluation_router(
+        lambda: service, operator_from_request=lambda _request: "tester",
+    ))
+    response = client.post(
+        "/api/v65/projects/p/algorithms/a/model-evaluations",
+        json={
+            "name": "x", "description": "", "version_ids": ["v1"],
+            "selection_ref": "trainselection_" + "0" * 32, "protocol": "blind_detection_v1",
+            "operating_conf": 0.25, "iou_thresholds": [0.5], "request_id": "",
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "MODEL_EVALUATION_ADMISSION_DISABLED"
+    assert store.list("p")["total"] == 0
