@@ -144,7 +144,14 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     assert payload["checked_at"].endswith("+00:00")
     assert payload["authoritative_previous_version_id"] == "v3"
     assert payload["frozen_task_references"] == [{"id":"frozen-reference", "kind":"FROZEN_TRAINING"}]
-    assert {row["code"] for row in payload["blockers"]} >= {"FROZEN_REFERENCE_UNAVAILABLE", "DEPLOYMENT_REFERENCE_UNAVAILABLE"}
+    # RET-01: the production wiring now supplies deployment evidence, so the
+    # blocker is the honest "external deployment scope cannot be proven" code
+    # instead of "no adapter at all".
+    assert {row["code"] for row in payload["blockers"]} >= {
+        "FROZEN_REFERENCE_UNAVAILABLE", "DEPLOYMENT_REFERENCE_PRODUCTION_BLOCKED",
+    }
+    assert payload["evidence_scope"]["deployment_references"] == "PRODUCTION_BLOCKED"
+    assert payload["production_blocked_references"][0]["scope"] == "EDGE_BOARD_DEPLOYMENTS"
     assert not feedback_db.exists(), "retirement preflight must not initialize the feedback catalog"
     version = next(row for row in service.dependencies.repository(project_id).read_one(algorithm_id)["versions"] if row["id"] == "v5")
     prediction_id, _ = _prediction(project_id, algorithm_id, version, detections=[])
@@ -153,7 +160,7 @@ def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardw
     assert with_feedback.status_code == 200, with_feedback.text
     assert any(row["id"] == feedback["id"] and row["kind"] == "ONLINE_FEEDBACK"
                for row in with_feedback.json()["active_references"])
-    assert "DEPLOYMENT_REFERENCE_UNAVAILABLE" in {row["code"] for row in with_feedback.json()["blockers"]}
+    assert "DEPLOYMENT_REFERENCE_PRODUCTION_BLOCKED" in {row["code"] for row in with_feedback.json()["blockers"]}
     status = client.get(url + "/status")
     assert status.status_code == 200 and status.json()["operation"] is None
     assert client.get(url + "/status", params={"operation_id":"nonexistent"}).status_code == 404
