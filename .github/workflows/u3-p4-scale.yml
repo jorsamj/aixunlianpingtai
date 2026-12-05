@@ -225,3 +225,77 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
+  sel-sqlite-full-freeze:
+    if: >-
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[sel-sqlite-scale]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SEL_SQLITE_SCALE: "1"
+      SEL_SQLITE_SCALE_ARTIFACT: sel-sqlite-evidence.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SEL SQLite scale dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx opencv-python-headless numpy
+      - name: Run 20k/30k SEL SQLite full consumption
+        run: |
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -s --junitxml=sel-sqlite-junit.xml \
+            tests/api/test_training_request.py::test_sel_sqlite_multi_source_full_consumption \
+            2>&1 | tee sel-sqlite-full-freeze.log
+      - name: Reject skipped and verify SEL SQLite evidence
+        run: |
+          python - <<'PY'
+          import json, os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          report = ET.parse('sel-sqlite-junit.xml').getroot()
+          suite = report.find('testsuite') if report.tag == 'testsuites' else report
+          tests = int(suite.get('tests', '0'))
+          skipped = int(suite.get('skipped', '0'))
+          failures = int(suite.get('failures', '0')) + int(suite.get('errors', '0'))
+          assert tests == 2, f'expected 20k and 30k, collected {tests}'
+          assert skipped == 0, f'unexpected skipped SEL cases: {skipped}'
+          assert failures == 0, f'SEL failures: {failures}'
+          expected = {20000: 19900, 30000: 29900}
+          seen = set()
+          for path in sorted(Path('.').glob('sel-sqlite-evidence-*.json')):
+              data = json.loads(path.read_text(encoding='utf-8'))
+              size = int(data['batch_size'])
+              assert size in expected and size not in seen, path
+              seen.add(size)
+              assert data['sha'] == os.environ['GITHUB_SHA'], path
+              assert data['provider'] == 'sqlite', path
+              assert data['mode'] == 'SEL_MULTI_SOURCE_FULL_CONSUMPTION', path
+              assert data['ordinary_source_count'] == size - 1, path
+              assert data['project_source_count'] >= 2 and data['algorithm_source_count'] >= 2, path
+              assert data['supplement_count'] == 1 and data['excluded_count'] == 100, path
+              assert data['unique_before_exclusion'] == size, path
+              assert data['unique_after_exclusion'] == expected[size], path
+              assert data['train_count'] + data['validation_count'] == expected[size], path
+              assert data['test_count'] == 2 and data['negative_count'] == 4, path
+              for field in ('union_selection_ref', 'input_freeze_ref'):
+                  assert data.get(field), (path, field)
+              assert data['phase_ms']['prepare_ms'] > 0, path
+              assert data['request_bytes'] < 2000, path
+          assert seen == set(expected), f'missing evidence: {set(expected) - seen}'
+          print('SEL_SQLITE_EVIDENCE_OK', sorted(seen))
+          PY
+      - name: Upload SEL SQLite evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sel-sqlite-full-freeze-evidence
+          path: |
+            sel-sqlite-full-freeze.log
+            sel-sqlite-junit.xml
+            sel-sqlite-evidence-*.json
+          if-no-files-found: error
+          retention-days: 14
