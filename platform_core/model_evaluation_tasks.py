@@ -128,6 +128,16 @@ class ModelEvaluationHandler:
         model_dir = root / "model"
         model_dir.mkdir(parents=True, exist_ok=True)
         target = model_dir / f"{expected}.pt"
+        if target.is_file():
+            # A retried attempt may reuse its own verified copy; never silently
+            # overwrite an unverified file, and never skip the digest proof.
+            existing = verify_checkpoint_bytes(target, expected_sha256=expected,
+                                               expected_size_bytes=target.stat().st_size)
+            if existing.get("ok") and target.stat().st_size == size:
+                target.chmod(0o444)
+                self._assert_version_still_eligible(plan, project_id, version)
+                return target
+            target.unlink(missing_ok=True)
         shutil.copyfile(source, target)
         copied = verify_checkpoint_bytes(target, expected_sha256=expected,
                                          expected_size_bytes=target.stat().st_size)
@@ -236,9 +246,10 @@ class ModelEvaluationHandler:
             raise ValueError("评测运行记录不存在")
         if context.cancel_requested():
             # Do not materialize a cohort or load a model for work already cancelled.
-            store.finish(evaluation_id, status="CANCELLED", error="评测在开始前被取消")
+            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                         status="CANCELLED", error="评测在开始前被取消")
             return TaskStatus.CANCELLED, None
-        store.start(evaluation_id)
+        store.start(evaluation_id, task_id=task.task_id, attempt=task.attempt)
         try:
             root = context.artifacts.artifact_path(task.task_id, "work")
             class_identity = dict(version.get("class_identity") or {})
@@ -285,24 +296,50 @@ class ModelEvaluationHandler:
             })
             ref = "evaluation.json"
             context.artifacts.atomic_write_json(task.task_id, ref, truth)
-            store.finish(
-                evaluation_id, status="SUCCEEDED", metrics=truth.get("metrics") or {},
-                per_class=truth.get("per_class") or [], evaluation=truth, result_ref=ref,
+            published = store.finish(
+                evaluation_id, task_id=task.task_id, attempt=task.attempt, status="SUCCEEDED",
+                metrics=truth.get("metrics") or {}, per_class=truth.get("per_class") or [],
+                evaluation=truth, result_ref=ref,
                 historical_independence=str(plan.get("historical_independence") or ""),
             )
+            if not published:
+                # Another attempt/owner already owns the terminal row: do not claim it.
+                raise ValueError("评测结果发布被拒绝：该评测已由其他执行身份终结")
             context.heartbeat(progress=100, stage="completed", current_item="评测完成")
             return TaskStatus.SUCCEEDED, ref
         except InterruptedError:
-            store.finish(evaluation_id, status="CANCELLED", error="评测已取消")
+            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                         status="CANCELLED", error="评测已取消")
             return TaskStatus.CANCELLED, None
         except PlatformError as error:
-            store.finish(evaluation_id, status="FAILED", error=f"{error.code}: {error.detail}")
+            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                         status="FAILED", error=f"{error.code}: {error.detail}")
             raise
         except Exception as error:  # noqa: BLE001 - recorded, then re-raised to the scheduler
-            store.finish(evaluation_id, status="FAILED", error=f"{type(error).__name__}: {error}")
+            store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
+                         status="FAILED", error=f"{type(error).__name__}: {error}")
             raise
 
-    recover = run
+    def recover(self, context):
+        """Resume from persisted evidence, not by blindly re-running the work.
+
+        A published result is final, and a cancelled run is not silently revived; a
+        failed or still-running run may be retried by a newer attempt, which the
+        store's attempt guard keeps honest.
+        """
+        task = context.task
+        request = context.artifacts.read_payload_version(task.task_id, task.payload_ref).data
+        evaluation_id = str((request or {}).get("evaluation_id") or "")
+        if not evaluation_id:
+            raise ValueError("模型评测请求无效")
+        record = open_store(self.data_dir).get(task.project_id, evaluation_id)
+        if record is None:
+            raise ValueError("评测运行记录不存在")
+        if record["status"] == "SUCCEEDED":
+            return TaskStatus.SUCCEEDED, record.get("result_ref") or None
+        if record["status"] == "CANCELLED":
+            return TaskStatus.CANCELLED, None
+        return self.run(context)
 
 
 def worker_registration(data_dir: Path):

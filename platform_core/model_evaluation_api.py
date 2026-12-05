@@ -9,14 +9,29 @@ from __future__ import annotations
 
 from typing import Callable
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
 from .model_evaluation_contracts import ModelEvaluationCreateReq, ModelEvaluationEligibilityReq
 from .model_evaluation_service import ModelEvaluationService
 
 
-def create_model_evaluation_router(service: Callable[[], ModelEvaluationService]) -> APIRouter:
+def create_model_evaluation_router(
+    service: Callable[[], ModelEvaluationService],
+    *,
+    operator_from_request: Callable[[Any], str] | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/v65/projects/{project_id}/algorithms/{algorithm_id}")
+
+    def _operator(request: Any) -> str:
+        # The caller's verified login identity, resolved by the existing auth owner.
+        value = operator_from_request(request) if operator_from_request is not None else ""
+        identity = str(value or "").strip()
+        if not identity:
+            from .errors import PlatformError
+
+            raise PlatformError("EVALUATION_OPERATOR_REQUIRED", "无法确认评测操作者身份", "",
+                                "请重新登录后重试。", 401)
+        return identity
 
     @router.post("/model-evaluations/eligibility-preview")
     def preview_model_evaluation_eligibility(project_id: str, algorithm_id: str,
@@ -27,8 +42,9 @@ def create_model_evaluation_router(service: Callable[[], ModelEvaluationService]
         )
 
     @router.post("/model-evaluations", status_code=202)
-    def create_model_evaluation(project_id: str, algorithm_id: str, payload: ModelEvaluationCreateReq):
-        return service().create(project_id, algorithm_id, payload, operator="")
+    def create_model_evaluation(project_id: str, algorithm_id: str, payload: ModelEvaluationCreateReq,
+                                request: Request):
+        return service().create(project_id, algorithm_id, payload, operator=_operator(request))
 
     @router.get("/model-evaluations")
     def list_model_evaluations(project_id: str, algorithm_id: str,

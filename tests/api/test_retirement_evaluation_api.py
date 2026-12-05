@@ -108,7 +108,9 @@ def _evaluation_client(tmp_path):
         now=utc_now,
         inspect_labels=lambda _path: {"labels": [{"class_id": 0, "code": "smoke"}]},
     ))
-    return _client(create_model_evaluation_router(lambda: service)), store, track
+    return _client(create_model_evaluation_router(
+        lambda: service, operator_from_request=lambda _request: "tester",
+    )), store, track
 
 
 def test_evaluation_routes_create_list_and_read_their_own_records(tmp_path):

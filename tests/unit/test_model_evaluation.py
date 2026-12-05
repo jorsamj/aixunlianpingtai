@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sqlite3
 import uuid
 
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -238,9 +240,15 @@ def test_the_run_store_is_idempotent_and_scoped(tmp_path):
     assert first["evaluation_id"] == second["evaluation_id"] == "meval_1"
     assert store.list("p")["total"] == 1
     assert store.list("other")["total"] == 0
-    store.finish("meval_1", status="SUCCEEDED", metrics={"metrics/mAP50(B)": 0.5})
+    store.finish("meval_1", task_id="task-1", attempt=1, status="SUCCEEDED",
+                 metrics={"metrics/mAP50(B)": 0.5})
     assert store.get("p", "meval_1")["status"] == "SUCCEEDED"
     assert store.get("p", "meval_1")["metrics"]["metrics/mAP50(B)"] == 0.5
+    # A published result is final: a later attempt cannot clear or overwrite it.
+    assert store.finish("meval_1", task_id="task-1", attempt=2, status="FAILED", error="late") is False
+    assert store.get("p", "meval_1")["status"] == "SUCCEEDED"
+    # A different task identity may never publish into this run.
+    assert store.finish("meval_1", task_id="task-other", attempt=3, status="FAILED") is False
 
 
 def test_a_plan_is_content_addressed_and_verified(tmp_path):
@@ -492,6 +500,58 @@ def test_an_unsupported_framework_is_refused_before_any_plan(tmp_path):
         service.create("p", "a", payload, operator="tester")
     assert refused.value.code == "EVALUATION_VERSION_NOT_ELIGIBLE"
     assert not tasks.list(project_id="p").items
+
+
+def test_replaying_a_batch_completes_the_members_a_crash_left_out(tmp_path):
+    """A half-committed batch must be repaired, not reported as partial success."""
+    from types import SimpleNamespace
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    selection = freeze_selection(tmp_path, context, ["m1"], request_id=str(uuid.uuid4()))
+    algorithm = {
+        "id": "a", "name": "A", "current_version_id": "v2",
+        "versions": [
+            {"id": "v1", "version_name": "V1", "framework": "ultralytics",
+             "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"},
+            {"id": "v2", "version_name": "V2", "framework": "ultralytics",
+             "model_sha256": "b" * 64, "stored_path": "/models/v2.pt"},
+        ],
+    }
+    service, tasks, store = _evaluation_service(
+        tmp_path, materials=materials, annotations=annotations,
+        algorithm=algorithm, selection_ref=selection["selection_ref"],
+    )
+    payload = SimpleNamespace(
+        name="现场复核", description="", version_ids=["v1", "v2"],
+        selection_ref=selection["selection_ref"], protocol="blind_detection_v1",
+        operating_conf=0.25, iou_thresholds=[0.5], request_id=str(uuid.uuid4()),
+    )
+    created = service.create("p", "a", payload, operator="tester")
+    assert len(created["evaluations"]) == 2
+    # Simulate a crash after the first member committed but before the second.
+    with closing(sqlite3.connect(str(store.path))) as connection:
+        connection.execute(
+            "DELETE FROM model_evaluation_runs WHERE evaluation_id=?",
+            (created["evaluations"][1]["evaluation_id"],),
+        )
+        connection.commit()
+    replayed = service.create("p", "a", payload, operator="tester")
+    assert replayed["idempotent"] is True
+    assert len(replayed["evaluations"]) == 2, "the replay must restore the missing member"
+    assert replayed["repaired_evaluation_ids"] == [created["evaluations"][1]["evaluation_id"]]
+    assert {row["version_id"] for row in replayed["evaluations"]} == {"v1", "v2"}
+    # A different request identity creates a different run identity, never merged.
+    other = SimpleNamespace(**{**payload.__dict__, "request_id": str(uuid.uuid4())})
+    separate = service.create("p", "a", other, operator="tester")
+    assert {row["evaluation_id"] for row in separate["evaluations"]}.isdisjoint(
+        {row["evaluation_id"] for row in created["evaluations"]}
+    )
+
 
 
 # ------------------------------------------------- red lines on ranking/identity
@@ -833,6 +893,30 @@ def test_a_missing_model_file_aborts_the_run(tmp_path):
     with pytest.raises(ValueError, match="模型文件不存在"):
         handler.run(context)
     assert store.get("p", "meval_w")["status"] == "FAILED"
+
+
+def test_recovery_never_reruns_a_published_or_cancelled_result(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    handler, context, store = _run_fixture(tmp_path, plan)
+    assert handler.run(context)[0] is TaskStatus.SUCCEEDED
+    calls = []
+    handler._predictor = lambda _path: (calls.append(_path) or (lambda _i: []))
+    # A published run is returned from persisted evidence, not re-executed.
+    status, ref = handler.recover(context)
+    assert status is TaskStatus.SUCCEEDED and ref == "evaluation.json"
+    assert calls == [], "recovery must not load the model for a finished run"
+
+    # A cancelled run is not silently revived either (separate run identity).
+    cancelled_dir = tmp_path / "cancelled"
+    cancelled_dir.mkdir()
+    cancelled_plan = _one_class_plan(cancelled_dir)
+    cancelled_handler, cancelled_context, cancelled_store = _run_fixture(
+        cancelled_dir, cancelled_plan, evaluation_id="meval_c",
+    )
+    cancelled_store.finish("meval_c", task_id="modeleval-meval_c", attempt=1,
+                           status="CANCELLED", error="cancel request")
+    assert cancelled_handler.recover(cancelled_context)[0] is TaskStatus.CANCELLED
+    assert calls == []
 
 
 def test_a_retired_version_cannot_be_evaluated(tmp_path):

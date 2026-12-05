@@ -298,22 +298,57 @@ class ModelEvaluationService:
                         "同一评测请求身份对应了不同的评测内容", batch_id,
                         "请使用新的请求身份重新提交。",
                     )
-                runs = store.list_batch(project_id, batch_id)
+                # A retried submit must converge on the *complete* batch: if the
+                # first attempt created only some members, finish the missing ones
+                # instead of reporting a partial success.
+                plan = read_plan(self.dependencies.data_dir(), existing_batch["plan_digest"])
                 repository = self.dependencies.task_repository()
                 artifacts = self.dependencies.task_artifacts()
+                repaired = []
+                for version in plan.get("versions") or []:
+                    identity = plan_evaluation_identity(plan, version)
+                    evaluation_id = "meval_" + hashlib.sha256(
+                        json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
+                    ).hexdigest()[:32]
+                    run = store.get(project_id, evaluation_id)
+                    if run is None:
+                        run = store.create({
+                            "evaluation_id": evaluation_id, "batch_id": batch_id,
+                            "project_id": project_id, "algorithm_id": algorithm_id,
+                            "version_id": str(version["version_id"]),
+                            "evaluation_name": str(plan.get("evaluation_name") or ""),
+                            "status": "QUEUED", "plan_digest": plan["plan_digest"],
+                            "evaluation_key": identity["evaluation_key"],
+                            "model_sha256": str(version["model_sha256"]),
+                            "benchmark_scope_id": identity["benchmark_scope_id"],
+                            "historical_independence": str(plan.get("historical_independence") or ""),
+                            "protocol": plan.get("protocol") or {},
+                            "benchmark_scope": plan.get("benchmark_scope") or {},
+                            "created_at": now,
+                        })
+                        repaired.append(evaluation_id)
+                    task = self._ensure_task(
+                        repository, artifacts, task_id="modeleval-" + evaluation_id,
+                        project_id=project_id,
+                        intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
+                                "version_id": str(version["version_id"]), "algorithm_id": algorithm_id},
+                    )
+                    if run.get("task_id") != task.task_id:
+                        store.bind_task(evaluation_id, task.task_id)
+                runs = store.list_batch(project_id, batch_id)
                 return {
                     "ok": True,
                     "batch_id": batch_id,
                     "plan_digest": existing_batch["plan_digest"],
                     "benchmark_scope_id": runs[0]["benchmark_scope_id"] if runs else "",
                     "historical_independence": runs[0]["historical_independence"] if runs else "",
-                    "image_count": len(read_plan(self.dependencies.data_dir(),
-                                                 existing_batch["plan_digest"])["images"]),
+                    "image_count": len(plan.get("images") or []),
                     "evaluations": [
                         {"evaluation_id": run["evaluation_id"], "version_id": run["version_id"],
                          "task_id": run["task_id"], "status": run["status"]}
                         for run in runs
                     ],
+                    "repaired_evaluation_ids": repaired,
                     "idempotent": True,
                 }
         project_path = self.dependencies.project_dir(project_id)
@@ -343,7 +378,7 @@ class ModelEvaluationService:
         for version in plan["versions"]:
             identity = plan_evaluation_identity(plan, version)
             evaluation_id = "meval_" + hashlib.sha256(
-                json.dumps([identity["evaluation_key"], operator], sort_keys=True).encode()
+                json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
             ).hexdigest()[:32]
             record = store.create({
                 "evaluation_id": evaluation_id,

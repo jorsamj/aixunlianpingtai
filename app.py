@@ -9040,7 +9040,13 @@ def _model_evaluation_service():
     ))
 
 
-app.include_router(create_model_evaluation_router(_model_evaluation_service))
+app.include_router(create_model_evaluation_router(
+    _model_evaluation_service,
+    # The evaluation run records the verified operator, never an empty string.
+    operator_from_request=lambda request: _material_governance_actor(
+        request, request.path_params.get("project_id") or "",
+    ).get("actor_id") or "",
+))
 
 
 def v12_list_algorithms(project_id: str, summary_only: bool=False, asset_view: bool=False, page: int=1, page_size: int=20, query: str='', algorithm_type: str='', industry: str='', source_type: str='', status: str='', sort: str='updated', library_view: bool=False, training_state: str='', category_ids: str=''):

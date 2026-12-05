@@ -42,6 +42,7 @@ _DDL = (
     " evaluation_json TEXT NOT NULL DEFAULT '{}',"
     " result_ref TEXT NOT NULL DEFAULT '',"
     " error TEXT NOT NULL DEFAULT '',"
+    " attempt INTEGER NOT NULL DEFAULT 0,"
     " created_at TEXT NOT NULL,"
     " started_at TEXT NOT NULL DEFAULT '',"
     " finished_at TEXT NOT NULL DEFAULT '')",
@@ -85,6 +86,12 @@ class ModelEvaluationStore:
             try:
                 for statement in _DDL:
                     connection.execute(statement)
+                columns = {row[1] for row in connection.execute(
+                    "PRAGMA table_info(model_evaluation_runs)").fetchall()}
+                if "attempt" not in columns:
+                    connection.execute(
+                        "ALTER TABLE model_evaluation_runs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0"
+                    )
                 connection.execute(
                     "INSERT INTO model_evaluation_meta(name,value,updated_at) VALUES('schema',?,?)"
                     " ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
@@ -108,6 +115,7 @@ class ModelEvaluationStore:
             "task_id": row["task_id"],
             "evaluation_name": row["evaluation_name"],
             "status": row["status"],
+            "attempt": int(row["attempt"] or 0),
             "plan_digest": row["plan_digest"],
             "model_sha256": row["model_sha256"],
             "benchmark_scope_id": row["benchmark_scope_id"],
@@ -131,8 +139,8 @@ class ModelEvaluationStore:
                     "evaluation_id,batch_id,project_id,algorithm_id,version_id,task_id,evaluation_name,"
                     "status,plan_digest,evaluation_key,model_sha256,benchmark_scope_id,historical_independence,"
                     "protocol_json,benchmark_scope_json,metrics_json,per_class_json,evaluation_json,result_ref,"
-                    "error,created_at,started_at,finished_at) VALUES("
-                    "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "error,created_at,started_at,finished_at,attempt) VALUES("
+                    "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         str(record["evaluation_id"]), str(record["batch_id"]), str(record["project_id"]),
                         str(record["algorithm_id"]), str(record["version_id"]), str(record.get("task_id") or ""),
@@ -147,6 +155,7 @@ class ModelEvaluationStore:
                         str(record.get("result_ref") or ""), str(record.get("error") or ""),
                         str(record.get("created_at") or self._clock()),
                         str(record.get("started_at") or ""), str(record.get("finished_at") or ""),
+                        int(record.get("attempt") or 0),
                     ),
                 )
                 row = connection.execute(
@@ -239,15 +248,27 @@ class ModelEvaluationStore:
             ).fetchall()
         return [self._public(row) for row in rows]
 
-    def start(self, evaluation_id: str) -> None:
+    def start(self, evaluation_id: str, *, task_id: str, attempt: int) -> None:
+        """Claim the run for one concrete Task attempt.
+
+        A newer attempt may take over a QUEUED/RUNNING run, but a SUCCEEDED record is
+        final: re-running the same task must never clear a published result.
+        """
         with closing(self._connect()) as connection:
             connection.execute(
-                "UPDATE model_evaluation_runs SET status='RUNNING',started_at=?,error=''"
-                " WHERE evaluation_id=? AND status IN ('QUEUED','RUNNING')",
-                (self._clock(), str(evaluation_id)),
+                "UPDATE model_evaluation_runs SET status='RUNNING',started_at=?,error='',"
+                "task_id=?,attempt=? WHERE evaluation_id=?"
+                " AND status IN ('QUEUED','RUNNING') AND attempt<=?",
+                (self._clock(), str(task_id), int(attempt), str(evaluation_id), int(attempt)),
             )
 
-    def finish(self, evaluation_id: str, *, status: str, **fields: Any) -> None:
+    def finish(self, evaluation_id: str, *, task_id: str, attempt: int, status: str, **fields: Any) -> bool:
+        """Publish a terminal state only for the owning task attempt.
+
+        Returns False when the write was refused because another attempt already owns
+        the row or because the row is already SUCCEEDED. Callers must treat False as
+        "my result did not win", never as success.
+        """
         if status not in STATUSES:
             raise ValueError("unknown evaluation status")
         payload = {
@@ -259,18 +280,44 @@ class ModelEvaluationStore:
             "historical_independence": str(fields.get("historical_independence") or ""),
         }
         with closing(self._connect()) as connection:
-            connection.execute(
-                "UPDATE model_evaluation_runs SET status=?,metrics_json=?,per_class_json=?,evaluation_json=?,"
-                "result_ref=?,error=?,finished_at=?,"
-                "historical_independence=CASE WHEN ?='' THEN historical_independence ELSE ? END"
-                " WHERE evaluation_id=?",
-                (
-                    status, payload["metrics"], payload["per_class"], payload["evaluation"],
-                    payload["result_ref"], payload["error"], self._clock(),
-                    payload["historical_independence"], payload["historical_independence"],
-                    str(evaluation_id),
-                ),
-            )
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT task_id, attempt, status FROM model_evaluation_runs WHERE evaluation_id=?",
+                    (str(evaluation_id),),
+                ).fetchone()
+                if row is None:
+                    connection.rollback()
+                    return False
+                if str(row["status"]) == "SUCCEEDED":
+                    # Published evidence is immutable.
+                    connection.rollback()
+                    return False
+                if str(row["task_id"] or "") and str(row["task_id"]) != str(task_id):
+                    connection.rollback()
+                    return False
+                if int(row["attempt"] or 0) > int(attempt):
+                    # A newer attempt already took over; a late writer cannot win.
+                    connection.rollback()
+                    return False
+                connection.execute(
+                    "UPDATE model_evaluation_runs SET status=?,metrics_json=?,per_class_json=?,"
+                    "evaluation_json=?,result_ref=?,error=?,finished_at=?,attempt=?,task_id=?,"
+                    "historical_independence=CASE WHEN ?='' THEN historical_independence ELSE ? END"
+                    " WHERE evaluation_id=?",
+                    (
+                        status, payload["metrics"], payload["per_class"], payload["evaluation"],
+                        payload["result_ref"], payload["error"], self._clock(), int(attempt),
+                        str(task_id),
+                        payload["historical_independence"], payload["historical_independence"],
+                        str(evaluation_id),
+                    ),
+                )
+                connection.commit()
+                return True
+            except BaseException:
+                connection.rollback()
+                raise
 
     def list(
         self, project_id: str, *, algorithm_id: str = "", version_id: str = "",
