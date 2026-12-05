@@ -538,31 +538,51 @@ class ModelEvaluationService:
     # -- writes -----------------------------------------------------------
     def _replay_batch(self, project_id: str, algorithm_id: str, batch_id: str,
                       existing_batch: Mapping[str, Any], now: str) -> dict[str, Any]:
-        """Return the accepted batch, finishing members a crashed attempt left out.
+        """Return the accepted batch exactly as it is, repairing only genuinely missing members.
 
-        A retried submit must converge on the *complete* original batch: if the first
-        attempt created only some members, finish the missing ones instead of
-        reporting a partial success. Nothing here re-reads the frozen range or the
-        current GT, because the accepted receipt belongs to the original request.
+        The accepted receipt belongs to the original request, so the frozen range and
+        the current GT are never re-read here. A member whose Task was deleted is
+        reported as such and is **not** recreated: a replay can recover a receipt, but
+        it can never revive removed work. Only a member that never got its Task at all
+        (a crash during the first acceptance) is completed, and only through the same
+        pre_admit transaction the first acceptance uses.
         """
         store = self.dependencies.store()
         plan = read_plan(self.dependencies.data_dir(), existing_batch["plan_digest"])
         repository = self.dependencies.task_repository()
         artifacts = self.dependencies.task_artifacts()
-        repaired = []
+        repaired: list[str] = []
+        missing = []
         for version in plan.get("versions") or []:
             identity = plan_evaluation_identity(plan, version)
             evaluation_id = "meval_" + hashlib.sha256(
                 json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
             ).hexdigest()[:32]
             task_id = "modeleval-" + evaluation_id
+            intent = {"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
+                      "version_id": str(version["version_id"]), "algorithm_id": algorithm_id}
             run = store.get(project_id, evaluation_id)
-            if run is None and repository.get(task_id) is not None:
-                # The Task survived an earlier attempt, so it is active and the
-                # reservation can be re-established in its own transaction.
-                self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
-            if run is None:
-                run = store.create({
+            task = repository.get(task_id)
+            if run is not None:
+                # The member already exists: the stored run is the receipt. Never
+                # recreate or re-reserve anything for it.
+                if task is None:
+                    missing.append({
+                        "evaluation_id": evaluation_id, "version_id": str(version["version_id"]),
+                        "reason": ("task_deleted" if repository.is_deleted(
+                            task_id, project_id=project_id) else "task_missing"),
+                    })
+                elif run.get("task_id") != task.task_id:
+                    store.bind_task(evaluation_id, task.task_id)
+                continue
+            if task is not None:
+                # The Task survived but its run row did not: verify the identity, then
+                # re-establish the reservation only for a still-live Task.
+                self._assert_task_identity(task, project_id=project_id, intent=intent,
+                                           artifacts=artifacts)
+                if str(task.status.value) in {"QUEUED", "RUNNING", "CANCEL_REQUESTED"}:
+                    self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
+                store.create({
                     "evaluation_id": evaluation_id, "batch_id": batch_id,
                     "project_id": project_id, "algorithm_id": algorithm_id,
                     "version_id": str(version["version_id"]),
@@ -576,16 +596,37 @@ class ModelEvaluationService:
                     "benchmark_scope": plan.get("benchmark_scope") or {},
                     "created_at": now,
                 })
+                store.bind_task(evaluation_id, task_id)
                 repaired.append(evaluation_id)
-            task = self._ensure_task(
-                repository, artifacts, task_id=task_id,
-                project_id=project_id,
-                intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
-                        "version_id": str(version["version_id"]), "algorithm_id": algorithm_id},
+                continue
+            if repository.is_deleted(task_id, project_id=project_id):
+                # A deliberately removed Task is not a half-commit: report, never revive.
+                missing.append({
+                    "evaluation_id": evaluation_id, "version_id": str(version["version_id"]),
+                    "reason": "task_deleted",
+                })
+                continue
+            store.create({
+                "evaluation_id": evaluation_id, "batch_id": batch_id,
+                "project_id": project_id, "algorithm_id": algorithm_id,
+                "version_id": str(version["version_id"]),
+                "evaluation_name": str(plan.get("evaluation_name") or ""),
+                "status": "QUEUED", "plan_digest": plan["plan_digest"],
+                "evaluation_key": identity["evaluation_key"],
+                "model_sha256": str(version["model_sha256"]),
+                "benchmark_scope_id": identity["benchmark_scope_id"],
+                "historical_independence": str(plan.get("historical_independence") or ""),
+                "protocol": plan.get("protocol") or {},
+                "benchmark_scope": plan.get("benchmark_scope") or {},
+                "created_at": now,
+            })
+            repaired.append(evaluation_id)
+            task, _created = self._ensure_task(
+                repository, artifacts, task_id=task_id, project_id=project_id,
+                intent=intent,
                 pre_admit=self._admission_hook(plan, project_id, algorithm_id, task_id),
             )
-            if run.get("task_id") != task.task_id:
-                store.bind_task(evaluation_id, task.task_id)
+            store.bind_task(evaluation_id, task.task_id)
         runs = store.list_batch(project_id, batch_id)
         return {
             "ok": True,
@@ -600,11 +641,11 @@ class ModelEvaluationService:
                 for run in runs
             ],
             "repaired_evaluation_ids": repaired,
+            "missing_evaluations": missing,
             "idempotent": True,
         }
 
     def create(self, project_id: str, algorithm_id: str, payload: Any, *, operator: str) -> dict[str, Any]:
-        algorithm = self._algorithm(project_id, algorithm_id)
         request_id = str(getattr(payload, "request_id", "") or "").strip()
         if request_id:
             try:
@@ -612,28 +653,38 @@ class ModelEvaluationService:
                     raise ValueError("not uuid4")
             except (ValueError, AttributeError) as error:
                 raise _conflict("EVALUATION_REQUEST_ID_INVALID", "评测请求身份必须为 UUID4", request_id) from error
-        versions = self._eligible_versions(algorithm, list(payload.version_ids))
         reference = str(payload.selection_ref or "")
         params = normalize_params(payload.protocol, payload.operating_conf, payload.iou_thresholds)
-        now = self.dependencies.now()
+        preview_digest = str(getattr(payload, "preview_digest", "") or "").strip().lower()
+        # A model set is a set: replay identity never depends on the order the browser
+        # happened to send. The confirmation digest is part of the intent as well.
+        version_ids = sorted({str(value) for value in (payload.version_ids or [])
+                              if str(value or "").strip()})
         store = self.dependencies.store()
+        now = self.dependencies.now()
         batch_id = ("mevalbatch_" + request_id.replace("-", "") if request_id
                     else "mevalbatch_" + hashlib.sha256(
                         json.dumps([algorithm_id, reference, params], sort_keys=True).encode()
                     ).hexdigest()[:32])
         request_digest = canonical_digest({
-            "algorithm_id": algorithm_id, "versions": [str(row.get("id")) for row in versions],
-            "selection_ref": reference, "params": params,
+            "project_id": project_id, "algorithm_id": algorithm_id,
+            "versions": version_ids, "selection_ref": reference, "params": params,
             "name": str(getattr(payload, "name", "") or ""),
             "description": str(getattr(payload, "description", "") or ""),
+            "preview_digest": preview_digest,
         })
         if request_id:
             existing_batch = store.batch(project_id, batch_id)
             if existing_batch is not None:
-                # Replay first: a request that was already accepted keeps its receipt
-                # even after its frozen range, GT or weights have moved on. The
-                # request identity proves it is the same request, and returning the
-                # original batch is the only honest answer to "did my submit land?".
+                # Replay first and read-only: an accepted receipt must survive a
+                # deleted model version, an expired frozen range or changed GT. Only
+                # the caller's project permission and the batch's own identity are
+                # re-checked; no plan, selection or Task is re-evaluated.
+                self.dependencies.authorize_project(project_id)
+                if (str(existing_batch.get("project_id") or "") != str(project_id)
+                        or str(existing_batch.get("algorithm_id") or "") != str(algorithm_id)):
+                    raise _conflict("EVALUATION_REQUEST_SCOPE_MISMATCH",
+                                    "该评测请求不属于当前项目或算法", batch_id)
                 if existing_batch["request_digest"] != request_digest:
                     raise _conflict(
                         "EVALUATION_REQUEST_CONFLICT",
@@ -641,6 +692,8 @@ class ModelEvaluationService:
                         "请使用新的请求身份重新提交。",
                     )
                 return self._replay_batch(project_id, algorithm_id, batch_id, existing_batch, now)
+        algorithm = self._algorithm(project_id, algorithm_id)
+        versions = self._eligible_versions(algorithm, list(payload.version_ids))
         qualification = self._qualification(
             project_id, algorithm_id, reference,
             [str(row.get("id")) for row in versions],
@@ -691,6 +744,17 @@ class ModelEvaluationService:
             batch_id=batch_id, project_id=project_id, algorithm_id=algorithm_id,
             request_digest=request_digest, plan_digest=plan["plan_digest"], created_at=now,
         )
+        # bind_batch is INSERT OR IGNORE: a concurrent submit with the same UUID4 may
+        # have won. Read the winning row and refuse unless it is this exact request;
+        # two writers must never continue with their own plan digests.
+        winning = store.batch(project_id, batch_id)
+        if (winning is None or winning["request_digest"] != request_digest
+                or winning["plan_digest"] != plan["plan_digest"]):
+            raise _conflict(
+                "EVALUATION_REQUEST_CONFLICT",
+                "同一评测请求身份已被其他并发请求受理", batch_id,
+                "请使用新的请求身份重新提交。",
+            )
         repository = self.dependencies.task_repository()
         artifacts = self.dependencies.task_artifacts()
 
@@ -719,7 +783,7 @@ class ModelEvaluationService:
                 "created_at": now,
             })
             try:
-                task = self._ensure_task(
+                task, task_created = self._ensure_task(
                     repository, artifacts, task_id=task_id, project_id=project_id,
                     intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
                             "version_id": version["version_id"], "algorithm_id": algorithm_id},
@@ -727,9 +791,18 @@ class ModelEvaluationService:
                 )
             except BaseException:
                 # The Task transaction rolled back with its reservation, so this run has
-                # no claimable task: drop the unbound record instead of leaving a phantom.
-                store.discard_unbound(evaluation_id)
+                # no claimable task: drop this request's own unbound record. The scoped
+                # delete proves batch and plan identity, so a concurrently accepted row
+                # with another intent is never removed here.
+                store.discard_unbound(evaluation_id, batch_id=batch_id,
+                                      plan_digest=plan["plan_digest"])
                 raise
+            if not task_created and str(task.status.value) in {
+                    "QUEUED", "RUNNING", "CANCEL_REQUESTED"}:
+                # A live Task survived without a bound run: re-establish its
+                # reservation in its own transaction. A terminal Task is never
+                # re-reserved.
+                self._reserve_evaluation_role(plan, project_id, algorithm_id, task.task_id)
             if record.get("task_id") != task.task_id:
                 store.bind_task(evaluation_id, task.task_id)
             created.append({"evaluation_id": evaluation_id, "version_id": version["version_id"],
@@ -746,13 +819,51 @@ class ModelEvaluationService:
             "evaluations": created,
         }
 
+    def _task_intent(self, artifacts, task: TaskRecord) -> dict[str, Any]:
+        """The persisted payload intent of an existing Task, read through its owner."""
+        try:
+            payload = artifacts.read_payload_version(task.task_id, task.payload_ref).data
+        except (OSError, ValueError, KeyError) as error:
+            raise _conflict(
+                "EVALUATION_TASK_UNVERIFIED", "评测任务载荷不可读取，无法确认身份", task.task_id,
+                "请人工核对该任务后再决定是否重新发起。",
+            ) from error
+        return dict(payload) if isinstance(payload, Mapping) else {}
+
+    def _assert_task_identity(self, task: TaskRecord, *, project_id: str,
+                              intent: Mapping[str, Any], artifacts) -> None:
+        """An existing Task is only "the same work" when its persisted intent says so."""
+        if task.kind is not TaskKind.MODEL_EVALUATION:
+            raise _conflict("EVALUATION_TASK_CONFLICT", "评测任务类型冲突", task.task_id)
+        if str(task.project_id) != str(project_id):
+            raise _conflict("EVALUATION_TASK_CONFLICT", "评测任务项目冲突", task.task_id)
+        stored = self._task_intent(artifacts, task)
+        for key in ("evaluation_id", "plan_digest", "version_id", "algorithm_id"):
+            if str(stored.get(key) or "") != str(intent.get(key) or ""):
+                raise _conflict(
+                    "EVALUATION_TASK_IDENTITY_MISMATCH",
+                    "已存在的评测任务与本请求的业务身份不一致", f"{task.task_id}:{key}",
+                    "不得复用该任务，请人工核对。",
+                )
+
     def _ensure_task(self, repository, artifacts, *, task_id: str, project_id: str,
                      intent: Mapping[str, Any], pre_admit=None):
+        """Return ``(task, created)``; never recreates a Task that was deliberately deleted.
+
+        An existing Task is accepted only after its persisted payload proves the same
+        evaluation, plan, version and algorithm. A tombstoned Task is a removed record,
+        not a missing one: the original request can never revive it.
+        """
         existing = repository.get(task_id)
         if existing is not None:
-            if existing.project_id != project_id or existing.kind is not TaskKind.MODEL_EVALUATION:
-                raise _conflict("EVALUATION_TASK_CONFLICT", "评测任务身份冲突", task_id)
-            return existing
+            self._assert_task_identity(existing, project_id=project_id, intent=intent,
+                                       artifacts=artifacts)
+            return existing, False
+        if repository.is_deleted(task_id, project_id=project_id):
+            raise _conflict(
+                "EVALUATION_TASK_DELETED", "评测任务已被删除，不能用原请求复活", task_id,
+                "历史回执仍可查询，但不会重新创建该任务。",
+            )
         identity = PayloadPublicationIdentity(
             task_id=task_id, project_id=project_id, kind=TaskKind.MODEL_EVALUATION.value,
             phase="create", expected_ref="", expected_parent_attempt=0, intent=dict(intent),
@@ -766,7 +877,7 @@ class ModelEvaluationService:
                            required_capabilities=("evaluation.runtime",)),
             artifacts=artifacts,
             pre_admit=pre_admit,
-        )
+        ), True
 
     # -- result reads -----------------------------------------------------
     def _task_authority(self, record: Mapping[str, Any], project_id: str,

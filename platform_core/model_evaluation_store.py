@@ -209,17 +209,26 @@ class ModelEvaluationStore:
             return None
         return json.loads(row["evaluation_json"] or "{}")
 
-    def discard_unbound(self, evaluation_id: str) -> bool:
+    def discard_unbound(self, evaluation_id: str, *, batch_id: str = "",
+                        plan_digest: str = "") -> bool:
         """Remove a run that never acquired a Task (rolled-back admission).
 
         Only an unbound row may be discarded; a bound or terminal row is evidence and
-        is never deleted here.
+        is never deleted here. When the caller proves the batch and plan identity, the
+        delete is restricted to that exact row, so a concurrently accepted request can
+        never be removed by another request's compensation.
         """
+        clauses = ["evaluation_id=?", "task_id=''", "status='QUEUED'"]
+        args: list[Any] = [str(evaluation_id)]
+        if batch_id:
+            clauses.append("batch_id=?")
+            args.append(str(batch_id))
+        if plan_digest:
+            clauses.append("plan_digest=?")
+            args.append(str(plan_digest))
         with closing(self._connect()) as connection:
             cursor = connection.execute(
-                "DELETE FROM model_evaluation_runs WHERE evaluation_id=? AND task_id=''"
-                " AND status='QUEUED'",
-                (str(evaluation_id),),
+                "DELETE FROM model_evaluation_runs WHERE " + " AND ".join(clauses), args,
             )
             return cursor.rowcount > 0
 

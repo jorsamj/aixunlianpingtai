@@ -790,6 +790,124 @@ def test_the_status_filter_matches_what_the_user_sees(tmp_path):
     assert service.list("p1", "a1")["total"] == 2
 
 
+def _selection_artifact(data_dir, reference):
+    return data_dir / "task_runtime" / "artifacts" / reference / "selection.sqlite3"
+
+
+def test_an_accepted_receipt_replays_after_the_frozen_range_expires(tmp_path):
+    """The accepted receipt is read-only: no selection read, no new Task."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    created = service.create("p1", "a1", payload, operator="tester")
+    task_ids = {row["task_id"] for row in created["evaluations"]}
+    tasks = TaskRepository(task_path)
+    assert len(task_ids) == 1 and tasks.get(next(iter(task_ids))) is not None
+
+    # The frozen range expires (or its artifact is reclaimed): the original accepted
+    # request must still be able to read its own receipt.
+    _selection_artifact(data_dir, reference).unlink()
+    replay = service.create("p1", "a1", payload, operator="tester")
+    assert replay["idempotent"] is True
+    assert {row["task_id"] for row in replay["evaluations"]} == task_ids
+    assert replay["repaired_evaluation_ids"] == []
+    assert replay["missing_evaluations"] == []
+    assert tasks.get(next(iter(task_ids))) is not None
+    # A changed intent under the same UUID4 is still refused.
+    with pytest.raises(PlatformError) as conflict:
+        service.create("p1", "a1", _create_payload(reference, digest, request_id=payload.request_id,
+                                                  name="改过的评测名称"), operator="tester")
+    assert conflict.value.code == "EVALUATION_REQUEST_CONFLICT"
+
+
+def test_a_deleted_task_is_reported_and_never_revived_by_replay(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    created = service.create("p1", "a1", payload, operator="tester")
+    task_id = created["evaluations"][0]["task_id"]
+    tasks = TaskRepository(task_path)
+    # A finished task removed from the task center leaves a tombstone, not a hole.
+    _set_task_status(task_path, task_id, "SUCCEEDED", attempt=1)
+    assert tasks.delete_terminal(task_id, project_id="p1") is True
+    assert tasks.get(task_id) is None
+
+    replay = service.create("p1", "a1", payload, operator="tester")
+    assert replay["idempotent"] is True
+    assert replay["missing_evaluations"] == [{
+        "evaluation_id": created["evaluations"][0]["evaluation_id"],
+        "version_id": created["evaluations"][0]["version_id"], "reason": "task_deleted"}]
+    # The removed Task is not recreated, and no new Task appeared for the batch.
+    assert tasks.get(task_id) is None
+    with sqlite3.connect(task_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM tasks WHERE kind='MODEL_EVALUATION'").fetchone()[0] == 0
+
+
+def test_an_existing_task_with_another_intent_is_refused_not_reused(tmp_path):
+    """A Task that happens to share the id but not the intent is not "the same work"."""
+    from platform_core.task_runtime import TaskKind
+    from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
+
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    created = service.create("p1", "a1", payload, operator="tester")
+    task_id = created["evaluations"][0]["task_id"]
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    version_id = created["evaluations"][0]["version_id"]
+
+    # Simulate a Task whose persisted payload describes another evaluation (for
+    # example after a bad manual repair), with its run binding lost.
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    foreign_intent = {"evaluation_id": "another_evaluation", "plan_digest": "f" * 64,
+                      "version_id": version_id, "algorithm_id": "a1"}
+    identity = PayloadPublicationIdentity(
+        task_id=task_id, project_id="p1", kind=TaskKind.MODEL_EVALUATION.value, phase="create",
+        expected_ref="", expected_parent_attempt=0, intent=foreign_intent,
+    )
+    publication = artifacts.prepare_payload_publication(identity, dict(foreign_intent))
+    store = service.dependencies.store()
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM model_evaluation_runs WHERE evaluation_id=?", (evaluation_id,))
+        db.commit()
+    with sqlite3.connect(task_path) as db:
+        db.execute("UPDATE tasks SET payload_ref=? WHERE task_id=?",
+                   (publication.version.payload_ref, task_id))
+        db.commit()
+
+    with pytest.raises(PlatformError) as refused:
+        service.create("p1", "a1", payload, operator="tester")
+    assert refused.value.code in {"EVALUATION_TASK_IDENTITY_MISMATCH", "EVALUATION_TASK_UNVERIFIED"}
+    # The refused replay did not create a second run for the batch.
+    assert store.get("p1", evaluation_id) is None
+
+
+def test_compensation_only_removes_its_own_unbound_admission(tmp_path):
+    """One request's compensation must not delete another legal admission."""
+    _client, data_dir, _project_path, task_path, _version = _fixture(tmp_path)
+    from platform_core.model_evaluation_store import ModelEvaluationStore
+    store = ModelEvaluationStore(tmp_path / "eval" / "runs.sqlite3") if False else open_store(tmp_path)
+    legal = {
+        "evaluation_id": "meval_legal", "batch_id": "batch_a", "project_id": "p1",
+        "algorithm_id": "a1", "version_id": "v1", "evaluation_key": "k1",
+        "plan_digest": "a" * 64, "model_sha256": "b" * 64, "benchmark_scope_id": "s1",
+        "status": "QUEUED", "created_at": "2026-12-05T10:00:00+00:00",
+    }
+    store.create(legal)
+    # Wrong evidence (another batch/plan) can never delete the legal row.
+    assert store.discard_unbound("meval_legal", batch_id="batch_b", plan_digest="c" * 64) is False
+    assert store.get("p1", "meval_legal") is not None
+    # The exact evidence removes only its own row.
+    assert store.discard_unbound("meval_legal", batch_id="batch_a", plan_digest="a" * 64) is True
+    assert store.get("p1", "meval_legal") is None
+
+
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):
     """The negative-pool/ordinary source is frozen under the same label scope the
     combined evaluation cohort later reads it back with; otherwise the real 10-image
