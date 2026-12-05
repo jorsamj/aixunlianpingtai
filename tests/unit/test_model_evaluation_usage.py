@@ -201,11 +201,17 @@ def test_real_usage_registers_test_exposure_and_protects_the_material(tmp_path):
                "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
                "legacy_contract": "l", "contract_schema": 2}
     selection = freeze_selection(tmp_path, context, ["m1", "m2"], request_id=str(uuid.uuid4()))
-    created = service.create("p", "a", SimpleNamespace(
+    created_payload = SimpleNamespace(
         name="现场复核", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
         protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5],
         request_id=str(uuid.uuid4()),
-    ), operator="tester")
+    )
+    # The user confirms the exact previewed scope before the submit.
+    created_payload.preview_digest = service.preview_eligibility(
+        "p", "a", ["v1"], selection["selection_ref"], protocol="blind_detection_v1",
+        operating_conf=0.25, iou_thresholds=[0.5], name="现场复核",
+    )["preview_digest"]
+    created = service.create("p", "a", created_payload, operator="tester")
     task_id = created["evaluations"][0]["task_id"]
     evaluation_id = created["evaluations"][0]["evaluation_id"]
 
@@ -230,9 +236,7 @@ def test_real_usage_registers_test_exposure_and_protects_the_material(tmp_path):
 
     # A fresh run (different evaluation identity) performs the real observation.
     second = service.create("p", "a", SimpleNamespace(
-        name="现场复核", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
-        protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5],
-        request_id=str(uuid.uuid4()),
+        **{**created_payload.__dict__, "request_id": str(uuid.uuid4())},
     ), operator="tester")
     evaluation_id = second["evaluations"][0]["evaluation_id"]
     task_id = second["evaluations"][0]["task_id"]

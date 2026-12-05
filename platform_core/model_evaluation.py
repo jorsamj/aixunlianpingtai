@@ -87,11 +87,20 @@ def _code_lines(boxes: Sequence[Mapping[str, Any]], width: float, height: float)
         if not code:
             raise ValueError("标注缺少类别代码")
         try:
-            x = float(box.get("x")); y = float(box.get("y"))
-            w = float(box.get("w") if "w" in box else box.get("width"))
-            h = float(box.get("h") if "h" in box else box.get("height"))
+            if any(key in box for key in ("x1", "y1", "x2", "y2")):
+                # Formal project GT stores pixel corners; the same dual format the
+                # existing label-contract role classifier accepts.
+                x1 = float(box.get("x1")); y1 = float(box.get("y1"))
+                x2 = float(box.get("x2")); y2 = float(box.get("y2"))
+                x, y, w, h = x1, y1, x2 - x1, y2 - y1
+            else:
+                x = float(box.get("x")); y = float(box.get("y"))
+                w = float(box.get("w") if "w" in box else box.get("width"))
+                h = float(box.get("h") if "h" in box else box.get("height"))
         except (TypeError, ValueError) as error:
             raise ValueError("标注框坐标无效") from error
+        if w <= 0 or h <= 0:
+            raise ValueError("标注框尺寸无效")
         if width <= 0 or height <= 0:
             raise ValueError("素材尺寸无效，无法生成评测标注")
         cx = min(1.0, max(0.0, (x + w / 2) / width))
@@ -389,6 +398,27 @@ def freeze_plan(
     if len(encoded) > MAX_PLAN_BYTES:
         raise ValueError("评测计划体积超过上限，请缩小评测素材范围")
     return plan
+
+
+CONFIRMATION_CONTRACT = "model-evaluation-confirmation-v1"
+_CONFIRMATION_FIELDS = (
+    "project_id", "algorithm_id", "selection_ref", "selection_digest",
+    "ground_truth_codes", "label_schema", "protocol", "versions", "images",
+    "benchmark_scope", "historical_independence", "qualification",
+)
+
+
+def confirmation_digest(plan: Mapping[str, Any]) -> str:
+    """What exactly the user confirms before anything is created.
+
+    It binds the project and algorithm, the frozen members with their content
+    SHA256, the formal GT digest, every target model's weight digest and ordered
+    class identity, the protocol parameters and the historical-independence
+    evidence. Presentation (name, description) and timing are excluded on purpose:
+    renaming a draft must not force another preview, while any real change must.
+    """
+    return canonical_digest({"contract": CONFIRMATION_CONTRACT,
+                             **{key: plan.get(key) for key in _CONFIRMATION_FIELDS}})
 
 
 def plan_evaluation_identity(plan: Mapping[str, Any], version: Mapping[str, Any]) -> dict[str, Any]:

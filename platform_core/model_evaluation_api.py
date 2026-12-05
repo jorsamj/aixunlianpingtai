@@ -40,6 +40,9 @@ def create_model_evaluation_router(
         """Read-only qualification preview; creates no plan, run or Task."""
         return service().preview_eligibility(
             project_id, algorithm_id, payload.version_ids, payload.selection_ref,
+            protocol=payload.protocol, operating_conf=payload.operating_conf,
+            iou_thresholds=payload.iou_thresholds,
+            name=payload.name, description=payload.description,
         )
 
     def _assert_admission_enabled() -> None:

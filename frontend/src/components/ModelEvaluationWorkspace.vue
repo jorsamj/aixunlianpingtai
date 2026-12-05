@@ -24,7 +24,7 @@ const {
   reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
   historyPageSize, form, counts,
   selection, pickerIdentity, draftScope, setSelection, clearSelection,
-  canPreview, canSubmit, submitted, submitError, loadHistory, preview, submit,
+  canPreview, canSubmit, previewDigest, submitted, submitError, loadHistory, preview, submit,
 } = workspace;
 
 // The workspace summary is not a parent reference: a combined evaluation cohort is a
@@ -33,6 +33,28 @@ const {
 const pickerInitial = computed(() => (selection.value.ids.length || selection.value.count
   ? {ids: [...selection.value.ids], reference: '', count: selection.value.count}
   : undefined));
+
+/** What the server excluded and why, in business words. */
+const qualificationNotes = computed(() => {
+  const value = eligibility.value;
+  if (!value || !value.counts) return [] as string[];
+  const notes: string[] = [];
+  const counts = value.counts;
+  if (counts.selected > counts.unique) {
+    notes.push(`重复选择 ${counts.selected - counts.unique} 张已自动去重`);
+  }
+  if (counts.excluded_historical_exposure) {
+    notes.push(`${counts.excluded_historical_exposure} 张因该算法已用于训练/验证而终身排除`);
+  }
+  if (counts.excluded_unqualified) {
+    notes.push(`${counts.excluded_unqualified} 张缺少正式 GT（未标注或范围不完整），不能参与评测`);
+  }
+  if (counts.assumed_unseen) {
+    notes.push(`${counts.assumed_unseen} 张的历史使用证据不完整，独立性只能标记为未证实`);
+  }
+  if (!counts.final_evaluation_set) notes.push('当前没有可评测素材，无法提交独立评测');
+  return notes;
+});
 
 // The SEL workbench is the only way to produce a frozen evaluation cohort.
 const picker = ref(false);
@@ -170,9 +192,28 @@ onMounted(() => {
           <div class="count"><span class="count-value">{{ counts.excluded_unqualified }}</span><span class="count-label">无正式标注（排除）</span></div>
           <div class="count"><span class="count-value">{{ counts.assumed_unseen }}</span><span class="count-label">独立性未证实</span></div>
         </div>
+        <ul v-if="qualificationNotes.length" class="notes qualification-notes">
+          <li v-for="note in qualificationNotes" :key="note">{{ note }}</li>
+        </ul>
         <p v-if="eligibility" class="hint">
           可信度：{{ independenceLabel(eligibility.historical_independence) }}
           <template v-if="eligibility.blocked"> · 当前没有可评测素材</template>
+          <template v-else-if="eligibility.ground_truth_codes?.length">
+            · 评测类别：{{ eligibility.ground_truth_codes.join('、') }}
+          </template>
+        </p>
+        <div v-if="eligibility && !eligibility.blocked" class="identity-list" aria-label="本次评测的模型身份">
+          <p class="hint">本次确认的模型身份</p>
+          <p v-for="row in eligibility.versions" :key="row.version_id" class="identity-row">
+            <span>{{ row.version_name || row.version_id }}</span>
+            <span class="hint">权重 {{ (row.model_sha256 || '').slice(0, 12) }}…
+              · {{ row.class_count || (row.class_codes || []).length }} 类
+              <template v-if="row.cohort_class_codes?.length">（本次评分 {{ row.cohort_class_codes.length }} 类）</template>
+            </span>
+          </p>
+        </div>
+        <p v-if="eligibility && !eligibility.blocked" class="hint">
+          已确认评测范围：{{ previewDigest ? '已生成确认摘要，可提交' : '请确认模型与范围' }}
         </p>
       </section>
 
@@ -205,6 +246,7 @@ onMounted(() => {
           <el-button :disabled="!canSubmit || reads.busy.submit" type="primary" :loading="reads.busy.submit"
             @click="submit">发起独立评测</el-button>
           <span class="hint" v-if="!canSubmit">请先选择模型版本与评测素材，并完成资格检查</span>
+          <el-button v-if="previewDigest && !reads.busy.eligibility" link @click="preview">重新核验范围</el-button>
         </div>
       </section>
 
@@ -306,6 +348,10 @@ onMounted(() => {
 .mono { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
 .selection-row { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
 .selection-summary { font-size: 13px; color: var(--ui-text); font-weight: var(--ui-weight-label); }
+.qualification-notes { margin-top: var(--ui-space-1); }
+.identity-list { display: flex; flex-direction: column; gap: 2px; padding: var(--ui-space-2); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-control); background: var(--ui-surface-muted); }
+.identity-list > p { margin: 0; }
+.identity-row { display: flex; justify-content: space-between; gap: var(--ui-space-2); font-size: 13px; }
 .history-foot { display: flex; align-items: center; gap: var(--ui-space-2); flex-wrap: wrap; }
 @media (max-width: 640px) { .count-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

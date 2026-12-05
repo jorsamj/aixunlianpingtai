@@ -17,6 +17,7 @@ from platform_core.model_evaluation import (
     ASSUMED_UNSEEN,
     VERIFIED_INDEPENDENT,
     canonical_digest,
+    confirmation_digest,
     freeze_plan,
     normalize_params,
     qualify_selection,
@@ -239,6 +240,51 @@ def test_the_frozen_plan_binds_benchmark_identity_and_is_stable():
     assert plan["images"][0]["label_text"].split()[0] == "smoke"
 
 
+def test_the_confirmation_digest_binds_evidence_but_not_presentation():
+    """The preview digest is the plan's identity minus presentation and timing."""
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data), _material("m2", data)])
+    base_truth = {"m1": _annotated([BOX]),
+                  "m2": {"annotation_state": "confirmed_empty", "boxes": []}}
+    versions = [{"id": "v1", "version_name": "V1", "framework": "ultralytics",
+                 "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"}]
+    params = normalize_params("blind_detection_v1", 0.25, [0.5, 0.75])
+
+    def build(truth=None, *, ids=("m1", "m2"), params_=None, versions_=None, labels=None,
+              name="现场复核", created_at="2026-12-05T00:00:00+00:00"):
+        annotations = FakeAnnotations(truth or base_truth)
+        qualification = _qualification(materials, annotations, FakeUsage({}), list(ids))
+        used_versions = versions_ or versions
+        plan = freeze_plan(
+            project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=used_versions,
+            version_class_labels=labels or _labels_for(used_versions),
+            selection_ref="trainselection_" + "0" * 32, evaluation_name=name, description="",
+            params=params_ or params, qualification=qualification,
+            annotations=annotations, materials=materials, created_at=created_at,
+        )
+        return confirmation_digest(plan)
+
+    original = build()
+    assert len(original) == 64
+    # Presentation (the evaluation name) and timing are not evaluation identity:
+    # renaming a draft must not force another preview.
+    assert build(name="改一个评测名称", created_at="2027-01-01T00:00:00+00:00") == original
+    # A different member set, even one of the same size, is a different benchmark.
+    assert build(ids=("m1",)) != original
+    # Formal GT changes, protocol/parameter changes, weight changes and class
+    # mapping changes all invalidate the confirmation.
+    changed_gt = {"m1": _annotated([{"label": "fire", "x": 2.0, "y": 3.0, "w": 5.0, "h": 5.0}]),
+                  "m2": {"annotation_state": "confirmed_empty", "boxes": []}}
+    assert build(changed_gt) != original
+    assert build(params_=normalize_params("blind_detection_v1", 0.5, [0.5, 0.75])) != original
+    assert build(params_=normalize_params("blind_detection_v1", 0.25, [0.75])) != original
+    heavier = [{**versions[0], "model_sha256": "b" * 64}]
+    assert build(versions_=heavier) != original
+    reordered = {"v1": [{"class_id": 0, "code": "person"}, {"class_id": 1, "code": "fire"},
+                        {"class_id": 2, "code": "smoke"}]}
+    assert build(labels=reordered) != original
+
+
 def test_unsupported_protocol_and_thresholds_are_refused():
     with pytest.raises(ValueError):
         normalize_params("other", 0.25, [0.5])
@@ -458,6 +504,18 @@ def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selectio
     )), tasks, store
 
 
+def _confirm(service, payload, *, project="p", algorithm="a"):
+    """Preview the exact scope and carry its digest, exactly as the browser does."""
+    preview = service.preview_eligibility(
+        project, algorithm, list(payload.version_ids), payload.selection_ref,
+        protocol=payload.protocol, operating_conf=payload.operating_conf,
+        iou_thresholds=payload.iou_thresholds,
+        name=payload.name, description=payload.description,
+    )
+    payload.preview_digest = preview["preview_digest"]
+    return payload
+
+
 def test_creating_an_evaluation_admits_one_task_per_version_and_never_trains(tmp_path):
     from types import SimpleNamespace
 
@@ -487,14 +545,14 @@ def test_creating_an_evaluation_admits_one_task_per_version_and_never_trains(tmp
         selection_ref=selection["selection_ref"], protocol="blind_detection_v1",
         operating_conf=0.25, iou_thresholds=[0.5], request_id=str(uuid.uuid4()),
     )
-    created = service.create("p", "a", payload, operator="tester")
+    created = service.create("p", "a", _confirm(service, payload), operator="tester")
     assert created["image_count"] == 2 and len(created["evaluations"]) == 2
     assert {row["version_id"] for row in created["evaluations"]} == {"v1", "v2"}
     listed = tasks.list(project_id="p")
     assert all(task.kind is TaskKind.MODEL_EVALUATION for task in listed.items)
     assert len(listed.items) == 2
     # The same request identity converges on the same runs and tasks.
-    again = service.create("p", "a", payload, operator="tester")
+    again = service.create("p", "a", _confirm(service, payload), operator="tester")
     assert [row["evaluation_id"] for row in again["evaluations"]] == [
         row["evaluation_id"] for row in created["evaluations"]
     ]
@@ -522,11 +580,12 @@ def test_a_task_cancelled_while_queued_is_not_reported_as_a_live_evaluation(tmp_
              "stored_path": "/models/v1.pt"}]},
         selection_ref=selection["selection_ref"],
     )
-    created = service.create("p", "a", SimpleNamespace(
+    cancel_payload = SimpleNamespace(
         name="x", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
         protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5],
         request_id=str(uuid.uuid4()),
-    ), operator="tester")
+    )
+    created = service.create("p", "a", _confirm(service, cancel_payload), operator="tester")
     task_id = created["evaluations"][0]["task_id"]
     evaluation_id = created["evaluations"][0]["evaluation_id"]
     assert service.get("p", "a", evaluation_id)["effective_status"] == "QUEUED"
@@ -564,14 +623,14 @@ def test_replay_cannot_bypass_a_role_conflict_for_a_missing_member(tmp_path):
         selection_ref=selection["selection_ref"], protocol="blind_detection_v1",
         operating_conf=0.25, iou_thresholds=[0.5], request_id=str(uuid.uuid4()),
     )
-    created = service.create("p", "a", payload, operator="tester")
+    created = service.create("p", "a", _confirm(service, payload), operator="tester")
     with closing(sqlite3.connect(str(store.path))) as connection:
         connection.execute("DELETE FROM model_evaluation_runs WHERE evaluation_id=?",
                            (created["evaluations"][1]["evaluation_id"],))
         connection.commit()
     usage.conflict = "material role already claimed by an active training run"
     with pytest.raises(PlatformError) as conflict:
-        service.create("p", "a", payload, operator="tester")
+        service.create("p", "a", _confirm(service, payload), operator="tester")
     assert conflict.value.code == "EVALUATION_ROLE_CONFLICT"
     # The already-successful member is untouched and the missing one is not created.
     assert {row["evaluation_id"] for row in store.list_batch("p", created["batch_id"])} == {
@@ -596,7 +655,7 @@ def test_an_unsupported_framework_is_refused_before_any_plan(tmp_path):
     from platform_core.errors import PlatformError
 
     with pytest.raises(PlatformError) as refused:
-        service.create("p", "a", payload, operator="tester")
+        service.create("p", "a", _confirm(service, payload), operator="tester")
     assert refused.value.code == "EVALUATION_VERSION_NOT_ELIGIBLE"
     assert not tasks.list(project_id="p").items
 
@@ -630,7 +689,7 @@ def test_replaying_a_batch_completes_the_members_a_crash_left_out(tmp_path):
         selection_ref=selection["selection_ref"], protocol="blind_detection_v1",
         operating_conf=0.25, iou_thresholds=[0.5], request_id=str(uuid.uuid4()),
     )
-    created = service.create("p", "a", payload, operator="tester")
+    created = service.create("p", "a", _confirm(service, payload), operator="tester")
     assert len(created["evaluations"]) == 2
     # Simulate a crash after the first member committed but before the second.
     with closing(sqlite3.connect(str(store.path))) as connection:
@@ -639,7 +698,7 @@ def test_replaying_a_batch_completes_the_members_a_crash_left_out(tmp_path):
             (created["evaluations"][1]["evaluation_id"],),
         )
         connection.commit()
-    replayed = service.create("p", "a", payload, operator="tester")
+    replayed = service.create("p", "a", _confirm(service, payload), operator="tester")
     assert replayed["idempotent"] is True
     assert len(replayed["evaluations"]) == 2, "the replay must restore the missing member"
     assert replayed["repaired_evaluation_ids"] == [created["evaluations"][1]["evaluation_id"]]
@@ -858,7 +917,7 @@ def test_the_frozen_training_label_binding_is_preferred_and_must_agree(tmp_path)
             name="x", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
             protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5], request_id="",
         )
-        return service.create("p", "a", payload, operator="tester"), service
+        return service.create("p", "a", _confirm(service, payload), operator="tester"), service
 
     created, service = build(
         [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}], dict(base_version),
@@ -903,7 +962,7 @@ def test_admission_refuses_a_material_role_conflict(tmp_path):
         protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5], request_id="",
     )
     with pytest.raises(PlatformError) as conflict:
-        service.create("p", "a", payload, operator="tester")
+        service.create("p", "a", _confirm(service, payload), operator="tester")
     assert conflict.value.code == "EVALUATION_ROLE_CONFLICT"
     assert store.list("p")["total"] == 0
 

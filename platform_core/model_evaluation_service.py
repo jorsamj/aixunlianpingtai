@@ -29,6 +29,7 @@ from .model_evaluation import (
     CONTRACT,
     MAX_EVALUATION_IMAGES,
     canonical_digest,
+    confirmation_digest,
     freeze_plan,
     normalize_params,
     plan_evaluation_identity,
@@ -427,25 +428,162 @@ class ModelEvaluationService:
         )
 
     def preview_eligibility(self, project_id: str, algorithm_id: str,
-                            version_ids: Sequence[str], reference: str) -> dict[str, Any]:
+                            version_ids: Sequence[str], reference: str, *,
+                            protocol: str = "blind_detection_v1",
+                            operating_conf: Any = 0.25,
+                            iou_thresholds: Any = (0.5, 0.75),
+                            name: str = "", description: str = "") -> dict[str, Any]:
         algorithm = self._algorithm(project_id, algorithm_id)
         versions = self._eligible_versions(algorithm, version_ids)
+        params = normalize_params(protocol, operating_conf, iou_thresholds)
         qualification = self._qualification(
             project_id, algorithm_id, reference, [str(row.get("id")) for row in versions],
         )
+        ground_truth_codes: list[str] = []
+        preview_digest = ""
+        plan: dict[str, Any] | None = None
+        if qualification["final_count"]:
+            # One qualification, one plan: the preview digest is the digest of the
+            # very plan that a formal create would freeze, so the numbers the user
+            # saw and the evidence they confirmed cannot diverge.
+            try:
+                plan = freeze_plan(
+                    project_id=project_id,
+                    algorithm=algorithm,
+                    versions=versions,
+                    version_class_labels=self._version_class_labels(versions),
+                    selection_ref=reference,
+                    evaluation_name=name,
+                    description=description,
+                    params=params,
+                    qualification=qualification,
+                    annotations=self.dependencies.annotation_repository(project_id),
+                    materials=self.dependencies.material_repository(project_id),
+                    created_at=self.dependencies.now(),
+                )
+            except ValueError as error:
+                raise _conflict(
+                    "EVALUATION_PREVIEW_BLOCKED", "评测范围尚未满足执行条件",
+                    str(error)[:500], "请调整评测素材或模型版本后重新预检。",
+                ) from error
+            preview_digest = confirmation_digest(plan)
+            ground_truth_codes = list(plan.get("ground_truth_codes") or [])
+        # The displayed model identity comes from the frozen plan, which is the same
+        # evidence create will freeze. Nothing eligible means no plan: fall back to
+        # the model owner's recorded identity and never invent a missing one.
+        frozen_versions = {str(row.get("version_id")): row
+                           for row in (plan or {}).get("versions") or []}
+        cheap: dict[str, dict[str, Any]] = {}
+        if not frozen_versions:
+            try:
+                cheap = {row["version_id"]: row
+                         for row in self._current_model_identities(
+                             project_id, algorithm_id,
+                             [str(row.get("id")) for row in versions])}
+            except PlatformError:
+                cheap = {}
+        version_rows = []
+        for row in versions:
+            version_id = str(row.get("id"))
+            frozen = frozen_versions.get(version_id) or {}
+            class_identity = dict(frozen.get("class_identity") or {})
+            recorded = cheap.get(version_id) or {}
+            used = [{"class_id": item.get("class_id"), "code": item.get("code")}
+                    for item in class_identity.get("used") or []]
+            ordered = [str(item.get("code")) for item in class_identity.get("labels") or []
+                       if str(item.get("code") or "").strip()]
+            version_rows.append({
+                "version_id": version_id,
+                "version_name": str(row.get("version_name") or ""),
+                "model_sha256": str(frozen.get("model_sha256") or recorded.get("model_sha256") or ""),
+                "class_digest": str(class_identity.get("digest") or recorded.get("class_digest") or ""),
+                # The model's own ordered mapping, plus the codes this cohort uses.
+                "class_codes": ordered or list(recorded.get("class_codes") or []),
+                "class_count": (len(ordered) or int(recorded.get("class_count") or 0)),
+                "cohort_class_codes": [str(item.get("code")) for item in used],
+            })
         return {
             "ok": True,
             "algorithm_id": algorithm_id,
-            "versions": [{"version_id": str(row.get("id")), "version_name": str(row.get("version_name") or "")}
-                         for row in versions],
+            "versions": version_rows,
             "counts": qualification["counts"],
             "historical_independence": qualification["historical_independence"],
             "history_coverage": qualification["history_coverage"],
             "final_image_count": qualification["final_count"],
             "blocked": qualification["final_count"] == 0,
+            "protocol": params,
+            "ground_truth_codes": ground_truth_codes,
+            "preview_digest": preview_digest,
         }
 
     # -- writes -----------------------------------------------------------
+    def _replay_batch(self, project_id: str, algorithm_id: str, batch_id: str,
+                      existing_batch: Mapping[str, Any], now: str) -> dict[str, Any]:
+        """Return the accepted batch, finishing members a crashed attempt left out.
+
+        A retried submit must converge on the *complete* original batch: if the first
+        attempt created only some members, finish the missing ones instead of
+        reporting a partial success. Nothing here re-reads the frozen range or the
+        current GT, because the accepted receipt belongs to the original request.
+        """
+        store = self.dependencies.store()
+        plan = read_plan(self.dependencies.data_dir(), existing_batch["plan_digest"])
+        repository = self.dependencies.task_repository()
+        artifacts = self.dependencies.task_artifacts()
+        repaired = []
+        for version in plan.get("versions") or []:
+            identity = plan_evaluation_identity(plan, version)
+            evaluation_id = "meval_" + hashlib.sha256(
+                json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
+            ).hexdigest()[:32]
+            task_id = "modeleval-" + evaluation_id
+            run = store.get(project_id, evaluation_id)
+            if run is None and repository.get(task_id) is not None:
+                # The Task survived an earlier attempt, so it is active and the
+                # reservation can be re-established in its own transaction.
+                self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
+            if run is None:
+                run = store.create({
+                    "evaluation_id": evaluation_id, "batch_id": batch_id,
+                    "project_id": project_id, "algorithm_id": algorithm_id,
+                    "version_id": str(version["version_id"]),
+                    "evaluation_name": str(plan.get("evaluation_name") or ""),
+                    "status": "QUEUED", "plan_digest": plan["plan_digest"],
+                    "evaluation_key": identity["evaluation_key"],
+                    "model_sha256": str(version["model_sha256"]),
+                    "benchmark_scope_id": identity["benchmark_scope_id"],
+                    "historical_independence": str(plan.get("historical_independence") or ""),
+                    "protocol": plan.get("protocol") or {},
+                    "benchmark_scope": plan.get("benchmark_scope") or {},
+                    "created_at": now,
+                })
+                repaired.append(evaluation_id)
+            task = self._ensure_task(
+                repository, artifacts, task_id=task_id,
+                project_id=project_id,
+                intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
+                        "version_id": str(version["version_id"]), "algorithm_id": algorithm_id},
+                pre_admit=self._admission_hook(plan, project_id, algorithm_id, task_id),
+            )
+            if run.get("task_id") != task.task_id:
+                store.bind_task(evaluation_id, task.task_id)
+        runs = store.list_batch(project_id, batch_id)
+        return {
+            "ok": True,
+            "batch_id": batch_id,
+            "plan_digest": existing_batch["plan_digest"],
+            "benchmark_scope_id": runs[0]["benchmark_scope_id"] if runs else "",
+            "historical_independence": runs[0]["historical_independence"] if runs else "",
+            "image_count": len(plan.get("images") or []),
+            "evaluations": [
+                {"evaluation_id": run["evaluation_id"], "version_id": run["version_id"],
+                 "task_id": run["task_id"], "status": run["status"]}
+                for run in runs
+            ],
+            "repaired_evaluation_ids": repaired,
+            "idempotent": True,
+        }
+
     def create(self, project_id: str, algorithm_id: str, payload: Any, *, operator: str) -> dict[str, Any]:
         algorithm = self._algorithm(project_id, algorithm_id)
         request_id = str(getattr(payload, "request_id", "") or "").strip()
@@ -457,18 +595,7 @@ class ModelEvaluationService:
                 raise _conflict("EVALUATION_REQUEST_ID_INVALID", "评测请求身份必须为 UUID4", request_id) from error
         versions = self._eligible_versions(algorithm, list(payload.version_ids))
         reference = str(payload.selection_ref or "")
-        qualification = self._qualification(
-            project_id, algorithm_id, reference,
-            [str(row.get("id")) for row in versions],
-        )
-        if not qualification["final_count"]:
-            raise _conflict(
-                "EVALUATION_SET_NOT_QUALIFIED",
-                "没有符合独立评测资格的素材",
-                json.dumps(qualification["counts"], ensure_ascii=False),
-            )
         params = normalize_params(payload.protocol, payload.operating_conf, payload.iou_thresholds)
-        version_labels = self._version_class_labels(versions)
         now = self.dependencies.now()
         store = self.dependencies.store()
         batch_id = ("mevalbatch_" + request_id.replace("-", "") if request_id
@@ -479,75 +606,33 @@ class ModelEvaluationService:
             "algorithm_id": algorithm_id, "versions": [str(row.get("id")) for row in versions],
             "selection_ref": reference, "params": params,
             "name": str(getattr(payload, "name", "") or ""),
+            "description": str(getattr(payload, "description", "") or ""),
         })
         if request_id:
             existing_batch = store.batch(project_id, batch_id)
             if existing_batch is not None:
+                # Replay first: a request that was already accepted keeps its receipt
+                # even after its frozen range, GT or weights have moved on. The
+                # request identity proves it is the same request, and returning the
+                # original batch is the only honest answer to "did my submit land?".
                 if existing_batch["request_digest"] != request_digest:
                     raise _conflict(
                         "EVALUATION_REQUEST_CONFLICT",
                         "同一评测请求身份对应了不同的评测内容", batch_id,
                         "请使用新的请求身份重新提交。",
                     )
-                # A retried submit must converge on the *complete* batch: if the
-                # first attempt created only some members, finish the missing ones
-                # instead of reporting a partial success.
-                plan = read_plan(self.dependencies.data_dir(), existing_batch["plan_digest"])
-                repository = self.dependencies.task_repository()
-                artifacts = self.dependencies.task_artifacts()
-                repaired = []
-                for version in plan.get("versions") or []:
-                    identity = plan_evaluation_identity(plan, version)
-                    evaluation_id = "meval_" + hashlib.sha256(
-                        json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
-                    ).hexdigest()[:32]
-                    task_id = "modeleval-" + evaluation_id
-                    run = store.get(project_id, evaluation_id)
-                    if run is None and repository.get(task_id) is not None:
-                        # The Task survived an earlier attempt, so it is active and the
-                        # reservation can be re-established in its own transaction.
-                        self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
-                    if run is None:
-                        run = store.create({
-                            "evaluation_id": evaluation_id, "batch_id": batch_id,
-                            "project_id": project_id, "algorithm_id": algorithm_id,
-                            "version_id": str(version["version_id"]),
-                            "evaluation_name": str(plan.get("evaluation_name") or ""),
-                            "status": "QUEUED", "plan_digest": plan["plan_digest"],
-                            "evaluation_key": identity["evaluation_key"],
-                            "model_sha256": str(version["model_sha256"]),
-                            "benchmark_scope_id": identity["benchmark_scope_id"],
-                            "historical_independence": str(plan.get("historical_independence") or ""),
-                            "protocol": plan.get("protocol") or {},
-                            "benchmark_scope": plan.get("benchmark_scope") or {},
-                            "created_at": now,
-                        })
-                        repaired.append(evaluation_id)
-                    task = self._ensure_task(
-                        repository, artifacts, task_id="modeleval-" + evaluation_id,
-                        project_id=project_id,
-                        intent={"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"],
-                                "version_id": str(version["version_id"]), "algorithm_id": algorithm_id},
-                        pre_admit=self._admission_hook(plan, project_id, algorithm_id, "modeleval-" + evaluation_id),
-                    )
-                    if run.get("task_id") != task.task_id:
-                        store.bind_task(evaluation_id, task.task_id)
-                runs = store.list_batch(project_id, batch_id)
-                return {
-                    "ok": True,
-                    "batch_id": batch_id,
-                    "plan_digest": existing_batch["plan_digest"],
-                    "benchmark_scope_id": runs[0]["benchmark_scope_id"] if runs else "",
-                    "historical_independence": runs[0]["historical_independence"] if runs else "",
-                    "image_count": len(plan.get("images") or []),
-                    "evaluations": [
-                        {"evaluation_id": run["evaluation_id"], "version_id": run["version_id"],
-                         "task_id": run["task_id"], "status": run["status"]}
-                        for run in runs
-                    ],
-                    "repaired_evaluation_ids": repaired,
-                    "idempotent": True,
-                }
+                return self._replay_batch(project_id, algorithm_id, batch_id, existing_batch, now)
+        qualification = self._qualification(
+            project_id, algorithm_id, reference,
+            [str(row.get("id")) for row in versions],
+        )
+        if not qualification["final_count"]:
+            raise _conflict(
+                "EVALUATION_SET_NOT_QUALIFIED",
+                "没有符合独立评测资格的素材",
+                json.dumps(qualification["counts"], ensure_ascii=False),
+            )
+        version_labels = self._version_class_labels(versions)
         project_path = self.dependencies.project_dir(project_id)
         plan = freeze_plan(
             project_id=project_id,
@@ -563,6 +648,23 @@ class ModelEvaluationService:
             materials=self.dependencies.material_repository(project_id),
             created_at=now,
         )
+        # The user confirms one exact scope. Recompute it from the facts that are
+        # true right now and refuse a stale confirmation: same count but different
+        # members, changed GT, changed weights, changed class mapping, changed
+        # independence evidence or changed parameters must all be re-previewed.
+        expected_preview = str(getattr(payload, "preview_digest", "") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_preview):
+            raise _conflict(
+                "EVALUATION_PREVIEW_REQUIRED",
+                "正式创建前必须先完成资格预检", "",
+                "请先检查素材资格并确认评测范围。",
+            )
+        if confirmation_digest(plan) != expected_preview:
+            raise _conflict(
+                "EVALUATION_PREVIEW_STALE",
+                "评测范围或证据已变化，原确认已失效", "",
+                "请重新检查素材资格并确认后再提交。",
+            )
         plan_file = write_plan(self.dependencies.data_dir(), plan)
         store.bind_batch(
             batch_id=batch_id, project_id=project_id, algorithm_id=algorithm_id,

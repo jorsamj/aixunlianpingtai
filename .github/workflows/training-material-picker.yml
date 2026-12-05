@@ -103,6 +103,7 @@ jobs:
         run: >-
           python -m pytest -q
           tests/api/test_evaluation_selection_bridge.py
+          tests/unit/test_model_evaluation.py
       - name: Isolated picker timing evidence (not production)
         env:
           MC_PERF_AUDIT_OUTPUT: ${{ runner.temp }}/picker-perf-report

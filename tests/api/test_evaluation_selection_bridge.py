@@ -122,7 +122,7 @@ def _freeze(client, data_dir, *, image_ids=("m0000", "m0001"), versions=("v1",))
     return response.json()
 
 
-def _service(tmp_path, data_dir, project_path, task_path, algorithm):
+def _service(tmp_path, data_dir, project_path, task_path, algorithm, *, inspect_labels=None):
     tasks = TaskRepository(task_path)
     artifacts = ArtifactStore(tmp_path / "artifacts")
     store = open_store(tmp_path / "eval")
@@ -138,7 +138,8 @@ def _service(tmp_path, data_dir, project_path, task_path, algorithm):
         usage_index=lambda: TrainingMaterialUsage(task_path),
         authorize_project=lambda _pid: None,
         now=utc_now,
-        inspect_labels=lambda _path: {"labels": list(VERSION["label_schema"])},
+        inspect_labels=inspect_labels
+        or (lambda _path: {"labels": list(VERSION["label_schema"])}),
     ))
 
 
@@ -228,7 +229,12 @@ def test_two_models_with_reordered_classes_freeze_and_qualify(tmp_path):
     assert sorted(scope["evaluation_model_version_ids"]) == ["v1", "v2"]
 
     algorithm = _algorithm(data_dir, VERSION, VERSION_REORDERED)
-    service = _service(tmp_path, data_dir, project_path, task_path, algorithm)
+    service = _service(
+        tmp_path, data_dir, project_path, task_path, algorithm,
+        # Each real artifact reports its own order; the fixture must too.
+        inspect_labels=lambda path: {"labels": (VERSION_REORDERED if "v2" in str(path)
+                                                else VERSION)["label_schema"]},
+    )
     preview = service.preview_eligibility("p1", "a1", list(versions), receipt["selection_ref"])
     assert preview["final_image_count"] == 2
     assert [row["version_id"] for row in preview["versions"]] == ["v1", "v2"]
@@ -312,6 +318,107 @@ def test_the_role_page_resolves_the_target_models_label_scope(tmp_path):
     refused = client.post(ENDPOINT + "/role-page", json={**body, "train_labels": ["fire"]})
     assert refused.status_code == 422
     assert "目标模型类别" in refused.json()["detail"]
+
+
+def _create_payload(reference, digest, **overrides):
+    from types import SimpleNamespace
+    values = dict(name="复核", description="", version_ids=["v1"], selection_ref=reference,
+                  protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5],
+                  request_id=str(uuid4()), preview_digest=digest)
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _preview(service, reference, version_ids=("v1",), **overrides):
+    return service.preview_eligibility(
+        "p1", "a1", list(version_ids), reference, protocol="blind_detection_v1",
+        operating_conf=0.25, iou_thresholds=[0.5], name="复核", **overrides,
+    )
+
+
+def test_the_confirmed_preview_digest_creates_and_replays_in_isolation(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    preview = _preview(service, reference)
+    assert len(preview["preview_digest"]) == 64
+    assert preview["versions"][0]["model_sha256"] == VERSION["model_sha256"]
+    assert preview["versions"][0]["class_codes"] == ["fire", "person"]
+    assert preview["ground_truth_codes"] == ["fire"]
+
+    payload = _create_payload(reference, preview["preview_digest"])
+    created = service.create("p1", "a1", payload, operator="tester")
+    assert created["image_count"] == 2
+    assert [row["version_id"] for row in created["evaluations"]] == ["v1"]
+
+    # The accepted request replays its original receipt instead of a second batch.
+    replay = service.create("p1", "a1", payload, operator="tester")
+    assert replay["idempotent"] is True
+    assert [row["evaluation_id"] for row in replay["evaluations"]] == [
+        row["evaluation_id"] for row in created["evaluations"]]
+
+
+@pytest.mark.parametrize("change", ["params", "member", "weight", "class_mapping", "no_digest"])
+def test_a_changed_scope_is_refused_against_the_confirmed_digest(tmp_path, change):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path, [VERSION])
+    reference = _freeze(client, data_dir)["selection_ref"]
+    algorithm = _algorithm(data_dir, VERSION)
+    service = _service(tmp_path, data_dir, project_path, task_path, algorithm)
+    preview = _preview(service, reference)
+    digest = preview["preview_digest"]
+
+    if change == "member":
+        # Same image count, different members: the frozen member identity decides.
+        other = _freeze(client, data_dir, image_ids=("m0000", "m0002"))["selection_ref"]
+        payload = _create_payload(other, digest)
+    elif change == "weight":
+        service = _service(tmp_path, data_dir, project_path, task_path,
+                           _algorithm(data_dir, {**VERSION, "model_sha256": "b" * 64}))
+        payload = _create_payload(reference, digest)
+    elif change == "class_mapping":
+        reordered = {**VERSION, "label_schema": [
+            {"class_id": 0, "code": "person"}, {"class_id": 1, "code": "fire"}]}
+        service = _service(tmp_path, data_dir, project_path, task_path,
+                           _algorithm(data_dir, reordered),
+                           inspect_labels=lambda _path: {"labels": reordered["label_schema"]})
+        payload = _create_payload(reference, digest)
+    elif change == "params":
+        payload = _create_payload(reference, digest, operating_conf=0.5)
+    else:
+        payload = _create_payload(reference, "")
+
+    expected = {"no_digest": {"EVALUATION_PREVIEW_REQUIRED"},
+                # A weight or class-mapping change is caught even earlier by the
+                # frozen SEL identity; either refusal means "confirm again".
+                "weight": {"EVALUATION_PREVIEW_STALE", "EVALUATION_SELECTION_IDENTITY_MISMATCH"},
+                "class_mapping": {"EVALUATION_PREVIEW_STALE",
+                                  "EVALUATION_SELECTION_IDENTITY_MISMATCH",
+                                  "EVALUATION_CLASS_IDENTITY_CONFLICT"},
+                "member": {"EVALUATION_PREVIEW_STALE"},
+                "params": {"EVALUATION_PREVIEW_STALE"}}[change]
+    with pytest.raises(PlatformError) as refused:
+        service.create("p1", "a1", payload, operator="tester")
+    assert refused.value.code in expected
+    assert refused.value.solution
+
+
+def test_the_same_request_identity_cannot_carry_different_content(tmp_path):
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    request_id = str(uuid4())
+    first = service.create("p1", "a1",
+                           _create_payload(reference, digest, request_id=request_id),
+                           operator="tester")
+    assert first["evaluations"]
+
+    # Same UUID4, edited name/parameters: never silently submitted as the old request.
+    with pytest.raises(PlatformError) as conflict:
+        service.create("p1", "a1",
+                       _create_payload(reference, digest, request_id=request_id, name="另一个评测"),
+                       operator="tester")
+    assert conflict.value.code == "EVALUATION_REQUEST_CONFLICT"
 
 
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):

@@ -16,15 +16,31 @@ export type EvaluationCounts = {
   assumed_unseen: number; final_evaluation_set: number;
 };
 
+export type EvaluationModelIdentity = {
+  version_id: string;
+  version_name?: string;
+  model_sha256?: string;
+  class_digest?: string;
+  class_count?: number;
+  /** The model's own ordered class codes (its output identity). */
+  class_codes?: string[];
+  /** The codes this cohort actually scores. */
+  cohort_class_codes?: string[];
+};
+
 export type EvaluationEligibility = {
   ok: boolean;
   algorithm_id: string;
-  versions: {version_id: string; version_name: string}[];
+  versions: EvaluationModelIdentity[];
   counts: EvaluationCounts;
   historical_independence: string;
   history_coverage: string;
   final_image_count: number;
   blocked: boolean;
+  /** The exact scope the user confirms; empty when nothing is eligible. */
+  preview_digest: string;
+  protocol: Record<string, unknown>;
+  ground_truth_codes: string[];
 };
 
 export type EvaluationRun = {
@@ -72,7 +88,9 @@ const base = (projectId: string, algorithmId: string) =>
 
 export function previewEligibility(
   projectId: string, algorithmId: string,
-  body: {version_ids: string[]; selection_ref: string}, signal?: AbortSignal,
+  body: {version_ids: string[]; selection_ref: string; protocol?: string;
+    operating_conf?: number; iou_thresholds?: number[]; name?: string; description?: string},
+  signal?: AbortSignal,
 ): Promise<EvaluationEligibility> {
   return request<EvaluationEligibility>(base(projectId, algorithmId) + '/eligibility-preview', {
     method: 'POST', body: JSON.stringify(body), signal,
@@ -84,6 +102,7 @@ export function createEvaluation(
   body: {
     name: string; description: string; version_ids: string[]; selection_ref: string;
     protocol: string; operating_conf: number; iou_thresholds: number[]; request_id: string;
+    preview_digest: string;
   },
 ): Promise<EvaluationCreateResult> {
   return request<EvaluationCreateResult>(base(projectId, algorithmId), {

@@ -183,6 +183,10 @@ export function useModelEvaluationWorkspace(
   }
 
   const requestId = ref('');
+  //: The exact intent the live UUID4 stands for. A different intent must never
+  //: silently reuse it: the server would either reject it as a conflict or, worse,
+  //: treat an unsubmitted request as the same one.
+  const requestIntent = ref('');
   function newRequestId(): string {
     const cryptoApi = globalThis.crypto;
     if (cryptoApi && typeof cryptoApi.randomUUID === 'function') return cryptoApi.randomUUID();
@@ -196,8 +200,23 @@ export function useModelEvaluationWorkspace(
   const canPreview = computed(() =>
     selected.value.length > 0 && /^trainselection_[0-9a-f]{32}$/.test(selection.value.reference));
 
+  /** The server confirmation digest: no submit is possible without one. */
+  const previewDigest = computed(() => String(eligibility.value?.preview_digest || ''));
+
+  // Any presentation or setup edit makes an already-previewed scope stale. The
+  // digest is dropped with the qualification, so submit can never send an old one.
+  function currentIntent(): string {
+    return JSON.stringify({
+      name: form.name.trim(), description: form.description.trim(),
+      version_ids: [...selected.value].sort(), selection_ref: selection.value.reference,
+      protocol: form.protocol, operating_conf: form.operatingConf,
+      iou_thresholds: thresholds.value,
+    });
+  }
+
   const canSubmit = computed(() =>
-    canPreview.value && form.name.trim().length > 0 && Boolean(eligibility.value?.final_image_count));
+    canPreview.value && form.name.trim().length > 0
+    && Boolean(eligibility.value?.final_image_count) && Boolean(previewDigest.value));
 
   const counts = computed(() => eligibility.value?.counts);
 
@@ -239,14 +258,24 @@ export function useModelEvaluationWorkspace(
     if (!canPreview.value) return Promise.resolve();
     return reads.run('eligibility', signal => previewEligibility(
       projectId.value, algorithmId.value,
-      {version_ids: selected.value, selection_ref: reference}, signal,
+      {version_ids: selected.value, selection_ref: reference,
+       protocol: form.protocol, operating_conf: form.operatingConf,
+       iou_thresholds: thresholds.value,
+       name: form.name.trim(), description: form.description.trim()}, signal,
     ), value => { eligibility.value = value; });
   }
 
   async function submit() {
     if (!canSubmit.value) return;
     submitError.value = '';
+    const intent = currentIntent();
+    // The same request identity may only be replayed for the same intent. Editing
+    // the form after an unknown result starts a new request, never the old UUID.
+    if (requestId.value && requestIntent.value !== intent) {
+      requestId.value = '';
+    }
     requestId.value = requestId.value || newRequestId();
+    requestIntent.value = intent;
     if (!UUID4.test(requestId.value)) {
       submitError.value = '当前浏览器无法生成安全的请求身份，请刷新后重试。';
       return;
@@ -258,6 +287,7 @@ export function useModelEvaluationWorkspace(
         version_ids: selected.value, selection_ref: selection.value.reference,
         protocol: form.protocol, operating_conf: form.operatingConf,
         iou_thresholds: thresholds.value, request_id: requestId.value,
+        preview_digest: previewDigest.value,
       });
       submitted.value = {
         batchId: result.batch_id, imageCount: result.image_count,
@@ -335,6 +365,7 @@ export function useModelEvaluationWorkspace(
     reads, versions, selected, eligibility, history, historyTotal, historyOffset, historyVersion,
     historyPageSize, form, counts, projectId, algorithmId, operator,
     selection, pickerIdentity, draftScope, setSelection, clearSelection, restoreSelection,
-    canPreview, canSubmit, submitted, submitError, thresholds, loadVersions, loadHistory, preview, submit,
+    canPreview, canSubmit, previewDigest, submitted, submitError, thresholds,
+    loadVersions, loadHistory, preview, submit,
   };
 }
