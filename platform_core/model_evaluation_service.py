@@ -335,8 +335,12 @@ class ModelEvaluationService:
                     evaluation_id = "meval_" + hashlib.sha256(
                         json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
                     ).hexdigest()[:32]
+                    task_id = "modeleval-" + evaluation_id
                     run = store.get(project_id, evaluation_id)
                     if run is None:
+                        # A repaired member goes through the same role reservation as a
+                        # first admission: recovery must not bypass history eligibility.
+                        self._reserve_evaluation_role(plan, project_id, algorithm_id, task_id)
                         run = store.create({
                             "evaluation_id": evaluation_id, "batch_id": batch_id,
                             "project_id": project_id, "algorithm_id": algorithm_id,
@@ -469,20 +473,40 @@ class ModelEvaluationService:
         )
 
     # -- result reads -----------------------------------------------------
+    def _with_task_state(self, records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Project the Task authority beside the run status, read-only.
+
+        A run cannot be more advanced than its Task: a Task cancelled while queued
+        must not keep looking like a live QUEUED evaluation forever. The Task remains
+        the only lifecycle authority; this projection never writes either side.
+        """
+        repository = self.dependencies.task_repository()
+        projected = []
+        for row in records:
+            task_id = str(row.get("task_id") or "")
+            task = repository.get(task_id) if task_id else None
+            task_status = task.status.value if task is not None else ""
+            effective = str(row.get("status") or "")
+            if task_status in {"CANCELLED", "FAILED"} and effective in {"QUEUED", "RUNNING"}:
+                effective = task_status
+            projected.append({**row, "task_status": task_status, "effective_status": effective})
+        return projected
+
     def list(self, project_id: str, algorithm_id: str, *, version_id: str = "",
              offset: int = 0, limit: int = 20) -> dict[str, Any]:
         self.dependencies.authorize_project(project_id)
         page = self.dependencies.store().list(
             project_id, algorithm_id=algorithm_id, version_id=version_id, offset=offset, limit=limit,
         )
-        return {"ok": True, "project_id": project_id, "algorithm_id": algorithm_id, **page}
+        return {"ok": True, "project_id": project_id, "algorithm_id": algorithm_id,
+                **{**page, "items": self._with_task_state(page["items"])}}
 
     def get(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
         self.dependencies.authorize_project(project_id)
         record = self.dependencies.store().get(project_id, evaluation_id)
         if record is None or record["algorithm_id"] != algorithm_id:
             raise PlatformError("EVALUATION_NOT_FOUND", "评测记录不存在", evaluation_id, "", 404)
-        return {"ok": True, **record}
+        return {"ok": True, **self._with_task_state([record])[0]}
 
     def report(self, project_id: str, algorithm_id: str, evaluation_id: str) -> dict[str, Any]:
         """The full frozen result document for one evaluation id.

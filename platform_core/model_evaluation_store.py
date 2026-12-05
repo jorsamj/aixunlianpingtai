@@ -248,19 +248,23 @@ class ModelEvaluationStore:
             ).fetchall()
         return [self._public(row) for row in rows]
 
-    def start(self, evaluation_id: str, *, task_id: str, attempt: int) -> None:
+    def start(self, evaluation_id: str, *, task_id: str, attempt: int) -> bool:
         """Claim the run for one concrete Task attempt.
 
-        A newer attempt may take over a QUEUED/RUNNING run, but a SUCCEEDED record is
-        final: re-running the same task must never clear a published result.
+        Returns False when this task/attempt may not execute the run: another task
+        already owns it, a newer attempt took over, or the run is already terminal.
+        A caller that gets False must not materialize, infer or publish.
         """
         with closing(self._connect()) as connection:
-            connection.execute(
+            cursor = connection.execute(
                 "UPDATE model_evaluation_runs SET status='RUNNING',started_at=?,error='',"
                 "task_id=?,attempt=? WHERE evaluation_id=?"
-                " AND status IN ('QUEUED','RUNNING') AND attempt<=?",
-                (self._clock(), str(task_id), int(attempt), str(evaluation_id), int(attempt)),
+                " AND status IN ('QUEUED','RUNNING') AND attempt<=?"
+                " AND (task_id='' OR task_id=?)",
+                (self._clock(), str(task_id), int(attempt), str(evaluation_id),
+                 int(attempt), str(task_id)),
             )
+            return cursor.rowcount > 0
 
     def finish(self, evaluation_id: str, *, task_id: str, attempt: int, status: str, **fields: Any) -> bool:
         """Publish a terminal state only for the owning task attempt.

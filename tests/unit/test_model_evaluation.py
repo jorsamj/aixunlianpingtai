@@ -77,10 +77,13 @@ class FakeUsage:
     def query_filter(self, project_id, algorithm_id, rows, *, role="test", **kwargs):
         base = {"excluded": False, "state": "unused", "history_scope_complete": True,
                 "benchmark_protected": False}
-        return {"revision": 7, "coverage": self.coverage, "index_health": "ok",
-                "by_image_id": {str(row["id"]): {**base, **self.by_image_id.get(str(row["id"]), {})}
-                                for row in rows},
-                "excluded_image_ids": [], "unknown_image_ids": []}
+        by_id = {str(row["id"]): {**base, **self.by_image_id.get(str(row["id"]), {})}
+                 for row in rows}
+        return {"revision": 7, "coverage": self.coverage,
+                "index_health": getattr(self, "index_health", "healthy"),
+                "by_image_id": by_id,
+                "excluded_image_ids": [key for key, value in by_id.items() if value["excluded"]],
+                "unknown_image_ids": [key for key, value in by_id.items() if value["state"] == "unknown"]}
 
 
 def _material(image_id: str, data: bytes, *, width=32, height=24):
@@ -363,11 +366,11 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
 
     handler = ModelEvaluationHandler(tmp_path, materialize=materialize, predictor=predictor, usage=FakeUsage({}))
     status, ref = handler.run(FakeContext(Task(), artifacts, payload))
-    assert status is TaskStatus.SUCCEEDED and ref == "evaluation.json"
+    assert status is TaskStatus.SUCCEEDED and ref == "evaluation-attempt-1.json"
     record = store.get("p", "meval_1")
     assert record["status"] == "SUCCEEDED"
     assert record["metrics"]["metrics/mAP50(B)"] == pytest.approx(1.0)
-    truth = artifacts.read_json(Task.task_id, "evaluation.json")
+    truth = artifacts.read_json(Task.task_id, "evaluation-attempt-1.json")
     assert truth["source"] == "independent_model_evaluation"
     assert truth["evaluation_id"] == "meval_1"
     assert truth["benchmark_scope"]["binding_level"] == "bundle_verified"
@@ -426,10 +429,11 @@ def test_a_changed_source_aborts_the_run_instead_of_scoring_it(tmp_path):
 
 # ------------------------------------------------------------- service wiring
 def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selection_ref,
-                        inspect_labels=None):
+                        inspect_labels=None, usage=None):
     tasks = TaskRepository(tmp_path / "tasks.sqlite3")
     artifacts = ArtifactStore(tmp_path / "artifacts")
     store = open_store(tmp_path)
+    shared_usage = usage or FakeUsage({})
     return ModelEvaluationService(ModelEvaluationDependencies(
         data_dir=lambda: tmp_path,
         project_dir=lambda pid: tmp_path / "projects" / pid,
@@ -439,7 +443,7 @@ def _evaluation_service(tmp_path, *, materials, annotations, algorithm, selectio
         store=lambda: store,
         material_repository=lambda _pid: materials,
         annotation_repository=lambda _pid: annotations,
-        usage_index=lambda: FakeUsage({}),
+        usage_index=lambda: shared_usage,
         authorize_project=lambda _pid: None,
         now=utc_now,
         inspect_labels=inspect_labels or (lambda _path: {"labels": list(MODEL_LABELS)}),
@@ -490,6 +494,82 @@ def test_creating_an_evaluation_admits_one_task_per_version_and_never_trains(tmp
     # No training Task and no algorithm version were created by the evaluation.
     assert not [task for task in tasks.list(project_id="p").items if task.kind is TaskKind.TRAINING]
     assert algorithm["current_version_id"] == "v2" and len(algorithm["versions"]) == 2
+
+
+def test_a_task_cancelled_while_queued_is_not_reported_as_a_live_evaluation(tmp_path):
+    """The Task stays the lifecycle authority; the run does not look alive forever."""
+    from types import SimpleNamespace
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    selection = freeze_selection(tmp_path, context, ["m1"], request_id=str(uuid.uuid4()))
+    service, tasks, store = _evaluation_service(
+        tmp_path, materials=materials, annotations=annotations,
+        algorithm={"id": "a", "name": "A", "current_version_id": "v1", "versions": [
+            {"id": "v1", "framework": "ultralytics", "model_sha256": "b" * 64,
+             "stored_path": "/models/v1.pt"}]},
+        selection_ref=selection["selection_ref"],
+    )
+    created = service.create("p", "a", SimpleNamespace(
+        name="x", description="", version_ids=["v1"], selection_ref=selection["selection_ref"],
+        protocol="blind_detection_v1", operating_conf=0.25, iou_thresholds=[0.5],
+        request_id=str(uuid.uuid4()),
+    ), operator="tester")
+    task_id = created["evaluations"][0]["task_id"]
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    assert service.get("p", "a", evaluation_id)["effective_status"] == "QUEUED"
+    tasks.request_cancel(task_id)
+    projected = service.get("p", "a", evaluation_id)
+    assert projected["status"] == "QUEUED" and projected["task_status"] == "CANCELLED"
+    assert projected["effective_status"] == "CANCELLED"
+    assert store.get("p", evaluation_id)["status"] == "QUEUED", "projection must not write"
+
+
+def test_replay_cannot_bypass_a_role_conflict_for_a_missing_member(tmp_path):
+    """Recovery goes through the same reservation as a first admission."""
+    from types import SimpleNamespace
+    from platform_core.errors import PlatformError
+
+    data = _image_bytes()
+    materials = FakeMaterials([_material("m1", data)])
+    annotations = FakeAnnotations({"m1": _annotated([BOX])})
+    context = {"project_id": "p", "algorithm_id": "a", "role": "test",
+               "history_policy": "new_for_algorithm", "revisions": ["1"], "contract": "c",
+               "legacy_contract": "l", "contract_schema": 2}
+    selection = freeze_selection(tmp_path, context, ["m1"], request_id=str(uuid.uuid4()))
+    usage = FakeUsage({})
+    algorithm = {"id": "a", "name": "A", "current_version_id": "v2", "versions": [
+        {"id": "v1", "version_name": "V1", "framework": "ultralytics", "model_sha256": "a" * 64,
+         "stored_path": "/models/v1.pt"},
+        {"id": "v2", "version_name": "V2", "framework": "ultralytics", "model_sha256": "b" * 64,
+         "stored_path": "/models/v2.pt"}]}
+    service, tasks, store = _evaluation_service(
+        tmp_path, materials=materials, annotations=annotations, algorithm=algorithm,
+        selection_ref=selection["selection_ref"], usage=usage,
+    )
+    payload = SimpleNamespace(
+        name="现场复核", description="", version_ids=["v1", "v2"],
+        selection_ref=selection["selection_ref"], protocol="blind_detection_v1",
+        operating_conf=0.25, iou_thresholds=[0.5], request_id=str(uuid.uuid4()),
+    )
+    created = service.create("p", "a", payload, operator="tester")
+    with closing(sqlite3.connect(str(store.path))) as connection:
+        connection.execute("DELETE FROM model_evaluation_runs WHERE evaluation_id=?",
+                           (created["evaluations"][1]["evaluation_id"],))
+        connection.commit()
+    usage.conflict = "material role already claimed by an active training run"
+    with pytest.raises(PlatformError) as conflict:
+        service.create("p", "a", payload, operator="tester")
+    assert conflict.value.code == "EVALUATION_ROLE_CONFLICT"
+    # The already-successful member is untouched and the missing one is not created.
+    assert {row["evaluation_id"] for row in store.list_batch("p", created["batch_id"])} == {
+        created["evaluations"][0]["evaluation_id"]
+    }
+    assert len(tasks.list(project_id="p").items) == 2
 
 
 def test_an_unsupported_framework_is_refused_before_any_plan(tmp_path):
@@ -827,7 +907,7 @@ def test_the_run_registers_real_exposure_before_inference(tmp_path):
     handler._usage = usage
     assert handler.run(context)[0] is TaskStatus.SUCCEEDED
     assert usage.executed and usage.executed[0]["task_id"] == context.task.task_id
-    assert usage.executed[0]["first_batch"] is True
+    assert usage.executed[0]["test_observed"] is True
 
 
 def test_material_exposed_after_freezing_blocks_a_formal_result(tmp_path):
@@ -841,6 +921,46 @@ def test_material_exposed_after_freezing_blocks_a_formal_result(tmp_path):
         handler.run(context)
     assert store.get("p", "meval_w")["status"] == "FAILED"
     assert usage.executed == [], "no exposure may be registered when the run is refused"
+
+
+# --------------------------------------------- late history gate (R9-02)
+def test_a_concurrent_training_exposure_after_inference_blocks_the_result(tmp_path):
+    """The publish-time fence must see exposure that appeared during inference."""
+    plan = _one_class_plan(tmp_path)
+    usage = FakeUsage({})
+    handler, context, store = _run_fixture(tmp_path, plan)
+    handler._usage = usage
+    record_execution = usage.record_execution
+
+    def expose_during_inference(task_id, **kwargs):
+        record_execution(task_id, **kwargs)
+        # A training run admitted while this evaluation was scoring.
+        usage.by_image_id = {"m1": {"excluded": True, "state": "used",
+                                    "history_scope_complete": True}}
+
+    usage.record_execution = expose_during_inference
+    with pytest.raises(ValueError, match="TRAINING_TEST_HISTORY_EXPOSURE"):
+        handler.run(context)
+    assert store.get("p", "meval_w")["status"] == "FAILED"
+    assert store.get("p", "meval_w")["metrics"] == {}
+
+
+def test_an_unhealthy_history_index_blocks_publication(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    usage = FakeUsage({}, coverage="unknown")
+    usage.index_health = "incompatible"
+    handler, context, store = _run_fixture(tmp_path, plan)
+    handler._usage = usage
+    original = usage.query_filter
+
+    def unhealthy(project_id, algorithm_id, rows, *, role="test", **kwargs):
+        result = original(project_id, algorithm_id, rows, role=role, **kwargs)
+        return {**result, "index_health": "incompatible"}
+
+    usage.query_filter = unhealthy
+    with pytest.raises(ValueError, match="TRAINING_HISTORY_INDEX_UNAVAILABLE"):
+        handler.run(context)
+    assert store.get("p", "meval_w")["status"] == "FAILED"
 
 
 def test_a_single_class_cohort_still_scores_correctly(tmp_path):
@@ -973,7 +1093,7 @@ def test_recovery_never_reruns_a_published_or_cancelled_result(tmp_path):
     handler._predictor = lambda _path: (calls.append(_path) or (lambda _i: []))
     # A published run is returned from persisted evidence, not re-executed.
     status, ref = handler.recover(context)
-    assert status is TaskStatus.SUCCEEDED and ref == "evaluation.json"
+    assert status is TaskStatus.SUCCEEDED and ref == "evaluation-attempt-1.json"
     assert calls == [], "recovery must not load the model for a finished run"
 
     # A cancelled run is not silently revived either (separate run identity).

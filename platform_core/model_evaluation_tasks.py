@@ -67,6 +67,47 @@ class ModelEvaluationHandler:
 
         return TrainingMaterialUsage(self.data_dir / "task_runtime" / "tasks.sqlite3")
 
+    def _formal_independence_gate(self, plan: Mapping[str, Any], project_id: str) -> dict[str, Any]:
+        """The late historical fence that must pass before publishing scores.
+
+        This reuses the formal Test independence contract with the frozen pixel
+        identities. It is not a ranking helper: it decides whether a formal result may
+        exist at all. Ancestry is not claimed here, so the resulting independence is
+        never upgraded above what the frozen policy already allows.
+        """
+        from .training_material_usage import assert_formal_test_independence
+
+        images = list(plan.get("images") or [])
+        snapshot = {
+            "snapshot_id": "evaluation_" + str(plan.get("plan_digest") or "")[:24],
+            "test_image_ids": [str(row["image_id"]) for row in images],
+            "images": [{"image_id": str(row["image_id"]), "role": "test",
+                        "content_sha256": str(row["content_sha256"])} for row in images],
+        }
+        declared = str(plan.get("historical_independence") or "assumed_unseen")
+        admission = {
+            "revision": "evaluation",
+            "schema_version": 2,
+            "history_policy_version": "assumed_unseen_v1",
+            "index_health": "healthy",
+            "historical_independence": declared,
+            "parent_task_ids": [],
+            "model_ancestry": [],
+            "unknown_parent_version_ids": [],
+        }
+        gate = assert_formal_test_independence(
+            self._usage_owner(), snapshot, project_id, str(plan.get("algorithm_id") or ""),
+            parent_task_ids=(), admission=admission,
+        )
+        # A verified plan may stay verified; an assumed plan never becomes verified
+        # merely because this particular query happened to look complete.
+        independence = (
+            "verified_independent"
+            if declared == "verified_independent" and gate.get("historical_independence") == "verified_independent"
+            else "assumed_unseen"
+        )
+        return {**gate, "historical_independence": independence}
+
     def _assert_still_qualified(self, plan: Mapping[str, Any], project_id: str) -> None:
         """Re-check history eligibility right before the real evaluation runs.
 
@@ -288,7 +329,9 @@ class ModelEvaluationHandler:
             store.finish(evaluation_id, task_id=task.task_id, attempt=task.attempt,
                          status="CANCELLED", error="评测在开始前被取消")
             return TaskStatus.CANCELLED, None
-        store.start(evaluation_id, task_id=task.task_id, attempt=task.attempt)
+        if not store.start(evaluation_id, task_id=task.task_id, attempt=task.attempt):
+            # Another task/attempt owns this run, or it is already terminal.
+            raise ValueError("评测执行资格已失效：该评测已由其他执行身份持有或已终结")
         try:
             root = context.artifacts.artifact_path(task.task_id, "work")
             class_identity = dict(version.get("class_identity") or {})
@@ -307,9 +350,13 @@ class ModelEvaluationHandler:
                 raise InterruptedError("model evaluation cancelled")
             # Eligibility is re-checked against the authority right before the real
             # inference; the exposure is then registered through the same owner, so it
-            # survives cancellation, failure and task deletion.
+            # survives cancellation, failure and task deletion. Inference is a `test`
+            # role observation: `test_observed=True` is the only flag that writes Test
+            # evidence (first_batch/completed_epoch only cover train/validation).
             self._assert_still_qualified(plan, task.project_id)
-            self._usage_owner().record_execution(task.task_id, first_batch=True)
+            self._usage_owner().record_execution(
+                task.task_id, test_observed=True, generation=int(task.attempt or 1),
+            )
             context.heartbeat(progress=70, stage="evaluating", current_item="加载模型并执行盲测")
             names = {int(row["class_id"]): str(row["code"]) for row in class_identity.get("labels") or []}
             predict = self._predict_for(
@@ -327,13 +374,18 @@ class ModelEvaluationHandler:
             result["protocol"] = {**dict(result.get("protocol") or {}), **dict(plan.get("protocol") or {})}
             if str(result.get("status")) != "succeeded":
                 raise ValueError(f"评测未成功：{result.get('status')}")
+            if context.cancel_requested():
+                raise InterruptedError("model evaluation cancelled")
+            # Late historical fence: a score may only be published when the frozen
+            # identities are still independent of this algorithm's history.
+            gate = self._formal_independence_gate(plan, task.project_id)
             truth = build_evaluation_truth(
                 result,
                 task_id=task.task_id,
                 model_sha256=version.get("model_sha256"),
                 finished_at=utc_now(),
                 benchmark_scope=plan.get("benchmark_scope"),
-                historical_independence=str(plan.get("historical_independence") or "assumed_unseen"),
+                historical_independence=str(gate["historical_independence"]),
             )
             truth.update({
                 "evaluation_id": evaluation_id,
@@ -343,13 +395,13 @@ class ModelEvaluationHandler:
                 "plan_digest": str(plan.get("plan_digest")),
                 "source": "independent_model_evaluation",
             })
-            ref = "evaluation.json"
+            ref = f"evaluation-attempt-{int(task.attempt or 1)}.json"
             context.artifacts.atomic_write_json(task.task_id, ref, truth)
             published = store.finish(
                 evaluation_id, task_id=task.task_id, attempt=task.attempt, status="SUCCEEDED",
                 metrics=truth.get("metrics") or {}, per_class=truth.get("per_class") or [],
                 evaluation=truth, result_ref=ref,
-                historical_independence=str(plan.get("historical_independence") or ""),
+                historical_independence=str(gate["historical_independence"]),
             )
             if not published:
                 # Another attempt/owner already owns the terminal row: do not claim it.
@@ -385,7 +437,11 @@ class ModelEvaluationHandler:
         if record is None:
             raise ValueError("评测运行记录不存在")
         if record["status"] == "SUCCEEDED":
-            return TaskStatus.SUCCEEDED, record.get("result_ref") or None
+            # A published result is only usable while its immutable evidence exists.
+            ref = str(record.get("result_ref") or "")
+            if not ref or not context.artifacts.artifact_path(task.task_id, ref).is_file():
+                raise ValueError("已成功评测的结果产物缺失，需要人工核对，不能重新出具")
+            return TaskStatus.SUCCEEDED, ref
         if record["status"] == "CANCELLED":
             return TaskStatus.CANCELLED, None
         return self.run(context)
