@@ -2552,11 +2552,26 @@ def training_material_picker_router(
                     if not codes:
                         raise ValueError('target model has no frozen label contract')
                     label_sets.append(tuple(codes))
-                if len(set(label_sets)) != 1:
+                if any(set(codes) != set(label_sets[0]) for codes in label_sets):
                     raise ValueError('target models disagree on the frozen label contract')
                 payload['train_labels'] = list(label_sets[0])
                 payload['selection_purpose'] = 'model_evaluation'
                 payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
+                identities = []
+                for version_id in evaluation_version_ids:
+                    row = versions_by_id[version_id]
+                    digest = str(row.get('model_sha256') or row.get('pretrained_sha256') or '').strip().lower()
+                    if len(digest) != 64:
+                        raise ValueError('model evaluation target version has no weight digest')
+                    identities.append({
+                        'version_id': version_id,
+                        'model_sha256': digest,
+                        'class_digest': __import__('hashlib').sha256(
+                            ','.join(sorted(str(code) for code in
+                                            (frozen_weight_labels(row) or []))).encode()
+                        ).hexdigest(),
+                    })
+                payload['evaluation_model_identities'] = sorted(identities, key=lambda row: row['version_id'])
             before = selection_context(data_dir(), project_id, payload, role)
             if 'expected_revisions' in payload:
                 revision_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
@@ -2613,6 +2628,10 @@ def training_material_picker_router(
                         and str(stored.get('selection_purpose') or '') == str(payload.get('selection_purpose') or '')
                         and sorted(str(value) for value in (stored.get('evaluation_model_version_ids') or []))
                         == sorted(evaluation_version_ids)
+                        and sorted((stored.get('evaluation_model_identities') or []),
+                                   key=lambda row: str(row.get('version_id') or ''))
+                        == sorted((payload.get('evaluation_model_identities') or []),
+                                  key=lambda row: str(row.get('version_id') or ''))
                         and (bool(payload.get('test_selection_ref'))
                              or sorted(stored.get('test_image_ids') or []) == expected_test_ids)
                         and (bool(payload.get('train_selection_ref'))

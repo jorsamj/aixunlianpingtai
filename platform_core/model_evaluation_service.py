@@ -143,8 +143,13 @@ class ModelEvaluationService:
         # benchmark. Ordinary test-role selections keep their existing contract.
         scope = selection_request_scope(data_dir, reference)
         if str((scope or {}).get("selection_purpose") or "") == "model_evaluation":
-            bound = str((scope or {}).get("evaluation_model_version_id") or "")
-            if bound and version_ids and bound not in {str(value) for value in version_ids}:
+            raw_bound = (scope or {}).get("evaluation_model_version_ids")
+            if raw_bound is None:
+                single = str((scope or {}).get("evaluation_model_version_id") or "")
+                raw_bound = [single] if single else []
+            bound = sorted(str(value) for value in (raw_bound or []) if str(value or "").strip())
+            selected = sorted(str(value) for value in version_ids if str(value or "").strip())
+            if bound and selected and bound != selected:
                 raise _conflict(
                     "EVALUATION_SELECTION_SCOPE_MISMATCH",
                     "评测素材绑定的是其他模型版本", bound,
@@ -351,7 +356,10 @@ class ModelEvaluationService:
                 raise _conflict("EVALUATION_REQUEST_ID_INVALID", "评测请求身份必须为 UUID4", request_id) from error
         versions = self._eligible_versions(algorithm, list(payload.version_ids))
         reference = str(payload.selection_ref or "")
-        qualification = self._qualification(project_id, algorithm_id, reference)
+        qualification = self._qualification(
+            project_id, algorithm_id, reference,
+            [str(row.get("id")) for row in versions],
+        )
         if not qualification["final_count"]:
             raise _conflict(
                 "EVALUATION_SET_NOT_QUALIFIED",

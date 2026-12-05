@@ -208,16 +208,37 @@ def read_selection(data_dir,reference,context,*,required_scope=None,allow_purpos
 
 
 def selection_request_scope(data_dir, reference):
-    """Read-only view of the frozen request scope for one selection reference."""
-    path=_path(data_dir,reference)
-    if not path.is_file():raise ValueError('训练素材选择已失效，请重新选择')
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
-        row=db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
-    if not row:raise ValueError('训练素材选择证据不完整')
-    try:metadata=json.loads(row[0])
-    except (TypeError,ValueError) as error:raise ValueError('训练素材选择证据不完整') from error
-    scope=json.loads((metadata or {}).get('request_scope') or '{}')
-    if not isinstance(scope,dict):raise ValueError('训练素材选择证据不完整')
+    """Read-only view of the frozen request scope for one selection reference.
+
+    Historic freezes stored a plain string (for example ``'same'``) instead of a JSON
+    object. That is a legal legacy scope without any purpose identity, so it is
+    reported as empty instead of failing. A string that announces a JSON object but
+    cannot be parsed is corrupt evidence and is refused, never silently downgraded.
+    """
+    path = _path(data_dir, reference)
+    if not path.is_file():
+        raise ValueError('训练素材选择失效，请重新选择')
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='training_selection'").fetchone()
+    if not row:
+        raise ValueError('训练素材选择证据不完整')
+    try:
+        metadata = json.loads(row[0])
+    except (TypeError, ValueError) as error:
+        raise ValueError('训练素材选择证据不完整') from error
+    raw = (metadata or {}).get('request_scope')
+    if isinstance(raw, dict):
+        return dict(raw)
+    text = str(raw or '').strip()
+    if not text or not text.startswith('{'):
+        # Legacy plain-string scope: no structured purpose identity exists.
+        return {}
+    try:
+        scope = json.loads(text)
+    except (TypeError, ValueError) as error:
+        raise ValueError('素材选择用途证据损坏，请重新冻结') from error
+    if not isinstance(scope, dict):
+        raise ValueError('素材选择用途证据损坏，请重新冻结')
     return scope
 
 
