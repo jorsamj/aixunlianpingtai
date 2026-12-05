@@ -197,6 +197,16 @@ export function useModelEvaluationWorkspace(
     requestId.value = '';
   });
 
+  // A frozen evaluation cohort is bound to the target model set: when the set
+  // changes, the previous receipt is no longer consumable, so it is dropped with a
+  // clear notice instead of being silently reused.
+  watch(selected, (next, previous) => {
+    if (!selection.value.reference) return;
+    if (next.length === previous.length && next.every((value, index) => value === previous[index])) return;
+    clearSelection();
+    submitError.value = '评测模型已变化，请重新选择并确认评测素材。';
+  });
+
   watch([() => selection.value.reference, selected, () => form.protocol,
          () => form.operatingConf, () => form.iouThresholds], () => {
     // Abort the in-flight preview and drop its result: a late response must never

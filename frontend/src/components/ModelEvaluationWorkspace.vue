@@ -46,7 +46,11 @@ function openCompare() {
 function changeHistoryPage(page: number) {
   void loadHistory(Math.max(0, (page - 1) * historyPageSize), historyVersion.value);
 }
-const pickerDraftScope = JSON.stringify(['model-evaluation', props.projectId, props.algorithmId]);
+// The selection draft belongs to this operator, project, algorithm and purpose.
+const pickerDraftScope = JSON.stringify([
+  'model-evaluation', props.projectId, props.algorithmId,
+  String(username || ''), 'model_evaluation',
+]);
 const selectionSourceText = computed(() => {
   const summary = selection.value.summary as Record<string, unknown> | null;
   const sources = summary?.sources;
@@ -133,7 +137,7 @@ onMounted(() => {
           <span class="hint">素材来自正式选中集与合法负样本池</span></header>
         <p class="hint">
           通过现有素材选择工作台选择普通素材、项目公共负样本池或当前算法负样本池；
-          跨页选择、排除与冻结由服务端完成，评测资格以服务端核验为准。
+          逐张勾选或按筛选冻结都由服务端完成，评测资格以服务端核验为准。
         </p>
         <div class="selection-row">
           <el-button type="primary" plain @click="picker = true">
@@ -256,7 +260,8 @@ onMounted(() => {
     :close-on-click-modal="false" append-to-body @close="picker = false">
     <TrainingMaterials v-if="picker" :key="pickerDraftScope"
       :project-id="projectId" :draft-scope="pickerDraftScope" :identity="pickerIdentity"
-      role="test" :hide-full-workbench="false" :initial="selection.reference
+      role="test" :hide-full-workbench="true"
+      selection-purpose="model_evaluation" :evaluation-model-version-ids="selected" :initial="selection.reference
         ? {ids: selection.ids, reference: selection.reference, count: selection.count} : undefined"
       @confirm="onSelectionConfirmed" @cancel="picker = false"/>
     <template #footer>

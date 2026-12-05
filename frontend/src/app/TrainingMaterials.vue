@@ -97,7 +97,11 @@ const explicitStorageKey=()=>'training-explicit:'+JSON.stringify([props.draftSco
 function persistExplicit(){
   if(props.explicitOnly)return;
   const sources:Record<string,string>={};
-  for(const id of selected.value)sources[id]=String(provenance.value.get(id)||source.value);
+  for(const id of selected.value){
+    const recorded=provenance.value.get(id);
+    if(!recorded&&props.selectionPurpose)continue;
+    sources[id]=String(recorded||source.value);
+  }
   try{sessionStorage.setItem(explicitStorageKey(),JSON.stringify({ids:[...selected.value],sources}))}catch{}
 }
 function restoreExplicit(){
@@ -163,7 +167,7 @@ async function load(){
     allowedMembers.value=await allowed(incoming.map((row:any)=>row.id));
     if(controller.signal.aborted)return;
     rows.value=incoming.map((row:any)=>({...row,selectable:row.selectable!==false&&allowedMembers.value.has(row.id)&&(!poolScope.value||!row.sample_role||row.sample_role==='confirmed_negative')}));
-    if(poolScope.value){for(const row of rows.value){if(row.selectable===false)continue;const current=provenance.value.get(row.id);const rank=(value?:string)=>value==='algorithm'?2:value==='project'?1:0;if(!current||rank(poolScope.value)>rank(current))provenance.value.set(row.id,poolScope.value);}}
+    if(poolScope.value&&props.selectionPurpose!=='model_evaluation'){for(const row of rows.value){if(row.selectable===false)continue;const current=provenance.value.get(row.id);const rank=(value?:string)=>value==='algorithm'?2:value==='project'?1:0;if(!current||rank(poolScope.value)>rank(current))provenance.value.set(row.id,poolScope.value);}}
     revision.value=pageRevision;
     hasNext.value=Boolean(result.has_next);
     await loadMembership(rows.value.map(row=>row.id));
@@ -262,8 +266,13 @@ async function confirm(){
       const stableScope:any={...baseIdentity,
         sources:sourceStates.filter(row=>row.journal).map(({kind,journal})=>({kind,parent_ref:journal!.parent.selection_ref,excluded:[...journal!.excluded].sort()})),
         explicit:Object.fromEntries(explicitKinds.map(kind=>[kind,grouped[kind]])),
-        revisions:revision.value};
-      if(props.role==='test')stableScope.train=props.trainScope?.reference?{reference:props.trainScope.reference}:{ids:[...(props.trainScope?.ids||[])].sort()};
+        revisions:revision.value,
+        ...(props.selectionPurpose==='model_evaluation'?{
+          selection_purpose:'model_evaluation',
+          evaluation_model_version_ids:[...(props.evaluationModelVersionIds||[])],
+        }:{}),
+      };
+      if(props.role==='test'&&props.selectionPurpose!=='model_evaluation')stableScope.train=props.trainScope?.reference?{reference:props.trainScope.reference}:{ids:[...(props.trainScope?.ids||[])].sort()};
       const stableKey=JSON.stringify(stableScope);
       const journal=readUnionJournal();
       let combined=journal?.stableKey===stableKey&&journal.receipt?journal.receipt:null;
