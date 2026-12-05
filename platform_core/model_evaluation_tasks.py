@@ -99,7 +99,69 @@ class ModelEvaluationHandler:
 
         return predict
 
-    # -- execution --------------------------------------------------------
+    # -- model identity ---------------------------------------------------
+    def _verify_model(self, version: Mapping[str, Any], plan: Mapping[str, Any],
+                      project_id: str, root: Path) -> Path:
+        """Prove the weights are the frozen ones, then load only this private copy.
+
+        The digest is streamed over the source bytes and then over an isolated copy
+        that the model is loaded from, so replacing the artifact between the check
+        and the load cannot change what was evaluated. Nothing here writes back to
+        the version or the artifact store.
+        """
+        from .pt_model_inspection import verify_checkpoint_bytes
+
+        expected = str(version.get("model_sha256") or "").strip().lower()
+        if len(expected) != 64:
+            raise ValueError("评测计划缺少可核验的模型权重摘要")
+        source = Path(str(version.get("model_path") or ""))
+        if not source.is_file() or source.suffix.lower() != ".pt":
+            raise ValueError("待评测模型文件不存在或格式不受支持")
+        size = source.stat().st_size
+        if size <= 0:
+            raise ValueError("待评测模型文件为空")
+        # 1) the recorded digest must still describe the artifact.
+        verdict = verify_checkpoint_bytes(source, expected_sha256=expected, expected_size_bytes=size)
+        if not verdict.get("ok"):
+            raise ValueError("待评测模型权重摘要与冻结身份不一致")
+        # 2) load from a private copy whose bytes are verified again.
+        model_dir = root / "model"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        target = model_dir / f"{expected}.pt"
+        shutil.copyfile(source, target)
+        copied = verify_checkpoint_bytes(target, expected_sha256=expected,
+                                         expected_size_bytes=target.stat().st_size)
+        if not copied.get("ok") or target.stat().st_size != size:
+            raise ValueError("评测用模型副本与冻结权重不一致")
+        target.chmod(0o444)
+        self._assert_version_still_eligible(plan, project_id, version)
+        return target
+
+    def _assert_version_still_eligible(self, plan: Mapping[str, Any], project_id: str,
+                                       version: Mapping[str, Any]) -> None:
+        """The version must still exist and must not be retiring or retired."""
+        import sqlite3
+        from contextlib import closing
+
+        from .algorithm_sql_store import AlgorithmSqlStore
+        from .version_retirement_store import read_tombstone
+
+        algorithm_id = str(plan.get("algorithm_id") or "")
+        version_id = str(version.get("version_id") or "")
+        store = AlgorithmSqlStore(self.data_dir / "projects" / project_id / "algorithms.json")
+        algorithm = store.read_one(algorithm_id)
+        if not algorithm:
+            raise ValueError("待评测算法已不存在")
+        if version_id not in {str(row.get("id")) for row in algorithm.get("versions") or []}:
+            raise ValueError("待评测模型版本已不存在（可能已退役）")
+        with closing(sqlite3.connect(str(store.db_path))) as connection:
+            connection.row_factory = sqlite3.Row
+            tombstone = read_tombstone(
+                connection, project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+            )
+        if tombstone and str(tombstone.get("state") or "") in {"RETIRING", "REMOTE_RETIRED", "RETIRED"}:
+            raise ValueError(f"待评测模型版本正在退役或已退役：{tombstone.get('state')}")
+
     def _materialize_cohort(self, plan: Mapping[str, Any], project_id: str, root: Path,
                             heartbeat: Callable[..., None],
                             class_identity: Mapping[str, Any]) -> tuple[Path, Path]:
@@ -189,9 +251,13 @@ class ModelEvaluationHandler:
             )
             if context.cancel_requested():
                 raise InterruptedError("model evaluation cancelled")
-            context.heartbeat(progress=65, stage="evaluating", current_item="加载模型并执行盲测")
+            context.heartbeat(progress=65, stage="evaluating", current_item="核验模型权重身份")
+            model_path = self._verify_model(version, plan, task.project_id, root)
+            if context.cancel_requested():
+                raise InterruptedError("model evaluation cancelled")
+            context.heartbeat(progress=70, stage="evaluating", current_item="加载模型并执行盲测")
             names = {int(row["class_id"]): str(row["code"]) for row in class_identity.get("labels") or []}
-            predict = self._predict_for(str(version.get("model_path") or ""))
+            predict = self._predict_for(str(model_path))
             result = dict(self._evaluator(
                 images_dir, truth_dir, predict, names=names,
                 operating_conf=float((plan.get("protocol") or {}).get("operating_conf") or 0.25),

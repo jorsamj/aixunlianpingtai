@@ -97,6 +97,38 @@ def _labels_for(versions):
     return {str(version["id"]): list(MODEL_LABELS) for version in versions}
 
 
+def _seed_models(tmp_path, versions, *, project_id="p", algorithm_id="a"):
+    """Write real weight files and register them in the authoritative store.
+
+    FIX-03 verifies the frozen digest before loading, so the fixtures must be real
+    bytes with a real sha256, and the version must exist in the algorithm store.
+    """
+    from platform_core.algorithm_sql_store import AlgorithmSqlStore
+
+    model_dir = tmp_path / "models"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    seeded = []
+    for version in versions:
+        version_id = str(version["id"])
+        path = model_dir / f"{version_id}.pt"
+        path.write_bytes(b"weights-" + version_id.encode() * 8)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        seeded.append({
+            "id": version_id, "version_name": version.get("version_name") or version_id,
+            "framework": version.get("framework") or "ultralytics",
+            "model_sha256": digest, "stored_path": str(path),
+            "training_status": "SUCCEEDED", "version_no": f"{len(seeded) + 1}.0.0",
+            **({"label_schema": version["label_schema"]} if version.get("label_schema") else {}),
+        })
+    store = AlgorithmSqlStore(tmp_path / "projects" / project_id / "algorithms.json")
+    store.ensure_ready()
+    store.replace_all([{
+        "id": algorithm_id, "name": "A", "source_type": "LOCAL",
+        "current_version_id": seeded[-1]["id"], "versions": seeded,
+    }])
+    return seeded
+
+
 def _qualification(materials, annotations, usage, ids, *, algorithm_id="a"):
     return qualify_selection(
         materials=materials, annotations=annotations, usage=usage,
@@ -267,8 +299,7 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
         "m1": _annotated([BOX]), "m2": _annotated([BOX]),
     })
     qualification = _qualification(materials, annotations, FakeUsage({}), ["m1", "m2"])
-    versions = [{"id": "v1", "version_name": "V1", "framework": "ultralytics",
-                 "model_sha256": "a" * 64, "stored_path": "/models/v1.pt"}]
+    versions = _seed_models(tmp_path, [{"id": "v1", "version_name": "V1"}])
     plan = freeze_plan(
         project_id="p", algorithm={"id": "a", "name": "烟火判断"}, versions=versions,
         version_class_labels=_labels_for(versions),
@@ -563,8 +594,7 @@ def test_a_cancelled_run_is_recorded_as_cancelled_not_as_success(tmp_path):
 def _freeze(tmp_path, *, annotations_by_id, models, model_labels_by_version):
     materials = FakeMaterials([_material(key, _image_bytes()) for key in annotations_by_id])
     annotations = FakeAnnotations(annotations_by_id)
-    versions = [{"id": version_id, "framework": "ultralytics", "model_sha256": "a" * 64,
-                 "stored_path": f"/models/{version_id}.pt"} for version_id in models]
+    versions = _seed_models(tmp_path, [{"id": version_id} for version_id in models])
     qualification = _qualification(materials, annotations, FakeUsage({}), list(annotations_by_id))
     return freeze_plan(
         project_id="p", algorithm={"id": "a", "name": "A"}, versions=versions,
@@ -693,7 +723,6 @@ def test_a_single_class_cohort_still_scores_correctly(tmp_path):
         model_labels_by_version={"v1": _model_labels("smoke")},
     )
     write_plan(tmp_path, plan)
-
     class Task:
         task_id = "modeleval-meval_single"
         project_id = "p"
@@ -728,3 +757,112 @@ def test_a_single_class_cohort_still_scores_correctly(tmp_path):
     status, _ref = handler.run(FakeContext(Task(), artifacts, payload))
     assert status is TaskStatus.SUCCEEDED
     assert store.get("p", "meval_single")["metrics"]["metrics/mAP50(B)"] == pytest.approx(1.0)
+
+
+# ---------------------------------------------- model weight identity (FIX-03)
+def _run_fixture(tmp_path, plan, *, evaluation_id="meval_w"):
+    class Task:
+        task_id = f"modeleval-{evaluation_id}"
+        project_id = "p"
+        kind = TaskKind.MODEL_EVALUATION
+        resource_key = "model.evaluation"
+        payload_ref = "payload.json"
+        attempt = 1
+
+    payload = {"evaluation_id": evaluation_id, "plan_digest": plan["plan_digest"], "version_id": "v1"}
+    store = open_store(tmp_path)
+    store.create({
+        "evaluation_id": evaluation_id, "batch_id": "b1", "project_id": "p", "algorithm_id": "a",
+        "version_id": "v1", "evaluation_key": f"k-{evaluation_id}", "plan_digest": plan["plan_digest"],
+        "model_sha256": plan["versions"][0]["model_sha256"],
+        "benchmark_scope_id": plan["benchmark_scope"]["scope_id"],
+        "status": "QUEUED", "created_at": utc_now(),
+    })
+
+    def materialize(_row):
+        data = _image_bytes()
+        class Resolved:
+            path = tmp_path / f"{evaluation_id}.jpg"
+            content_sha256 = hashlib.sha256(data).hexdigest()
+        Resolved.path.write_bytes(data)
+        return Resolved()
+
+    handler = ModelEvaluationHandler(
+        tmp_path, materialize=materialize,
+        predictor=lambda _p: (lambda _i: [{"class_id": 0, "confidence": 0.9,
+                                           "box": [4.0, 3.0, 14.0, 11.0]}]),
+    )
+    return handler, FakeContext(Task(), FakeArtifacts(tmp_path / "artifacts", payload), payload), store
+
+
+def _one_class_plan(tmp_path, **overrides):
+    plan = _freeze(
+        tmp_path,
+        annotations_by_id={"m1": _annotated([BOX])},
+        models=["v1"],
+        model_labels_by_version={"v1": _model_labels("smoke")},
+    )
+    write_plan(tmp_path, plan)
+    return plan
+
+
+def test_a_normal_model_identity_is_verified_and_loaded_from_a_private_copy(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    handler, context, store = _run_fixture(tmp_path, plan)
+    status, _ref = handler.run(context)
+    assert status is TaskStatus.SUCCEEDED
+    copy = context.artifacts.artifact_path(context.task.task_id, "work") / "model" / \
+        f"{plan['versions'][0]['model_sha256']}.pt"
+    assert copy.is_file(), "the run must load a private, digest-verified copy"
+
+
+def test_replacing_the_model_after_admission_aborts_the_run(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    handler, context, store = _run_fixture(tmp_path, plan)
+    tampered = Path(plan["versions"][0]["model_path"])
+    tampered.write_bytes(b"replaced-after-admission")
+    with pytest.raises(ValueError, match="摘要与冻结身份不一致"):
+        handler.run(context)
+    assert store.get("p", "meval_w")["status"] == "FAILED"
+
+
+def test_a_missing_model_file_aborts_the_run(tmp_path):
+    plan = _one_class_plan(tmp_path)
+    handler, context, store = _run_fixture(tmp_path, plan)
+    Path(plan["versions"][0]["model_path"]).unlink()
+    with pytest.raises(ValueError, match="模型文件不存在"):
+        handler.run(context)
+    assert store.get("p", "meval_w")["status"] == "FAILED"
+
+
+def test_a_retired_version_cannot_be_evaluated(tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    plan = _one_class_plan(tmp_path)
+    handler, context, store = _run_fixture(tmp_path, plan)
+    from platform_core.algorithm_sql_store import AlgorithmSqlStore
+    from platform_core.version_retirement_schema import ensure_schema
+    from platform_core.version_retirement_store import set_tombstone_state
+
+    store_db = AlgorithmSqlStore(tmp_path / "projects" / "p" / "algorithms.json").db_path
+    with closing(sqlite3.connect(str(store_db))) as connection:
+        connection.row_factory = sqlite3.Row
+        ensure_schema(connection, now=utc_now())
+        connection.execute(
+            "INSERT INTO version_retirements(operation_id,project_id,algorithm_id,action,"
+            "retirement_version_id,request_fingerprint,stage,gate_state,fence_token,"
+            "lease_owner,plan_json,remote_receipts_json,created_at,updated_at)"
+            " VALUES('op','p','a','rollback','v1','fp','PREPARED','RETIRING','tok','w','{}','[]',?,?)",
+            (utc_now(), utc_now()),
+        )
+        set_tombstone_state(connection, project_id="p", operation_id="op", state="RETIRING", now=utc_now())
+        connection.execute(
+            "INSERT INTO version_retirement_tombstones(project_id,algorithm_id,version_id,state,"
+            "external_algo_version_id,operation_id,created_at,updated_at)"
+            " VALUES('p','a','v1','RETIRING','','op',?,?)", (utc_now(), utc_now()),
+        )
+        connection.commit()
+    with pytest.raises(ValueError, match="退役"):
+        handler.run(context)
+    assert store.get("p", "meval_w")["status"] == "FAILED"
