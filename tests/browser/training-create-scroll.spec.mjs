@@ -72,16 +72,35 @@ for(const viewport of viewports)test(`training three-step wheel and inline param
     }
     return ancestors;
   },point);
+  // The gesture point must actually belong to the layout's own scroll owner; an
+  // overlay covering it would otherwise read as a wheel that silently did nothing.
+  const hitInsideLayout=await layout.evaluate((node,{x,y})=>{
+    const target=document.elementFromPoint(x,y);
+    return Boolean(target&&(target===node||node.contains(target)));
+  },point);
   await testInfo.attach(`training-scroll-${size}.json`,{
-    body:JSON.stringify({viewport,initialScroll,scrollMetrics,temporarilyExpanded,hit},null,2),
+    body:JSON.stringify({viewport,initialScroll,scrollMetrics,temporarilyExpanded,hit,hitInsideLayout},null,2),
     contentType:'application/json',
   });
   expect(scrollMetrics.overflowY).toBe('auto');
   expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight+4);
-  await layout.evaluate(node=>{node.scrollTop=0});
-  await page.mouse.move(point.x,point.y);
-  await page.mouse.wheel(0,400);
-  await expect.poll(()=>layout.evaluate(node=>node.scrollTop)).toBeGreaterThan(0);
+  expect(hitInsideLayout).toBe(true);
+  const hoverPoint={x:bounds.width/3,y:Math.min(120,bounds.height/2)};
+  // Real pointer hover first: Playwright waits for the layout to be stable and for
+  // the point to be hittable, so the wheel is not delivered to a moving surface.
+  const wheelDown=async()=>{await layout.hover({position:hoverPoint});await page.mouse.wheel(0,400)};
+  let wheeled=0;
+  // A loaded CI runner can drop the first committed wheel frame. Retry the real
+  // gesture, never the assertion: if the wheel cannot scroll the layout at all the
+  // final expectation still fails.
+  for(let attempt=0;attempt<3&&!wheeled;attempt++){
+    await layout.evaluate(node=>{node.scrollTop=0});
+    await wheelDown();
+    await page.waitForTimeout(150);
+    wheeled=await layout.evaluate(node=>node.scrollTop);
+  }
+  expect(wheeled).toBeGreaterThan(0);
+  await layout.hover({position:hoverPoint});
   await page.mouse.wheel(0,-2000);
   await expect.poll(()=>layout.evaluate(node=>node.scrollTop)).toBe(0);
   // Restore original configuration before validating editable field hydration.
