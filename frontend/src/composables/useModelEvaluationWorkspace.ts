@@ -13,7 +13,8 @@ type VersionRow = {id: string; version_name?: string; framework?: string; traini
 
 const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export function useModelEvaluationWorkspace(scope: {projectId: string; algorithmId: string},
+export function useModelEvaluationWorkspace(
+  scope: {projectId: string; algorithmId: string; operator?: string},
                                             context: {signal: AbortSignal}) {
   const reads = useReadScope(context);
   const versions = ref<VersionRow[]>([]);
@@ -33,7 +34,7 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
   });
 
   const selectionStorageKey = () => 'model-evaluation-selection:' + JSON.stringify([
-    scope.projectId, scope.algorithmId,
+    scope.projectId, scope.algorithmId, scope.operator || '',
   ]);
 
   function restoreSelection() {
@@ -75,6 +76,21 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
 
   function clearSelection() {
     setSelection({reference: '', count: 0, ids: [], summary: null});
+    // The frozen journals live under the evaluation draft scope; drop only those.
+    const scopeKey = JSON.stringify(['model-evaluation', scope.projectId, scope.algorithmId]);
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (!key.startsWith('training-explicit:') && !key.startsWith('training-union:')) continue;
+        if (key.includes(scopeKey.slice(1, -1))) sessionStorage.removeItem(key);
+      }
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.includes(scopeKey) && key.includes('model-evaluation')) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    } catch {
+      // Storage cleanup is best effort; the server receipt stays authoritative.
+    }
   }
 
   /** The SEL identity of this evaluation cohort; never a fabricated training scope. */
@@ -176,7 +192,12 @@ export function useModelEvaluationWorkspace(scope: {projectId: string; algorithm
   });
 
   watch([() => selection.value.reference, selected, () => form.protocol,
-         () => form.operatingConf, () => form.iouThresholds], () => { eligibility.value = undefined; });
+         () => form.operatingConf, () => form.iouThresholds], () => {
+    // Abort the in-flight preview and drop its result: a late response must never
+    // re-establish a qualification for a range the user has already changed.
+    reads.cancel('eligibility');
+    eligibility.value = undefined;
+  });
   watch(() => [scope.projectId, scope.algorithmId], () => {
     selected.value = [];
     eligibility.value = undefined;

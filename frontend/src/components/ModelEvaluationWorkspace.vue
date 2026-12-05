@@ -4,16 +4,22 @@ import {browseError} from '../api/model-browse';
 import {independenceLabel, metricText, runStatusLabel} from '../api/model-evaluation';
 import {useModelEvaluationWorkspace} from '../composables/useModelEvaluationWorkspace';
 import TrainingMaterials from '../app/TrainingMaterials.vue';
+import {useWorkspace} from '../app/main';
 
 const props = defineProps<{projectId:string; algorithmId:string; versionId?:string}>();
 const emit = defineEmits<{close:[]}>();
 
 const controller = new AbortController();
 onBeforeUnmount(() => controller.abort());
-const workspace = useModelEvaluationWorkspace(props, {signal: controller.signal});
+// The draft and its frozen journals are scoped to the verified operator.
+const username = useWorkspace().username;
+const workspace = useModelEvaluationWorkspace(
+  {projectId: props.projectId, algorithmId: props.algorithmId, operator: String(username || '')},
+  {signal: controller.signal},
+);
 const {
   reads, versions, selected, eligibility, history, historyTotal, form, counts,
-  selection, pickerIdentity, setSelection, clearSelection,
+  selection, pickerIdentity, setSelection, clearSelection, restoreSelection,
   canPreview, canSubmit, submitted, submitError, loadVersions, loadHistory, preview, submit,
 } = workspace;
 
@@ -37,13 +43,20 @@ function onSelectionConfirmed(value: {reference?: string; count?: number; ids?: 
                                         summary?: Record<string, unknown> | null}) {
   picker.value = false;
   if (!value || typeof value.reference !== 'string' || !value.reference) {
-    submitError.value = '本次选择没有生成可用的冻结评测集，请重新选择。';
+    // The SEL workbench returns explicit ids for ticked rows; an evaluation must be
+    // a frozen cohort, so ask for the freeze instead of inventing a reference.
+    submitError.value = '评测需要冻结的评测集：请在选材工作台点击「冻结全部筛选结果」后再确认。'
+      + '逐张勾选仅用于训练直接提交。';
+    picker.value = true;
     return;
   }
   setSelection(value);
 }
 
 onMounted(() => {
+  // Restore the previous evaluation draft (same operator/project/algorithm) before
+  // the first render of the selection summary.
+  restoreSelection();
   void loadVersions();
   void loadHistory();
   if (props.versionId) selected.value = [props.versionId];
