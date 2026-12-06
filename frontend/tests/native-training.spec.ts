@@ -133,7 +133,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
     latest_version:null,latest_trainable_version:null,effective_base_version:null,
     blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
   }
-    if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+    if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
   if(path.endsWith('/train/start')){posts++;expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}})}
   throw new Error('Unexpected API '+path);
@@ -314,6 +314,10 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
   await expect(page.getByRole('button',{name:/选择训练素材.*22015/})).toBeVisible();
   if(union){
+   // A non-ready 新畅联 PT stays visible with its real security state; it is never
+   // silently replaced by an older PT or a generic mother model.
+   await expect(page.getByText(/历史 PT 甲/)).toBeVisible();
+   await expect(page.locator('.base-unavailable')).toContainText('INVALID');
    async function openPool(){
     await page.getByRole('button',{name:/从公共池添加负样本/}).click();
     await expect(picker).toContainText('background.jpg');
@@ -382,7 +386,7 @@ test('native training: a saved draft cannot keep an invalid base under NO_HISTOR
   if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
     latest_version:null,latest_trainable_version:null,effective_base_version:null,
     blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
-  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
   if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'本地CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:150,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
@@ -424,7 +428,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
   if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
-  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
   if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
@@ -510,7 +514,7 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
   if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'补选算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'补选算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
   if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
-  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
   if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
