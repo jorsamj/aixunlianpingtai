@@ -41,6 +41,7 @@
 - `83fe8583`：`Frontend Runtime Stabilization` = **success**（09:49Z）——评测修复后的首个通过 SHA，证明 FP-01b 的 Test/评测无池入口契约在 CI 成立。
 - `d984b89b`（FP-06a）、`0d56527d`（FP-05）、`c9b0f0b1`（FP-04f）：`Frontend Runtime Stabilization` = **success**（09:59Z / 10:13Z / 10:20Z）。服务端预设、ZIP 阶段耗时、选材历史策略同属已验证批次。
 - `0e402495` 起（FP-07a～f、FP-02d/e、文档）：frontend run 正在执行/排队，记 **CI_PENDING**；不以排队冒充通过。
+- `External Algorithm Platform` 工作流在 `c9b0f0b1` 失败（legacy `tests/browser/external-algorithm-platform.spec.mjs` 的 source 过滤断言）。该 legacy 用例在 `da319e44`、`d1b2c199` 等**本轮之前**的 SHA 上同样失败过，而 `402f7217` 通过；本地重跑该 spec **6 passed**。判定为**既有的偶发失败**，不是本批代码回归；未在无稳定复现前改动用例。
 
 ## UAT 采集清单（现场授权后才能关闭）
 
