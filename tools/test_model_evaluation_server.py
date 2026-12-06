@@ -61,18 +61,23 @@ def build_workspace(data_dir: Path) -> dict:
     project_path.mkdir(parents=True)
     materials: dict[str, Path] = {}
     entries: list[dict] = []
-    # Eight ordinary positives + one project-pool negative + one algorithm-pool negative
-    # are the ten members the browser acceptance will tick.
+    # Eight ordinary positives + two ordinary formal confirmed-empty negatives are
+    # the ten members the browser acceptance ticks. Pool negatives stay OUT of the
+    # plan on purpose: pool sources are training-only and must not be offered by
+    # the independent-evaluation picker.
     plan_ids = [f"ord-{index:02d}" for index in range(ORDINARY_COUNT)]
-    plan_ids += ["neg-project", "neg-algorithm"]
+    plan_ids += ["ord-empty-00", "ord-empty-01"]
+    # Pool negatives stay as real pool members so the acceptance can prove the
+    # evaluation picker never offers them; they are not part of the cohort.
+    pool_ids = ["neg-project", "neg-algorithm"]
     # Two extra positives prove that un-ticked materials never leak into the cohort.
     spare_ids = ["spare-00", "spare-01"]
-    for index, material_id in enumerate(plan_ids + spare_ids):
+    for index, material_id in enumerate(plan_ids + pool_ids + spare_ids):
         path = data_dir / "images" / f"{material_id}.png"
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(_png((40 + index * 15, 90 + (index % 5) * 20, 200 - index * 8)))
         materials[material_id] = path
-        negative = material_id.startswith("neg-")
+        negative = material_id.startswith("neg-") or material_id.startswith("ord-empty-")
         entries.append({
             "id": material_id, "filename": path.name, "storage_source_id": "default_local",
             "storage_type": "local", "object_key": f"uploads/{path.name}",
@@ -90,9 +95,9 @@ def build_workspace(data_dir: Path) -> dict:
     }), encoding="utf-8")
     AnnotationRepository(project_path).upsert_many([{
         "image_id": row["id"],
-        "annotation_state": "confirmed_empty" if str(row["id"]).startswith("neg-") else "annotated",
-        "annotation_scope": (["fire", "person"] if str(row["id"]).startswith("neg-") else ["fire"]),
-        "boxes": [] if str(row["id"]).startswith("neg-") else [
+        "annotation_state": ("confirmed_empty" if str(row["id"]).startswith(("neg-", "ord-empty-")) else "annotated"),
+        "annotation_scope": (["fire", "person"] if str(row["id"]).startswith(("neg-", "ord-empty-")) else ["fire"]),
+        "boxes": [] if str(row["id"]).startswith(("neg-", "ord-empty-")) else [
             {"id": f"box-{row['id']}", "label": "fire",
              "x1": GT_BOX[0], "y1": GT_BOX[1], "x2": GT_BOX[2], "y2": GT_BOX[3]}],
     } for row in entries])

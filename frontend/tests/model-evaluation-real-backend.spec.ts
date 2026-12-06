@@ -86,15 +86,6 @@ async function tickMaterial(picker: Locator, filename: string) {
   await row.locator('.el-checkbox').click();
 }
 
-async function switchSource(picker: Locator, label: string, expectFile: string) {
-  const page = picker.page();
-  await picker.locator('.el-select').filter({hasText: /普通素材|项目公共负样本池|当前算法负样本池/})
-    .first().click();
-  await page.getByRole('option', {name: label, exact: true}).click();
-  await expect(picker.locator('.el-table__row').filter({hasText: expectFile}).first())
-    .toBeVisible();
-}
-
 test('the browser drives a real freeze, worker run and report end to end', async ({page, request}) => {
   test.setTimeout(180_000);
   if (process.env.MC_EVAL_DEBUG) {
@@ -122,11 +113,13 @@ test('the browser drives a real freeze, worker run and report end to end', async
   for (let index = 0; index < 8; index += 1) {
     await tickMaterial(picker, `ord-0${index}.png`);
   }
-  await switchSource(picker, '项目公共负样本池', 'neg-project.png');
-  await tickMaterial(picker, 'neg-project.png');
-  await switchSource(picker, '当前算法负样本池', 'neg-algorithm.png');
-  await tickMaterial(picker, 'neg-algorithm.png');
-  await expect(picker.getByText(/已选 10 张/)).toBeVisible();
+  // Formal confirmed-empty ordinary materials carry the background false-positive
+  // evidence. Pool negatives are training-only and the evaluation picker must not
+  // offer the pool sources at all.
+  await expect(picker.getByLabel('素材来源')).toHaveCount(0);
+  await tickMaterial(picker, 'ord-empty-00.png');
+  await tickMaterial(picker, 'ord-empty-01.png');
+  await expect(picker.getByText(/已选 10 张/).first()).toBeVisible();
   await expect(picker.getByRole('button', {name: /确认评测素材（冻结 10 张）/})).toBeEnabled();
   await page.screenshot({path: '../test-results/vue-catalog/real-backend-picker.png',
     fullPage: true, animations: 'disabled'});
@@ -159,7 +152,7 @@ test('the browser drives a real freeze, worker run and report end to end', async
   // Exactly the ten ticked members were frozen: no spare material leaked in.
   const expected = [
     'ord-00', 'ord-01', 'ord-02', 'ord-03', 'ord-04', 'ord-05', 'ord-06', 'ord-07',
-    'neg-project', 'neg-algorithm',
+    'ord-empty-00', 'ord-empty-01',
   ].sort();
   expect([...members.image_ids].sort()).toEqual(expected);
 
