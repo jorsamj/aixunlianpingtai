@@ -50,7 +50,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    expect(data.algorithm_asset_id).toBe('a');
    if(data.negative_pool_scope)poolScopes.push(String(data.negative_pool_scope));
    const items=['background',...(union?['other-background']:[])].map(id=>({id,filename:id+'.jpg',annotation_state:'confirmed_empty',sample_role:'confirmed_negative'}));
-   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false}});
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
   }
   if(path.endsWith('/negative-preview'))return route.fulfill({json:{counts:{positive:0,confirmed_negative:1,pending_review:0},pending_count:0,proof_digest:'proof'}});
   if(derived&&path.endsWith('/page')){
@@ -319,6 +319,8 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
     await expect(picker).toContainText('background.jpg');
     // Negative materials are Train-only and the entrance must offer both pools.
     await expect(picker.getByText('负样本池素材仅用于 Train',{exact:false})).toBeVisible();
+    // The server total is shown as-is; the page never derives it from page length.
+    await expect(picker).toContainText('共 2 条');
     const sourceSelect=()=>picker.locator('.el-select').filter({hasText:/负样本池/}).first();
     const chooseSource=async(label:string)=>{const option=page.getByRole('option',{name:label,exact:true});await option.scrollIntoViewIfNeeded();await option.click();};
     await sourceSelect().click();
