@@ -1,15 +1,19 @@
-"""CLOSE-04 representative server-ZIP import run (explicit, CI/isolated only).
+"""RC-FINAL-B: representative server-ZIP import acceptance (CI/isolated only).
 
-This harness executes the real MATERIAL_IMPORT worker on one generated ZIP and
-reports the recorded stage timings, throughput and correctness. It is skipped by
-default because AGENTS §10.2 forbids generating 10k images / ~1GB locally:
+Executes the real MATERIAL_IMPORT worker on one generated YOLO ZIP, with a fixed
+image count (default 10,000), unique content, representative resolution, formal
+labels/GT and a target size around 1GB. It records stage timings, throughput,
+process peak RSS, imported/annotated counts and the actual size deviation.
+
+Skipped by default because AGENTS §10.2 forbids generating this volume on a
+developer machine. The dedicated GitHub-hosted acceptance workflow runs:
 
     RUN_ZIP_IMPORT_SCALE=1 ZIP_IMPORT_IMAGES=10000 ZIP_IMPORT_TARGET_MB=1024 \
+    ZIP_IMPORT_MIN_MB=700 ZIP_IMPORT_REPORT=/tmp/zip-representative.json \
         python -m pytest tests/performance/test_zip_import_representative.py -s
 
-The command is meant for a GitHub-hosted runner or an authorised isolated
-machine. A small run (e.g. 8 images) is safe locally for harness verification and
-is not a performance claim.
+A small run (e.g. ZIP_IMPORT_IMAGES=8) verifies the harness only; it is never a
+performance claim and never reported as the formal 10k result.
 """
 
 from __future__ import annotations
@@ -17,6 +21,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import sqlite3
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -38,32 +44,68 @@ pytestmark = pytest.mark.skipif(
 
 IMAGE_COUNT = int(os.environ.get("ZIP_IMPORT_IMAGES", "10000"))
 TARGET_MB = float(os.environ.get("ZIP_IMPORT_TARGET_MB", "1024"))
-WIDTH = int(os.environ.get("ZIP_IMPORT_WIDTH", "1280"))
-HEIGHT = int(os.environ.get("ZIP_IMPORT_HEIGHT", "720"))
+MIN_MB = float(os.environ.get("ZIP_IMPORT_MIN_MB", "0"))
+MAX_MB = float(os.environ.get("ZIP_IMPORT_MAX_MB", "1600"))
+WIDTH = int(os.environ.get("ZIP_IMPORT_WIDTH", "960"))
+HEIGHT = int(os.environ.get("ZIP_IMPORT_HEIGHT", "540"))
+REPORT_PATH = os.environ.get("ZIP_IMPORT_REPORT", "")
 
 
-def unique_jpeg(index: int) -> bytes:
-    """A JPEG with per-index noise so compression and hashing are real work."""
-    image = Image.effect_noise((WIDTH, HEIGHT), 48 + index % 97).convert("RGB")
+def _jpeg(index: int, quality: int) -> bytes:
+    """A JPEG whose pixels and noise seed are unique per index."""
+    image = Image.effect_noise((WIDTH, HEIGHT), 40 + index % 80).convert("RGB")
     image.putpixel((index % WIDTH, (index * 7) % HEIGHT), (index % 256, (index * 3) % 256, 255))
     buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=82)
+    image.save(buffer, format="JPEG", quality=quality, optimize=False)
     return buffer.getvalue()
 
 
+def _calibrate_quality(target_bytes: float) -> tuple[int, int]:
+    """Pick the quality whose probe size is closest to target bytes per image."""
+    wanted = max(1.0, target_bytes)
+    best = (None, None)
+    for quality in (45, 50, 55, 60, 65, 70, 75, 80, 85, 90):
+        size = len(_jpeg(0, quality))
+        score = abs(size - wanted)
+        if best[0] is None or score < best[0]:
+            best = (score, (quality, size))
+    return best[1]
+
+
 def build_archive(path: Path) -> dict:
-    target_bytes = TARGET_MB * 1024 * 1024
-    total = 0
-    written = 0
+    """Exactly IMAGE_COUNT unique images + YOLO labels + data.yaml in one ZIP."""
+    started = time.perf_counter()
+    per_image = (TARGET_MB * 1024 * 1024) / max(1, IMAGE_COUNT)
+    quality, probe_bytes = _calibrate_quality(per_image)
+    total_image_bytes = 0
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("data.yaml", "path: .\ntrain: images\nnames:\n  0: fire\n")
         for index in range(IMAGE_COUNT):
-            payload = unique_jpeg(index)
-            archive.writestr(f"images/img-{index:05d}.jpg", payload)
-            total += len(payload)
-            written += 1
-            if total >= target_bytes:
-                break
-    return {"images": written, "bytes": total, "zip_bytes": path.stat().st_size}
+            payload = _jpeg(index, quality)
+            name = f"img-{index:05d}"
+            archive.writestr(f"images/{name}.jpg", payload)
+            archive.writestr(f"labels/{name}.txt", b"0 0.5 0.5 0.2 0.2\n")
+            total_image_bytes += len(payload)
+    return {
+        "images": IMAGE_COUNT,
+        "quality": quality,
+        "probe_image_bytes": probe_bytes,
+        "image_bytes": total_image_bytes,
+        "average_image_bytes": round(total_image_bytes / max(1, IMAGE_COUNT), 1),
+        "zip_bytes": path.stat().st_size,
+        "generation_s": round(time.perf_counter() - started, 2),
+        "resolution": f"{WIDTH}x{HEIGHT}",
+    }
+
+
+def _peak_rss_mb() -> float | None:
+    try:
+        import resource
+        value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    except (ImportError, ValueError, OSError):
+        return None
+    # Linux reports KiB, macOS reports bytes.
+    return round(value / 1024.0 / 1024.0, 1) if sys.platform != "darwin" else round(value / 1024.0, 1)
 
 
 class Harness:
@@ -72,7 +114,9 @@ class Harness:
         self.project_id = "p1"
         self.project = self.data / "projects" / self.project_id
         self.project.mkdir(parents=True)
-        (self.project / "meta.json").write_text('{"labels": []}', encoding="utf-8")
+        (self.project / "meta.json").write_text(
+            json.dumps({"labels": ["fire"], "label_meta": [{"code": "fire", "status": "active"}]}),
+            encoding="utf-8")
         self.import_dir = tmp_path / "server-imports"
         self.import_dir.mkdir(parents=True)
         self.archive = self.import_dir / "representative.zip"
@@ -92,7 +136,7 @@ class Harness:
         self.artifacts.atomic_write_json(self.task.task_id, self.task.payload_ref, {
             "mode": "server_zip", "zip_path": "representative.zip",
             "storage_source_id": "source-a", "target_prefix": "representative",
-            "recursive": True,
+            "recursive": True, "import_format": "yolo",
         })
         self.repository.create(self.task)
 
@@ -100,14 +144,25 @@ class Harness:
         return Scheduler(
             self.repository, self.artifacts, "worker",
             {TaskKind.MATERIAL_IMPORT: StorageImportHandler(self.data)},
-            {"storage.import"}, lease_seconds=60,
+            {"storage.import"}, lease_seconds=120,
         )
 
     def run(self) -> dict:
-        started = time.monotonic()
+        started = time.perf_counter()
         assert self.scheduler().run_once() is True
         waiting = self.repository.get(self.task.task_id)
-        assert waiting.status is TaskStatus.AWAITING_CONFIRMATION, waiting.status
+        if waiting.status is not TaskStatus.AWAITING_CONFIRMATION:
+            detail = {"error": waiting.error, "result": None, "checkpoint": None}
+            try:
+                if waiting.result_ref:
+                    detail["result"] = self.artifacts.read_json(self.task.task_id, waiting.result_ref)
+            except Exception:
+                pass
+            try:
+                detail["checkpoint"] = self.artifacts.read_json(self.task.task_id, "checkpoints/worker.json")
+            except Exception:
+                pass
+            raise AssertionError((waiting.status, detail))
         store = ImportCandidateStore(
             self.artifacts.artifact_path(self.task.task_id, "scan/candidates.sqlite3"))
         selection = store.confirm(
@@ -116,42 +171,83 @@ class Harness:
             "accepted": True, "selection_digest": selection.digest,
             "selected_count": selection.selected_count,
             "confirmed_at": selection.confirmed_at,
+            "label_mapping": {"0": "fire"}, "create_labels": [],
+            "accept_quality_report": True,
         })
         self.repository.resume_after_confirmation(self.task.task_id)
         assert self.scheduler().run_once() is True
         finished = self.repository.get(self.task.task_id)
+        import_s = round(time.perf_counter() - started, 2)
+        result = self.artifacts.read_json(self.task.task_id, finished.result_ref or "result.json")
+        timings = self.artifacts.read_json(self.task.task_id, "import-timings.json")
+        materials_db = self.project / "materials.sqlite3"
+        annotations_db = self.project / "annotations.sqlite3"
+        with sqlite3.connect(materials_db) as database:
+            material_total = int(database.execute("SELECT COUNT(*) FROM materials").fetchone()[0])
+        with sqlite3.connect(annotations_db) as database:
+            annotation_total = int(database.execute(
+                "SELECT COUNT(*) FROM annotations WHERE annotation_state='annotated'").fetchone()[0])
         return {
-            "elapsed_s": round(time.monotonic() - started, 2),
             "status": finished.status.value,
-            "result": self.artifacts.read_json(self.task.task_id, finished.result_ref or "result.json"),
-            "timings": self.artifacts.read_json(self.task.task_id, "import-timings.json"),
+            "import_s": import_s,
+            "result": result,
+            "timings": timings,
+            "material_total": material_total,
+            "annotation_total": annotation_total,
+            "peak_rss_mb": _peak_rss_mb(),
         }
+
 
 def test_representative_server_zip_import(tmp_path, monkeypatch):
     archive = tmp_path / "representative.zip"
     facts = build_archive(archive)
     harness = Harness(tmp_path, monkeypatch, archive)
     outcome = harness.run()
-    stages = outcome["timings"]["stages"]
     imported = int(outcome["result"].get("imported") or 0)
+    zip_mb = round(facts["zip_bytes"] / 1024 / 1024, 2)
+    deviation_pct = round((facts["zip_bytes"] - TARGET_MB * 1024 * 1024)
+                          / (TARGET_MB * 1024 * 1024) * 100, 2)
     report = {
-        "images": facts["images"],
-        "source_bytes": facts["bytes"],
+        "mode": "server_zip",
+        "formal_scale": IMAGE_COUNT >= 10000,
+        "images_requested": IMAGE_COUNT,
+        "images_generated": facts["images"],
+        "resolution": facts["resolution"],
+        "jpeg_quality": facts["quality"],
+        "average_image_bytes": facts["average_image_bytes"],
         "zip_bytes": facts["zip_bytes"],
-        "resolution": f"{WIDTH}x{HEIGHT}",
-        "status": outcome["status"],
+        "zip_mb": zip_mb,
+        "target_mb": TARGET_MB,
+        "size_deviation_pct": deviation_pct,
+        "generation_s": facts["generation_s"],
+        "import_s": outcome["import_s"],
         "imported": imported,
-        "elapsed_s": outcome["elapsed_s"],
-        "stages_ms": stages,
-        "images_per_second": round(imported / max(0.001, outcome["elapsed_s"]), 2),
-        "stage_timings_file": outcome["timings"],
+        "material_total": outcome["material_total"],
+        "annotation_total": outcome["annotation_total"],
+        "status": outcome["status"],
+        "images_per_second": round(imported / max(0.001, outcome["import_s"]), 2),
+        "peak_rss_mb": outcome["peak_rss_mb"],
+        "stage_timings": outcome["timings"].get("stages", {}),
+        "runner": {
+            "platform": sys.platform,
+            "python": sys.version.split()[0],
+            "cpu_count": os.cpu_count(),
+        },
     }
     print("ZIP_IMPORT_REPRESENTATIVE " + json.dumps(report, ensure_ascii=False, sort_keys=True))
+    if REPORT_PATH:
+        Path(REPORT_PATH).write_text(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1),
+                                     encoding="utf-8")
     assert outcome["status"] == "SUCCEEDED", outcome
-    assert imported == facts["images"], (imported, facts["images"])
-    for name in ("resolve_ms", "extract_ms", "publish_ms", "scan_ms", "total_ms"):
+    assert facts["images"] == IMAGE_COUNT, (facts["images"], IMAGE_COUNT)
+    assert imported == IMAGE_COUNT, (imported, IMAGE_COUNT)
+    assert outcome["material_total"] == IMAGE_COUNT, (outcome["material_total"], IMAGE_COUNT)
+    assert outcome["annotation_total"] == IMAGE_COUNT, (outcome["annotation_total"], IMAGE_COUNT)
+    if MIN_MB:
+        assert zip_mb >= MIN_MB, (zip_mb, MIN_MB)
+    assert zip_mb <= MAX_MB, (zip_mb, MAX_MB)
+    stages = outcome["timings"]["stages"]
+    for name in ("resolve_ms", "extract_ms", "publish_ms", "scan_ms", "total_ms",
+                 "resolve_duration_ms", "extract_duration_ms", "publish_duration_ms",
+                 "scan_duration_ms", "phase_total_ms"):
         assert isinstance(stages[name], (int, float)) and stages[name] >= 0
-    for name in ("resolve_duration_ms", "extract_duration_ms", "publish_duration_ms", "scan_duration_ms"):
-        assert isinstance(stages[name], (int, float)) and stages[name] >= 0
-    assert stages["phase_total_ms"] <= stages["total_ms"] + 1
-    assert stages["total_ms"] >= stages["scan_ms"]

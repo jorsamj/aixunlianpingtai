@@ -12,6 +12,7 @@ on:
     paths:
       - .github/workflows/zip-processing-10k-acceptance.yml
       - tools/accept_zip_processing_10k.py
+      - tests/performance/test_zip_import_representative.py
 
 jobs:
   genuine-10k-processing:
@@ -57,6 +58,64 @@ jobs:
           path: |
             /tmp/zip-processing-10k-acceptance.json
             /tmp/zip-processing-10k-acceptance.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Confirm formal version unchanged
+        run: python -m platform_core.build_identity --check-version-file VERSION.txt
+
+  representative-server-zip:
+    # RC-FINAL-B: the same workflow also proves the server-ZIP import path on a
+    # fixed 10,000-image / ~1GB generated dataset with formal YOLO labels. It is
+    # a separate job so the HTTP acceptance and this worker-level run each get a
+    # fresh runner and disk. Neither run substitutes for the other.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install representative-run dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check
+          pytest fastapi uvicorn httpx2 python-multipart pillow pyyaml requests
+          psutil keyring filelock boto3 oss2
+      - name: Representative 10k server-ZIP import
+        env:
+          RUN_ZIP_IMPORT_SCALE: '1'
+          ZIP_IMPORT_IMAGES: '10000'
+          ZIP_IMPORT_TARGET_MB: '1024'
+          ZIP_IMPORT_MIN_MB: '700'
+          ZIP_IMPORT_MAX_MB: '1600'
+          ZIP_IMPORT_WIDTH: '960'
+          ZIP_IMPORT_HEIGHT: '540'
+          ZIP_IMPORT_REPORT: /tmp/zip-representative-10k.json
+        run: |
+          set -o pipefail
+          python -m pytest tests/performance/test_zip_import_representative.py -q -s \
+            --no-header -p no:cacheprovider | tee /tmp/zip-representative-10k.log
+      - name: Verify representative acceptance artifact
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          value = json.loads(Path('/tmp/zip-representative-10k.json').read_text(encoding='utf-8'))
+          assert value['formal_scale'] is True, value
+          assert value['images_generated'] == 10000, value
+          assert value['imported'] == 10000, value
+          assert value['material_total'] == 10000, value
+          assert value['annotation_total'] == 10000, value
+          assert 700 <= value['zip_mb'] <= 1600, value
+          assert value['status'] == 'SUCCEEDED', value
+          print('ZIP_IMPORT_10K_SUMMARY=' + json.dumps(value, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zip-representative-10k
+          path: |
+            /tmp/zip-representative-10k.json
+            /tmp/zip-representative-10k.log
           if-no-files-found: warn
           retention-days: 14
       - name: Confirm formal version unchanged
