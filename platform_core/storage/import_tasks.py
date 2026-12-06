@@ -456,10 +456,29 @@ class StorageImportHandler:
 
     def _server_zip(self, context, request):
         live_state: dict[str, Any] = {}
+        # Stage timings make a slow ZIP import diagnosable without guessing. This
+        # artifact is best-effort diagnostics: it never changes the task result.
+        timings: dict[str, float] = {}
+        started = time.perf_counter()
+
+        def mark(stage: str) -> None:
+            timings[stage] = round((time.perf_counter() - started) * 1000, 2)
+
+        def flush() -> None:
+            mark("total_ms")
+            try:
+                context.artifacts.atomic_write_json(
+                    context.task.task_id, "import-timings.json",
+                    {"schema_version": 1, "kind": "server_zip", "stages": dict(timings)},
+                )
+            except Exception:
+                pass
+
         try:
             _source, _provider, root, target_prefix, zip_path, archive = (
                 self._server_zip_source(context, request)
             )
+            mark("resolve_ms")
             checkpoint = context.load_checkpoint()
             saved = checkpoint.get("zip_import")
             saved = dict(saved) if isinstance(saved, dict) else {}
@@ -476,6 +495,7 @@ class StorageImportHandler:
                 finalize_server_zip_publication(
                     root, target_prefix, task_id=context.task.task_id,
                 )
+                mark("publish_ms")
             else:
                 completed = saved.get("completed_members")
                 completed = completed if isinstance(completed, dict) else {}
@@ -528,6 +548,7 @@ class StorageImportHandler:
                     completed=completed,
                     on_progress=on_extract,
                 )
+                mark("extract_ms")
                 state = {
                     "zip_path": zip_path,
                     "target_prefix": target_prefix,
@@ -547,15 +568,20 @@ class StorageImportHandler:
                 finalize_server_zip_publication(
                     root, target_prefix, task_id=context.task.task_id,
                 )
+                mark("publish_ms")
 
             scan_request = dict(request)
             scan_request["prefix"] = target_prefix
             scan_request["recursive"] = bool(request.get("recursive", True))
-            return self._scan(context, scan_request)
+            status, result_ref = self._scan(context, scan_request)
+            mark("scan_ms")
+            return status, result_ref
         except ExtractionCancelled as error:
             return TaskStatus.CANCELLED, self._zip_error(context, error, live_state)
         except ServerZipImportError as error:
             return TaskStatus.FAILED, self._zip_error(context, error, live_state)
+        finally:
+            flush()
 
     @staticmethod
     def _material_record(row: dict[str, Any], project_id: str) -> dict[str, Any]:
