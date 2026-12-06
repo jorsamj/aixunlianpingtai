@@ -618,13 +618,21 @@ def test_recursive_ancestry_is_proven_only_by_content_or_frozen_lineage(tmp_path
     def nodes(resolved):
         return [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']]
 
-    resolved = resolve_verified_model_ancestry(project, 'a', ['v2'])
+    snapshots = {'train-root': 'snap-root', 'train-child': 'snap-child'}
+
+    def owners():
+        return {
+            'task_lookup': lambda _algorithm, task_id: 'live' if task_id in snapshots else 'missing',
+            'snapshot_lookup': lambda task_id: {'snapshot_id': snapshots.get(task_id, '')},
+        }
+
+    resolved = resolve_verified_model_ancestry(project, 'a', ['v2'], **owners())
     assert nodes(resolved) == [('a', 'v1')]
     assert resolved['complete'] is True
     assert resolved['ancestry'][0]['ancestry_proven'] is True
 
     # Multi-level: b/v9 -> a/v2 -> a/v1.
-    multi = resolve_verified_model_ancestry(project, 'b', ['v9'])
+    multi = resolve_verified_model_ancestry(project, 'b', ['v9'], **owners())
     assert nodes(multi) == [('a', 'v1'), ('a', 'v2')]
     assert multi['complete'] is True
 
@@ -634,7 +642,7 @@ def test_recursive_ancestry_is_proven_only_by_content_or_frozen_lineage(tmp_path
     assert content['ancestry'][0]['content_proven'] is True
 
     # A missing ancestor is unknown, never "unused".
-    unknown = resolve_verified_model_ancestry(project, 'd', ['v31'])
+    unknown = resolve_verified_model_ancestry(project, 'd', ['v31'], **owners())
     assert unknown['complete'] is False
     assert 'd:ghost' in unknown['unknown_parent_version_ids']
 
@@ -735,6 +743,85 @@ def test_a_shared_ancestor_reached_by_several_paths_is_not_a_cycle(tmp_path):
         ('a', 'v1'), ('a', 'v2')]
     assert resolved['cycle_evidence'] == []
     assert resolved['complete'] is True
+
+
+def test_ancestry_fails_closed_without_the_task_and_snapshot_owners(tmp_path):
+    """Non-empty ids alone are never proof; both owners are required."""
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'artifact_verified': True, 'training_job_id': 't1', 'snapshot_id': 's1'},
+            {'id': 'v2', 'artifact_verified': True, 'training_job_id': 't2', 'snapshot_id': 's2',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+    calls: list[tuple[str, str]] = []
+
+    def task_lookup(node_algorithm, task_id):
+        calls.append((node_algorithm, task_id))
+        return 'live'
+
+    def snapshot(task_id):
+        return {'snapshot_id': {'t1': 's1', 't2': 's2'}.get(task_id, '')}
+
+    no_owners = resolve_verified_model_ancestry(project, 'a', ['v2'])
+    assert no_owners['complete'] is False
+    assert 'a:v1' in no_owners['unknown_parent_version_ids']
+    assert no_owners['ancestry'][0]['evidence_issue'] == 'lineage_owner_unavailable'
+
+    only_task = resolve_verified_model_ancestry(project, 'a', ['v2'], task_lookup=task_lookup)
+    assert only_task['complete'] is False
+
+    only_snapshot = resolve_verified_model_ancestry(project, 'a', ['v2'], snapshot_lookup=snapshot)
+    assert only_snapshot['complete'] is False
+
+    complete = resolve_verified_model_ancestry(
+        project, 'a', ['v2'], task_lookup=task_lookup, snapshot_lookup=snapshot)
+    assert complete['complete'] is True
+    # The resolver tells the Task owner which *ancestor* algorithm the task belongs to.
+    assert ('a', 't1') in calls
+
+    # A Task owner that reports another algorithm's task is refused even though the
+    # version itself is in this algorithm's catalog.
+    def mismatch_lookup(_node_algorithm, _task_id):
+        return 'algorithm_mismatch'
+
+    refused = resolve_verified_model_ancestry(
+        project, 'a', ['v2'], task_lookup=mismatch_lookup, snapshot_lookup=snapshot)
+    assert refused['complete'] is False
+    assert refused['ancestry'][0]['evidence_issue'] == 'lineage_task_algorithm_mismatch'
+
+
+def test_a_parent_that_is_also_being_evaluated_is_not_a_cycle(tmp_path):
+    """A cohort containing parent and child versions has no cycle."""
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'artifact_verified': True, 'training_job_id': 't1', 'snapshot_id': 's1'},
+            {'id': 'v2', 'artifact_verified': True, 'training_job_id': 't2', 'snapshot_id': 's2',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+    snapshots = {'t1': 's1', 't2': 's2'}
+
+    resolved = resolve_verified_model_ancestry(
+        project, 'a', ['v1', 'v2'],
+        task_lookup=lambda _a, task_id: 'live' if task_id in snapshots else 'missing',
+        snapshot_lookup=lambda task_id: {'snapshot_id': snapshots.get(task_id, '')})
+    assert resolved['cycle_evidence'] == []
+    assert resolved['complete'] is True
+    assert [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']] == [('a', 'v1')]
+    assert resolved['ancestry'][0]['ancestry_proven'] is True
 
 
 def test_record_context_snapshot_requires_matching_frozen_evidence(tmp_path):

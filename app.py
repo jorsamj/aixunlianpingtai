@@ -9027,15 +9027,50 @@ def _model_evaluation_service():
         return inspect_pt_checkpoint(path)
 
     def resolve_ancestry(project_id: str, algorithm_id: str, version_ids):
-        # The existing lineage owner decides ancestry; the Task and snapshot owners
-        # prove (or refuse) the recorded parent evidence. Two non-empty ids are never
-        # accepted as proof on their own.
-        def task_lookup(_node_algorithm: str, task_id: str) -> str:
-            repository = shared_task_repository()
+        # The existing lineage owner decides ancestry; the Task payload, the Task
+        # record/tombstone and the frozen snapshot prove (or refuse) a recorded parent.
+        # A tombstone is never enough on its own: it must still be a TRAINING task of
+        # this project whose persisted payload names the same algorithm, and whose
+        # snapshot still matches the recorded identity.
+        repository = shared_task_repository()
+        artifacts = shared_task_artifacts()
+
+        def training_task_identity(task_id: str):
             task = repository.get(task_id)
             if task is not None:
-                return 'live' if str(task.project_id) == str(project_id) else 'foreign_project'
-            return 'archived' if repository.deleted_task_identity(task_id) else 'missing'
+                state, kind = 'live', str(task.kind.value)
+                payload_ref = str(task.payload_ref or '')
+                if str(task.project_id) != str(project_id):
+                    return {'state': 'foreign_project', 'kind': kind, 'algorithm': ''}
+            else:
+                tombstone = repository.deleted_task_identity(task_id) or {}
+                if not tombstone:
+                    return None
+                state, kind = 'archived', str(tombstone.get('kind') or '')
+                payload_ref = str(tombstone.get('payload_ref') or '')
+                if str(tombstone.get('project_id') or '') != str(project_id):
+                    return {'state': 'foreign_project', 'kind': kind, 'algorithm': ''}
+            algorithm = ''
+            if payload_ref:
+                try:
+                    payload = artifacts.read_payload_version(task_id, payload_ref).data or {}
+                except (OSError, ValueError, KeyError):
+                    payload = {}
+                algorithm = str(payload.get('algorithm_asset_id')
+                                or payload.get('asset_algorithm_id') or '')
+            return {'state': state, 'kind': kind, 'algorithm': algorithm}
+
+        def task_lookup(node_algorithm: str, task_id: str) -> str:
+            identity = training_task_identity(task_id)
+            if identity is None:
+                return 'missing'
+            if identity['kind'] != 'TRAINING':
+                return 'not_training'
+            if identity['state'] not in {'live', 'archived'}:
+                return str(identity['state'])
+            if str(identity['algorithm']) != str(node_algorithm or ''):
+                return 'algorithm_mismatch'
+            return str(identity['state'])
 
         def snapshot_lookup(task_id: str):
             return shared_task_artifacts().read_json(task_id, 'snapshot.json', default={}) or {}
@@ -9067,8 +9102,11 @@ app.include_router(create_model_evaluation_router(
     operator_from_request=lambda request: _material_governance_actor(
         request, request.path_params.get("project_id") or "",
     ).get("actor_id") or "",
-    # The existing catalog owner remains the only reader of original image bytes.
-    material_content_reader=lambda pid, iid: _material_catalog_service().material_content_v61(pid, iid),
+    # The existing catalog owner remains the only reader of original image bytes, and
+    # it verifies the requested generation itself while holding the source byte lease
+    # for the whole response.
+    material_content_reader=lambda pid, iid, sha: _material_catalog_service().material_content_v61(
+        pid, iid, expected_sha256=sha),
 ))
 
 

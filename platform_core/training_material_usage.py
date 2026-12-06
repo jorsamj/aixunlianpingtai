@@ -643,25 +643,25 @@ def resolve_verified_model_ancestry(project, algorithm_id, version_ids, *, catal
     def lineage_evidence(node_algorithm: str, version, task_id: str, snapshot_id: str) -> tuple[bool, str]:
         """True only when the Task and its frozen snapshot can be verified.
 
-        The task/snapshot owners are optional so the function stays usable without
-        them; without them a recorded lineage is *unproven*, never assumed good.
+        A caller that does not provide both owners cannot prove anything: two
+        non-empty identifiers are not evidence, so the node stays unproven.
         """
         if not task_id or not snapshot_id:
             return False, 'lineage_incomplete'
-        if task_lookup is not None:
-            try:
-                state = task_lookup(str(node_algorithm), str(task_id))
-            except (OSError, ValueError, KeyError):
-                return False, 'lineage_unverifiable'
-            if state not in {'live', 'archived'}:
-                return False, f'lineage_task_{state or "missing"}'
-        if snapshot_lookup is not None:
-            try:
-                frozen = snapshot_lookup(str(task_id))
-            except (OSError, ValueError, KeyError):
-                return False, 'lineage_unverifiable'
-            if str((frozen or {}).get('snapshot_id') or '') != str(snapshot_id):
-                return False, 'lineage_snapshot_mismatch'
+        if task_lookup is None or snapshot_lookup is None:
+            return False, 'lineage_owner_unavailable'
+        try:
+            state = task_lookup(str(node_algorithm), str(task_id))
+        except (OSError, ValueError, KeyError):
+            return False, 'lineage_unverifiable'
+        if state not in {'live', 'archived'}:
+            return False, f'lineage_task_{state or "missing"}'
+        try:
+            frozen = snapshot_lookup(str(task_id))
+        except (OSError, ValueError, KeyError):
+            return False, 'lineage_unverifiable'
+        if str((frozen or {}).get('snapshot_id') or '') != str(snapshot_id):
+            return False, 'lineage_snapshot_mismatch'
         if version is not None and version.get('artifact_verified') is False:
             return False, 'lineage_unverified_artifact'
         return True, ''
@@ -710,11 +710,11 @@ def resolve_verified_model_ancestry(project, algorithm_id, version_ids, *, catal
             # A real recursive cycle: the same node on the current path.
             cycles.append(f'{key[0]}:{key[1]}')
             return
-        if key in targets:
-            # A content match against the model's own file is not an ancestor; a
-            # recorded lineage edge back into the evaluated set is a real cycle.
-            if evidence != 'verified_weight_match':
-                cycles.append(f'{key[0]}:{key[1]}')
+        if key in targets and evidence == 'verified_weight_match':
+            # A content match against the model's own file is not an ancestor edge.
+            # A *recorded* lineage edge into the evaluated set is legitimate: when the
+            # cohort contains both a parent and its child version, the parent is an
+            # ancestor of the child, not a cycle. True cycles are caught by ``path``.
             return
         if key in completed:
             # A shared ancestor reached again by another legitimate path: merge, never

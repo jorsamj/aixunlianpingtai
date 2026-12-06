@@ -583,15 +583,19 @@ class ModelEvaluationService:
             task = repository.get(task_id)
             if run is not None:
                 # The member already exists: the stored run is the receipt. Never
-                # recreate or re-reserve anything for it.
+                # recreate or re-reserve anything for it, but do not accept a Task
+                # whose persisted payload proves another business identity.
                 if task is None:
                     missing.append({
                         "evaluation_id": evaluation_id, "version_id": str(version["version_id"]),
                         "reason": ("task_deleted" if repository.is_deleted(
                             task_id, project_id=project_id) else "task_missing"),
                     })
-                elif run.get("task_id") != task.task_id:
-                    store.bind_task(evaluation_id, task.task_id)
+                else:
+                    self._assert_task_identity(task, project_id=project_id, intent=intent,
+                                               artifacts=artifacts)
+                    if run.get("task_id") != task.task_id:
+                        store.bind_task(evaluation_id, task.task_id)
                 continue
             if task is not None:
                 # The Task survived but its run row did not: verify the identity, then
@@ -784,6 +788,10 @@ class ModelEvaluationService:
                 json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
             ).hexdigest()[:32]
             task_id = "modeleval-" + evaluation_id
+            # Two identical requests share the same batch and plan, hence the same run
+            # identity. A compensation must never delete a row this request did not
+            # create (another identical request may already own or be binding it).
+            run_existed = store.get(project_id, evaluation_id) is not None
             record = store.create({
                 "evaluation_id": evaluation_id,
                 "batch_id": batch_id,
@@ -809,12 +817,13 @@ class ModelEvaluationService:
                     pre_admit=self._admission_hook(plan, project_id, algorithm_id, task_id),
                 )
             except BaseException:
-                # The Task transaction rolled back with its reservation, so this run has
-                # no claimable task: drop this request's own unbound record. The scoped
-                # delete proves batch and plan identity, so a concurrently accepted row
-                # with another intent is never removed here.
-                store.discard_unbound(evaluation_id, batch_id=batch_id,
-                                      plan_digest=plan["plan_digest"])
+                # The Task transaction rolled back with its reservation. Only a row
+                # this request created itself, with no Task for it in the repository,
+                # may be discarded: a row that already existed, or whose Task exists
+                # (possibly bound by an identical concurrent request), is evidence.
+                if not run_existed and repository.get(task_id) is None:
+                    store.discard_unbound(evaluation_id, batch_id=batch_id,
+                                          plan_digest=plan["plan_digest"])
                 raise
             if not task_created and str(task.status.value) in {
                     "QUEUED", "RUNNING", "CANCEL_REQUESTED"}:
@@ -945,6 +954,30 @@ class ModelEvaluationService:
             except PlatformError:
                 plan = {}
             plan_versions = {str(row.get("version_id") or "") for row in plan.get("versions") or []}
+            # The Task's own persisted payload and its published artifact must prove
+            # the same business identity; a self-consistent database digest alone is
+            # not a formal result.
+            payload_intent: dict[str, Any] = {}
+            if task is not None:
+                try:
+                    payload_intent = self._task_intent(self.dependencies.task_artifacts(), task)
+                except PlatformError:
+                    payload_intent = {}
+            expected_intent = {
+                "evaluation_id": evaluation_id,
+                "plan_digest": str(record.get("plan_digest") or ""),
+                "version_id": str(record.get("version_id") or ""),
+                "algorithm_id": str(algorithm_id),
+            }
+            task_result_ref = str(getattr(task, "result_ref", "") or "")
+            stored_result_ref = str(record.get("result_ref") or "")
+            artifact: Mapping[str, Any] = {}
+            if task_result_ref and task_result_ref == stored_result_ref:
+                try:
+                    artifact = self.dependencies.task_artifacts().read_json(
+                        task_id, stored_result_ref, default={}) or {}
+                except (OSError, ValueError):
+                    artifact = {}
             checks = {
                 "evaluation_id": str(document.get("evaluation_id") or "") == evaluation_id,
                 "task_id": str(document.get("task_id") or "") == task_id,
@@ -963,6 +996,16 @@ class ModelEvaluationService:
                 and str(plan.get("project_id") or "") == str(project_id)
                 and str(plan.get("algorithm_id") or "") == str(algorithm_id)
                 and str(record.get("version_id") or "") in plan_versions,
+                "task_payload": bool(payload_intent)
+                and all(str(payload_intent.get(key) or "") == value
+                        for key, value in expected_intent.items()),
+                "task_result_ref": bool(task_result_ref) and task_result_ref == stored_result_ref,
+                "report_artifact": bool(artifact)
+                and str(artifact.get("evaluation_id") or "") == evaluation_id
+                and str(artifact.get("task_id") or "") == task_id
+                and str(artifact.get("report_digest") or "")
+                == str(document.get("report_digest") or "")
+                and str(artifact.get("report_digest") or "") == report_content_digest(artifact),
             }
             failed = sorted(key for key, ok in checks.items() if not ok)
             if failed:

@@ -432,7 +432,7 @@ def test_the_same_request_identity_cannot_carry_different_content(tmp_path):
     assert conflict.value.code == "EVALUATION_REQUEST_CONFLICT"
 
 
-def _set_task_status(task_path, task_id, status, *, attempt=None):
+def _set_task_status(task_path, task_id, status, *, attempt=None, result_ref=None):
     """Fixture control of the durable Task row (the read projection is under test)."""
     with sqlite3.connect(task_path) as db:
         if attempt is None:
@@ -441,6 +441,8 @@ def _set_task_status(task_path, task_id, status, *, attempt=None):
         else:
             db.execute("UPDATE tasks SET status=?, stage=?, attempt=? WHERE task_id=?",
                        (status, status.lower(), int(attempt), task_id))
+        if result_ref is not None:
+            db.execute("UPDATE tasks SET result_ref=? WHERE task_id=?", (str(result_ref), task_id))
         db.commit()
 
 
@@ -516,14 +518,19 @@ def _publish_result(service, evaluation_id, *, task_path, error_sample_count=5,
         "source": "independent_model_evaluation",
     })
     truth["report_digest"] = report_content_digest(truth)
+    # The authority check requires the Task's published artifact and result_ref, so the
+    # fixture publishes exactly what the handler publishes.
+    result_ref = "evaluation-attempt-1.json"
+    service.dependencies.task_artifacts().atomic_write_json(run["task_id"], result_ref, truth)
     assert store.finish(evaluation_id, task_id=run["task_id"], attempt=1, status="SUCCEEDED",
                         metrics=truth["metrics"], per_class=truth["per_class"],
-                        evaluation=truth, result_ref="evaluation-attempt-1.json",
+                        evaluation=truth, result_ref=result_ref,
                         historical_independence="assumed_unseen")
     task_path = str(task_path)
     if task_status is not None:
         # A real worker claims the Task (attempt 1) before it can publish attempt 1.
-        _set_task_status(task_path, run["task_id"], task_status, attempt=task_attempt or 1)
+        _set_task_status(task_path, run["task_id"], task_status, attempt=task_attempt or 1,
+                         result_ref=result_ref)
     return truth
 
 
@@ -718,7 +725,7 @@ def test_formal_success_requires_the_task_authority(tmp_path, task_status, expec
     evaluation_id = created["evaluations"][0]["evaluation_id"]
     task_id = created["evaluations"][0]["task_id"]
     if task_status is None:
-        _set_task_status(task_path, task_id, "SUCCEEDED", attempt=1)
+        _set_task_status(task_path, task_id, "SUCCEEDED", attempt=1, result_ref="evaluation-attempt-1.json")
         _publish_result(service, evaluation_id, task_path=task_path, task_status=None)
     else:
         _publish_result(service, evaluation_id, task_path=task_path, task_status=task_status)
@@ -770,6 +777,96 @@ def test_a_generation_mismatch_cannot_be_a_formal_success(tmp_path):
     assert projected["effective_status"] == "UNVERIFIED"
     assert projected["task_authority"]["state"] == "generation_mismatch"
     assert projected["formal_success"] is False
+
+
+def test_replay_verifies_the_bound_task_payload_identity(tmp_path):
+    """A bound Task is not trusted just because its id matches the run."""
+    from platform_core.task_runtime import TaskKind
+    from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
+
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    created = service.create("p1", "a1", payload, operator="tester")
+    task_id = created["evaluations"][0]["task_id"]
+    artifacts = service.dependencies.task_artifacts()
+    intent = {"evaluation_id": "another_evaluation", "plan_digest": "f" * 64,
+              "version_id": created["evaluations"][0]["version_id"], "algorithm_id": "a1"}
+    identity = PayloadPublicationIdentity(
+        task_id=task_id, project_id="p1", kind=TaskKind.MODEL_EVALUATION.value, phase="create",
+        expected_ref="", expected_parent_attempt=0, intent=intent)
+    foreign = artifacts.prepare_payload_publication(identity, dict(intent))
+    with sqlite3.connect(task_path) as db:
+        db.execute("UPDATE tasks SET payload_ref=? WHERE task_id=?",
+                   (foreign.version.payload_ref, task_id))
+        db.commit()
+
+    with pytest.raises(PlatformError) as refused:
+        service.create("p1", "a1", payload, operator="tester")
+    assert refused.value.code in {"EVALUATION_TASK_IDENTITY_MISMATCH", "EVALUATION_TASK_UNVERIFIED"}
+    # The receipt row is still returned by id lookup; only the replay is refused.
+    assert service.dependencies.store().get("p1", created["evaluations"][0]["evaluation_id"])
+
+
+def test_compensation_never_removes_a_row_another_request_already_bound(tmp_path):
+    """An identical concurrent request may own the same run identity."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    created = service.create("p1", "a1", payload, operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    store = service.dependencies.store()
+    # Force the fresh path again while keeping the already bound run and its Task.
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM model_evaluation_batches WHERE batch_id=?",
+                   (created["batch_id"],))
+        db.commit()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("admission failed after the business row existed")
+
+    service._ensure_task = boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        service.create("p1", "a1", payload, operator="tester")
+    # The pre-existing row and its Task survive the failed compensation.
+    assert store.get("p1", evaluation_id) is not None
+    assert TaskRepository(task_path).get(created["evaluations"][0]["task_id"]) is not None
+
+
+def test_formal_success_requires_the_published_artifact(tmp_path):
+    """A self-consistent database digest is not enough without the real artifact."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1",
+                             _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    task_id = created["evaluations"][0]["task_id"]
+    truth = _publish_result(service, evaluation_id, task_path=task_path, task_status="SUCCEEDED")
+    report = service.report("p1", "a1", evaluation_id)
+    assert report["report_authority"]["authoritative_success"] is True
+
+    artifacts = service.dependencies.task_artifacts()
+    artifacts.artifact_path(task_id, "evaluation-attempt-1.json").unlink()
+    missing_artifact = service.report("p1", "a1", evaluation_id)
+    assert missing_artifact["report_authority"]["authoritative_success"] is False
+    assert "report_artifact" in missing_artifact["report_authority"]["reasons"]
+    assert missing_artifact["effective_status"] == "UNVERIFIED"
+
+    # Restoring the artifact but dropping the Task's result reference is still not
+    # authoritative: the Task must point at the published evidence itself.
+    artifacts.atomic_write_json(task_id, "evaluation-attempt-1.json", truth)
+    with sqlite3.connect(task_path) as db:
+        db.execute("UPDATE tasks SET result_ref='' WHERE task_id=?", (task_id,))
+        db.commit()
+    no_ref = service.report("p1", "a1", evaluation_id)
+    assert no_ref["report_authority"]["authoritative_success"] is False
+    assert "task_result_ref" in ",".join(no_ref["report_authority"]["reasons"])
 
 
 def test_the_status_filter_matches_what_the_user_sees(tmp_path):
@@ -839,7 +936,7 @@ def test_a_deleted_task_is_reported_and_never_revived_by_replay(tmp_path):
     task_id = created["evaluations"][0]["task_id"]
     tasks = TaskRepository(task_path)
     # A finished task removed from the task center leaves a tombstone, not a hole.
-    _set_task_status(task_path, task_id, "SUCCEEDED", attempt=1)
+    _set_task_status(task_path, task_id, "SUCCEEDED", attempt=1, result_ref="evaluation-attempt-1.json")
     assert tasks.delete_terminal(task_id, project_id="p1") is True
     assert tasks.get(task_id) is None
 
@@ -1010,18 +1107,18 @@ def test_the_frozen_image_bytes_are_verified_before_serving(tmp_path):
     bad = tmp_path / "bad-m0000.jpg"
     bad.write_bytes(b"different pixels with the same registered digest")
 
-    good_client, FileResponse = _image_client(service, lambda _pid, _iid: FileResponse(good))
+    good_client, FileResponse = _image_client(service, lambda _pid, _iid, _sha: FileResponse(good))
     url = f"/api/v65/projects/p1/algorithms/a1/model-evaluations/{evaluation_id}/images/m0000"
     response = good_client.get(url)
     assert response.status_code == 200, response.text
     assert response.headers["X-Content-SHA256"] == hashlib.sha256(_material_bytes("m0000")).hexdigest()
 
-    tampered_client, FileResponse = _image_client(service, lambda _pid, _iid: FileResponse(bad))
+    tampered_client, FileResponse = _image_client(service, lambda _pid, _iid, _sha: FileResponse(bad))
     refused = tampered_client.get(url)
     assert refused.status_code == 409
     assert refused.json()["code"] == "EVALUATION_IMAGE_BYTES_CHANGED"
     # An image outside this evaluation's frozen cohort is still not addressable.
-    outside_client, FileResponse = _image_client(service, lambda _pid, _iid: FileResponse(good))
+    outside_client, FileResponse = _image_client(service, lambda _pid, _iid, _sha: FileResponse(good))
     outside = outside_client.get(
         f"/api/v65/projects/p1/algorithms/a1/model-evaluations/{evaluation_id}/images/m0002")
     assert outside.status_code == 404

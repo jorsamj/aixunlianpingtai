@@ -20,7 +20,7 @@ def create_model_evaluation_router(
     *,
     operator_from_request: Callable[[Any], str] | None = None,
     admission_enabled: Callable[[], bool] | None = None,
-    material_content_reader: Callable[[str, str], Any] | None = None,
+    material_content_reader: Callable[[str, str, str], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v65/projects/{project_id}/algorithms/{algorithm_id}")
 
@@ -102,13 +102,15 @@ def create_model_evaluation_router(
         from pathlib import Path
 
         evidence = service().report_image(project_id, algorithm_id, evaluation_id, image_id)
+        claimed = str(evidence["image_content_sha256"])
         if material_content_reader is None:
             from .errors import PlatformError
 
             raise PlatformError("EVALUATION_IMAGE_READER_UNAVAILABLE", "评测原图读取不可用",
                                 image_id, "", 503)
-        response = material_content_reader(project_id, image_id)
-        claimed = str(evidence["image_content_sha256"])
+        # The catalog owner verifies the requested generation itself, and keeps the
+        # source byte lease for the whole response.
+        response = material_content_reader(project_id, image_id, claimed)
         path = getattr(response, "path", None)
         if path is not None:
             resolved = Path(str(path))
