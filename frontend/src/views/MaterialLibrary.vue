@@ -89,7 +89,7 @@ function resetFilters(){Object.assign(filters,{query:'',label:'',annotation_stat
 function loadCounts(){void reads.run('counts',signal=>api.statusCounts(signal),value=>{counts.value=value;statsStale.value=false})}
 function search(){Object.assign(applied,filters);number.value=1;resetDetail();clearSelectionScope();void load()}
 function quickState(state:string){Object.assign(filters,applied,{annotation_state:state});search()}
-function turn(delta:number){number.value+=delta;resetDetail();void load()}
+function turn(delta:number){number.value+=delta;resetDetail();void load(true)}
 function batchFilters(){const {label,storage_source_id,...values}=applied;return {...Object.fromEntries(Object.entries(values).filter(([,value])=>!!value.trim())),...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})}}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined}
 function clearSelection(){clearSelectionScope();selected.value=[];selectionPage.value=1;remember()}
@@ -138,7 +138,7 @@ function readHistory(targetPage=1){
 }
 function chooseHistoryAlgorithm(){history.value=null;readHistory()}
 function legacy(action:'manage'|'upload'|'annotate',id?:string){remember();if(!props.standalone)close();props.context.legacyMaterials?.(action,id)}
-onMounted(()=>{void load();loadCounts();if(detailId.value)open(detailId.value);if(props.standalone&&props.deleteEnabled)void deletion.recover()});
+onMounted(()=>{void load(true);loadCounts();if(detailId.value)open(detailId.value);if(props.standalone&&props.deleteEnabled)void deletion.recover()});
 defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detailId.value)}});
 </script>
 <template><section class="catalog-preview material-library" :aria-label="standalone?'素材库':'素材库只读浏览'"><PageHeader v-if="!standalone" title="素材库" eyebrow="数据管理 / 素材" description="浏览原素材库与正式标注；上传、标注和管理沿用原工作台。" badge="只读" @back="legacy('manage')"/>
