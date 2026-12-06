@@ -349,6 +349,8 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    await expect(selectedDialog).toContainText('当前算法负样本池');
    await selectedDialog.getByRole('button',{name:'关闭',exact:true}).click();
    await expect(selectedDialog).toBeHidden();
+   await page.setViewportSize({width:1440,height:900});
+   await page.screenshot({path:'../test-results/vue-catalog/training-picker-selected-review-1440x900.png',fullPage:true,animations:'disabled'});
    await apply.click();
    await expect.poll(()=>unionIds.length).toBe(1);
    await page.reload();

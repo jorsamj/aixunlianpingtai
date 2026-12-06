@@ -84,4 +84,7 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(sync).toContainText('待下载 1');
  await expect(sync).toContainText('pt-a.pt');
  await expect(sync).toContainText('/srv/pt-b.pt');
+ // Visual evidence for the final acceptance (uploaded with the CI artifacts).
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/platform-integration-zones-1440x900.png',fullPage:true,animations:'disabled'});
 });

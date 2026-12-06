@@ -66,6 +66,8 @@ test('training environment shows the real probed directories and timestamp',asyn
  await expect(page.getByText('/opt/conda/envs/train')).toBeVisible();
  await expect(page.getByText('8.4.127')).toBeVisible();
  await expect(page.getByText('最近探测')).toBeVisible();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-environment-probe-1440x900.png',fullPage:true,animations:'disabled'});
 });
 
 test('a node without install capability disables installation with the real reason',async({page})=>{
