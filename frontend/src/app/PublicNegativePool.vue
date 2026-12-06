@@ -2,10 +2,11 @@
 import {computed,onBeforeUnmount,ref} from 'vue';
 import {useWorkspace} from './main';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import NegativePoolCategories from './NegativePoolCategories.vue';
 import type {MaterialRow} from '../types/materials';
 import {request} from './http';
 
-type Category={id:string;name:string;enabled:boolean};
+type Category={id:string;name:string;enabled:boolean;material_count?:number};
 type PoolRow=MaterialRow&{negative_pool?:{categories?:Category[];review_status?:string}};
 type Packet={operation_kind:'negative_pool.members.v2';operation_id:string;expected_revision:string;action:'add'|'remove'|'set';image_ids:string[];category_ids:string[];categories_only:boolean};
 type Receipt={project_id:string;operation_id:string;operation_kind:string;action:string;affected:number;negative_pool_revision:string};
@@ -17,7 +18,7 @@ const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>([]),assigned=ref<string[]>([]);
 const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),category=ref(''),review=ref(''),catalog=ref(false);
-const editing=ref(''),categoryName=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
+const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
 const confirmation=ref<Packet['action']|null>(null);
 const visibleNames=computed(()=>rows.value.filter(row=>selected.value.includes(row.id)).map(row=>row.filename));
 try{if(key)pending.value=JSON.parse(sessionStorage.getItem(key)||'null')}catch{}
@@ -29,9 +30,22 @@ async function run(action:()=>Promise<void>){
  finally{busy.value=false}
 }
 async function fetchCategories(signal:AbortSignal=controller.signal){
- const result=await request<{items?:Category[]}>(base+'/categories',{signal});
- if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
- categories.value=result.items;
+ categoryBusy.value=true;
+ try{
+  const result=await request<{items?:Category[]}>(base+'/categories',{signal});
+  if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
+  categories.value=result.items;categoryError.value='';
+ }catch(error){
+  if(!signal.aborted)categoryError.value=error instanceof Error?error.message:'分类读取失败';
+  throw error;
+ }finally{categoryBusy.value=false}
+}
+// The category sidebar is the single navigation owner; the management panel below
+// reuses the existing category component (same v61 owner, same write safety).
+function selectCategory(id:string){
+ if(catalog.value)return;
+ category.value=id;
+ void browse(1);
 }
 type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;page_size?:number;total_pages?:number;has_next?:boolean;negative_pool_revision?:string};
 // A page read is pure: it validates the whole response and returns the truth, so
@@ -115,16 +129,6 @@ function recover(){
  const packet=pending.value;
  if(packet)void run(async()=>accept(await request<Receipt>(base+'/operations/'+encodeURIComponent(packet.operation_id)+'?operation_kind=negative_pool.members.v2',{signal:controller.signal}),packet));
 }
-function saveCategory(){
- if(!categoryName.value.trim())return;
- void run(async()=>{
-  await request(base+'/categories'+(editing.value?'/'+encodeURIComponent(editing.value):''),{
-   method:editing.value?'PATCH':'POST',body:JSON.stringify({name:categoryName.value.trim()}),
-  });
-  editing.value='';categoryName.value='';
-  await fetchCategories(controller.signal);await loadRows(controller.signal);
- });
-}
 void run(async()=>{await fetchCategories(controller.signal);await loadRows(controller.signal)});
 const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',annotated:'已标注',unannotated:'未标注',partial:'范围不完整',stale:'待复核',needs_review:'待审核'};
 </script>
@@ -145,15 +149,16 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
    <el-button type="primary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
-  <details class="material-pool-controls"><summary>维护分类</summary>
-   <form @submit.prevent="saveCategory">
-    <el-select v-model="editing" aria-label="编辑分类" @change="categoryName=categories.find(row=>row.id===editing)?.name||''">
-     <el-option value="" label="新建分类"/><el-option v-for="row in categories" :key="row.id" :label="row.name" :value="row.id"/>
-    </el-select>
-    <el-input v-model="categoryName" aria-label="分类名称" placeholder="分类名称"/>
-    <el-button native-type="submit" :disabled="busy||!!pending">保存分类</el-button>
-   </form>
-  </details>
+  <div class="pool-layout">
+   <aside class="pool-sidebar" aria-label="负样本分类导航">
+    <strong>负样本分类</strong>
+    <el-button size="small" text :disabled="catalog" :class="{active:!category}" @click="selectCategory('')">全部类别</el-button>
+    <el-button v-for="row in categories" :key="row.id" size="small" text :disabled="catalog" :class="{active:category===row.id}" @click="selectCategory(row.id)"><span>{{row.name}}</span><small>{{typeof row.material_count==='number'?row.material_count+' 张':'—'}}</small></el-button>
+    <p v-if="catalog" class="category-note">从素材库入池时按素材库范围浏览，公共池分类筛选不生效。</p>
+    <p v-else-if="categoryError" class="category-note">分类读取失败：{{categoryError}}</p>
+    <el-button size="small" :disabled="categoryBusy" @click="categoryManaging=true">管理分类</el-button>
+   </aside>
+   <div class="pool-main">
   <div class="pool-tools pool-selection material-pool-controls">
    <strong>已选 {{selected.length}} 张</strong>
    <el-button :disabled="busy || !selected.length" @click="selected=[]">清除选择</el-button>
@@ -174,6 +179,11 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   </el-checkbox-group>
   <el-empty v-if="loaded&&!busy&&!rows.length&&!error" description="当前条件下没有素材"/>
   <div class="pool-tools"><el-button :disabled="busy||page<=1" @click="browse(page-1)">上一页</el-button><span>第 {{page}} 页 · 共 {{loaded?total:'—'}} 张</span><el-button :disabled="busy||!hasNext" @click="browse(page+1)">下一页</el-button></div>
+   </div>
+  </div>
+  <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(820px,95vw)" append-to-body>
+   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories()"/>
+  </el-dialog>
   <el-dialog :model-value="!!confirmation" title="确认公共池操作" @close="confirmation=null"><p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p><p v-if="visibleNames.length">{{visibleNames.join('、')}}</p><p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p><template #footer><el-button @click="confirmation=null">取消</el-button><el-button :type="confirmation==='remove'?'danger':'primary'" @click="execute">确认</el-button></template></el-dialog>
  </section>
 </template>
@@ -188,4 +198,13 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
 .pool-query :deep(.el-input){flex:1;min-width:min(180px,100%)}
 .pool-grid article{background:var(--workspace-surface)}
 .stale-note{margin:6px 0;font-size:12px;color:var(--el-color-warning-dark-2)}
+.pool-layout{display:grid;grid-template-columns:minmax(170px,220px) minmax(0,1fr);gap:16px;align-items:start;margin-top:12px}
+.pool-sidebar{position:sticky;top:12px;display:grid;gap:2px;padding:12px;border:1px solid var(--ui-border,#e2e8f0);border-radius:8px;background:var(--workspace-surface,#fff);min-width:0}
+.pool-sidebar strong{font-size:13px;margin-bottom:6px}
+.pool-sidebar :deep(.el-button){justify-content:space-between;width:100%;margin:0;height:auto;padding:6px 8px;font-size:13px}
+.pool-sidebar :deep(.el-button.active){color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff);font-weight:600}
+.pool-sidebar :deep(.el-button small){color:var(--workspace-muted,#52525b);margin-left:8px;font-variant-numeric:tabular-nums}
+.category-note{margin:6px 0;font-size:12px;line-height:1.6;color:var(--workspace-muted,#52525b)}
+.pool-main{min-width:0}
+@media(max-width:900px){.pool-layout{grid-template-columns:1fr}.pool-sidebar{position:static}}
 </style>

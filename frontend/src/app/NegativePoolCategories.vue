@@ -9,7 +9,7 @@ import type {PoolCategory} from '../types/negative-pool';
 // The parent's read error stays separate from this panel's write error, and an
 // unverified write keeps its real operation identity until a trusted read-back.
 interface PendingWrite{operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string}
-const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string}>();
+const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string;expanded?:boolean}>();
 const emit=defineEmits<{refresh:[]}>();
 const saving=ref(false),writeError=ref(''),notice=ref('');
 const pendingWrite=ref<PendingWrite|null>(null),readBackTrusted=ref(false);
@@ -97,7 +97,7 @@ function saveEdit(row:PoolCategory){
 }</script>
 
 <template>
- <details class="pool-categories" aria-label="负样本分类管理">
+ <details class="pool-categories" aria-label="负样本分类管理" :open="props.expanded===true">
   <summary>负样本分类（{{categories.length}}）</summary>
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="readError" :title="`分类读取失败：${readError}`" type="warning" :closable="false"/>

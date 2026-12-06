@@ -77,6 +77,41 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 
+test('public pool category sidebar drives the filter and reuses the category manager', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const categoryQueries:(string|null)[]=[];
+ const row={id:'reflection',filename:'reflection.jpg',width:640,height:480,
+  thumbnail_url:'/api/v61/projects/p/materials/reflection/content/thumbnail',annotation_state:'confirmed_empty',
+  negative_pool:{review_status:'confirmed_empty',categories:[{id:'c',name:'反光'}]}};
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[{id:'c',name:'反光',enabled:true,material_count:3}]}});
+  if(path===pool){
+   categoryQueries.push(url.searchParams.get('category_id'));
+   return route.fulfill({json:{project_id:'p',items:[row],total:3,page:1,page_size:48,total_pages:1,has_next:false,negative_pool_revision:'4'}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ const sidebar=page.getByRole('complementary',{name:'负样本分类导航'});
+ await expect(sidebar).toContainText('反光');
+ await expect(sidebar).toContainText('3 张');
+ await sidebar.getByRole('button',{name:/反光/}).click();
+ await expect.poll(()=>categoryQueries.at(-1)).toBe('c');
+ await sidebar.getByRole('button',{name:'管理分类',exact:true}).click();
+ const manager=page.getByRole('dialog',{name:'负样本分类管理'});
+ await expect(manager).toBeVisible();
+ await expect(manager.getByLabel('新分类名称')).toBeVisible();
+ await expect(manager.getByRole('button',{name:'新增分类',exact:true})).toBeDisabled();
+});
+
 test('project pool restores an unknown write by scoped receipt', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
  let writes=0, receipts=0, operationId='', present=false, account='tester';
