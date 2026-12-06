@@ -154,7 +154,14 @@ function post<T>(url: string, payload: Record<string, unknown>, signal?: AbortSi
 }
 
 export function loadTrainingOptions(projectId: string, signal?: AbortSignal) {
-  return request<{targets: TrainingTarget[]}>('/api/training_options?' + new URLSearchParams({project_id: projectId}), {signal});
+  return request<{
+    targets: TrainingTarget[];
+    training_presets?: {
+      schema_version: number;
+      revision: string;
+      modes: Record<string, {first?: Record<string, number>; iteration?: Record<string, number>}>;
+    };
+  }>('/api/training_options?' + new URLSearchParams({project_id: projectId}), {signal});
 }
 
 export function loadTrainingRecommendation(signal?: AbortSignal) {

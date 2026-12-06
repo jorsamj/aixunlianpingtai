@@ -78,6 +78,29 @@ export function trainingModePreset(mode, hasPrevious = false) {
   }
 }
 
+/**
+ * FP-05: platform presets are owned by the server (`/api/training_options`).
+ * Prefer the server value when it is complete, otherwise fall back to the local
+ * policy so an older platform build still creates a valid task. A partial or
+ * non-numeric server preset is never applied.
+ */
+export function trainingModePresetFrom(mode, hasPrevious = false, serverPresets = null) {
+  const modes = serverPresets && typeof serverPresets === 'object' ? serverPresets.modes : null;
+  const entry = modes && typeof modes === 'object' ? modes[String(mode || 'full')] : null;
+  const candidate = entry && typeof entry === 'object' ? entry[hasPrevious ? 'iteration' : 'first'] : null;
+  if (candidate && typeof candidate === 'object') {
+    const epochs = Number(candidate.epochs);
+    const imgsz = Number(candidate.imgsz);
+    if (Number.isInteger(epochs) && epochs > 0 && Number.isInteger(imgsz) && imgsz > 0) {
+      const preset = {epochs, imgsz};
+      const workers = Number(candidate.workers);
+      if (candidate.workers !== undefined && Number.isInteger(workers) && workers >= 0) preset.workers = workers;
+      return preset;
+    }
+  }
+  return trainingModePreset(mode, hasPrevious);
+}
+
 export function normalizeTrainingTimeLimit(value) {
   if (value == null || String(value).trim() === '') return null;
   const hours = Number(value);

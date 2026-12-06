@@ -219,6 +219,7 @@ from platform_core.task_runtime import (
 )
 from platform_core.training_splits import SplitMode, SplitRequest, exclude_reserved_test_components
 from platform_core.training_devices import discover_training_devices, normalize_training_device, training_python
+from platform_core.training_presets import training_presets_payload
 from platform_core.gpu_resources import GPUResourceManager, read_gpu_runtime_truth
 from platform_core.video_tasks import SamplingMode, VideoSampleRequest
 from platform_core.material_batches import (
@@ -6284,7 +6285,8 @@ def training_options(project_id: Optional[str] = None):
             "algorithms": caps.get("algorithms", []),
             "base_models": caps.get("base_models", []),
         })
-    return {"ok": True, "targets": options}
+    return {"ok": True, "targets": options,
+            "training_presets": training_presets_payload()}
 
 
 from platform_core.runtime_catalog_contracts import TrainServerReq

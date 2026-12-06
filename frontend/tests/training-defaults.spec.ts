@@ -24,6 +24,24 @@ test('preset and manual resource modes never run together',async({page})=>{
   expect(String(manual.cache).toLowerCase()).toBe('true');
 });
 
+test('server training presets override the local fallback',async({page})=>{
+  await page.goto('/static/modules/training-submit.js');
+  const result=await page.evaluate(async()=>{
+    const module=await import('/static/modules/training-submit.js');
+    return {
+      fromServer:module.trainingModePresetFrom('full',false,{modes:{full:{first:{epochs:300,imgsz:768,workers:4}}}}),
+      iteration:module.trainingModePresetFrom('complex',true,{modes:{complex:{iteration:{epochs:120,imgsz:640}}}}),
+      fallback:module.trainingModePresetFrom('full',false,null),
+      partial:module.trainingModePresetFrom('quick',false,{modes:{quick:{first:{epochs:'x'}}}}),
+    };
+  });
+  expect(result.fromServer).toEqual({epochs:300,imgsz:768,workers:4});
+  expect(result.iteration).toEqual({epochs:120,imgsz:640});
+  expect(result.fallback).toEqual({epochs:250,imgsz:800,workers:12});
+  // A partial/garbage server preset never becomes the task configuration.
+  expect(result.partial).toEqual({epochs:30,imgsz:640});
+});
+
 test('full training mode keeps the required default epochs and image size',async({page})=>{
   await page.goto('/static/modules/training-submit.js');
   const preset=await page.evaluate(async()=>{

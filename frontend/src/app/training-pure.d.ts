@@ -25,6 +25,7 @@ declare module '*static/modules/training-submit.js' {
  export function supplementCandidateContext(options?:any):any;
  export function validateTrainingDevice(draft:any,devices?:any[],target?:any):any;
  export function trainingModePreset(mode:string,hasPrevious?:boolean):any;
+ export function trainingModePresetFrom(mode:string,hasPrevious?:boolean,serverPresets?:any):any;
  export function buildTrainingStartPayload(options:any):any;
  export function validateTrainingCreatedResponse(body:any,taskId?:string,identity?:any):any;
 }

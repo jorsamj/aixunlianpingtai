@@ -48,7 +48,15 @@ def test_local_mother_model_uses_actual_http_admission_without_remote_agent(clie
     reference = f"asset:{registered['asset_id']}"
     listed = client.get("/api/v63/base-models/assets").json()["items"]
     assert next(row for row in listed if row["asset_id"] == registered["asset_id"])["local_usage"]["status"] == "AVAILABLE"
-    options = client.get("/api/training_options", params={"project_id": project_id}).json()["targets"]
+    options_payload = client.get("/api/training_options", params={"project_id": project_id}).json()
+    options = options_payload["targets"]
+    # FP-05: the platform presets are server-owned and reachable from the real API.
+    assert options_payload["training_presets"]["modes"]["full"]["first"] == {
+        "epochs": 250, "imgsz": 800, "workers": 12,
+    }
+    assert options_payload["training_presets"]["modes"]["quick"]["first"] == {
+        "epochs": 30, "imgsz": 640,
+    }
     target = next(row for row in options if row["id"] == "local_ultralytics")
     assert target["status"] == "ready" and any(row["value"] == reference and row["trainable"] for row in target["base_models"])
 
