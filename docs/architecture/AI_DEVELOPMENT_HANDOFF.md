@@ -2,7 +2,9 @@
 
 ## 2026-12-06 · FINAL-PRODUCT FP-01～FP-04 连续批次（分支 feature/external-algorithm-publishing）
 
-**远端 HEAD**：`83fe8583`（`402f7217` FP-02a → `1de14df4` FP-02b → `fe23a9d2` FP-03b → `4ac23c19` FP-03c → `1f18d7a7` FP-01c → `d5032eb7` FP-03d → `50c52f47` FP-04a → `8ef6dc42` FP-02c → `15e0cf8d` FP-04b → `647a5952` FP-04c → `e2bcbdf8` 评测队列修复 → `01d74569` handoff → `0cc0ff39` FP-04d 分类侧边栏 → `83fe8583` FP-04e 素材库页码钳制；本地另有 `2efac66e` FP-01.5 指标可信度待推送）。VERSION.txt 仍为 `42.24.592`，PR #18 保持 Open Draft，四份保护文档未改。
+**远端 HEAD**：`351c4278`（本地另有 `d8b8e525` FP-06b 单次读取优化、`efb106f3`/`13307546` 验收矩阵与红线复核，待 GitHub 连接恢复后推送）。VERSION.txt 仍为 `42.24.592`，PR #18 保持 Open Draft，四份保护文档未改（本轮重新校验哈希全部匹配）。
+
+**最新 CI 事实（job 级）**：`0e402495` 的 run `47636190132` 已有 5/6 job success（prepare、browser-navigation ×3、frontend 含前端单测/预览构建/真实 Chrome 交互），仅 `P1Z isolated real-entry acceptance` 因运行器不足仍 queued；此前 `83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1` 的 frontend 均 success，`402f7217` 三个后端工作流 success。`External Algorithm Platform` 在 `c9b0f0b1` 的失败为既有偶发 legacy 断言（早于本轮亦失败，本地重跑 6 passed）。
 
 **已落地（代码 + 本地定向验证）**
 - FP-01：Train-only 池成员贯穿固定 ZIP/fallback/内容去重/freeze/PREPARE；负样本资格统一到 `training_label_tasks.confirmed_negative_ids`（正式 GT + 任务级回执）；真实 create→freeze→TRAINING_PREPARE→YOLO 数据集用例证明公共池与算法池负样本只进 Train 且标签为空；选材 UI 支持公共池↔算法池切换、仅 Train 提示，Test/评测不出现池入口（浏览器断言）。
