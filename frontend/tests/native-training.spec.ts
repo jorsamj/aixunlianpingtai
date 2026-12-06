@@ -341,6 +341,14 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    const apply=picker.getByRole('button',{name:'应用负样本选择'});
    await openPool();
    await picker.getByRole('row').filter({hasText:'background.jpg'}).filter({hasNotText:'other-background.jpg'}).locator('label.el-checkbox').click();
+   // The explicit selection can be reviewed by name before applying it.
+   await picker.getByRole('button',{name:/查看已选 1/}).click();
+   const selectedDialog=page.getByRole('dialog',{name:'已选素材'});
+   await expect(selectedDialog).toBeVisible();
+   await expect(selectedDialog).toContainText('background.jpg');
+   await expect(selectedDialog).toContainText('当前算法负样本池');
+   await selectedDialog.getByRole('button',{name:'关闭',exact:true}).click();
+   await expect(selectedDialog).toBeHidden();
    await apply.click();
    await expect.poll(()=>unionIds.length).toBe(1);
    await page.reload();
