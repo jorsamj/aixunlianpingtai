@@ -54,6 +54,13 @@
 | 8 上传待确认按钮 | 出现该按钮的页面路由与截图（含 SHA/视口/数据环境） | **尚未核实** |
 | 18 节点接入 | 真实节点 `agent_url` 配置、连接测试输出（网络/心跳/认证分项）与首次心跳时间 | `UAT_NOT_VERIFIED` |
 
+## 本地最终验证（HEAD `397ed6c4`）
+
+- 后端训练/负样本/资源/环境批次：`test_training_splits`、`test_training_create_payload`、`test_training_base_admission`、`test_training_presets`、`test_local_auto_resource_admission`、`test_training_resource_contract`、`test_negative_pool_source_contract`、`test_w10_negative_closed_loop` = **132 passed, 1 skipped**。
+- 后端集成批次：`test_remote_training_prepare_task`、`test_server_zip_import_worker`、`test_uat_local_mother_model` = **38 passed**。
+- 前端：`npx vue-tsc --noEmit` 通过、`npm run build:app` 通过；12 个受影响浏览器 spec 合并运行 **34 passed**（`native-training`、`native-platform-integration`、`native-service-nodes`、`native-training-environments`、`public-negative-pool`、`negative-pool`、`training-defaults`、`native-training-report`、`training-report-credibility`、`native-materials`、`material-library`、`model-evaluation-workspace`）。
+- `model-evaluation-real-backend.spec.ts`：单独运行 **9.5s 通过**（真实隔离后端全链路）；在 13 个 spec 合并的负载下曾失败一次，属负载敏感，不作为代码回归结论。该 spec 在 `83fe8583` 的完整 CI 浏览器套件中已通过。
+
 ## 结论
 
 - 软件已完成：1、2、3、4、5、6、7、9、10、11、12、13、14、15、17、18、20（20 的现场根因仍待真实产物）。
