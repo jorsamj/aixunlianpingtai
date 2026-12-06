@@ -7015,7 +7015,40 @@ _TRAINING_SPLIT = TrainingSplitDependencies(
     negative_pool_ids=lambda project_id, algorithm_id, image_ids: (
         _training_negative_pool_ids(project_id, algorithm_id, image_ids)
     ),
+    negative_qualified_ids=lambda project_id, algorithm_id, image_ids: (
+        _training_negative_qualified_ids(project_id, algorithm_id, image_ids)
+    ),
 )
+
+
+def _training_negative_qualified_ids(project_id: str, _algorithm_id: str,
+                                     image_ids: Any) -> list[str]:
+    """Pool members that still hold formal confirmed-negative GT.
+
+    Membership never stands in for the negative qualification itself: a pool image
+    without a formal confirmed-empty annotation (or without a review scope) cannot be
+    made Train-only by the client or by membership alone.
+    """
+    from platform_core.annotation_repository import open_annotation_repository
+
+    ids = tuple(str(value) for value in (image_ids or ()) if str(value or "").strip())
+    if not ids:
+        return []
+    path = project_dir(project_id)
+    materials = MaterialRepository(path)
+    annotations = open_annotation_repository(path)
+    rows = materials.get_many(list(ids))
+    truth = annotations.get_many([str(row.get("id")) for row in rows])
+    qualified: list[str] = []
+    for row in rows:
+        image_id = str(row.get("id"))
+        annotation = truth.get(image_id) or {}
+        if str(annotation.get("annotation_state") or "") != "confirmed_empty":
+            continue
+        if not list(annotation.get("annotation_scope") or []):
+            continue
+        qualified.append(image_id)
+    return qualified
 
 
 def _training_negative_pool_ids(project_id: str, algorithm_id: str,

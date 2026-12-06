@@ -117,3 +117,32 @@ def test_without_the_pool_owner_the_split_is_unchanged():
                                    dependencies=_split_dependencies(None))
     assert split.train_only_image_ids == ()
     assert payload.train_only_image_ids == []
+def test_client_supplied_train_only_ids_are_overwritten_by_the_server():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload(train_only_image_ids=["forged"])
+    split = resolve_training_split(payload=payload, project_id="p",
+                                   dependencies=_split_dependencies(lambda *_a: []))
+    assert split.train_only_image_ids == ()
+    assert payload.train_only_image_ids == []
+
+
+def test_a_pool_member_without_formal_negative_gt_is_refused():
+    from platform_core.training_create_service import TrainingSplitDependencies, resolve_training_split
+    deps = TrainingSplitDependencies(
+        data_dir=lambda: __import__("pathlib").Path("."),
+        material_store=lambda _project: None,
+        negative_pool_ids=lambda *_a: ["b"],
+        negative_qualified_ids=lambda *_a: [],
+    )
+    payload = _split_payload()
+    with pytest.raises(ValueError, match="TRAINING_NEGATIVE_POOL_UNQUALIFIED"):
+        resolve_training_split(payload=payload, project_id="p", dependencies=deps)
+    # With formal negative qualification the same member is accepted as Train-only.
+    deps = TrainingSplitDependencies(
+        data_dir=lambda: __import__("pathlib").Path("."),
+        material_store=lambda _project: None,
+        negative_pool_ids=lambda *_a: ["b"],
+        negative_qualified_ids=lambda *_a: ["b"],
+    )
+    split = resolve_training_split(payload=_split_payload(), project_id="p", dependencies=deps)
+    assert split.train_only_image_ids == ("b",)

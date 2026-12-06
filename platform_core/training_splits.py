@@ -36,8 +36,6 @@ class SplitRequest:
         object.__setattr__(self, "mode", mode)
         object.__setattr__(self, "train_only_image_ids", train_only_ids)
         if mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
-            if train_only_ids:
-                raise ValueError("固定 ZIP 划分不能声明负样本池专用素材")
             roles = (self.train_image_ids, self.validation_image_ids, self.test_image_ids)
             if any(not ids or any(not isinstance(i, str) or not i.strip() or i != i.strip() for i in ids)
                    or len(ids) != len(set(ids)) for ids in roles):
@@ -50,6 +48,11 @@ class SplitRequest:
             object.__setattr__(self, 'train_image_ids', train_ids)
             object.__setattr__(self, 'test_image_ids', test_ids)
             object.__setattr__(self, 'validation_image_ids', tuple(roles[1]))
+            if train_only_ids:
+                if set(train_only_ids) - set(roles[0]):
+                    raise ValueError("负样本池专用素材必须属于训练素材集合")
+                if set(train_only_ids) & set((*roles[1], *roles[2])):
+                    raise ValueError("负样本池专用素材不能作为验证或试验素材")
             return
         object.__setattr__(self, "train_image_ids", train_ids)
         object.__setattr__(self, "test_image_ids", test_ids)
@@ -986,6 +989,9 @@ def build_split_manifest(
         )
 
     component_keys = _component_keys(canonical_rows)
+    train_only_components = {
+        component_keys[image_id] for image_id in train_only_ids if image_id in component_keys
+    }
     required_labels = tuple(dict.fromkeys(
         str(value).strip()
         for value in required_train_labels
@@ -996,11 +1002,13 @@ def build_split_manifest(
         missing = [code for code in required_labels if code not in available]
         if missing:
             raise ValueError('固定 Train 缺少目标正样本: ' + ', '.join(missing[:20]))
-        reserved_train_components = set()
+        reserved_train_components = set(train_only_components)
     else:
+        # Components that contain a Train-only (pool) member stay in Train so a
+        # same-source/same-content ordinary sibling can never leak into Val/Test.
         reserved_train_components = _reserve_required_train_components(
             split_pool, component_keys, required_labels, int(seed),
-        )
+        ) | train_only_components
     history_test_components = {component_keys[item] for item in forbidden_test_image_ids if item in component_keys}
     if (fixed or request.mode == SplitMode.INDEPENDENT_TEST_SET) and any(
         component_keys[str(row['id'])] in history_test_components for row in independent_test_rows
@@ -1075,7 +1083,7 @@ def build_split_manifest(
                         test_percent=float(request.experiment_percent or 0),
                         validation_percent=float(request.validation_percent),
                         seed=test_seed,
-                        forbidden_test_components=history_test_components,
+                        forbidden_test_components=set(history_test_components) | train_only_components,
                     )
                     # The initial greedy training reservation may have chosen
                     # the only Test-eligible group; recompute it from the final

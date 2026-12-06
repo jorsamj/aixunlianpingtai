@@ -430,7 +430,22 @@ def resolve_training_split(
                 raise ValueError(
                     "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能作为验证或试验素材: "
                     + ", ".join(conflicts[:5]))
-        split = SplitRequest.from_payload({**packet, **ids})
+            # Legal pool negatives inside the user's fixed Train stay in Train; the
+            # user's fixed Val/Test assignment is never silently moved.
+            if pool_ids and dependencies.negative_qualified_ids is not None:
+                qualified = {str(value) for value in (dependencies.negative_qualified_ids(
+                    project_id, str(getattr(payload, "algorithm_asset_id", "") or ""),
+                    tuple(sorted(pool_ids))) or ()) if str(value or "").strip()}
+                unqualified = sorted(pool_ids - qualified)
+                if unqualified:
+                    raise ValueError(
+                        "TRAINING_NEGATIVE_POOL_UNQUALIFIED: 负样本池素材未具备正式负样本资格: "
+                        + ", ".join(unqualified[:5]))
+            payload.train_only_image_ids = sorted(pool_ids & set(ids["train_image_ids"]))
+        split = SplitRequest.from_payload({
+            **packet, **ids,
+            "train_only_image_ids": list(payload.train_only_image_ids or ()),
+        })
         from .zip_fixed_training import current_source_proof
         if current_source_proof(dependencies.material_store(project_id), split)['source_digest'] != payload.zip_selection_digest:
             raise ValueError('固定 ZIP 来源证据已变化，请重新核验')
@@ -472,6 +487,16 @@ def resolve_training_split(
         raise ValueError(
             "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能作为验证或试验素材: "
             + ", ".join(eval_conflicts[:5]))
+    if pool_ids and dependencies.negative_qualified_ids is not None:
+        qualified = {str(value) for value in (dependencies.negative_qualified_ids(
+            project_id, algorithm_id, tuple(sorted(pool_ids))) or ()) if str(value or "").strip()}
+        unqualified = sorted(pool_ids - qualified)
+        if unqualified:
+            # Pool membership alone never exempts a material from the formal negative
+            # requirement: an unannotated/again-exposed pool image cannot be forced in.
+            raise ValueError(
+                "TRAINING_NEGATIVE_POOL_UNQUALIFIED: 负样本池素材未具备正式负样本资格: "
+                + ", ".join(unqualified[:5]))
     payload.train_only_image_ids = sorted(pool_ids & {str(v) for v in payload.train_image_ids or ()})
     return SplitRequest(
         mode=SplitMode(payload.split_mode),
@@ -491,3 +516,5 @@ class TrainingSplitDependencies:
     # Project/algorithm negative-pool membership for already resolved ids. The pool
     # owner stays the only authority; the split only consumes its answer.
     negative_pool_ids: Callable[[str, str, Sequence[str]], Any] | None = None
+    # Membership is not qualification: the formal negative GT check stays mandatory.
+    negative_qualified_ids: Callable[[str, str, Sequence[str]], Any] | None = None

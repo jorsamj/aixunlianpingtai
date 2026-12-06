@@ -506,3 +506,40 @@ def test_random_split_refuses_validation_plus_test_consuming_all_training_data()
             experiment_percent=80,
             validation_percent=20,
         )
+
+def test_a_source_group_containing_a_pool_member_stays_in_train():
+    """A sibling ordinary image must not leak into Val/Test with its pool negative."""
+    rows = [image(f'ordinary-{i}', 'source', f'ordinary-sha-{i}', f'ordinary-group-{i}')
+            for i in range(6)]
+    # Two ordinary siblings and one pool negative share one source component.
+    for i in range(2):
+        rows.append(image(f'sibling-{i}', 'source', f'sibling-sha-{i}', 'shared-group'))
+    pool = image('pool-shared', 'source', 'pool-sha', 'shared-group')
+    pool.update(annotation_state='confirmed_empty', boxes=[])
+    rows.append(pool)
+    request = SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL,
+                           tuple(row['id'] for row in rows), experiment_percent=20,
+                           validation_percent=20, train_only_image_ids=('pool-shared',))
+    manifest = build_split_manifest(rows, request, seed=7, split_strategy='multilabel_grouped_v2',
+                                    required_train_labels=('fire',))
+    train, validation, test = (set(manifest.ids[role]) for role in ('train', 'validation', 'test'))
+    assert {'pool-shared', 'sibling-0', 'sibling-1'} <= train
+    assert not {'sibling-0', 'sibling-1'} & (validation | test)
+
+
+def test_fixed_zip_train_may_contain_a_formal_pool_negative():
+    rows = [image('pos-0', 'source', 'sha-pos-0', 'g-pos-0'),
+            image('pos-1', 'source', 'sha-pos-1', 'g-pos-1'),
+            image('pos-2', 'source', 'sha-pos-2', 'g-pos-2')]
+    negative = image('pool-0', 'source', 'sha-pool-0', 'g-pool-0')
+    negative.update(annotation_state='pending_review', annotated=False, boxes=[])
+    rows.append(negative)
+    request = SplitRequest(SplitMode.FIXED_ZIP_TRAIN_VAL_TEST,
+                           ('pos-0', 'pool-0'), validation_image_ids=('pos-1',),
+                           test_image_ids=('pos-2',), validation_percent=None,
+                           train_only_image_ids=('pool-0',))
+    manifest = build_split_manifest(rows, request, seed=7)
+    assert 'pool-0' in manifest.ids['train']
+    assert 'pool-0' not in manifest.ids['validation'] + manifest.ids['test']
+    # A pool member placed in Val/Test is refused by the creation gate, which owns
+    # the independent membership query; the fixed manifest itself never moves it.
