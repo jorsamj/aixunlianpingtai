@@ -108,6 +108,19 @@
 
 以上五项均为**兼容入口保留、业务未迁移**，不是“已等价”；第 8 项与 1GB 负载仍见 UAT 清单。
 
+## FINAL-CLOSE-RC 批次（2026-12-06 第三段）
+
+| 批次 | 实际内容 | 验证 | 状态 |
+|---|---|---|---|
+| RC-01A 正式 GT vs 池用途 | `_gt_material_filter_page` 新增显式 `exclude_pool_identities`，仅 Test/评测用途传 True；PostgreSQL `picker_page`/`role_page` 同步同一谓词，`require_ground_truth` 不再隐含池排除 | PG parity 1/1、PG picker+pool+union 75 passed、evaluation bridge+picker 114 passed | 软件完成；RC-01 SHA CI 待核验 |
+| RC-01B 固定 Test 基准 | 失败是夹具缺少可排序版本身份（`VERSION_ORDER_UNKNOWN`），准入规则未放宽；夹具补 `version_no` | benchmark 3 变体 + 相关 13 passed | 软件完成 |
+| RC-01C SEL Test 冻结 | Test union 带池成员按新合同 422；同时用内部冻结写入旧式引用，创建仍 400 `TRAINING_NEGATIVE_POOL_EVAL_CONFLICT` | SEL02b 1 passed | 软件完成 |
+| RC-01D 母模型模板合同 | 断言改为“原默认值保持 + 新增字段合法 + 真实 revision + 资源档位”，不删除母模型安全/HTTP 受理断言 | mother-model UAT 1 passed | 软件完成 |
+| RC-02 训练模板/基座 | 定向复核持久化、权限、Revision、首次/迭代、创建消费、自动档位、参数来源与基座身份；未发现新缺口 | preset owner/API/base/split 42 passed；浏览器 defaults 5、presets 3 | 软件完成（无新代码） |
+| RC-03 代表性 ZIP | harness 就绪；本环境无 CI 触发通道 | 未执行 | **BLOCKED**：无 workflow-dispatch 工具、禁止空提交/打 Tag；需授权环境执行 `RUN_ZIP_IMPORT_SCALE=1 …` |
+| RC-04 Vue 等价性 | 操作级核验：回退、删除+清理重试、退役诊断、训练暂停/恢复/取消、AI 取消、清洗、存储导入、平台开关均已原生 | 源码入口核对（见保留台账） | 未发现真实缺口；低频边缘操作 `尚未核实` |
+| RC-05 视觉 | 复用 8 张 1440×900 截图；未新增（无新页面/无新布局风险） | 现有浏览器用例 | 第 8 项仍 `尚未核实` |
+
 ## 结论
 
 - 软件已完成：1、2、3、4、5、6、7、9、10、11、12、13、14、15、17、18、20（20 的现场根因仍待真实产物）。

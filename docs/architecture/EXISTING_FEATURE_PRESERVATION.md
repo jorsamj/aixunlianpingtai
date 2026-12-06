@@ -565,6 +565,23 @@ SEL-01A-FIX 将项目草稿配额核对与清单原子发布置于同一跨进�
 
 **尚未完成**：CLOSE-05 其余 Legacy 业务（算法库/版本管理、模型转换与交付、版本回滚、归档治理等）未逐项迁移或核验；CLOSE-06 第 8 项仍无法复现，需要现场路由与截图。
 
+## 2026-12-06 FINAL-CLOSE-RC 操作级核验
+
+本轮按“操作”而非“页面”核对剩余业务；以下均为源码入口核验，未发现需要新迁移的真实缺口，也未删除任何兼容入口。
+
+| 操作 | Vue 正式入口 | 结论 |
+|---|---|---|
+| 版本回退 | `algorithm-lifecycle.ts` → `POST …/versions/{id}/rollback`（含期望当前版本） | **保持一致** |
+| 删除版本 + 清理重试 | `algorithm-lifecycle.ts` → `delete_version`、`retryVersionCleanup` | **保持一致** |
+| 外部资产退役/共享资产保护诊断 | `AlgorithmRetirementDiagnostics.vue`、`version-retirement.ts` | **保持一致**（只读诊断 + 正式入口） |
+| 训练暂停/恢复/取消 | `training-actions.ts`（`pause`/`resume`/`cancel`） | **保持一致** |
+| AI 任务取消/批量执行取消 | `ai-task-actions.ts`、`ai-review.ts` | **保持一致** |
+| 清洗任务/问题/建议 | `cleaning.ts` + `NativeCleaning.vue` | **保持一致** |
+| 存储导入 | `StorageImport.vue`（RC 前一轮迁移） | **保持一致**（旧入口保留为兼容链接） |
+| 平台自动同步/自动发布 | `PlatformIntegration.vue` 自动化开关 | **保持一致**（旧入口保留为兼容链接） |
+
+**尚未核实**：算法库旧版完整管理的低频边缘操作、外部平台旧对话框与 Vue 的逐项视觉等价；这些未写成“已等价”。第 8 项上传待确认按钮仍待现场路由/截图。
+
 |历史需求/问题|实际状态|当前证据与后续|
 |---|---|---|
 |黑白灰体系、桌面信息密度、三档桌面适配|待真实环境验收|本轮复用中性主题与两列业务面板；CI截图待取得，未做本机浏览器验收|
