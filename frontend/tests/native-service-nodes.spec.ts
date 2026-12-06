@@ -52,6 +52,15 @@ test('native service nodes page exposes the authorized node management actions',
  await summary.click();
  await expect(page).toHaveURL(/\/projects\/p\/nodes$/);
  await expect(card).toBeVisible();
+ // FP-03 visual evidence: creating a node now collects the Agent address.
+ await page.getByRole('button',{name:'新增节点',exact:true}).click();
+ const createDialog=page.getByRole('dialog',{name:'新增服务节点'});
+ await expect(createDialog).toBeVisible();
+ await createDialog.getByLabel('Agent 地址').first().fill('http://10.0.0.12:8722');
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/service-node-agent-url-1440x900.png',animations:'disabled'});
+ await page.keyboard.press('Escape');
+ await expect(createDialog).toBeHidden();
  expect(writes).toEqual([]);
 });
 
