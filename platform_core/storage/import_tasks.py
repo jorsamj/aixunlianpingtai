@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -175,20 +176,33 @@ class StorageImportHandler:
         if Path(key).suffix.lower() not in IMAGE_EXTENSIONS:
             return base
         try:
+            # One read per object: the previous implementation decoded the image
+            # and then reopened the same object to hash it, doubling local I/O and
+            # remote round-trips for every scanned image. The exact bytes read here
+            # are the identity source, so the digest cannot change.
+            chunks: list[bytes] = []
+            digest = hashlib.sha256()
             with closing(provider.open_reader(key)) as stream:
-                with Image.open(stream) as image:
-                    width, height = image.size
-                    image.verify()
-            # A remote image read/decode may take seconds. Re-check before any
-            # follow-up reader (for example SHA calculation) so Stop does not
-            # start more remote I/O after cancellation became durable.
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    # A remote read may take seconds per chunk; Stop must not start
+                    # more remote I/O after cancellation became durable.
+                    ensure_active()
+                    chunks.append(chunk)
+                    digest.update(chunk)
+            payload = b"".join(chunks)
             ensure_active()
             content_sha256 = str(item.sha256 or "").strip().lower()
             if len(content_sha256) != 64 or any(
                 character not in "0123456789abcdef" for character in content_sha256
             ):
-                with closing(provider.open_reader(key)) as stream:
-                    content_sha256 = _sha256_stream(stream, cancelled=cancelled)
+                content_sha256 = digest.hexdigest()
+            ensure_active()
+            with Image.open(io.BytesIO(payload)) as image:
+                width, height = image.size
+                image.verify()
             ensure_active()
             if int(item.size_bytes or 0) <= 0:
                 raise ValueError("image object is empty")
