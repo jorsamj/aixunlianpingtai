@@ -52,6 +52,8 @@ test('an administrator edits and saves the platform training policy',async({page
  await expect(page.getByText('有未保存的修改')).toBeVisible();
  await page.getByRole('button',{name:'保存训练策略',exact:true}).click();
  await expect(page.getByText('训练策略已保存；新创建的任务将使用该版本。')).toBeVisible();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-presets-1440x900.png',fullPage:true,animations:'disabled'});
  expect(saved.expected_revision).toBe(3);
  expect(saved.modes.quick.first.epochs).toBe(33);
  await expect(page.getByText('版本 4')).toBeVisible();

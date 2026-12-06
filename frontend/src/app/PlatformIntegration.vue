@@ -171,10 +171,17 @@ const statusFacts=computed(()=>[
  ['最近同步',config.value?.last_sync?`${syncToneLabel(config.value.last_sync.status)} · ${config.value.last_sync.finished_at||config.value.last_sync.started_at||'时间未提供'}`:'尚无同步记录'],
  ['待核验同步',syncPending.value!==null?'存在未确认的同步提交，请先核对原任务':'无'],
 ]);
+const autoSync=ref(false),autoPublish=ref(false);
+const autoSnapshot=ref({sync:false,publish:false});
+function applyAutoState(value:PlatformConfig|null){
+ const sync=value?.auto_sync_enabled===true,publish=value?.auto_publish_enabled===true;
+ autoSync.value=sync;autoPublish.value=publish;autoSnapshot.value={sync,publish};
+}
 function resetForm(){
  form.base_url=String(config.value?.base_url||'');
  form.access_key='';
  form.access_secret='';
+ applyAutoState(config.value);
 }
 function loadPlatform(){
  void reads.run('platform',signal=>request<{ok:boolean;config:PlatformConfig}>('/api/v63/external-algorithm-platform/config',{signal}).then(body=>{
@@ -274,7 +281,7 @@ async function save(){
  // Contract-compatible with the original save payload: same field names, same
  // blank-secret semantics and the server-provided endpoint map unchanged.
  const body={mode,provider:'changlian',base_url:form.base_url.trim(),
-  auto_sync_enabled:mode==='external',auto_publish_enabled:mode==='external',
+  auto_sync_enabled:autoSync.value,auto_publish_enabled:autoPublish.value,
   access_key:form.access_key.trim()||null,access_secret:form.access_secret||null,
   endpoints:config.value?.endpoints||{}};
  saving.value=true;writeError.value='';notice.value='';
@@ -282,9 +289,13 @@ async function save(){
   const saved=await request<{ok:boolean;config:PlatformConfig}>('/api/v63/external-algorithm-platform/config',{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('保存结果未返回权威配置，请刷新核对');
   config.value=saved.config;
+  applyAutoState(saved.config);
   editing.value=false;resetForm();
   notice.value='平台对接配置已保存并锁定，后续将持续使用此配置';
- }catch(cause){if(!controller.signal.aborted)writeError.value=browseError(cause)}
+ }catch(cause){if(!controller.signal.aborted){writeError.value=browseError(cause);
+  // A failed save must not leave the switches claiming a state the server
+  // never accepted.
+  autoSync.value=autoSnapshot.value.sync;autoPublish.value=autoSnapshot.value.publish;}}
  finally{saving.value=false}
 }
 const configurationFacts=computed<[string,unknown][]>(()=>{
@@ -424,11 +435,24 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <label>AccessSecret<el-input v-model="form.access_secret" aria-label="AccessSecret" type="password" autocomplete="new-password" spellcheck="false" :disabled="locked||saving||credentialManaged||credentialUnavailable" :placeholder="credentialManaged?'由环境变量管理':credential.configured?'已配置，编辑时留空表示继续使用原 Secret':'请输入 AccessSecret'"/></label>
     <p>凭据状态：{{ credentialText }} · 存储后端：{{ credential.backend||'未提供' }}。{{ credentialUnavailable?'安全存储不可用，保存凭据会失败关闭，不会降级为明文。':credentialManaged?'凭据由环境变量管理，本页不覆盖。':'AccessSecret 仅提交给后端安全存储，保存后立即清空输入。' }}</p>
     <el-alert v-if="credentialUnavailable" title="安全存储不可用：只能查看公开配置，不能保存新的 AccessKey / AccessSecret。" type="warning" :closable="false"/>
-    <p><small>连接配置与映射在本页维护；自动同步/自动发布总开关仍在 <a :href="legacyHref">原平台对接</a>。</small></p>
+    <p><small>连接配置、自动同步/自动发布开关与交付映射均在本页维护；存储源与密钥在 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link> 维护。</small></p>
    </form>
    <el-alert v-else-if="!reads.busy.platform" title="平台配置尚未读取成功，暂不提供编辑。" type="info" :closable="false"/>
   </section>
   <h2 class="platform-group">同步设置</h2>
+  <section class="version-panel" aria-label="平台自动化开关">
+   <header><div><h2>自动化</h2><h3>开关随「保存配置」生效；失败时开关回滚到已保存状态</h3></div></header>
+   <div class="auto-switches">
+    <label class="auto-switch"><span>自动同步</span>
+     <el-switch v-model="autoSync" :disabled="locked||saving" aria-label="自动同步"/>
+     <small>开启后平台按配置的计划自动同步新畅联算法与版本；关闭后只能手动同步。当前生效：{{autoSnapshot.sync?'已开启':'已关闭'}}。</small>
+    </label>
+    <label class="auto-switch"><span>自动发布</span>
+     <el-switch v-model="autoPublish" :disabled="locked||saving" aria-label="自动发布"/>
+     <small>开启后满足正式发布规则的新版本会自动交付到目标平台；关闭后只能手动发布。当前生效：{{autoSnapshot.publish?'已开启':'已关闭'}}。</small>
+    </label>
+   </div>
+  </section>
   <section class="version-panel" aria-label="平台测试与同步">
    <header><h2>平台测试与同步</h2><div>
     <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'" @click="runPlatformAction('sync')">同步当前项目</el-button>
@@ -492,7 +516,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="状态" min-width="180"><template #default="{row}"><el-tag :type="row.health_status==='HEALTHY'?'success':'info'">{{ row.health_status||'未提供' }}</el-tag><small>{{ row.is_default?'默认存储源':'非默认' }} · {{ row.enabled===false?'已停用':'已启用' }}</small></template></el-table-column>
      <el-table-column label="密钥状态" min-width="200"><template #default="{row}"><el-tag :type="row.secret_configured?'success':'warning'">{{ row.secret_configured?'已配置':'未配置' }}</el-tag><small>{{ row.secret_masked||'无脱敏标识' }}</small></template></el-table-column>
     </el-table>
-    <p><small>映射在此页按本地厂商/芯片与算力环境选择保存（携带 revision）；存储源的新增与密钥维护仍使用 <a :href="legacyHref">原平台对接 / 存储配置</a>。</small></p>
+    <p><small>映射在此页按本地厂商/芯片与算力环境选择保存（携带 revision）；发布存储源与密钥的维护使用 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link>。</small></p>
    </template>
   </section>
   <h2 class="platform-group">高级诊断</h2>
@@ -567,6 +591,10 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   min-width: 0;
 }
 .log-status { width: 140px; }
+.auto-switches { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.auto-switch { display: grid; grid-template-columns: 96px 64px; align-items: center; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--workspace-line, #e4e4e7); border-radius: 8px; }
+.auto-switch > span { font-weight: 600; }
+.auto-switch > small { grid-column: 1 / -1; color: var(--workspace-muted, #52525b); line-height: 1.6; }
 .platform-status dt {
   font-size: 12px;
   color: var(--workspace-subtle, #686872);

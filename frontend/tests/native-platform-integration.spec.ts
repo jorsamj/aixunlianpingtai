@@ -88,3 +88,63 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/platform-integration-zones-1440x900.png',fullPage:true,animations:'disabled'});
 });
+
+test('auto sync and publish switches save with rollback on failure',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ let putCount=0,savedBody:any=null;
+ const config=(sync=false,publish=false)=>({provider:'CHANG_LIAN',provider_name:'新畅联',
+  base_url:'https://external.invalid',mode:'external',auto_sync_enabled:sync,auto_publish_enabled:publish,
+  credential:{configured:true,backend:'本地安全存储'},
+  credentials:{configured:true,available:true,backend:'vault',masked:'••••'},
+  last_synced_at:'2026-12-06T00:00:00Z',endpoints:{}});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  const method=route.request().method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v63/external-algorithm-platform/config'&&method==='GET')
+   return route.fulfill({json:{ok:true,config:config(false,false)}});
+  if(path==='/api/v63/external-algorithm-platform/config'&&method==='PUT'){
+   putCount+=1;
+   savedBody=route.request().postDataJSON();
+   if(putCount===1)return route.fulfill({json:{ok:true,config:config(true,false)}});
+   return route.fulfill({status:500,json:{detail:'外部平台暂时不可用'}});
+  }
+  if(path==='/api/v64/external-publish/config')return route.fulfill({json:{ok:true,config:{revision:1,mapping_diagnostics:{},storage_sources:[],targets:{}}}});
+  if(path==='/api/v63/external-algorithm-platform/sync-history')return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/v63/external-algorithm-platform/projects/p/external-weights/status')
+   return route.fulfill({json:{ok:true,project_id:'p',storage_configured:false,counts:{},items:[]}});
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs/summary')return route.fulfill({json:{ok:true,summary:{hours:24,total:0,success:0,failed:0,unknown:0,avg_duration_ms:0}}});
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs')return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/v12/projects/p/publish/pending')return route.fulfill({json:{ok:true,items:[],total:0,page:1,page_size:20,has_next:false}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/platform-integration');
+ const autoSync=page.locator('.auto-switch').filter({hasText:'自动同步'}).locator('.el-switch');
+ const autoPublish=page.locator('.auto-switch').filter({hasText:'自动发布'}).locator('.el-switch');
+ await expect(autoSync).toBeVisible();
+ await expect(autoSync).toHaveClass(/is-disabled/);
+ await expect(page.getByText(/当前生效：已关闭/).first()).toBeVisible();
+ await page.getByRole('button',{name:'编辑配置',exact:true}).click();
+ await expect(autoSync).not.toHaveClass(/is-disabled/);
+ await autoSync.click();
+ await expect(autoSync).toHaveClass(/is-checked/);
+ await page.getByRole('button',{name:'保存配置',exact:true}).click();
+ await expect(page.getByText('平台对接配置已保存并锁定，后续将持续使用此配置')).toBeVisible();
+ expect(savedBody.auto_sync_enabled).toBe(true);
+ expect(savedBody.auto_publish_enabled).toBe(false);
+ await expect(page.getByText(/当前生效：已开启/).first()).toBeVisible();
+ // The storage-source owner is now the Vue page, not the legacy shell.
+ await expect(page.getByRole('link',{name:'存储管理',exact:true}).first())
+   .toHaveAttribute('href',/\/projects\/p\/storage/);
+ // A failed save rolls the switch back to the last server-accepted state.
+ await page.getByRole('button',{name:'编辑配置',exact:true}).click();
+ await autoPublish.click();
+ await expect(autoPublish).toHaveClass(/is-checked/);
+ await page.getByRole('button',{name:'保存配置',exact:true}).click();
+ await expect(autoPublish).not.toHaveClass(/is-checked/);
+ await expect(page.getByText(/外部平台暂时不可用/)).toBeVisible();
+});

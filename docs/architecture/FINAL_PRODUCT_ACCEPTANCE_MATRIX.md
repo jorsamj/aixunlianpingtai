@@ -20,14 +20,14 @@
 | 5 | 外部算法只能用对应最新有效 PT | 同上（外部分支仅 `effective_base_version`） | 同上 + `test_external_algorithm_platform.py` 既有用例 | 软件完成；外部平台真实同步 `UAT_NOT_VERIFIED` |
 | 6 | 新畅联 PT 作为正式算法版本及训练基座 | `build_training_create_payload`（effective base + `admitted_external_base`）、继承标签展示（FP-02b） | `native-training.spec.ts`、`test_training_base_admission.py` | 软件完成 |
 | 7 | PT 已下载但沙箱无法执行（PT_NOT_READY / SANDBOX_UNAVAILABLE） | `mother_model_assets` 校验状态、训练环境页状态/原因/重新校验、创建页不可用 PT 提示（FP-02c-2，`24c5b2f9`） | `native-training-environments.spec.ts` 3/3、`test_mother_model_preinstall.py` | 软件完成；真实沙箱环境 `UAT_NOT_VERIFIED` |
-| 8 | 不相关训练页面出现上传待确认按钮 | 未在 Vue 训练页复现到该按钮；未做无证据修改 | 无可复现证据 | **尚未核实**（需现场截图/路径） |
+| 8 | 不相关训练页面出现上传待确认按钮 | 定向核查 `static/modules/upload-confirmation.js`：容器只由上传页创建，`renderIfActive` 仅在数据集页渲染；Vue 训练页无该容器或全局挂载 | 源码路径核查（无法复现） | **尚未核实**（需现场路由/截图与 SHA、视口） |
 | 9 | 训练环境安装目录为空 | `training_devices._PROBE`（版本、weights/datasets/runs、work、conda、probed_at）+ 环境页展示（FP-03e） | `test_training_resource_contract.py` 37 passed、`native-training-environments.spec.ts` | 软件完成 |
 | 10 | 负样本分类及归属展示不合理 | 公共池分类侧边栏 + 统一管理弹窗（FP-04d）、算法归属标签（FP-04c） | `public-negative-pool.spec.ts` 4/4、`negative-pool.spec.ts` | 软件完成 |
 | 11 | 负样本池仅参与训练、独立入口、历史筛选 | 后端 Train-only + Test/评测拒绝（`e2bcbdf8`）、独立入口；历史策略为草稿级唯一来源并在选材器（含池模式）明示（FP-04f） | `test_training_splits.py`、`native-training.spec.ts`、`public-negative-pool` 用例 | 软件完成（策略按设计为草稿级） |
 | 12 | 从正式已验证 PT 继承训练标签 | 后端 `resolve_training_label_contract` 既有；前端继承标签/顺序/冲突展示（FP-02b） | `native-training.spec.ts`、`test_training_label_contract.py` | 软件完成 |
 | 13 | 性能优先在领取/启动前分配；手动不得叠加自动档 | 既有 `training_metrics.plan_host_training_resources` + 客户端档位归一；固定测试 | `test_local_auto_resource_admission.py` 19 passed、`training-defaults.spec.ts` 3/3 | 软件完成；真实多 GPU 调度 `UAT_NOT_VERIFIED` |
 | 14 | 继承上一模型可验证精度与参数 | 后端契约既有；前端参数来源（预设/继承/用户/Worker/未取得） | `native-training.spec.ts` | 软件完成（权重 dtype 仍显示“未取得”） |
-| 15 | 快速/完整/复杂平台预设 | 服务端 `training_presets.py` + `/api/training_options` + 客户端消费（FP-05） | `test_training_presets.py` 2/2、UAT 真实 API 用例、`training-defaults.spec.ts` | 软件完成 |
+| 15 | 快速/完整/复杂平台预设 | 正式配置 Owner + 管理员读写接口 + Vue 训练策略页 + 创建消费/冻结（CLOSE-03） | `test_training_preset_config.py` 20、`test_training_presets_api.py` 4、browser 3、defaults 5 | 软件完成（管理员可配置；head CI_PENDING） |
 | 16 | 多训练服务器、多 OSS/NAS 协同 | 既有 Scheduler/Worker/Agent/存储 Provider；本轮未改 | `test_gpu_node_scoped_reservations.py`、`test_central_scheduler_api.py`、`test_storage_sources.py`、`test_service_node_api.py`（24 passed） | 软件契约有定向覆盖；真实多节点/存储 `UAT_NOT_VERIFIED` |
 | 17 | 平台对接页面杂乱需精简 | 四业务区（对接概览与连接 / 同步设置 / 发布配置 / 高级诊断）、同步历史、交互日志、发布对账（FP-07a～e）；自动同步/发布开关按规范保留 Legacy | `native-platform-integration.spec.ts`（四区顺序、日志不泄露请求体、对账总数） | 软件完成（开关迁移待授权；Legacy 等价性 `尚未核实`） |
 | 18 | 新增服务节点后无法连接 | 节点 `agent_url` 新增/编辑/展示 + 基于真实 `node_agent.py` 参数的注册指引（FP-03a/b） | `native-service-nodes.spec.ts`、`service-nodes.spec.ts` | 软件完成；真实节点接入 `UAT_NOT_VERIFIED` |
@@ -84,6 +84,8 @@
 | CLOSE-02 基座一致性 | 外部算法仅 latest effective PT（指针不一致 409 `TRAINING_EXTERNAL_BASE_STALE`）、本地 blocked latest/无合法基座 409 `TRAINING_BASE_NOT_READY`、回退指针仍权威；返回身份=fence 校验身份 | 基座/载荷 31、训练请求 29（1 项已知负载敏感用例单独通过） | 软件完成；head CI_PENDING |
 | CLOSE-03 可配置训练策略 | 正式配置 Owner（JSON+revision+CAS+校验）、GET/PUT `/api/training-presets`（管理员 allowlist、401/403/409/422）、创建页消费模板并冻结 `training_preset_revision`、自动档位支持 balanced/stability、新 Vue 管理页（高级功能→训练策略） | owner 20、API 4、browser 3+5+10、`vue-tsc`/构建通过 | 软件完成；head CI_PENDING |
 | CLOSE-04 ZIP 性能与完整性 | 扫描以实际读取字节为准：Provider 摘要不一致 → `SHA256_MISMATCH` 拒绝；listing 大小与读取不一致拒绝；分块读取逐块检查取消 | 新增 7 项单元测试、ZIP/存储导入回归 18 passed（2 项本地既有失败在未修改代码上同样失败） | 软件完成；代表性 1GB/10k 负载 **NOT_EXECUTED**（AGENTS §10.2 禁止本机大批量生成；需 GitHub-hosted 或授权环境，见 UAT 清单） |
+| CLOSE-05 平台自动化与存储入口 | 自动同步/自动发布开关（标签、当前生效、保存后回读、失败回滚）、保存载荷由开关决定；存储源/密钥入口改为 Vue 存储管理路由；其余 Legacy 业务（算法/转换/交付/回滚等）本轮未逐项迁移 | 浏览器新增开关用例 1 项（含失败回滚与 Vue 存储链接），平台对接 2/2 | 部分完成：开关与存储入口软件完成；其余菜单未逐项核验 |
+| CLOSE-06 第8项与视觉/矩阵 | 定向核查 `upload-confirmation.js` 及其容器与渲染门：仅在数据集页挂载并 `renderIfActive`，Vue 训练页无容器、无全局挂载 | 源码路径核查；仍无法复现 | **尚未核实**（需现场路由与截图）；新增训练策略页 1440×900 截图 |
 
 ## 结论
 
