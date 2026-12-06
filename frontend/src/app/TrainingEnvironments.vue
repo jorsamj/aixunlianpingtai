@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,ref} from 'vue';
+import {ElMessageBox} from 'element-plus';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {legacyUrl} from './navigation';
@@ -45,6 +46,46 @@ const distributionStatus=computed(()=>{
   if(!inventory.value.some(node=>node.install_available===true))return '在线 Agent 未启用模型安装能力';
   return '有可用远程分发目标';
 });
+// Installation is an explicit user action against the existing resource-task owner.
+// Disabled reasons come from the same evidence the backend checks, never guessed.
+const installAssetId=ref(''),installNodeId=ref(''),installing=ref(false),cancellingTask=ref('');
+const installableAssets=computed(()=>(assets.value?.items||[]).filter(row=>row.validation_status==='VERIFIED'&&row.trainable===true));
+const installTargets=computed(()=>inventory.value.filter(row=>row.online===true&&row.install_available===true));
+const installBlockedReason=computed(()=>{
+  if(!assetsLoaded.value)return '尚未读取母模型资产';
+  if(!installableAssets.value.length)return '没有已通过安全校验且可训练的母模型资产';
+  if(!inventoryLoaded.value)return '尚未读取节点分发目标';
+  if(!installTargets.value.length)return distributionStatus.value;
+  return '';
+});
+async function installModel(){
+  if(installing.value)return;
+  if(!installAssetId.value||!installNodeId.value){actionError.value='请选择已校验母模型与在线安装节点';return}
+  installing.value=true;actionError.value='';notice.value='';
+  try{
+    const result=await request<{ok?:boolean;task_id?:string;status?:string;deduplicated?:boolean}>(
+      `/api/v63/base-models/assets/${encodeURIComponent(installAssetId.value)}/install`,
+      {method:'POST',body:JSON.stringify({node_id:installNodeId.value})});
+    notice.value=result.deduplicated
+      ?`已存在同一资产与节点的安装任务 ${result.task_id}（${result.status}）`
+      :`安装任务已提交：${result.task_id}（${result.status}）`;
+    await loadInstallations(installCursors.value.at(-1)||'');
+  }catch(e){actionError.value=`提交安装任务失败：${(e as Error).message}`}
+  finally{installing.value=false}
+}
+async function cancelInstallation(taskId?:string){
+  if(!taskId||cancellingTask.value)return;
+  try{await ElMessageBox.confirm(
+    `取消安装任务 ${taskId}？已经开始的远端安装可能无法完全撤回，最终回执以 Agent 上报为准。`,
+    '取消安装任务',{type:'warning',confirmButtonText:'取消任务',cancelButtonText:'返回'});}catch{return}
+  cancellingTask.value=taskId;actionError.value='';notice.value='';
+  try{
+    await request(`/api/v63/base-models/installations/${encodeURIComponent(taskId)}/cancel`,{method:'POST'});
+    notice.value=`已请求取消安装任务 ${taskId}；最终状态以服务端权威状态为准。`;
+    await loadInstallations(installCursors.value.at(-1)||'');
+  }catch(e){actionError.value=`取消安装任务失败：${(e as Error).message}`}
+  finally{cancellingTask.value=''}
+}
 
 // Real mother-model validation states from the asset owner; nothing is guessed.
 const validationStates:Record<string,{label:string;tone:'success'|'warning'|'danger'|'info'}> = {
@@ -236,7 +277,15 @@ loadAll();
 
   <section class="env-card" aria-label="母模型安装任务">
    <header class="env-card-head"><h3>母模型安装任务</h3><el-button size="small" :loading="reads.busy.installations" @click="loadInstallations(installCursors.at(-1)||'')">刷新</el-button></header>
-   <p class="env-note">安装任务属于全局资源任务，不随项目切换；本页只读展示任务状态与同一代 Agent 安装回执。</p>
+   <p class="env-note">安装任务属于全局资源任务，不随项目切换；安装与取消都是显式人工动作，本页不会自动重试。</p>
+   <el-alert v-if="actionError" :title="actionError" type="error" :closable="false"/>
+   <p v-if="notice" role="status" class="env-note">{{notice}}</p>
+   <div class="env-actions install-controls">
+    <el-select v-model="installAssetId" size="small" aria-label="选择母模型资产" placeholder="选择已校验母模型" :disabled="installing||!installableAssets.length"><el-option v-for="row in installableAssets" :key="row.asset_id" :value="String(row.asset_id)" :label="`${row.name||row.file_name||row.asset_id} · ${String(row.sha256||'').slice(0,10)}`"/></el-select>
+    <el-select v-model="installNodeId" size="small" aria-label="选择安装节点" placeholder="选择在线安装节点" :disabled="installing||!installTargets.length"><el-option v-for="row in installTargets" :key="row.node_id" :value="String(row.node_id)" :label="row.display_name||row.node_id"/></el-select>
+    <el-button size="small" type="primary" :loading="installing" :disabled="!!installBlockedReason||!installAssetId||!installNodeId" @click="installModel">安装到节点</el-button>
+   </div>
+   <p v-if="installBlockedReason" class="env-note">安装不可用：{{installBlockedReason}}</p>
    <el-alert v-if="reads.errors.installations" :title="reads.errors.installations" type="error" :closable="false"/>
    <el-table :data="installations" row-key="task_id" size="small" :empty-text="installationsLoaded?'暂无母模型安装任务':'尚未读取安装任务'">
     <el-table-column prop="task_id" label="任务" min-width="180"/>
@@ -244,12 +293,13 @@ loadAll();
     <el-table-column label="状态" min-width="130"><template #default="{row}">{{row.status||'未提供'}}<small v-if="row.stage">{{row.stage}}</small><small v-if="row.error">{{row.error}}</small></template></el-table-column>
     <el-table-column label="回执" min-width="150"><template #default="{row}">{{row.installed?'Agent 安装回执已核验':'未核验'}}<small v-if="row.verified_sha256">SHA {{String(row.verified_sha256).slice(0,12)}}…</small></template></el-table-column>
     <el-table-column prop="created_at" label="创建时间" min-width="160"/>
+    <el-table-column label="操作" width="110"><template #default="{row}"><el-button size="small" :loading="cancellingTask===row.task_id" :disabled="!!cancellingTask||!['QUEUED','RUNNING','CANCEL_REQUESTED'].includes(String(row.status||''))" @click="cancelInstallation(row.task_id)">取消</el-button></template></el-table-column>
    </el-table>
    <div class="env-actions env-pager">
     <el-button size="small" :disabled="installCursors.length<2||reads.busy.installations" @click="previousInstallations">上一页</el-button>
     <el-button size="small" :disabled="!installNext||reads.busy.installations" @click="nextInstallations">下一页</el-button>
    </div>
-   <p class="env-note">安装到节点需要已校验资产与具备安装能力的在线 Agent，属独立安全流程；本页不提供安装、取消或自动重试。</p>
+   <p class="env-note">安装到节点需要已校验资产与具备安装能力（model-upload）的在线 Agent；安装与取消都由用户在服务端权威状态下发起，本页不自动重试，也不在 Web 进程直接写远端路径。</p>
   </section>
  </section>
 </template>
