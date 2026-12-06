@@ -44,6 +44,8 @@
 - `0a2e5a3c`（FP-07b 诊断区迁移）与 `43536f8d`（FP-07c 同步历史）：frontend = **success**（10:58Z）。
 - 视觉证据第 4 张：`service-node-agent-url-1440x900.png`（新增节点弹窗的 Agent 地址与提示，本地目视核验）。
 - `0a2e5a3c`～`fbba84be`（FP-07b～f、FP-02d/e、FP-04g、FP-06b、文档）：中间 SHA 多次被后续提交取代或在并发组排队，按纪律不写成 CI_PASS；其代码被后续 head 累积包含。`fbba84be` 的 frontend run 已 **success**（11:52Z 完成）。
+- `5277c5a7`、`161b806d`（CLOSE-03/05 早期推送）：frontend = **failure**，两处均为同一断言 `resource_profile` 期望 `performance` 实际 `stability`；根因是 CLOSE-03 的草稿归一化改动，已由 `9f8a5450` 修复（`node --test` 66/66）。`9f8a5450` 的 run `47653988763` 仍 in_progress，未取得结论前记 **CI_PENDING**。
+- `89ae3a05` 及之后（外部交付口径、验证记录、阶段耗时、截图、兼容链接）：frontend run 排队/未完成，记 **CI_PENDING**；不写成通过。
 - `9a58dfb0` 起（CLOSE-01～04）：新批次已推送，CI run 尚未完成，记 **CI_PENDING**。
 - `External Algorithm Platform` 工作流在 `c9b0f0b1` 失败（legacy `tests/browser/external-algorithm-platform.spec.mjs` 的 source 过滤断言）。该 legacy 用例在 `da319e44`、`d1b2c199` 等**本轮之前**的 SHA 上同样失败过，而 `402f7217` 通过；本地重跑该 spec **6 passed**。判定为**既有的偶发失败**，不是本批代码回归；未在无稳定复现前改动用例。
 
