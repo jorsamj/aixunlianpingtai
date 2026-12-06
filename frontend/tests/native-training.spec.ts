@@ -321,6 +321,9 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    async function openPool(){
     await page.getByRole('button',{name:/从公共池添加负样本/}).click();
     await expect(picker).toContainText('background.jpg');
+    // The same draft-level history policy applies to pool negatives and is visible.
+    await expect(picker).toContainText('训练历史筛选：仅本算法未训练素材');
+    await expect(picker).toContainText('负样本与普通素材使用同一策略');
     // Negative materials are Train-only and the entrance must offer both pools.
     await expect(picker.getByText('负样本池素材仅用于 Train',{exact:false})).toBeVisible();
     // The server total is shown as-is; the page never derives it from page length.
