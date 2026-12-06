@@ -6,6 +6,7 @@ import {browseError} from '../api/model-browse';
 import {modelBrowseApi} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import {trainingMetricCredibility} from '../../../static/modules/training-report-credibility.js';
 import NativeReportCharts from './NativeReportCharts.vue';
 import NativeEvaluation from './NativeEvaluation.vue';
 import {request} from './http';
@@ -17,6 +18,9 @@ const projectId=String(route.params.projectId);
 const context={projectId,get:request,memory:{}};
 const reads=useReadScope(controller),api=trainingReaderApi(context),versions=modelBrowseApi(context);
 const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(null),root=ref<HTMLElement|null>(null);
+// A near-perfect Val mAP is a warning, not a success claim; the helper only uses
+// facts the report already carries.
+const credibility=computed(()=>trainingMetricCredibility(report.value));
 const offset=ref(0),job=ref('');
 const query=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const PANES=['overview','history','evaluation','samples','trace'] as const;
@@ -204,6 +208,12 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
           <p v-else>已绑定版本未提供保存指标。</p>
         </section>
       </div>
+      <section v-if="pane==='overview'&&credibility" class="report-panel credibility-panel" aria-label="指标可信度提示">
+        <h3>指标可信度提示</h3>
+        <p>Val mAP50 记录为 {{credibility.display}}，接近满分。高 mAP 不等于现场可用：</p>
+        <ul><li v-for="note in credibility.notes" :key="note">{{note}}</li></ul>
+        <p class="report-note">当前 Val、已记录最佳结果与独立 Test 是不同基准，不能互相替代或直接比较。</p>
+      </section>
       <section v-if="pane==='overview'" class="report-panel">
         <h3>训练计时</h3>
         <ReadOnlyFacts :fields="timingFacts"/>
@@ -289,6 +299,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.report-actions :deep(.el-input){max-width:190px}.report-actions :deep(.el-button){margin-left:0}.report-tabs{margin:16px 0}
 .report-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}.report-panel{min-width:0;background:var(--workspace-surface);border-radius:var(--workspace-radius);padding:16px;margin-bottom:12px}.report-grid .report-panel{margin:0}.report-panel h3{margin-top:0;font-size:16px}.report-panel .report-actions{margin-top:12px}
 .report-note{margin:8px 0;font-size:12px;color:var(--workspace-muted,#52525b)}
+.credibility-panel{border-color:var(--el-color-warning-light-5);background:var(--el-color-warning-light-9)}
+.credibility-panel ul{margin:6px 0;padding-left:20px;font-size:13px;line-height:1.7}
 .report-warnings{margin:8px 0;padding-left:20px;font-size:13px;color:var(--el-color-warning);line-height:1.7}
 .report-panel :deep(.readonly-facts){font-size:13px}
 .report-metric-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));margin-block:var(--ui-space-3)}
