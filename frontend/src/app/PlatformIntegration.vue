@@ -340,7 +340,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   <dl v-if="config" class="platform-status" aria-label="平台对接状态">
    <div v-for="[label,value] in statusFacts" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
   </dl>
-  <h2 class="platform-group">连接与身份配置</h2>
+  <h2 class="platform-group">对接概览与连接</h2>
   <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台配置概览">
    <header><div><h2>平台配置</h2><h3>平台身份、对接模式与最近同步</h3></div><el-tag :type="external?'success':'info'">{{ modeLabel }}</el-tag></header>
    <el-alert v-if="reads.errors.platform" :title="reads.errors.platform" type="error" :closable="false"/>
@@ -371,7 +371,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </form>
    <el-alert v-else-if="!reads.busy.platform" title="平台配置尚未读取成功，暂不提供编辑。" type="info" :closable="false"/>
   </section>
-  <h2 class="platform-group">业务执行与回执</h2>
+  <h2 class="platform-group">同步设置</h2>
   <section class="version-panel" aria-label="平台测试与同步">
    <header><h2>平台测试与同步</h2><div>
     <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='test'" @click="runPlatformAction('test')">测试已保存连接</el-button>
@@ -389,16 +389,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column prop="count" label="数量"/><el-table-column label="明细"><template #default="{row}">{{safe(row.detail)}}</template></el-table-column>
    </el-table>
   </section>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台接口路径配置">
-   <header><div><h2>平台接口路径</h2><h3>高级：后端权威路径只读展示，保存时原样回传</h3></div></header>
-   <details>
-    <summary>展开 {{ endpointRows.length }} 项固定路径</summary>
-    <el-table :data="endpointRows" row-key="key" size="small" empty-text="尚未读取到接口路径">
-     <el-table-column prop="key" label="配置键" min-width="180"/>
-     <el-table-column prop="path" label="路径" min-width="320"/>
-    </el-table>
-   </details>
-  </section>
+  <h2 class="platform-group">发布配置</h2>
   <section class="version-panel" v-loading="reads.busy.publish" aria-label="交付映射配置（只读）">
    <header><div><h2>交付映射配置</h2><h3>交付目标、芯片绑定与发布存储源 · 启用状态可编辑</h3></div><el-tag type="info">revision 校验</el-tag></header>
    <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
@@ -423,6 +414,17 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     </el-table>
     <p><small>映射在此页按本地厂商/芯片与算力环境选择保存（携带 revision）；存储源的新增与密钥维护仍使用 <a :href="legacyHref">原平台对接 / 存储配置</a>。</small></p>
    </template>
+  </section>
+  <h2 class="platform-group">高级诊断</h2>
+  <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台接口路径配置">
+   <header><div><h2>平台接口路径</h2><h3>高级：后端权威路径只读展示，保存时原样回传</h3></div></header>
+   <details>
+    <summary>展开 {{ endpointRows.length }} 项固定路径</summary>
+    <el-table :data="endpointRows" row-key="key" size="small" empty-text="尚未读取到接口路径">
+     <el-table-column prop="key" label="配置键" min-width="180"/>
+     <el-table-column prop="path" label="路径" min-width="320"/>
+    </el-table>
+   </details>
   </section>
  </section>
 <el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
