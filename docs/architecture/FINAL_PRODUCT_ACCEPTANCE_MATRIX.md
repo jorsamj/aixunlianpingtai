@@ -61,6 +61,7 @@
 - 后端集成批次：`test_remote_training_prepare_task`、`test_server_zip_import_worker`、`test_uat_local_mother_model` = **38 passed**。
 - 前端：`npx vue-tsc --noEmit` 通过、`npm run build:app` 通过；12 个受影响浏览器 spec 合并运行 **34 passed**（`native-training`、`native-platform-integration`、`native-service-nodes`、`native-training-environments`、`public-negative-pool`、`negative-pool`、`training-defaults`、`native-training-report`、`training-report-credibility`、`native-materials`、`material-library`、`model-evaluation-workspace`）。
 - `model-evaluation-real-backend.spec.ts`：单独运行 **9.5s 通过**（真实隔离后端全链路）；在 13 个 spec 合并的负载下曾失败一次，属负载敏感，不作为代码回归结论。该 spec 在 `83fe8583` 的完整 CI 浏览器套件中已通过。
+- 共享模块兼容性（legacy）：`training-create-first-open`、`training-submit-lifecycle`、`training-workspace` 三个 legacy 浏览器 spec 共 **47 passed**，说明 `training-draft.js`/`training-submit.js` 的新增导出未破坏旧训练页。
 
 ## 红线复核（本轮实跑）
 
