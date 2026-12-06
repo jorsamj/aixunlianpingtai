@@ -237,17 +237,58 @@ def test_receipt_confirmed_member_can_join_the_algorithm_pool_union(tmp_path):
     assert accepted.json()["count"] == 2
 
 
-def test_independent_test_can_freeze_and_derive_from_the_project_pool(tmp_path):
+def test_independent_test_cannot_freeze_from_the_project_pool(tmp_path):
     client, _repository, _annotations, _pool, data_dir, _project = _fixture(tmp_path)
     scope = {**BASE, "role": "test", "negative_pool_only": True, "negative_pool_scope": "project"}
-    revisions, context = _revisions(data_dir, scope, "test")
-    frozen = _post(client, "/selection-reference", {**scope, "request_id": str(uuid4())})
+    refused = _post(client, "/selection-reference", {**scope, "request_id": str(uuid4())})
+    assert refused.status_code == 422, refused.text
+    assert "仅可用于训练" in refused.text
+    # The same pool source stays a legal Train-only freeze.
+    frozen = _post(client, "/selection-reference", {**scope, "role": "train", "request_id": str(uuid4())})
     assert frozen.status_code == 200, frozen.text
     assert frozen.json()["count"] == 3
-    derived = _post(client, "/selection-derive", {
-        **scope, "parent_ref": frozen.json()["selection_ref"], "excluded_image_ids": ["m0001"],
-        "expected_revisions": revisions, "confirm": True, "request_id": str(uuid4()),
-    })
-    assert derived.status_code == 200, derived.text
-    assert derived.json()["count"] == 2
-    assert set(read_selection(data_dir, derived.json()["selection_ref"], context)) == {"m0002", "m0004"}
+
+
+def test_ordinary_test_entrance_refuses_foreign_pool_members_and_content_aliases(tmp_path):
+    client, repository, annotations, _pool, data_dir, _project = _fixture(tmp_path)
+    scope = {**BASE, "role": "test", "history_policy": "new_for_algorithm"}
+    # m0003 is only in another algorithm's pool, but has formal GT.
+    refused = _post(client, "/selection-summary",
+                    {**scope, "image_ids": ["m0003"], "validate_selection": True})
+    assert refused.status_code == 422, refused.text
+    assert "仅可用于训练" in refused.text
+    # A re-uploaded alias (same content digest) of a pool member is refused too.
+    repository.upsert_many([_record("m0008", 0)])
+    annotations.upsert_many([{
+        "image_id": "m0008", "annotation_state": "annotated",
+        "annotation_scope": ["smoke", "person"],
+        "boxes": [{"id": "box-m0008", "label": "person", "x1": 40, "y1": 20, "x2": 200, "y2": 100}],
+    }])
+    alias = _post(client, "/selection-summary",
+                  {**scope, "image_ids": ["m0008"], "validate_selection": True})
+    assert alias.status_code == 422, alias.text
+    assert "仅可用于训练" in alias.text
+    # An ordinary formal-GT material that is not pool-restricted stays selectable.
+    ordinary = _post(client, "/selection-summary",
+                     {**scope, "image_ids": ["m0006"], "validate_selection": True})
+    assert ordinary.status_code == 200, ordinary.text
+    assert ordinary.json()["selection_validation"]["eligible_count"] == 1
+
+
+def test_test_freeze_never_offers_pool_members_or_their_aliases(tmp_path):
+    client, repository, annotations, _pool, data_dir, _project = _fixture(tmp_path)
+    repository.upsert_many([_record("m0008", 0)])
+    annotations.upsert_many([{
+        "image_id": "m0008", "annotation_state": "annotated",
+        "annotation_scope": ["smoke", "person"],
+        "boxes": [{"id": "box-m0008", "label": "person", "x1": 40, "y1": 20, "x2": 200, "y2": 100}],
+    }])
+    scope = {**BASE, "role": "test", "history_policy": "new_for_algorithm"}
+    freeze_payload = {**scope, "request_id": str(uuid4())}
+    frozen = _post(client, "/selection-reference", freeze_payload)
+    assert frozen.status_code == 200, frozen.text
+    _revisions_map, context = _revisions(data_dir, freeze_payload, "test")
+    members = set(read_selection(data_dir, frozen.json()["selection_ref"], context))
+    assert "m0006" in members
+    assert members.isdisjoint({"m0000", "m0001", "m0002", "m0003", "m0004",
+                               "m0005", "m0007", "m0008"})

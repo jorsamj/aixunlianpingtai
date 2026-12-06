@@ -110,6 +110,59 @@ def test_a_pool_member_cannot_be_the_independent_test_set():
                                dependencies=_split_dependencies(lambda *_args: ["p"]))
 
 
+def _split_dependencies_with_restricted(pool_ids, restricted):
+    from platform_core.training_create_service import TrainingSplitDependencies
+    return TrainingSplitDependencies(
+        data_dir=lambda: __import__("pathlib").Path("."),
+        material_store=lambda _project: None,
+        negative_pool_ids=pool_ids,
+        restricted_pool_identity=lambda _project, _ids: restricted,
+    )
+
+
+def test_another_algorithms_pool_member_is_refused_as_the_independent_test_set():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload(split_mode="independent_test_set", train_image_ids=["a", "b"],
+                             test_image_ids=["foreign"], experiment_percent=None)
+    with pytest.raises(ValueError, match="TRAINING_NEGATIVE_POOL_EVAL_CONFLICT"):
+        resolve_training_split(
+            payload=payload, project_id="p",
+            dependencies=_split_dependencies_with_restricted(
+                lambda *_args: [], {'member_ids': ['foreign'], 'alias_ids': []}))
+
+
+def test_a_content_alias_of_a_pool_member_is_refused_as_the_independent_test_set():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload(split_mode="independent_test_set", train_image_ids=["a", "b"],
+                             test_image_ids=["alias"], experiment_percent=None)
+    with pytest.raises(ValueError, match="TRAINING_NEGATIVE_POOL_EVAL_CONFLICT"):
+        resolve_training_split(
+            payload=payload, project_id="p",
+            dependencies=_split_dependencies_with_restricted(
+                lambda *_args: [], {'member_ids': [], 'alias_ids': ['alias']}))
+
+
+def test_a_foreign_pool_member_cannot_enter_train_through_the_ordinary_entrance():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload(train_image_ids=["a", "b", "foreign"])
+    with pytest.raises(ValueError, match="TRAINING_NEGATIVE_POOL_SCOPE_CONFLICT"):
+        resolve_training_split(
+            payload=payload, project_id="p",
+            dependencies=_split_dependencies_with_restricted(
+                lambda *_args: [], {'member_ids': ['foreign'], 'alias_ids': []}))
+
+
+def test_a_legal_pool_member_still_becomes_train_only_with_the_restricted_owner():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload()
+    split = resolve_training_split(
+        payload=payload, project_id="p",
+        dependencies=_split_dependencies_with_restricted(
+            lambda *_args: ["b"], {'member_ids': ['b'], 'alias_ids': []}))
+    assert split.train_only_image_ids == ("b",)
+    assert payload.train_only_image_ids == ["b"]
+
+
 def test_without_the_pool_owner_the_split_is_unchanged():
     from platform_core.training_create_service import resolve_training_split
     payload = _split_payload()

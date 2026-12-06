@@ -204,10 +204,10 @@ onMounted(() => {
 
       <section class="workspace-card" aria-label="评测数据">
         <header class="card-head"><h3>3. 评测数据</h3>
-          <span class="hint">素材来自正式选中集与合法负样本池</span></header>
+          <span class="hint">素材来自正式选中集（普通素材），负样本池不参与评测</span></header>
         <p class="hint">
-          通过现有素材选择工作台选择普通素材、项目公共负样本池或当前算法负样本池；
-          逐张勾选或按筛选冻结都由服务端完成，评测资格以服务端核验为准。
+          通过现有素材选择工作台选择具有正式标注的普通素材；负样本池素材仅用于训练，
+          不会出现在评测选材中。逐张勾选或按筛选冻结都由服务端完成，评测资格以服务端核验为准。
         </p>
         <div class="selection-row">
           <el-button type="primary" plain @click="picker = true">

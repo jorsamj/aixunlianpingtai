@@ -119,31 +119,38 @@ def test_train_union_rejects_test_members_from_both_explicit_and_frozen_scopes(t
         "request_id": str(uuid4())}).status_code == 200
 
 
-def test_test_union_combines_ordinary_and_both_pool_sources_with_train_conflict_check(tmp_path):
+def test_test_union_refuses_pool_sources_and_keeps_ordinary_checks(tmp_path):
     client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
     train_scope = {**BASE, "role": "train", "query": "train"}
     train_freeze = _post(client, "/selection-reference", {**train_scope, "request_id": str(uuid4())})
     assert train_freeze.status_code == 200, train_freeze.text
     assert train_freeze.json()["count"] == 2
 
-    union = {**BASE, "role": "test", "negative_pool_scope": "project",
-             "positive_ids": ["m0002", "m0003"], "negative_ids": ["m0004", "m0005"],
+    for scope, ids in (("project", ["m0004", "m0005"]), ("algorithm", ["m0006"])):
+        union = {**BASE, "role": "test", "negative_pool_scope": scope,
+                 "positive_ids": ["m0002", "m0003"], "negative_ids": ids,
+                 "train_selection_ref": train_freeze.json()["selection_ref"]}
+        revisions, _context = _revisions(data_dir, union, "test")
+        refused = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
+                                                     "request_id": str(uuid4())})
+        assert refused.status_code == 422, refused.text
+        assert "仅可用于训练" in refused.json()["detail"]
+
+    union = {**BASE, "role": "test", "positive_ids": ["m0002", "m0003"],
              "train_selection_ref": train_freeze.json()["selection_ref"]}
     revisions, _context = _revisions(data_dir, union, "test")
     combined = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
                                                   "request_id": str(uuid4())})
     assert combined.status_code == 200, combined.text
-    assert set(combined.json()) == {"selection_ref", "count"}
-    assert combined.json()["count"] == 4
+    assert combined.json()["count"] == 2
     context = selection_context(data_dir, "p1", union, "test")
-    members = set(read_selection(data_dir, combined.json()["selection_ref"], context))
-    assert members == {"m0002", "m0003", "m0004", "m0005"}
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {"m0002", "m0003"}
 
     summary = _post(client, "/selection-summary", {
         **BASE, "role": "test", "summary_only": True,
         "test_selection_ref": combined.json()["selection_ref"]})
     assert summary.status_code == 200, summary.text
-    assert summary.json()["requested_count"] == summary.json()["matched_count"] == 4
+    assert summary.json()["requested_count"] == summary.json()["matched_count"] == 2
     assert summary.json()["selection_reference"] is True
 
 
@@ -191,7 +198,9 @@ def test_test_union_rejects_another_algorithms_dedicated_negative(tmp_path):
     rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
                                                    "request_id": str(uuid4())})
     assert rejected.status_code == 422
-    assert "不属于项目公共池或目标算法负样本池" in rejected.json()["detail"]
+    # Pools are Train-only now, so the foreign negative is refused before the
+    # older source-scope message could be reached.
+    assert "仅可用于训练" in rejected.json()["detail"]
 
 
 def test_union_rejects_fixed_zip_reference_as_a_source(tmp_path):
@@ -396,28 +405,30 @@ def test_multi_source_train_combines_three_frozen_references(tmp_path):
     assert set(read_selection(data_dir, other.json()["selection_ref"], context)) == members
 
 
-def test_multi_source_test_combines_with_train_scope_and_rejects_foreign_sources(tmp_path):
+def test_multi_source_test_refuses_pool_sources_and_rejects_foreign_sources(tmp_path):
     client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
     train_ref = _freeze(client, {**BASE, "role": "train", "query": "train"})
     test_ordinary = _freeze(client, {**BASE, "role": "test", "query": "test"})
+    assert test_ordinary.status_code == 200, test_ordinary.text
+    assert test_ordinary.json()["count"] == 2
+    # A Test-role pool freeze is no longer a legal source at all.
     project = _freeze(client, {**BASE, "role": "test", "negative_pool_only": True,
                                "negative_pool_scope": "project"})
-    assert test_ordinary.json()["count"] == 2
-    assert project.json()["count"] == 3
+    assert project.status_code == 422, project.text
+    assert "仅可用于训练" in project.json()["detail"]
     payload = {**BASE, "role": "test",
                "source_refs": [
                    {"kind": "ordinary", "selection_ref": test_ordinary.json()["selection_ref"]},
-                   {"kind": "project", "selection_ref": project.json()["selection_ref"]},
                ],
                "train_selection_ref": train_ref.json()["selection_ref"]}
     revisions, _context = _revisions(data_dir, payload, "test")
     combined = _post(client, "/selection-union", {
         **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
     assert combined.status_code == 200, combined.text
-    assert combined.json()["count"] == 5
+    assert combined.json()["count"] == 2
     context = selection_context(data_dir, "p1", payload, "test")
     assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {
-        "m0002", "m0003", "m0004", "m0005", "m0008"}
+        "m0002", "m0003"}
 
     conflict_test = _freeze(client, {**BASE, "role": "test", "query": "train"})
     conflict_payload = {**BASE, "role": "train",
@@ -621,26 +632,34 @@ def test_multi_source_explicit_only_source_is_frozen_with_source_identity(tmp_pa
 
 
 def test_test_multi_source_requires_ground_truth_for_explicit_supplements(tmp_path):
-    client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    client, repository, annotations, data_dir, _project, _pool = _fixture(tmp_path)
+    repository.upsert_many([{ "id": "m0009", "filename": "test-c.jpg",
+        "storage_source_id": "default_local", "storage_type": "local",
+        "object_key": "uploads/test-c.jpg", "content_sha256": "e" * 64, "size_bytes": 712,
+        "processing_status": "processed", "box_count": 1, "annotated": True,
+        "labels": ["fire"], "width": 320, "height": 240,
+        "created_at": "2026-09-17T11:00:00+00:00"}])
+    annotations.upsert_many([{
+        "image_id": "m0009", "annotation_state": "annotated",
+        "annotation_scope": ["fire", "person"],
+        "boxes": [{"id": "box-m0009", "label": "fire", "x1": 20, "y1": 15, "x2": 160, "y2": 120}],
+    }])
     train_ref = _freeze(client, {**BASE, "role": "train", "query": "train"})
     test_ordinary = _freeze(client, {**BASE, "role": "test", "query": "test"})
-    project = _freeze(client, {**BASE, "role": "test", "negative_pool_only": True,
-                               "negative_pool_scope": "project"})
 
     def combine(ids):
         payload = {**BASE, "role": "test", "source_refs": [
             {"kind": "ordinary", "selection_ref": test_ordinary.json()["selection_ref"],
              "image_ids": ids},
-            {"kind": "project", "selection_ref": project.json()["selection_ref"]},
         ], "train_selection_ref": train_ref.json()["selection_ref"]}
         revisions, _context = _revisions(data_dir, payload, "test")
         return _post(client, "/selection-union", {
             **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
 
-    legal = combine(["m0003"])
+    legal = combine(["m0009"])
     assert legal.status_code == 200, legal.text
-    assert legal.json()["count"] == 5
-    assert legal.json()["requested_count"] == 6
+    assert legal.json()["count"] == 3
+    assert legal.json()["requested_count"] == 4  # ref (m0002/m0003/m0009) +重复补选 m0009
     rejected = combine(["m0007"])
     assert rejected.status_code == 422
     assert "显式补选" in rejected.json()["detail"]

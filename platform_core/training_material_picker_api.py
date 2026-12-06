@@ -343,6 +343,17 @@ def _pool_member_ids(repository, image_ids, *, algorithm_id, scope):
     )
 
 
+def _restricted_pool_identity(repository, image_ids):
+    """Any-scope pool members and content aliases among the requested ids."""
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or '').strip()]
+    if not ids:
+        return {'member_ids': set(), 'alias_ids': set()}
+    from .negative_pool import open_negative_pool
+    answer = open_negative_pool(repository).restricted_identity(ids)
+    return {'member_ids': set(answer.get('member_ids') or ()),
+            'alias_ids': set(answer.get('alias_ids') or ())}
+
+
 def _validate_explicit_selection(repository, annotations, image_ids, payload, *, contract=None):
     """Bounded validation using the original picker GT and history predicates."""
     from .training_material_usage import TrainingMaterialUsage
@@ -352,6 +363,15 @@ def _validate_explicit_selection(repository, annotations, image_ids, payload, *,
     if role not in {'train', 'test'}:
         raise ValueError('role must be train or test')
     source_scope = _negative_pool_scope(payload)
+    if source_scope and role == 'test':
+        raise ValueError('负样本池素材仅可用于训练，不能作为测试或独立评测素材')
+    if role == 'test':
+        # Any pool member, another algorithm's own negatives and re-uploaded
+        # content aliases are Train-only even through the ordinary entrance.
+        restricted = _restricted_pool_identity(repository, image_ids)
+        blocked = restricted['member_ids'] | restricted['alias_ids']
+        if blocked:
+            raise ValueError('负样本池素材（含同内容别名）仅可用于训练，不能作为测试或独立评测素材')
     if source_scope and contract is None:
         raise ValueError('负样本池来源核验缺少训练标签合同')
     body = {key:payload[key] for key in ('algorithm_asset_id', 'history_policy') if key in payload}
@@ -412,6 +432,8 @@ def _pool_filters(repository, filters):
     body=dict(filters or {})
     categories=body.get('negative_category_ids') or []
     scope=_negative_pool_scope(body)
+    if scope and str(body.get('role') or 'train') == 'test':
+        raise ValueError('负样本池素材仅可用于训练，不能作为测试或独立评测素材')
     if scope or body.get('negative_pool_only') or categories:
         from .negative_pool import NegativePool, open_negative_pool
         if not scope:
@@ -842,6 +864,15 @@ def _gt_material_filter_page(
     base_params.extend(extra_params)
     material_clauses.extend(extra_clauses)
     material_params.extend(extra_params)
+    if require_ground_truth:
+        # Test/independent-evaluation listings never offer a negative-pool member
+        # or a re-uploaded alias of one, whatever entrance would be used.
+        from .negative_pool import open_negative_pool
+        available, restricted_clause, restricted_params = open_negative_pool(
+            repository).restricted_content_sql('m')
+        if available and restricted_clause:
+            base_clauses.append(restricted_clause)
+            base_params.extend(restricted_params)
     base_where = " WHERE " + " AND ".join(base_clauses)
     with closing(observe_connection(connect_sqlite(repository.path, timeout=30,
                     uri=bool(pool_filters.get('__usage_sql_exclusion'))))) as database:
@@ -1634,8 +1665,8 @@ def training_material_picker_router(
             raise HTTPException(status_code=404, detail="训练算法不存在")
         # An independent-evaluation request declares models, not labels; the model
         # owner's frozen class scope replaces any client list before the contract is
-        # resolved, so multi-version evaluation browses and freezes negative pools
-        # without a fabricated base version or a guessed label schema.
+        # resolved. Negative pools are Train-only, so evaluation requests never
+        # browse or freeze a pool source.
         body = evaluation_scoped_body(project_id, body, algorithm)
         # Role previews resolve canonical task labels only. Benchmark scope,
         # identity checks and admission remain in the explicit compatibility call.
@@ -2547,6 +2578,9 @@ def training_material_picker_router(
             role = str(payload.get('role') or 'train')
             if role not in {'train', 'test'}:
                 raise ValueError('组合选择需要明确的 Train/Test 角色')
+            if role == 'test' and (_negative_pool_scope(payload)
+                                   or payload.get('negative_pool_only') is True):
+                raise ValueError('负样本池素材仅可用于训练，不能组合进测试或独立评测素材')
             purpose = str(payload.get('selection_purpose') or '').strip()
             if purpose and purpose != 'model_evaluation':
                 raise ValueError('unknown selection purpose')
@@ -3038,6 +3072,8 @@ def training_material_picker_router(
             # context so a later combined selection reads this source back exactly.
             body = evaluation_scoped_body(project_id, body)
             pool_scope=_negative_pool_scope(body)
+            if pool_scope and role == 'test':
+                raise ValueError('负样本池素材仅可用于训练，不能冻结为测试或独立评测素材')
             if pool_scope:
                 # A pool source can only freeze formal confirmed negatives. The
                 # requested label scope still comes from the normal task contract,

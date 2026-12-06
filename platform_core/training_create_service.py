@@ -588,6 +588,27 @@ def resolve_training_split(
                 "TRAINING_NEGATIVE_POOL_UNQUALIFIED: 负样本池素材未具备正式负样本资格: "
                 + ", ".join(unqualified[:5]))
     payload.train_only_image_ids = sorted(pool_ids & {str(v) for v in payload.train_image_ids or ()})
+    restricted = _restricted_pool_identity(dependencies, project_id, (
+        *(str(value) for value in payload.train_image_ids or ()),
+        *(str(value) for value in payload.test_image_ids or ()),
+        *(str(value) for value in payload.validation_image_ids or ()),
+    ))
+    if restricted:
+        eval_conflicts = sorted(restricted & {
+            *(str(value) for value in payload.test_image_ids or ()),
+            *(str(value) for value in payload.validation_image_ids or ()),
+        })
+        if eval_conflicts:
+            raise ValueError(
+                "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能作为验证或试验素材: "
+                + ", ".join(eval_conflicts[:5]))
+        illegal = sorted((restricted - pool_ids) & {str(v) for v in payload.train_image_ids or ()})
+        if illegal:
+            # Another algorithm's dedicated negatives, or an ordinary-entrance
+            # alias of any pool member, are not this task's legal Train negatives.
+            raise ValueError(
+                "TRAINING_NEGATIVE_POOL_SCOPE_CONFLICT: 该负样本不属于当前算法可用的负样本池: "
+                + ", ".join(illegal[:5]))
     return SplitRequest(
         mode=SplitMode(payload.split_mode),
         train_image_ids=tuple(payload.train_image_ids or ()),
@@ -596,6 +617,26 @@ def resolve_training_split(
         validation_percent=payload.validation_percent,
         train_only_image_ids=tuple(payload.train_only_image_ids),
     )
+
+def _restricted_pool_identity(dependencies, project_id, image_ids) -> set[str]:
+    """Any-scope pool members plus content aliases of a pool member.
+
+    Missing dependency keeps the historical behaviour for isolated unit
+    callers; the application always provides it.
+    """
+    callback = getattr(dependencies, 'restricted_pool_identity', None)
+    ids = tuple(str(value) for value in image_ids if str(value or '').strip())
+    if callback is None or not str(project_id or '').strip() or not ids:
+        return set()
+    try:
+        answer = callback(str(project_id), ids) or {}
+    except (OSError, ValueError) as error:
+        raise ValueError('负样本池限制读取失败，不能继续创建训练') from error
+    if not isinstance(answer, dict):
+        raise ValueError('负样本池限制读取失败，不能继续创建训练')
+    return {str(value) for key in ('member_ids', 'alias_ids')
+            for value in (answer.get(key) or ()) if str(value or '').strip()}
+
 
 @dataclass(frozen=True)
 class TrainingSplitDependencies:
@@ -610,3 +651,8 @@ class TrainingSplitDependencies:
     # The task label scope is passed through so the answer is the same one the
     # picker/creation/freeze path computes from the real training label contract.
     negative_qualified_ids: Callable[[str, str, Sequence[str], Sequence[str]], Any] | None = None
+    # Any-scope pool restriction: every pool member (including another
+    # algorithm's own negatives) plus content aliases of a pool member. The
+    # legal-source answer above is a different question; this one is what makes
+    # Test/validation and the ordinary Train entrance fail closed.
+    restricted_pool_identity: Callable[[str, Sequence[str]], Any] | None = None

@@ -317,8 +317,7 @@ def test_the_role_page_resolves_the_target_models_label_scope(tmp_path):
     body = {"algorithm_asset_id": "a1", "role": "test", "train_labels": [],
             "history_policy": "include_history",
             "evaluation_model_version_ids": ["v1", "v2"],
-            "negative_pool_only": True, "negative_pool_scope": "algorithm",
-            "sample_role": "confirmed_negative", "page": 1, "page_size": 10}
+            "page": 1, "page_size": 10}
     response = client.post(ENDPOINT + "/role-page", json=body)
     assert response.status_code == 200, response.text
     # The same class set, bound by the server from the two models' frozen schemas.
@@ -329,6 +328,13 @@ def test_the_role_page_resolves_the_target_models_label_scope(tmp_path):
     refused = client.post(ENDPOINT + "/role-page", json={**body, "train_labels": ["fire"]})
     assert refused.status_code == 422
     assert "目标模型类别" in refused.json()["detail"]
+
+    # Independent evaluation can no longer browse negative pools as its cohort.
+    pool_browse = client.post(ENDPOINT + "/role-page", json={
+        **body, "negative_pool_only": True, "negative_pool_scope": "algorithm",
+        "sample_role": "confirmed_negative"})
+    assert pool_browse.status_code == 422, pool_browse.text
+    assert "仅可用于训练" in pool_browse.text
 
 
 def _create_payload(reference, digest, **overrides):
@@ -1428,15 +1434,13 @@ def _real_chain_fixture(tmp_path, *, negatives: int = 0):
     return TestClient(app), data_dir, project_path, task_path, version, files, digests
 
 
-def test_three_source_sel_union_uses_the_real_negative_pools(tmp_path):
-    """Ordinary + project pool + algorithm pool, through the real pool owner."""
+def test_three_source_evaluation_union_refuses_negative_pools(tmp_path):
+    """Evaluation cohorts are ordinary formal-GT materials only, never pools."""
     from platform_core.negative_pool import open_negative_pool
 
     client, data_dir, project_path, task_path, version, files, digests = _real_chain_fixture(
         tmp_path, negatives=2)
     pool = open_negative_pool(MaterialRepository(project_path))
-    # One confirmed-empty material lives in the shared project pool, the other in this
-    # algorithm's own pool.
     pool.members(["rc-1"])
     pool.members(["rc-2"], algorithm_id="a1")
 
@@ -1446,17 +1450,14 @@ def test_three_source_sel_union_uses_the_real_negative_pools(tmp_path):
         {"kind": "algorithm", "image_ids": ["rc-2"]},
     ]}
     context = selection_context(data_dir, "p1", payload, "test")
-    response = client.post(ENDPOINT + "/selection-union", json={
+    refused = client.post(ENDPOINT + "/selection-union", json={
         **payload, "expected_revisions": dict(zip(KEYS, context["revisions"])),
         "request_id": str(uuid4()),
     })
-    assert response.status_code == 200, response.text
-    receipt = response.json()
-    assert receipt["count"] == 3
-    assert sorted(row["kind"] for row in receipt["sources"]) == ["algorithm", "ordinary", "project"]
-    assert receipt["deduplicated_count"] == 0
-    reference = receipt["selection_ref"]
+    assert refused.status_code == 422, refused.text
+    assert "仅可用于训练" in refused.text
 
+    reference = _freeze(client, data_dir, image_ids=("rc-0",))["selection_ref"]
     service = _service(
         tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, version),
         resolve_ancestry=lambda _pid, _aid, _ids: {
@@ -1465,8 +1466,8 @@ def test_three_source_sel_union_uses_the_real_negative_pools(tmp_path):
     )
     preview = _preview(service, reference)
     assert preview["counts"]["legal_positive"] == 1
-    assert preview["counts"]["legal_negative"] == 2
-    assert preview["final_image_count"] == 3
+    assert preview["counts"]["legal_negative"] == 0
+    assert preview["final_image_count"] == 1
     assert preview["historical_independence"] == "verified_independent"
     assert preview["preview_digest"]
 

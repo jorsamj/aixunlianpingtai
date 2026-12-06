@@ -210,6 +210,55 @@ class NegativePool:
                 values.append(str(algorithm_id))
             return [r[0] for r in db.execute('SELECT m.id FROM negative_pool_members n JOIN materials m ON m.id=n.material_id WHERE '+_LIVE+clause+' ORDER BY m.id',values)]
 
+    def restricted_identity(self, image_ids):
+        """Every requested id restricted by ANY negative pool, regardless of scope.
+
+        ``member_ids`` are pool members of any scope (the project pool or another
+        algorithm's own pool). ``alias_ids`` are materials whose content digest
+        equals a live pool member's, so a re-uploaded alias cannot bypass the
+        Train-only rule. An empty digest never links two materials.
+        """
+        ids = self._ids(image_ids)
+        empty = {'member_ids': set(), 'alias_ids': set()}
+        if not ids:
+            return empty
+        with closing(self.materials._connect()) as db:
+            if not self._exists(db):
+                return empty
+            payload = json.dumps(ids)
+            members = {str(row[0]) for row in db.execute(
+                'SELECT m.id FROM materials m WHERE ' + _LIVE
+                + ' AND m.id IN (SELECT value FROM json_each(?))'
+                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)',
+                [payload])}
+            aliases = {str(row[0]) for row in db.execute(
+                'SELECT m.id FROM materials m WHERE ' + _LIVE
+                + ' AND m.id IN (SELECT value FROM json_each(?))'
+                + " AND m.content_sha256<>''"
+                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
+                + ' WHERE pm.content_sha256=m.content_sha256 AND ' + _LIVE.replace('m.', 'pm.') + ')',
+                [payload])}
+            return {'member_ids': members, 'alias_ids': aliases - members}
+
+    def restricted_content_sql(self, alias='m'):
+        """Read predicate excluding pool members and their content aliases.
+
+        Used by Test/independent-evaluation listings so a pool member (or a
+        re-uploaded alias of one) is never offered as an evaluation sample.
+        """
+        name = str(alias or 'm')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
+            raise ValueError('invalid SQL alias')
+        with closing(self.materials._connect()) as db:
+            if not self._exists(db):
+                return False, '', []
+        clause = (
+            'NOT EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
+            " WHERE pm.content_sha256<>'' AND pm.content_sha256=" + name + '.content_sha256'
+            ' AND ' + _LIVE.replace('m.', 'pm.') + ')'
+        )
+        return True, clause, []
+
     def scoped_member_ids(self, image_ids, *, algorithm_id="", scope="algorithm"):
         """Requested identities that belong to one declared negative-pool source.
 

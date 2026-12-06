@@ -3673,49 +3673,28 @@ def test_sel03_multi_source_union_references_reach_real_prepare(
 
     test_ordinary = freeze({**base, 'role': 'test', 'query': 'idempotent-test'})
     assert test_ordinary.status_code == 200, test_ordinary.text
+    # A pool-sourced Test freeze is refused outright now. To prove creation still
+    # fails closed for an *old* reference, the internal owner writes one directly.
     test_pool = freeze({**base, 'role': 'test', 'negative_pool_only': True,
                         'negative_pool_scope': 'project'})
-    assert test_pool.status_code == 200, test_pool.text
-    # The shared project pool also contains the Train negative; the Test source
-    # excludes it explicitly, proving per-source exclusion before combination.
-    test_context = selection_context(platform.DATA_DIR, project_id,
-                                     {**base, 'role': 'test',
-                                      'negative_pool_only': True,
-                                      'negative_pool_scope': 'project'}, 'test')
-    test_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
-                 'negative_pool_revision', 'negative_confirmation_revision')
-    test_child = client.post(endpoint + '/selection-derive', json={
-        **base, 'role': 'test', 'negative_pool_only': True,
-        'negative_pool_scope': 'project',
-        'parent_ref': test_pool.json()['selection_ref'],
-        'excluded_image_ids': [train_negative['id']],
-        'expected_revisions': dict(zip(test_keys, test_context['revisions'])),
-        'confirm': True, 'request_id': str(uuid4()),
-    })
-    assert test_child.status_code == 200, test_child.text
-    test_union_payload = {key: value for key, value in base.items()
-                          if key not in {'test_image_ids', 'test_selection_ref'}}
-    # The project-pool source may still be frozen as evidence, but a Test union
-    # carrying a pool member must be refused at creation: pool negatives are
-    # Train-only even when they arrive through the ordinary union entrance.
-    forbidden_test_union = client.post(endpoint + '/selection-union', json={
-        **test_union_payload, 'role': 'test',
-        'source_refs': [
-            {'kind': 'ordinary', 'selection_ref': test_ordinary.json()['selection_ref']},
-            {'kind': 'project', 'selection_ref': test_child.json()['selection_ref']},
-        ],
-        'train_selection_ref': train_union.json()['selection_ref'],
-        'request_id': str(uuid4()),
-    })
-    assert forbidden_test_union.status_code == 200, forbidden_test_union.text
+    assert test_pool.status_code == 422, test_pool.text
+    assert '仅可用于训练' in test_pool.text
+    from platform_core.training_selection_reference import freeze_selection
+    legacy_context = selection_context(platform.DATA_DIR, project_id,
+                                       {**base, 'role': 'test'}, 'test')
+    legacy_ref = freeze_selection(platform.DATA_DIR, legacy_context,
+                                  [train_negative['id']], request_id=str(uuid4()))
     blocked = client.post(f'/api/v12/projects/{project_id}/train/start', json={
         **request, 'history_policy': 'include_history', 'train_image_ids': [],
         'train_selection_ref': train_union.json()['selection_ref'],
-        'test_image_ids': [], 'test_selection_ref': forbidden_test_union.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': legacy_ref['selection_ref'],
         'device': 'cpu', 'admission_mode': 'background',
     })
     assert blocked.status_code == 400, blocked.text
     assert 'TRAINING_NEGATIVE_POOL_EVAL_CONFLICT' in blocked.text
+
+    test_union_payload = {key: value for key, value in base.items()
+                          if key not in {'test_image_ids', 'test_selection_ref'}}
 
     test_union = client.post(endpoint + '/selection-union', json={
         **test_union_payload, 'role': 'test',

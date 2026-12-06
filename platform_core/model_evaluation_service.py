@@ -237,9 +237,39 @@ class ModelEvaluationService:
                     "评测素材绑定的是其他模型版本", bound,
                     "请为所选版本重新冻结评测素材。",
                 )
-        return list(read_selection(
+        return self._pool_free_members(project_id, list(read_selection(
             data_dir, reference, context, allow_purpose="model_evaluation",
-        ))
+        )))
+
+    def _pool_free_members(self, project_id: str, image_ids: Sequence[str]) -> list[str]:
+        """Refuse any pool member (or a content alias of one) in an evaluation cohort.
+
+        The picker already refuses to freeze such a cohort; this check keeps old
+        frozen references and any other entrance from being evaluated.
+        """
+        ids = [str(value) for value in image_ids if str(value or "").strip()]
+        if not ids:
+            return []
+        try:
+            from .negative_pool import open_negative_pool
+            answer = open_negative_pool(
+                self.dependencies.material_repository(project_id)).restricted_identity(ids)
+        except (OSError, ValueError) as error:
+            raise _conflict(
+                "EVALUATION_SELECTION_POOL_CHECK_FAILED",
+                "评测素材的负样本池限制无法核验", str(error),
+                "请稍后重试；该检查失败时不会开始评测。",
+            ) from error
+        blocked = sorted({str(value) for key in ('member_ids', 'alias_ids')
+                          for value in (answer or {}).get(key) or ()})
+        if blocked:
+            raise _conflict(
+                "EVALUATION_SELECTION_POOL_NOT_ALLOWED",
+                "评测素材包含负样本池素材（含同内容别名），负样本池仅可用于训练",
+                ",".join(blocked[:5]),
+                "请重新冻结不含负样本池素材的独立评测集。",
+            )
+        return ids
 
     def _eligible_versions(self, algorithm: Mapping[str, Any], version_ids: Sequence[str]) -> list[dict[str, Any]]:
         rows = {str(row.get("id") or ""): row for row in algorithm.get("versions") or []}

@@ -7020,7 +7020,28 @@ _TRAINING_SPLIT = TrainingSplitDependencies(
     negative_qualified_ids=lambda project_id, algorithm_id, image_ids, label_codes=(): (
         _training_negative_qualified_ids(project_id, algorithm_id, image_ids, label_codes)
     ),
+    restricted_pool_identity=lambda project_id, image_ids: (
+        _training_restricted_pool_identity(project_id, image_ids)
+    ),
 )
+
+
+def _training_restricted_pool_identity(project_id: str, image_ids: Any) -> dict[str, list[str]]:
+    """Any-scope pool restriction: members of any pool and their content aliases.
+
+    Deliberately different from ``_training_negative_pool_ids``: that answer is
+    the legal source for this algorithm, while this one is the set that must
+    never enter Test/validation (and never enter Train through the ordinary
+    entrance when another algorithm owns it).
+    """
+    from platform_core.negative_pool import open_negative_pool
+
+    ids = tuple(str(value) for value in (image_ids or ()) if str(value or '').strip())
+    if not ids:
+        return {'member_ids': [], 'alias_ids': []}
+    answer = open_negative_pool(MaterialRepository(project_dir(project_id))).restricted_identity(ids)
+    return {'member_ids': sorted(str(value) for value in answer.get('member_ids') or ()),
+            'alias_ids': sorted(str(value) for value in answer.get('alias_ids') or ())}
 
 
 def _training_negative_qualified_ids(project_id: str, algorithm_id: str,
