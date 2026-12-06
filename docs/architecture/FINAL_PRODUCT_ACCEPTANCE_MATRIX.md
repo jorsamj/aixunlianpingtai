@@ -44,6 +44,8 @@
 - `0a2e5a3c`（FP-07b 诊断区迁移）与 `43536f8d`（FP-07c 同步历史）：frontend = **success**（10:58Z）。
 - 视觉证据第 4 张：`service-node-agent-url-1440x900.png`（新增节点弹窗的 Agent 地址与提示，本地目视核验）。
 - `0a2e5a3c`～`fbba84be`（FP-07b～f、FP-02d/e、FP-04g、FP-06b、文档）：中间 SHA 多次被后续提交取代或在并发组排队，按纪律不写成 CI_PASS；其代码被后续 head 累积包含。`fbba84be` 的 frontend run 已 **success**（11:52Z 完成）。
+- `b3044be9`（head 代码，含阶段耗时/代表 harness/截图用例/文案）：`ZIP Import Durable Runtime` = **success**（13:42Z，覆盖耗时 schema 2 与导入链路）、`Training Input Integrity` = **success**（13:41Z）。
+- `b3044be9` 的 `Frontend Runtime Stabilization` run `47656295241` 自 13:40Z 持续 **queued**（分片未分配），记 `CI_PENDING`；`b20b237f`（按钮文案）与 `a8d4bbcc`（测试截图）仅本地验证，不外推为 CI_PASS。
 - `89ae3a05` 的 `Frontend Runtime Stabilization` run `47654110683` = **success**（13:41Z 完成）——该 SHA 已包含 CLOSE-01～05 全部代码、`9f8a5450` 修复与存储导入迁移，因此前端 CLOSE 代码取得精确 SHA 的 **CI_PASS**。
 - `91e3d9e3`（存储导入迁移，早于修复）：frontend = **failure**，job 日志显示 `tests 1855 / pass 1854 / fail 1`，唯一失败仍是 `training-submit.test.mjs:1187` 的 `performance` vs `stability`，与修复无关的新问题为零。
 - `9f8a5450` 的 run `47653988763` 在 13:40Z 转回 queued，已被 `89ae3a05` 的成功覆盖；不再单独等待。
