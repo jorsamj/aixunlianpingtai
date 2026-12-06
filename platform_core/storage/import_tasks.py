@@ -493,10 +493,22 @@ class StorageImportHandler:
 
         def flush() -> None:
             mark("total_ms")
+            # The historical keys are cumulative checkpoints (milliseconds since
+            # this run started), which read like per-stage durations but are not.
+            # Add explicit per-stage durations derived from the checkpoint order,
+            # so a slow phase is identifiable without doing the subtraction by hand.
+            order = ("resolve_ms", "extract_ms", "publish_ms", "scan_ms")
+            marks = sorted((value, name) for name, value in timings.items() if name in order)
+            previous = 0.0
+            for value, name in marks:
+                timings[name.replace("_ms", "_duration_ms")] = round(max(0.0, value - previous), 2)
+                previous = max(previous, float(value))
+            if marks:
+                timings["phase_total_ms"] = round(previous, 2)
             try:
                 context.artifacts.atomic_write_json(
                     context.task.task_id, "import-timings.json",
-                    {"schema_version": 1, "kind": "server_zip", "stages": dict(timings)},
+                    {"schema_version": 2, "kind": "server_zip", "stages": dict(timings)},
                 )
             except Exception:
                 pass

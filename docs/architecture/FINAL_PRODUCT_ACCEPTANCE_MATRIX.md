@@ -85,7 +85,7 @@
 | CLOSE-01 负样本 Test/评测准入 | any-scope 池身份（成员+内容别名）、Test/评测列表 SQL 排除、role-page/freeze/union/显式校验拒绝、创建拆分拒绝 Val/Test 与非法 Train 来源、评测冻结参考再校验 | picker+split 92、pool/union/payload 62、evaluation bridge 54、training request 4、前端 4 | 软件完成；head CI_PENDING |
 | CLOSE-02 基座一致性 | 外部算法仅 latest effective PT（指针不一致 409 `TRAINING_EXTERNAL_BASE_STALE`）、本地 blocked latest/无合法基座 409 `TRAINING_BASE_NOT_READY`、回退指针仍权威；返回身份=fence 校验身份 | 基座/载荷 31、训练请求 29（1 项已知负载敏感用例单独通过） | 软件完成；head CI_PENDING |
 | CLOSE-03 可配置训练策略 | 正式配置 Owner（JSON+revision+CAS+校验）、GET/PUT `/api/training-presets`（管理员 allowlist、401/403/409/422）、创建页消费模板并冻结 `training_preset_revision`、自动档位支持 balanced/stability、新 Vue 管理页（高级功能→训练策略） | owner 20、API 4、browser 3+5+10、`vue-tsc`/构建通过 | 软件完成；head CI_PENDING |
-| CLOSE-04 ZIP 性能与完整性 | 扫描以实际读取字节为准：Provider 摘要不一致 → `SHA256_MISMATCH` 拒绝；listing 大小与读取不一致拒绝；分块读取逐块检查取消 | 新增 7 项单元测试、ZIP/存储导入回归 18 passed（2 项本地既有失败在未修改代码上同样失败） | 软件完成；代表性 1GB/10k 负载 **NOT_EXECUTED**（AGENTS §10.2 禁止本机大批量生成；需 GitHub-hosted 或授权环境，见 UAT 清单） |
+| CLOSE-04 ZIP 性能与完整性 | 扫描以实际读取字节为准（`SHA256_MISMATCH`/大小不一致拒绝、逐块取消）；阶段耗时新增真实 `*_duration_ms` 与 `phase_total_ms`（历史累计键保留），并提供可执行的 `tests/performance/test_zip_import_representative.py`（`RUN_ZIP_IMPORT_SCALE=1` 显式运行、默认跳过） | 新增 7 项扫描完整性用例；代表性 harness 小规模实跑通过（3 张 1280×720、阶段耗时与入库数断言）；ZIP/存储导入回归 18 passed | 软件完成（含 harness）；代表性 1GB/10k **NOT_EXECUTED**：需 CI/授权环境按文档命令执行 |
 | CLOSE-05 平台自动化与存储入口 | 自动同步/自动发布开关（标签、当前生效、保存后回读、失败回滚）、保存载荷由开关决定；存储源/密钥入口改为 Vue 存储管理路由；其余 Legacy 业务（算法/转换/交付/回滚等）本轮未逐项迁移 | 浏览器新增开关用例 1 项（含失败回滚与 Vue 存储链接），平台对接 2/2 | 部分完成：开关与存储入口软件完成；其余菜单未逐项核验 |
 | CLOSE-06 第8项与视觉/矩阵 | 定向核查 `upload-confirmation.js` 及其容器与渲染门：仅在数据集页挂载并 `renderIfActive`，Vue 训练页无容器、无全局挂载 | 源码路径核查；仍无法复现 | **尚未核实**（需现场路由与截图）；新增训练策略页 1440×900 截图 |
 
