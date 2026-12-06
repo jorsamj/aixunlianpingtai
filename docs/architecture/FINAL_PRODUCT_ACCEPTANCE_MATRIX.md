@@ -16,20 +16,20 @@
 | 1 | 训练可选择负样本 | `training_material_picker_api`（负样本入口）、`training_create_service.resolve_training_split`、`training_splits` Train-only | `native-training.spec.ts`、`test_training_splits.py`、`test_training_request.py::test_pool_negatives_materialize_as_train_only_backgrounds` | 软件完成 |
 | 2 | 负样本选材 UI/UX | `TrainingMaterials.vue`（独立入口、公共/算法池切换、仅 Train 提示、服务端 total、已选数） | `native-training.spec.ts`（union-retry）、`model-evaluation-workspace.spec.ts` | 软件完成 |
 | 3 | 素材库/负样本切页显示不全、刷新频繁 | `PublicNegativePool.vue`（服务端分页、最新意向胜出、失败不伪造空态）、`NegativePool.vue`（服务端 page）、`MaterialLibrary.vue`（越界页钳制） | `public-negative-pool.spec.ts` 4/4、`negative-pool.spec.ts`、`native-materials.spec.ts` | 软件完成 |
-| 4 | 首次训练用母模型、迭代继承上一有效版本 | `resolve_base_admission`（FP-02a） | `test_training_base_admission.py` 6/6、UAT 母模型用例 | 软件完成 |
+| 4 | 首次训练用母模型、迭代继承上一有效版本 | `resolve_base_admission`（FP-02a） | `test_training_base_admission.py` 6/6、`test_training_request.py::test_a_historical_base_version_is_refused_at_creation`（HTTP 409/202，FP-02d）、UAT 母模型用例 | 软件完成 |
 | 5 | 外部算法只能用对应最新有效 PT | 同上（外部分支仅 `effective_base_version`） | 同上 + `test_external_algorithm_platform.py` 既有用例 | 软件完成；外部平台真实同步 `UAT_NOT_VERIFIED` |
 | 6 | 新畅联 PT 作为正式算法版本及训练基座 | `build_training_create_payload`（effective base + `admitted_external_base`）、继承标签展示（FP-02b） | `native-training.spec.ts`、`test_training_base_admission.py` | 软件完成 |
-| 7 | PT 已下载但沙箱无法执行（PT_NOT_READY / SANDBOX_UNAVAILABLE） | `mother_model_assets` 校验状态、训练环境页状态/原因/重新校验、创建页不可用 PT 提示（FP-02c-2） | `native-training-environments.spec.ts` 3/3、`test_mother_model_preinstall.py` | 软件完成；真实沙箱环境 `UAT_NOT_VERIFIED` |
+| 7 | PT 已下载但沙箱无法执行（PT_NOT_READY / SANDBOX_UNAVAILABLE） | `mother_model_assets` 校验状态、训练环境页状态/原因/重新校验、创建页不可用 PT 提示（FP-02c-2，`24c5b2f9`） | `native-training-environments.spec.ts` 3/3、`test_mother_model_preinstall.py` | 软件完成；真实沙箱环境 `UAT_NOT_VERIFIED` |
 | 8 | 不相关训练页面出现上传待确认按钮 | 未在 Vue 训练页复现到该按钮；未做无证据修改 | 无可复现证据 | **尚未核实**（需现场截图/路径） |
 | 9 | 训练环境安装目录为空 | `training_devices._PROBE`（版本、weights/datasets/runs、work、conda、probed_at）+ 环境页展示（FP-03e） | `test_training_resource_contract.py` 37 passed、`native-training-environments.spec.ts` | 软件完成 |
 | 10 | 负样本分类及归属展示不合理 | 公共池分类侧边栏 + 统一管理弹窗（FP-04d）、算法归属标签（FP-04c） | `public-negative-pool.spec.ts` 4/4、`negative-pool.spec.ts` | 软件完成 |
-| 11 | 负样本池仅参与训练、独立入口、历史筛选 | 后端 Train-only + Test/评测拒绝（`e2bcbdf8` 前移至评测队列）、独立入口；历史筛选沿用草稿级 `history_policy` | `test_training_splits.py`、`public-negative-pool`/训练用例 | 部分完成（池内独立历史筛选尚未做） |
+| 11 | 负样本池仅参与训练、独立入口、历史筛选 | 后端 Train-only + Test/评测拒绝（`e2bcbdf8`）、独立入口；历史策略为草稿级唯一来源并在选材器（含池模式）明示（FP-04f） | `test_training_splits.py`、`native-training.spec.ts`、`public-negative-pool` 用例 | 软件完成（策略按设计为草稿级） |
 | 12 | 从正式已验证 PT 继承训练标签 | 后端 `resolve_training_label_contract` 既有；前端继承标签/顺序/冲突展示（FP-02b） | `native-training.spec.ts`、`test_training_label_contract.py` | 软件完成 |
 | 13 | 性能优先在领取/启动前分配；手动不得叠加自动档 | 既有 `training_metrics.plan_host_training_resources` + 客户端档位归一；固定测试 | `test_local_auto_resource_admission.py` 19 passed、`training-defaults.spec.ts` 3/3 | 软件完成；真实多 GPU 调度 `UAT_NOT_VERIFIED` |
 | 14 | 继承上一模型可验证精度与参数 | 后端契约既有；前端参数来源（预设/继承/用户/Worker/未取得） | `native-training.spec.ts` | 软件完成（权重 dtype 仍显示“未取得”） |
 | 15 | 快速/完整/复杂平台预设 | 服务端 `training_presets.py` + `/api/training_options` + 客户端消费（FP-05） | `test_training_presets.py` 2/2、UAT 真实 API 用例、`training-defaults.spec.ts` | 软件完成 |
 | 16 | 多训练服务器、多 OSS/NAS 协同 | 既有 Scheduler/Worker/Agent/存储 Provider；本轮未改 | 既有 CI 工作流 | 未验证（需真实多节点/存储）`UAT_NOT_VERIFIED` |
-| 17 | 平台对接页面杂乱需精简 | 尚未实施（FP-07） | — | 未开始 |
+| 17 | 平台对接页面杂乱需精简 | 四业务区（对接概览与连接 / 同步设置 / 发布配置 / 高级诊断）、同步历史、交互日志、发布对账（FP-07a～e）；自动同步/发布开关按规范保留 Legacy | `native-platform-integration.spec.ts`（四区顺序、日志不泄露请求体、对账总数） | 软件完成（开关迁移待授权；Legacy 等价性 `尚未核实`） |
 | 18 | 新增服务节点后无法连接 | 节点 `agent_url` 新增/编辑/展示 + 基于真实 `node_agent.py` 参数的注册指引（FP-03a/b） | `native-service-nodes.spec.ts`、`service-nodes.spec.ts` | 软件完成；真实节点接入 `UAT_NOT_VERIFIED` |
 | 19 | 约 1GB/1 万张 ZIP 导入超两小时 | 阶段耗时写入 `import-timings.json`（FP-06a）；优化待真实耗时定位 | `test_server_zip_import_worker.py` 6/6 | 部分完成（诊断已具备，性能目标 `UAT_NOT_VERIFIED`） |
 | 20 | 1 万张第 16 轮 mAP50 99.6% 可信度 | 报告“指标可信度提示”（真实样本数/独立 Test/重复调整/核对清单）+ 既有 Val/最佳/独立 Test 分栏 | `training-report-credibility.spec.ts`、`native-training-report.spec.ts` | 软件完成；现场训练产物缺失，根因 `UAT_NOT_VERIFIED` |
@@ -37,13 +37,25 @@
 ## CI 记录（按准确 SHA）
 
 - `402f7217`：`Remote Training Runtime`、`Training Input Integrity`、`External Algorithm Platform` = **success**。
-- `1de14df4`、`4ac23c19`、`1f18d7a7`、`d5032eb7`、`647a5952`：`Frontend Runtime Stabilization` **failure**，唯一根因是评测选材仍走池来源；已在 `e2bcbdf8` 修复（本地真实链路通过）。
-- `83fe8583`：`Frontend Runtime Stabilization` = **success**（2026-12-06T09:49Z 完成）——这是评测选材修复后的首个通过 SHA，证明 FP-01b/FP-01b-FIX 的 Test/评测无池入口契约在 CI 上成立。
-- `d984b89b`（FP-06a）与 `0d56527d`（FP-05）：frontend run 排队/被新推送取代，尚无结论，记为 **CI_PENDING**；不以 queued/in-progress 冒充通过。
+- `1de14df4`、`4ac23c19`、`1f18d7a7`、`d5032eb7`、`647a5952`：`Frontend Runtime Stabilization` **failure**，唯一根因是评测选材仍走池来源；已在 `e2bcbdf8` 修复。
+- `83fe8583`：`Frontend Runtime Stabilization` = **success**（2026-12-06T09:49Z 完成）——评测修复后的首个通过 SHA，证明 FP-01b 的 Test/评测无池入口契约在 CI 成立。
+- `c9b0f0b1`、`0e402495`、`0a2e5a3c`、`43536f8d`、`e858cc25`、`85cdae60`、`e362b971`、`638d42b4`：`Frontend Runtime Stabilization` 自 09:48Z 起持续 **queued**。仓库同时有 66 个 branch 级 in_progress 运行，其他工作流仍在执行，判定为**运行器并发饱和**而非代码失败；全部记 **CI_PENDING**，不写成通过。
+
+## UAT 采集清单（现场授权后才能关闭）
+
+| 需求 | 最小证据 | 当前状态 |
+|---|---|---|
+| 5/6 外部平台真实同步与 PT 基座 | 一次真实同步的 operation_id、同步回执、目标版本 PT 的 sha256 与 `pretrained_security_status=VERIFIED`、以其为基座的训练任务 payload | `UAT_NOT_VERIFIED` |
+| 7 PT 沙箱执行 | 目标环境 `bwrap` 可用性输出、真实 PT 校验回执（成功或 `SANDBOX_UNAVAILABLE` 原文） | `UAT_NOT_VERIFIED` |
+| 16 多节点 / 多 OSS/NAS | 两节点心跳与有效能力、两个存储 Provider 的健康状态、跨节点任务领取与缓存命中记录、任务结束后的资源释放记录 | `UAT_NOT_VERIFIED` |
+| 19 1GB/10k ZIP | 代表性 ZIP 的 `import-timings.json`（resolve/extract/publish/scan/total）、优化前后对照、正确性（成员数/SHA/GT） | `UAT_NOT_VERIFIED` |
+| 20 mAP 99.6% | 该次训练的任务 ID、冻结 input-freeze（成员/SHA/来源组）、results.csv、Val 上限设置、继承模型 ancestry、独立 Test 报告 | `UAT_NOT_VERIFIED`（产物未提供） |
+| 8 上传待确认按钮 | 出现该按钮的页面路由与截图（含 SHA/视口/数据环境） | **尚未核实** |
+| 18 节点接入 | 真实节点 `agent_url` 配置、连接测试输出（网络/心跳/认证分项）与首次心跳时间 | `UAT_NOT_VERIFIED` |
 
 ## 结论
 
-- 软件已完成：1、2、3、4、5、6、7、9、10、12、13、14、15、18、20（20 的现场根因仍待真实产物）。
-- 部分完成：11（池内独立历史筛选）、19（性能优化）、17（平台对接精简）。
+- 软件已完成：1、2、3、4、5、6、7、9、10、11、12、13、14、15、17、18、20（20 的现场根因仍待真实产物）。
+- 部分完成：19（诊断已具备，性能优化待真实耗时）。
 - 未核实：8（无可复现证据）、16（需真实多节点/存储）。
 - 所有真实硬件、生产存储、外部平台写入、真实 1GB/10k 性能与真实 PT 推理均保持 `UAT_NOT_VERIFIED`。
