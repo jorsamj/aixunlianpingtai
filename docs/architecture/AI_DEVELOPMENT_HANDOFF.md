@@ -1,5 +1,19 @@
 # AI 开发接续入口
 
+## 2026-12-06 · FINAL-PRODUCT FP-01～FP-04 连续批次（分支 feature/external-algorithm-publishing）
+
+**远端 HEAD**：`e2bcbdf8`（`402f7217` FP-02a → `1de14df4` FP-02b → `fe23a9d2` FP-03b → `4ac23c19` FP-03c → `1f18d7a7` FP-01c → `d5032eb7` FP-03d → `50c52f47` FP-04a → `8ef6dc42` FP-02c → `15e0cf8d` FP-04b → `647a5952` FP-04c → `e2bcbdf8` 评测队列修复）。VERSION.txt 仍为 `42.24.592`，PR #18 保持 Open Draft，四份保护文档未改。
+
+**已落地（代码 + 本地定向验证）**
+- FP-01：Train-only 池成员贯穿固定 ZIP/fallback/内容去重/freeze/PREPARE；负样本资格统一到 `training_label_tasks.confirmed_negative_ids`（正式 GT + 任务级回执）；真实 create→freeze→TRAINING_PREPARE→YOLO 数据集用例证明公共池与算法池负样本只进 Train 且标签为空；选材 UI 支持公共池↔算法池切换、仅 Train 提示，Test/评测不出现池入口（浏览器断言）。
+- FP-02：创建期基座准入（新算法仅母模型、本地迭代仅正式当前指针、外部算法仅最新有效 PT，缺失/未就绪 409 不降级）；创建页展示继承标签、映射冲突、平台缺失与参数来源；基座被阻断时链接到算法库/训练环境/平台对接三个真实 Owner。
+- FP-03：节点 `agent_url` 新增/编辑/展示；节点页提供基于真实 `node_agent.py` 参数的安装注册指引；训练环境页补齐母模型安装/取消（复用既有 `/base-models/assets/{id}/install`、`/installations/{id}/cancel`）与真实禁用原因；预设/手动资源档位互斥由浏览器用例固定。
+- FP-04（部分）：训练选材显示服务端 total 与已选数量；公共池改为服务端分页契约、最新意向胜出、失败不伪造 0/空态并标注过期；算法池分页以服务端 page 为准并展示算法归属。
+
+**验证边界**：以上均为 `LOCALLY_VERIFIED`（vue-tsc/build + 定向 Playwright 与定向 pytest）；`402f7217` 的 Remote Training Runtime / Training Input Integrity / External Algorithm Platform 三工作流已 `CI_PASS`；其后 SHA 的 Frontend Runtime Stabilization 曾因评测选材仍走池来源失败，已在 `e2bcbdf8` 修复并本地跑通，等待该 SHA 的 CI 结果，不写成已通过。
+
+**未完成**：FP-02c 的逐版本 PT 状态展示与 e2e；FP-04 分类侧边栏/独立管理入口与素材库恢复页钳制；FP-05 服务端训练模板；FP-06 ZIP 分阶段诊断；FP-07 Vue 收尾；FP-08 验收报告。真实 A800/远程 GPU/生产 OSS/NAS 与板端仍为 `UAT_NOT_VERIFIED`。
+
 ## 2026-12-06 · 独立评测 RC-1～RC-5 安全整改（RC-5 余一项）
 
 **分支/SHA**：`feature/external-algorithm-publishing`；RC 起始 `4b072392`，批次提交
