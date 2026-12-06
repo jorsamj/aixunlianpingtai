@@ -194,18 +194,31 @@ class StorageImportHandler:
                     digest.update(chunk)
             payload = b"".join(chunks)
             ensure_active()
-            content_sha256 = str(item.sha256 or "").strip().lower()
-            if len(content_sha256) != 64 or any(
-                character not in "0123456789abcdef" for character in content_sha256
-            ):
-                content_sha256 = digest.hexdigest()
+            actual_sha256 = digest.hexdigest()
+            declared_sha256 = str(item.sha256 or "").strip().lower()
+            if declared_sha256 and declared_sha256 != actual_sha256:
+                # A provider-supplied digest is evidence about some object, not
+                # proof about the bytes just read. Disagreeing content must never
+                # enter the library carrying the wrong identity (dedupe and the
+                # Train-only identity rule both depend on this digest).
+                base.update({
+                    "status": "FAILED",
+                    "error": "SHA256_MISMATCH: 读取内容与来源摘要不一致，已拒绝入库",
+                })
+                return base
+            declared_size = int(item.size_bytes or 0)
+            if declared_size <= 0:
+                raise ValueError("image object is empty")
+            if declared_size != len(payload):
+                # The object changed size between listing and read; do not record
+                # evidence for bytes the listing never described.
+                raise ValueError("object size changed during scan")
+            content_sha256 = actual_sha256
             ensure_active()
             with Image.open(io.BytesIO(payload)) as image:
                 width, height = image.size
                 image.verify()
             ensure_active()
-            if int(item.size_bytes or 0) <= 0:
-                raise ValueError("image object is empty")
             base.update({
                 "content_sha256": content_sha256,
                 "width": int(width),

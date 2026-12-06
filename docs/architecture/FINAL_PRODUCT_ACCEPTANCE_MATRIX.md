@@ -43,7 +43,8 @@
 - `0e402495`（FP-07a 平台对接四区）：run `47636190132` = **success**（10:55Z，6/6 job 通过，含 `P1Z isolated real-entry acceptance`、`browser-navigation ×3`、`frontend`）。
 - `0a2e5a3c`（FP-07b 诊断区迁移）与 `43536f8d`（FP-07c 同步历史）：frontend = **success**（10:58Z）。
 - 视觉证据第 4 张：`service-node-agent-url-1440x900.png`（新增节点弹窗的 Agent 地址与提示，本地目视核验）。
-- `0a2e5a3c` 起（FP-07b～f、FP-02d/e、FP-04g、FP-06b 与文档）：推送过程中多次被后续提交取代或在并发组排队，按纪律不把中间 SHA 写成 CI_PASS；其代码均被后续 head `31a72396` 累积包含，head 的新 run 将一次性验证。此前 `External Algorithm Platform` 的偶发 legacy 断言失败与本批无关（详见上条）。
+- `0a2e5a3c`～`fbba84be`（FP-07b～f、FP-02d/e、FP-04g、FP-06b、文档）：中间 SHA 多次被后续提交取代或在并发组排队，按纪律不写成 CI_PASS；其代码被后续 head 累积包含。`fbba84be` 的 frontend run 已 **success**（11:52Z 完成）。
+- `9a58dfb0` 起（CLOSE-01～04）：新批次已推送，CI run 尚未完成，记 **CI_PENDING**。
 - `External Algorithm Platform` 工作流在 `c9b0f0b1` 失败（legacy `tests/browser/external-algorithm-platform.spec.mjs` 的 source 过滤断言）。该 legacy 用例在 `da319e44`、`d1b2c199` 等**本轮之前**的 SHA 上同样失败过，而 `402f7217` 通过；本地重跑该 spec **6 passed**。判定为**既有的偶发失败**，不是本批代码回归；未在无稳定复现前改动用例。
 
 ## UAT 采集清单（现场授权后才能关闭）
@@ -74,6 +75,15 @@
 - VERSION.txt = `42.24.592`（未变）；四份受保护未跟踪文档 SHA256 全部匹配（`DSH_C2B_HANDOFF_20261121.md`、`P2B_4A_2A_…`、`P2B_4A_2B_LOCAL_CLAIM…`、`P2B_4A_2B_PAYLOAD…`）。
 - 独立评测准入仍关闭：`test_evaluation_selection_bridge` 2 passed、`test_retirement_evaluation_api` 3 passed（409 `MODEL_EVALUATION_ADMISSION_DISABLED` 语义未变）。
 - 未触碰 D12、SQLite 正式 Owner、生产存储/外部写接口与真实硬件。
+
+## FINAL-CLOSE 批次（2026-12-06 第二段）
+
+| 批次 | 实际交付 | 验证 | 状态 |
+|---|---|---|---|
+| CLOSE-01 负样本 Test/评测准入 | any-scope 池身份（成员+内容别名）、Test/评测列表 SQL 排除、role-page/freeze/union/显式校验拒绝、创建拆分拒绝 Val/Test 与非法 Train 来源、评测冻结参考再校验 | picker+split 92、pool/union/payload 62、evaluation bridge 54、training request 4、前端 4 | 软件完成；head CI_PENDING |
+| CLOSE-02 基座一致性 | 外部算法仅 latest effective PT（指针不一致 409 `TRAINING_EXTERNAL_BASE_STALE`）、本地 blocked latest/无合法基座 409 `TRAINING_BASE_NOT_READY`、回退指针仍权威；返回身份=fence 校验身份 | 基座/载荷 31、训练请求 29（1 项已知负载敏感用例单独通过） | 软件完成；head CI_PENDING |
+| CLOSE-03 可配置训练策略 | 正式配置 Owner（JSON+revision+CAS+校验）、GET/PUT `/api/training-presets`（管理员 allowlist、401/403/409/422）、创建页消费模板并冻结 `training_preset_revision`、自动档位支持 balanced/stability、新 Vue 管理页（高级功能→训练策略） | owner 20、API 4、browser 3+5+10、`vue-tsc`/构建通过 | 软件完成；head CI_PENDING |
+| CLOSE-04 ZIP 性能与完整性 | 扫描以实际读取字节为准：Provider 摘要不一致 → `SHA256_MISMATCH` 拒绝；listing 大小与读取不一致拒绝；分块读取逐块检查取消 | 新增 7 项单元测试、ZIP/存储导入回归 18 passed（2 项本地既有失败在未修改代码上同样失败） | 软件完成；代表性 1GB/10k 负载 **NOT_EXECUTED**（AGENTS §10.2 禁止本机大批量生成；需 GitHub-hosted 或授权环境，见 UAT 清单） |
 
 ## 结论
 
