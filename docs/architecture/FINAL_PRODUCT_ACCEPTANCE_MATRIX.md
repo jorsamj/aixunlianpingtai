@@ -66,6 +66,7 @@
 - `model-evaluation-real-backend.spec.ts`：单独运行 **9.5s 通过**（真实隔离后端全链路）；在 13 个 spec 合并的负载下曾失败一次，属负载敏感，不作为代码回归结论。该 spec 在 `83fe8583` 的完整 CI 浏览器套件中已通过。
 - 共享模块兼容性（legacy）：`training-create-first-open`、`training-submit-lifecycle`、`training-workspace` 三个 legacy 浏览器 spec 共 **47 passed**，说明 `training-draft.js`/`training-submit.js` 的新增导出未破坏旧训练页。
 - 追加受影响面：`native-external-migration`、`native-training-actions`、`native-material-selection`、`core-productization`、`native-changlian-details` 共 **11 passed**；`test_model_configs.py`（含 `/api/training_options` 契约）**27 passed**。
+- Legacy 业务面复核：`material-library-flow`、`external-training-observer` 共 **5 passed**（素材库与外部训练观察入口在旧壳仍可用）。
 - 视觉证据：浏览器 spec 现固定输出 1440×900 全页截图到 `test-results/vue-catalog/`，随 frontend workflow artifact 上传：`platform-integration-zones-1440x900.png`（四区+同步历史+PT 下载+交互日志+发布对账）、`training-environment-probe-1440x900.png`（真实探测目录）、`training-picker-selected-review-1440x900.png`（已选清单）。平台对接截图已在本地目视核验分组与排版。
 
 ## 红线复核（本轮实跑）
