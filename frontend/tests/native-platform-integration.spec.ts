@@ -24,6 +24,12 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(headings).toHaveText(['对接概览与连接','同步设置','发布配置','高级诊断']);
  // Advanced technical material stays available but is grouped under diagnostics.
  const diagnostics=page.locator('h2.platform-group').nth(3).locator('xpath=following-sibling::*[1]');
- await expect(diagnostics).toHaveAttribute('aria-label','平台接口路径配置');
+ await expect(diagnostics).toHaveAttribute('aria-label','平台联调诊断');
+ await expect(diagnostics.getByRole('button',{name:'测试已保存连接',exact:true})).toBeVisible();
+ await expect(diagnostics.getByRole('button',{name:'读取联调诊断',exact:true})).toBeVisible();
+ // Connection tests/diagnostics live in 高级诊断, not in the sync business flow.
+ await expect(page.locator('[aria-label="平台测试与同步"]').getByRole('button',{name:'测试已保存连接'})).toHaveCount(0);
+ const endpoints=page.locator('[aria-label="平台接口路径配置"]');
+ await expect(endpoints).toBeAttached();
  await expect(page.getByRole('heading',{name:'平台接口路径',exact:true})).toBeVisible();
 });

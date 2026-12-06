@@ -374,8 +374,6 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   <h2 class="platform-group">同步设置</h2>
   <section class="version-panel" aria-label="平台测试与同步">
    <header><h2>平台测试与同步</h2><div>
-    <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='test'" @click="runPlatformAction('test')">测试已保存连接</el-button>
-    <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='diagnostics'" @click="runPlatformAction('diagnostics')">读取联调诊断</el-button>
     <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'" @click="runPlatformAction('sync')">同步当前项目</el-button>
     <el-button :loading="reads.busy.sync" @click="readSync">核对同步状态</el-button>
    </div></header>
@@ -416,6 +414,13 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </template>
   </section>
   <h2 class="platform-group">高级诊断</h2>
+  <section class="version-panel" aria-label="平台联调诊断">
+   <header><div><h2>联调诊断</h2><h3>连接测试与联调诊断只读取已保存配置，不会隐式触发同步或发布</h3></div><div>
+    <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='test'" @click="runPlatformAction('test')">测试已保存连接</el-button>
+    <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='diagnostics'" @click="runPlatformAction('diagnostics')">读取联调诊断</el-button>
+   </div></header>
+   <p class="platform-note">诊断结果按真实返回展示；未知或失败不会被写成成功。接口路径为后端权威只读快照。</p>
+  </section>
   <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台接口路径配置">
    <header><div><h2>平台接口路径</h2><h3>高级：后端权威路径只读展示，保存时原样回传</h3></div></header>
    <details>
