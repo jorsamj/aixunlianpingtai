@@ -17,6 +17,17 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
   if(path==='/api/v64/external-publish/config')return route.fulfill({json:{ok:true,config:{
    revision:1,mapping_diagnostics:{},storage_sources:[],targets:{},
   }}});
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs/summary')return route.fulfill({json:{ok:true,summary:{
+   hours:24,total:3,success:2,failed:1,unknown:0,avg_duration_ms:42,
+  }}});
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs')return route.fulfill({json:{ok:true,items:[
+   {log_id:'log-1',operation:'weight_create',stage:'request',status:'FAILED',method:'POST',
+    endpoint:'https://external.invalid/api/weights',http_status:502,duration_ms:70,
+    error_code:'EXTERNAL_UPSTREAM_FAILED',error_message:'上游返回 502',
+    request:{access_secret:'super-secret-value'},response:{}}, 
+   {log_id:'log-2',operation:'sync',stage:'response',status:'SUCCESS',method:'GET',
+    endpoint:'https://external.invalid/api/sync',http_status:200,duration_ms:14,request:{},response:{}},
+  ]}});
   if(path==='/api/v63/external-algorithm-platform/sync-history')return route.fulfill({json:{ok:true,items:[
    {operation_id:'sync-1',project_id:'p',status:'success',sync_type:'manual',current_phase:'completed',
     processed_products:3,total_products:3,finished_at:'2026-12-06T01:00:00Z'},
@@ -29,10 +40,18 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  const headings=page.locator('h2.platform-group');
  await expect(headings).toHaveText(['对接概览与连接','同步设置','发布配置','高级诊断']);
  // Advanced technical material stays available but is grouped under diagnostics.
- const diagnostics=page.locator('h2.platform-group').nth(3).locator('xpath=following-sibling::*[1]');
+ const diagnosticsZone=page.locator('h2.platform-group').nth(3);
+ const logs=diagnosticsZone.locator('xpath=following-sibling::*[1]');
+ await expect(logs).toHaveAttribute('aria-label','平台交互日志');
+ const diagnostics=diagnosticsZone.locator('xpath=following-sibling::*[2]');
  await expect(diagnostics).toHaveAttribute('aria-label','平台联调诊断');
  await expect(diagnostics.getByRole('button',{name:'测试已保存连接',exact:true})).toBeVisible();
  await expect(diagnostics.getByRole('button',{name:'读取联调诊断',exact:true})).toBeVisible();
+ // Real interaction-log metadata is shown; request/response bodies never are.
+ await expect(logs).toContainText('最近 24 小时：共 3 次');
+ await expect(logs).toContainText('weight_create');
+ await expect(logs).toContainText('EXTERNAL_UPSTREAM_FAILED');
+ await expect(page.getByText('super-secret-value')).toHaveCount(0);
  // Connection tests/diagnostics live in 高级诊断, not in the sync business flow.
  await expect(page.locator('[aria-label="平台测试与同步"]').getByRole('button',{name:'测试已保存连接'})).toHaveCount(0);
  const endpoints=page.locator('[aria-label="平台接口路径配置"]');

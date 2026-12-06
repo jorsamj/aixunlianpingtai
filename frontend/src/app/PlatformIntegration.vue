@@ -72,6 +72,24 @@ function readSyncHistory(){
    return value.items.filter(row=>row&&typeof row==='object');
   }),value=>{syncHistory.value=value});
 }
+// Interaction logs are metadata only: request/response bodies are never rendered
+// here, so a credential that leaked into an audit body cannot be echoed by the UI.
+const interactionLogs=ref<Record<string, unknown>[]>([]),interactionSummary=ref<{hours:number;total:number;success:number;failed:number;unknown:number;avg_duration_ms:number}|null>(null);
+const interactionStatus=ref('');
+function readInteractionLogs(){
+ void reads.run('logSummary',signal=>request<{ok:boolean;summary?:typeof interactionSummary.value}>(
+  platformRoot+'/interaction-logs/summary?hours=24',{signal}).then(value=>{
+   if(value.ok!==true||!value.summary)throw new Error('交互日志汇总不可用');
+   return value.summary;
+  }),value=>{interactionSummary.value=value});
+ const query=new URLSearchParams({limit:'30'});
+ if(interactionStatus.value)query.set('status',interactionStatus.value);
+ void reads.run('logs',signal=>request<{ok:boolean;items?:Record<string, unknown>[]}>(
+  platformRoot+'/interaction-logs?'+query,{signal}).then(value=>{
+   if(value.ok!==true||!Array.isArray(value.items))throw new Error('交互日志响应格式无效');
+   return value.items.filter(row=>row&&typeof row==='object');
+  }),value=>{interactionLogs.value=value});
+}
 async function runPlatformAction(action:'test'|'diagnostics'|'sync'){
  if(!savedConnectionReady.value||editing.value||saving.value||runningAction.value||!actor)return;
  if(action==='sync'&&(syncActive.value||syncPending.value!==null||!window.confirm('从新畅联同步当前项目主数据？')))return;
@@ -220,6 +238,7 @@ async function saveMappingEdit(){
 function load(){loadPlatform();loadPublish()}
 load();
 void readSyncHistory();
+void readInteractionLogs();
 function startEdit(){editing.value=true;writeError.value='';notice.value='';resetForm()}
 function cancelEdit(){editing.value=false;writeError.value='';notice.value='';resetForm()}
 async function save(){
@@ -437,6 +456,26 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </template>
   </section>
   <h2 class="platform-group">高级诊断</h2>
+  <section class="version-panel" aria-label="平台交互日志">
+   <header><div><h2>交互日志</h2><h3>最近 24 小时外部调用；仅展示元数据，不展示请求/响应体</h3></div><div>
+    <el-select v-model="interactionStatus" class="log-status" size="small" aria-label="日志状态" @change="readInteractionLogs">
+     <el-option value="" label="全部状态"/><el-option value="SUCCESS" label="成功"/><el-option value="FAILED" label="失败"/><el-option value="UNKNOWN" label="未知"/>
+    </el-select>
+    <el-button size="small" :loading="reads.busy.logs" @click="readInteractionLogs">刷新日志</el-button>
+   </div></header>
+   <p v-if="interactionSummary" class="platform-note">最近 24 小时：共 {{interactionSummary.total}} 次 · 成功 {{interactionSummary.success}} · 失败 {{interactionSummary.failed}} · 未知 {{interactionSummary.unknown}} · 平均 {{interactionSummary.avg_duration_ms}} ms</p>
+   <el-alert v-if="reads.errors.logs||reads.errors.logSummary" :title="reads.errors.logs||reads.errors.logSummary" type="warning" :closable="false"/>
+   <el-table v-if="interactionLogs.length" :data="interactionLogs" row-key="log_id" size="small" max-height="300">
+    <el-table-column label="时间" min-width="170"><template #default="{row}">{{row.created_at||'未提供'}}</template></el-table-column>
+    <el-table-column label="操作" min-width="150"><template #default="{row}">{{row.operation||'未提供'}}<small v-if="row.stage"> · {{row.stage}}</small></template></el-table-column>
+    <el-table-column label="请求" min-width="220"><template #default="{row}">{{row.method||''}} {{row.endpoint||'未提供'}}</template></el-table-column>
+    <el-table-column label="HTTP" width="80"><template #default="{row}">{{row.http_status??'—'}}</template></el-table-column>
+    <el-table-column label="状态" width="90"><template #default="{row}"><el-tag :type="row.status==='SUCCESS'?'success':row.status==='FAILED'?'danger':'warning'" effect="plain" size="small">{{row.status||'未知'}}</el-tag></template></el-table-column>
+    <el-table-column label="耗时" width="90"><template #default="{row}">{{row.duration_ms??'—'}} ms</template></el-table-column>
+    <el-table-column label="错误" min-width="220"><template #default="{row}">{{safe(row.error_code)||safe(row.error_message)||'—'}}</template></el-table-column>
+   </el-table>
+   <p v-else-if="!reads.busy.logs&&!reads.errors.logs" class="platform-note">当前筛选下没有交互日志。</p>
+  </section>
   <section class="version-panel" aria-label="平台联调诊断">
    <header><div><h2>联调诊断</h2><h3>连接测试与联调诊断只读取已保存配置，不会隐式触发同步或发布</h3></div><div>
     <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='test'" @click="runPlatformAction('test')">测试已保存连接</el-button>
@@ -472,6 +511,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   border-radius: 8px;
   min-width: 0;
 }
+.log-status { width: 140px; }
 .platform-status dt {
   font-size: 12px;
   color: var(--workspace-subtle, #686872);
