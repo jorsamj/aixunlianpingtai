@@ -1307,6 +1307,7 @@ def resolve_training_selection(
             "请先完成至少一部分人工标注或 AI 标注审核确认"
         )
 
+    effective_train_set = set(effective_train)
     effective_split = SplitRequest(
         mode=split_request.mode,
         train_image_ids=tuple(effective_train),
@@ -1314,6 +1315,13 @@ def resolve_training_selection(
         experiment_percent=split_request.experiment_percent,
         validation_percent=split_request.validation_percent,
         validation_image_ids=split_request.validation_image_ids,
+        # Train-only pool negatives keep their identity through the effective
+        # selection: losing it here would let the freeze/dataset materialize them
+        # as ordinary rows and would break the frozen submit/execute contract.
+        train_only_image_ids=tuple(
+            image_id for image_id in split_request.train_only_image_ids
+            if image_id in effective_train_set
+        ),
     )
     effective_ids = set(effective_split.image_ids)
     effective_images = tuple(
@@ -2196,8 +2204,15 @@ def resolve_training_input_freeze(
         expected_split['validation_image_ids'] = list(split_request.validation_image_ids)
         if not value.get('zip_source_proof'):
             raise ValueError('固定 ZIP 划分缺少冻结来源证明')
-    if dict(value.get("split") or {}) != expected_split:
-        raise ValueError("training payload no longer matches its frozen input selection")
+    frozen_split = dict(value.get("split") or {})
+    if frozen_split != expected_split:
+        differing = sorted(
+            key for key in set(frozen_split) | set(expected_split)
+            if frozen_split.get(key) != expected_split.get(key)
+        )
+        raise ValueError(
+            "training payload no longer matches its frozen input selection: "
+            + ", ".join(differing[:8]))
     images = [dict(row) for row in (value.get("images") or []) if isinstance(row, Mapping)]
     expected_ids = tuple(dict.fromkeys(
         str(item).strip()

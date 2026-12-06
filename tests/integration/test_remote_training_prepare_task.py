@@ -1366,7 +1366,8 @@ def test_fixed_zip_references_prepare_and_materialize_exact_three_roles(tmp_path
             app_module._explicit_training_split(app_module.TrainReq.model_validate({**payload, **refs.json(), **bad}), pid)
     split = app_module._explicit_training_split(request, pid)
     payload.update(refs.json(), train_image_ids=list(split.train_image_ids),
-                   validation_image_ids=list(split.validation_image_ids), test_image_ids=list(split.test_image_ids))
+                   validation_image_ids=list(split.validation_image_ids), test_image_ids=list(split.test_image_ids),
+                   train_only_image_ids=list(split.train_only_image_ids))
     context = SimpleNamespace(artifacts=artifacts, repository=repo, run_owned=lambda run: run())
     updated = RemoteTrainingPrepareHandler(data)._freeze_request_contract(context, repo.get(task_id), payload)
     frozen = artifacts.read_json(task_id, updated['input_freeze_ref'])
@@ -1374,6 +1375,12 @@ def test_fixed_zip_references_prepare_and_materialize_exact_three_roles(tmp_path
     rows, _, manifest, snapshot = resolve_training_input_freeze(frozen, split, seed=0)
     expected = {'train':('image-0','image-1'), 'validation':('image-2',), 'test':('image-3',)}
     assert manifest.ids == expected
+    # Every actual member appears exactly once and the counts/total are exact:
+    # the fixed Train already carried its pool negative, so no append may duplicate it.
+    for role_ids in manifest.ids.values():
+        assert len(role_ids) == len(set(role_ids))
+    assert manifest.counts == {'train': 2, 'validation': 1, 'test': 1, 'total': 4}
+    assert manifest.requested['train_only_image_ids'] == ['image-1']
     assert build_split_manifest(rows, split, seed=456).ids == expected
     with pytest.raises(ValueError, match='HISTORY_EXPOSURE'):
         build_split_manifest(rows, split, seed=0, forbidden_test_image_ids=('image-3',))

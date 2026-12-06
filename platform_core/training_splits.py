@@ -313,7 +313,15 @@ def assert_training_duplicate_safety(rows, train_image_ids, test_image_ids=()) -
 def _deduplicate_selected(
     rows: Sequence[Mapping[str, Any]],
     request: SplitRequest,
-) -> tuple[list[Mapping[str, Any]], tuple[str, ...], dict[str, tuple[str, ...]]]:
+) -> tuple[list[Mapping[str, Any]], tuple[str, ...],
+           dict[str, tuple[str, ...]], dict[str, str]]:
+    """Collapse identical-content selections onto one canonical member.
+
+    The returned ``canonical_of`` maps every dropped duplicate id to the member
+    that actually represents its content/relation component, so a caller can keep
+    role constraints (Train-only pool negatives) attached to the surviving id
+    instead of losing them with the dropped one.
+    """
     assert_training_duplicate_safety(rows, request.train_image_ids, request.test_image_ids)
     by_hash: dict[str, list[Mapping[str, Any]]] = {}
     without_hash: list[Mapping[str, Any]] = []
@@ -327,6 +335,7 @@ def _deduplicate_selected(
     canonical_rows: list[Mapping[str, Any]] = list(without_hash)
     excluded: list[str] = []
     duplicate_groups: dict[str, tuple[str, ...]] = {}
+    canonical_of: dict[str, str] = {}
     request_order = {
         image_id: index
         for index, image_id in enumerate((*request.train_image_ids, *request.test_image_ids))
@@ -350,11 +359,14 @@ def _deduplicate_selected(
         # and any cross-role SHA; only equivalent same-role samples reach here.
         canonical_rows.append(ordered[0])
         excluded.extend(ids[1:])
+        canonical_id = ids[0]
+        canonical_of.update({image_id: canonical_id for image_id in ids[1:]})
 
     canonical_rows.sort(
         key=lambda row: request_order.get(str(row.get("id") or ""), 10**12)
     )
-    return canonical_rows, tuple(sorted(excluded)), dict(sorted(duplicate_groups.items()))
+    return (canonical_rows, tuple(sorted(excluded)),
+            dict(sorted(duplicate_groups.items())), dict(sorted(canonical_of.items())))
 
 
 def _component_keys(
@@ -808,6 +820,7 @@ def _recover_feasible_grouped_holdouts(
     validation_percent: float,
     seed: int,
     forbidden_test_components: set[str],
+    train_only_components: Sequence[str] = (),
 ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
     """Find legal holdout anchors before attempting to fill requested quotas.
 
@@ -820,8 +833,14 @@ def _recover_feasible_grouped_holdouts(
 
     Preserve one confirmed-empty group in Train when negatives exist. Never
     relax known historical exposure, linked-source isolation or positive GT.
+
+    ``train_only_components`` are permanent Train residents (negative-pool
+    members and their content/source siblings). They are never candidates for
+    Val or Test, and the requested percentages are computed on the ordinary
+    material scope only, exactly like the normal selector path.
     """
     negative_label = "\x00confirmed_empty"
+    pinned_train = {str(key) for key in train_only_components}
     grouped: dict[str, list[Mapping[str, Any]]] = {}
     group_labels: dict[str, set[str]] = {}
     for row in rows:
@@ -838,7 +857,7 @@ def _recover_feasible_grouped_holdouts(
     for key, labels in group_labels.items():
         for label in labels:
             label_groups.setdefault(label, []).append(key)
-    keep_train: set[str] = set()
+    keep_train: set[str] = set(pinned_train)
     pair_conflicts: dict[str, set[str]] = {}
     for owners in label_groups.values():
         if len(owners) == 1:
@@ -854,8 +873,11 @@ def _recover_feasible_grouped_holdouts(
     sizes = {key: len(grouped[key]) for key in keys}
     candidate_val = [key for key in keys if key not in keep_train]
     candidate_test = [key for key in candidate_val if key not in forbidden_test_components]
-    desired_test = max(1, round(len(rows) * float(test_percent) / 100))
-    desired_val = max(1, round(len(rows) * float(validation_percent) / 100))
+    ordinary_total = sum(
+        size for key, size in sizes.items() if key not in pinned_train
+    )
+    desired_test = max(1, round(ordinary_total * float(test_percent) / 100))
+    desired_val = max(1, round(ordinary_total * float(validation_percent) / 100))
     candidate_test.sort(key=lambda key: (abs(sizes[key] - desired_test), sizes[key], rank[key]))
     candidate_val.sort(key=lambda key: (abs(sizes[key] - desired_val), sizes[key], rank[key]))
 
@@ -881,7 +903,7 @@ def _recover_feasible_grouped_holdouts(
     # Filling is best-effort; retaining valid Train coverage is more important
     # than achieving an exact percentage with indivisible camera/video groups.
     for role in ("test", "validation"):
-        options = [key for key in keys if key in remaining and
+        options = [key for key in keys if key in remaining and key not in pinned_train and
                    (role != "test" or key not in forbidden_test_components)]
         options.sort(key=lambda key: (sizes[key], rank[key]))
         for key in options:
@@ -899,6 +921,8 @@ def _recover_feasible_grouped_holdouts(
 
     if not remaining or any(not count for count in remaining_support.values()):
         raise RuntimeError("grouped holdout recovery violated Train coverage")
+    if pinned_train & (role_keys["test"] | role_keys["validation"]):
+        raise RuntimeError("grouped holdout recovery moved a Train-only component")
     train_rows = [row for row in rows if component_keys[str(row.get("id") or "")] in remaining]
     validation_rows = [row for row in rows if component_keys[str(row.get("id") or "")] in role_keys["validation"]]
     test_rows = [row for row in rows if component_keys[str(row.get("id") or "")] in role_keys["test"]]
@@ -957,8 +981,10 @@ def build_split_manifest(
         if any(not value for value in hashes) or len(set(hashes)) != len(hashes):
             raise ValueError('固定划分存在重复内容或缺少 SHA256，不能自动去重')
         canonical_rows, excluded_duplicate_ids, duplicate_groups = selected_rows, (), {}
+        dedup_canonical: dict[str, str] = {}
     else:
-        canonical_rows, excluded_duplicate_ids, duplicate_groups = _deduplicate_selected(selected_rows, request)
+        (canonical_rows, excluded_duplicate_ids, duplicate_groups,
+         dedup_canonical) = _deduplicate_selected(selected_rows, request)
     canonical_by_id = {str(row.get("id")): row for row in canonical_rows}
     train_pool = [
         canonical_by_id[image_id]
@@ -968,7 +994,15 @@ def build_split_manifest(
     # Negative-pool members are admitted as Train-only: they carry pool negative
     # qualification instead of a per-image formal GT, and they may never be drawn
     # into Val/Test. The percentage plan applies to the ordinary remainder.
-    train_only_ids = set(request.train_only_image_ids)
+    #
+    # Content de-duplication must never launder that identity: when the pool member
+    # is dropped in favour of an identical ordinary member, the surviving canonical
+    # id inherits the Train-only constraint (identical content + relation component).
+    canonical_ids = set(canonical_by_id)
+    train_only_ids = {
+        dedup_canonical.get(image_id, image_id)
+        for image_id in request.train_only_image_ids
+    } & canonical_ids
     train_only_rows = [row for row in train_pool if str(row.get("id")) in train_only_ids]
     split_pool = [row for row in train_pool if str(row.get("id")) not in train_only_ids]
     independent_test_rows = [
@@ -988,7 +1022,9 @@ def build_split_manifest(
             f"{', '.join(invalid_annotation_ids[:5])}"
         )
 
-    component_keys = _component_keys(canonical_rows)
+    # Components are resolved over the full selected set (before de-duplication)
+    # so a dropped duplicate still contributes its real content/source relations.
+    component_keys = _component_keys(selected_rows)
     train_only_components = {
         component_keys[image_id] for image_id in train_only_ids if image_id in component_keys
     }
@@ -1084,6 +1120,7 @@ def build_split_manifest(
                         validation_percent=float(request.validation_percent),
                         seed=test_seed,
                         forbidden_test_components=set(history_test_components) | train_only_components,
+                        train_only_components=sorted(train_only_components),
                     )
                     # The initial greedy training reservation may have chosen
                     # the only Test-eligible group; recompute it from the final
@@ -1105,8 +1142,13 @@ def build_split_manifest(
 
     if train_only_rows:
         # Pool negatives always belong to Train; they are never candidates for the
-        # random Val/Test draw above.
-        train_rows = [*train_only_rows, *train_rows]
+        # random Val/Test draw above. A fixed-ZIP Train already contains its own
+        # negatives, so append only members that are not present yet: every actual
+        # member appears exactly once and the user's fixed role assignment is kept.
+        present_ids = {str(row.get("id")) for row in train_rows}
+        train_rows = [*train_rows,
+                      *(row for row in train_only_rows
+                        if str(row.get("id")) not in present_ids)]
     roles = {"train": train_rows, "validation": validation_rows, "test": test_rows}
     for role, rows in roles.items():
         if not rows:
@@ -1116,9 +1158,18 @@ def build_split_manifest(
         if pending:
             raise ValueError(f"{role} 集包含未处理素材: {', '.join(pending[:5])}")
     _assert_no_leakage(roles)
+    leaked_train_only = sorted(
+        {str(row.get("id")) for rows in (validation_rows, test_rows) for row in rows}
+        & train_only_ids
+    )
+    if leaked_train_only:
+        raise ValueError(
+            "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能进入验证或试验集: "
+            + ", ".join(leaked_train_only[:5])
+        )
 
     ids = {
-        role: tuple(sorted(str(row.get("id")) for row in rows))
+        role: tuple(sorted({str(row.get("id")) for row in rows}))
         for role, rows in roles.items()
     }
     total = sum(len(value) for value in ids.values())

@@ -1117,6 +1117,49 @@ def training_material_role(row: Mapping[str, Any], contract: Mapping[str, Any]) 
     return {"role": "positive" if positive else "confirmed_negative", "scope_issue": None}
 
 
+def confirmed_negative_ids(
+    repository: Any,
+    annotations: Any,
+    image_ids: Sequence[str],
+    contract: Mapping[str, Any],
+) -> set[str]:
+    """Return the ids whose formal GT is a confirmed negative for this task.
+
+    This is the single negative-qualification truth for the picker, creation,
+    freeze and prepare paths. Membership in either negative pool is never enough
+    on its own: an unannotated, pending-review, unconfirmed or target-bearing
+    material cannot stand in as a formal negative sample. A legal zero-target
+    confirmation is honoured through ``training_material_role`` exactly as the
+    picker does, including task-level confirmation receipts for this contract.
+    """
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or "").strip()]
+    if ids:
+        # Freeze/union payloads do not always carry the material ids in the keys
+        # the label contract inspects, so load the task-local confirmations for
+        # exactly this batch before classifying the roles.
+        receipts = annotations.task_negative_receipts(task_negative_context(contract), ids)
+        known = {str(item.get("receipt_id")) for item in contract.get("task_negative_confirmations") or []}
+        extra = [item for item in receipts or [] if str(item.get("receipt_id")) not in known]
+        if extra:
+            contract = {**contract, "task_negative_confirmations": [
+                *(contract.get("task_negative_confirmations") or []), *extra]}
+    confirmed = set()
+    for offset in range(0, len(ids), 500):
+        rows = repository.get_many(ids[offset:offset + 500])
+        truth = annotations.get_many([row["id"] for row in rows])
+        for row in rows:
+            annotation = truth.get(row["id"], {})
+            candidate = {**row, "annotation_state": annotation.get("annotation_state", "unannotated"),
+                         "boxes": annotation.get("boxes") or [],
+                         "annotation_scope": annotation.get("annotation_scope") or [],
+                         "annotation_version": int(annotation.get("version") or 0),
+                         "annotation_hash": str(annotation.get("content_digest") or ""),
+                         "annotation_source_content_sha256": str(annotation.get("source_content_sha256") or "")}
+            if training_material_role(candidate, contract)["role"] == "confirmed_negative":
+                confirmed.add(str(row["id"]))
+    return confirmed
+
+
 def project_training_rows(
     rows: Sequence[Mapping[str, Any]],
     contract: Mapping[str, Any],

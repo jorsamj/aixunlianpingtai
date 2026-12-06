@@ -435,7 +435,10 @@ def resolve_training_split(
             if pool_ids and dependencies.negative_qualified_ids is not None:
                 qualified = {str(value) for value in (dependencies.negative_qualified_ids(
                     project_id, str(getattr(payload, "algorithm_asset_id", "") or ""),
-                    tuple(sorted(pool_ids))) or ()) if str(value or "").strip()}
+                    tuple(sorted(pool_ids)),
+                    tuple(str(value) for value in (getattr(payload, "train_labels", None) or ())
+                          if str(value or "").strip())) or ())
+                    if str(value or "").strip()}
                 unqualified = sorted(pool_ids - qualified)
                 if unqualified:
                     raise ValueError(
@@ -475,7 +478,8 @@ def resolve_training_split(
         try:
             resolved_pool = dependencies.negative_pool_ids(
                 project_id, algorithm_id,
-                tuple(str(value) for value in (*payload.train_image_ids, *payload.test_image_ids)))
+                tuple(str(value) for value in (
+                    *(payload.train_image_ids or ()), *(payload.test_image_ids or ()))))
         except (OSError, ValueError) as error:
             raise ValueError("负样本池资格读取失败，不能继续创建训练") from error
         pool_ids = {str(value) for value in (resolved_pool or ()) if str(value or "").strip()}
@@ -489,7 +493,10 @@ def resolve_training_split(
             + ", ".join(eval_conflicts[:5]))
     if pool_ids and dependencies.negative_qualified_ids is not None:
         qualified = {str(value) for value in (dependencies.negative_qualified_ids(
-            project_id, algorithm_id, tuple(sorted(pool_ids))) or ()) if str(value or "").strip()}
+            project_id, algorithm_id, tuple(sorted(pool_ids)),
+            tuple(str(value) for value in (getattr(payload, "train_labels", None) or ())
+                  if str(value or "").strip())) or ())
+            if str(value or "").strip()}
         unqualified = sorted(pool_ids - qualified)
         if unqualified:
             # Pool membership alone never exempts a material from the formal negative
@@ -517,4 +524,6 @@ class TrainingSplitDependencies:
     # owner stays the only authority; the split only consumes its answer.
     negative_pool_ids: Callable[[str, str, Sequence[str]], Any] | None = None
     # Membership is not qualification: the formal negative GT check stays mandatory.
-    negative_qualified_ids: Callable[[str, str, Sequence[str]], Any] | None = None
+    # The task label scope is passed through so the answer is the same one the
+    # picker/creation/freeze path computes from the real training label contract.
+    negative_qualified_ids: Callable[[str, str, Sequence[str], Sequence[str]], Any] | None = None

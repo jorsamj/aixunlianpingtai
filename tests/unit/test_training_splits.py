@@ -543,3 +543,63 @@ def test_fixed_zip_train_may_contain_a_formal_pool_negative():
     assert 'pool-0' not in manifest.ids['validation'] + manifest.ids['test']
     # A pool member placed in Val/Test is refused by the creation gate, which owns
     # the independent membership query; the fixed manifest itself never moves it.
+    # The fixed Train already carried the negative, so it must appear exactly once.
+    assert manifest.ids['train'] == ('pool-0', 'pos-0')
+    for role_ids in manifest.ids.values():
+        assert len(role_ids) == len(set(role_ids))
+    assert manifest.counts == {'train': 2, 'validation': 1, 'test': 1, 'total': 4}
+
+
+def test_grouped_holdout_recovery_keeps_a_train_only_component_in_train():
+    """The real recovery fallback must honour permanent Train residents."""
+    from platform_core.training_splits import (
+        _component_keys, _recover_feasible_grouped_holdouts,
+    )
+
+    rows = [image(f'pos-{index}', 'source', f'sha-{index}', f'g-{index}')
+            for index in range(4)]
+    # The pool negative shares a source component with one ordinary sibling.
+    sibling = image('sibling', 'source', 'sha-sibling', 'g-pool')
+    pool = image('pool', 'source', 'sha-pool', 'g-pool')
+    pool.update(annotation_state='confirmed_empty', annotated=False, boxes=[])
+    rows.extend([sibling, pool])
+    keys = _component_keys(rows)
+    train_only = {keys['pool']}
+
+    train, validation, test = _recover_feasible_grouped_holdouts(
+        rows, keys, test_percent=25, validation_percent=25, seed=3,
+        forbidden_test_components=set(), train_only_components=train_only,
+    )
+    train_ids = {row['id'] for row in train}
+    holdout_ids = {row['id'] for row in (*validation, *test)}
+    assert {'pool', 'sibling'} <= train_ids
+    assert not {'pool', 'sibling'} & holdout_ids
+    # Percentages are computed on the ordinary scope (4 rows), not on the pinned one.
+    assert len(validation) == 1 and len(test) == 1
+
+
+def test_deduplicated_pool_content_keeps_train_only_on_the_surviving_identity():
+    """A dropped duplicate must never launder the Train-only pool constraint."""
+    rows = [image(f'ordinary-{index}', 'source', f'ordinary-sha-{index}',
+                  f'ordinary-group-{index}') for index in range(6)]
+    shared_sha = 'shared-content-sha'
+    ordinary_dup = image('ordinary-dup', 'source', shared_sha, 'dup-group')
+    pool_dup = image('pool-dup', 'source', shared_sha, 'dup-group')
+    # De-duplication only merges rows whose original GT is identical. The survivor
+    # is the ordinary id (it is requested first) and it inherits the pool member's
+    # Train-only constraint, so the shared content can never reach Val/Test.
+    rows.extend([ordinary_dup, pool_dup])
+    request = SplitRequest(
+        SplitMode.RANDOM_TEST_FROM_TRAINING_POOL,
+        tuple(row['id'] for row in rows), experiment_percent=20,
+        validation_percent=20, train_only_image_ids=('pool-dup',))
+    for seed in range(10):
+        manifest = build_split_manifest(
+            rows, request, seed=seed, split_strategy='multilabel_grouped_v2',
+            required_train_labels=('fire',))
+        assert 'pool-dup' not in manifest.ids['validation'] + manifest.ids['test']
+        assert 'pool-dup' not in manifest.ids['train']
+        assert 'ordinary-dup' in manifest.ids['train'], manifest.ids
+        assert manifest.counts['total'] == 7
+        for role_ids in manifest.ids.values():
+            assert len(role_ids) == len(set(role_ids))

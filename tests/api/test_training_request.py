@@ -2633,7 +2633,8 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     )
     assert scheduler.run_once() is True
     prepare_task = repository.get(prepare_id)
-    assert prepare_task is not None and prepare_task.status.value == 'SUCCEEDED'
+    assert prepare_task is not None and prepare_task.status.value == 'SUCCEEDED', (
+        prepare_task.error if prepare_task is not None else None)
     parent = repository.get(parent_id)
     assert parent is not None
     payload = platform.shared_task_artifacts().read_json(parent_id, parent.payload_ref)
@@ -3528,15 +3529,34 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     assert train_response.status_code == 200, train_response.text
     assert train_response.json()['count'] == len(request['train_image_ids']) + 1
 
+    # A negative-pool member may never enter Test. The union can be frozen (it is
+    # evidence, not admission), but creation must refuse it even though the pool
+    # member arrives through the ordinary union entrance.
+    forbidden_test_union = {key: value for key, value in request.items()
+                            if key not in {'test_image_ids', 'test_selection_ref'}}
+    forbidden_test_union.update(role='test', positive_ids=list(request['test_image_ids']),
+                                train_selection_ref=train_response.json()['selection_ref'])
+    forbidden = client.post(endpoint + '/selection-union',
+                            json={**forbidden_test_union, 'negative_ids': [test_negative['id']],
+                                  'request_id': str(uuid4())})
+    assert forbidden.status_code == 200, forbidden.text
+    blocked = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [],
+        'train_selection_ref': train_response.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': forbidden.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert blocked.status_code == 400, blocked.text
+    assert 'TRAINING_NEGATIVE_POOL_EVAL_CONFLICT' in blocked.text
+
     test_union = {key: value for key, value in request.items()
                   if key not in {'test_image_ids', 'test_selection_ref'}}
     test_union.update(role='test', positive_ids=list(request['test_image_ids']),
-                     negative_ids=[test_negative['id']],
-                     train_selection_ref=train_response.json()['selection_ref'])
+                      train_selection_ref=train_response.json()['selection_ref'])
     test_response = client.post(endpoint + '/selection-union',
                                 json={**test_union, 'request_id': str(uuid4())})
     assert test_response.status_code == 200, test_response.text
-    assert test_response.json()['count'] == len(request['test_image_ids']) + 1
+    assert test_response.json()['count'] == len(request['test_image_ids'])
 
     started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
         **request, 'train_image_ids': [],
@@ -3559,7 +3579,10 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     split = frozen['split']
     train_members = set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
     assert train_members == set(request['train_image_ids']) | {train_negative['id']}
-    assert set(split['test_image_ids']) == set(request['test_image_ids']) | {test_negative['id']}
+    assert set(split['test_image_ids']) == set(request['test_image_ids'])
+    assert set(split.get('train_only_image_ids') or []) == {train_negative['id']}
+    assert split['test_image_ids'] and not set(split['test_image_ids']) & {
+        train_negative['id'], test_negative['id']}
     assert train_members.isdisjoint(split['test_image_ids'])
 
 
@@ -3672,11 +3695,32 @@ def test_sel03_multi_source_union_references_reach_real_prepare(
     assert test_child.status_code == 200, test_child.text
     test_union_payload = {key: value for key, value in base.items()
                           if key not in {'test_image_ids', 'test_selection_ref'}}
-    test_union = client.post(endpoint + '/selection-union', json={
+    # The project-pool source may still be frozen as evidence, but a Test union
+    # carrying a pool member must be refused at creation: pool negatives are
+    # Train-only even when they arrive through the ordinary union entrance.
+    forbidden_test_union = client.post(endpoint + '/selection-union', json={
         **test_union_payload, 'role': 'test',
         'source_refs': [
             {'kind': 'ordinary', 'selection_ref': test_ordinary.json()['selection_ref']},
             {'kind': 'project', 'selection_ref': test_child.json()['selection_ref']},
+        ],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'request_id': str(uuid4()),
+    })
+    assert forbidden_test_union.status_code == 200, forbidden_test_union.text
+    blocked = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'history_policy': 'include_history', 'train_image_ids': [],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': forbidden_test_union.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert blocked.status_code == 400, blocked.text
+    assert 'TRAINING_NEGATIVE_POOL_EVAL_CONFLICT' in blocked.text
+
+    test_union = client.post(endpoint + '/selection-union', json={
+        **test_union_payload, 'role': 'test',
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': test_ordinary.json()['selection_ref']},
         ],
         'train_selection_ref': train_union.json()['selection_ref'],
         'request_id': str(uuid4()),
@@ -3706,8 +3750,163 @@ def test_sel03_multi_source_union_references_reach_real_prepare(
     train_members = set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
     assert train_members == {extra_train[0]['id'], extra_train[1]['id'],
                              train_negative['id']}
-    assert set(split['test_image_ids']) == {request['test_image_ids'][0], test_negative['id']}
+    assert set(split['test_image_ids']) == {request['test_image_ids'][0]}
+    assert set(split.get('train_only_image_ids') or []) == {train_negative['id']}
     assert train_members.isdisjoint(split['test_image_ids'])
+    assert test_negative['id'] not in train_members | set(split['test_image_ids'])
+
+def test_pool_negatives_materialize_as_train_only_backgrounds(
+    client, seeded_project, monkeypatch, tmp_path,
+):
+    """Public + algorithm pool negatives reach the real YOLO dataset as Train-only."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    from platform_core.training_splits import SplitRequest, build_split_manifest
+    from platform_core.training_tasks import (
+        materialize_portable_dataset, resolve_training_input_freeze,
+    )
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3').mark_coverage(
+        project_id, request['algorithm_asset_id'], complete=True)
+
+    store = platform.material_store(project_id)
+    annotations = open_annotation_repository(store.project_path)
+
+    def upload_negative(name: str, color: tuple[int, int, int]) -> dict:
+        image = client.post(
+            f'/api/projects/{project_id}/images',
+            files=[('files', (name, _image_bytes(color), 'image/jpeg'))],
+            data={'dataset_id': 'default'},
+        ).json()['uploaded'][0]
+        annotations.upsert(image['id'], boxes=[], annotation_state='confirmed_empty',
+                           annotation_scope=['fire'])
+        store.patch({image['id']: {'processing_status': 'processed'}})
+        return image
+
+    public_negative = upload_negative('fp01-public-pool-bg.jpg', (5, 45, 95))
+    algorithm_negative = upload_negative('fp01-algorithm-pool-bg.jpg', (95, 45, 5))
+    pool = open_negative_pool(store)
+    # Public-pool provenance: joined without an algorithm tier, then attributed to
+    # this algorithm during negative review, exactly like the picker flow.
+    pool.members([public_negative['id']], action='add', require_empty_gt=True)
+    pool.members([public_negative['id']], algorithm_id=request['algorithm_asset_id'])
+    # Algorithm-pool provenance: joined directly at the current algorithm tier.
+    pool.members([algorithm_negative['id']], action='add',
+                 algorithm_id=request['algorithm_asset_id'], require_empty_gt=True)
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'task_id': 'train_' + uuid4().hex[:20],
+        'train_image_ids': [*request['train_image_ids'],
+                            public_negative['id'], algorithm_negative['id']],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'fp01-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED', repository.get(prepare_id).error
+
+    stored = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    frozen = artifacts.read_json(parent_id, stored['input_freeze_ref'])
+    split = frozen['split']
+    split_request = SplitRequest.from_payload(stored)
+    rows, _schema, manifest, snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(stored.get('seed') or 0))
+    roles = {role: set(ids) for role, ids in manifest.ids.items()}
+    negative_ids = {public_negative['id'], algorithm_negative['id']}
+    assert negative_ids <= roles['train']
+    assert not negative_ids & (roles['validation'] | roles['test'])
+    assert roles['test'] == set(request['test_image_ids'])
+    assert roles['validation']
+    assert set(split.get('train_only_image_ids') or []) == negative_ids
+    assert manifest.counts['total'] == sum(len(value) for value in roles.values())
+    # The frozen contract reproduces deterministically from the same truth.
+    _again_rows, _again_schema, again_manifest, _again_snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(stored.get('seed') or 0))
+    assert again_manifest.ids == manifest.ids
+    assert again_manifest.counts == manifest.counts
+
+    snapshot_by_id = {row['image_id']: row for row in snapshot['images']}
+    output = materialize_portable_dataset(
+        tmp_path / 'fp01-dataset', snapshot, rows,
+        lambda row: store.project_path / 'uploads' / row['stored_name'],
+        safety_reserve_bytes=0)
+    for negative_id in negative_ids:
+        role = snapshot_by_id[negative_id]['role']
+        assert role == 'train'
+        label = output / f'dataset/labels/{role}/{negative_id}.txt'
+        assert label.read_text() == ''
+    for positive_id in request['train_image_ids']:
+        role = snapshot_by_id[positive_id]['role']
+        label = output / f'dataset/labels/{role}/{positive_id}.txt'
+        assert label.read_text().strip().startswith('0 '), (positive_id, label.read_text())
+
+
+def test_an_algorithm_pool_negative_needs_formal_or_task_level_confirmation(
+    client, seeded_project,
+):
+    """Membership alone is refused; a legal task-level confirmation qualifies it."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.training_label_tasks import (
+        task_negative_context, task_negative_identity,
+    )
+
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    store = platform.material_store(project_id)
+    image = client.post(
+        f'/api/projects/{project_id}/images',
+        files=[('files', ('fp01-pool-confirm.jpg', _image_bytes((7, 77, 17)), 'image/jpeg'))],
+        data={'dataset_id': 'default'},
+    ).json()['uploaded'][0]
+    annotations = open_annotation_repository(store.project_path)
+    # Confirmed-empty GT without any review scope: only the task contract can
+    # qualify it, never the pool membership itself.
+    annotations.upsert(image['id'], boxes=[], annotation_state='confirmed_empty',
+                       annotation_scope=[])
+    store.patch({image['id']: {'processing_status': 'processed'}})
+    open_negative_pool(store).members(
+        [image['id']], action='add', algorithm_id=request['algorithm_asset_id'],
+        require_empty_gt=True)
+    payload = {**request, 'task_id': 'train_' + uuid4().hex[:20],
+               'train_image_ids': [*request['train_image_ids'], image['id']]}
+    refused = client.post(f'/api/v12/projects/{project_id}/train/start', json=payload)
+    assert refused.status_code == 400, refused.text
+    assert 'TRAINING_NEGATIVE_POOL_UNQUALIFIED' in refused.text
+    assert platform.shared_task_repository().get(payload['task_id']) is None
+
+    contract = {'algorithm_id': request['algorithm_asset_id'],
+                'effective_label_codes': ['fire'], 'task_negative_confirmations': []}
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity(
+            {**annotations.get(image['id']), 'id': image['id'],
+             'content_sha256': store.get(image['id'])['content_sha256']}, contract)],
+        {'actor_id': 'fp01-suite'},
+    )
+    accepted = client.post(f'/api/v12/projects/{project_id}/train/start',
+                           json={**payload, 'task_id': 'train_' + uuid4().hex[:20]})
+    assert accepted.status_code == 202, accepted.text
+
 
 def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
     client, seeded_project, monkeypatch, tmp_path,

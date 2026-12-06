@@ -1068,8 +1068,12 @@ def admit_history_selection(context, task, project, algorithm, payload, split, *
             raise ValueError('TRAINING_FIXED_HISTORY_CONFLICT: 固定 Train/Val 与历史隔离或使用范围冲突，不能删减后继续')
         effective = split
     else:
+        # Train-only pool members keep their identity: dropping it here would let
+        # the freeze/dataset treat them as ordinary rows and lose the Val/Test ban.
         effective = SplitRequest(mode=split.mode, train_image_ids=train_ids, test_image_ids=split.test_image_ids,
-                                 experiment_percent=split.experiment_percent, validation_percent=split.validation_percent)
+                                 experiment_percent=split.experiment_percent, validation_percent=split.validation_percent,
+                                 train_only_image_ids=tuple(
+                                     item for item in split.train_only_image_ids if item in set(train_ids)))
     assumed_count = sum(fact['state'] == 'unknown' for fact in test['by_image_id'].values())
     independence = ('assumed_unseen' if not verified_benchmark_reuse and
                     (unknown_parents or test['coverage'] != 'complete')
