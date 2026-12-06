@@ -380,6 +380,7 @@ interface NativeTrainingSubmission {
   fixedPreview?: any;
   fixedRequestId?: string;
   source?: IterationSource;
+  serverPresets?: Record<string, any> | null;
 }
 
 interface CompatibilityResult {
@@ -395,6 +396,7 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   const {
     projectId, receiptScope, asset, draft, target, engine, devices, trainSummary, trainRevision,
     testSummary, testRevision, backgroundConfirmed, benchmark, stillCurrent, signal, fixedPreview, fixedRequestId,
+    serverPresets,
   } = options;
   const ensureCurrent = () => {
     if (signal?.aborted || !stillCurrent()) throw new DOMException('训练配置或窗口已变化，本次检查已取消', 'AbortError');
@@ -423,7 +425,11 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   if (source && (source.projectId!==projectId || source.algorithmId!==asset.id || source.versionId!==draft.baseVersionId))
     throw new Error('训练草稿与来源版本不一致');
   ensureCurrent();
-  const payload = buildTrainingStartPayload({draft, target, algorithm: engine, trainingDraftToRequest});
+  const payload = buildTrainingStartPayload({draft, target, algorithm: engine, trainingDraftToRequest, serverPresets});
+  // CLOSE-03: freeze the platform policy revision the task was created from.
+  if (serverPresets && serverPresets.revision !== undefined && serverPresets.revision !== null) {
+    payload.training_preset_revision = String(serverPresets.revision);
+  }
   if (sourceAction?.action==='continue_training') {
     const evidence=sourceAction.source;
     payload.iteration_action={

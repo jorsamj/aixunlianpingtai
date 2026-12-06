@@ -68,6 +68,54 @@ test('inherited actual parameters come only from the recorded base version',asyn
   expect(result.bad).toEqual({});
 });
 
+test('the server training policy really drives the created task',async({page})=>{
+  await page.goto('/static/modules/training-submit.js');
+  const result=await page.evaluate(async()=>{
+    const submit=await import('/static/modules/training-submit.js');
+    const draftModule=await import('/static/modules/training-draft.js');
+    const serverPresets={revision:'9',modes:{full:{first:{
+      epochs:111,imgsz:704,workers:5,precision:'fp16',amp:true,patience:9,
+      early_stopping_enabled:true,time:2.5,optimizer:'AdamW',lr0:0.002,weight_decay:0.001,
+      mosaic:0.5,fliplr:0.25,hsv_s:0.4,degrees:10,resource:{strategy:'auto',profile:'balanced'},
+    },iteration:{epochs:77,imgsz:704}}}};
+    const draft={trainingMode:'full',algorithmId:'algo-1',baseVersionId:'',materialIds:['m1'],
+      splitMode:'random_test_from_training_pool',newLabelCodes:['fire'],validationPercent:20,
+      experimentPercent:20,resource:{strategy:'auto',profile:'balanced'},
+      config:{model:'yolo11n.pt',imgsz:640,precision:'fp16',amp:true,patience:9,
+        early_stopping_enabled:true,time:2.5,optimizer:'AdamW',lr0:0.002,weight_decay:0.001,
+        mosaic:0.5,fliplr:0.25,hsv_s:0.4,degrees:10}};
+    const target={id:'target-1',framework:'ultralytics',type:'local',base_model:'yolo11n.pt'};
+    const algorithm={key:'algo-1',base_model:'yolo11n.pt'};
+    return {
+      mapped:submit.trainingModePresetFrom('full',false,serverPresets),
+      invalid:submit.trainingModePresetFrom('quick',false,{modes:{quick:{first:{
+        epochs:30,imgsz:640,workers:'x',patience:0,precision:'fp8',time:-1}}}}),
+      payload:submit.buildTrainingStartPayload({draft,target,algorithm,
+        trainingDraftToRequest:draftModule.trainingDraftToRequest,serverPresets}),
+      iteration:submit.buildTrainingStartPayload({
+        draft:{...draft,baseVersionId:'v1'},target,algorithm,
+        trainingDraftToRequest:draftModule.trainingDraftToRequest,serverPresets}),
+    };
+  });
+  expect(result.mapped).toMatchObject({epochs:111,imgsz:704,workers:5,patience:9,
+    early_stopping_enabled:true,time:2.5,optimizer:'AdamW',lr0:0.002,weight_decay:0.001,
+    mosaic:0.5,fliplr:0.25,hsv_s:0.4,degrees:10,precision:'fp16',resourceProfile:'balanced'});
+  expect(result.invalid.workers).toBeUndefined();
+  expect(result.invalid.patience).toBeUndefined();
+  expect(result.invalid.precision).toBeUndefined();
+  expect(result.invalid.time).toBeUndefined();
+  expect(result.payload.epochs).toBe(111);
+  expect(result.payload.imgsz).toBe(704);
+  expect(result.payload.workers).toBe(5);
+  expect(result.payload.patience).toBe(9);
+  expect(result.payload.time).toBe(2.5);
+  expect(result.payload.optimizer).toBe('AdamW');
+  expect(result.payload.lr0).toBe(0.002);
+  expect(result.payload.mosaic).toBe(0.5);
+  expect(result.payload.resource_profile).toBe('balanced');
+  expect(result.iteration.epochs).toBe(77);
+});
+
 test('full training mode keeps the required default epochs and image size',async({page})=>{
   await page.goto('/static/modules/training-submit.js');
   const preset=await page.evaluate(async()=>{

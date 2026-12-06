@@ -95,10 +95,53 @@ export function trainingModePresetFrom(mode, hasPrevious = false, serverPresets 
       const preset = {epochs, imgsz};
       const workers = Number(candidate.workers);
       if (candidate.workers !== undefined && Number.isInteger(workers) && workers >= 0) preset.workers = workers;
-      return preset;
+      const resource = entry && typeof entry === 'object' ? entry.resource : null;
+      if (resource && typeof resource === 'object'
+          && ['balanced', 'performance', 'stability'].includes(String(resource.profile || ''))) {
+        preset.resourceProfile = String(resource.profile);
+      }
+      return {...preset, ...presetExtras(candidate)};
     }
   }
   return trainingModePreset(mode, hasPrevious);
+}
+
+/**
+ * CLOSE-03: copy the supported template fields of one preset stage. Only
+ * values the training request already accepts are copied; a malformed value is
+ * dropped instead of being submitted, so the platform default still applies.
+ */
+function presetExtras(candidate) {
+  const extra = {};
+  const bounded = {patience: [1, 500], lr0: [0, 1], weight_decay: [0, 1],
+    mosaic: [0, 1], fliplr: [0, 1], hsv_s: [0, 1], degrees: [0, 180]};
+  for (const [key, [low, high]] of Object.entries(bounded)) {
+    const value = Number(candidate[key]);
+    if (candidate[key] !== undefined && Number.isFinite(value) && value >= low && value <= high) {
+      extra[key] = value;
+    }
+  }
+  if (candidate.time === null) extra.time = null;
+  else if (candidate.time !== undefined) {
+    const time = Number(candidate.time);
+    if (Number.isFinite(time) && time >= 0) extra.time = time;
+  }
+  if (typeof candidate.early_stopping_enabled === 'boolean') {
+    extra.early_stopping_enabled = candidate.early_stopping_enabled;
+  }
+  if (typeof candidate.amp === 'boolean') extra.amp = candidate.amp;
+  if (['auto', 'fp16', 'bf16', 'fp32'].includes(String(candidate.precision || ''))) {
+    extra.precision = String(candidate.precision);
+  }
+  if (typeof candidate.optimizer === 'string' && candidate.optimizer) {
+    extra.optimizer = candidate.optimizer;
+  }
+  const resource = candidate.resource;
+  if (resource && typeof resource === 'object'
+      && ['balanced', 'performance', 'stability'].includes(String(resource.profile || ''))) {
+    extra.resourceProfile = String(resource.profile);
+  }
+  return extra;
 }
 
 export function normalizeTrainingTimeLimit(value) {
@@ -111,7 +154,7 @@ export function normalizeTrainingTimeLimit(value) {
   return hours;
 }
 
-export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
+export function buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride} = {}) {
   if (!draft) throw new Error('训练草稿尚未就绪，请关闭训练窗口后重新打开。');
   required(target?.id, '请选择可用训练资源');
   required(algorithm?.key, '请选择可用训练算法');
@@ -119,7 +162,11 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
 
   const rawConfig = draft.config || {};
   const mode = String(draft.trainingMode || (draft.resource?.strategy === 'manual' ? 'custom' : 'full'));
-  const preset = trainingModePreset(mode, Boolean(draft.baseVersionId));
+  // CLOSE-03: the caller may inject the server-owned template stage; the local
+  // policy stays only as the fallback for an older platform.
+  const preset = presetOverride === undefined
+    ? trainingModePreset(mode, Boolean(draft.baseVersionId))
+    : presetOverride;
   // Presets never inherit hidden manual/advanced values from a previous custom
   // task or an old dialog session. Keep the explicitly selected mother model and precision;
   // existing optimizer, augmentation and quality defaults remain canonical here.
@@ -128,8 +175,14 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
   // selection and must survive every predefined mode. Mode presets own epochs
   // and fallback size, never an explicit size.
   const explicitSize = Number.isInteger(rawSize) && rawSize > 0 && rawSize !== 640;
+  // The template stage owns epochs/size/workers and the advanced values the page
+  // applied from it; an explicit post-apply edit is carried by rawConfig.
   const config = preset
-    ? {model: rawConfig.model, imgsz: explicitSize ? rawSize : preset.imgsz, precision: rawConfig.precision, amp: rawConfig.amp, stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
+    ? {...rawConfig, model: rawConfig.model,
+       imgsz: explicitSize ? rawSize : preset.imgsz,
+       epochs: preset.epochs,
+       workers: preset.workers ?? rawConfig.workers,
+       stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
     : rawConfig;
   return {
     framework: target.framework === 'paddle' ? 'paddle' : 'ultralytics',
@@ -185,14 +238,20 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
     auto_convert_targets: config.auto_convert_targets || [],
     ai_intervention_enabled: false,
     resource_strategy: preset ? 'auto' : (draft.resource?.strategy || config.resource_strategy || 'manual'),
-    resource_profile: preset ? 'performance' : (draft.resource?.profile || config.resource_profile || 'performance'),
+    resource_profile: preset
+      ? (preset.resourceProfile || 'performance')
+      : (draft.resource?.profile || config.resource_profile || 'performance'),
     gpu_policy: 'exclusive',
   };
 }
 
-export function buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest} = {}) {
+export function buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest, serverPresets} = {}) {
   if (typeof trainingDraftToRequest !== 'function') throw new Error('训练请求构建器不可用');
-  const parameters = buildTrainingEngineParameters({draft, target, algorithm});
+  const mode = String(draft?.trainingMode || (draft?.resource?.strategy === 'manual' ? 'custom' : 'full'));
+  const presetOverride = serverPresets
+    ? trainingModePresetFrom(mode, Boolean(draft?.baseVersionId), serverPresets)
+    : undefined;
+  const parameters = buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride});
   return trainingDraftToRequest(draft, parameters);
 }
 

@@ -219,6 +219,11 @@ from platform_core.task_runtime import (
 )
 from platform_core.training_splits import SplitMode, SplitRequest, exclude_reserved_test_components
 from platform_core.training_devices import discover_training_devices, normalize_training_device, training_python
+from platform_core.training_preset_config import (
+    defaults_payload as training_preset_defaults,
+    effective_payload as training_preset_effective,
+    save_config as save_training_preset_config,
+)
 from platform_core.training_presets import training_presets_payload
 from platform_core.gpu_resources import GPUResourceManager, read_gpu_runtime_truth
 from platform_core.video_tasks import SamplingMode, VideoSampleRequest
@@ -6286,7 +6291,73 @@ def training_options(project_id: Optional[str] = None):
             "base_models": caps.get("base_models", []),
         })
     return {"ok": True, "targets": options,
-            "training_presets": training_presets_payload()}
+            "training_presets": training_preset_effective(DATA_DIR)}
+
+
+TRAINING_PRESET_ADMINS_ENV = 'MC_TRAINING_PRESET_ADMINS'
+
+
+def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
+    """Platform-administrator gate for the editable training policy.
+
+    The deployment has no role table (same reason as the migration operators), so
+    authorization is an explicit username allowlist. An empty allowlist refuses
+    every real account; the isolated test harness keeps its server-controlled
+    bypass. Reads expose ``can_edit`` so the page never offers a write it cannot do.
+    """
+    claims = getattr(request.state, 'changlian_user', None)
+    if claims is None:
+        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
+    actor_id = str((claims or {}).get('username') or '').strip()
+    allowed = {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')
+               if value.strip()}
+    if not actor_id:
+        if require_admin:
+            if _auth_test_bypass_enabled():
+                return 'isolated-test'
+            raise HTTPException(401, detail={'code': 'AUTH_REQUIRED',
+                                             'message': '请先登录平台后维护训练策略'})
+        return ''
+    if require_admin and actor_id not in allowed and not _auth_test_bypass_enabled():
+        raise HTTPException(403, detail={
+            'code': 'TRAINING_PRESET_ADMIN_REQUIRED',
+            'message': '当前账号没有训练策略配置权限',
+            'solution': f'请由平台管理员维护，或将其加入 {TRAINING_PRESET_ADMINS_ENV}。',
+        })
+    return actor_id
+
+
+@app.get('/api/training-presets')
+def read_training_presets(request: Request):
+    actor = _training_preset_actor(request, require_admin=False)
+    allowed = {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')
+               if value.strip()}
+    can_edit = _auth_test_bypass_enabled() or (bool(actor) and actor in allowed)
+    return {'ok': True, 'config': training_preset_effective(DATA_DIR),
+            'defaults': training_preset_defaults(), 'can_edit': can_edit,
+            'actor': actor}
+
+
+@app.put('/api/training-presets')
+def write_training_presets(payload: dict, request: Request):
+    actor = _training_preset_actor(request, require_admin=True)
+    if not isinstance(payload, dict):
+        raise HTTPException(422, detail='训练策略请求格式无效')
+    expected = payload.get('expected_revision')
+    try:
+        expected_revision = int(expected)
+    except (TypeError, ValueError):
+        raise HTTPException(422, detail='expected_revision 必须是整数') from None
+    try:
+        config = save_training_preset_config(
+            DATA_DIR, payload.get('modes'), expected_revision=expected_revision,
+            actor=actor,
+        )
+    except ValueError as error:
+        message = str(error)
+        status = 409 if '其他管理员' in message else 422
+        raise HTTPException(status, detail=message) from error
+    return {'ok': True, 'config': {**config, 'revision': str(config['revision'])}}
 
 
 from platform_core.runtime_catalog_contracts import TrainServerReq

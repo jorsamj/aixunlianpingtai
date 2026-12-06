@@ -68,6 +68,9 @@ class TrainReq(BaseModel):
     imgsz: int = 800
     batch: StrictInt = 8
     training_mode: Optional[Literal["quick", "full", "complex", "custom"]] = None
+    # CLOSE-03: the platform policy revision the page resolved this task from.
+    # Frozen with the task; a later template change cannot reinterpret it.
+    training_preset_revision: Optional[str] = None
     history_policy: Optional[Literal["new_for_algorithm", "include_history"]] = None
     robustness_policy: Optional[Dict[str, Any]] = None
     resource_strategy: Literal["auto", "manual"] = "auto"

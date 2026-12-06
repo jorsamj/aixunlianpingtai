@@ -121,7 +121,11 @@ export function createTrainingDraft(values = {}) {
     robustness_policy: JSON.parse(JSON.stringify(values.robustness_policy || {mode:'inherit'})),
     resource: {
       strategy: automaticMode ? 'auto' : String(values.resource?.strategy || 'manual'),
-      profile: automaticMode ? 'performance' : String(values.resource?.profile || 'performance'),
+      // CLOSE-03: a preset template may choose the automatic resource profile
+      // (performance / balanced / stability). An unspecified profile keeps the
+      // historical performance default.
+      profile: ['balanced', 'performance', 'stability'].includes(String(values.resource?.profile || ''))
+        ? String(values.resource.profile) : 'performance',
       device: String(values.resource?.device || 'auto'),
       // Legacy auto must not override the single-physical-GPU reservation contract.
       gpuPolicy: 'exclusive',
