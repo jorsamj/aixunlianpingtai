@@ -1,5 +1,29 @@
 import {expect,test} from '@playwright/test';
 
+test('preset and manual resource modes never run together',async({page})=>{
+  await page.goto('/static/modules/training-submit.js');
+  const build=async(draft:any)=>page.evaluate(async(value)=>{
+    const submit=await import('/static/modules/training-submit.js');
+    const draftModule=await import('/static/modules/training-draft.js');
+    return submit.buildTrainingStartPayload({
+      draft:value,
+      target:{id:'target-1',framework:'ultralytics',type:'local',base_model:'yolo11n.pt'},
+      algorithm:{key:'algo-1',base_model:'yolo11n.pt'},
+      trainingDraftToRequest:draftModule.trainingDraftToRequest,
+    });
+  },draft);
+  const base={algorithmId:'algo-1',baseVersionId:'',materialIds:['m1'],splitMode:'random_test_from_training_pool',newLabelCodes:['fire'],validationPercent:20,experimentPercent:20,config:{model:'yolo11n.pt'}};
+  const preset=await build({...base,trainingMode:'full',resource:{}});
+  expect(preset.resource_strategy).toBe('auto');
+  expect(preset.resource_profile).toBe('performance');
+  const manual=await build({...base,trainingMode:'custom',resource:{strategy:'manual',profile:'stability',batch:8,workers:2,cache:true}});
+  expect(manual.resource_strategy).toBe('manual');
+  expect(manual.resource_profile).toBe('stability');
+  expect(manual.batch).toBe(8);
+  expect(manual.workers).toBe(2);
+  expect(String(manual.cache).toLowerCase()).toBe('true');
+});
+
 test('full training mode keeps the required default epochs and image size',async({page})=>{
   await page.goto('/static/modules/training-submit.js');
   const preset=await page.evaluate(async()=>{
