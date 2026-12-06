@@ -49,8 +49,13 @@ export type EvaluationTaskAuthority = {
   effective_status: string;
   task_id: string;
   task_status: string;
+  /** Generation that produced the published result. */
   execution_generation: number;
+  production_generation?: number;
+  /** Generation the Task is running now; a legal re-claim may be newer. */
   task_attempt: number;
+  task_generation?: number;
+  recovered?: boolean;
   reasons: string[];
 };
 

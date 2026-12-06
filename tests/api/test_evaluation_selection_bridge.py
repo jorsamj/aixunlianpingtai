@@ -770,12 +770,19 @@ def test_a_generation_mismatch_cannot_be_a_formal_success(tmp_path):
     digest = _preview(service, reference)["preview_digest"]
     created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
     evaluation_id = created["evaluations"][0]["evaluation_id"]
-    # The record published attempt 1; the Task has already moved to attempt 2.
+    task_id = created["evaluations"][0]["task_id"]
+    # The record published attempt 1; a newer attempt that points at *other* evidence
+    # cannot adopt it, so the run must stay unverified.
     _publish_result(service, evaluation_id, task_path=task_path,
                     task_status="SUCCEEDED", task_attempt=2)
+    with sqlite3.connect(task_path) as db:
+        db.execute("UPDATE tasks SET result_ref='evaluation-attempt-2.json' WHERE task_id=?",
+                   (task_id,))
+        db.commit()
     projected = service.get("p1", "a1", evaluation_id)
     assert projected["effective_status"] == "UNVERIFIED"
     assert projected["task_authority"]["state"] == "generation_mismatch"
+    assert "recovery_evidence_missing" in projected["task_authority"]["reasons"]
     assert projected["formal_success"] is False
 
 
@@ -881,7 +888,7 @@ def test_formal_success_requires_the_published_artifact(tmp_path):
     artifacts.artifact_path(task_id, "evaluation-attempt-1.json").unlink()
     missing_artifact = service.report("p1", "a1", evaluation_id)
     assert missing_artifact["report_authority"]["authoritative_success"] is False
-    assert "report_artifact" in missing_artifact["report_authority"]["reasons"]
+    assert "report_artifact" in ",".join(missing_artifact["report_authority"]["reasons"])
     assert missing_artifact["effective_status"] == "UNVERIFIED"
 
     # Restoring the artifact but dropping the Task's result reference is still not
@@ -893,6 +900,147 @@ def test_formal_success_requires_the_published_artifact(tmp_path):
     no_ref = service.report("p1", "a1", evaluation_id)
     assert no_ref["report_authority"]["authoritative_success"] is False
     assert "task_result_ref" in ",".join(no_ref["report_authority"]["reasons"])
+
+
+def test_a_committed_task_keeps_its_record_under_concurrent_compensation(tmp_path):
+    """Boundary A: the real interleaving that used to delete a live admission."""
+    from platform_core.task_runtime import TaskKind
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    original = service._ensure_task
+    calls = {"count": 0}
+
+    def interleaved(*args, **kwargs):
+        # A records its row, then the identical request B is admitted and commits its
+        # Task, then A's admission fails. A's failure path must not delete the record.
+        if calls["count"] == 0:
+            calls["count"] = 1
+            service.create("p1", "a1", payload, operator="tester")
+            raise RuntimeError("A admission failed after B committed its Task")
+        return original(*args, **kwargs)
+
+    service._ensure_task = interleaved  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        service.create("p1", "a1", payload, operator="tester")
+    service._ensure_task = original  # type: ignore[method-assign]
+
+    listed = service.list("p1", "a1")
+    assert listed["total"] == 1
+    row = listed["items"][0]
+    assert row["task_id"]
+    tasks = TaskRepository(task_path)
+    assert tasks.get(row["task_id"]) is not None
+    # The surviving business record still satisfies the worker's real claim.
+    lease = tasks.claim_next("evaluation-worker", (TaskKind.MODEL_EVALUATION,),
+                             ("evaluation.runtime",))
+    assert lease is not None and lease.task.task_id == row["task_id"]
+
+
+def test_a_failed_admission_is_recovered_by_replaying_the_same_request(tmp_path):
+    """Boundary A keeps legitimate recovery instead of only deleting rows."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    original = service._ensure_task
+    calls = {"count": 0}
+
+    def interrupted(*args, **kwargs):
+        if calls["count"] == 0:
+            calls["count"] = 1
+            raise RuntimeError("admission interrupted before the Task committed")
+        return original(*args, **kwargs)
+
+    service._ensure_task = interrupted  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        service.create("p1", "a1", payload, operator="tester")
+    service._ensure_task = original  # type: ignore[method-assign]
+
+    listed = service.list("p1", "a1")
+    assert listed["total"] == 1
+    row = listed["items"][0]
+    tasks = TaskRepository(task_path)
+    assert tasks.get(row["task_id"]) is None  # the Task really never committed
+
+    replay = service.create("p1", "a1", payload, operator="tester")
+    assert row["evaluation_id"] in replay["repaired_evaluation_ids"]
+    assert tasks.get(row["task_id"]) is not None
+    bound = service.dependencies.store().get("p1", row["evaluation_id"])
+    assert bound is not None and bound["task_id"] == row["task_id"]
+
+
+def test_a_legal_reclaim_recovers_the_published_generation(tmp_path):
+    """Boundary B: attempt 2 adopting attempt 1's result stays authoritative."""
+    from types import SimpleNamespace
+
+    from platform_core.model_evaluation_tasks import ModelEvaluationHandler
+    from platform_core.task_runtime import TaskKind, TaskStatus
+    from platform_core.task_runtime.worker import WorkerContext
+
+    client, data_dir, project_path, task_path, version, files, digests = _real_chain_fixture(tmp_path)
+    reference = _freeze(client, data_dir, image_ids=("rc-0", "rc-1"))["selection_ref"]
+    service = _service(
+        tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, version),
+        resolve_ancestry=lambda _pid, _aid, _ids: {
+            "ancestry": [], "unknown_parent_version_ids": [], "cycle_evidence": [],
+            "complete": True, "verified_parent_task_ids": []},
+    )
+    preview = _preview(service, reference)
+    created = service.create("p1", "a1", _create_payload(reference, preview["preview_digest"]),
+                             operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    task_id = created["evaluations"][0]["task_id"]
+
+    tasks = TaskRepository(task_path)
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    lease = tasks.claim_next("evaluation-worker", (TaskKind.MODEL_EVALUATION,),
+                             ("evaluation.runtime",))
+    assert lease is not None and lease.task.task_id == task_id
+
+    def materialize(row):
+        material_id = str(row.get("image_id") or row.get("id") or "")
+        return SimpleNamespace(path=files[material_id], content_sha256=digests[material_id])
+
+    def predictor(_model_path):
+        return lambda _image_path: [{"class_id": 0, "confidence": 0.9, "box": [40, 30, 200, 150]}]
+
+    handler = ModelEvaluationHandler(data_dir, materialize=materialize, predictor=predictor,
+                                     repository=lambda _project: tasks)
+    context = WorkerContext(task=lease.task, lease=lease, repository=tasks, artifacts=artifacts)
+    assert handler.run(context)[0] is TaskStatus.SUCCEEDED
+    result_ref = "evaluation-attempt-1.json"
+    tasks.finish(task_id, lease.lease_token, TaskStatus.SUCCEEDED, result_ref=result_ref)
+    first = service.get("p1", "a1", evaluation_id)
+    assert first["formal_success"] is True
+    assert first["task_authority"]["production_generation"] == 1
+    assert first["task_authority"]["task_generation"] == 1
+    assert first["task_authority"]["recovered"] is False
+
+    # A legal re-claim of the same Task: queued again, claimed as attempt 2.
+    with sqlite3.connect(task_path) as db:
+        db.execute("UPDATE tasks SET status='QUEUED', stage='queued', lease_token='',"
+                   " lease_expires_at='', worker_id='' WHERE task_id=?", (task_id,))
+        db.commit()
+    lease2 = tasks.claim_next("evaluation-worker", (TaskKind.MODEL_EVALUATION,),
+                              ("evaluation.runtime",))
+    assert lease2 is not None and lease2.task.attempt == 2
+    context2 = WorkerContext(task=lease2.task, lease=lease2, repository=tasks, artifacts=artifacts)
+    status, recovered_ref = handler.recover(context2)
+    assert status is TaskStatus.SUCCEEDED and recovered_ref == result_ref
+    tasks.finish(task_id, lease2.lease_token, TaskStatus.SUCCEEDED, result_ref=recovered_ref)
+
+    recovered = service.get("p1", "a1", evaluation_id)
+    authority = recovered["task_authority"]
+    assert recovered["formal_success"] is True
+    assert authority["production_generation"] == 1 and authority["task_generation"] == 2
+    assert authority["recovered"] is True
+    assert service.report("p1", "a1", evaluation_id)["report_authority"]["authoritative_success"] is True
+    # The published artifact was adopted, never rewritten to the new generation.
+    assert artifacts.read_json(task_id, result_ref)["execution_generation"] == 1
 
 
 def test_the_status_filter_matches_what_the_user_sees(tmp_path):

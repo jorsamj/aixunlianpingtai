@@ -586,11 +586,25 @@ class ModelEvaluationService:
                 # recreate or re-reserve anything for it, but do not accept a Task
                 # whose persisted payload proves another business identity.
                 if task is None:
-                    missing.append({
-                        "evaluation_id": evaluation_id, "version_id": str(version["version_id"]),
-                        "reason": ("task_deleted" if repository.is_deleted(
-                            task_id, project_id=project_id) else "task_missing"),
-                    })
+                    if repository.is_deleted(task_id, project_id=project_id):
+                        # A deliberately removed Task is not a half-commit.
+                        missing.append({
+                            "evaluation_id": evaluation_id,
+                            "version_id": str(version["version_id"]), "reason": "task_deleted",
+                        })
+                    else:
+                        # A recorded business row whose Task never landed is a genuine
+                        # half-commit: finish it through the same admission transaction
+                        # instead of leaving it unrecoverable. No Task is revived here,
+                        # because a tombstoned id takes the branch above.
+                        task, _created = self._ensure_task(
+                            repository, artifacts, task_id=task_id, project_id=project_id,
+                            intent=intent,
+                            pre_admit=self._admission_hook(plan, project_id, algorithm_id,
+                                                           task_id),
+                        )
+                        store.bind_task(evaluation_id, task.task_id)
+                        repaired.append(evaluation_id)
                 else:
                     self._assert_task_identity(task, project_id=project_id, intent=intent,
                                                artifacts=artifacts)
@@ -788,10 +802,9 @@ class ModelEvaluationService:
                 json.dumps([identity["evaluation_key"], batch_id], sort_keys=True).encode()
             ).hexdigest()[:32]
             task_id = "modeleval-" + evaluation_id
-            # Two identical requests share the same batch and plan, hence the same run
-            # identity. A compensation must never delete a row this request did not
-            # create (another identical request may already own or be binding it).
-            run_existed = store.get(project_id, evaluation_id) is not None
+            # The run is recorded *with* its deterministic Task identity from the
+            # first write, so no concurrent request's compensation can mistake it for
+            # an unbound row while the real Task is being admitted.
             record = store.create({
                 "evaluation_id": evaluation_id,
                 "batch_id": batch_id,
@@ -807,6 +820,7 @@ class ModelEvaluationService:
                 "historical_independence": plan["historical_independence"],
                 "protocol": params,
                 "benchmark_scope": plan["benchmark_scope"],
+                "task_id": task_id,
                 "created_at": now,
             })
             try:
@@ -817,13 +831,11 @@ class ModelEvaluationService:
                     pre_admit=self._admission_hook(plan, project_id, algorithm_id, task_id),
                 )
             except BaseException:
-                # The Task transaction rolled back with its reservation. Only a row
-                # this request created itself, with no Task for it in the repository,
-                # may be discarded: a row that already existed, or whose Task exists
-                # (possibly bound by an identical concurrent request), is evidence.
-                if not run_existed and repository.get(task_id) is None:
-                    store.discard_unbound(evaluation_id, batch_id=batch_id,
-                                          plan_digest=plan["plan_digest"])
+                # The admission rolled back with its reservation. The recorded row is
+                # kept as evidence (it carries its Task identity): deleting it here was
+                # the only window in which a concurrently admitted Task could lose its
+                # business record. A replay of the same request finishes the admission
+                # through the same transaction; a tombstoned Task is never revived.
                 raise
             if not task_created and str(task.status.value) in {
                     "QUEUED", "RUNNING", "CANCEL_REQUESTED"}:
@@ -944,9 +956,17 @@ class ModelEvaluationService:
             if str(task.task_id) != task_id:
                 settle("identity_mismatch", "task_id_mismatch")
 
+        # The generation that *produced* the published result and the generation the
+        # Task is running now are different facts. A legal re-claim may adopt the
+        # already published result at a newer attempt; a Task that is behind the
+        # record, or that cannot tie its current attempt to that same published
+        # evidence, is not authoritative.
+        production_generation = int(record.get("attempt") or 0)
+        task_generation = int(task.attempt or 0) if task is not None else 0
+        recovered = False
         if business == "SUCCEEDED":
-            if task is not None and int(record.get("attempt") or 0) != int(task.attempt or 0):
-                settle("generation_mismatch", "generation_mismatch")
+            if task is not None and task_generation < production_generation:
+                settle("generation_mismatch", "task_generation_behind_record")
             document = self.dependencies.store().read_evaluation(project_id, evaluation_id) or {}
             plan: Mapping[str, Any] = {}
             try:
@@ -978,6 +998,19 @@ class ModelEvaluationService:
                         task_id, stored_result_ref, default={}) or {}
                 except (OSError, ValueError):
                     artifact = {}
+            artifact_authority = dict(artifact.get("task_authority") or {})
+            if task is not None and task_generation > production_generation:
+                # Only the published result itself may be adopted by a newer attempt:
+                # the artifact must be the one produced at the record's generation, by
+                # this Task, and the Task must point at exactly that reference.
+                recovered = (
+                    task_status == "SUCCEEDED"
+                    and int(artifact.get("execution_generation") or 0) == production_generation
+                    and str(artifact_authority.get("task_id") or "") == task_id
+                    and int(artifact_authority.get("attempt") or 0) == production_generation
+                )
+                if not recovered:
+                    settle("generation_mismatch", "recovery_evidence_missing")
             checks = {
                 "evaluation_id": str(document.get("evaluation_id") or "") == evaluation_id,
                 "task_id": str(document.get("task_id") or "") == task_id,
@@ -1006,6 +1039,10 @@ class ModelEvaluationService:
                 and str(artifact.get("report_digest") or "")
                 == str(document.get("report_digest") or "")
                 and str(artifact.get("report_digest") or "") == report_content_digest(artifact),
+                # The artifact proves which generation produced it, independently of
+                # the generation the Task is running now.
+                "report_generation": int(artifact.get("execution_generation") or 0)
+                == production_generation,
             }
             failed = sorted(key for key, ok in checks.items() if not ok)
             if failed:
@@ -1046,7 +1083,10 @@ class ModelEvaluationService:
             "task_id": task_id,
             "task_status": task_status,
             "execution_generation": int(record.get("attempt") or 0),
+            "production_generation": int(record.get("attempt") or 0),
             "task_attempt": int(getattr(task, "attempt", 0) or 0),
+            "task_generation": int(getattr(task, "attempt", 0) or 0),
+            "recovered": bool(formal_success and recovered),
             "reasons": sorted(set(reasons)),
         }
 
@@ -1176,7 +1216,10 @@ class ModelEvaluationService:
                 "task_status": str(projected.get("task_status") or ""),
                 "effective_status": str(projected.get("effective_status") or ""),
                 "execution_generation": int(authority.get("execution_generation") or 0),
+                "production_generation": int(authority.get("production_generation") or 0),
                 "task_attempt": int(authority.get("task_attempt") or 0),
+                "task_generation": int(authority.get("task_generation") or 0),
+                "recovered": bool(authority.get("recovered")),
                 "reasons": list(authority.get("reasons") or []),
                 "report_digest": report_digest,
                 "report_digest_verified": digest_verified,

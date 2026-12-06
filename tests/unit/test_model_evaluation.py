@@ -1071,7 +1071,12 @@ def test_admission_refuses_a_material_role_conflict(tmp_path):
     with pytest.raises(PlatformError) as conflict:
         service.create("p", "a", _confirm(service, payload), operator="tester")
     assert conflict.value.code == "EVALUATION_ROLE_CONFLICT"
-    assert store.list("p")["total"] == 0
+    # The refused admission keeps its evidence row (with the deterministic Task id)
+    # instead of deleting it: a later retry finishes the admission, and no concurrent
+    # request can ever lose a bound record to this failure path.
+    rows = store.list("p")["items"]
+    assert len(rows) == 1 and rows[0]["task_id"].startswith("modeleval-")
+    assert rows[0]["status"] == "QUEUED"
 
 
 def test_the_run_registers_real_exposure_before_inference(tmp_path):
