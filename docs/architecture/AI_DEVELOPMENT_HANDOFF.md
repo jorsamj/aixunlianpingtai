@@ -13,7 +13,7 @@
 
 **验证边界**：以上均为 `LOCALLY_VERIFIED`（vue-tsc/build + 定向 Playwright 与定向 pytest）；`402f7217` 的 Remote Training Runtime / Training Input Integrity / External Algorithm Platform 三工作流已 `CI_PASS`；其后 SHA 的 Frontend Runtime Stabilization 曾因评测选材仍走池来源失败，已在 `e2bcbdf8` 修复并本地跑通，等待该 SHA 的 CI 结果，不写成已通过。
 
-**未完成**：FP-02c 的逐版本 PT 状态展示与 e2e；FP-04 分类侧边栏/独立管理入口与素材库恢复页钳制；FP-05 服务端训练模板；FP-06 ZIP 分阶段诊断；FP-07 Vue 收尾；FP-08 验收报告。真实 A800/远程 GPU/生产 OSS/NAS 与板端仍为 `UAT_NOT_VERIFIED`。
+**未完成**：FP-02c 的逐版本 PT 状态展示与 e2e；FP-04 分类侧边栏已完成，素材库恢复页钳制已完成，剩余已选集清单；FP-05 服务端训练模板已完成（本地待推送）；FP-06 ZIP 分阶段耗时已具备，优化待真实数据；FP-07 Vue 收尾；FP-08 验收矩阵已建立（`docs/architecture/FINAL_PRODUCT_ACCEPTANCE_MATRIX.md`），待最终 CI/浏览器证据补全。真实 A800/远程 GPU/生产 OSS/NAS 与板端仍为 `UAT_NOT_VERIFIED`。
 
 ## 2026-12-06 · 独立评测 RC-1～RC-5 安全整改（RC-5 余一项）
 
