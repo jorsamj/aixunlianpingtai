@@ -91,7 +91,7 @@
 
 | 业务 | Vue 现状 | 仍依赖 Legacy 的入口 | 迁移所需最小工作 |
 |---|---|---|---|
-| 完整训练溯源（版本血缘深链） | 训练报告已展示冻结输入/最终结果/历史准入；无血缘树 | `NativeTrainingReport.vue` →「完整训练溯源」`legacyUrl(...,'lineage')` | 新增只读血缘查询（复用 `build_training_lineage` / `resolve_verified_model_ancestry`）并以 Vue 面板渲染 |
+| 完整训练溯源（版本血缘深链） | **已原生**：报告「溯源」面板展示父版本/基础版本 ID、`training_lineage` 字段、父版本/基础版本报告链接；旧链接仅为兼容 | `NativeTrainingReport.vue` →「原训练溯源」（兼容入口） | 无待迁移项；本轮已把台账从“未迁移”更正为“保持一致” |
 | 完整 ZIP 工作台（映射复核/追加/取消） | Vue ZIP 导入覆盖上传、确认、任务与恢复；无完整映射工作台 | `ZipImport.vue` →「完整 ZIP 工作台」`legacyUrl(..., 'material-zip')` | 把既有 ZIP 映射/复核 runtime 接入 Vue 页面或新增正式路由 |
 | 从存储导入素材 | 存储源增删改/密钥/健康已原生；无导入流程 | `StorageManagement.vue` →「从存储导入素材（原入口）」 | 复用既有 storage import worker + 扫描确认合同做 Vue 向导 |
 | 完整新畅联交付工作台（发布规则/交付状态全量） | 外部发布含版本/状态/发布动作与失败核验 | `ExternalPublish.vue` →「完整新畅联交付工作台」「原完整算法管理」 | 按既有 publish owner 迁移发布规则编辑与交付状态全量视图 |
