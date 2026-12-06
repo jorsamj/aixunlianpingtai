@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import {computed,ref} from 'vue';
+import {computed,onMounted,ref,watch} from 'vue';
 import {toAnno} from '../../../static/modules/annotation-geometry-adapter.js';
 
 const props=defineProps<{src:string;sample:Record<string,unknown>;expanded:boolean}>();
 const loaded=ref(false),failed=ref(false),sizeMatches=ref(false);
 const showGt=ref(true),showPredictions=ref(true);
+const image=ref<HTMLImageElement|null>(null);
 const width=computed(()=>Number(props.sample.image_width??props.sample.width));
 const height=computed(()=>Number(props.sample.image_height??props.sample.height));
 const name=computed(()=>String(props.sample.filename||props.sample.image_id||'冻结样本'));
+
+/** A cached image may have completed before the load listener existed. */
+function syncLoaded(){
+  const node=image.value;
+  if(node&&node.complete&&node.naturalWidth>0)imageLoaded({currentTarget:node} as unknown as Event);
+}
+onMounted(syncLoaded);
+watch(()=>props.expanded,expanded=>{if(expanded)syncLoaded()});
 
 function imageLoaded(event:Event){
   const image=event.currentTarget as HTMLImageElement;
@@ -39,7 +48,7 @@ const rectangles=computed(()=>['gt_boxes','pred_boxes'].flatMap(layer=>{
   <p v-if="!src||failed">冻结图片未提供或读取失败</p>
   <template v-else>
     <div class="image-frame" :class="{expanded}">
-      <img :src="src" loading="lazy" :alt="name" @load="imageLoaded" @error="failed=true">
+      <img ref="image" :src="src" :loading="expanded ? 'eager' : 'lazy'" :alt="name" @load="imageLoaded" @error="failed=true">
       <template v-if="expanded">
         <span v-for="box in rectangles" v-show="box.prediction?showPredictions:showGt" :key="box.id"
           class="box" :class="{prediction:box.prediction}" :style="box.style" aria-hidden="true"/>

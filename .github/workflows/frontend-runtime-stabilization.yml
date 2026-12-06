@@ -485,6 +485,16 @@ jobs:
           path: .ci-cache/noto-cjk
       - name: Install Chinese font for Vue acceptance screenshots
         run: bash tools/ci/browser-fonts.sh install
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated evaluation backend dependencies
+        # The real-backend evaluation browser acceptance boots
+        # tools/test_model_evaluation_server.py from the same Chrome run.
+        run: >-
+          python -m pip install --disable-pip-version-check
+          fastapi uvicorn python-multipart pillow pyyaml requests
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock boto3 oss2
       - name: Focused Vue preview Chrome interactions
         working-directory: frontend
         run: npm run test:browser

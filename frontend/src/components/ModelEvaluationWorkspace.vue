@@ -294,7 +294,7 @@ onMounted(() => {
 
       <section class="workspace-card" aria-label="评测历史">
         <header class="card-head"><h3>评测历史</h3>
-          <el-button text :loading="reads.busy.history" @click="loadHistory">刷新</el-button></header>
+          <el-button text :loading="reads.busy.history" @click="loadHistory()">刷新</el-button></header>
         <div class="history-filters">
           <el-input v-model="historyQuery" clearable maxlength="160" placeholder="按评测名称搜索"
             aria-label="评测名称搜索" class="history-search" @keyup.enter="applyHistoryFilters"/>

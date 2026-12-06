@@ -249,7 +249,11 @@ export function useModelEvaluationWorkspace(
 
   function loadHistory(offset = historyOffset.value, versionId = historyVersion.value,
                        status = historyStatus.value, query = historyQuery.value) {
-    historyOffset.value = Math.max(0, offset);
+    // A DOM event passed by a template handler is never a page offset: keep the
+    // numeric contract instead of requesting offset=NaN from the server.
+    const numericOffset = typeof offset === 'number' && Number.isFinite(offset)
+      ? offset : historyOffset.value;
+    historyOffset.value = Math.max(0, numericOffset);
     historyVersion.value = versionId;
     historyStatus.value = status;
     historyQuery.value = query;

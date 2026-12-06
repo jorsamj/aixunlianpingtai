@@ -121,13 +121,19 @@ function previewSample(row: any): Record<string, unknown> {
   const toPixels = (rows: any[]) => (rows || []).flatMap((box: any) => {
     const coords = Array.isArray(box?.box) ? box.box : [];
     if (coords.length !== 4 || !width || !height) return [];
-    const [cx, cy, w, h] = coords.map(Number);
-    if (![cx, cy, w, h].every(Number.isFinite)) return [];
+    const numbers = coords.map(Number);
+    if (!numbers.every(Number.isFinite)) return [];
+    // The published evidence may store normalized centre boxes or pixel corners;
+    // accept the real payload instead of assuming one representation.
+    const normalized = numbers.every((value: number) => Math.abs(value) <= 1.0001);
+    const [cx, cy, w, h] = numbers;
     return [{
       ...box,
       label: box.label || classLabel(box.class_id),
-      box: [Math.round((cx - w / 2) * width), Math.round((cy - h / 2) * height),
-        Math.round((cx + w / 2) * width), Math.round((cy + h / 2) * height)],
+      box: normalized
+        ? [Math.round((cx - w / 2) * width), Math.round((cy - h / 2) * height),
+          Math.round((cx + w / 2) * width), Math.round((cy + h / 2) * height)]
+        : [Math.round(cx), Math.round(cy), Math.round(w), Math.round(h)],
     }];
   });
   return {
