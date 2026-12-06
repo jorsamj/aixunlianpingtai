@@ -28,7 +28,7 @@
 | 13 | 性能优先在领取/启动前分配；手动不得叠加自动档 | 既有 `training_metrics.plan_host_training_resources` + 客户端档位归一；固定测试 | `test_local_auto_resource_admission.py` 19 passed、`training-defaults.spec.ts` 3/3 | 软件完成；真实多 GPU 调度 `UAT_NOT_VERIFIED` |
 | 14 | 继承上一模型可验证精度与参数 | 后端契约既有；前端参数来源（预设/继承/用户/Worker/未取得） | `native-training.spec.ts` | 软件完成（权重 dtype 仍显示“未取得”） |
 | 15 | 快速/完整/复杂平台预设 | 服务端 `training_presets.py` + `/api/training_options` + 客户端消费（FP-05） | `test_training_presets.py` 2/2、UAT 真实 API 用例、`training-defaults.spec.ts` | 软件完成 |
-| 16 | 多训练服务器、多 OSS/NAS 协同 | 既有 Scheduler/Worker/Agent/存储 Provider；本轮未改 | 既有 CI 工作流 | 未验证（需真实多节点/存储）`UAT_NOT_VERIFIED` |
+| 16 | 多训练服务器、多 OSS/NAS 协同 | 既有 Scheduler/Worker/Agent/存储 Provider；本轮未改 | `test_gpu_node_scoped_reservations.py`、`test_central_scheduler_api.py`、`test_storage_sources.py`、`test_service_node_api.py`（24 passed） | 软件契约有定向覆盖；真实多节点/存储 `UAT_NOT_VERIFIED` |
 | 17 | 平台对接页面杂乱需精简 | 四业务区（对接概览与连接 / 同步设置 / 发布配置 / 高级诊断）、同步历史、交互日志、发布对账（FP-07a～e）；自动同步/发布开关按规范保留 Legacy | `native-platform-integration.spec.ts`（四区顺序、日志不泄露请求体、对账总数） | 软件完成（开关迁移待授权；Legacy 等价性 `尚未核实`） |
 | 18 | 新增服务节点后无法连接 | 节点 `agent_url` 新增/编辑/展示 + 基于真实 `node_agent.py` 参数的注册指引（FP-03a/b） | `native-service-nodes.spec.ts`、`service-nodes.spec.ts` | 软件完成；真实节点接入 `UAT_NOT_VERIFIED` |
 | 19 | 约 1GB/1 万张 ZIP 导入超两小时 | 阶段耗时写入 `import-timings.json`（FP-06a）；优化待真实耗时定位 | `test_server_zip_import_worker.py` 6/6 | 部分完成（诊断已具备，性能目标 `UAT_NOT_VERIFIED`） |
@@ -38,8 +38,9 @@
 
 - `402f7217`：`Remote Training Runtime`、`Training Input Integrity`、`External Algorithm Platform` = **success**。
 - `1de14df4`、`4ac23c19`、`1f18d7a7`、`d5032eb7`、`647a5952`：`Frontend Runtime Stabilization` **failure**，唯一根因是评测选材仍走池来源；已在 `e2bcbdf8` 修复。
-- `83fe8583`：`Frontend Runtime Stabilization` = **success**（2026-12-06T09:49Z 完成）——评测修复后的首个通过 SHA，证明 FP-01b 的 Test/评测无池入口契约在 CI 成立。
-- `c9b0f0b1`、`0e402495`、`0a2e5a3c`、`43536f8d`、`e858cc25`、`85cdae60`、`e362b971`、`638d42b4`：`Frontend Runtime Stabilization` 自 09:48Z 起持续 **queued**。仓库同时有 66 个 branch 级 in_progress 运行，其他工作流仍在执行，判定为**运行器并发饱和**而非代码失败；全部记 **CI_PENDING**，不写成通过。
+- `83fe8583`：`Frontend Runtime Stabilization` = **success**（09:49Z）——评测修复后的首个通过 SHA，证明 FP-01b 的 Test/评测无池入口契约在 CI 成立。
+- `d984b89b`（FP-06a）、`0d56527d`（FP-05）、`c9b0f0b1`（FP-04f）：`Frontend Runtime Stabilization` = **success**（09:59Z / 10:13Z / 10:20Z）。服务端预设、ZIP 阶段耗时、选材历史策略同属已验证批次。
+- `0e402495` 起（FP-07a～f、FP-02d/e、文档）：frontend run 正在执行/排队，记 **CI_PENDING**；不以排队冒充通过。
 
 ## UAT 采集清单（现场授权后才能关闭）
 
