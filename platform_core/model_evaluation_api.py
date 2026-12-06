@@ -93,10 +93,14 @@ def create_model_evaluation_router(
                                    image_id: str):
         """The frozen original of one retained sample, bound to this Evaluation ID.
 
-        The stored bytes are only served when the material still matches the frozen
-        content digest; a missing or changed original stays an explicit error so the
-        report can say "unavailable" instead of showing another picture.
+        The registered material digest is checked first; when the catalog reader
+        exposes the concrete file, the *actual bytes* are hashed as well before they
+        are served. A material whose registered digest never changed but whose stored
+        bytes did must not be presented as this evaluation's historical image.
         """
+        import hashlib
+        from pathlib import Path
+
         evidence = service().report_image(project_id, algorithm_id, evaluation_id, image_id)
         if material_content_reader is None:
             from .errors import PlatformError
@@ -104,10 +108,30 @@ def create_model_evaluation_router(
             raise PlatformError("EVALUATION_IMAGE_READER_UNAVAILABLE", "评测原图读取不可用",
                                 image_id, "", 503)
         response = material_content_reader(project_id, image_id)
+        claimed = str(evidence["image_content_sha256"])
+        path = getattr(response, "path", None)
+        if path is not None:
+            resolved = Path(str(path))
+            if not resolved.is_file():
+                from .errors import PlatformError
+
+                raise PlatformError("EVALUATION_IMAGE_MISSING", "评测原图已不存在", image_id,
+                                    "历史评测结果不可变，但该素材原图已不可用。", 410)
+            digest = hashlib.sha256()
+            with resolved.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != claimed:
+                from .errors import PlatformError
+
+                raise PlatformError(
+                    "EVALUATION_IMAGE_BYTES_CHANGED", "评测原图字节内容已变化", image_id,
+                    "不能用与冻结摘要不一致的图片替代本次评测原图。", 409,
+                )
         headers = getattr(response, "headers", None)
         if headers is not None:
             # The client can pin the served bytes to the frozen identity it showed.
-            headers["X-Content-SHA256"] = evidence["image_content_sha256"]
+            headers["X-Content-SHA256"] = claimed
             headers["Cache-Control"] = "private, max-age=300"
         return response
 

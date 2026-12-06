@@ -453,19 +453,29 @@ def confirmation_digest(plan: Mapping[str, Any]) -> str:
                              **{key: plan.get(key) for key in _CONFIRMATION_FIELDS}})
 
 
+REPORT_CONTRACT = "model-evaluation-report-v2"
+
+
 def report_content_digest(truth: Mapping[str, Any]) -> str:
     """Stable identity of one published evaluation report.
 
-    Covers the report's real content and its execution identity, but not timing:
-    re-publishing the same result twice cannot silently change the evidence, and a
-    recovery read can prove the persisted document is still the one that was
-    published.
+    Binds the report's real content, its frozen identity and its execution identity:
+    evaluation, Task, project, algorithm, model version, plan, weight digest,
+    benchmark, protocol, metrics/classes/curves/confusion matrix, the bounded sample
+    evidence and the execution generation. Timing is deliberately excluded.
+    ``REPORT_CONTRACT`` versions the formula, so evidence written under another
+    contract is never silently promoted to a comparable formal report.
     """
-    return canonical_digest({key: truth.get(key) for key in (
-        "evaluation_id", "task_id", "plan_digest", "model_sha256", "benchmark_scope",
-        "metrics", "per_class", "error_samples", "confidence_curves", "confusion_matrix",
-        "execution_generation", "historical_independence", "image_count",
-    )})
+    return canonical_digest({"contract": REPORT_CONTRACT, **{
+        key: truth.get(key) for key in (
+            "evaluation_id", "task_id", "project_id", "algorithm_id", "version_id",
+            "plan_digest", "model_sha256", "benchmark_scope", "protocol", "metrics",
+            "per_class", "class_coverage", "weak_labels", "error_samples",
+            "error_sample_count", "confidence_curves", "confidence_curve_protocol",
+            "confusion_matrix", "execution_generation", "historical_independence",
+            "image_count", "ground_truth_box_count", "prediction_box_count",
+        )
+    }})
 
 
 def plan_evaluation_identity(plan: Mapping[str, Any], version: Mapping[str, Any]) -> dict[str, Any]:

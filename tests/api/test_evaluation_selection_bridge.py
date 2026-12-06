@@ -6,6 +6,7 @@ the evaluation service then qualifies the same cohort.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from uuid import uuid4
@@ -52,6 +53,11 @@ VERSION_REORDERED = {
 }
 
 
+def _material_bytes(material_id: str) -> bytes:
+    """The real bytes behind a fixture material, so content identity can be proven."""
+    return f"image-bytes-{material_id}".encode()
+
+
 def _fixture(tmp_path, versions=None):
     data_dir = tmp_path / "data"
     project_path = data_dir / "projects" / "p1"
@@ -59,7 +65,8 @@ def _fixture(tmp_path, versions=None):
     repository.upsert_many([{
         "id": material_id, "filename": name, "storage_source_id": "default_local",
         "storage_type": "local", "object_key": f"uploads/{name}",
-        "content_sha256": f"{index + 41:064x}"[-64:], "size_bytes": 700 + index,
+        "content_sha256": hashlib.sha256(_material_bytes(material_id)).hexdigest(),
+        "size_bytes": 700 + index,
         "processing_status": "processed", "box_count": 1, "annotated": True,
         "labels": ["fire"], "width": 320, "height": 240,
         "created_at": f"2026-09-17T10:{index:02d}:00+00:00",
@@ -126,7 +133,7 @@ def _service(tmp_path, data_dir, project_path, task_path, algorithm, *, inspect_
              resolve_ancestry=None):
     tasks = TaskRepository(task_path)
     artifacts = ArtifactStore(tmp_path / "artifacts")
-    store = open_store(tmp_path / "eval")
+    store = open_store(data_dir)
     return ModelEvaluationService(ModelEvaluationDependencies(
         data_dir=lambda: data_dir,
         project_dir=lambda _pid: project_path,
@@ -964,6 +971,100 @@ def test_unknown_ancestor_evidence_never_claims_verified_independence(tmp_path):
     plan = read_plan(data_dir, created["plan_digest"])
     assert plan["historical_independence"] == "assumed_unseen"
     assert plan["qualification"]["ancestry_complete"] is False
+
+
+def _image_client(service, reader):
+    from fastapi.responses import FileResponse
+
+    from platform_core.errors import PlatformError, error_body
+    from platform_core.model_evaluation_api import create_model_evaluation_router
+
+    app = FastAPI()
+
+    @app.exception_handler(PlatformError)
+    async def _platform_error(_request, error: PlatformError):
+        from fastapi.responses import JSONResponse
+
+        # The production app maps PlatformError to its contract status; the isolated
+        # test app must use the same mapping instead of leaking a server exception.
+        return JSONResponse(status_code=error.status_code, content=error_body(error))
+
+    app.include_router(create_model_evaluation_router(
+        lambda: service, operator_from_request=lambda _request: "tester",
+        material_content_reader=reader,
+    ))
+    return TestClient(app), FileResponse
+
+
+def test_the_frozen_image_bytes_are_verified_before_serving(tmp_path):
+    """A registered digest that stayed the same cannot vouch for changed bytes."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+
+    good = tmp_path / "good-m0000.jpg"
+    good.write_bytes(_material_bytes("m0000"))
+    bad = tmp_path / "bad-m0000.jpg"
+    bad.write_bytes(b"different pixels with the same registered digest")
+
+    good_client, FileResponse = _image_client(service, lambda _pid, _iid: FileResponse(good))
+    url = f"/api/v65/projects/p1/algorithms/a1/model-evaluations/{evaluation_id}/images/m0000"
+    response = good_client.get(url)
+    assert response.status_code == 200, response.text
+    assert response.headers["X-Content-SHA256"] == hashlib.sha256(_material_bytes("m0000")).hexdigest()
+
+    tampered_client, FileResponse = _image_client(service, lambda _pid, _iid: FileResponse(bad))
+    refused = tampered_client.get(url)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "EVALUATION_IMAGE_BYTES_CHANGED"
+    # An image outside this evaluation's frozen cohort is still not addressable.
+    outside_client, FileResponse = _image_client(service, lambda _pid, _iid: FileResponse(good))
+    outside = outside_client.get(
+        f"/api/v65/projects/p1/algorithms/a1/model-evaluations/{evaluation_id}/images/m0002")
+    assert outside.status_code == 404
+
+
+def test_the_report_digest_binds_the_extended_formal_evidence(tmp_path):
+    from platform_core.model_evaluation import REPORT_CONTRACT, report_content_digest
+
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    created = service.create("p1", "a1", _create_payload(reference, digest), operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    truth = _publish_result(service, evaluation_id, task_path=task_path, task_status="SUCCEEDED")
+    assert truth["report_digest"] == report_content_digest(truth)
+    # Every newly bound field changes the identity of the report.
+    for key, value in (("protocol", {"protocol": "blind_detection_v1", "operating_conf": 0.5}),
+                       ("version_id", "v2"), ("class_coverage", {"total_classes": 99}),
+                       ("execution_generation", 2)):
+        changed = {**truth, key: value}
+        assert report_content_digest(changed) != truth["report_digest"], key
+    # The contract version is part of the digest: evidence under another formula is
+    # never silently promoted to a formal comparable report.
+    assert REPORT_CONTRACT in {"model-evaluation-report-v2"}
+
+    report = service.report("p1", "a1", evaluation_id)
+    assert report["report_authority"]["report_digest_verified"] is True
+    assert report["report_authority"]["authoritative_success"] is True
+    # A stored document whose protocol changed no longer verifies.
+    store = service.dependencies.store()
+    with sqlite3.connect(store.path) as db:
+        row = db.execute("SELECT evaluation_json FROM model_evaluation_runs WHERE evaluation_id=?",
+                         (evaluation_id,)).fetchone()
+        document = json.loads(row[0])
+        document["protocol"] = {**document["protocol"], "operating_conf": 0.9}
+        db.execute("UPDATE model_evaluation_runs SET evaluation_json=? WHERE evaluation_id=?",
+                   (json.dumps(document), evaluation_id))
+        db.commit()
+    tampered = service.report("p1", "a1", evaluation_id)
+    assert tampered["report_authority"]["report_digest_verified"] is False
+    assert tampered["report_authority"]["authoritative_success"] is False
+    assert tampered["effective_status"] == "UNVERIFIED"
 
 
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):
