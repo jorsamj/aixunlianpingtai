@@ -1,4 +1,79 @@
 import {uxSample} from './ux-sample-evidence';
+test('public pool paging trusts the server and a slow read never wins', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ let releaseSlow:()=>void=()=>{};
+ const slow=new Promise<void>(resolve=>{releaseSlow=resolve});
+ const row=(id:string)=>({id,filename:id+'.jpg',width:640,height:480,
+  thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:'confirmed_empty',
+  negative_pool:{review_status:'confirmed_empty',categories:[]}});
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  const query=url.searchParams.get('query')||'';
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool){
+   if(query==='slow')await slow;
+   if(query==='fail')return route.fulfill({status:500,json:{detail:'公共池读取失败'}});
+   const items=[row(query==='slow'?'slow-page':'page-one')];
+   return route.fulfill({json:{project_id:'p',items,total:60,page:1,page_size:48,total_pages:2,has_next:true,negative_pool_revision:'5'}});
+  }
+  if(path==='/api/v61/projects/p/materials')return route.fulfill({json:{project_id:'p',items:[row('catalog-row')],total:1,page:1,page_size:48,total_pages:1,has_next:false}});
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.getByText('page-one.jpg',{exact:true})).toBeVisible();
+ // The total and the next-page affordance come from the server contract.
+ await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
+ await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();
+ // A read started earlier must not overwrite a newer browse.
+ await page.getByRole('textbox',{name:'搜索素材'}).fill('slow');
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await page.locator('.project-pool form .el-select__wrapper').first().click();
+ await page.getByRole('option',{name:'从素材库选择入池'}).click();
+ await expect(page.getByText('catalog-row.jpg',{exact:true})).toBeVisible();
+ releaseSlow();
+ await expect(page.getByText('slow-page.jpg',{exact:true})).toHaveCount(0);
+ await expect(page.getByText('catalog-row.jpg',{exact:true})).toBeVisible();
+ // A failed read keeps the last successful page and says it is stale.
+ await page.locator('.project-pool form .el-select__wrapper').first().click();
+ await page.getByRole('option',{name:'公共池'}).click();
+ await page.getByRole('textbox',{name:'搜索素材'}).fill('');
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect(page.getByText('page-one.jpg',{exact:true})).toBeVisible();
+ await page.getByRole('textbox',{name:'搜索素材'}).fill('fail');
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect(page.getByText('公共池读取失败')).toBeVisible();
+ await expect(page.getByText('以下仍是上一次成功读取的结果，不代表当前筛选条件。')).toBeVisible();
+ await expect(page.getByText('page-one.jpg',{exact:true})).toBeVisible();
+ await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
+});
+
+test('an initial public-pool read failure is not rendered as an empty pool', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool)return route.fulfill({status:500,json:{detail:'公共池读取失败'}});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.getByText('公共池读取失败')).toBeVisible();
+ await expect(page.locator('.project-pool .el-empty')).toHaveCount(0);
+ await expect(page.getByText('第 1 页 · 共 — 张')).toBeVisible();
+});
+
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 
