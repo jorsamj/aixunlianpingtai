@@ -78,6 +78,8 @@
 
 ## FINAL-CLOSE 批次（2026-12-06 第二段）
 
+**合并本地验证（HEAD `89ae3a05` 前后）**：后端 9 组套件 **169 passed**（池准入/合并/评测桥/拆分/载荷/基座/策略 Owner/策略 API/扫描完整性）；前端 node 单测 **66 pass / 0 fail**；浏览器 6 组 **25 passed**（训练选材、平台对接、训练策略页、训练默认、存储导入、评测工作台）；`vue-tsc` clean、SPA 构建成功。
+
 | 批次 | 实际交付 | 验证 | 状态 |
 |---|---|---|---|
 | CLOSE-01 负样本 Test/评测准入 | any-scope 池身份（成员+内容别名）、Test/评测列表 SQL 排除、role-page/freeze/union/显式校验拒绝、创建拆分拒绝 Val/Test 与非法 Train 来源、评测冻结参考再校验 | picker+split 92、pool/union/payload 62、evaluation bridge 54、training request 4、前端 4 | 软件完成；head CI_PENDING |
