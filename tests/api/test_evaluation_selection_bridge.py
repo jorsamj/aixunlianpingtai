@@ -810,6 +810,32 @@ def test_replay_verifies_the_bound_task_payload_identity(tmp_path):
     assert service.dependencies.store().get("p1", created["evaluations"][0]["evaluation_id"])
 
 
+def test_a_lost_run_row_is_repaired_from_the_surviving_task(tmp_path):
+    """Even if a compensation lost the row, the surviving Task repairs the receipt."""
+    client, data_dir, project_path, task_path, _version = _fixture(tmp_path)
+    reference = _freeze(client, data_dir)["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, VERSION))
+    digest = _preview(service, reference)["preview_digest"]
+    payload = _create_payload(reference, digest, request_id=str(uuid4()))
+    created = service.create("p1", "a1", payload, operator="tester")
+    evaluation_id = created["evaluations"][0]["evaluation_id"]
+    task_id = created["evaluations"][0]["task_id"]
+    store = service.dependencies.store()
+    # Simulate the only loss window of a concurrent compensation: the Task committed
+    # but the run row is gone. The same UUID4 must rebuild the receipt, not the work.
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM model_evaluation_runs WHERE evaluation_id=?", (evaluation_id,))
+        db.commit()
+
+    replay = service.create("p1", "a1", payload, operator="tester")
+    assert evaluation_id in replay["repaired_evaluation_ids"]
+    row = store.get("p1", evaluation_id)
+    assert row is not None and row["task_id"] == task_id
+    assert TaskRepository(task_path).get(task_id) is not None
+    with sqlite3.connect(task_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM tasks WHERE kind='MODEL_EVALUATION'").fetchone()[0] == 1
+
+
 def test_compensation_never_removes_a_row_another_request_already_bound(tmp_path):
     """An identical concurrent request may own the same run identity."""
     client, data_dir, project_path, task_path, _version = _fixture(tmp_path)

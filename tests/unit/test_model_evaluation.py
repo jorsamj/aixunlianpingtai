@@ -443,6 +443,21 @@ def test_one_evaluation_task_scores_a_real_cohort_and_keeps_the_versions_untouch
     artifacts.atomic_write_json(Task.task_id, "evaluation-attempt-1.json", tampered)
     with pytest.raises(ValueError, match="不一致"):
         handler.recover(FakeContext(Task(), artifacts, payload))
+
+    def republish(patch):
+        candidate = {**truth, **patch}
+        candidate["report_digest"] = report_content_digest(candidate)
+        artifacts.atomic_write_json(Task.task_id, "evaluation-attempt-1.json", candidate)
+
+    # A self-consistent report for another generation/project/algorithm/version is
+    # still not this Task's recovery evidence.
+    for patch in ({"execution_generation": 2}, {"project_id": "other"},
+                  {"algorithm_id": "other"}, {"version_id": "other"}):
+        republish(patch)
+        with pytest.raises(ValueError, match="不一致"):
+            handler.recover(FakeContext(Task(), artifacts, payload))
+    republish({})
+    assert handler.recover(FakeContext(Task(), artifacts, payload))[0] is TaskStatus.SUCCEEDED
     # The evaluation never writes a version or a training report: only its own record.
     assert not (tmp_path / "algorithms.json").exists()
 

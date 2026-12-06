@@ -533,6 +533,15 @@ class ModelEvaluationHandler:
                 "benchmark": str((published.get("benchmark_scope") or {}).get("scope_id") or "")
                 == str(record.get("benchmark_scope_id") or ""),
                 "task": str(published.get("task_id") or "") == task.task_id,
+                "project": str(published.get("project_id") or "") == str(task.project_id),
+                "algorithm": str(published.get("algorithm_id") or "")
+                == str(record.get("algorithm_id") or ""),
+                "version": str(published.get("version_id") or "") == str(record.get("version_id") or ""),
+                # The artifact must claim the execution generation that the record
+                # says produced it; a valid report for another attempt is not this
+                # Task's recovery evidence.
+                "generation": int(published.get("execution_generation") or 0)
+                == int(record.get("attempt") or 0),
                 "report": bool(published.get("report_digest"))
                 and str(published.get("report_digest")) == report_content_digest(published),
             }
