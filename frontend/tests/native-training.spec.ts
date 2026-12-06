@@ -9,7 +9,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  const union=variant==='union-retry',frozen=variant==='frozen'||union,mixed=variant==='mixed'||variant==='negative-first';
  const unions=new Map<string,string>();
  const unionIds:string[]=[];
- const freezeIds:string[]=[];let summaries=0;
+ const freezeIds:string[]=[];let summaries=0;const poolScopes:string[]=[];
  let posts=0,resolutionCalls=0;const paths:string[]=[];const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  page.on('request',r=>paths.push(new URL(r.url()).pathname));
@@ -48,6 +48,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[{id:'reflection',name:'反光',enabled:true}]}});
   if((path.endsWith('/role-page')||path.endsWith('/page'))&&data.negative_pool_only){
    expect(data.algorithm_asset_id).toBe('a');
+   if(data.negative_pool_scope)poolScopes.push(String(data.negative_pool_scope));
    const items=['background',...(union?['other-background']:[])].map(id=>({id,filename:id+'.jpg',annotation_state:'confirmed_empty',sample_role:'confirmed_negative'}));
    return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false}});
   }
@@ -315,6 +316,17 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   if(union){
    async function openPool(){
     await page.getByRole('button',{name:/从公共池添加负样本/}).click();
+    await expect(picker).toContainText('background.jpg');
+    // Negative materials are Train-only and the entrance must offer both pools.
+    await expect(picker.getByText('负样本池素材仅用于 Train',{exact:false})).toBeVisible();
+    const sourceSelect=()=>picker.locator('.el-select').filter({hasText:/负样本池/}).first();
+    const chooseSource=async(label:string)=>{const option=page.getByRole('option',{name:label,exact:true});await option.scrollIntoViewIfNeeded();await option.click();};
+    await sourceSelect().click();
+    await chooseSource('项目公共负样本池');
+    await expect.poll(()=>poolScopes).toContain('project');
+    await sourceSelect().click();
+    await chooseSource('当前算法负样本池');
+    await expect.poll(()=>poolScopes).toContain('algorithm');
     await expect(picker).toContainText('background.jpg');
    }
    const apply=picker.getByRole('button',{name:'应用负样本选择'});

@@ -274,6 +274,10 @@ test('a ten-image tick confirmation freezes exactly ten and qualifies them',asyn
   await workspace.getByRole('button',{name:'选择评测素材'}).click();
   const picker=page.locator('.evaluation-material-dialog:visible').first();
   await expect(picker).toBeVisible();
+  // Pool negatives are Train-only: the evaluation picker must not offer the pool
+  // entrance nor the Train-only notice that belongs to training selection.
+  await expect(picker.getByLabel('素材来源')).toHaveCount(0);
+  await expect(picker.getByText(/负样本池素材仅用于 Train/)).toHaveCount(0);
   const boxes=picker.locator('.el-checkbox');
   await expect.poll(()=>boxes.count()).toBeGreaterThanOrEqual(10);
   for(let index=0;index<10;index++)await boxes.nth(index).check();
