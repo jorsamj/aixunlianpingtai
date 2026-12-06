@@ -62,6 +62,12 @@
 - 前端：`npx vue-tsc --noEmit` 通过、`npm run build:app` 通过；12 个受影响浏览器 spec 合并运行 **34 passed**（`native-training`、`native-platform-integration`、`native-service-nodes`、`native-training-environments`、`public-negative-pool`、`negative-pool`、`training-defaults`、`native-training-report`、`training-report-credibility`、`native-materials`、`material-library`、`model-evaluation-workspace`）。
 - `model-evaluation-real-backend.spec.ts`：单独运行 **9.5s 通过**（真实隔离后端全链路）；在 13 个 spec 合并的负载下曾失败一次，属负载敏感，不作为代码回归结论。该 spec 在 `83fe8583` 的完整 CI 浏览器套件中已通过。
 
+## 红线复核（本轮实跑）
+
+- VERSION.txt = `42.24.592`（未变）；四份受保护未跟踪文档 SHA256 全部匹配（`DSH_C2B_HANDOFF_20261121.md`、`P2B_4A_2A_…`、`P2B_4A_2B_LOCAL_CLAIM…`、`P2B_4A_2B_PAYLOAD…`）。
+- 独立评测准入仍关闭：`test_evaluation_selection_bridge` 2 passed、`test_retirement_evaluation_api` 3 passed（409 `MODEL_EVALUATION_ADMISSION_DISABLED` 语义未变）。
+- 未触碰 D12、SQLite 正式 Owner、生产存储/外部写接口与真实硬件。
+
 ## 结论
 
 - 软件已完成：1、2、3、4、5、6、7、9、10、11、12、13、14、15、17、18、20（20 的现场根因仍待真实产物）。
