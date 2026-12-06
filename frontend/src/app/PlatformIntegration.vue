@@ -64,6 +64,19 @@ function readSync(){
 }
 // Sync history is a bounded, read-only server view; it never triggers a sync.
 const syncHistory=ref<SyncOperation[]>([]);
+// PT download truth is a read-only classification from the existing owner; this
+// panel never starts a download or an upload.
+const weightStatus=ref<{storageConfigured:boolean;counts:Record<string,number>;items:Record<string,unknown>[]}|null>(null);
+const weightStateLabels:Record<string,string>={DONE:'已完成',NEEDS_DOWNLOAD:'待下载',NEEDS_UPLOAD:'待上传',STORAGE_UNCONFIGURED:'存储未配置',LOCAL_MISSING:'本地缺失',UNCLASSIFIED:'未分类'};
+function readWeightStatus(){
+ void reads.run('weightStatus',signal=>request<{ok:boolean;storage_configured?:boolean;counts?:Record<string,number>;items?:Record<string,unknown>[]}>(
+  `${platformRoot}/projects/${encodeURIComponent(props.projectId)}/external-weights/status`,{signal}).then(value=>{
+   if(value?.ok!==true)throw new Error('PT 下载状态不可用');
+   if(!Array.isArray(value.items)||!value.counts||typeof value.counts!=='object')throw new Error('PT 下载状态响应格式无效');
+   return {storageConfigured:value.storage_configured===true,counts:value.counts,
+    items:value.items.filter(row=>row&&typeof row==='object')};
+  }),value=>{weightStatus.value=value});
+}
 function readSyncHistory(){
  return reads.run('syncHistory',signal=>request<{ok:boolean;items?:SyncOperation[]}>(
   platformRoot+'/sync-history?limit=20',{signal}).then(value=>{
@@ -240,6 +253,7 @@ load();
 void readSyncHistory();
 void readInteractionLogs();
 void readPublishReconciliation();
+void readWeightStatus();
 // Publish reconciliation: local model artifacts that are not bound to any
 // algorithm version yet. This is a server-owned read; it never publishes.
 const publishPending=ref<{total:number;items:Record<string, unknown>[];hasNext:boolean}|null>(null);
@@ -441,6 +455,19 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column label="错误" min-width="200"><template #default="{row}">{{safe(row.error)||'—'}}</template></el-table-column>
    </el-table>
    <p v-else-if="!reads.busy.syncHistory&&!reads.errors.syncHistory" class="platform-note">尚未读取到同步历史。</p>
+   <h3>PT 下载状态</h3>
+   <p class="platform-note">只读分类：远程、本地文件、制品与存储事实；本页不会自动下载或上传。</p>
+   <el-alert v-if="reads.errors.weightStatus" :title="reads.errors.weightStatus" type="warning" :closable="false"/>
+   <template v-if="weightStatus">
+    <p class="platform-note">存储源{{weightStatus.storageConfigured?'已配置':'未配置（需先在发布配置中设置存储源）'}} · 已完成 {{weightStatus.counts.DONE||0}} · 待下载 {{weightStatus.counts.NEEDS_DOWNLOAD||0}} · 待上传 {{weightStatus.counts.NEEDS_UPLOAD||0}} · 存储未配置 {{weightStatus.counts.STORAGE_UNCONFIGURED||0}} · 本地缺失 {{weightStatus.counts.LOCAL_MISSING||0}} · 未分类 {{weightStatus.counts.UNCLASSIFIED||0}}</p>
+    <el-table v-if="weightStatus.items.length" :data="weightStatus.items" row-key="weight_id" size="small" max-height="240">
+     <el-table-column label="权重" min-width="200"><template #default="{row}">{{row.file_name||row.weight_id||'未提供'}}<small v-if="row.algorithm_id"> · 算法 {{row.algorithm_id}}</small></template></el-table-column>
+     <el-table-column label="版本" min-width="120"><template #default="{row}">{{row.version_id||'未提供'}}</template></el-table-column>
+     <el-table-column label="状态" width="120"><template #default="{row}"><el-tag :type="row.state==='DONE'?'success':row.state==='LOCAL_MISSING'?'danger':row.state==='UNCLASSIFIED'?'info':'warning'" effect="plain" size="small">{{weightStateLabels[row.state]||row.state||'未提供'}}</el-tag></template></el-table-column>
+     <el-table-column label="本地" min-width="200"><template #default="{row}">{{row.local_path||'未下载'}}</template></el-table-column>
+    </el-table>
+    <p v-else class="platform-note">当前项目没有远程权重记录。</p>
+   </template>
   </section>
   <h2 class="platform-group">发布配置</h2>
   <section class="version-panel" v-loading="reads.busy.publish" aria-label="交付映射配置（只读）">

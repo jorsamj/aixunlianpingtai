@@ -34,6 +34,14 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
    {operation_id:'sync-2',project_id:'p',status:'partial',sync_type:'manual',current_phase:'completed',
     processed_products:2,total_products:3,finished_at:'2026-12-06T02:00:00Z',error:'部分产品同步失败'},
   ]}});
+  if(path==='/api/v63/external-algorithm-platform/projects/p/external-weights/status')return route.fulfill({json:{
+   ok:true,project_id:'p',storage_configured:true,
+   counts:{DONE:1,NEEDS_DOWNLOAD:1,NEEDS_UPLOAD:0,STORAGE_UNCONFIGURED:0,LOCAL_MISSING:0,UNCLASSIFIED:0},
+   items:[
+    {weight_id:'w1',file_name:'pt-a.pt',version_id:'v1',algorithm_id:'a1',state:'NEEDS_DOWNLOAD'},
+    {weight_id:'w2',file_name:'pt-b.pt',version_id:'v2',algorithm_id:'a1',state:'DONE',local_path:'/srv/pt-b.pt'},
+   ],skipped_versions:[],demand:null,
+  }});
   if(path==='/api/v12/projects/p/publish/pending')return route.fulfill({json:{ok:true,items:[
    {model_key:'project::deliverable.pt',name:'deliverable.pt',type:'pt',size_mb:12.5,created_at:'2026-12-06T00:00:00Z'},
   ],total:1,page:1,page_size:20,has_next:false}});
@@ -71,4 +79,9 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(sync).toContainText('sync-2');
  await expect(sync).toContainText('部分成功');
  await expect(sync).toContainText('部分产品同步失败');
+ // PT download truth is shown as a read-only classification.
+ await expect(sync.getByText('PT 下载状态',{exact:true})).toBeVisible();
+ await expect(sync).toContainText('待下载 1');
+ await expect(sync).toContainText('pt-a.pt');
+ await expect(sync).toContainText('/srv/pt-b.pt');
 });
