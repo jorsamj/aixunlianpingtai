@@ -76,6 +76,32 @@ const currentVersionName=computed(()=>{
 });
 const stageLabel=computed(()=>({idle:'草稿',checking:'正在核验',unknown:'创建结果待核验',created:'训练任务已受理'}[stage.value]||stage.value));
 const selectedBase=computed(()=>baseOptions.value.find(row=>row.version_id===draft.baseVersionId)||null);
+// Inherited label evidence comes from the frozen base version itself; nothing is
+// removed just because the current material selection does not cover a class.
+const inheritedLabelCodes=computed<string[]>(()=>{
+  const id=String(draft.baseVersionId||'');
+  if(!id)return [];
+  const row=(asset.value?.versions||[]).find((item:any)=>String(item.id||item.version_id||'')===id)||{};
+  const schema=(row.label_schema||[]).map((item:any)=>String(item?.code||item?.name||item||'')).filter(Boolean);
+  return schema.length?schema:(row.train_labels||[]).map((code:any)=>String(code)).filter(Boolean);
+});
+const addedLabelCodes=computed(()=>draft.newLabelCodes.filter((code:string)=>!inheritedLabelCodes.value.includes(code)));
+const conflictingLabelCodes=computed(()=>draft.newLabelCodes.filter((code:string)=>inheritedLabelCodes.value.includes(code)));
+const platformMissingLabelCodes=computed(()=>draft.newLabelCodes.filter((code:string)=>!projectLabels.value.includes(code)));
+// Parameter provenance: report only what the platform can actually prove. A
+// preset mode is the formal template; in custom mode a value equal to the base
+// version default is inherited, otherwise it is the user's own setting.
+const inheritedDefaults=computed<any>(()=>trainingInheritedDefaults(asset.value||{}));
+const parameterSources=computed(()=>{
+  const custom=draft.trainingMode==='custom';
+  const origin=(value:any,inherited:any)=>!custom?'平台预设':(inherited!==undefined&&inherited===value?'继承基座':'用户设置');
+  return [
+    {label:'精度',value:String(draft.config.precision||'auto'),source:!custom?'平台预设':(String(draft.config.precision||'auto')==='auto'?'Worker 自动解析':'用户设置')},
+    {label:'AMP',value:draft.config.amp?'开启':'关闭',source:origin(draft.config.amp,inheritedDefaults.value.amp)},
+    {label:'图像尺寸',value:String(draft.config.imgsz),source:origin(draft.config.imgsz,inheritedDefaults.value.imgsz)},
+    {label:'Epochs',value:String(draft.config.epochs),source:origin(draft.config.epochs,inheritedDefaults.value.epochs)},
+  ];
+});
 const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingBaseVersionFromAlgorithm(asset.value||{})),preset=computed(()=>trainingModePreset(draft.trainingMode,Boolean(draft.baseVersionId)));
 function motherModelUnavailable(row:any){
   if(target.value?.type==='local'&&target.value.environment_status&&target.value.environment_status!=='AVAILABLE')return '本机训练环境尚不可用';
@@ -284,6 +310,7 @@ void load();
 <el-form-item label="资源策略档位"><el-select v-model="draft.resource.profile" :disabled="draft.trainingMode!=='custom'"><el-option value="performance" label="性能优先"/><el-option value="balanced" label="均衡"/><el-option value="stability" label="稳定优先"/></el-select></el-form-item>
 <el-form-item label="精度"><el-select v-model="draft.config.precision"><el-option value="auto" label="自动"/><el-option value="fp16" label="FP16"/><el-option value="fp32" label="FP32"/></el-select></el-form-item>
 <el-form-item label="队列优先级"><el-input-number v-model="draft.priority" :min="1" :max="999"/></el-form-item>
+<el-form-item label="参数来源"><ul class="parameter-sources"><li v-for="item in parameterSources" :key="item.label">{{item.label}}：{{item.value}} · {{item.source}}</li><li>权重 dtype：未取得（服务端尚未记录该基座的训练权重精度）</li></ul></el-form-item>
 <el-form-item v-for="[key,label] in (draft.trainingMode==='custom'?numericFields.slice(3):numericFields)" :key="key" :label="label"><el-input-number v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Batch"><el-input-number v-model="draft.resource.batch" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Workers"><el-input-number v-model="draft.resource.workers" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Cache"><el-select v-model="draft.resource.cache" :disabled="draft.trainingMode!=='custom'"><el-option v-for="value in ['False','True','ram','disk']" :key="value" :value="value" :label="value"/></el-select></el-form-item><el-form-item label="评测指标"><el-select v-model="draft.config.eval_metric" :disabled="draft.trainingMode!=='custom'"><el-option value="map50" label="mAP50"/><el-option value="map50_95" label="mAP50-95"/></el-select></el-form-item><el-form-item label="Optimizer"><el-input v-model="draft.config.optimizer" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-checkbox v-for="[key,label] in booleanFields" :key="key" v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'">{{label}}</el-checkbox></div></details><details class="training-advanced"><summary>跨设备颜色鲁棒性</summary><p v-if="draft.splitMode==='fixed_zip_train_val_test'">固定 ZIP 划分使用已确认的原始成员。若全局启用了增强，请关闭本任务的跨设备颜色鲁棒性。</p><p v-else>仅训练集生成增强副本，Val 与 Test 保留原图；实际增强数量以 Worker 回执为准。</p><el-select v-model="draft.robustness_policy.mode" @change="robustnessMode"><el-option value="inherit" label="继承全局默认"/><el-option value="enabled" label="本任务启用"/><el-option value="disabled" label="本任务禁用"/></el-select><template v-if="draft.robustness_policy.mode==='enabled'"><el-select v-model="draft.robustness_policy.selection.mode"><el-option value="ratio" label="按训练集比例"/><el-option value="count" label="按数量"/><el-option value="manual" label="手动选图"/></el-select><el-input-number v-if="draft.robustness_policy.selection.mode==='ratio'" v-model="draft.robustness_policy.selection.ratio" :min="1" :max="100"/><el-input-number v-if="draft.robustness_policy.selection.mode==='count'" v-model="draft.robustness_policy.selection.count" :min="1"/><div v-if="draft.robustness_policy.selection.mode==='manual'"><el-button :disabled="!train.count" @click="picker='robustness'">选择训练范围内增强原图</el-button><span>已选 {{draft.robustness_policy.selection.image_ids?.length||0}} 张</span></div><el-form-item label="每图副本数"><el-input-number v-model="draft.robustness_policy.copies" :min="1" :max="3"/></el-form-item><el-form-item label="随机种子"><el-input-number v-model="draft.robustness_policy.seed" :min="0"/></el-form-item><el-checkbox-group v-model="draft.robustness_policy.presets"><el-checkbox v-for="value in ['bt601_limited','bt601_full','bt709_limited','bt709_full']" :key="value" :value="value">{{value}}</el-checkbox></el-checkbox-group></template></details><details class="training-advanced"><summary>训练结束自动转换</summary><el-checkbox-group v-model="draft.config.auto_convert_targets"><el-checkbox value="ascend">华为 Atlas</el-checkbox><el-checkbox value="rockchip">瑞芯微</el-checkbox><el-checkbox value="sophon">算能</el-checkbox></el-checkbox-group></details><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>正式素材诊断</h2><el-button :disabled="busy||!train.count" @click="diagnose">执行正式素材诊断</el-button><template v-if="diagnosis"><p>问题 {{diagnosis.issue_count||0}} 项；每次最多展示 50 项。内容重叠须回到 Train / Test 选择调整，不提供直接排除。</p><el-checkbox-group v-model="diagnosisSelected"><div v-for="row in (diagnosis.items||[])" :key="row.image_id+':'+row.issue_type"><el-checkbox :value="row.image_id" :disabled="!!draft.trainSelectionRef||(diagnosis.items||[]).some((item:any)=>item.image_id===row.image_id&&item.issue_type==='content_hash_leakage')">{{row.filename||row.image_id}} · {{row.issue_type}}</el-checkbox></div></el-checkbox-group><el-button :disabled="busy||!!draft.trainSelectionRef||!diagnosisSelected.length" @click="resolveExclusion">核验人工选择的排除范围</el-button></template><el-dialog :model-value="!!resolvedExclusion" title="确认仅调整本次训练选择" :close-on-click-modal="false" @close="resolvedExclusion=null"><p>将从本次 Train / Test 选择排除 {{resolvedExclusion?.matching_image_ids?.length||0}} 张；保留素材库、正式 GT 与历史证据。</p><el-checkbox v-model="exclusionConfirmed">我已审核上述问题，确认仅从本次训练选择中排除</el-checkbox><template #footer><el-button @click="resolvedExclusion=null">取消</el-button><el-button :disabled="!exclusionConfirmed||busy" @click="applyExclusion">确认排除并重新核验</el-button></template></el-dialog></section><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>评测与背景核验</h2><p v-if="recommendation">实时建议仅作参考，不覆盖当前草稿：{{ recommendation.recommendation||recommendation }}</p><el-checkbox v-model="draft.benchmarkReuseEnabled" :disabled="!benchmark?.available||!!source">复用当前版本基准 Test · {{benchmark?.test_image_count||0}} 张</el-checkbox><p>{{benchmark?.reason}}</p><el-checkbox v-model="backgroundConfirmed">我确认审核本次训练范围内全部背景素材，允许后台正式资格核验</el-checkbox><el-button @click="previewNegatives" :disabled="busy||!train.count||(!!draft.trainSelectionRef&&(!negative.count||!!negative.reference))">预览待确认负样本证据</el-button><template v-if="negativePreview"><p>待确认 {{negativePreview.pending_count}} 张</p><ul><li v-for="row in negativePreview.pending_preview" :key="row.image_id">{{row.filename||row.image_id}}</li></ul><el-checkbox v-model="negativeConfirmed">我已人工核对当前标签目标不存在，确认以上负样本证据</el-checkbox><el-button :disabled="busy||!negativeConfirmed" @click="confirmNegatives">确认负样本</el-button></template></section></div>
 <aside class="training-summary" aria-label="训练摘要">
   <h2><el-icon><Setting /></el-icon>训练摘要</h2>
@@ -296,7 +323,12 @@ void load();
     <div v-else><dt>已选训练素材</dt><dd>{{train.count}} 张</dd></div>
     <div v-if="draft.splitMode==='independent_test_set'"><dt>独立 Test</dt><dd>{{test.count}} 张</dd></div>
     <div v-if="draft.newLabelCodes.length"><dt>正式 GT 标签</dt><dd>{{draft.newLabelCodes.length}} 项</dd></div>
+    <div v-if="draft.baseVersionId"><dt>继承标签</dt><dd>{{inheritedLabelCodes.length}} 项<template v-if="inheritedLabelCodes.length"> · 不会因未选素材而删除</template></dd></div>
+    <div v-if="addedLabelCodes.length"><dt>本次新增</dt><dd>{{addedLabelCodes.join('、')}}</dd></div>
+    <div v-if="conflictingLabelCodes.length" class="warn"><dt>映射冲突</dt><dd>{{conflictingLabelCodes.join('、')}} 已由基座继承，请勿重复新增</dd></div>
+    <div v-if="platformMissingLabelCodes.length" class="warn"><dt>平台缺失</dt><dd>{{platformMissingLabelCodes.join('、')}} 尚未在项目标签库登记</dd></div>
   </dl>
+  <details v-if="inheritedLabelCodes.length" class="training-inherited-labels"><summary>继承标签顺序（来自训练基座）</summary><ol><li v-for="code in inheritedLabelCodes" :key="code">{{code}}</li></ol><p>类别顺序以基座为准；新增标签追加在后，平台不会因本次素材未覆盖而删除继承类别。</p></details>
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
 </div>
@@ -315,6 +347,12 @@ void load();
 .training-summary dt { color:var(--workspace-muted);font-size:12px; }
 .training-summary dd { margin:0;font-weight:600;overflow-wrap:anywhere; }
 .training-summary .summary-status { margin:4px 0 0;border-radius:6px;padding:9px 10px;background:var(--workspace-page);font-size:12px; }
+.training-summary dl div.warn dd { color:var(--el-color-warning-dark-2); }
+.training-inherited-labels { margin:10px 0 0;font-size:12px;color:var(--workspace-muted); }
+.training-inherited-labels summary { cursor:pointer;font-weight:600;color:var(--workspace-text); }
+.training-inherited-labels ol { margin:8px 0 0;padding-left:20px;display:grid;gap:2px;max-height:180px;overflow:auto; }
+.training-inherited-labels p { margin:6px 0 0;line-height:1.6; }
+.parameter-sources { margin:0;padding-left:18px;font-size:12px;line-height:1.7;color:var(--workspace-muted); }
 .native-training-create h2:not(.training-identity h2) { font-size:16px;margin:0 0 12px;display:flex;align-items:center;gap:8px; }
 .native-training-create p { color:var(--workspace-muted);overflow-wrap:anywhere; }
 .form-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:0 12px; }
