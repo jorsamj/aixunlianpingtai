@@ -5,6 +5,7 @@ import {buildStorageSourcePayload, STORAGE_TYPE_LABELS} from '../../../static/mo
 import {request} from './http';
 import {legacyUrl} from './navigation';
 import StorageRescan from './StorageRescan.vue';
+import StorageImport from './StorageImport.vue';
 import {storageAddress, storageError, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
@@ -20,6 +21,7 @@ const notice = ref('');
 const editOpen = ref(false);
 const editing = ref<StorageSource>();
 const scanSource = ref<StorageSource>();
+const importOpen = ref(false);
 const reviewSource = ref<StorageSource>();
 const refsCount = ref<number>();
 const refsError = ref('');
@@ -262,7 +264,8 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <div><h2>素材存储</h2><h3>本地存储、阿里云 OSS、S3 兼容对象存储与其他服务器</h3></div>
         <div>
           <el-button :disabled="busy || loading" @click="load">刷新</el-button>
-          <el-button tag="a" :href="legacy">从存储导入素材（原入口）</el-button>
+          <el-button :disabled="busy || loading" @click="importOpen = true">从存储导入素材</el-button>
+          <el-button tag="a" :href="legacy" size="small" plain>旧版导入入口</el-button>
           <el-button type="primary" :disabled="busy || loading" @click="openEditor()">新增存储源</el-button>
         </div>
       </header>
@@ -381,6 +384,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </form>
     </el-dialog>
     <StorageRescan v-if="scanSource" :key="scanSource.id" :source="scanSource" :project-id="projectId" :legacy="legacy" @close="scanSource = undefined"/>
+    <StorageImport v-model="importOpen" :project-id="projectId" :sources="sources" @imported="load"/>
   </section>
 </template>
 
