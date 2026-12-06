@@ -1,7 +1,7 @@
-declare module '*static/modules/training-draft.js' {
- export function trainingConfigurationDefaults():any;
+declare module '*static/modules/training-draft.js' { export function trainingConfigurationDefaults():any;
  export function createTrainingDraft(values?:any):any;
  export function trainingInheritedDefaults(algorithm?:any):any;
+ export function trainingInheritedActual(algorithm?:any,versionId?:string):Record<string,any>;
  export function trainingBaseVersionFromAlgorithm(algorithm?:any):any;
  export function trainingDraftToRequest(draft:any,parameters?:any):any;
  export const frozenRevisionKeys: readonly ('repository_revision'|'annotation_revision'|'usage_revision'|'negative_pool_revision'|'negative_confirmation_revision')[];

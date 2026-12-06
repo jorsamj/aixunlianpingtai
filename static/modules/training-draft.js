@@ -60,6 +60,19 @@ export function trainingInheritedDefaults(algorithm={}) {
   return {...(['fp16','fp32'].includes(precision)?{precision,amp:precision==='fp16'}:{}),...(Number.isInteger(size)&&size>=32&&size<=4096?{imgsz:size}:{})};
 }
 
+/**
+ * FP-02: the inherited base version's real recorded training parameters.
+ * Returns only what that version actually recorded; callers must show 未取得
+ * instead of inventing a precision/dtype the platform never observed.
+ */
+export function trainingInheritedActual(algorithm={}, versionId='') {
+  const id=String(versionId||'').trim();
+  if(!id||!algorithm||typeof algorithm!=='object'||!Array.isArray(algorithm.versions))return {};
+  const version=algorithm.versions.find(row=>String(row?.id||row?.version_id||'')===id);
+  const actual=version?.training_lineage?.parameters?.actual||version?.training_report?.actual_train_params||version?.report?.actual_train_params;
+  return actual&&typeof actual==='object'&&!Array.isArray(actual)?{...actual}:{};
+}
+
 export function createTrainingDraft(values = {}) {
   const splitMode = String(values.splitMode || 'random_test_from_training_pool');
   if (!['random_test_from_training_pool', 'independent_test_set', 'fixed_zip_train_val_test'].includes(splitMode)) {

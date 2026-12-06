@@ -42,6 +42,32 @@ test('server training presets override the local fallback',async({page})=>{
   expect(result.partial).toEqual({epochs:30,imgsz:640});
 });
 
+test('inherited actual parameters come only from the recorded base version',async({page})=>{
+  await page.goto('/static/modules/training-draft.js');
+  const result=await page.evaluate(async()=>{
+    const module=await import('/static/modules/training-draft.js');
+    const algorithm={versions:[
+      {id:'v1',training_lineage:{parameters:{actual:{effective_precision:'fp16',imgsz:800,epochs:150,weight_dtype:'float16'}}}},
+      {id:'v2',report:{actual_train_params:{precision:'fp32',epochs:30}}},
+      {id:'v3'},
+    ]};
+    return {
+      recorded:module.trainingInheritedActual(algorithm,'v1'),
+      report:module.trainingInheritedActual(algorithm,'v2'),
+      empty:module.trainingInheritedActual(algorithm,'v3'),
+      missing:module.trainingInheritedActual(algorithm,'nope'),
+      noVersions:module.trainingInheritedActual({},'v1'),
+      bad:module.trainingInheritedActual(null,'v1'),
+    };
+  });
+  expect(result.recorded).toEqual({effective_precision:'fp16',imgsz:800,epochs:150,weight_dtype:'float16'});
+  expect(result.report).toEqual({precision:'fp32',epochs:30});
+  expect(result.empty).toEqual({});
+  expect(result.missing).toEqual({});
+  expect(result.noVersions).toEqual({});
+  expect(result.bad).toEqual({});
+});
+
 test('full training mode keeps the required default epochs and image size',async({page})=>{
   await page.goto('/static/modules/training-submit.js');
   const preset=await page.evaluate(async()=>{
