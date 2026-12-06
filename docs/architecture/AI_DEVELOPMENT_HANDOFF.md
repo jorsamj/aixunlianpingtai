@@ -1,5 +1,14 @@
 # AI 开发接续入口
 
+## 2026-12-06 · FINAL-CLOSE 最终状态（分支 feature/external-algorithm-publishing）
+
+**远端/本地 HEAD**：`8c19bd2b`（工作区干净）。FINAL-CLOSE 提交链：`d76ff349` CLOSE-01 池准入、`7df8d42f` CLOSE-02 基座一致、`9a58dfb0` CLOSE-03 可配置训练策略、`5c093c93` CLOSE-04 扫描完整性、`d33dd8f3` CLOSE-05/06、`91e3d9e3` 存储导入迁移、`9f8a5450` CI 修复、以及 `206c0c97`/`b20b237f`/`a79080f9`/`a8d4bbcc`/`c2bfe94e`/`b3044be9`/`e08a7c29`/`44844670`/`8c19bd2b` 文档与低风险提交。VERSION.txt = `42.24.592`，PR #18 Open Draft，四份保护文档哈希匹配。
+
+**CI_PASS（精确 SHA）**：`89ae3a05` 的 frontend / External Algorithm Platform；`b3044be9` 的 ZIP Import Durable Runtime / Training Input Integrity；`9f8a5450` 的 External Algorithm Platform；`d33dd8f3` 的 ZIP Import Durable Runtime；更早 `83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1`、`0a2e5a3c`、`43536f8d`、`0e402495`、`fbba84be`（frontend）与 `402f7217`（三个后端工作流）。
+**CI_PENDING**：`b20b237f`、`a8d4bbcc`、`b3044be9`、`e08a7c29`、`8c19bd2b` 的 frontend run 因运行器分片长期排队未执行；不外推为通过。
+
+**边界**：CLOSE-04 代表性 1GB/10k `NOT_EXECUTED`（harness `tests/performance/test_zip_import_representative.py` 已就绪，需 CI/授权环境执行命令）；CLOSE-06 第 8 项仍 `尚未核实`（定向源码核查无法复现，需现场路由/截图）；真实外部平台/PT 沙箱/多节点存储/mAP 99.6% 产物 `UAT_NOT_VERIFIED`。CLOSE-05 已核实：训练溯源与 ZIP 工作台已原生，存储导入已迁移，交付对话框共享 Vue presenter，未发现已核实的缺失能力。
+
 ## 2026-12-06 · FINAL-PRODUCT FP-01～FP-04 连续批次（分支 feature/external-algorithm-publishing）
 
 **远端 HEAD**：`d33dd8f3`（FINAL-CLOSE 批次：CLOSE-01 池准入 `d76ff349`、CLOSE-02 基座一致 `7df8d42f`、CLOSE-03 可配置训练策略 `9a58dfb0`、CLOSE-04 扫描完整性 `5c093c93`、CLOSE-05/06 平台开关与矩阵 `d33dd8f3`）。此前 `fbba84be` 的 frontend run 已 success。VERSION.txt = `42.24.592`，PR #18 仍为 Open Draft，四份保护文档哈希匹配（本轮重新校验）。
