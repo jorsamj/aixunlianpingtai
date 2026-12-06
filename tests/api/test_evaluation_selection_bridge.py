@@ -1077,17 +1077,22 @@ def _png_bytes(width=320, height=240, color=(200, 120, 40)) -> bytes:
     return buffer.getvalue()
 
 
-def _real_chain_fixture(tmp_path):
-    """Real bytes, real GT, real weights and a real Task queue for the RC-5 chain."""
+def _real_chain_fixture(tmp_path, *, negatives: int = 0):
+    """Real bytes, real GT, real weights and a real Task queue for the RC-5 chain.
+
+    ``negatives=2`` adds two confirmed-empty materials (no target boxes) that the
+    three-source union can take from the project and algorithm negative pools.
+    """
     data_dir = tmp_path / "data"
     project_path = data_dir / "projects" / "p1"
-    material_ids = ["rc-0", "rc-1"]
+    material_ids = ["rc-0", "rc-1"] + [f"rc-{index}" for index in range(2, 2 + negatives)]
+    negative_ids = set(material_ids[1:]) if negatives else set()
     files: dict[str, Path] = {}
     for index, material_id in enumerate(material_ids):
         # Distinct content per material: identical bytes would be a duplicate identity,
         # not two independent benchmark images.
         path = tmp_path / f"{material_id}.png"
-        path.write_bytes(_png_bytes(color=(40 + index * 60, 120, 180 - index * 40)))
+        path.write_bytes(_png_bytes(color=(40 + index * 40, 120, 180 - index * 30)))
         files[material_id] = path
     digests = {material_id: hashlib.sha256(path.read_bytes()).hexdigest()
                for material_id, path in files.items()}
@@ -1098,8 +1103,11 @@ def _real_chain_fixture(tmp_path):
         "object_key": f"uploads/{material_id}.png",
         "content_sha256": digests[material_id],
         "size_bytes": files[material_id].stat().st_size,
-        "processing_status": "processed", "box_count": 1, "annotated": True,
-        "labels": ["fire"], "width": 320, "height": 240,
+        "processing_status": "processed",
+        "box_count": 0 if material_id in negative_ids else 1,
+        "annotated": True,
+        "labels": [] if material_id in negative_ids else ["fire"],
+        "width": 320, "height": 240,
         "created_at": "2026-09-17T10:00:00+00:00",
     } for material_id in material_ids])
     (project_path / "meta.json").write_text(json.dumps({
@@ -1107,11 +1115,15 @@ def _real_chain_fixture(tmp_path):
         "label_meta": [{"code": "fire", "status": "active"},
                        {"code": "person", "status": "active"}],
     }), encoding="utf-8")
-    AnnotationRepository(project_path).upsert_many([{
-        "image_id": material_id, "annotation_state": "annotated", "annotation_scope": ["fire"],
-        "boxes": [{"id": f"box-{material_id}", "label": "fire",
-                   "x1": 40, "y1": 30, "x2": 200, "y2": 150}],
-    } for material_id in material_ids])
+    AnnotationRepository(project_path).upsert_many([
+        {
+            "image_id": material_id,
+            "annotation_state": "confirmed_empty" if material_id in negative_ids else "annotated",
+            "annotation_scope": (["fire", "person"] if material_id in negative_ids else ["fire"]),
+            "boxes": [] if material_id in negative_ids else [
+                {"id": f"box-{material_id}", "label": "fire",
+                 "x1": 40, "y1": 30, "x2": 200, "y2": 150}],
+        } for material_id in material_ids])
     weights = data_dir / "models" / "v1.pt"
     weights.parent.mkdir(parents=True, exist_ok=True)
     weights.write_bytes(b"deterministic evaluation weights")
@@ -1143,6 +1155,49 @@ def _real_chain_fixture(tmp_path):
             "id": algorithm_id, "name": "A", "versions": [dict(version)]},
     ))
     return TestClient(app), data_dir, project_path, task_path, version, files, digests
+
+
+def test_three_source_sel_union_uses_the_real_negative_pools(tmp_path):
+    """Ordinary + project pool + algorithm pool, through the real pool owner."""
+    from platform_core.negative_pool import open_negative_pool
+
+    client, data_dir, project_path, task_path, version, files, digests = _real_chain_fixture(
+        tmp_path, negatives=2)
+    pool = open_negative_pool(MaterialRepository(project_path))
+    # One confirmed-empty material lives in the shared project pool, the other in this
+    # algorithm's own pool.
+    pool.members(["rc-1"])
+    pool.members(["rc-2"], algorithm_id="a1")
+
+    payload = {**_identity_payload(("v1",)), "source_refs": [
+        {"kind": "ordinary", "image_ids": ["rc-0"]},
+        {"kind": "project", "image_ids": ["rc-1"]},
+        {"kind": "algorithm", "image_ids": ["rc-2"]},
+    ]}
+    context = selection_context(data_dir, "p1", payload, "test")
+    response = client.post(ENDPOINT + "/selection-union", json={
+        **payload, "expected_revisions": dict(zip(KEYS, context["revisions"])),
+        "request_id": str(uuid4()),
+    })
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert receipt["count"] == 3
+    assert sorted(row["kind"] for row in receipt["sources"]) == ["algorithm", "ordinary", "project"]
+    assert receipt["deduplicated_count"] == 0
+    reference = receipt["selection_ref"]
+
+    service = _service(
+        tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, version),
+        resolve_ancestry=lambda _pid, _aid, _ids: {
+            "ancestry": [], "unknown_parent_version_ids": [], "cycle_evidence": [],
+            "complete": True, "verified_parent_task_ids": []},
+    )
+    preview = _preview(service, reference)
+    assert preview["counts"]["legal_positive"] == 1
+    assert preview["counts"]["legal_negative"] == 2
+    assert preview["final_image_count"] == 3
+    assert preview["historical_independence"] == "verified_independent"
+    assert preview["preview_digest"]
 
 
 def test_the_real_isolated_chain_from_freeze_to_compare(tmp_path):
