@@ -62,6 +62,8 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(diagnostics).toHaveAttribute('aria-label','平台联调诊断');
  await expect(diagnostics.getByRole('button',{name:'测试已保存连接',exact:true})).toBeVisible();
  await expect(diagnostics.getByRole('button',{name:'读取联调诊断',exact:true})).toBeVisible();
+ // The legacy page stays available only as an explicit compatibility link.
+ await expect(page.getByRole('link',{name:'旧版平台对接（兼容）',exact:true})).toBeVisible();
  // Real interaction-log metadata is shown; request/response bodies never are.
  await expect(logs).toContainText('最近 24 小时：共 3 次');
  await expect(logs).toContainText('weight_create');
