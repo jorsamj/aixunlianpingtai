@@ -3908,6 +3908,40 @@ def test_an_algorithm_pool_negative_needs_formal_or_task_level_confirmation(
     assert accepted.status_code == 202, accepted.text
 
 
+def test_a_historical_base_version_is_refused_at_creation(client, seeded_project):
+    """FP-02a at the HTTP boundary: the create endpoint answers 409, not 202."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    algorithm_id = request['algorithm_asset_id']
+    catalog = open_algorithm_repository(platform.algorithms_file(project_id))
+    model = platform.project_dir(project_id) / 'iteration-base.pt'
+    model.write_bytes(b'iteration-base')
+    for version_id in ('base-v0', 'base-v1'):
+        catalog.attach_version(algorithm_id, {
+            'id': version_id, 'version_name': version_id, 'version_no': version_id[-1],
+            'training_status': 'SUCCEEDED', 'artifact_verified': True, 'trainable': True,
+            'stored_path': str(model), 'framework': 'ultralytics',
+            'train_labels': ['fire'],
+            'label_schema': [{'code': 'fire', 'name': 'fire', 'class_id': 0}],
+        })
+    refused_task_id = 'train_' + uuid4().hex[:20]
+    refused = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'task_id': refused_task_id, 'base_version_id': 'base-v0',
+    })
+    assert refused.status_code == 409, refused.text
+    assert refused.json()['code'] == 'TRAINING_BASE_NOT_CURRENT', refused.text
+    assert platform.shared_task_repository().get(refused_task_id) is None
+    assert platform.shared_task_repository().get(refused.request.url.params.get('task_id') or '') is None
+    accepted = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'task_id': 'train_' + uuid4().hex[:20], 'base_version_id': 'base-v1',
+    })
+    assert accepted.status_code == 202, accepted.text
+
+
 def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
     client, seeded_project, monkeypatch, tmp_path,
 ):
