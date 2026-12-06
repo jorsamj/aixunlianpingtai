@@ -38,6 +38,8 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(page.getByRole('button',{name:'从存储导入素材',exact:true})).toBeVisible();
  // The legacy entry stays as an explicit compatibility link.
  await expect(page.getByRole('link',{name:'旧版导入入口',exact:true})).toBeVisible();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/storage-management-1440x900.png',fullPage:true,animations:'disabled'});
  await page.getByRole('button',{name:'从存储导入素材',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
  await expect(dialog).toBeVisible();

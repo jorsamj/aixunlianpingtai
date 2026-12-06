@@ -146,6 +146,8 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  if(variant==='ordinary'){
   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-create-base-resources-1440x900.png',fullPage:true,animations:'disabled'});
   await page.screenshot({path:'../test-results/vue-catalog/native-training-form.png',animations:'disabled'});
   await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText('隔离CPU');
   const switcher=page.getByRole('button',{name:'切换算法'});
