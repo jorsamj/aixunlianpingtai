@@ -22,6 +22,10 @@ function mock(page:Page,{installable=true,installations=[installation] as any[]}
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v63/base-models/assets')return route.fulfill({json:{items:[asset]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{ok:true,python_executable:'/usr/bin/python3',
+   torch_version:'2.12.1',ultralytics_version:'8.4.127',cuda_version:null,cuda_available:false,gpus:[],
+   cpu_name:'隔离 CPU',recommended:'auto',work_dir:'/srv/train',conda_env:'/opt/conda/envs/train',
+   weights_dir:'/srv/weights',datasets_dir:'/srv/datasets',runs_dir:'/srv/runs',probed_at:'2026-12-06T09:00:00Z'}});
   if(path==='/api/v63/base-models/node-inventory')return route.fulfill({json:{items:[{...inventory,install_available:installable}]}});
   if(path==='/api/v63/base-models/installations')return route.fulfill({json:{items:installations,next_cursor:null}});
   if(path.endsWith('/install'))return route.fulfill({status:202,json:{ok:true,deduplicated:false,task_id:'minstall_2',status:'QUEUED'}});
@@ -49,6 +53,19 @@ test('training environment page cancels a queued mother-model installation expli
  await expect.poll(()=>calls.filter(call=>call.path.endsWith('/cancel'))).toHaveLength(1);
  expect(calls.find(call=>call.path.endsWith('/cancel'))?.path).toBe('/api/v63/base-models/installations/minstall_1/cancel');
  await expect(page.getByText(/已请求取消安装任务 minstall_1/).first()).toBeVisible();
+});
+
+test('training environment shows the real probed directories and timestamp',async({page})=>{
+ await serveSpa(page);
+ mock(page);
+ await page.goto('/app/#/projects/p/nodes/environments');
+ await page.getByRole('button',{name:'读取训练环境',exact:true}).click();
+ await expect(page.getByText('/srv/weights')).toBeVisible();
+ await expect(page.getByText('/srv/datasets')).toBeVisible();
+ await expect(page.getByText('/srv/train')).toBeVisible();
+ await expect(page.getByText('/opt/conda/envs/train')).toBeVisible();
+ await expect(page.getByText('8.4.127')).toBeVisible();
+ await expect(page.getByText('最近探测')).toBeVisible();
 });
 
 test('a node without install capability disables installation with the real reason',async({page})=>{

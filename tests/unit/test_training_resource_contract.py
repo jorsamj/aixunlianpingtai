@@ -350,6 +350,36 @@ def test_discovered_training_device_recommends_scheduler_auto(monkeypatch):
     assert result["options"][-1]["id"] == "auto"
 
 
+def test_discovered_training_device_reports_probed_directories(monkeypatch):
+    monkeypatch.setattr(
+        training_devices,
+        "probe_training_devices",
+        lambda _python: {
+            "python_executable": "/python",
+            "torch_version": "2.12.1",
+            "cuda_version": None,
+            "cuda_available": False,
+            "device_count": 0,
+            "gpus": [],
+            "cpu_name": "CPU",
+            "error": None,
+            "ultralytics_version": "8.4.127",
+            "weights_dir": "/srv/weights",
+            "datasets_dir": "/srv/datasets",
+            "work_dir": "/srv/train",
+            "conda_env": "/opt/conda/envs/train",
+        },
+    )
+    result = training_devices.discover_training_devices("/python")
+    assert result["ultralytics_version"] == "8.4.127"
+    assert result["weights_dir"] == "/srv/weights"
+    assert result["datasets_dir"] == "/srv/datasets"
+    assert result["work_dir"] == "/srv/train"
+    assert result["conda_env"] == "/opt/conda/envs/train"
+    # The timestamp states when this observation was made, not a monitoring promise.
+    assert result["probed_at"].endswith("+00:00")
+
+
 def test_gpu_policy_is_preserved_and_shared_fails_closed(monkeypatch):
     _patch_host(monkeypatch)
     result = training_metrics.resolve_resources(

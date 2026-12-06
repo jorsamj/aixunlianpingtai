@@ -15,6 +15,7 @@ interface GpuRow {id?:string;name?:string;available?:boolean;memory_total_mb?:nu
 interface DeviceReport {
   ok?:boolean;error?:string;python_executable?:string;torch_version?:string;ultralytics_version?:string;
   cuda_version?:string;cuda_available?:boolean;cpu_name?:string;gpus?:GpuRow[];recommended?:string;
+  work_dir?:string;conda_env?:string|null;weights_dir?:string;datasets_dir?:string;runs_dir?:string;probed_at?:string;
 }
 interface MotherAsset {
   asset_id?:string;file_name?:string;name?:string;sha256?:string;size_bytes?:number;source?:string;
@@ -39,8 +40,14 @@ const inventory=ref<NodeInventoryRow[]>([]),installations=ref<InstallRow[]>([]);
 const actionError=ref(''),notice=ref(''),verifying=ref(''),uploading=ref(false);
 const assetsLoaded=ref(false),installationsLoaded=ref(false),inventoryLoaded=ref(false);
 const installCursors=ref<string[]>(['']),installNext=ref('');
-const distributionStatus=computed(()=>{
-  if(!inventoryLoaded.value)return '远程分发目标尚未读取';
+// The probe timestamp is rendered as local time; an unparseable value is shown
+// verbatim instead of being replaced by "now".
+function probedAtText(value?:string){
+  if(!value)return '未提供';
+  const date=new Date(value);
+  return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false});
+}
+const distributionStatus=computed(()=>{  if(!inventoryLoaded.value)return '远程分发目标尚未读取';
   if(!inventory.value.length)return '没有配置远程分发节点';
   if(!inventory.value.some(node=>node.online===true))return '远程 Agent 均不在线';
   if(!inventory.value.some(node=>node.install_available===true))return '在线 Agent 未启用模型安装能力';
@@ -225,6 +232,11 @@ loadAll();
      <div><dt>解释器</dt><dd>{{devices.python_executable||'未提供'}}</dd></div>
      <div><dt>PyTorch</dt><dd>{{devices.torch_version||'未提供'}}</dd></div>
      <div><dt>Ultralytics</dt><dd>{{devices.ultralytics_version||'未提供'}}</dd></div>
+     <div><dt>训练环境</dt><dd>{{devices.conda_env||'未检测到 Conda/venv 环境变量'}}</dd></div>
+     <div><dt>模型目录</dt><dd>{{devices.weights_dir||'未提供'}}</dd></div>
+     <div><dt>数据/缓存目录</dt><dd>{{devices.datasets_dir||'未提供'}}</dd></div>
+     <div><dt>工作目录</dt><dd>{{devices.work_dir||'未提供'}}</dd></div>
+     <div><dt>最近探测</dt><dd>{{probedAtText(devices.probed_at)}}</dd></div>
      <div><dt>CUDA</dt><dd>{{cudaLabel}}</dd></div>
      <div><dt>CPU</dt><dd>{{devices.cpu_name||'未提供'}}</dd></div>
      <div><dt>调度建议</dt><dd>{{devices.recommended||'未提供'}}</dd></div>
