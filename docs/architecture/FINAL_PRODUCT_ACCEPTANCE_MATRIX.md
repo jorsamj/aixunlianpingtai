@@ -41,6 +41,8 @@
 - `83fe8583`：`Frontend Runtime Stabilization` = **success**（09:49Z）——评测修复后的首个通过 SHA，证明 FP-01b 的 Test/评测无池入口契约在 CI 成立。
 - `d984b89b`（FP-06a）、`0d56527d`（FP-05）、`c9b0f0b1`（FP-04f）：`Frontend Runtime Stabilization` = **success**（09:59Z / 10:13Z / 10:20Z）。服务端预设、ZIP 阶段耗时、选材历史策略同属已验证批次。
 - `0e402495`（FP-07a 平台对接四区）：run `47636190132` = **success**（10:55Z，6/6 job 通过，含 `P1Z isolated real-entry acceptance`、`browser-navigation ×3`、`frontend`）。
+- `0a2e5a3c`（FP-07b 诊断区迁移）与 `43536f8d`（FP-07c 同步历史）：frontend = **success**（10:58Z）。
+- 视觉证据第 4 张：`service-node-agent-url-1440x900.png`（新增节点弹窗的 Agent 地址与提示，本地目视核验）。
 - `0a2e5a3c` 起（FP-07b～f、FP-02d/e、FP-04g、FP-06b 与文档）：推送过程中多次被后续提交取代或在并发组排队，按纪律不把中间 SHA 写成 CI_PASS；其代码均被后续 head `31a72396` 累积包含，head 的新 run 将一次性验证。此前 `External Algorithm Platform` 的偶发 legacy 断言失败与本批无关（详见上条）。
 - `External Algorithm Platform` 工作流在 `c9b0f0b1` 失败（legacy `tests/browser/external-algorithm-platform.spec.mjs` 的 source 过滤断言）。该 legacy 用例在 `da319e44`、`d1b2c199` 等**本轮之前**的 SHA 上同样失败过，而 `402f7217` 通过；本地重跑该 spec **6 passed**。判定为**既有的偶发失败**，不是本批代码回归；未在无稳定复现前改动用例。
 
