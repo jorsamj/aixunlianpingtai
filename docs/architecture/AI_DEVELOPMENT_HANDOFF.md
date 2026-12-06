@@ -2,9 +2,11 @@
 
 ## 2026-12-06 · FINAL-PRODUCT FP-01～FP-04 连续批次（分支 feature/external-algorithm-publishing）
 
-**远端 HEAD**：`bc1be170`（本地另有 `d2d54fb1` 追加 legacy 素材/训练观察证据，待推送）。VERSION.txt 仍为 `42.24.592`，PR #18 保持 Open Draft，四份保护文档未改（哈希重新校验全部匹配）。
+**远端 HEAD**：`d33dd8f3`（FINAL-CLOSE 批次：CLOSE-01 池准入 `d76ff349`、CLOSE-02 基座一致 `7df8d42f`、CLOSE-03 可配置训练策略 `9a58dfb0`、CLOSE-04 扫描完整性 `5c093c93`、CLOSE-05/06 平台开关与矩阵 `d33dd8f3`）。此前 `fbba84be` 的 frontend run 已 success。VERSION.txt = `42.24.592`，PR #18 仍为 Open Draft，四份保护文档哈希匹配（本轮重新校验）。
 
-**最新 CI 事实（按 SHA）**：frontend CI_PASS = `83fe8583`、`d984b89b`（FP-06a）、`0d56527d`（FP-05）、`c9b0f0b1`（FP-04f）、`0a2e5a3c`（FP-07b）、`43536f8d`（FP-07c）、`0e402495`（FP-07a，6/6 job 含 P1Z 隔离验收）；后端 `402f7217` 的 Remote Training Runtime / Training Input Integrity / External Algorithm Platform = success。self 之后 SHA（`e858cc25`～`d4693a9e`/`bc1be170`）因约 16 个 queued run 的运行器积压仍 **CI_PENDING**，其代码被 head 累积包含、已本地定向验证，但未取得准确 SHA 的 CI_PASS。`External Algorithm Platform` 在 `c9b0f0b1` 的失败为既有偶发 legacy 断言（早于本轮亦失败，本地重跑 6 passed）。
+**最新 CI**：`d76ff349`～`d33dd8f3` 的新 run 尚未完成，记 **CI_PENDING**；不把排队写成通过。历史 CI_PASS：`83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1`、`0a2e5a3c`、`43536f8d`、`0e402495`、`fbba84be`（frontend）与 `402f7217`（三个后端工作流）。
+
+**FINAL-CLOSE 未完成/边界**：CLOSE-04 代表性 1GB/10k 负载 **NOT_EXECUTED**（AGENTS 禁止本机大批量生成，需 GitHub-hosted 或授权环境）；CLOSE-05 其余 Legacy 业务菜单（算法库/版本、转换交付、回退、归档）未逐项迁移；CLOSE-06 第 8 项仍 **尚未核实**（定向核查后无法复现，需现场路由与截图）。
 
 **已落地（代码 + 本地定向验证）**
 - FP-01：Train-only 池成员贯穿固定 ZIP/fallback/内容去重/freeze/PREPARE；负样本资格统一到 `training_label_tasks.confirmed_negative_ids`（正式 GT + 任务级回执）；真实 create→freeze→TRAINING_PREPARE→YOLO 数据集用例证明公共池与算法池负样本只进 Train 且标签为空；选材 UI 支持公共池↔算法池切换、仅 Train 提示，Test/评测不出现池入口（浏览器断言）。
