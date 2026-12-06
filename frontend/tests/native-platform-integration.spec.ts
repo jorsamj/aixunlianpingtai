@@ -34,6 +34,9 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
    {operation_id:'sync-2',project_id:'p',status:'partial',sync_type:'manual',current_phase:'completed',
     processed_products:2,total_products:3,finished_at:'2026-12-06T02:00:00Z',error:'部分产品同步失败'},
   ]}});
+  if(path==='/api/v12/projects/p/publish/pending')return route.fulfill({json:{ok:true,items:[
+   {model_key:'project::deliverable.pt',name:'deliverable.pt',type:'pt',size_mb:12.5,created_at:'2026-12-06T00:00:00Z'},
+  ],total:1,page:1,page_size:20,has_next:false}});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/platform-integration');
@@ -43,7 +46,11 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  const diagnosticsZone=page.locator('h2.platform-group').nth(3);
  const logs=diagnosticsZone.locator('xpath=following-sibling::*[1]');
  await expect(logs).toHaveAttribute('aria-label','平台交互日志');
- const diagnostics=diagnosticsZone.locator('xpath=following-sibling::*[2]');
+ const reconciliation=diagnosticsZone.locator('xpath=following-sibling::*[2]');
+ await expect(reconciliation).toHaveAttribute('aria-label','平台发布对账');
+ await expect(reconciliation).toContainText('未归属算法版本的本地模型：');
+ await expect(reconciliation).toContainText('deliverable.pt');
+ const diagnostics=diagnosticsZone.locator('xpath=following-sibling::*[3]');
  await expect(diagnostics).toHaveAttribute('aria-label','平台联调诊断');
  await expect(diagnostics.getByRole('button',{name:'测试已保存连接',exact:true})).toBeVisible();
  await expect(diagnostics.getByRole('button',{name:'读取联调诊断',exact:true})).toBeVisible();

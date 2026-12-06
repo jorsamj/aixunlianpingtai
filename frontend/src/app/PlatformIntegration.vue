@@ -239,6 +239,19 @@ function load(){loadPlatform();loadPublish()}
 load();
 void readSyncHistory();
 void readInteractionLogs();
+void readPublishReconciliation();
+// Publish reconciliation: local model artifacts that are not bound to any
+// algorithm version yet. This is a server-owned read; it never publishes.
+const publishPending=ref<{total:number;items:Record<string, unknown>[];hasNext:boolean}|null>(null);
+function readPublishReconciliation(){
+ void reads.run('publishPending',signal=>request<{ok:boolean;items?:Record<string, unknown>[];total?:number;has_next?:boolean}>(
+  `/api/v12/projects/${encodeURIComponent(props.projectId)}/publish/pending?page=1&page_size=20`,{signal}).then(value=>{
+   if(value.ok!==true||!Array.isArray(value.items))throw new Error('发布对账响应格式无效');
+   const total=Number(value.total);
+   if(!Number.isFinite(total)||total<0)throw new Error('发布对账总数无效');
+   return {total,items:value.items.filter(row=>row&&typeof row==='object'),hasNext:value.has_next===true};
+  }),value=>{publishPending.value=value});
+}
 function startEdit(){editing.value=true;writeError.value='';notice.value='';resetForm()}
 function cancelEdit(){editing.value=false;writeError.value='';notice.value='';resetForm()}
 async function save(){
@@ -475,6 +488,21 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column label="错误" min-width="220"><template #default="{row}">{{safe(row.error_code)||safe(row.error_message)||'—'}}</template></el-table-column>
    </el-table>
    <p v-else-if="!reads.busy.logs&&!reads.errors.logs" class="platform-note">当前筛选下没有交互日志。</p>
+  </section>
+  <section class="version-panel" aria-label="平台发布对账">
+   <header><div><h2>发布对账</h2><h3>本地模型产物与算法版本的归属核对；只读，不触发发布</h3></div>
+    <el-button size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
+   <el-alert v-if="reads.errors.publishPending" :title="reads.errors.publishPending" type="warning" :closable="false"/>
+   <template v-if="publishPending">
+    <p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，请在原发布页查看全部）</template>。</p>
+    <el-table v-if="publishPending.items.length" :data="publishPending.items" row-key="model_key" size="small" max-height="240">
+     <el-table-column label="模型" min-width="220"><template #default="{row}">{{row.name||row.file_name||row.path||'未提供'}}</template></el-table-column>
+     <el-table-column label="类型" width="110"><template #default="{row}">{{row.type||row.format||'未提供'}}</template></el-table-column>
+     <el-table-column label="大小" width="110"><template #default="{row}">{{row.size_mb!=null?row.size_mb+' MB':(row.size_bytes!=null?row.size_bytes+' B':'未提供')}}</template></el-table-column>
+     <el-table-column label="生成时间" min-width="170"><template #default="{row}">{{row.created_at||row.updated_at||'未提供'}}</template></el-table-column>
+    </el-table>
+    <p v-else class="platform-note">本项目的模型产物均已归属算法版本，没有待归属模型。</p>
+   </template>
   </section>
   <section class="version-panel" aria-label="平台联调诊断">
    <header><div><h2>联调诊断</h2><h3>连接测试与联调诊断只读取已保存配置，不会隐式触发同步或发布</h3></div><div>
