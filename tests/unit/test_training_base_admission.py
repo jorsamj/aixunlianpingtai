@@ -19,9 +19,10 @@ def code(error):
     return error.value.detail["code"]
 
 
-def resolution(effective, blocked="", detail=""):
+def resolution(effective, blocked="", detail="", latest=""):
     return {
         "effective_base_version": {"version_id": effective} if effective else None,
+        "latest_version": {"version_id": latest} if latest else None,
         "blocked_reason": blocked,
         "latest_block_detail": detail,
     }
@@ -35,7 +36,12 @@ def external(versions):
     return {"id": "a", "source_type": "EXTERNAL_IMPORT", "versions": versions}
 
 
-VERSIONS = [{"id": "v2"}, {"id": "v1"}]
+VERSIONS = [
+    {"id": "v2", "version_no": "2", "training_status": "SUCCEEDED",
+     "artifact_verified": True, "trainable": True},
+    {"id": "v1", "version_no": "1", "training_status": "SUCCEEDED",
+     "artifact_verified": True, "trainable": True},
+]
 
 
 def test_a_first_training_uses_the_formal_mother_model_only():
@@ -78,16 +84,52 @@ def test_a_legacy_null_pointer_is_pinned_to_the_effective_version():
 
 
 def test_an_external_algorithm_must_use_the_latest_effective_pt():
+    # The pointer already names the effective PT: it is the base that is frozen.
     assert resolve_base_admission(
         asset_algorithm=external(VERSIONS), payload=Payload("v6"),
-        reference_version_id="v5", resolution=resolution("v6"),
-    ) == "v5"
+        reference_version_id="v6", resolution=resolution("v6"),
+    ) == "v6"
+    # A stale pointer is refused instead of silently freezing a non-current PT.
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=external(VERSIONS), payload=Payload("v6"),
+            reference_version_id="v5", resolution=resolution("v6"),
+        )
+    assert code(error) == "TRAINING_EXTERNAL_BASE_STALE"
     with pytest.raises(HTTPException) as error:
         resolve_base_admission(
             asset_algorithm=external(VERSIONS), payload=Payload("v5"),
             reference_version_id="v5", resolution=resolution("v6"),
         )
     assert code(error) == "TRAINING_BASE_NOT_CURRENT"
+    # A legacy null pointer is pinned to the effective business PT.
+    assert resolve_base_admission(
+        asset_algorithm=external(VERSIONS), payload=Payload(),
+        reference_version_id="", resolution=resolution("v6"),
+    ) == "v6"
+
+
+def test_a_blocked_latest_local_version_cannot_be_replaced_by_an_older_one():
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=local(VERSIONS), payload=Payload(),
+            reference_version_id="v3",
+            resolution=resolution("", "LATEST_NOT_TRAINABLE", "VERSION_NOT_TRAINABLE", latest="v3"),
+        )
+    assert code(error) == "TRAINING_BASE_NOT_READY"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=local(VERSIONS), payload=Payload(),
+            reference_version_id="",
+            resolution=resolution("", "NO_TRAINABLE_VERSION", "VERSION_NOT_TRAINABLE", latest="v3"),
+        )
+    assert code(error) == "TRAINING_BASE_NOT_READY"
+    # A formal rollback pointer that is not the blocked latest stays authoritative.
+    assert resolve_base_admission(
+        asset_algorithm=local(VERSIONS), payload=Payload(),
+        reference_version_id="v2",
+        resolution=resolution("", "LATEST_NOT_TRAINABLE", "VERSION_NOT_TRAINABLE", latest="v3"),
+    ) == "v2"
 
 
 def test_an_unavailable_or_missing_external_pt_blocks_instead_of_downgrading():

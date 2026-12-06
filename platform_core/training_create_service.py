@@ -110,22 +110,51 @@ def resolve_base_admission(
     detail = str(resolution.get("latest_block_detail") or "")
     if external:
         # The newest business PT is mandatory: never fall back to an older PT or
-        # to a generic mother model.
+        # to a generic mother model. A persisted pointer that disagrees with the
+        # latest effective PT is a stale platform state, not a base to freeze.
         if blocked or not effective:
             raise training_base_conflict(
                 "TRAINING_EXTERNAL_BASE_UNAVAILABLE",
                 "新畅联算法最新正式 PT 不可用，不能自动降级到其他版本",
                 "请在平台对接中重新同步并核验最新 PT 后再创建训练。",
             )
+        if reference_version_id and reference_version_id != effective:
+            stale_pointer = True
+        else:
+            stale_pointer = False
         allowed = {effective}
     else:
+        latest_id = str((resolution.get("latest_version") or {}).get("version_id") or "")
+        if blocked and reference_version_id and reference_version_id == latest_id:
+            # The newest formal version is not a usable base; a silent downgrade to
+            # an older PT would train on a different model than the page shows.
+            raise training_base_conflict(
+                "TRAINING_BASE_NOT_READY",
+                "当前最新正式版本尚不可作为训练基座，不能自动降级到历史版本",
+                "请先完成该版本的安全校验，或通过正式回退后再创建训练。",
+            )
+        stale_pointer = False
         allowed = {value for value in (reference_version_id, effective) if value}
+        if not allowed:
+            raise training_base_conflict(
+                "TRAINING_BASE_NOT_READY",
+                "该算法没有可作为基座的正式版本",
+                "请通过正式回退选择可训练版本，或按首次训练提交。",
+            )
     if requested and requested not in allowed:
         raise training_base_conflict(
             "TRAINING_BASE_NOT_CURRENT",
             "迭代训练只能继承正式当前有效版本，不能指定历史 PT 或其他母模型",
             "请刷新训练创建页，按当前有效版本创建迭代训练。",
         )
+    if external and stale_pointer:
+        raise training_base_conflict(
+            "TRAINING_EXTERNAL_BASE_STALE",
+            "正式当前版本指针与最新有效 PT 不一致，不能开始训练",
+            "请在平台对接中重新同步该算法，使正式当前版本指向最新有效 PT 后再创建训练。",
+        )
+    if external:
+        return effective
     # A legacy row without a persisted pointer still has exactly one formal
     # current version: pin creation to it so the version fence and the prepare-time
     # ancestry gate stay active.
