@@ -1067,6 +1067,230 @@ def test_the_report_digest_binds_the_extended_formal_evidence(tmp_path):
     assert tampered["effective_status"] == "UNVERIFIED"
 
 
+def _png_bytes(width=320, height=240, color=(200, 120, 40)) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _real_chain_fixture(tmp_path):
+    """Real bytes, real GT, real weights and a real Task queue for the RC-5 chain."""
+    data_dir = tmp_path / "data"
+    project_path = data_dir / "projects" / "p1"
+    material_ids = ["rc-0", "rc-1"]
+    files: dict[str, Path] = {}
+    for index, material_id in enumerate(material_ids):
+        # Distinct content per material: identical bytes would be a duplicate identity,
+        # not two independent benchmark images.
+        path = tmp_path / f"{material_id}.png"
+        path.write_bytes(_png_bytes(color=(40 + index * 60, 120, 180 - index * 40)))
+        files[material_id] = path
+    digests = {material_id: hashlib.sha256(path.read_bytes()).hexdigest()
+               for material_id, path in files.items()}
+    repository = MaterialRepository(project_path)
+    repository.upsert_many([{
+        "id": material_id, "filename": files[material_id].name,
+        "storage_source_id": "default_local", "storage_type": "local",
+        "object_key": f"uploads/{material_id}.png",
+        "content_sha256": digests[material_id],
+        "size_bytes": files[material_id].stat().st_size,
+        "processing_status": "processed", "box_count": 1, "annotated": True,
+        "labels": ["fire"], "width": 320, "height": 240,
+        "created_at": "2026-09-17T10:00:00+00:00",
+    } for material_id in material_ids])
+    (project_path / "meta.json").write_text(json.dumps({
+        "labels": ["fire", "person"],
+        "label_meta": [{"code": "fire", "status": "active"},
+                       {"code": "person", "status": "active"}],
+    }), encoding="utf-8")
+    AnnotationRepository(project_path).upsert_many([{
+        "image_id": material_id, "annotation_state": "annotated", "annotation_scope": ["fire"],
+        "boxes": [{"id": f"box-{material_id}", "label": "fire",
+                   "x1": 40, "y1": 30, "x2": 200, "y2": 150}],
+    } for material_id in material_ids])
+    weights = data_dir / "models" / "v1.pt"
+    weights.parent.mkdir(parents=True, exist_ok=True)
+    weights.write_bytes(b"deterministic evaluation weights")
+    version = {
+        "id": "v1", "version_name": "V1", "framework": "ultralytics",
+        "model_sha256": hashlib.sha256(weights.read_bytes()).hexdigest(),
+        "stored_path": str(weights), "training_status": "SUCCEEDED",
+        "artifact_verified": True, "trainable": True,
+        "label_schema": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "person"}],
+    }
+    task_path = data_dir / "task_runtime" / "tasks.sqlite3"
+    task_path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(task_path).close()
+    TrainingMaterialUsage(task_path).mark_coverage("p1", "a1", complete=True)
+    # The worker reads the algorithm from the real catalog store, so the same version
+    # must be registered there (not only in the injected read provider).
+    from platform_core.algorithm_sql_store import AlgorithmSqlStore
+    catalog = AlgorithmSqlStore(project_path / "algorithms.json")
+    catalog.ensure_ready()
+    catalog.replace_all([{
+        "id": "a1", "name": "A", "source_type": "LOCAL", "current_version_id": "v1",
+        "versions": [dict(version)],
+    }])
+    app = FastAPI()
+    app.include_router(training_material_picker_router(
+        lambda project_id: {"id": project_id} if project_id == "p1" else None,
+        lambda: data_dir,
+        algorithm_provider=lambda _project, algorithm_id: {
+            "id": algorithm_id, "name": "A", "versions": [dict(version)]},
+    ))
+    return TestClient(app), data_dir, project_path, task_path, version, files, digests
+
+
+def test_the_real_isolated_chain_from_freeze_to_compare(tmp_path):
+    """SEL -> preview digest -> create -> claim -> worker -> exposure -> report -> compare.
+
+    A deterministic predictor and deterministic PNG bytes are used: this proves the
+    business contract end to end against the real owners, and is explicitly **not** a
+    real PT/GPU inference acceptance.
+    """
+    from types import SimpleNamespace
+
+    from platform_core.model_evaluation_tasks import ModelEvaluationHandler
+    from platform_core.task_runtime import TaskKind, TaskStatus
+    from platform_core.task_runtime.worker import WorkerContext
+
+    client, data_dir, project_path, task_path, version, files, digests = _real_chain_fixture(tmp_path)
+    reference = _freeze(client, data_dir, image_ids=("rc-0", "rc-1"))["selection_ref"]
+    service = _service(
+        tmp_path, data_dir, project_path, task_path, _algorithm(data_dir, version),
+        # A from-scratch model has no ancestors; that is complete evidence, not unknown.
+        resolve_ancestry=lambda _pid, _aid, _ids: {
+            "ancestry": [], "unknown_parent_version_ids": [], "cycle_evidence": [],
+            "complete": True, "verified_parent_task_ids": []},
+    )
+    preview = _preview(service, reference)
+    assert preview["final_image_count"] == 2
+    payload = _create_payload(reference, preview["preview_digest"])
+    created = service.create("p1", "a1", payload, operator="tester")
+    task_id = created["evaluations"][0]["task_id"]
+
+    tasks = TaskRepository(task_path)
+    lease = tasks.claim_next("evaluation-worker", (TaskKind.MODEL_EVALUATION,),
+                             ("evaluation.runtime",))
+    assert lease is not None and lease.task.task_id == task_id
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    context = WorkerContext(task=lease.task, lease=lease, repository=tasks, artifacts=artifacts)
+
+    def materialize(row):
+        # The real per-material bytes, resolved by the material identity the plan froze.
+        material_id = str(row.get("image_id") or row.get("id") or "")
+        return SimpleNamespace(path=files[material_id], content_sha256=digests[material_id])
+
+    # The GT box in pixel corners for a 320x240 image; the detector returns it exactly.
+    def predictor(_model_path):
+        def predict(_image_path):
+            return [{"class_id": 0, "confidence": 0.9, "box": [40, 30, 200, 150]}]
+        return predict
+
+    handler = ModelEvaluationHandler(data_dir, materialize=materialize, predictor=predictor,
+                                     repository=lambda _project: tasks)
+    status, result_ref = handler.run(context)
+    assert status is TaskStatus.SUCCEEDED and result_ref
+    # The scheduler's role: the Task reaches its authoritative terminal success.
+    tasks.finish(task_id, lease.lease_token, TaskStatus.SUCCEEDED, result_ref=result_ref)
+
+    projected = service.get("p1", "a1", created["evaluations"][0]["evaluation_id"])
+    assert projected["effective_status"] == "SUCCEEDED"
+    assert projected["task_authority"]["formal_success"] is True
+    report = service.report("p1", "a1", created["evaluations"][0]["evaluation_id"])
+    assert report["report_authority"]["authoritative_success"] is True
+    assert report["evaluation"]["metrics"]["metrics/mAP50(B)"] == 1.0
+    # The Test exposure written by the worker survives the terminal Task.
+    usage = TrainingMaterialUsage(task_path)
+    facts = usage.query_filter("p1", "a1", [{"id": "rc-0", "content_sha256": digests["rc-0"]}],
+                               role="train")
+    assert facts["by_image_id"]["rc-0"]["excluded"] is True
+
+    # A second accepted request on the same frozen benchmark compares strictly.
+    second = service.create("p1", "a1", _create_payload(reference, preview["preview_digest"]),
+                            operator="tester")
+    second_task = second["evaluations"][0]["task_id"]
+    lease2 = tasks.claim_next("evaluation-worker", (TaskKind.MODEL_EVALUATION,),
+                              ("evaluation.runtime",))
+    assert lease2 is not None and lease2.task.task_id == second_task
+    context2 = WorkerContext(task=lease2.task, lease=lease2,
+                             repository=tasks, artifacts=artifacts)
+    status2, ref2 = handler.run(context2)
+    assert status2 is TaskStatus.SUCCEEDED
+    tasks.finish(second_task, lease2.lease_token, TaskStatus.SUCCEEDED, result_ref=ref2)
+    comparison = service.compare("p1", "a1", [created["evaluations"][0]["evaluation_id"],
+                                              second["evaluations"][0]["evaluation_id"]])
+    assert comparison["strict_rank_eligible"] is True, (
+        comparison["non_comparable_reasons"], comparison["comparisons"])
+
+    # The original UUID4 still returns the original receipt after the run finished.
+    replay = service.create("p1", "a1", payload, operator="tester")
+    assert replay["idempotent"] is True
+    assert [row["evaluation_id"] for row in replay["evaluations"]] == [
+        created["evaluations"][0]["evaluation_id"]]
+
+
+def test_the_vue_request_contract_is_accepted_by_the_real_router(tmp_path):
+    """The exact request body the Vue client builds is accepted by the real endpoint."""
+    from platform_core.errors import PlatformError, error_body
+    from platform_core.model_evaluation_api import create_model_evaluation_router
+
+    client, data_dir, project_path, task_path, version, _files, _digests = _real_chain_fixture(tmp_path)
+    reference = _freeze(client, data_dir, image_ids=("rc-0", "rc-1"))["selection_ref"]
+    service = _service(tmp_path, data_dir, project_path, task_path,
+                       _algorithm(data_dir, version))
+    app = FastAPI()
+
+    @app.exception_handler(PlatformError)
+    async def _platform_error(_request, error: PlatformError):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=error.status_code, content=error_body(error))
+
+    app.include_router(create_model_evaluation_router(
+        lambda: service, operator_from_request=lambda _request: "tester",
+        admission_enabled=lambda: True))
+    api = TestClient(app)
+    url = "/api/v65/projects/p1/algorithms/a1/model-evaluations"
+    # Both bodies mirror frontend/src/api/model-evaluation.ts exactly, including the
+    # parameters the browser sends to the preview and then to create.
+    preview_body = {
+        "version_ids": ["v1"], "selection_ref": reference,
+        "protocol": "blind_detection_v1", "operating_conf": 0.25,
+        "iou_thresholds": [0.5, 0.75], "name": "现场复核", "description": "隔离验收",
+    }
+    previewed = api.post(url + "/eligibility-preview", json=preview_body)
+    assert previewed.status_code == 200, previewed.text
+    preview = previewed.json()
+    assert preview["final_image_count"] == 2 and preview["preview_digest"]
+    body = {**preview_body, "request_id": str(uuid4()),
+            "preview_digest": preview["preview_digest"]}
+    accepted = api.post(url, json=body)
+    assert accepted.status_code == 202, accepted.text
+    replay = api.post(url, json=body)
+    assert replay.status_code == 202
+    assert replay.json()["batch_id"] == accepted.json()["batch_id"]
+    assert [row["evaluation_id"] for row in replay.json()["evaluations"]] == [
+        row["evaluation_id"] for row in accepted.json()["evaluations"]]
+    # The formal gate remains closed for the same request when admission is off.
+    closed_app = FastAPI()
+
+    @closed_app.exception_handler(PlatformError)
+    async def _closed_platform_error(_request, error: PlatformError):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=error.status_code, content=error_body(error))
+
+    closed_app.include_router(create_model_evaluation_router(
+        lambda: service, operator_from_request=lambda _request: "tester",
+        admission_enabled=lambda: False))
+    closed = TestClient(closed_app).post(url, json=body)
+    assert closed.status_code == 409
+    assert closed.json()["code"] == "MODEL_EVALUATION_ADMISSION_DISABLED"
+
+
 def test_a_source_freeze_and_the_union_share_the_model_owned_label_scope(tmp_path):
     """The negative-pool/ordinary source is frozen under the same label scope the
     combined evaluation cohort later reads it back with; otherwise the real 10-image

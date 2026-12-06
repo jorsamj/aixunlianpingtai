@@ -128,7 +128,9 @@ class ModelEvaluationHandler:
         )
         # Verified independence requires a fully proven, acyclic ancestry with real
         # ancestor evidence *and* a verified plan; everything else stays unproven.
-        ancestry_proven = (bool(ancestry) and not unresolved and not cycles
+        # Complete evidence that a from-scratch model has *no* ancestors is proven
+        # ancestry too; only unknown or cyclic evidence is unproven.
+        ancestry_proven = (not unresolved and not cycles
                            and all(row.get("ancestry_proven") for row in ancestry))
         independence = (
             "verified_independent"
