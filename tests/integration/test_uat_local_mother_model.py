@@ -50,13 +50,27 @@ def test_local_mother_model_uses_actual_http_admission_without_remote_agent(clie
     assert next(row for row in listed if row["asset_id"] == registered["asset_id"])["local_usage"]["status"] == "AVAILABLE"
     options_payload = client.get("/api/training_options", params={"project_id": project_id}).json()
     options = options_payload["targets"]
-    # FP-05: the platform presets are server-owned and reachable from the real API.
-    assert options_payload["training_presets"]["modes"]["full"]["first"] == {
-        "epochs": 250, "imgsz": 800, "workers": 12,
-    }
-    assert options_payload["training_presets"]["modes"]["quick"]["first"] == {
-        "epochs": 30, "imgsz": 640,
-    }
+    # CLOSE-03: the platform presets are editable but the agreed defaults stay.
+    presets = options_payload["training_presets"]
+    full_first = presets["modes"]["full"]["first"]
+    quick_first = presets["modes"]["quick"]["first"]
+    assert (full_first["epochs"], full_first["imgsz"], full_first["workers"]) == (250, 800, 12)
+    assert (quick_first["epochs"], quick_first["imgsz"]) == (30, 640)
+    assert presets["modes"]["complex"]["iteration"]["epochs"] == 150
+    # The editable template exposes only fields the training request supports,
+    # with valid values and a real revision; batch/cache stay with the Worker.
+    for stage in (full_first, quick_first, presets["modes"]["complex"]["first"]):
+        assert stage["precision"] in {"auto", "fp16", "bf16", "fp32"}
+        assert isinstance(stage["amp"], bool)
+        assert isinstance(stage["patience"], int) and stage["patience"] >= 1
+        assert stage["time"] is None or stage["time"] >= 0
+        assert stage["optimizer"] in {"auto", "SGD", "Adam", "AdamW", "Adamax", "NAdam", "RAdam", "RMSProp"}
+        assert 0 <= float(stage["lr0"]) <= 1
+        assert "batch" not in stage and "cache" not in stage
+    for mode in ("quick", "full", "complex"):
+        assert presets["modes"][mode]["resource"]["strategy"] == "auto"
+        assert presets["modes"][mode]["resource"]["profile"] in {"performance", "balanced", "stability"}
+    assert isinstance(presets["revision"], str) and presets["revision"].isdigit()
     target = next(row for row in options if row["id"] == "local_ultralytics")
     assert target["status"] == "ready" and any(row["value"] == reference and row["trainable"] for row in target["base_models"])
 

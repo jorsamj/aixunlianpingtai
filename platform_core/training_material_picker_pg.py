@@ -50,6 +50,7 @@ def picker_page(
     query: str = "",
     labels: Sequence[str] = (),
     require_ground_truth: bool = False,
+    exclude_pool_identities: bool = False,
     sort_order: str = "newest",
     filters: Mapping[str, Any] | None = None,
     count_mode: str = "exact",
@@ -108,6 +109,16 @@ def picker_page(
             "WHERE gt.project_id=m.project_id AND gt.image_id=m.id AND ("
             "(gt.annotation_state='annotated' AND gt.box_count>0) OR "
             "(gt.annotation_state='confirmed_empty' AND gt.scope_ref=1)))"
+        )
+    if exclude_pool_identities:
+        # Same contract as the SQLite page: a Test/evaluation cohort never offers
+        # a pool member or a material whose content matches one. Train browsing
+        # keeps them visible (the legal Train negative source).
+        clauses.append(
+            f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member npm "
+            f"JOIN {SCHEMA}.material pm ON pm.project_id=m.project_id AND pm.id=npm.material_id "
+            "WHERE npm.project_id=m.project_id AND pm.content_sha256<>'' "
+            "AND pm.content_sha256=m.content_sha256)"
         )
     state = str(body.get("annotation_state") or "").strip()
     if state:
@@ -434,6 +445,7 @@ def role_page(
         while True:
             page_data = picker_page(
                 repository, annotations, limit=500, cursor=cursor, query=query,
+                exclude_pool_identities=str(body.get('role') or '') == 'test',
                 labels=labels, sort_order="oldest", filters=body, count_mode="deferred",
                 include_payload=True,
             )

@@ -384,7 +384,8 @@ def _validate_explicit_selection(repository, annotations, image_ids, payload, *,
     before = revisions()
     filters, _ = _usage_filters(repository, {**body, 'browse_only':False})
     candidates = _gt_material_filter_page(repository, annotations, filters=filters, limit=2000,
-                                         require_ground_truth=role=='test')['items']
+                                         require_ground_truth=role=='test',
+                                         exclude_pool_identities=role=='test')['items']
     facts = _page_usage_facts(repository, body, repository.get_many(image_ids))
     unknown = set(facts['unknown_image_ids'])
     eligible = set(candidates) - set(facts['excluded_image_ids'])
@@ -795,6 +796,10 @@ def _gt_material_filter_page(
     query: str = "",
     labels: tuple[str, ...] = (),
     require_ground_truth: bool = False,
+    # Test/independent-evaluation purpose only. ``require_ground_truth`` means
+    # "must have formal GT" and is also used for ordinary Train browsing, so it
+    # must never imply the negative-pool Train-only restriction.
+    exclude_pool_identities: bool = False,
     include_payload: bool = False,
     sort_order: str = "oldest",
     filters: dict | None = None,
@@ -817,6 +822,7 @@ def _gt_material_filter_page(
         return picker_page(
             repository, annotations, limit=limit, page=page, cursor=cursor,
             query=query, labels=labels, require_ground_truth=require_ground_truth,
+            exclude_pool_identities=exclude_pool_identities,
             sort_order=sort_order, filters=filters, count_mode=count_mode,
             include_payload=include_payload,
         )
@@ -864,9 +870,10 @@ def _gt_material_filter_page(
     base_params.extend(extra_params)
     material_clauses.extend(extra_clauses)
     material_params.extend(extra_params)
-    if require_ground_truth:
+    if exclude_pool_identities and repository.__class__.__name__ != "PostgresMaterialRepository":
         # Test/independent-evaluation listings never offer a negative-pool member
-        # or a re-uploaded alias of one, whatever entrance would be used.
+        # or a re-uploaded alias of one. Ordinary formal-GT browsing (including
+        # legal Train negative selection) keeps pool members visible.
         from .negative_pool import open_negative_pool
         available, restricted_clause, restricted_params = open_negative_pool(
             repository).restricted_content_sql('m')
@@ -1383,6 +1390,7 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
             limit=limit, page=None if cursor is not None else int(page),
             cursor=cursor or None, query=query, labels=labels,
             sort_order=sort_order, filters=selected, include_payload=include_payload,
+            exclude_pool_identities=str((filters or {}).get('role') or '') == 'test',
             count_mode=count_mode)
         rows = page_data["items"]
         truth = annotations.get_many([row["id"] for row in rows]) if include_payload else {}
@@ -3107,7 +3115,7 @@ def training_material_picker_router(
                     # filtered row order or the frozen identity set.
                     result=_gt_material_filter_page(repository,annotations,limit=5000,cursor=cursor or None,
                         query=query,labels=labels,sort_order=str(body.get('sort_order') or 'newest'),
-                        require_ground_truth=role=='test',
+                        require_ground_truth=role=='test',exclude_pool_identities=role=='test',
                         filters=filters,count_mode='deferred')
                     yield from result['items']
                     cursor=result['next_cursor']

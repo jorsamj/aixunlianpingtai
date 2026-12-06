@@ -1647,6 +1647,9 @@ def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
     target["versions"] = [{
         "id": "benchmark-v1",
         "version_name": "benchmark-v1",
+        # A real finalized version always carries an orderable identity; the
+        # admission resolver refuses a version whose order is unknown.
+        "version_no": "1",
         "snapshot_id": snapshot_id,
         "training_status": "SUCCEEDED",
         "artifact_verified": True,
@@ -3529,9 +3532,9 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     assert train_response.status_code == 200, train_response.text
     assert train_response.json()['count'] == len(request['train_image_ids']) + 1
 
-    # A negative-pool member may never enter Test. The union can be frozen (it is
-    # evidence, not admission), but creation must refuse it even though the pool
-    # member arrives through the ordinary union entrance.
+    # A negative-pool member may never enter Test. The new contract refuses the
+    # Test union itself; a legacy frozen reference (written by the internal owner)
+    # must still be refused at creation, so old evidence cannot be consumed.
     forbidden_test_union = {key: value for key, value in request.items()
                             if key not in {'test_image_ids', 'test_selection_ref'}}
     forbidden_test_union.update(role='test', positive_ids=list(request['test_image_ids']),
@@ -3539,11 +3542,17 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     forbidden = client.post(endpoint + '/selection-union',
                             json={**forbidden_test_union, 'negative_ids': [test_negative['id']],
                                   'request_id': str(uuid4())})
-    assert forbidden.status_code == 200, forbidden.text
+    assert forbidden.status_code == 422, forbidden.text
+    assert '仅可用于训练' in forbidden.text
+    from platform_core.training_selection_reference import freeze_selection, selection_context
+    legacy_context = selection_context(platform.DATA_DIR, project_id,
+                                       {**request, 'role': 'test'}, 'test')
+    legacy_ref = freeze_selection(platform.DATA_DIR, legacy_context,
+                                  [test_negative['id']], request_id=str(uuid4()))
     blocked = client.post(f'/api/v12/projects/{project_id}/train/start', json={
         **request, 'train_image_ids': [],
         'train_selection_ref': train_response.json()['selection_ref'],
-        'test_image_ids': [], 'test_selection_ref': forbidden.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': legacy_ref['selection_ref'],
         'device': 'cpu', 'admission_mode': 'background',
     })
     assert blocked.status_code == 400, blocked.text
