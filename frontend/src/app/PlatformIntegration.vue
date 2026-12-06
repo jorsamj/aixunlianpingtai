@@ -62,6 +62,16 @@ function readSync(){
   applySync(value.operation);
  });
 }
+// Sync history is a bounded, read-only server view; it never triggers a sync.
+const syncHistory=ref<SyncOperation[]>([]);
+function readSyncHistory(){
+ return reads.run('syncHistory',signal=>request<{ok:boolean;items?:SyncOperation[]}>(
+  platformRoot+'/sync-history?limit=20',{signal}).then(value=>{
+   if(value.ok!==true)throw new Error('同步历史不可用');
+   if(!Array.isArray(value.items))throw new Error('同步历史响应格式无效');
+   return value.items.filter(row=>row&&typeof row==='object');
+  }),value=>{syncHistory.value=value});
+}
 async function runPlatformAction(action:'test'|'diagnostics'|'sync'){
  if(!savedConnectionReady.value||editing.value||saving.value||runningAction.value||!actor)return;
  if(action==='sync'&&(syncActive.value||syncPending.value!==null||!window.confirm('从新畅联同步当前项目主数据？')))return;
@@ -209,6 +219,7 @@ async function saveMappingEdit(){
 }
 function load(){loadPlatform();loadPublish()}
 load();
+void readSyncHistory();
 function startEdit(){editing.value=true;writeError.value='';notice.value='';resetForm()}
 function cancelEdit(){editing.value=false;writeError.value='';notice.value='';resetForm()}
 async function save(){
@@ -386,6 +397,18 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column prop="name" label="步骤"/><el-table-column prop="status" label="结果"/>
     <el-table-column prop="count" label="数量"/><el-table-column label="明细"><template #default="{row}">{{safe(row.detail)}}</template></el-table-column>
    </el-table>
+   <h3>最近同步历史</h3>
+   <p class="platform-note">最近 20 条服务端同步记录；只读，不触发远端操作。</p>
+   <el-alert v-if="reads.errors.syncHistory" :title="reads.errors.syncHistory" type="warning" :closable="false"/>
+   <el-table v-if="syncHistory.length" :data="syncHistory" row-key="operation_id" size="small" max-height="260">
+    <el-table-column label="操作" min-width="210"><template #default="{row}">{{row.operation_id||'未提供'}}<small v-if="row.sync_type">{{row.sync_type==='manual'?'手动同步':'自动同步'}}</small></template></el-table-column>
+    <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="syncTone(row.status)" effect="plain" size="small">{{syncToneLabel(row.status)}}</el-tag></template></el-table-column>
+    <el-table-column label="阶段" width="150"><template #default="{row}">{{row.current_phase||'未提供'}}</template></el-table-column>
+    <el-table-column label="进度" width="120"><template #default="{row}">{{row.processed_products??'—'}} / {{row.total_products??'—'}}</template></el-table-column>
+    <el-table-column label="完成时间" min-width="170"><template #default="{row}">{{row.finished_at||row.updated_at||row.started_at||'未提供'}}</template></el-table-column>
+    <el-table-column label="错误" min-width="200"><template #default="{row}">{{safe(row.error)||'—'}}</template></el-table-column>
+   </el-table>
+   <p v-else-if="!reads.busy.syncHistory&&!reads.errors.syncHistory" class="platform-note">尚未读取到同步历史。</p>
   </section>
   <h2 class="platform-group">发布配置</h2>
   <section class="version-panel" v-loading="reads.busy.publish" aria-label="交付映射配置（只读）">
