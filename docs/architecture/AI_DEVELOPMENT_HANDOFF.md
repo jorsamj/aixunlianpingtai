@@ -1,5 +1,46 @@
 # AI 开发接续入口
 
+## 2026-12-06 · 独立评测 RC-1～RC-5 安全整改（RC-5 余一项）
+
+**分支/SHA**：`feature/external-algorithm-publishing`；RC 起始 `4b072392`，批次提交
+`c2944967`(RC-1) → `7ccac42a`(RC-2) → `3f02b299`(RC-3) → `d25c32d0`(RC-4) →
+`9887d5fa`(RC-5 真实链路+请求契约) → `e4755149`(RC-5 三来源 SEL)。正式受理仍 409
+`MODEL_EVALUATION_ADMISSION_DISABLED`，VERSION.txt `42.24.592`、AGENTS.md 与四份保护文档未改。
+
+**已实现（代码 + 本地定向测试）**
+- RC-1：`_task_authority()` 以 Task 为唯一权威。正式成功需同时满足业务 SUCCEEDED、对应
+  MODEL_EVALUATION/同项目/同执行代次、Task 权威 SUCCEEDED、报告身份/摘要/计划/基准校验通过；
+  `effective_status` 新增 `UNVERIFIED`，`report_authority` 暴露 state/reasons，历史状态筛选按
+  权威有效状态（有界扫描 + `scan_truncated`），比较仅在 `formal_success` 时严格排名。
+- RC-2：回执恢复先于版本/资格/冻结读取（模型删除、冻结过期、GT 变化不阻断原回执）；请求身份
+  规范化并绑定 `preview_digest`；`bind_batch` 回读胜者；已有 Task 必须由持久 payload 证明
+  evaluation/plan/version/algorithm 一致，墓碑任务拒绝复活、只报告 `task_deleted`；补偿删除绑定
+  本请求 batch+plan。
+- RC-3：血缘解析改 DFS（真实环=当前路径、共享祖先合并、内容证明仅用于直接父级）；祖先必须由
+  Task/snapshot Owner 证明（存活或合法墓碑 + snapshot 匹配），拒绝原因逐节点记录；祖先暴露在
+  **预检阶段**即排除并计入历史排除；祖先证据写入计划与确认摘要；执行门传入真实父任务 ID；
+  `from-scratch（无祖先但证据完整）` 视为已证明而非未知。
+- RC-4：`report_content_digest` 升级 `model-evaluation-report-v2`，绑定项目/算法/版本/协议/
+  类别覆盖/弱标签/样本与框计数等；原图接口在服务前对有界实际字节做 SHA256 校验，字节变化返回
+  `EVALUATION_IMAGE_BYTES_CHANGED`。
+- RC-5：真实隔离全链路（真实 SEL→preview_digest→create→claim_next→真实 WorkerContext→
+  Handler（确定性预测器+真实 PNG/GT/权重）→Test 暴露→Task 权威成功→报告→严格比较（通过）→
+  原 UUID4 回执）；三来源真实 SEL（普通 + 项目公共池 + 算法池）验收；Vue 客户端请求体被真实
+  preview/create 端点接受、幂等重放、闸门关闭仍 409。
+
+**本地验证**：`124–126 passed`（桥接 / lineage / 评测单元 / usage / retirement API）；
+`app` 导入正常。**未验证**：真实 PT/GPU 推理（全部为确定性预测器，`HARDWARE_PENDING`）。
+
+**RC-5 仍余一项（未做，不得当作已验收）**：真实后端 + Vue 的**浏览器**业务链路。现有 4 个
+Playwright 场景仍是 `page.route` 模拟 API。下一入口：新增
+`frontend/tests/model-evaluation-real-backend.spec.ts`，`**/app/**` 从 `../static/vue-app`
+提供构建产物、`**/api/**` 用 `route.continue({url: backend + path})` 代理到隔离 FastAPI 服务，
+由服务端准备小项目数据，走选版本→选材→预检→创建→报告。
+
+**CI**：`3f02b299`(RC-3) Training Material Picker **success**；`9887d5fa`、`e4755149`
+同工作流为 in_progress/queued。以准确 SHA 的 CI 为准，本文件不代替 CI。
+
+
 ## 2026-12-06 · 独立评测 R/A1/A2/B1/B2/C 六批交付（D 部分验收）
 
 **分支/SHA**：`feature/external-algorithm-publishing`；本轮起 `20c905e0`，批次提交
