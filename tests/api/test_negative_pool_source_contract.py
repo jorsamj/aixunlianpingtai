@@ -275,6 +275,36 @@ def test_ordinary_test_entrance_refuses_foreign_pool_members_and_content_aliases
     assert ordinary.json()["selection_validation"]["eligible_count"] == 1
 
 
+def test_pool_member_without_a_digest_is_excluded_by_identity_in_test_queries(tmp_path):
+    client, repository, annotations, _pool, data_dir, _project = _fixture(tmp_path)
+    # A historical pool member may have no content digest at all; identity alone
+    # must still exclude it from Test/evaluation, while Train keeps it.
+    row = _record("m0001", 1)
+    row["content_sha256"] = ""
+    repository.upsert_many([row])
+    scope = {**BASE, "history_policy": "new_for_algorithm"}
+    ordinary = _post(client, "/page", {**scope, "page_size": 50})
+    assert ordinary.status_code == 200, ordinary.text
+    assert "m0001" in {item["id"] for item in ordinary.json()["items"]}
+    test_page = _post(client, "/page", {**scope, "role": "test", "page_size": 50})
+    assert test_page.status_code == 200, test_page.text
+    assert "m0001" not in {item["id"] for item in test_page.json()["items"]}
+    train_bulk = _post(client, "/bulk-selection", {**scope, "role": "train", "all_available": True})
+    assert train_bulk.status_code == 200, train_bulk.text
+    assert "m0001" in set(train_bulk.json()["items"])
+    test_bulk = _post(client, "/bulk-selection", {**scope, "role": "test", "all_available": True})
+    assert test_bulk.status_code == 200, test_bulk.text
+    assert "m0001" not in set(test_bulk.json()["items"])
+    role_page = _post(client, "/role-page", {**scope, "role": "test",
+                                            "sample_role": "confirmed_negative", "page": 1, "page_size": 50})
+    assert role_page.status_code == 200, role_page.text
+    assert "m0001" not in {item["id"] for item in role_page.json()["items"]}
+    train_role_page = _post(client, "/role-page", {**scope, "role": "train",
+                                                   "sample_role": "confirmed_negative", "page": 1, "page_size": 50})
+    assert train_role_page.status_code == 200, train_role_page.text
+    assert "m0001" in {item["id"] for item in train_role_page.json()["items"]}
+
+
 def test_test_freeze_never_offers_pool_members_or_their_aliases(tmp_path):
     client, repository, annotations, _pool, data_dir, _project = _fixture(tmp_path)
     repository.upsert_many([_record("m0008", 0)])

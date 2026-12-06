@@ -112,8 +112,12 @@ def picker_page(
         )
     if exclude_pool_identities:
         # Same contract as the SQLite page: a Test/evaluation cohort never offers
-        # a pool member or a material whose content matches one. Train browsing
-        # keeps them visible (the legal Train negative source).
+        # a pool member (by identity, even without a digest) or a material whose
+        # non-empty content digest matches one. Train browsing keeps them visible.
+        clauses.append(
+            f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member npm "
+            "WHERE npm.project_id=m.project_id AND npm.material_id=m.id)"
+        )
         clauses.append(
             f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member npm "
             f"JOIN {SCHEMA}.material pm ON pm.project_id=m.project_id AND pm.id=npm.material_id "

@@ -1235,6 +1235,7 @@ def _bulk_filtered_ids(
             query=query,
             labels=labels,
             require_ground_truth=require_ground_truth,
+            exclude_pool_identities=str((filters or {}).get('role') or '') == 'test',
             include_payload=False,
             filters=filters,
             count_mode="deferred",
@@ -1304,6 +1305,16 @@ def _cached_role_index(material_path, annotation_path, material_revision, annota
         params.extend(labels)
     extra, values = _picker_filter_sql(filters)
     clauses.extend(extra); params.extend(values)
+    if str(filters.get('role') or '') == 'test':
+        # The cached role index is a read model of the same Test contract; it
+        # must not include pool members or content aliases either.
+        from pathlib import Path as _Path
+        from .material_repository import MaterialRepository as _MaterialRepository
+        from .negative_pool import open_negative_pool as _open_negative_pool
+        available, clause, clause_values = _open_negative_pool(
+            _MaterialRepository(_Path(material_path).parent)).restricted_content_sql('m')
+        if available and clause:
+            clauses.append(clause); params.extend(clause_values)
     result = []
     with closing(observe_connection(connect_sqlite(material_path, timeout=30,
                     uri=bool(filters.get('__usage_sql_exclusion'))))) as db:
@@ -1380,6 +1391,11 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
             filters=filters, include_payload=include_payload,
         )
     selected = {k:v for k,v in _pool_filters(repository, filters).items() if k in {"storage_source_ids","created_from","created_to","annotation_state","usage_image_ids","usage_excluded_image_ids","__usage_sql_exclusion","image_ids","negative_pool_image_ids","__negative_pool_sql","negative_pool_revision","label_mode","__role_target"}}
+    # Keep the purpose with the reduced filter set: recursive role pages and the
+    # forward role iterator rebuild their filters from this dict, and losing
+    # `role` would silently drop the Test/independent-evaluation pool exclusion.
+    if str((filters or {}).get("role") or "").strip():
+        selected["role"] = str((filters or {}).get("role")).strip()
     selected.update(query=str(query or "").strip(), labels=sorted(set(labels)))
     if image_ids is not None: selected["image_ids"] = sorted(set(image_ids))
     # Default picker navigation needs the visible page, not every candidate's
@@ -1757,6 +1773,7 @@ def training_material_picker_router(
             result = _gt_material_filter_page(repository, annotations, limit=size, page=page_number,
                 query=str(body.get("query") or ""), labels=_normalize_labels(body.get("labels")),
                 include_payload=True, sort_order=str(body.get("sort_order") or "newest"),filters=body,
+                exclude_pool_identities=str(body.get("role") or "") == "test",
                 count_mode=str(body.get("count_mode") or "exact"))
             usage = _page_usage_facts(repository,body,result["items"])
             if usage['revision'] != usage_revision:

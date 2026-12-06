@@ -253,7 +253,11 @@ class NegativePool:
             if not self._exists(db):
                 return False, '', []
         clause = (
-            'NOT EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
+            # The member itself is restricted even when its historical row has no
+            # digest at all; a content alias is restricted only when both sides
+            # carry the same non-empty digest.
+            'NOT EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=' + name + '.id)'
+            ' AND NOT EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
             " WHERE pm.content_sha256<>'' AND pm.content_sha256=" + name + '.content_sha256'
             ' AND ' + _LIVE.replace('m.', 'pm.') + ')'
         )
