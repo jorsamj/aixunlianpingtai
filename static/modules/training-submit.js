@@ -252,7 +252,14 @@ export function buildTrainingStartPayload({draft, target, algorithm, trainingDra
     ? trainingModePresetFrom(mode, Boolean(draft?.baseVersionId), serverPresets)
     : undefined;
   const parameters = buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride});
-  return trainingDraftToRequest(draft, parameters);
+  const payload = trainingDraftToRequest(draft, parameters);
+  // The draft normalizer deliberately pins automatic modes to 'performance' for
+  // legacy drafts. A server template is the authority that may choose balanced or
+  // stability, so it is applied after normalization, never guessed here.
+  if (presetOverride && presetOverride.resourceProfile) {
+    payload.resource_profile = presetOverride.resourceProfile;
+  }
+  return payload;
 }
 
 export function validateTrainingDevice(draft, devices = [], target = null) {

@@ -80,7 +80,7 @@ test('the server training policy really drives the created task',async({page})=>
     },iteration:{epochs:77,imgsz:704}}}};
     const draft={trainingMode:'full',algorithmId:'algo-1',baseVersionId:'',materialIds:['m1'],
       splitMode:'random_test_from_training_pool',newLabelCodes:['fire'],validationPercent:20,
-      experimentPercent:20,resource:{strategy:'auto',profile:'balanced'},
+      experimentPercent:20,resource:{},
       config:{model:'yolo11n.pt',imgsz:640,precision:'fp16',amp:true,patience:9,
         early_stopping_enabled:true,time:2.5,optimizer:'AdamW',lr0:0.002,weight_decay:0.001,
         mosaic:0.5,fliplr:0.25,hsv_s:0.4,degrees:10}};
