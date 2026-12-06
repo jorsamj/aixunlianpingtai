@@ -31,14 +31,50 @@
 **本地验证**：`124–126 passed`（桥接 / lineage / 评测单元 / usage / retirement API）；
 `app` 导入正常。**未验证**：真实 PT/GPU 推理（全部为确定性预测器，`HARDWARE_PENDING`）。
 
-**RC-5 仍余一项（未做，不得当作已验收）**：真实后端 + Vue 的**浏览器**业务链路。现有 4 个
-Playwright 场景仍是 `page.route` 模拟 API。下一入口：新增
-`frontend/tests/model-evaluation-real-backend.spec.ts`，`**/app/**` 从 `../static/vue-app`
-提供构建产物、`**/api/**` 用 `route.continue({url: backend + path})` 代理到隔离 FastAPI 服务，
-由服务端准备小项目数据，走选版本→选材→预检→创建→报告。
+**RC-5 真实后端浏览器链路（已补，FINAL-2）**：见下一节；原 4 个 `page.route` 模拟 API 场景保持不变，
+新场景不再模拟任何关键业务 API。
 
-**CI**：`3f02b299`(RC-3) Training Material Picker **success**；`9887d5fa`、`e4755149`
-同工作流为 in_progress/queued。以准确 SHA 的 CI 为准，本文件不代替 CI。
+**CI**：`3f02b299`(RC-3)、`9887d5fa`、`e4755149`、`b1c26a24`(FINAL-1) 的
+Training Material Picker 与 Frontend Runtime Stabilization 均 **success**。以准确 SHA 的 CI 为准，
+本文件不代替 CI。
+
+## 2026-12-06 · 独立评测 FINAL-1～FINAL-3 验收收口
+
+**FINAL-1（`b1c26a24`，两项 CI success）**
+- 祖先证据 fail-closed：缺少 Task 或 snapshot Owner 时血缘节点一律未证明；`app.py` 的
+  `task_lookup` 使用传入的祖先算法，要求父 Task 为本项目 TRAINING、其持久 payload 记录同一算法，
+  墓碑也必须具备同一 payload 证明；评测集合同时含父子版本时不再误报环（真实环仍由递归路径捕获）。
+- 幂等/补偿：回执恢复对已绑定 Task 校验持久 payload 身份；失败补偿只删除本请求自建且无 Task 的
+  业务行，相同 UUID4 并发请求已绑定的行/任务不被删除。
+- 正式报告：除摘要外新增 Task payload 意图、Task `result_ref` 与已发布产物（存在、digest 一致）；
+  缺产物或 result_ref 被清空即 `UNVERIFIED`，不进入严格排名。
+- 原图：改为向既有 catalog Owner 传入冻结 `expected_sha256`（Owner 自行校验代际并全程持有
+  source byte lease），端点自身有界字节哈希保留为纵深防御。
+- 本地：129 backend tests passed。
+
+**FINAL-2（`9a720f80`，CI_PENDING/queued）**
+- 新增 `tools/test_model_evaluation_server.py`（仅测试用、仅监听 127.0.0.1、临时目录、退出清理）：
+  12 张真实 PNG、正式 GT、项目池/算法池各 1 张 confirmed-empty、已注册算法版本与真实权重字节、
+  隔离 SQLite；挂载真实 picker/SEL、ModelEvaluationService、TaskRepository、Handler 与构建后 Vue。
+- 新增 `frontend/tests/model-evaluation-real-backend.spec.ts`：真实 UI 选版本→跨三来源勾选
+  8+1+1 张→真实 `selection-union` 冻结→资格预检与真实 `preview_digest`→隔离受理→
+  `claim_next`+真实 `WorkerContext`/Handler（确定性预测器）→Task 权威成功→真实历史→真实报告
+  （TP 7 / FP 3 / FN 1）→真实原图与 GT/预测框。并断言冻结成员恰好为勾选的 10 张（无 spare 混入）。
+  截图：`test-results/vue-catalog/real-backend-{picker,preview,history,report}.png`。
+- 真实链路暴露并修复 3 个前端缺陷：历史刷新把 DOM event 当 offset（`offset=NaN`→422/请求失败）、
+  报告样本只认归一化中心框而后端发布像素角框、已缓存/展开样本不触发 load 导致叠加为空。
+- CI：既有 frontend 浏览器 Job 增加 Python 3.12 与隔离后端依赖，同一 Chrome 运行启动真实服务。
+
+**FINAL-3**
+- 六层：L1 PASS（本机定向 + CI success）；L2 PASS（4 场景，本机 + CI）；L3 本机 PASS、CI_PENDING；
+  L4 PASS（真实 Owner + 确定性预测器）；L5 **NOT_VERIFIED**（仓库无合法小 PT 产物，不下载）；
+  L6 **HARDWARE_PENDING**。
+- 正式受理仍 409 `MODEL_EVALUATION_ADMISSION_DISABLED`（仅隔离测试服务显式开启）；VERSION
+  42.24.592、AGENTS.md 与四份保护文档未改；PR #18 Open Draft。
+
+**CI**：`3f02b299`、`9887d5fa`、`e4755149`、`b1c26a24` 的 picker/frontend 工作流 success；
+`9a720f80` 的 Frontend Runtime Stabilization 为 queued。以准确 SHA 为准，本文件不代替 CI。
+
 
 
 ## 2026-12-06 · 独立评测 R/A1/A2/B1/B2/C 六批交付（D 部分验收）
