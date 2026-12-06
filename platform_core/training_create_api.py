@@ -135,6 +135,8 @@ class TrainReq(BaseModel):
     zip_source_job_ids: Optional[List[str]] = None
     zip_selection_digest: Optional[str] = None
     train_image_ids: Optional[List[str]] = None
+    # Formal negative-pool members inside train_image_ids (Train-only, never Val/Test).
+    train_only_image_ids: Optional[List[str]] = None
     val_image_ids: Optional[List[str]] = None
     test_image_ids: Optional[List[str]] = None
     # v42.15：训练页可从训练/试验候选素材中按比例随机留出本次试验集。

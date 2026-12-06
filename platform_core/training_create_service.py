@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from fastapi import HTTPException
 
@@ -419,6 +419,17 @@ def resolve_training_split(
             raise ValueError('固定 ZIP 划分不可复用 Benchmark、补数据、删减素材或限制样本数')
         packet = payload.model_dump()
         ids = read_fixed_zip_references(dependencies.data_dir(), project_id, packet)
+        if dependencies.negative_pool_ids is not None and project_id:
+            fixed_ids = tuple((*ids["train_image_ids"], *ids["validation_image_ids"],
+                               *ids["test_image_ids"]))
+            pool_ids = {str(value) for value in (dependencies.negative_pool_ids(
+                project_id, str(getattr(payload, "algorithm_asset_id", "") or ""),
+                fixed_ids) or ()) if str(value or "").strip()}
+            conflicts = sorted(pool_ids & {*ids["validation_image_ids"], *ids["test_image_ids"]})
+            if conflicts:
+                raise ValueError(
+                    "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能作为验证或试验素材: "
+                    + ", ".join(conflicts[:5]))
         split = SplitRequest.from_payload({**packet, **ids})
         from .zip_fixed_training import current_source_proof
         if current_source_proof(dependencies.material_store(project_id), split)['source_digest'] != payload.zip_selection_digest:
@@ -443,12 +454,32 @@ def resolve_training_split(
         raise ValueError("split_mode 不能为空")
     if payload.selected_image_ids or payload.val_image_ids:
         raise ValueError("新版训练任务不能混用旧版候选池或验证集字段")
+    algorithm_id = str(getattr(payload, "algorithm_asset_id", "") or "")
+    pool_ids: set[str] = set()
+    if dependencies.negative_pool_ids is not None and project_id:
+        try:
+            resolved_pool = dependencies.negative_pool_ids(
+                project_id, algorithm_id,
+                tuple(str(value) for value in (*payload.train_image_ids, *payload.test_image_ids)))
+        except (OSError, ValueError) as error:
+            raise ValueError("负样本池资格读取失败，不能继续创建训练") from error
+        pool_ids = {str(value) for value in (resolved_pool or ()) if str(value or "").strip()}
+    eval_conflicts = sorted(pool_ids & {
+        *(str(value) for value in payload.test_image_ids or ()),
+        *(str(value) for value in payload.validation_image_ids or ()),
+    })
+    if eval_conflicts:
+        raise ValueError(
+            "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能作为验证或试验素材: "
+            + ", ".join(eval_conflicts[:5]))
+    payload.train_only_image_ids = sorted(pool_ids & {str(v) for v in payload.train_image_ids or ()})
     return SplitRequest(
         mode=SplitMode(payload.split_mode),
         train_image_ids=tuple(payload.train_image_ids or ()),
         test_image_ids=tuple(payload.test_image_ids or ()),
         experiment_percent=payload.experiment_percent,
         validation_percent=payload.validation_percent,
+        train_only_image_ids=tuple(payload.train_only_image_ids),
     )
 
 @dataclass(frozen=True)
@@ -457,3 +488,6 @@ class TrainingSplitDependencies:
 
     data_dir: Callable[[], Path]
     material_store: Callable[[str], Any]
+    # Project/algorithm negative-pool membership for already resolved ids. The pool
+    # owner stays the only authority; the split only consumes its answer.
+    negative_pool_ids: Callable[[str, str, Sequence[str]], Any] | None = None

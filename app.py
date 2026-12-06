@@ -7012,7 +7012,30 @@ def _complete_training_version_admission(project_id: str, parent: TaskRecord, pa
 _TRAINING_SPLIT = TrainingSplitDependencies(
     data_dir=lambda: DATA_DIR,
     material_store=lambda project_id: material_store(project_id),
+    negative_pool_ids=lambda project_id, algorithm_id, image_ids: (
+        _training_negative_pool_ids(project_id, algorithm_id, image_ids)
+    ),
 )
+
+
+def _training_negative_pool_ids(project_id: str, algorithm_id: str,
+                                image_ids: Any) -> list[str]:
+    """Negative-pool membership for the ids already selected for one training task.
+
+    The project pool contributes every project member not already claimed by another
+    algorithm; the algorithm pool contributes only this algorithm's own members. Both
+    remain Train-only downstream.
+    """
+    from platform_core.negative_pool import open_negative_pool
+
+    ids = tuple(str(value) for value in (image_ids or ()) if str(value or "").strip())
+    if not ids:
+        return []
+    pool = open_negative_pool(MaterialRepository(project_dir(project_id)))
+    found = pool.scoped_member_ids(ids, algorithm_id=str(algorithm_id or ""), scope="project")
+    if str(algorithm_id or ""):
+        found |= pool.scoped_member_ids(ids, algorithm_id=str(algorithm_id), scope="algorithm")
+    return sorted(str(value) for value in found)
 
 def _explicit_training_split(
     payload: TrainReq, project_id: str = "",

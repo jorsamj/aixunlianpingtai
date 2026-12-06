@@ -23,6 +23,56 @@ def image(image_id, dataset, content_hash, group, source="upload"):
     }
 
 
+def test_negative_pool_members_are_pinned_to_train_and_never_evaluated():
+    """Pool negatives join Train only, even though they carry no per-image boxes."""
+    rows = [image(f'ordinary-{i}', 'source', f'ordinary-sha-{i}', f'ordinary-group-{i}')
+            for i in range(8)]
+    pool_ids = []
+    for i in range(2):
+        row = image(f'pool-{i}', 'source', f'pool-sha-{i}', f'pool-group-{i}')
+        # A pool member may have no formal annotation at all: its qualification is
+        # the pool membership decided by the business, not a per-image box.
+        row.update(annotation_state='pending_review', annotated=False, boxes=[])
+        rows.append(row)
+        pool_ids.append(row['id'])
+    request = SplitRequest(
+        SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, tuple(row['id'] for row in rows),
+        experiment_percent=20, validation_percent=20, train_only_image_ids=tuple(pool_ids),
+    )
+    manifest = build_split_manifest(rows, request, seed=7, split_strategy='multilabel_grouped_v2',
+                                    required_train_labels=('fire',))
+    train, validation, test = (set(manifest.ids[role]) for role in ('train', 'validation', 'test'))
+    assert set(pool_ids) <= train
+    assert not set(pool_ids) & (validation | test)
+    # The random plan applies to the ordinary remainder only.
+    assert validation | test <= {row['id'] for row in rows[:8]}
+    assert manifest.counts['total'] == 10
+    assert manifest.requested['train_only_image_ids'] == list(pool_ids)
+    # Deterministic: the same request and seed produce the same members.
+    assert build_split_manifest(
+        rows, request, seed=7, split_strategy='multilabel_grouped_v2',
+        required_train_labels=('fire',)).ids == manifest.ids
+
+
+def test_a_negative_pool_member_cannot_be_validation_or_test():
+    with pytest.raises(ValueError, match='训练素材集合'):
+        SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, ('a',), experiment_percent=20,
+                     train_only_image_ids=('missing',))
+    with pytest.raises(ValueError, match='固定 ZIP'):
+        SplitRequest(SplitMode.FIXED_ZIP_TRAIN_VAL_TEST, ('a',), validation_image_ids=('b',),
+                     test_image_ids=('c',), train_only_image_ids=('a',))
+
+
+def test_an_unannotated_row_is_refused_unless_declared_a_pool_member():
+    rows = [image('a', 'source', 'sha-a', 'group-a'), image('b', 'source', 'sha-b', 'group-b')]
+    rows.append({**image('c', 'source', 'sha-c', 'group-c'),
+                 'annotation_state': 'pending_review', 'annotated': False, 'boxes': []})
+    request = SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, ('a', 'b', 'c'),
+                           experiment_percent=20, validation_percent=20)
+    with pytest.raises(ValueError, match='有效正式标注'):
+        build_split_manifest(rows, request, seed=7)
+
+
 def test_parent_exposed_component_cannot_enter_random_test():
     rows = [image(str(index), 'source', f'h{index}', f'g{index}') for index in range(20)]
     rows[1]['group_id'] = rows[0]['group_id']

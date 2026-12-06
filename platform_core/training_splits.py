@@ -23,13 +23,21 @@ class SplitRequest:
     experiment_percent: float | None = None
     validation_percent: float | None = 20
     validation_image_ids: tuple[str, ...] = ()
+    # Formal negative-pool members are Train-only: they may not enter Val/Test even
+    # when they carry a confirmed-empty GT.
+    train_only_image_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         mode = SplitMode(self.mode)
         train_ids = tuple(dict.fromkeys(str(value).strip() for value in self.train_image_ids if str(value).strip()))
         test_ids = tuple(dict.fromkeys(str(value).strip() for value in self.test_image_ids if str(value).strip()))
+        train_only_ids = tuple(dict.fromkeys(
+            str(value).strip() for value in self.train_only_image_ids if str(value).strip()))
         object.__setattr__(self, "mode", mode)
+        object.__setattr__(self, "train_only_image_ids", train_only_ids)
         if mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+            if train_only_ids:
+                raise ValueError("固定 ZIP 划分不能声明负样本池专用素材")
             roles = (self.train_image_ids, self.validation_image_ids, self.test_image_ids)
             if any(not ids or any(not isinstance(i, str) or not i.strip() or i != i.strip() for i in ids)
                    or len(ids) != len(set(ids)) for ids in roles):
@@ -45,6 +53,11 @@ class SplitRequest:
             return
         object.__setattr__(self, "train_image_ids", train_ids)
         object.__setattr__(self, "test_image_ids", test_ids)
+        if train_only_ids:
+            if set(train_only_ids) - set(train_ids):
+                raise ValueError("负样本池专用素材必须属于训练素材集合")
+            if set(train_only_ids) & set(test_ids):
+                raise ValueError("负样本池专用素材不能作为独立试验素材")
         if self.validation_image_ids:
             raise ValueError("只有固定 ZIP 模式支持显式 Validation")
         if not train_ids:
@@ -77,7 +90,8 @@ class SplitRequest:
         if mode_key == "split_mode" and mode is not SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
             validation = float(validation or 20)
         return cls(mode, tuple(payload.get("train_image_ids") or ()), tuple(payload.get("test_image_ids") or ()),
-                   payload.get("experiment_percent"), validation, tuple(payload.get("validation_image_ids") or ()))
+                   payload.get("experiment_percent"), validation, tuple(payload.get("validation_image_ids") or ()),
+                   tuple(payload.get("train_only_image_ids") or ()))
 
 
 @dataclass(frozen=True)
@@ -948,6 +962,12 @@ def build_split_manifest(
         for image_id in request.train_image_ids
         if image_id in canonical_by_id
     ]
+    # Negative-pool members are admitted as Train-only: they carry pool negative
+    # qualification instead of a per-image formal GT, and they may never be drawn
+    # into Val/Test. The percentage plan applies to the ordinary remainder.
+    train_only_ids = set(request.train_only_image_ids)
+    train_only_rows = [row for row in train_pool if str(row.get("id")) in train_only_ids]
+    split_pool = [row for row in train_pool if str(row.get("id")) not in train_only_ids]
     independent_test_rows = [
         canonical_by_id[image_id]
         for image_id in request.test_image_ids
@@ -957,7 +977,7 @@ def build_split_manifest(
     invalid_annotation_ids = sorted(
         str(row.get("id"))
         for row in canonical_rows
-        if not _valid_annotation(row)
+        if str(row.get("id")) not in train_only_ids and not _valid_annotation(row)
     )
     if invalid_annotation_ids:
         raise ValueError(
@@ -979,7 +999,7 @@ def build_split_manifest(
         reserved_train_components = set()
     else:
         reserved_train_components = _reserve_required_train_components(
-            train_pool, component_keys, required_labels, int(seed),
+            split_pool, component_keys, required_labels, int(seed),
         )
     history_test_components = {component_keys[item] for item in forbidden_test_image_ids if item in component_keys}
     if (fixed or request.mode == SplitMode.INDEPENDENT_TEST_SET) and any(
@@ -999,7 +1019,7 @@ def build_split_manifest(
     elif request.mode == SplitMode.INDEPENDENT_TEST_SET:
         test_rows = independent_test_rows
         train_rows, validation_rows = selector(
-            train_pool,
+            split_pool,
             component_keys,
             request.validation_percent,
             validation_seed,
@@ -1023,7 +1043,7 @@ def build_split_manifest(
         for try_test_seed, try_validation_seed, future_groups in attempts:
             try:
                 after_test, test_rows = selector(
-                    train_pool,
+                    split_pool,
                     component_keys,
                     float(request.experiment_percent or 0),
                     try_test_seed,
@@ -1075,11 +1095,16 @@ def build_split_manifest(
                 raise ValueError(str(last_split_error)) from last_split_error
         test_source = "random_from_training_pool"
 
+    if train_only_rows:
+        # Pool negatives always belong to Train; they are never candidates for the
+        # random Val/Test draw above.
+        train_rows = [*train_only_rows, *train_rows]
     roles = {"train": train_rows, "validation": validation_rows, "test": test_rows}
     for role, rows in roles.items():
         if not rows:
             raise ValueError(f"{role} 集为空")
-        pending = [str(row.get("id")) for row in rows if not _processed(row)]
+        pending = [str(row.get("id")) for row in rows
+                   if not _processed(row) and str(row.get("id")) not in train_only_ids]
         if pending:
             raise ValueError(f"{role} 集包含未处理素材: {', '.join(pending[:5])}")
     _assert_no_leakage(roles)
@@ -1096,6 +1121,8 @@ def build_split_manifest(
         **({"validation_image_ids": list(request.validation_image_ids)} if fixed else {}),
         "train_image_ids": list(request.train_image_ids),
         "test_image_ids": list(request.test_image_ids),
+        **({"train_only_image_ids": list(request.train_only_image_ids)}
+           if request.train_only_image_ids else {}),
         "experiment_percent": request.experiment_percent,
         "validation_percent": request.validation_percent,
         "excluded_duplicate_ids": list(excluded_duplicate_ids),

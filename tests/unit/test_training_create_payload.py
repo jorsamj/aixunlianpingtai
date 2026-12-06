@@ -61,3 +61,59 @@ def test_payload_keeps_an_explicit_choice_and_reports_the_block_reason():
     assert frozen["effective_base_version_id"] == ""
     assert frozen["base_resolution"]["blocked_reason"] == "LATEST_NOT_TRAINABLE"
     assert frozen["base_resolution"]["latest_trainable_version_id"] == "v5"
+
+def _split_payload(**overrides):
+    values = dict(
+        split_mode="random_test_from_training_pool",
+        train_image_ids=["a", "b", "c"], test_image_ids=[], validation_image_ids=None,
+        train_selection_ref=None, test_selection_ref=None, validation_selection_ref=None,
+        zip_source_job_ids=None, zip_selection_digest=None,
+        experiment_percent=20, validation_percent=20,
+        selected_image_ids=None, val_image_ids=None, algorithm_asset_id="a1",
+        train_only_image_ids=None,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _split_dependencies(pool_ids=None):
+    from platform_core.training_create_service import TrainingSplitDependencies
+    return TrainingSplitDependencies(
+        data_dir=lambda: __import__("pathlib").Path("."),
+        material_store=lambda _project: None,
+        negative_pool_ids=pool_ids,
+    )
+
+
+def test_pool_members_become_train_only_for_the_frozen_split():
+    from platform_core.training_create_service import resolve_training_split
+    calls = []
+
+    def pool(project_id, algorithm_id, image_ids):
+        calls.append((project_id, algorithm_id, tuple(image_ids)))
+        return ["b", "not-selected"]
+
+    payload = _split_payload()
+    split = resolve_training_split(payload=payload, project_id="p",
+                                   dependencies=_split_dependencies(pool))
+    assert split.train_only_image_ids == ("b",)
+    assert payload.train_only_image_ids == ["b"]
+    assert calls and calls[0][0] == "p" and calls[0][1] == "a1"
+
+
+def test_a_pool_member_cannot_be_the_independent_test_set():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload(split_mode="independent_test_set", train_image_ids=["a", "b"],
+                             test_image_ids=["p"], experiment_percent=None)
+    with pytest.raises(ValueError, match="TRAINING_NEGATIVE_POOL_EVAL_CONFLICT"):
+        resolve_training_split(payload=payload, project_id="p",
+                               dependencies=_split_dependencies(lambda *_args: ["p"]))
+
+
+def test_without_the_pool_owner_the_split_is_unchanged():
+    from platform_core.training_create_service import resolve_training_split
+    payload = _split_payload()
+    split = resolve_training_split(payload=payload, project_id="p",
+                                   dependencies=_split_dependencies(None))
+    assert split.train_only_image_ids == ()
+    assert payload.train_only_image_ids == []

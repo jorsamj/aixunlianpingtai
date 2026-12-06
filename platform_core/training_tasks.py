@@ -2113,6 +2113,8 @@ def freeze_training_inputs(
         "mode": effective_split.mode.value,
         "train_image_ids": list(effective_split.train_image_ids),
         "test_image_ids": list(effective_split.test_image_ids),
+        **({"train_only_image_ids": list(effective_split.train_only_image_ids)}
+           if effective_split.train_only_image_ids else {}),
         "experiment_percent": effective_split.experiment_percent,
         "validation_percent": effective_split.validation_percent,
         "seed": int(seed),
@@ -2184,6 +2186,8 @@ def resolve_training_input_freeze(
         "mode": split_request.mode.value,
         "train_image_ids": list(split_request.train_image_ids),
         "test_image_ids": list(split_request.test_image_ids),
+        **({"train_only_image_ids": list(split_request.train_only_image_ids)}
+           if split_request.train_only_image_ids else {}),
         "experiment_percent": split_request.experiment_percent,
         "validation_percent": split_request.validation_percent,
         "seed": int(seed),
