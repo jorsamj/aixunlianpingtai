@@ -1,0 +1,124 @@
+"""FP-02: creation-time base selection for local iteration and external PT."""
+
+import pytest
+from fastapi import HTTPException
+
+from platform_core.training_create_service import (
+    resolve_algorithm_asset,
+    resolve_base_admission,
+)
+
+
+class Payload:
+    def __init__(self, base_version_id=None, algorithm_asset_id="a"):
+        self.base_version_id = base_version_id
+        self.algorithm_asset_id = algorithm_asset_id
+
+
+def code(error):
+    return error.value.detail["code"]
+
+
+def resolution(effective, blocked="", detail=""):
+    return {
+        "effective_base_version": {"version_id": effective} if effective else None,
+        "blocked_reason": blocked,
+        "latest_block_detail": detail,
+    }
+
+
+def local(versions):
+    return {"id": "a", "source_type": "LOCAL", "versions": versions}
+
+
+def external(versions):
+    return {"id": "a", "source_type": "EXTERNAL_IMPORT", "versions": versions}
+
+
+VERSIONS = [{"id": "v2"}, {"id": "v1"}]
+
+
+def test_a_first_training_uses_the_formal_mother_model_only():
+    assert resolve_base_admission(
+        asset_algorithm=local([]), payload=Payload(), reference_version_id="",
+    ) == ""
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=local([]), payload=Payload("v1"),
+            reference_version_id="",
+        )
+    assert code(error) == "TRAINING_BASE_NOT_AVAILABLE"
+
+
+def test_a_local_iteration_can_only_inherit_the_current_version():
+    assert resolve_base_admission(
+        asset_algorithm=local(VERSIONS), payload=Payload("v2"),
+        reference_version_id="v2", resolution=resolution("v2"),
+    ) == "v2"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=local(VERSIONS), payload=Payload("v1"),
+            reference_version_id="v2", resolution=resolution("v2"),
+        )
+    assert code(error) == "TRAINING_BASE_NOT_CURRENT"
+
+
+def test_a_legacy_null_pointer_is_pinned_to_the_effective_version():
+    """A NULL formal pointer must not let an arbitrary historical PT through."""
+    assert resolve_base_admission(
+        asset_algorithm=local(VERSIONS), payload=Payload(),
+        reference_version_id="", resolution=resolution("v2"),
+    ) == "v2"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=local(VERSIONS), payload=Payload("v1"),
+            reference_version_id="", resolution=resolution("v2"),
+        )
+    assert code(error) == "TRAINING_BASE_NOT_CURRENT"
+
+
+def test_an_external_algorithm_must_use_the_latest_effective_pt():
+    assert resolve_base_admission(
+        asset_algorithm=external(VERSIONS), payload=Payload("v6"),
+        reference_version_id="v5", resolution=resolution("v6"),
+    ) == "v5"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=external(VERSIONS), payload=Payload("v5"),
+            reference_version_id="v5", resolution=resolution("v6"),
+        )
+    assert code(error) == "TRAINING_BASE_NOT_CURRENT"
+
+
+def test_an_unavailable_or_missing_external_pt_blocks_instead_of_downgrading():
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=external(VERSIONS), payload=Payload(),
+            reference_version_id="v5",
+            resolution=resolution("", "LATEST_NOT_TRAINABLE", "PT_NOT_READY:DOWNLOADING"),
+        )
+    assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=external([]), payload=Payload(),
+            reference_version_id="", resolution=resolution(""),
+        )
+    assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
+
+
+def test_creation_uses_the_admission_through_the_asset_resolver():
+    from types import SimpleNamespace
+
+    dependencies = SimpleNamespace(
+        list_algorithms=lambda _project: [local(VERSIONS)],
+        current_version_id=lambda _algorithm: "v2",
+    )
+    algorithm, reference = resolve_algorithm_asset(
+        project_id="p", payload=Payload("v2"), dependencies=dependencies,
+    )
+    assert algorithm["id"] == "a" and reference == "v2"
+    with pytest.raises(HTTPException) as error:
+        resolve_algorithm_asset(
+            project_id="p", payload=Payload("v1"), dependencies=dependencies,
+        )
+    assert code(error) == "TRAINING_BASE_NOT_CURRENT"

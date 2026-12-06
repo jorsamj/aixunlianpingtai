@@ -61,6 +61,84 @@ class TrainingIdentityDependencies:
     freeze_mother_model: Callable[[str, str], str]
 
 
+def resolve_base_admission(
+    *,
+    asset_algorithm: Mapping[str, Any],
+    payload: Any,
+    reference_version_id: str,
+    resolution: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the only base identity this creation request may freeze (FP-02).
+
+    A plain iteration inherits the algorithm's formal current version. An external
+    (新畅联) algorithm trains only from its latest effective business PT: an older
+    PT, a generic mother model or a silent downgrade is refused at creation instead
+    of being accepted and failing later in TRAINING_PREPARE.
+    """
+    versions = [
+        row for row in (asset_algorithm.get("versions") or [])
+        if isinstance(row, Mapping)
+    ]
+    source_type = str(asset_algorithm.get("source_type") or "LOCAL").strip().upper()
+    provider_type = str(asset_algorithm.get("provider_type") or "").strip().upper()
+    external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
+        "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
+    }
+    requested = str(getattr(payload, "base_version_id", "") or "").strip()
+    if not versions:
+        if external:
+            raise training_base_conflict(
+                "TRAINING_EXTERNAL_BASE_UNAVAILABLE",
+                "新畅联算法尚无已就绪的正式 PT 版本，不能使用通用母模型开始训练",
+                "请先在平台对接中同步并核验该算法的正式 PT 版本。",
+            )
+        if requested:
+            raise training_base_conflict(
+                "TRAINING_BASE_NOT_AVAILABLE",
+                "该算法尚无可继承的正式版本，首次训练必须使用正式母模型",
+                "请清空基础版本后按首次训练提交。",
+            )
+        return ""
+    if resolution is None:
+        from .external_algorithm_platform import resolve_base_from_versions
+
+        resolution = resolve_base_from_versions(versions)
+    effective = str(
+        (resolution.get("effective_base_version") or {}).get("version_id") or ""
+    ).strip()
+    blocked = str(resolution.get("blocked_reason") or "")
+    detail = str(resolution.get("latest_block_detail") or "")
+    if external:
+        # The newest business PT is mandatory: never fall back to an older PT or
+        # to a generic mother model.
+        if blocked or not effective:
+            raise training_base_conflict(
+                "TRAINING_EXTERNAL_BASE_UNAVAILABLE",
+                "新畅联算法最新正式 PT 不可用，不能自动降级到其他版本",
+                "请在平台对接中重新同步并核验最新 PT 后再创建训练。",
+            )
+        allowed = {effective}
+    else:
+        allowed = {value for value in (reference_version_id, effective) if value}
+    if requested and requested not in allowed:
+        raise training_base_conflict(
+            "TRAINING_BASE_NOT_CURRENT",
+            "迭代训练只能继承正式当前有效版本，不能指定历史 PT 或其他母模型",
+            "请刷新训练创建页，按当前有效版本创建迭代训练。",
+        )
+    # A legacy row without a persisted pointer still has exactly one formal
+    # current version: pin creation to it so the version fence and the prepare-time
+    # ancestry gate stay active.
+    return reference_version_id or effective
+
+
+def training_base_conflict(code: str, message: str, solution: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={"code": code, "message": message, "solution": solution},
+    )
+
+
 def resolve_algorithm_asset(
     *,
     project_id: str,
@@ -85,6 +163,11 @@ def resolve_algorithm_asset(
     reference_version_id = str(
         dependencies.current_version_id(asset_algorithm) or ""
     ).strip()
+    reference_version_id = resolve_base_admission(
+        asset_algorithm=asset_algorithm,
+        payload=payload,
+        reference_version_id=reference_version_id,
+    )
     return dict(asset_algorithm), reference_version_id
 
 
