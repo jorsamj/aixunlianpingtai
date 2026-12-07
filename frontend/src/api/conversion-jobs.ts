@@ -32,12 +32,12 @@ export async function loadConversionResources(signal: AbortSignal) {
 }
 
 export async function loadConversionSources(projectId: string, signal: AbortSignal) {
-  const value = await request<{ok?: boolean; items?: ConversionSource[]}>(
+  const value = await request<{ok?: boolean; items?: ConversionSource[]; blocked?: ConversionSource[]}>(
     `${projectRoot(projectId)}/deploy/source-models`, {signal},
   );
   if (value?.ok !== true || !Array.isArray(value.items))
     throw new Error('转换源模型响应格式无效');
-  return value.items;
+  return {items: value.items, blocked: Array.isArray(value.blocked) ? value.blocked : []};
 }
 
 // Same preview/admission contract the original create dialog resolves.

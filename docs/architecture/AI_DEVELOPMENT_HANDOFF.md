@@ -1,5 +1,20 @@
 # AI 开发接续入口
 
+## 2026-12-07 · P0 转换源解析与创建失败恢复
+
+**基线**：`a6fbf1b46518c2eee0db7bec40c01d018afcc567`（不是生产旧 SHA `4e0b5b0e`）。VERSION `42.24.592`。
+
+**根因**：`ConversionManagementService._version_model_path()` 在无有效模型路径时返回 `Path("")`（即当前目录 `.`）；`_deploy_source_models()` 与 `app._resolve_deploy_source()` 只调用 `exists()`，目录因此进入转换源。正式创建随后执行 `shutil.copy2(src, ...)` 抛出 `IsADirectoryError`（HTTP 500）。旧创建顺序先 `_begin_conversion_admission`、建准备目录，再复制模型；复制失败留下无 `job.json` 的目录和活动预约，原请求 ID 被 409 卡死。
+
+**修复**：
+- 统一 `_resolve_version_source()` / `_resolve_project_model_source()`：空路径、目录、符号链接、缺失、空文件、不支持后缀、外部 PT 未下载/未 VERIFIED/身份记录缺失、大小变化、SHA256 变化全部返回稳定 `blocked_code`、中文原因与下一步操作；列表、预检、正式创建共用。
+- 外部 PT 使用权威 `pretrained_model_path`、`pretrained_ready`、`pretrained_security_status`、`pretrained_sha256`、`pretrained_size_bytes`；预检与创建均校验 SHA256（列表只做 stat，避免每次 GET 哈希全部历史权重）。本地训练版本、项目模型、ONNX/Paddle/算能/瑞芯微转换共用同一解析。
+- 创建顺序改为：源解析/复制/SHA 校验 → 其它准备 → 受理预约 → job 回执/排队。复制失败清理本次准备目录并返回 409 `MODEL_COPY_FAILED`；失败不再产生受理预约。
+- 重放恢复：准备目录无 `job.json` 且无任务、只有活动 `conversion-admission` 时，以 `not_applied` 证据完成预约并安全重建；有真实 job/任务证据时仍 409，不删证据。
+- 源列表返回 `blocked` 数组；转换页显示具体阻断原因/操作入口；算法版本详情新增“创建转换”；源大小按实际文件 stat 计算，不再显示 0 MB。
+
+**验证**：转换定向套件 **65 passed**（含空路径、目录、缺失、未下载 PT、有效外部 PT、SHA 不匹配、复制失败清理、无预约孤儿重建、活动预约 `not_applied` 释放）；`vue-tsc` 通过；前端转换静态测试通过。真实 A800/生产未操作，仍 `UAT_NOT_VERIFIED`。
+
 ## 2026-12-07 · FP-BASE-UI-FIX-RC（真实 CI 回归与来源资格收口，当前批次）
 
 **基线**：`d86633a7d44fa2c22da3bff5d260412aebd9404c`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修上一提交的真实 CI 回归（40 项 API + PostgreSQL + 前端旧断言）及来源资格/幂等缺口。

@@ -135,6 +135,14 @@ export interface ConversionSource {
   version_name?: string;
   is_current_version?: boolean;
   source_origin?: string;
+  blocked_code?: string;
+  blocked_message?: string;
+  blocked_action?: string;
+}
+
+export interface ConversionSourceCatalog {
+  items: ConversionSource[];
+  blocked: ConversionSource[];
 }
 
 export interface ConversionChipOption {

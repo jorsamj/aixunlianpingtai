@@ -12,6 +12,7 @@ import math
 import re
 import os
 import shutil
+import stat
 import sys
 import time
 import threading
@@ -336,48 +337,265 @@ class ConversionManagementService:
                                   for candidate in found if candidate.get("id") == row.get("id"))]
         return {"ok": True, "found": accepted_found, "items": self.dependencies._builtin_deploy_resources() + latest}
 
+    _CONVERSION_SOURCE_SUFFIXES = frozenset({
+        ".pt", ".pth", ".onnx", ".pdparams", ".pdmodel", ".pdiparams",
+        ".engine", ".bmodel", ".om",
+    })
+
     @staticmethod
-    def _version_model_path(version: Mapping[str, Any]) -> Path:
-        for field in ("stored_path", "best_path", "last_path", "pretrained_model_path"):
+    def _is_external_version(version: Mapping[str, Any]) -> bool:
+        return bool(
+            version.get("pretrained_eligible")
+            or str(version.get("model_origin") or "") == "external_import"
+            or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
+        )
+
+    @staticmethod
+    def _blocked_source(code: str, message: str, action: str) -> Dict[str, str]:
+        return {"blocked_code": code, "blocked_message": message, "blocked_action": action}
+
+    @classmethod
+    def _resolve_version_source(
+        cls, version: Mapping[str, Any], *, verify_sha: bool = False,
+    ) -> Dict[str, Any]:
+        """Resolve a version's real conversion file through authoritative facts.
+
+        Only a regular, non-empty, supported file may become a conversion source.
+        An imported 新畅联 PT must also be downloaded, trusted and identity-bound;
+        callers that are about to copy bytes pass ``verify_sha=True`` so the
+        preflight and the formal create share the same SHA256 contract.
+        """
+        external = cls._is_external_version(version)
+        if external:
+            if version.get("pretrained_ready") is not True:
+                return cls._blocked_source(
+                    "EXTERNAL_PT_NOT_READY",
+                    "新畅联 PT 尚未下载或尚未通过平台安全校验",
+                    "请在算法库打开该版本，完成权重下载与安全校验后重试。",
+                )
+            security = str(version.get("pretrained_security_status") or "").upper()
+            if security and security != "VERIFIED":
+                return cls._blocked_source(
+                    "EXTERNAL_PT_NOT_VERIFIED",
+                    f"新畅联 PT 安全状态为 {security}",
+                    "请重新执行安全校验，确认状态为 VERIFIED 后再转换。",
+                )
+            expected_sha = str(version.get("pretrained_sha256") or "").strip().lower()
+            try:
+                expected_size = int(version.get("pretrained_size_bytes") or 0)
+            except (TypeError, ValueError):
+                expected_size = 0
+            if len(expected_sha) != 64 or expected_size <= 0:
+                return cls._blocked_source(
+                    "EXTERNAL_PT_IDENTITY_INCOMPLETE",
+                    "新畅联 PT 缺少可信 SHA256 或大小记录",
+                    "请重新同步或重新校验该版本权重，补齐身份记录后重试。",
+                )
+        else:
+            expected_sha = ""
+            expected_size = 0
+        fields = (("pretrained_model_path", "stored_path", "best_path", "last_path")
+                  if external else ("stored_path", "best_path", "last_path", "pretrained_model_path"))
+        raw = ""
+        for field in fields:
             value = str(version.get(field) or "").strip()
             if value:
-                return Path(value)
-        return Path("")
+                raw = value
+                break
+        if not raw:
+            return cls._blocked_source(
+                "MODEL_PATH_EMPTY",
+                "该版本没有记录可转换的模型文件",
+                "请完成正式训练归档，或确认新畅联版本已下载权重后重试。",
+            )
+        path = Path(raw)
+        if path.is_symlink():
+            return cls._blocked_source(
+                "MODEL_PATH_SYMLINK",
+                "转换源不能是符号链接",
+                "请将该版本产物归档为项目内的普通文件后重试。",
+            )
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return cls._blocked_source(
+                "MODEL_FILE_MISSING",
+                "该版本记录的模型文件不存在",
+                "请重新归档/下载该版本产物，或从算法库重新选择有效版本。",
+            )
+        except OSError:
+            return cls._blocked_source(
+                "MODEL_FILE_UNREADABLE",
+                "该版本记录的模型文件无法读取",
+                "请检查项目模型目录权限与存储状态后重试。",
+            )
+        if not stat.S_ISREG(info.st_mode):
+            return cls._blocked_source(
+                "MODEL_PATH_NOT_FILE",
+                "转换源路径不是普通文件",
+                "请修正该版本产物路径，禁止使用目录或设备文件作为转换源。",
+            )
+        if int(info.st_size) <= 0:
+            return cls._blocked_source(
+                "MODEL_FILE_EMPTY",
+                "转换源文件为空",
+                "请重新归档/下载有效权重后重试。",
+            )
+        if path.suffix.lower() not in cls._CONVERSION_SOURCE_SUFFIXES:
+            return cls._blocked_source(
+                "MODEL_FORMAT_UNSUPPORTED",
+                f"不支持的转换源格式：{path.suffix or '无后缀'}",
+                "请选择受支持的 PT/ONNX/Paddle/引擎/BModel/OM 文件。",
+            )
+        if external:
+            if int(info.st_size) != expected_size:
+                return cls._blocked_source(
+                    "EXTERNAL_PT_SIZE_CHANGED",
+                    "新畅联 PT 文件大小与安全校验记录不一致",
+                    "文件可能已被替换；请重新下载并校验该权重后重试。",
+                )
+            if verify_sha:
+                try:
+                    digest = sha256_file(path)
+                except OSError:
+                    return cls._blocked_source(
+                        "MODEL_FILE_UNREADABLE", "转换源文件无法计算 SHA256",
+                        "请检查文件权限与存储状态后重试。",
+                    )
+                if digest != expected_sha:
+                    return cls._blocked_source(
+                        "EXTERNAL_PT_SHA256_CHANGED",
+                        "新畅联 PT 文件 SHA256 与安全校验记录不一致",
+                        "文件可能已被替换；请重新下载并完成安全校验后重试。",
+                    )
+        return {
+            "path": path.resolve(), "size_bytes": int(info.st_size),
+            "suffix": path.suffix.lower(), "external": external,
+            "expected_sha256": expected_sha, **cls._blocked_source("", "", ""),
+        }
 
-    def _deploy_source_models(self, project_id: str) -> List[Dict[str, Any]]:
-        items=[]
+    @classmethod
+    def _resolve_project_model_source(cls, model: Mapping[str, Any]) -> Dict[str, Any]:
+        raw = str(model.get("path") or "").strip()
+        if not raw:
+            return cls._blocked_source(
+                "MODEL_PATH_EMPTY", "项目模型没有记录文件路径",
+                "请重新导入或归档该模型后重试。",
+            )
+        path = Path(raw)
+        if path.is_symlink():
+            return cls._blocked_source(
+                "MODEL_PATH_SYMLINK", "转换源不能是符号链接",
+                "请将该模型归档为项目内的普通文件后重试。",
+            )
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return cls._blocked_source(
+                "MODEL_FILE_MISSING", "项目模型文件不存在",
+                "请重新导入或归档该模型后重试。",
+            )
+        except OSError:
+            return cls._blocked_source(
+                "MODEL_FILE_UNREADABLE", "项目模型文件无法读取",
+                "请检查模型目录权限与存储状态后重试。",
+            )
+        if not stat.S_ISREG(info.st_mode):
+            return cls._blocked_source(
+                "MODEL_PATH_NOT_FILE", "转换源路径不是普通文件",
+                "请修正模型路径，禁止使用目录作为转换源。",
+            )
+        if int(info.st_size) <= 0:
+            return cls._blocked_source(
+                "MODEL_FILE_EMPTY", "项目模型文件为空",
+                "请重新归档有效权重后重试。",
+            )
+        if path.suffix.lower() not in cls._CONVERSION_SOURCE_SUFFIXES:
+            return cls._blocked_source(
+                "MODEL_FORMAT_UNSUPPORTED", f"不支持的转换源格式：{path.suffix or '无后缀'}",
+                "请选择受支持的 PT/ONNX/Paddle/引擎/BModel/OM 文件。",
+            )
+        return {
+            "path": path.resolve(), "size_bytes": int(info.st_size),
+            "suffix": path.suffix.lower(), "external": False,
+            "expected_sha256": "", **cls._blocked_source("", "", ""),
+        }
+
+    @staticmethod
+    def _source_size_mb(size_bytes: int) -> float:
+        return round(int(size_bytes) / (1024 * 1024), 2)
+
+    def _deploy_source_catalog(self, project_id: str) -> Dict[str, Any]:
+        items: List[Dict[str, Any]] = []
+        blocked: List[Dict[str, Any]] = []
         for m in self.dependencies.list_models_internal(project_id):
-            ext = "." + str(m.get("type") or "")
-            if ext in {".pt", ".pth", ".onnx", ".pdparams", ".pdmodel", ".pdiparams", ".engine", ".bmodel", ".om"}:
-                items.append({"id":f"model::{m.get('name')}","kind":"project_model","name":m.get("name"),"path":m.get("path"),"type":m.get("type"),"framework":m.get("framework"),"job_id":m.get("job_id"),"config_path":m.get("config_path"),"size_mb":m.get("size_mb"),"label":m.get("name")})
+            ext = "." + str(m.get("type") or "").strip().lower().lstrip(".")
+            if ext not in self._CONVERSION_SOURCE_SUFFIXES:
+                continue
+            resolved = self._resolve_project_model_source(m)
+            identity = f"model::{m.get('name')}"
+            if resolved["blocked_code"]:
+                blocked.append({
+                    "id": identity, "kind": "project_model", "name": m.get("name"),
+                    "label": m.get("name"), **resolved,
+                })
+                continue
+            items.append({
+                "id": identity, "kind": "project_model", "name": m.get("name"),
+                "path": str(resolved["path"]), "type": resolved["suffix"].lstrip("."),
+                "framework": m.get("framework"), "job_id": m.get("job_id"),
+                "config_path": m.get("config_path"),
+                "size_mb": self._source_size_mb(resolved["size_bytes"]),
+                "label": m.get("name"),
+            })
         for a in self.dependencies.list_algorithms_internal(project_id):
             current_version_id = str(a.get("current_version_id") or "")
             versions = list(a.get("versions", []) or [])
             versions.sort(key=lambda version: 0 if str(version.get("id") or "") == current_version_id else 1)
             for v in versions:
-                p=self._version_model_path(v)
-                if p.exists():
-                    is_current = str(v.get("id") or "") == current_version_id
-                    current_suffix = "（当前）" if is_current else ""
-                    historical_pt = (
-                        p.suffix.lower() == ".pt"
-                        and (
-                            str(v.get("model_origin") or "") == "external_import"
-                            or str(v.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
-                            or bool(v.get("pretrained_eligible"))
-                        )
-                    )
-                    if historical_pt and (
-                        v.get("pretrained_ready") is not True
-                        or len(str(v.get("pretrained_sha256") or "")) != 64
-                        or int(v.get("pretrained_size_bytes") or 0) <= 0
-                    ):
-                        # An imported PT that never passed trusted-source or OS
-                        # sandbox verification must not be offered as a source
-                        # that some node will load.
-                        continue
-                    items.append({"id":f"version::{a.get('id')}::{v.get('id')}","kind":"algorithm_version","name":v.get("model_name") or p.name,"path":str(p),"type":p.suffix.lower().lstrip('.'),"framework":(v.get("report",{}) or {}).get("framework") or v.get("pretrained_framework") or ("ultralytics" if p.suffix.lower()==".pt" else ""),"job_id":v.get("job_id", ""),"config_path":"","size_mb":v.get("size_mb",0),"algorithm_id":a.get("id"),"algorithm_name":a.get("name"),"version_id":v.get("id"),"version_name":v.get("version_name"),"is_current_version":is_current,"source_origin":"changlian_pretrained" if historical_pt else "local_training","label":f"{a.get('name')} / {v.get('version_name')}{current_suffix} / {p.name}{' · 新畅联历史PT' if historical_pt else ''}"})
-        return items
+                resolved = self._resolve_version_source(v, verify_sha=False)
+                is_current = str(v.get("id") or "") == current_version_id
+                identity = f"version::{a.get('id')}::{v.get('id')}"
+                if resolved["blocked_code"]:
+                    blocked.append({
+                        "id": identity, "kind": "algorithm_version",
+                        "name": v.get("model_name") or v.get("version_name"),
+                        "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
+                        "version_id": v.get("id"), "version_name": v.get("version_name"),
+                        "is_current_version": is_current,
+                        "source_origin": (
+                            "changlian_pretrained" if resolved.get("external") else "local_training"
+                        ),
+                        "label": f"{a.get('name')} / {v.get('version_name')}",
+                        **resolved,
+                    })
+                    continue
+                p = resolved["path"]
+                is_external = bool(resolved["external"])
+                historical_pt = is_external and resolved["suffix"] == ".pt"
+                current_suffix = "（当前）" if is_current else ""
+                items.append({
+                    "id": identity, "kind": "algorithm_version",
+                    "name": v.get("model_name") or p.name,
+                    "path": str(p), "type": resolved["suffix"].lstrip("."),
+                    "framework": (v.get("report", {}) or {}).get("framework")
+                    or v.get("pretrained_framework")
+                    or ("ultralytics" if resolved["suffix"] == ".pt" else ""),
+                    "job_id": v.get("job_id", ""), "config_path": "",
+                    "size_mb": self._source_size_mb(resolved["size_bytes"]),
+                    "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
+                    "version_id": v.get("id"), "version_name": v.get("version_name"),
+                    "is_current_version": is_current,
+                    "source_origin": "changlian_pretrained" if is_external else "local_training",
+                    "label": (
+                        f"{a.get('name')} / {v.get('version_name')}{current_suffix} / "
+                        f"{p.name}{' · 新畅联历史PT' if historical_pt else ''}"
+                    ),
+                })
+        return {"items": items, "blocked": blocked}
+
+    def _deploy_source_models(self, project_id: str) -> List[Dict[str, Any]]:
+        return self._deploy_source_catalog(project_id)["items"]
 
     def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
         """Read one conversion source through the existing indexed algorithm store.
@@ -415,7 +633,7 @@ class ConversionManagementService:
             # Only an imported PT candidate can be blocked here; a locally trained
             # version always keeps its own model path and stays selectable.
             raise ValueError(
-                "该外部 PT 尚未通过平台安全验证，不能作为转换源"
+                "EXTERNAL_PT_NOT_READY：该外部 PT 尚未通过平台安全验证，不能作为转换源"
             )
         if (
             version
@@ -429,11 +647,11 @@ class ConversionManagementService:
                 expected_size_bytes=version.get("pretrained_size_bytes"),
             )
             if not check["ok"]:
-                raise ValueError(check["error"])
+                raise ValueError(f"EXTERNAL_PT_NOT_VERIFIED：{check['error']}")
         return project_current_version(algorithm), version
 
     def v39_deploy_source_models(self, project_id: str):
-        return {"ok": True, "items": self._deploy_source_models(project_id)}
+        return {"ok": True, **self._deploy_source_catalog(project_id)}
 
     def _deploy_job_dir(self, project_id: str, job_id: str) -> Path:
         return self.dependencies.deploy_root(project_id)/"jobs"/job_id
@@ -638,8 +856,23 @@ class ConversionManagementService:
                     return {"ok": True, "job": self._read_deploy_job(project_id, job_id), "idempotent": True}
                 if job_path.exists():
                     # A crash may leave source/calibration files without a durable
-                    # receipt. Never silently launch a second conversion over them.
-                    raise HTTPException(status_code=409, detail="转换请求存在未确认的准备目录，请检查原任务后处理")
+                    # receipt. A request with no durable task and only an ACTIVE
+                    # pre-task admission can be released as not_applied and rebuilt;
+                    # any real job/task evidence stays ambiguous.
+                    if not self._recover_orphan_conversion_admission(
+                        project_id, payload.source_id, job_id,
+                    ):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="转换请求存在未确认的受理记录或任务，请按原请求 ID 查询结果，不能静默重建",
+                        )
+                    try:
+                        shutil.rmtree(job_path)
+                    except OSError as error:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="转换请求的未完成准备目录无法安全清理，请检查项目存储后重试",
+                        ) from error
                 return self._v39_create_deploy_job_with_version_fence(project_id, payload)
         except Timeout as error:
             raise PlatformError(
@@ -647,6 +880,20 @@ class ConversionManagementService:
                 message="相同转换请求正在创建，请按请求 ID 查询结果",
                 detail=payload.request_id, solution="请保留原请求 ID，不要换一个 ID 重复提交。",
             ) from error
+        except Exception:
+            # A failure before the durable job receipt must not strand the
+            # original request behind a partial directory. Real task/job
+            # evidence is never deleted (the recovery helper refuses it).
+            try:
+                path = self._deploy_job_dir(project_id, job_id)
+                if (not (path / "job.json").exists()
+                        and self._recover_orphan_conversion_admission(
+                            project_id, payload.source_id, job_id,
+                        )):
+                    shutil.rmtree(path, ignore_errors=True)
+            except Exception:
+                pass
+            raise
 
     def _deploy_request_job_id(self, project_id: str, request_id: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", str(request_id or "")):
@@ -657,6 +904,66 @@ class ConversionManagementService:
         canonical = payload.model_dump(mode="json", exclude={"request_id"})
         return hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True,
             separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def _recover_orphan_conversion_admission(self, project_id: str, source_id: str, job_id: str) -> bool:
+        """Return whether an incomplete request may be safely rebuilt.
+
+        No admission means the previous attempt failed before any durable effect.
+        An ACTIVE admission may be closed as ``not_applied`` only when both the
+        job receipt and the durable task are absent; otherwise it stays
+        ambiguous and the caller must not delete evidence.
+        """
+        parts = str(source_id or "").split("::")
+        if len(parts) != 3 or parts[0] != "version" or not parts[1]:
+            return True
+        algorithm_id, version_id = parts[1], parts[2]
+        if (self._deploy_job_dir(project_id, job_id) / "job.json").exists():
+            return False
+        if self.dependencies.shared_task_repository().get(job_id) is not None:
+            return False
+        path = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
+        try:
+            from .algorithm_repository import open_retirement_mutation_store
+            from .version_retirement_store import issue_delivery_evidence
+
+            retirement, scope = open_retirement_mutation_store(path)
+            owner = f"conversion-admission:{job_id}"
+            row = next((
+                candidate for candidate in retirement.reservation_list(
+                    **scope, algorithm_id=algorithm_id, unresolved_only=True,
+                )
+                if str(candidate.get("owner") or "") == owner
+            ), None)
+            if row is None:
+                return True
+            if str(row.get("state") or "") != "ACTIVE":
+                return False
+            reservation = {**row, "version_id": version_id}
+            effects = dict((row.get("evidence_json") or {}).get("delivery_effects") or {})
+            for effect_id, effect in effects.items():
+                if str(effect.get("state") or "") != "AUTHORIZED":
+                    continue
+                retirement.record_delivery_effect(
+                    **scope, reservation=reservation, effect_id=str(effect_id),
+                    kind=str(effect.get("kind") or ""),
+                    natural_key=str(effect.get("natural_key") or job_id),
+                    request_digest=str(effect.get("request_digest") or ""),
+                    observation={"verdict": "not_applied", "job_id": job_id,
+                                 "reason": "create_failed_before_job_receipt"},
+                )
+            proof = {
+                "verdict": "not_applied", "natural_key": job_id,
+                "project_id": project_id, "algorithm_id": algorithm_id,
+                "version_id": version_id,
+                "reason": "create_failed_before_job_receipt",
+            }
+            retirement.complete_reservation(
+                **scope, reservation_id=row["reservation_id"], token=row["token"],
+                evidence=issue_delivery_evidence(reservation, {"conversion": proof}),
+            )
+            return True
+        except Exception:
+            return False
 
     def _begin_conversion_admission(self, project_id, source, job_id, digest):
         from .algorithm_repository import open_retirement_mutation_store
@@ -935,7 +1242,6 @@ class ConversionManagementService:
             params["chip"] = chip
         job_id = (self._deploy_request_job_id(project_id, payload.request_id)
                   if payload.request_id else uuid.uuid4().hex[:12])
-        admission = self._begin_conversion_admission(project_id, source, job_id, self._deploy_request_identity(payload))
         portable_calibration = None
         calibration_source_generations: Dict[str, tuple[Any, ...]] = {}
         if (
@@ -965,8 +1271,40 @@ class ConversionManagementService:
                 ) from error
             params["calibration_count"] = int(portable_calibration["item_count"])
             params["calibration_snapshot"] = str(portable_calibration["snapshot_id"])
-        jd=self._deploy_job_dir(project_id,job_id);srcd=jd/"source";srcd.mkdir(parents=True,exist_ok=True)
-        src=Path(str(source.get("path")));local_src=srcd/src.name;shutil.copy2(src,local_src)
+        jd=self._deploy_job_dir(project_id,job_id)
+        src=Path(str(source.get("path") or ""))
+        try:
+            if not src.is_file():
+                raise HTTPException(
+                    status_code=409,
+                    detail="MODEL_PATH_NOT_FILE：转换源不是可复制的普通文件；请重新归档/下载该版本权重后重试。",
+                )
+            srcd=jd/"source";srcd.mkdir(parents=True,exist_ok=True)
+            local_src=srcd/src.name;shutil.copy2(src,local_src)
+            source_sha256 = sha256_file(local_src)
+            resolved_version = source.get("_resolved_version") or {}
+            expected_sha = (
+                str(resolved_version.get("pretrained_sha256") or "").strip().lower()
+                if isinstance(resolved_version, Mapping)
+                and self._is_external_version(resolved_version)
+                else ""
+            )
+            if expected_sha and source_sha256 != expected_sha:
+                raise HTTPException(
+                    status_code=409,
+                    detail="EXTERNAL_PT_SHA256_CHANGED：转换源 SHA256 与安全校验记录不一致；请重新下载并校验该权重后重试。",
+                )
+        except HTTPException:
+            if not (jd/"job.json").exists():
+                shutil.rmtree(jd, ignore_errors=True)
+            raise
+        except OSError as error:
+            if not (jd/"job.json").exists():
+                shutil.rmtree(jd, ignore_errors=True)
+            raise HTTPException(
+                status_code=409,
+                detail="MODEL_COPY_FAILED：转换源模型复制失败；请检查源文件与项目存储权限后重试。",
+            ) from error
         params.setdefault("config_path",source.get("config_path") or "")
         params.setdefault("model_name",src.stem)
 
@@ -1002,7 +1340,6 @@ class ConversionManagementService:
             params = validate_target(payload.target, params)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-        source_sha256 = sha256_file(local_src)
         source_trace = {
             "source_id": payload.source_id,
             "version_id": source.get("version_id") or "",
@@ -1098,6 +1435,12 @@ class ConversionManagementService:
             "status": "declared" if params.get("model_output_contract") else "unsupported",
             "layout": params.get("model_output_contract") or "",
         }
+        # Admission is created only after all local source/calibration evidence is
+        # ready. A copy or staging failure therefore cannot leave a blocked
+        # reservation that makes the original request ID unrecoverable.
+        admission = self._begin_conversion_admission(
+            project_id, source, job_id, self._deploy_request_identity(payload),
+        )
         job={"id":job_id,"project_id":project_id,"source_id":payload.source_id,"source_name":src.name,"source_path":str(local_src),"source_meta":{k:v for k,v in source.items() if k!="_resolved_version"},"source_trace":source_trace,"target":payload.target,"resource_id":payload.resource_id,"resource":resource_for_job,"params":params,"requested_params":dict(payload.params or {}),"dataset_id":payload.dataset_id,"calibration_split":payload.calibration_split,"calibration_dir":str(cal_dir) if cal_dir else "","status":"queued","stage":"等待启动","progress":0,"message":"等待启动","created_at":self.dependencies.now_iso(),"updated_at":self.dependencies.now_iso(),"outputs":[],"request_id":str(payload.request_id or ""),"request_identity":self._deploy_request_identity(payload) if payload.request_id else ""}
         portable_conversion = None
         conversion_target = str(payload.target or "").strip().lower()
@@ -2680,7 +3023,14 @@ class ConversionManagementService:
                 if a.get("id") == payload.algorithm_id:
                     v = next((x for x in a.get("versions", []) if x.get("id") == payload.version_id), None)
                     if v:
-                        model_path = self._version_model_path(v); model_name = v.get("model_name") or model_path.name
+                        resolved = self._resolve_version_source(v, verify_sha=True)
+                        if resolved["blocked_code"]:
+                            raise HTTPException(
+                                status_code=409,
+                                detail=f"{resolved['blocked_code']}：{resolved['blocked_message']}；{resolved['blocked_action']}",
+                            )
+                        model_path = resolved["path"]
+                        model_name = v.get("model_name") or model_path.name
                         model_key = f"algorithm::{payload.algorithm_id}::{payload.version_id}"
                     break
             if not model_path or not model_path.exists() or not model_path.is_file():

@@ -1030,3 +1030,121 @@ def test_component_scan_publishes_done_only_after_rknn_capability(tmp_path, monk
                for item in latest["components"])
     assert any(item["name"] == "瑞芯微 RKNN" and item["status"] == "ready"
                for item in latest["capabilities"])
+
+
+def test_conversion_source_resolver_rejects_empty_directory_and_unready_pt(tmp_path):
+    service = object.__new__(ConversionManagementService)
+    empty = service._resolve_version_source({})
+    assert empty["blocked_code"] == "MODEL_PATH_EMPTY"
+
+    directory = service._resolve_version_source({"stored_path": str(tmp_path)})
+    assert directory["blocked_code"] == "MODEL_PATH_NOT_FILE"
+
+    missing = service._resolve_version_source({"stored_path": str(tmp_path / "missing.pt")})
+    assert missing["blocked_code"] == "MODEL_FILE_MISSING"
+
+    checkpoint = tmp_path / "not-ready.pt"
+    checkpoint.write_bytes(b"not-ready")
+    not_ready = service._resolve_version_source({
+        "pretrained_eligible": True, "pretrained_ready": False,
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": "0" * 64, "pretrained_size_bytes": checkpoint.stat().st_size,
+    })
+    assert not_ready["blocked_code"] == "EXTERNAL_PT_NOT_READY"
+    assert "下载" in not_ready["blocked_action"]
+
+
+def test_conversion_source_resolver_verifies_external_sha_and_actual_size(tmp_path):
+    checkpoint = tmp_path / "history.pt"
+    checkpoint.write_bytes(b"verified-history-pt")
+    digest = __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest()
+    service = object.__new__(ConversionManagementService)
+    version = {
+        "id": "v1", "version_name": "v1", "model_origin": "external_import",
+        "pretrained_eligible": True, "pretrained_ready": True,
+        "pretrained_security_status": "VERIFIED",
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": digest,
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+    }
+    resolved = service._resolve_version_source(version, verify_sha=True)
+    assert resolved["blocked_code"] == ""
+    assert resolved["path"] == checkpoint.resolve()
+    assert resolved["external"] is True
+
+    changed = {**version, "pretrained_sha256": "f" * 64}
+    mismatch = service._resolve_version_source(changed, verify_sha=True)
+    assert mismatch["blocked_code"] == "EXTERNAL_PT_SHA256_CHANGED"
+
+
+def test_orphan_conversion_directory_without_admission_is_rebuilt(tmp_path, monkeypatch):
+    transport = FakeTransport(result=_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    request = app_module.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="onnx",
+        resource_id="local-onnx", params={"opset": 12},
+        request_id="conversion-request-orphan",
+    )
+    job_dir = tmp_path / "deploy" / "jobs" / app_module._deploy_request_job_id("p1", request.request_id)
+    (job_dir / "source").mkdir(parents=True)
+    (job_dir / "source" / "partial.bin").write_bytes(b"partial")
+
+    response = app_module.v39_create_deploy_job("p1", request)
+
+    assert response["job"]["id"] == job_dir.name
+    assert response["job"]["id"] in jobs
+    assert not (job_dir / "source" / "partial.bin").exists()
+
+
+def test_conversion_copy_failure_cleans_preparation_and_retry_succeeds(tmp_path, monkeypatch):
+    transport = FakeTransport(result=_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    request = app_module.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="onnx",
+        resource_id="local-onnx", params={"opset": 12},
+        request_id="conversion-request-copyfail",
+    )
+    job_dir = tmp_path / "deploy" / "jobs" / app_module._deploy_request_job_id("p1", request.request_id)
+    original_copy = conversion_management_owner.shutil.copy2
+
+    def fail_copy(*_args, **_kwargs):
+        raise OSError(21, "Is a directory")
+
+    monkeypatch.setattr(conversion_management_owner.shutil, "copy2", fail_copy)
+    with pytest.raises(HTTPException) as raised:
+        app_module.v39_create_deploy_job("p1", request)
+    assert raised.value.status_code == 409
+    assert "MODEL_COPY_FAILED" in str(raised.value.detail)
+    assert not job_dir.exists()
+
+    monkeypatch.setattr(conversion_management_owner.shutil, "copy2", original_copy)
+    response = app_module.v39_create_deploy_job("p1", request)
+    assert response["job"]["id"] in jobs
+    assert artifacts.rows[(response["job"]["id"], "request.json")]["source_id"] == request.source_id
+    assert response["job"]["source_path"].endswith("source.pt")
+
+
+def test_orphan_with_active_admission_is_released_as_not_applied(tmp_path, monkeypatch):
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+
+    transport = FakeTransport(result=_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    request = app_module.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="onnx",
+        resource_id="local-onnx", params={"opset": 12},
+        request_id="conversion-request-admitted",
+    )
+    job_id = app_module._deploy_request_job_id("p1", request.request_id)
+    service = app_module._conversion_management_service()
+    source = _source(model)
+    service._begin_conversion_admission(
+        "p1", source, job_id, app_module._deploy_request_identity(request),
+    )
+    job_dir = tmp_path / "deploy" / "jobs" / job_id
+    (job_dir / "source").mkdir(parents=True)
+
+    response = app_module.v39_create_deploy_job("p1", request)
+
+    assert response["job"]["id"] == job_id
+    store, scope = open_retirement_mutation_store(tmp_path / "projects" / "p1" / "algorithms.json")
+    assert store.reservation_list(**scope, algorithm_id="algorithm-a", unresolved_only=True) == []

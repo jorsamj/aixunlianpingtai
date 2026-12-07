@@ -87,6 +87,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
  <p class="evidence-links">
   <router-link v-if="projectId&&detail.version.training_job_id" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id}}">训练报告</router-link>
   <router-link v-if="projectId&&detail.version.has_evaluation" :to="{name:'version-report',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id},query:{tab:'evaluation'}}">独立评测</router-link>
+  <router-link v-if="projectId&&(detail.version.has_model||externalWeights.length)" :to="{name:'conversion-create-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">创建转换</router-link>
   <router-link v-if="projectId" :to="{name:'version-conversions',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id}}">转换记录</router-link>
   <router-link v-if="projectId&&detail.version.has_model" :to="{name:'external-publish-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">交付记录</router-link>
   <a v-if="projectId&&detail.version.has_model" :href="`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(detail.algorithm_id)}/versions/${encodeURIComponent(detail.version.id)}/download`" target="_blank" rel="noopener">下载模型</a>

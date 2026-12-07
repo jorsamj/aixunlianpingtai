@@ -13,7 +13,7 @@ const props=defineProps<{projectId:string;embedded?:boolean;visible?:boolean;sou
 const emit=defineEmits<{close:[]}>();
 const projectId=props.projectId,route=useRoute(),router=useRouter(),controller=new AbortController();
 const reads=useReadScope(controller);
-const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
+const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),blockedSources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
 const sourceId=ref(''),targetId=ref('onnx'),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
 const precisionEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
 const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),contractSignature=ref(''),resolving=ref(false);
@@ -59,6 +59,7 @@ const targetOptions=computed(()=>{
   return rows;
 });
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
+const blockedForAlgorithm=computed(()=>algorithmId?blockedSources.value.filter(row=>row.algorithm_id===algorithmId).slice(0,5):[]);
 const sourceLoading=computed(()=>reads.busy.sources===true);
 const dialogProps=computed(()=>props.embedded?{
   modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',
@@ -251,12 +252,15 @@ onMounted(()=>{
   void (async()=>{
     await Promise.all([reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value}),
       reads.run('resources',loadConversionResources,value=>{resources.value=value}),
-      reads.run('sources',signal=>loadConversionSources(projectId,signal),value=>{sources.value=value})]);
+      reads.run('sources',signal=>loadConversionSources(projectId,signal),value=>{sources.value=value.items;blockedSources.value=value.blocked})]);
     if(controller.signal.aborted)return;
     const wanted=algorithmId&&versionId?`version::${algorithmId}::${versionId}`:query('source');
     if(wanted&&!sources.value.some(row=>row.id===wanted)){
       sourceId.value='';
-      error.value='指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
+      const blocked=blockedSources.value.find(row=>row.id===wanted);
+      error.value=blocked
+        ? `${blocked.blocked_message||'该源模型当前不可转换'}${blocked.blocked_action?`；${blocked.blocked_action}`:''}`
+        : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
       return;
     }
     sourceId.value=wanted||sources.value[0]?.id||'';
@@ -316,6 +320,12 @@ watch(formSignature,scheduleResolve);
        </el-select>
       </label>
       <p v-else class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <div v-if="blockedForAlgorithm.length" class="conversion-blocked" role="status">
+       <strong>部分版本暂不可转换</strong>
+       <p v-for="row in blockedForAlgorithm" :key="row.id">
+        {{ row.algorithm_name||row.algorithm_id }} / {{ row.version_name||row.version_id }}：{{ row.blocked_message }}<template v-if="row.blocked_action">（{{ row.blocked_action }}）</template>
+       </p>
+      </div>
       <p v-if="historicalSource" class="conversion-muted">使用新畅联历史 PT 权重及其类别与精度记录。</p>
      </section>
      <section aria-label="输出配置">
@@ -453,6 +463,8 @@ watch(formSignature,scheduleResolve);
 .conversion-option strong { font-size:13px; font-weight:600; }
 .resource-option span { white-space:normal;overflow-wrap:anywhere; }
 .conversion-option span,.conversion-muted,.form-grid small { font-size:12px; color:var(--workspace-muted); line-height:1.55; }
+.conversion-blocked { margin:8px 0 0; padding:8px 10px; border:1px solid var(--el-color-warning-light-5); border-radius:8px; background:var(--el-color-warning-light-9); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+.conversion-blocked p { margin:4px 0 0; color:var(--workspace-muted); }
 .conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
 .conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }

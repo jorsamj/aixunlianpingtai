@@ -22,3 +22,106 @@ def test_conversion_source_api_lists_verified_pretrained_pt(client):
     item = next(row for row in items if row["id"] == "version::a1::v1")
     assert item["path"] == str(checkpoint)
     assert item["framework"] == "ultralytics"
+
+
+def _save_source_version(project_id, version):
+    from platform_core.algorithms import save_algorithms
+    save_algorithms(app_module.algorithms_file(project_id), [{
+        "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
+        "current_version_id": "", "versions": [version],
+    }])
+
+
+def test_conversion_source_api_reports_blocked_reason_and_real_size(client):
+    import hashlib
+    import pytest
+    from fastapi import HTTPException
+
+    project = client.post("/api/projects", json={"name": "conversion blocked sources"}).json()
+    project_dir = Path(app_module.project_dir(project["id"]))
+    checkpoint = project_dir / "history.pt"
+    checkpoint.write_bytes(b"verified-history-pt")
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "20261015181405",
+        "model_origin": "external_import", "pretrained_eligible": True,
+        "pretrained_ready": True, "pretrained_security_status": "VERIFIED",
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": digest,
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+        "model_name": checkpoint.name,
+    })
+    response = client.get(f"/api/v39/projects/{project['id']}/deploy/source-models")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    item = next(row for row in payload["items"] if row["id"] == "version::a1::v1")
+    assert item["size_mb"] == round(checkpoint.stat().st_size / (1024 * 1024), 2)
+    assert item["source_origin"] == "changlian_pretrained"
+    assert payload["blocked"] == []
+
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "20261015181405",
+        "model_origin": "external_import", "pretrained_eligible": True,
+        "pretrained_ready": False, "pretrained_model_path": "",
+    })
+    blocked_payload = client.get(f"/api/v39/projects/{project['id']}/deploy/source-models").json()
+    assert blocked_payload["items"] == []
+    blocked = next(row for row in blocked_payload["blocked"] if row["id"] == "version::a1::v1")
+    assert blocked["blocked_code"] == "EXTERNAL_PT_NOT_READY"
+    assert "下载" in blocked["blocked_action"]
+
+    with pytest.raises(HTTPException) as raised:
+        app_module._resolve_deploy_source(project["id"], "version::a1::v1")
+    assert raised.value.status_code == 409
+    assert "EXTERNAL_PT_NOT_READY" in str(raised.value.detail)
+
+
+def test_conversion_source_directory_and_empty_path_are_rejected_not_directory_error(client):
+    import pytest
+    from fastapi import HTTPException
+
+    project = client.post("/api/projects", json={"name": "conversion invalid path"}).json()
+    project_dir = Path(app_module.project_dir(project["id"]))
+    empty_dir = project_dir / "empty-model-dir"
+    empty_dir.mkdir()
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "v1", "stored_path": str(empty_dir),
+        "model_name": "empty-model-dir",
+    })
+    with pytest.raises(HTTPException) as raised:
+        app_module._resolve_deploy_source(project["id"], "version::a1::v1")
+    assert raised.value.status_code == 409
+    assert "MODEL_PATH_NOT_FILE" in str(raised.value.detail)
+    assert "Is a directory" not in str(raised.value.detail)
+
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "v1", "model_name": "no-path",
+    })
+    with pytest.raises(HTTPException) as raised:
+        app_module._resolve_deploy_source(project["id"], "version::a1::v1")
+    assert raised.value.status_code == 409
+    assert "MODEL_PATH_EMPTY" in str(raised.value.detail)
+
+
+def test_conversion_create_rejects_directory_source_before_any_job_directory(client):
+    project = client.post("/api/projects", json={"name": "conversion create invalid"}).json()
+    project_dir = Path(app_module.project_dir(project["id"]))
+    empty_dir = project_dir / "directory-source"
+    empty_dir.mkdir()
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "v1", "stored_path": str(empty_dir),
+        "model_name": "directory-source",
+    })
+    request = {
+        "source_id": "version::a1::v1", "target": "onnx",
+        "resource_id": "local-onnx", "params": {"opset": 12},
+        "request_id": "conversion-directory-source",
+    }
+    preflight = client.post(f"/api/v39/projects/{project['id']}/deploy/resolve", json=request)
+    assert preflight.status_code == 409, preflight.text
+    assert "MODEL_PATH_NOT_FILE" in str(preflight.json()["detail"])
+    response = client.post(f"/api/v39/projects/{project['id']}/deploy/jobs", json=request)
+    assert response.status_code == 409, response.text
+    assert "MODEL_PATH_NOT_FILE" in str(response.json()["detail"])
+    job_id = app_module._deploy_request_job_id(project["id"], request["request_id"])
+    assert not (app_module.deploy_root(project["id"]) / "jobs" / job_id).exists()

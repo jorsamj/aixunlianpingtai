@@ -38,3 +38,19 @@ def test_deploy_source_resolution_uses_pretrained_path(tmp_path: Path, monkeypat
     row = app_module._resolve_deploy_source("p1", "version::a1::v1")
     assert row["path"] == str(checkpoint)
     assert row["type"] == "pt"
+
+
+def test_conversion_source_contract_is_target_agnostic_for_onnx_and_project_models(tmp_path: Path):
+    service = object.__new__(ConversionManagementService)
+    onnx = tmp_path / "model.onnx"
+    onnx.write_bytes(b"onnx-model")
+    resolved = service._resolve_project_model_source({"path": str(onnx), "type": "onnx"})
+    assert resolved["blocked_code"] == ""
+    assert resolved["suffix"] == ".onnx"
+    assert resolved["path"] == onnx.resolve()
+
+    directory = service._resolve_project_model_source({"path": str(tmp_path), "type": "pt"})
+    assert directory["blocked_code"] == "MODEL_PATH_NOT_FILE"
+
+    empty = service._resolve_project_model_source({"path": "", "type": "onnx"})
+    assert empty["blocked_code"] == "MODEL_PATH_EMPTY"

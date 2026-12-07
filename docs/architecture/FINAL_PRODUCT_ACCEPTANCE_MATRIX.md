@@ -177,6 +177,13 @@
 - **消费合同**：`training_options` 对已有版本或读取失败的指定算法不再返回母模型；TRAINING_PREPARE 复核资产登记、VERIFIED/trainable 与公共/算法作用域；Legacy 仍走同一公共合格列表。
 - **验证**：`test_training_request.py` 85 passed / 5 skipped；`test_mother_model_preinstall.py` 28 passed；base admission、母模型 registry、UAT 母模型、model configs、前端静态与 `vue-tsc` 通过。真实 A800 现场 `UAT_NOT_VERIFIED`。
 
+## 2026-12-07 P0 转换源解析与创建失败恢复
+
+- **源合同统一**：空路径、目录、符号链接、缺失/空文件、不支持格式、未下载/未安全校验的外部 PT、身份/SHA 变化均被同一解析器阻断；列表、预检、正式创建、模型导出共用。外部 PT 使用权威 `pretrained_model_path`/`pretrained_ready`/`pretrained_security_status`/SHA/大小，列表 stat、预检与创建校验 SHA。
+- **创建恢复**：复制在受理预约与 job 回执之前完成；复制失败清理本次准备目录并返回 409 `MODEL_COPY_FAILED`，原请求可重试。孤儿准备目录在无 job/任务证据且仅有活动受理预约时以 `not_applied` 证据释放并重建；有真实任务证据仍拒绝静默重建。
+- **UI**：转换源列表显示真实文件大小及阻断原因/操作入口；算法版本详情新增“创建转换”入口（有效存储模型或外部权重）。
+- **定向验证**：转换套件 65 passed；`vue-tsc`、转换前端静态测试通过。真实 A800/生产 `UAT_NOT_VERIFIED`。
+
 ## 结论
 
 - **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。

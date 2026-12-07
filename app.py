@@ -14591,22 +14591,34 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
     if source_id.startswith("version::"):
         identity = source_id.split("::")
         if len(identity) == 3 and identity[1] and identity[2]:
-            algorithm, version = _deploy_selected_algorithm_version(project_id, identity[1], identity[2])
+            try:
+                algorithm, version = _deploy_selected_algorithm_version(project_id, identity[1], identity[2])
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"CONVERSION_SOURCE_NOT_ELIGIBLE：{error}；请在算法库重新下载/校验该版本权重后重试。",
+                ) from error
             if algorithm and version:
-                path = ConversionManagementService._version_model_path(version)
+                resolved = ConversionManagementService._resolve_version_source(version, verify_sha=True)
+                if resolved["blocked_code"]:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"{resolved['blocked_code']}：{resolved['blocked_message']}；"
+                                f"{resolved['blocked_action']}"),
+                    )
+                path = resolved["path"]
                 current = str(version.get("id") or "") == str(algorithm.get("current_version_id") or "")
                 row = {"id": source_id, "kind": "algorithm_version",
                        "name": version.get("model_name") or path.name, "path": str(path),
-                       "type": path.suffix.lower().lstrip("."),
+                       "type": resolved["suffix"].lstrip("."),
                        "framework": (version.get("report") or {}).get("framework", ""),
                        "job_id": version.get("job_id", ""), "config_path": "",
-                       "size_mb": version.get("size_mb", 0), "algorithm_id": algorithm.get("id"),
+                       "size_mb": ConversionManagementService._source_size_mb(resolved["size_bytes"]),
+                       "algorithm_id": algorithm.get("id"),
                        "algorithm_name": algorithm.get("name"), "version_id": version.get("id"),
                        "version_name": version.get("version_name"), "is_current_version": current,
                        "source_origin": (
-                           "changlian_pretrained"
-                           if version.get("pretrained_eligible") and path.suffix.lower() == ".pt"
-                           else "local_training"
+                           "changlian_pretrained" if resolved["external"] else "local_training"
                        ),
                        "label": f"{algorithm.get('name')} / {version.get('version_name')}{'（当前）' if current else ''} / {path.name}",
                        # Request-local only; do not persist in job source_meta.
@@ -14614,10 +14626,19 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
     else:
         # Legacy free-model identities still use their original provenance
         # projection; a version identity never takes this expensive path.
-        row = next((x for x in _deploy_source_models(project_id) if x.get("id") == source_id), None)
+        catalog = _conversion_management_service()._deploy_source_catalog(project_id)
+        row = next((x for x in catalog["items"] if x.get("id") == source_id), None)
+        if not row:
+            blocked = next((x for x in catalog["blocked"] if x.get("id") == source_id), None)
+            if blocked:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"{blocked['blocked_code']}：{blocked['blocked_message']}；"
+                            f"{blocked['blocked_action']}"),
+                )
     if not row: raise HTTPException(status_code=404, detail="源模型不存在")
     p=Path(str(row.get("path") or ""))
-    if not p.exists(): raise HTTPException(status_code=404, detail=f"源模型文件不存在：{p}")
+    if not p.is_file(): raise HTTPException(status_code=409, detail=f"MODEL_PATH_NOT_FILE：源模型不是可转换的普通文件：{p.name}")
     if not row.get("config_path") and row.get("job_id"):
         jf=project_dir(project_id)/"jobs"/str(row.get("job_id"))/"job.json"
         job=read_json(jf,{})
