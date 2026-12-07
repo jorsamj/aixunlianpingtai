@@ -51,37 +51,52 @@ HEIGHT = int(os.environ.get("ZIP_IMPORT_HEIGHT", "540"))
 REPORT_PATH = os.environ.get("ZIP_IMPORT_REPORT", "")
 
 
-def _jpeg(index: int, quality: int) -> bytes:
+def _jpeg(index: int, quality: int, width: int, height: int) -> bytes:
     """A JPEG whose pixels and noise seed are unique per index."""
-    image = Image.effect_noise((WIDTH, HEIGHT), 40 + index % 80).convert("RGB")
-    image.putpixel((index % WIDTH, (index * 7) % HEIGHT), (index % 256, (index * 3) % 256, 255))
+    image = Image.effect_noise((width, height), 40 + index % 80).convert("RGB")
+    image.putpixel((index % width, (index * 7) % height), (index % 256, (index * 3) % 256, 255))
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=quality, optimize=False)
     return buffer.getvalue()
 
 
-def _calibrate_quality(target_bytes: float) -> tuple[int, int]:
-    """Pick the quality whose probe size is closest to target bytes per image."""
-    wanted = max(1.0, target_bytes)
-    best = (None, None)
-    for quality in (45, 50, 55, 60, 65, 70, 75, 80, 85, 90):
-        size = len(_jpeg(0, quality))
-        score = abs(size - wanted)
-        if best[0] is None or score < best[0]:
-            best = (score, (quality, size))
-    return best[1]
+# Multi-complexity probes: resolution and quality both change the byte size, and
+# a single 960x540 probe at the lowest quality was still ~2x the target.
+_RESOLUTIONS = tuple(dict.fromkeys([
+    (WIDTH, HEIGHT), (960, 540), (800, 600), (720, 480), (640, 480), (512, 384),
+]))
+_QUALITIES = (45, 50, 55, 60, 65, 70, 75, 80, 85, 90)
+
+
+def _calibrate(target_bytes: float) -> tuple[int, int, int, int]:
+    """Pick resolution+quality closest to the per-image byte target.
+
+    Ties prefer the larger image area so a representatively sized picture is used
+    whenever it can still land near the target.
+    """
+    target = max(1.0, target_bytes)
+    best: tuple[float, int, int, int, int] | None = None
+    for width, height in _RESOLUTIONS:
+        for quality in _QUALITIES:
+            size = len(_jpeg(0, quality, width, height))
+            relative = abs(size - target) / target
+            candidate = (round(relative, 6), -(width * height), quality, width, height)
+            if best is None or candidate[:2] < best[:2]:
+                best = candidate
+    assert best is not None
+    return best[2], best[3], best[4], len(_jpeg(0, best[2], best[3], best[4]))
 
 
 def build_archive(path: Path) -> dict:
     """Exactly IMAGE_COUNT unique images + YOLO labels + data.yaml in one ZIP."""
     started = time.perf_counter()
     per_image = (TARGET_MB * 1024 * 1024) / max(1, IMAGE_COUNT)
-    quality, probe_bytes = _calibrate_quality(per_image)
+    quality, width, height, probe_bytes = _calibrate(per_image)
     total_image_bytes = 0
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("data.yaml", "path: .\ntrain: images\nnames:\n  0: fire\n")
         for index in range(IMAGE_COUNT):
-            payload = _jpeg(index, quality)
+            payload = _jpeg(index, quality, width, height)
             name = f"img-{index:05d}"
             archive.writestr(f"images/{name}.jpg", payload)
             archive.writestr(f"labels/{name}.txt", b"0 0.5 0.5 0.2 0.2\n")
@@ -94,7 +109,9 @@ def build_archive(path: Path) -> dict:
         "average_image_bytes": round(total_image_bytes / max(1, IMAGE_COUNT), 1),
         "zip_bytes": path.stat().st_size,
         "generation_s": round(time.perf_counter() - started, 2),
-        "resolution": f"{WIDTH}x{HEIGHT}",
+        "resolution": f"{width}x{height}",
+        "width": width,
+        "height": height,
     }
 
 
