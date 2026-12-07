@@ -1,5 +1,18 @@
 # AI 开发接续入口
 
+## 2026-12-07 · P0-BASE-MAPPING + 母模型来源资格补充
+
+**基线**：`aba76c280fb4259b5edd3f509705eb667e1c72c1`（VERSION `42.24.592`）。本轮继续修复 Legacy 基座映射、无版本公共母模型选择及历史摘要/来源资格。
+
+- **Legacy 正式基座**：`openTrainingCreateCanonical429` 打开时读取正式 `base-resolution`；`training-draft-runtime.baseFor` 优先使用该结果，版本 ID/继承/阻断与创建一致。有版本时只读显示真实版本号、文件名、大小、来源和安全状态；不能切换公共母模型或其他算法 PT。读取失败/PT 未就绪显示具体原因，不按首次训练处理。
+- **资源缓存按项目+算法**：`training-create-hydration` 的请求、生成中的请求和 TTL 缓存键均包含 `algorithm_id`；切换算法不能复用另一个算法的 `base_models`，`hydrateCommon` 使用当前打开/草稿算法。
+- **无版本自由选择**：本地与新畅联无版本都使用同一 `training_options` 公共母模型集合；Legacy 不显示外部特殊提示，用户选择只要仍在合法列表就保留。
+- **资格证据**：历史版本按外部单权重摘要、original ModelArtifact、真实 stored 文件大小/SHA、任务回执逐项核验；大小不同不再提前跳过其他权重/产物；任一未知外部权重保持 pending。失败/取消任务不因状态直接放行，必须证明没有产物。
+- **摘要补齐**：本地只用官方 `stored_path` 或 original ModelArtifact，外部只写 `pretrained_sha256/pretrained_size_bytes`，不把 best/last/继承基座/外部 PT 写入本地产物；已有可信摘要不覆盖；稳定文件快照 + 版本锁。
+- **状态分离**：上传、安全校验、架构兼容、公共来源、节点可用性仍独立；pending 资产可保存但训练/安装禁用；已有资产可通过 `public-eligibility?backfill=` 逐资产恢复，不重复上传、不批量置真。
+
+**验证**：母模型/注册/UAT/base 定向 80 passed；母模型 49 passed；hydration 15 passed；Legacy base mapping 3 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 
 **基线**：`a72941cb6fa954b878ded23b3a761775b05a641b`（VERSION `42.24.592`）。真实 A800 上传自定义母模型曾被 `PUBLIC_ELIGIBILITY_UNPROVEN` 阻断。

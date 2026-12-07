@@ -72,7 +72,9 @@ test('training resource rehydration delegates inherited base-model display to th
   assert.match(resourceRefresh, /window\.syncTrainingMotherModel429\(\)/);
   assert.doesNotMatch(resourceRefresh, /modelSelect\.value\s*=/);
   assert.match(app, /window\.syncTrainingMotherModel429=syncMotherModel429/);
-  assert.match(app, /select\.innerHTML='<option value="">从当前有效算法版本的 best\.pt 继续训练<\/option>'/);
+  assert.match(app, /select\.innerHTML=`<option value="">\$\{esc\(details\.versionName\)\} · \$\{esc\(details\.fileName\)\}<\/option>`/);
+  assert.match(app, /loadTrainingBaseResolution429/);
+  assert.match(app, /tr429BaseVersionFacts/);
 });
 
 test('unverified uploaded weights remain visible but disabled in first-training model picker', () => {

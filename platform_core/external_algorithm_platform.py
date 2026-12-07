@@ -4633,6 +4633,39 @@ class ExternalAlgorithmPlatformService:
         external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
             "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
         }
+        effective_brief = dict(resolution.get("effective_base_version") or {})
+        if effective_brief:
+            effective_row = next((
+                row for row in versions
+                if str(row.get("id") or "") == str(effective_brief.get("version_id") or "")
+            ), None)
+            if isinstance(effective_row, Mapping):
+                model_path = str(
+                    effective_row.get("stored_path")
+                    or effective_row.get("pretrained_model_path")
+                    or ""
+                ).strip()
+                try:
+                    size_bytes = int(
+                        effective_row.get("size_bytes")
+                        or effective_row.get("pretrained_size_bytes")
+                        or 0
+                    )
+                except (TypeError, ValueError):
+                    size_bytes = 0
+                effective_brief.update({
+                    "file_name": Path(model_path).name if model_path else "",
+                    "path": model_path,
+                    "size_bytes": size_bytes,
+                    "size_mb": round(size_bytes / (1024 * 1024), 2) if size_bytes else 0,
+                    "source": "新畅联正式 PT" if (
+                        str(effective_row.get("model_origin") or "") == "external_import"
+                        or str(effective_row.get("source_type") or "").upper() in {"EXTERNAL", "EXTERNAL_IMPORT"}
+                    ) else "本平台训练产物",
+                    "security_status": str(effective_row.get("pretrained_security_status") or ""),
+                    "artifact_verified": effective_row.get("artifact_verified") is True,
+                })
+            resolution["effective_base_version"] = effective_brief
         return {
             "ok": True,
             "project_id": str(project_id),

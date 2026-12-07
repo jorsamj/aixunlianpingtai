@@ -5184,7 +5184,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
               <div class="field train-v3-priority"><label for="tr429Priority">任务优先级</label><input id="tr429Priority" class="input" type="number" min="1" max="999" step="1" value="50"></div>
             </div>
             <div class="train-v3-mother-row">
-              <div class="field"><label for="tr429MotherModel">基础模型</label><select id="tr429MotherModel" class="select" onchange="selectTrainingMotherModel429(this.value)"></select><small id="tr429MotherModelHint" class="item-sub"></small></div>
+              <div class="field"><label for="tr429MotherModel">基础模型</label><select id="tr429MotherModel" class="select" onchange="selectTrainingMotherModel429(this.value)"></select><small id="tr429MotherModelHint" class="item-sub"></small><small id="tr429BaseVersionFacts" class="item-sub base-version-facts"></small></div>
             </div>
             <div data-training-input-status aria-live="polite"></div>
             <label class="field"><span>历史素材使用策略</span><select id="trainHistoryPolicy" class="select" onchange="TrainingDraftRuntime.update({history_policy:this.value});refreshTrainingMaterialSelectionUiV3()"><option value="new_for_algorithm">仅本算法未使用的新素材（默认）</option><option value="include_history">允许复用本算法历史素材</option></select><small>按本算法可信历史使用证据筛选；未知状态保留原因。继承模型已见过的来源不能作为新的独立 Test。</small></label>
@@ -5263,25 +5263,92 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const label={UNVERIFIED:'等待安全校验',CHECKING:'正在校验',INTERRUPTED:'校验已中断',SANDBOX_UNAVAILABLE:'隔离校验环境不可用',INVALID:'校验失败',INCOMPATIBLE:'模型类型不兼容',FAILED:'校验未完成'}[status]||'尚未获得训练资格';
     return reason?`${label}（${reason}）`:label;
   }
+  function legacyBaseVersion429(aid, versionId, formal) {
+    const id = String(versionId || '').trim();
+    const algorithm = (state.algorithms || []).find(row => String(row?.id || '') === String(aid));
+    const versions = algorithm?.versions || [];
+    const version = (id && versions.find(row => String(row?.id || row?.version_id || '') === id))
+      || (id ? (state.iteration414?.[aid]?.version_id === id ? state.iteration414[aid] : null) : null)
+      || null;
+    return {algorithm, version, iteration: state.iteration414?.[aid] || null};
+  }
+  function legacyBaseFacts429(aid, formal) {
+    const creation = formal?.creation_base || {};
+    const versionId = String(creation.version_id || '');
+    const {algorithm, version, iteration} = legacyBaseVersion429(aid, versionId, formal);
+    const brief = formal?.effective_base_version || {};
+    const external = String(algorithm?.source_type || version?.source_type || brief.source_type || '').toUpperCase().includes('EXTERNAL')
+      || String(version?.model_origin || brief.model_origin || '').toLowerCase() === 'external_import';
+    const path = String(version?.stored_path || version?.pretrained_model_path || brief.path || iteration?.path || '');
+    const fileName = path ? String(path).split(/[\\/]/).pop() : String(version?.model_name || brief.file_name || iteration?.model_name || '文件身份由服务端解析');
+    const rawSize = Number(version?.size_bytes || version?.pretrained_size_bytes || brief.size_bytes || 0);
+    const sizeText = rawSize > 0 ? `${(rawSize / 1024 / 1024).toFixed(2)} MB` : '大小未记录';
+    const versionName = String(version?.version_name || version?.version_no || brief.version_name || versionId || '正式有效版本');
+    const security = String(version?.pretrained_security_status || brief.security_status || '').toUpperCase();
+    let statusText = '状态未记录';
+    if (external) {
+      statusText = (version?.pretrained_ready === true || brief.pretrained_ready === true) && security === 'VERIFIED'
+        ? 'PT 已下载并通过安全校验'
+        : ((version?.pretrained_ready === true || brief.pretrained_ready === true) ? `PT 安全状态：${security || '待核验'}` : 'PT 尚未下载或未通过安全校验');
+    } else if (version?.artifact_verified === true || brief.artifact_verified === true) {
+      statusText = '训练产物已登记校验';
+    } else if (version?.training_status || brief.training_status) {
+      statusText = String(version?.training_status || brief.training_status);
+    }
+    return {
+      inherited: Boolean(versionId),
+      versionName, fileName, sizeText, statusText,
+      source: external ? '新畅联' : '本平台',
+      external,
+      text: `继承 ${versionName} · ${fileName} · ${sizeText} · 来源：${external ? '新畅联正式 PT' : '本平台训练产物'} · ${statusText}`,
+    };
+  }
   function syncMotherModel429(){
     const select=document.getElementById('tr429MotherModel');
     if(!select)return;
     const target=selectedTarget429(),base=state.trainingDraftBase||{},models=preparedModels429(target),config=cfg429();
+    const aid=String(state.trainingDraft?.algorithmId||'');
+    const formal=state.trainingBaseResolution && String(state.trainingBaseResolution.algorithmId||'')===aid
+      ? state.trainingBaseResolution : null;
     const known=(target?.base_models||[]).filter(m=>String(m?.model_status||'').toUpperCase()==='FOUND'&&(/\.pt$/i.test(String(m?.value||''))||/^asset:pt_[0-9a-f]{24}$/.test(String(m?.value||''))));
     const pending=known.filter(m=>!models.includes(m));
     const hint=document.getElementById('tr429MotherModelHint');
-    if(base.hasPrevious){
-      select.disabled=true;select.innerHTML='<option value="">从当前有效算法版本的 best.pt 继续训练</option>';
-      if(hint)hint.textContent='已有训练成果会继承当前有效版本，无需重新选择母模型。';
+    const facts=document.getElementById('tr429BaseVersionFacts');
+    const creation=formal?.creation_base||{};
+    const formalReadFailed=Boolean(formal?.error);
+    const formalBlocked=formalReadFailed || (formal && creation.allowed===false);
+    if(formalBlocked){
+      select.disabled=true;
+      select.innerHTML='<option value="">正式训练基座未就绪</option>';
+      if(hint)hint.textContent=formalReadFailed?'无法读取正式基座状态，不能按首次训练处理。':'已有版本的正式训练基座未就绪，不能回退到公共母模型。';
+      if(facts)facts.textContent=String(creation.message||formal?.error||creation.solution||'请刷新算法版本状态或到算法库核对 PT 下载与安全校验。');
       return;
     }
+    if(!formal && base.blocked){
+      select.disabled=true;
+      select.innerHTML='<option value="">正式训练基座未就绪</option>';
+      if(hint)hint.textContent='已有版本没有可用的正式训练基座，不能按首次训练处理。';
+      if(facts)facts.textContent=String(base.error||'请刷新算法版本状态或到算法库核对 PT 下载与安全校验。');
+      return;
+    }
+    const inherited=formal ? Boolean(creation.allowed===true && creation.version_id) : Boolean(base.hasPrevious);
+    if(inherited){
+      const versionId=String((formal && creation.version_id) || base.versionId || '');
+      const details=legacyBaseFacts429(aid, formal);
+      select.disabled=true;
+      select.innerHTML=`<option value="">${esc(details.versionName)} · ${esc(details.fileName)}</option>`;
+      if(hint)hint.textContent='已有版本只读继承该算法正式有效 PT；不能切换公共母模型或其他算法权重。';
+      if(facts)facts.textContent=details.text;
+      return;
+    }
+    if(facts)facts.textContent='首次训练：可选择任一已通过安全校验并取得公共资格的母模型。';
     // Keep registered but ineligible assets visible without making them selectable.
     select.disabled=!known.length;
     select.innerHTML=(models.length?'':'<option value="">暂无通过校验的母模型</option>')
       +models.map(m=>`<option value="${esc(m.value)}" ${String(m.value)===String(config.model)?'selected':''}>${esc(m.label||m.name||m.value)} · 已就绪</option>`).join('')
       +pending.map(m=>`<option value="${esc(m.value)}" disabled>${esc(m.label||m.name||m.value)} · ${esc(motherModelReason429(m,target))}</option>`).join('');
     if(!known.length)select.innerHTML='<option value="">没有预置母模型，请先到训练资源上传 .pt</option>';
-    if(hint)hint.textContent=pending.length?`有 ${pending.length} 个已上传模型暂不可用：${motherModelReason429(pending[0],target)}。请到「训练资源 → 母模型管理」处理。`:models.length?'已通过校验的母模型可以直接用于首次训练。':'先到「训练资源」上传并校验 .pt 母模型。';
+    if(hint)hint.textContent=pending.length?`有 ${pending.length} 个已上传模型暂不可用：${motherModelReason429(pending[0],target)}。请到「训练资源 → 母模型管理」处理。`:models.length?'已通过校验的公共母模型可以自由用于首次训练。':'先到「训练资源」上传并校验 .pt 母模型。';
     if(models.length&&!models.some(m=>String(m.value)===String(config.model))){
       const first=String(models[0].value);
       select.value=first;
@@ -7226,6 +7293,25 @@ materialIntegrityDialog47(Number(plan.included_groups||0)?'重复素材治理预
   window.delAlgorithm=async id=>{const a=(state.algorithms||[]).find(x=>String(x.id)===String(id));if(!a)return;if(!confirm(`确认删除算法“${a.name}”？`))return;try{await api(`/api/v12/projects/${pid()}/algorithms/${id}`,{method:'DELETE'});state.algorithms=(state.algorithms||[]).filter(x=>String(x.id)!==String(id));renderAlgorithms423();toast('算法已删除')}catch(e){toast(e.message||e)}};
 
   // ---------- training iteration: authoritative base refresh ----------
+  window.loadTrainingBaseResolution429=async function(aid){
+    const openingProject=String(pid()),algorithmId=String(aid||'');
+    try{
+      const r=await window.PlatformCore.withRequestDeadline(
+        signal=>api(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(openingProject)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal}),
+        {label:'正式训练基座'});
+      if(String(pid())!==openingProject||String(state.trainingDraft?.algorithmId||'')!==algorithmId)return null;
+      state.trainingBaseResolution={algorithmId,...r};
+    }catch(e){
+      if(String(pid())!==openingProject||String(state.trainingDraft?.algorithmId||'')!==algorithmId)return null;
+      state.trainingBaseResolution={algorithmId,error:String(e.message||e)};
+    }
+    if(String(state.trainingDraft?.algorithmId||'')===algorithmId){
+      window.TrainingDraftRuntime?.sync?.();
+      window.syncTrainingMotherModel429?.();
+      window.applyTrainingCreationResources?.();
+    }
+    return state.trainingBaseResolution;
+  };
   window.loadTrainingIterationBase414=async function(aid){
     const openingProject=String(pid()),openingRoot=document.querySelector('.train429-create');
     if(!Object.prototype.hasOwnProperty.call(state.iteration414,aid))state.iteration414[aid]=null;
@@ -8275,6 +8361,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const algorithmId=String(aid||'');
     const currentAlgorithm=(state.algorithms||[]).find(item=>String(item.id)===algorithmId);
     if(!currentAlgorithm){toast('训练算法不存在或已被删除，请刷新算法列表后重试');return false}
+    state.trainingBaseResolution=null;
     const cachedDevices=state.trainingDevicesV3?.options?.length?state.trainingDevicesV3:restoreTrainingDeviceCacheV3();
     const hasCachedDevices=Boolean(cachedDevices?.options?.length);
     const cacheFresh=hasCachedDevices&&Date.now()-Number(state.trainingDevicesV3LoadedAt||0)<TRAINING_DEVICE_CACHE_TTL_MS;
@@ -8291,6 +8378,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     if(!cacheFresh)void window.PlatformCore.withRequestDeadline(signal=>api('/api/v62/training-devices',{signal}),{label:'训练设备读取'}).then(devices=>applyDevices(devices,{persist:true})).catch(error=>{if(!currentPreparation())return;state.trainingDevicesV3={...(state.trainingDevicesV3||{}),loading:false,error:String(error.message||error)}});
     window.TrainingDraftRuntime?.update?.({algorithmId});
     void window.loadTrainingIterationBase414?.(algorithmId);
+    void window.loadTrainingBaseResolution429?.(algorithmId);
     renderSplit();
     return await Promise.resolve(result);
   };

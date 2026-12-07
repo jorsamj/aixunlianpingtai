@@ -207,6 +207,14 @@
 - **UI**：显示错误码、算法/版本/权重名与修复按钮；pending 上传提示不可训练。
 - **验证**：母模型/注册/UAT 73 passed；母模型 42 passed；前端静态 24 passed。真实 A800/生产 `UAT_NOT_VERIFIED`。
 
+## 2026-12-07 P0-BASE-MAPPING + 来源资格补充
+
+- **Legacy 正式基座**：打开训练读取 `base-resolution`；有版本只读展示真实版本/文件/大小/来源/安全状态，禁止切换公共母模型；无版本显示公共母模型选择器；未就绪/读取失败阻断，不误判首次训练。
+- **缓存身份**：Legacy `training_options` hydration 按 project+algorithm 请求、合并和缓存，切换算法不复用他算法模型。
+- **历史证据**：外部单权重 SHA、original ModelArtifact、真实 stored 文件大小/SHA、job 回执逐项核对；大小不同不掩盖其他未知权重；失败/取消有产物回执时不放行。
+- **摘要补齐**：本地只认 official stored_path/original artifact，外部只补 pretrained 身份；不误绑 best/last/base/external；不覆盖可信摘要；版本锁+稳定快照。
+- **验证**：母模型/注册/UAT/base 80；母模型 49；hydration 15；Legacy base mapping 3；母模型前端 7；Legacy 真实浏览器 2。真实 A800/生产 `UAT_NOT_VERIFIED`。
+
 ## 结论
 
 - **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。

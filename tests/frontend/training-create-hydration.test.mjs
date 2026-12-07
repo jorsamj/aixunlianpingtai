@@ -96,7 +96,7 @@ test('first training open mounts the real form immediately and publishes indepen
     assert.equal(formOpenCalls, 1);
     assert.equal(shellCalls.length, 0);
     await pending;
-    assert.deepEqual(calls, ['/api/training_options?project_id=project-1', '/api/system/recommendation']);
+    assert.deepEqual(calls, ['/api/training_options?project_id=project-1&algorithm_id=alg-1', '/api/system/recommendation']);
     releaseRecommendation();
     releaseOptions();
     const result = await pending;
@@ -233,7 +233,7 @@ test('subsequent internal training open reuses hydrated configuration without a 
       isShellCurrent: () => true,
       closeShell: () => {},
     });
-    await runtime.prewarm('',{includePreflight:false});
+    await runtime.prewarm('alg-1',{includePreflight:false});
     assert.equal(requests,2);
     requests=0;
     await runtime.start('alg-1');
@@ -277,7 +277,7 @@ test('external preflight starts in parallel with training options and recommenda
     const pending = runtime.start('external-1');
     assert.equal(await pending,'opened');
     await Promise.resolve();
-    assert.deepEqual(new Set(started), new Set(['/api/training_options?project_id=project-1', '/api/system/recommendation', 'preflight:external-1']));
+    assert.deepEqual(new Set(started), new Set(['/api/training_options?project_id=project-1&algorithm_id=external-1', '/api/system/recommendation', 'preflight:external-1']));
     release();
     await pending;
   } finally {
@@ -354,7 +354,12 @@ test('prewarm hydrates shared training inputs before click and coalesces externa
     assert.equal(calls.filter(row => row === 'preflight:external-1').length, 1);
     const before = calls.length;
     await runtime.prewarm('', {includePreflight: false});
-    assert.equal(calls.length, before);
+    // Project-wide prewarm is a different option identity than the external
+    // algorithm prewarm above; it must not reuse a response cached for another
+    // algorithm. A second project-wide prewarm is coalesced by the cache.
+    assert.equal(calls.length, before + 1);
+    await runtime.prewarm('', {includePreflight: false});
+    assert.equal(calls.length, before + 1);
     runtime.destroy();
   } finally {
     globalThis.window = originalWindow;

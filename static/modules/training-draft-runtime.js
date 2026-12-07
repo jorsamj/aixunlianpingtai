@@ -34,6 +34,21 @@ export function installTrainingDraftRuntime({
 
   function baseFor(s, algorithmId = s.trainingDraft?.algorithmId) {
     const id = String(algorithmId || '').trim();
+    const formal = s.trainingBaseResolution;
+    if (formal && String(formal.algorithmId || '') === id) {
+      if (formal.error) {
+        return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: String(formal.error)};
+      }
+      const creation = formal.creation_base || {};
+      if (creation.allowed === true) {
+        const versionId = String(creation.version_id || '').trim();
+        return {hasAny: true, hasPrevious: Boolean(versionId), blocked: false, versionId};
+      }
+      return {
+        hasAny: true, hasPrevious: false, blocked: true, versionId: '',
+        error: String(creation.message || creation.code || formal.blocked_reason || '正式训练基座不可用'),
+      };
+    }
     const algorithm = (s.algorithms || []).find(item => String(item?.id || '') === id) || null;
     const observed = s.iteration414?.[id];
     if (observed?.base_model_kind === 'pretrained_checkpoint' && observed.version_id) {

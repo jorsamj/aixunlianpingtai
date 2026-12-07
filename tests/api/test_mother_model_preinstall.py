@@ -842,7 +842,8 @@ def test_backfill_version_digest_from_a_real_file_is_idempotent(tmp_path):
     from platform_core import mother_model_assets
     from platform_core.algorithms import list_algorithms
 
-    model = tmp_path / "real-version.pt"
+    model = tmp_path / "projects" / "p" / "real-version.pt"
+    model.parent.mkdir(parents=True)
     model.write_bytes(b"real-version-file" * 64)
     _save_project_algorithms(tmp_path, [{
         "id": "local", "name": "本地算法", "source_type": "LOCAL",
@@ -888,6 +889,9 @@ def test_pending_asset_can_be_restored_after_artifact_evidence(tmp_path, monkeyp
         uploaded["asset_id"], backfill=False,
     )
     assert result["public_mother_eligible"] is True
+    rows = [row for row in platform.list_mother_model_assets()["items"]
+            if row.get("sha256") == uploaded["sha256"]]
+    assert len(rows) == 1
 
 
 def test_same_sha_rename_reuses_one_public_asset(tmp_path, monkeypatch):
@@ -904,3 +908,148 @@ def test_same_sha_rename_reuses_one_public_asset(tmp_path, monkeypatch):
     rows = [row for row in platform.list_mother_model_assets()["items"]
             if row.get("sha256") == digest]
     assert len(rows) == 1
+
+
+def test_external_known_weights_without_local_path_do_not_block(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import", "pretrained_eligible": True,
+            "external_weights": [
+                {"weight_id": "w1", "file_sha256": "1" * 64, "file_size": 123},
+                {"weight_id": "w2", "file_sha256": "2" * 64, "file_size": 456},
+            ],
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-external-known" * 128)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_external_unknown_weight_is_not_masked_by_other_weights(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import", "pretrained_eligible": True,
+            "external_weights": [
+                {"weight_id": "w1", "file_sha256": "1" * 64, "file_size": 123},
+                {"weight_id": "w2", "file_name": "best.pt", "file_size": 123},
+            ],
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-external-unknown" * 128)
+    assert uploaded["pending_public"] is True
+    assert uploaded["public_mother_eligible"] is False
+    assert "外部权重" in uploaded["public_mother_detail"]
+
+
+def test_backfill_refuses_best_last_without_official_stored_path(tmp_path):
+    from platform_core import mother_model_assets
+    from platform_core.algorithms import list_algorithms
+
+    best = tmp_path / "projects" / "p" / "best.pt"
+    last = tmp_path / "projects" / "p" / "last.pt"
+    best.parent.mkdir(parents=True)
+    best.write_bytes(b"best-version-output")
+    last.write_bytes(b"last-version-output")
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "best_path": str(best), "last_path": str(last)}],
+    }])
+    with pytest.raises(mother_model_assets.MotherModelDiscoveryError):
+        mother_model_assets.backfill_version_artifact_digest(
+            tmp_path, project_id="p", algorithm_id="local", version_id="lv1",
+        )
+    version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert not version.get("sha256") and not version.get("model_sha256")
+
+
+def test_backfill_external_records_pretrained_identity_only(tmp_path):
+    from platform_core import mother_model_assets
+    from platform_core.algorithms import list_algorithms
+
+    model = tmp_path / "projects" / "p" / "external.pt"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"external-pretrained-file" * 64)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import", "pretrained_eligible": True,
+            "pretrained_model_path": str(model),
+        }],
+    }])
+    result = mother_model_assets.backfill_version_artifact_digest(
+        tmp_path, project_id="p", algorithm_id="external", version_id="ev1",
+    )
+    assert result["identity_kind"] == "external_pretrained"
+    version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert version["pretrained_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
+    assert version["pretrained_size_bytes"] == model.stat().st_size
+    assert not version.get("sha256")
+
+
+def test_backfill_never_overwrites_an_existing_trusted_digest(tmp_path):
+    from platform_core import mother_model_assets
+    from platform_core.algorithms import list_algorithms
+
+    model = tmp_path / "projects" / "p" / "actual.pt"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"actual-file-content")
+    trusted = "a" * 64
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": str(model), "sha256": trusted,
+                      "size_bytes": model.stat().st_size}],
+    }])
+    result = mother_model_assets.backfill_version_artifact_digest(
+        tmp_path, project_id="p", algorithm_id="local", version_id="lv1",
+    )
+    assert result["changed"] is False
+    version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert version["sha256"] == trusted
+
+
+def test_different_size_file_does_not_mask_an_external_weight_conflict(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"same-as-external-weight" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    different = tmp_path / "projects" / "p" / "different.pt"
+    different.parent.mkdir(parents=True)
+    different.write_bytes(b"clearly-a-different-size")
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import", "pretrained_eligible": True,
+            "stored_path": str(different),
+            "external_weights": [{"weight_id": "w1", "file_sha256": digest, "file_size": len(payload)}],
+        }],
+    }])
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "candidate.pt", payload)
+    assert blocked.value.status_code == 409
+    assert "新畅联" in str(blocked.value.detail)
+
+
+def test_failed_task_with_checkpoint_receipt_stays_pending(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    job = tmp_path / "projects" / "p" / "jobs" / "train-failed" / "job.json"
+    job.parent.mkdir(parents=True)
+    job.write_text('{"status":"failed","best_path":"best.pt"}', encoding="utf-8")
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "training_status": "FAILED",
+                      "job_id": "train-failed", "stored_path": "", "size_mb": 0}],
+    }])
+    uploaded = _upload(platform, "candidate.pt", b"failed-task-checkpoint" * 128)
+    assert uploaded["pending_public"] is True
+    assert uploaded["public_mother_eligible"] is False
+    assert "任务回执" in uploaded["public_mother_detail"]
