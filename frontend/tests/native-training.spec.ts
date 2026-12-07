@@ -393,7 +393,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
 test('native training: a saved draft cannot keep an invalid base under NO_HISTORY',async({page})=>{
  const latest={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  const asset={id:'a',name:'旧算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
- await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
@@ -614,7 +614,7 @@ test('native training: external histories inherit one read-only base',async({pag
   {id:'v2',version_name:'历史版本乙',version_no:'2',pretrained_sha256:'b'.repeat(64),label_schema:[{code:'fire'},{code:'smoke'}]},
   {id:'v3',version_name:'最新正式版本丙',version_no:'3',pretrained_sha256:'c'.repeat(64),pretrained_model_path:'/srv/external/best-c.pt',pretrained_framework:'ultralytics',pretrained_source_weight_id:'weight-c',label_schema:[{code:'fire'},{code:'smoke'}]},
  ]};
- await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
@@ -652,11 +652,13 @@ test('native training: external histories inherit one read-only base',async({pag
  await expect(card).toContainText('weight-c');
  await expect(card).toContainText('c'.repeat(64));
  await expect(card.getByRole('link',{name:'在算法库查看该版本'})).toHaveAttribute('href',/version=v3/);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-inherited-1440x900.png',animations:'disabled'});
 });
 
 test('native training: an unreadable base blocks instead of offering a mother model',async({page})=>{
  const asset={id:'a',name:'外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[{id:'v3',version_name:'最新版'}]};
- await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
@@ -676,11 +678,13 @@ test('native training: an unreadable base blocks instead of offering a mother mo
  await expect(block).toContainText('TRAINING_BASE_READ_FAILED');
  await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
  await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-blocked-1440x900.png',animations:'disabled'});
 });
 
 test('native training: external algorithm without versions only offers its own PT upload',async({page})=>{
  const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
- await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
@@ -705,4 +709,6 @@ test('native training: external algorithm without versions only offers its own P
  await expect(card.locator('input[type=file]')).toHaveCount(1);
  await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
  await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-scoped-pt-1440x900.png',animations:'disabled'});
 });

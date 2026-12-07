@@ -165,7 +165,7 @@
 - **训练基座合同**：`base-resolution` 新增 `creation_base`（由 `resolve_base_admission` 以空 `base_version_id` 计算）；前端只读该结论。有版本时训练创建页为只读继承卡，不再提供历史 PT/母模型/算法文件下拉；外部算法无版本时仅提供该算法专属 PT 上传，外部有版本时永不显示母模型；读取失败/最新版未就绪/版本顺序未知均阻断并给出恢复入口。草稿中旧 `base_version_id` 在加载时被权威值覆盖或清空。
 - **服务端一致性**：`resolve_base_admission` 无版本时允许首次训练（本地公共母模型 / 外部算法专属 PT），指定不存在版本仍 409；外部有版本但最新不可用仍 409；母模型冻结校验算法作用域与公共资格，裸路径/未登记/非公共资产拒绝。
 - **母模型来源隔离**：公共资格按官方固定 SHA、来源、同 SHA 的新畅联 PT / 训练产物 / 其他算法专属 PT 核对；上传与扫描登记拒绝冲突身份并清理本次写入；正式校验后写入 `public_mother_eligible`，旧资产可通过重新校验对账。`training_options` 只返回合格公共母模型；专属 PT 只属于其项目+算法。
-- **验证边界**：`test_training_base_admission`（含 read API 与回退 current）、`test_mother_model_preinstall`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`test_mother_model_registry_isolated`、`test_uat_local_mother_model` 本地通过；`native-training.spec.ts` 13 passed（external 三版本只读卡、读取失败阻断、无版本专属 PT 面板）；`vue-tsc` 通过。真实 A800 UI/UAT 仍 `UAT_NOT_VERIFIED`。
+- **验证边界**：`test_training_base_admission`（含 read API 与回退 current）、`test_mother_model_preinstall`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`test_mother_model_registry_isolated`、`test_uat_local_mother_model` 本地通过；`native-training.spec.ts` 13 passed（external 三版本只读卡、读取失败阻断、无版本专属 PT 面板），并输出 1440×900 证据 `training-base-inherited-1440x900.png` / `training-base-blocked-1440x900.png` / `training-base-scoped-pt-1440x900.png`；`vue-tsc` 通过。真实 A800 UI/UAT 仍 `UAT_NOT_VERIFIED`。
 
 
 ## 结论

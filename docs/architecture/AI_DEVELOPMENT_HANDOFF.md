@@ -17,7 +17,7 @@
 - `training_options` 只返回合格的公共母模型；外部算法无版本时只返回该算法专属 PT，外部有版本时不返回母模型候选；环境目录扫描不再自动成为母模型候选。
 - 新增 `project_id`+`algorithm_id` 的专属 PT 上传（复用现有上传/安全校验/资产 Owner，文件存于 project 算法目录，不进入公共模型目录），专属资产永不进入公共候选。
 
-**验证**：`tests/unit/test_training_base_admission.py`（含 read API 与本地回退 current 一致性）、`tests/api/test_mother_model_preinstall.py`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`tests/api/test_mother_model_registry_isolated.py`、`test_uat_local_mother_model.py` 本地通过；浏览器 `native-training.spec.ts` 13 passed（新增 external 三版本只读卡、基座读取失败阻断、外部无版本专属 PT 面板，更新旧历史 PT 断言），`vue-tsc` 通过。真实 A800 UI/UAT 仍待现场，不声称已生产验收。
+**验证**：`tests/unit/test_training_base_admission.py`（含 read API 与本地回退 current 一致性）、`tests/api/test_mother_model_preinstall.py`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`tests/api/test_mother_model_registry_isolated.py`、`test_uat_local_mother_model.py` 本地通过；浏览器 `native-training.spec.ts` 13 passed（新增 external 三版本只读卡、基座读取失败阻断、外部无版本专属 PT 面板，更新旧历史 PT 断言），并输出 1440×900 证据：`training-base-inherited-1440x900.png`、`training-base-blocked-1440x900.png`、`training-base-scoped-pt-1440x900.png`（`test-results/vue-catalog/`，随 frontend artifact 上传）；`vue-tsc` 通过。真实 A800 UI/UAT 仍待现场，不声称已生产验收。
 
 ## 2026-12-07 · PT-SANDBOX-FIX（A800 部署兼容性，当前批次）
 

@@ -108,6 +108,14 @@ const inheritedBaseFacts=computed(()=>{
     libraryHref:`${algorithmsRoute.value}?algorithm=${encodeURIComponent(algorithmId)}&version=${encodeURIComponent(versionId)}`,
   };
 });
+const baseSummaryLabel=computed(()=>{
+  if(baseMode.value==='authoritative')return inheritedBaseFacts.value.versionLabel;
+  if(baseMode.value==='scoped'){
+    const row=scopedPtRows.value.find((item:any)=>item.value===draft.config.model);
+    return row?`${row.name}（${verificationStatusLabel(row.validation_status)}）`:'尚未选择（需先上传并安全校验算法专属 PT）';
+  }
+  return draft.config.model||'尚未选择';
+});
 const scopedPtRows=computed(()=>((target.value?.base_models||[]) as any[]).filter((row:any)=>row.source==='algorithm_upload'&&row.algorithm_scope?.algorithm_id===algorithmId));
 const motherOptions=computed(()=>((target.value?.base_models||[]) as any[]).filter((row:any)=>row.trainable===true&&row.source!=='algorithm_upload'));
 const motherSourceLabel=(row:any)=>row.source==='controller_discovery'?'本地检测':row.source==='upload'?'用户上传':row.source==='preinstalled'?'本机预置':'本机资源';
@@ -437,7 +445,7 @@ void load();
   <dl>
     <div v-if="currentVersionName"><dt>当前使用版本</dt><dd>{{currentVersionName}}</dd></div>
     <div v-if="latestVersion&&currentVersionName!==(latestVersion.version_name||latestVersion.version_id)"><dt>最新业务版本</dt><dd>{{latestVersion.version_name||latestVersion.version_id}}</dd></div>
-    <div><dt>本次训练基座</dt><dd>{{baseMode==='authoritative'?inheritedBaseFacts.versionLabel:(draft.config.model||'尚未选择')}}</dd></div>
+    <div><dt>本次训练基座</dt><dd>{{baseSummaryLabel}}</dd></div>
     <div><dt>运行资源</dt><dd>{{target?.name||'尚未选择'}}</dd></div>
     <div v-if="draft.splitMode==='fixed_zip_train_val_test'"><dt>固定 ZIP 来源</dt><dd>{{draft.zipSourceJobIds.length}} 项</dd></div>
     <div v-else><dt>已选训练素材</dt><dd>{{train.count}} 张</dd></div>
@@ -489,8 +497,8 @@ void load();
 .base-technical { margin-top:8px; }
 .scoped-pt-list { margin:8px 0;padding:0;list-style:none; }
 .scoped-pt-list li { display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:4px 0;font-size:12px;border-bottom:1px solid var(--el-border-color-lighter); }
-.env-upload { display:inline-flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;cursor:pointer; }
-.env-upload input { max-width:240px; }
+.env-upload { display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:8px;font-size:12px;cursor:pointer; }
+.env-upload input { max-width:100%; }
 .base-unavailable { margin:0 0 10px;font-size:12px;line-height:1.6;color:var(--el-color-warning-dark-2); }
 .base-unavailable span { display:inline-block;margin-right:10px; }
 .native-training-create h2:not(.training-identity h2) { font-size:16px;margin:0 0 12px;display:flex;align-items:center;gap:8px; }
