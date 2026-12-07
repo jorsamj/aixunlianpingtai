@@ -149,6 +149,11 @@ def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]
         """Trigger a fenced, local sandbox probe; never deserialize in Web."""
         return service().verify_mother_model_asset(asset_id)
 
+    @router.post('/api/v63/base-models/assets/{asset_id}/public-eligibility')
+    def recheck_mother_model_public_eligibility(asset_id: str, backfill: bool = Query(False)):
+        """Re-evaluate public provenance; optionally backfill real version digests."""
+        return service().recheck_mother_model_public_eligibility(asset_id, backfill=backfill)
+
     @router.get('/api/base_models')
     def list_base_models(project_id: Optional[str]=None):
         """训练页基础模型下拉框。区分 Ultralytics 可训练权重和飞桨模型源。"""

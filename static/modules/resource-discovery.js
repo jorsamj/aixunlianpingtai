@@ -219,22 +219,25 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     const distributionReason=!inventory.length?'没有配置远程分发节点':!inventory.some(node=>node.online===true)?'远程 Agent 均不在线':'在线 Agent 未启用模型安装能力';
     const installRows=runtime.installations||[];
     const items=rows.map(row=>{
-      const ready=status(row.validation_status)==='VERIFIED'&&row.trainable===true&&!String(row.local_usage?.status||'').startsWith('FILE_');
+      const publicReady=row.public_mother_eligible===true;
+      const ready=publicReady&&status(row.validation_status)==='VERIFIED'&&row.trainable===true&&!String(row.local_usage?.status||'').startsWith('FILE_');
       const names=Array.isArray(row.names)?row.names:[];
       const preview=names.slice(0,8).map((name,index)=>`<span><b>${index}</b> ${escapeHtml(name)}</span>`).join('');
       const currentStatus=status(row.validation_status);
-      const state=currentStatus==='VERIFIED'?(row.verification_method==='official_release_sha256'?'官方哈希已核对':'安全校验通过'):currentStatus==='CHECKING'?'正在隔离校验':currentStatus==='SANDBOX_UNAVAILABLE'?'校验环境不可用':currentStatus==='INTERRUPTED'?'校验已中断':currentStatus==='FAILED'?'校验失败':currentStatus==='INCOMPATIBLE'?'模型类型不兼容':currentStatus==='INVALID'?'模型校验失败':'文件已登记 · 待校验';
+      const state=!publicReady?(row.public_mother_code==='PUBLIC_ELIGIBILITY_UNPROVEN'?'公共资格待核验':'未取得公共资格'):currentStatus==='VERIFIED'?(row.verification_method==='official_release_sha256'?'官方哈希已核对':'安全校验通过'):currentStatus==='CHECKING'?'正在隔离校验':currentStatus==='SANDBOX_UNAVAILABLE'?'校验环境不可用':currentStatus==='INTERRUPTED'?'校验已中断':currentStatus==='FAILED'?'校验失败':currentStatus==='INCOMPATIBLE'?'模型类型不兼容':currentStatus==='INVALID'?'模型校验失败':'文件已登记 · 待校验';
       const installs=installRows.filter(item=>item.asset_id===row.asset_id);
       const installed=installs.filter(item=>item.installed);
       const pending=installs.find(item=>['QUEUED','RUNNING','CANCEL_REQUESTED'].includes(status(item.status)));
       const failed=installs.find(item=>status(item.status)==='FAILED');
       const installText=pending?`远程分发中 · 节点 ${escapeHtml(pending.node_id)} · ${Math.round(Number(pending.progress)||0)}%`:installed.length?`已分发到 ${installed.length} 个节点（Agent SHA256 已核对）`:failed?`远程分发失败 · ${escapeHtml(failed.error||failed.node_id||'')}`:'尚未分发到远程节点';
-      const disabledReason=!ready?(row.local_usage?.status?.startsWith('FILE_')?row.local_usage.message:'模型尚未通过安全校验'):!nodes.length?distributionReason:'';
+      const disabledReason=!publicReady?'公共资格尚未确认，不能安装或参与训练':!ready?(row.local_usage?.status?.startsWith('FILE_')?row.local_usage.message:'模型尚未通过安全校验'):!nodes.length?distributionReason:'';
       const select=nodes.map(node=>`<option value="${escapeHtml(node.node_id)}">${escapeHtml(node.display_name||node.node_id)}</option>`).join('');
+      const unproven=(row.public_unproven_versions||[]).slice(0,3).map(item=>`${item.algorithm_name||item.algorithm_id||'算法'} / ${item.version_name||item.version_id||'版本'}${item.model_name?` / ${item.model_name}`:''}`).join('、');
+      const publicBlock=!publicReady&&row.public_mother_code?`<div class="mother-model-public-block"><b>${escapeHtml(row.public_mother_code)}</b><p>${escapeHtml(row.public_mother_detail||'公共资格暂不可确认')}</p>${unproven?`<small>涉及：${escapeHtml(unproven)}</small>`:''}<button class="btn mini" data-asset-id="${escapeHtml(row.asset_id)}" onclick="recheckResourceMotherPublic(this)">补齐历史摘要并重新核对</button></div>`:'';
       return `<article class="mother-model-row"><div class="mother-model-row-head"><div><strong>${escapeHtml(row.name)}</strong><small>${bytes(row.size_bytes)} · SHA256 ${escapeHtml(String(row.sha256||'').slice(0,16))}… · 管理端</small></div><span class="pill ${ready?'ok':'warn'}">${escapeHtml(state)}</span></div>
         <div class="mother-model-categories">${preview||'<span>原始类别尚未验证</span>'}${names.length>8?`<small>等 ${names.length} 类</small>`:''}</div>
         <div class="mother-model-row-foot"><span>${escapeHtml(row.validation_error?motherModelVerifyReason(row.validation_error):`${row.framework||'未验证框架'} · ${row.task||'未验证任务类型'}`)}${row.validation_error?` <small>(${escapeHtml(row.validation_error)})</small>`:''}</span><button class="btn mini" ${currentStatus==='CHECKING'?'disabled':''} onclick="verifyResourceMotherModel('${escapeHtml(row.asset_id)}')">${ready?'重新验证':'安全校验'}</button></div>
-        <p>${escapeHtml(row.local_usage?.message||'本机使用状态未核验')}</p>
+        <p>${escapeHtml(row.local_usage?.message||'本机使用状态未核验')}</p>${publicBlock}
         <div class="mother-model-install"><span>${installText}${disabledReason?` · ${escapeHtml(disabledReason)}`:''}</span><div><select aria-label="安装目标服务器" ${disabledReason?'disabled':''}>${select||'<option value="">无可用远程分发目标</option>'}</select><button class="btn mini primary" data-asset-id="${escapeHtml(row.asset_id)}" onclick="installResourceMotherModel(this)" ${disabledReason?'disabled':''}>安装至节点</button>${pending?`<button class="btn mini" data-task-id="${escapeHtml(pending.task_id)}" onclick="cancelResourceMotherInstall(this)">取消当前安装</button>`:''}</div></div></article>`;
     }).join('');
     const remoteNodes=(runtime.nodeInventories||[]).map(node=>{
@@ -446,7 +449,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       runtime.cacheLoadedAt = 0;
       await refreshCache(true, {force:true});
       await refreshApplication();
-      notify(result.validation_status==='VERIFIED'?`母模型 ${result.name} 已匹配官方可信 SHA256，校验通过；首次训练可直接选择`:`母模型 ${result.name} 已入库；请点击“安全校验”，通过后才能用于首次训练`);
+      if(result.pending_public)notify(`母模型 ${result.name} 已保存为待核验资产：${result.public_mother_detail||'历史版本摘要不足'}。请点击“补齐历史摘要并重新核对”，确认公共资格后才能训练`);else notify(result.validation_status==='VERIFIED'?`母模型 ${result.name} 已匹配官方可信 SHA256，校验通过；首次训练可直接选择`:`母模型 ${result.name} 已入库；请点击“安全校验”，通过后才能用于首次训练`);
       return result;
     } catch (error) {
       notify(error?.message || '上传母模型失败');
@@ -474,6 +477,26 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       };
       registry.startTimeout(`mother-model-${key}`,['训练资源'],poll,1100);
     }catch(error){notify(error.message||'母模型校验提交失败')}
+  };
+
+  window.recheckResourceMotherPublic = async button => {
+    const assetId=String(button?.dataset?.assetId||'');
+    if(!/^pt_[0-9a-f]{24}$/.test(assetId))return notify('母模型资产身份无效');
+    button.disabled=true;
+    try{
+      notify('正在按已有 ModelArtifact / 真实文件补齐历史摘要并重新核对公共资格');
+      const result=await request(`/api/v63/base-models/assets/${encodeURIComponent(assetId)}/public-eligibility?backfill=true`,{method:'POST'});
+      runtime.cacheLoadedAt=0;
+      await refreshCache(false,{force:true});
+      if(result?.public_mother_eligible===true){
+        await refreshApplication();
+        notify('公共资格已恢复；请继续完成安全校验后再用于训练');
+      }else{
+        const failed=(result?.backfill_failures||[]).length;
+        notify(`公共资格仍未确认：${result?.detail||'历史版本摘要不足'}${failed?`；${failed} 个版本无法从已有产物补齐`:''}`);
+      }
+    }catch(error){notify(error.message||'公共资格重新核对失败')}
+    finally{button.disabled=false}
   };
 
   window.installResourceMotherModel = async button => {

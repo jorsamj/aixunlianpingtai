@@ -22,7 +22,8 @@ from platform_core.conversion import sha256_file
 from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status, public_mother_model_eligibility as _public_mother_model_eligibility, claim_mother_model_asset as _claim_mother_model_asset, find_asset_by_sha256 as _find_mother_asset_by_sha256, _same_algorithm_scope as _same_mother_scope, MotherModelAssetConflict as _MotherModelAssetConflict
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models, resolve_controller_scan_roots
 from platform_core.mother_model_assets import (MotherModelDiscoveryError, import_discovered_asset,
-                                                local_asset_status, local_training_runtime_status, verify_registered_asset)
+                                                local_asset_status, local_training_runtime_status, verify_registered_asset,
+                                                backfill_version_artifact_digest)
 from platform_core.resource_discovery.request_scope import resolve_discovery_request_roots
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
@@ -270,6 +271,7 @@ class RuntimeCatalogService:
             existing = _find_mother_asset_by_sha256(data_dir, digest_hex)
             same_scope = bool(scope and existing
                               and _same_mother_scope(existing.get("algorithm_scope"), scope))
+            pending_public = False
             if same_scope:
                 # Repeated upload for the exact same algorithm scope is idempotent.
                 eligibility = {"eligible": False, "code": "", "detail": ""}
@@ -288,24 +290,46 @@ class RuntimeCatalogService:
                         detail="该权重属于新畅联算法或训练产物，不能登记为母模型：" + str(eligibility.get("detail") or ""),
                     )
                 if scope is None and not eligibility["eligible"]:
-                    if not reused:
-                        path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=409,
-                        detail="无法确认该权重的公共使用资格：" + str(eligibility.get("detail") or "来源不明"),
-                    )
+                    if eligibility["code"] != "PUBLIC_ELIGIBILITY_UNPROVEN":
+                        if not reused:
+                            path.unlink(missing_ok=True)
+                        raise HTTPException(
+                            status_code=409,
+                            detail="无法确认该权重的公共使用资格：" + str(eligibility.get("detail") or "来源不明"),
+                        )
+                    # The file itself is safely stored and registered, but it is
+                    # not public/trainable until the historical identity is
+                    # reconciled. Never silently promote or discard the upload.
+                    pending_public = True
             try:
                 asset, idempotent = _claim_mother_model_asset(
                     data_dir, path=path, sha256=digest_hex, source=source,
                     algorithm_scope=scope,
                     public_eligible=bool(scope is None and eligibility["eligible"]),
-                    public_code="" if scope is None else "PUBLIC_ELIGIBILITY_SCOPED",
-                    public_detail="" if scope is None else "算法专属 PT 不属于公共母模型",
+                    public_code=(
+                        "PUBLIC_ELIGIBILITY_SCOPED" if scope
+                        else str(eligibility.get("code") or "") if pending_public else ""
+                    ),
+                    public_detail=(
+                        "算法专属 PT 不属于公共母模型" if scope
+                        else str(eligibility.get("detail") or "") if pending_public else ""
+                    ),
+                    allow_pending=pending_public,
                 )
             except _MotherModelAssetConflict as error:
                 if not reused:
                     path.unlink(missing_ok=True)
                 raise HTTPException(status_code=409, detail=str(error)) from error
+            if pending_public:
+                asset = _update_mother_model_asset(data_dir, {
+                    "asset_id": asset["asset_id"], "name": str(asset.get("name") or filename),
+                    "path": str(path.resolve()), "size_bytes": size, "sha256": digest_hex,
+                    "public_mother_eligible": False,
+                    "public_mother_code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                    "public_mother_detail": str(eligibility.get("detail") or "")[:200],
+                    "public_unproven_versions": eligibility.get("unproven_versions") or [],
+                    "public_evaluated_at": time.time(),
+                })
             asset_path = Path(str(asset.get("path") or path))
             if idempotent and not reused and asset_path.resolve() != path.resolve():
                 path.unlink(missing_ok=True)
@@ -329,6 +353,10 @@ class RuntimeCatalogService:
                     "model_status": "FOUND",
                     "algorithm_scope": asset.get("algorithm_scope"),
                     "public_mother_eligible": bool(asset.get("public_mother_eligible")),
+                    "pending_public": pending_public,
+                    "public_mother_code": str(asset.get("public_mother_code") or ""),
+                    "public_mother_detail": str(asset.get("public_mother_detail") or ""),
+                    "public_unproven_versions": asset.get("public_unproven_versions") or [],
                     "idempotent": bool(idempotent)}
         except Timeout as error:
             raise HTTPException(status_code=409, detail="相同母模型正在上传，请稍后重试") from error
@@ -602,6 +630,63 @@ class RuntimeCatalogService:
             return verify_registered_asset(self.dependencies.DATA_DIR(), asset_id, background=True)
         except MotherModelDiscoveryError as error:
             raise HTTPException(status_code=error.status, detail=str(error)) from error
+
+    def recheck_mother_model_public_eligibility(self, asset_id: str, *, backfill: bool = False):
+        """Re-evaluate public provenance and optionally backfill real digests.
+
+        This never promotes a model whose bytes/identity remain unproven, and it
+        never sets a whole class of assets public. Each version is backfilled
+        only from its registered original artifact or a real file.
+        """
+        data_dir = self.dependencies.DATA_DIR()
+        asset = next((row for row in _list_mother_model_assets(data_dir)
+                      if str(row.get("asset_id") or "") == str(asset_id)), None)
+        if not asset:
+            raise HTTPException(status_code=404, detail="母模型资产不存在")
+        backfilled, failures = [], []
+        result = _public_mother_model_eligibility(
+            data_dir, sha256=str(asset.get("sha256") or ""),
+            size_bytes=int(asset.get("size_bytes") or 0),
+            source=str(asset.get("source") or "upload"),
+        )
+        if backfill and not result.get("eligible"):
+            for item in (result.get("unproven_versions") or [])[:20]:
+                try:
+                    backfilled.append(backfill_version_artifact_digest(
+                        data_dir,
+                        project_id=str(item.get("project_id") or ""),
+                        algorithm_id=str(item.get("algorithm_id") or ""),
+                        version_id=str(item.get("version_id") or ""),
+                    ))
+                except Exception as error:
+                    failures.append({
+                        "project_id": str(item.get("project_id") or ""),
+                        "algorithm_id": str(item.get("algorithm_id") or ""),
+                        "version_id": str(item.get("version_id") or ""),
+                        "error": str(error),
+                    })
+            if backfilled:
+                result = _public_mother_model_eligibility(
+                    data_dir, sha256=str(asset.get("sha256") or ""),
+                    size_bytes=int(asset.get("size_bytes") or 0),
+                    source=str(asset.get("source") or "upload"),
+                )
+        asset = _update_mother_model_asset(data_dir, {
+            "asset_id": asset_id,
+            "public_mother_eligible": bool(result.get("eligible")),
+            "public_mother_code": str(result.get("code") or ""),
+            "public_mother_detail": str(result.get("detail") or "")[:200],
+            "public_unproven_versions": result.get("unproven_versions") or [],
+            "public_evaluated_at": time.time(),
+        })
+        return {
+            "ok": True, "asset_id": asset_id,
+            "public_mother_eligible": bool(asset.get("public_mother_eligible")),
+            "code": str(asset.get("public_mother_code") or ""),
+            "detail": str(asset.get("public_mother_detail") or ""),
+            "unproven_versions": asset.get("public_unproven_versions") or [],
+            "backfilled": backfilled, "backfill_failures": failures,
+        }
 
     def list_base_models(self, project_id: Optional[str] = None):
         """训练页基础模型下拉框。区分 Ultralytics 可训练权重和飞桨模型源。"""

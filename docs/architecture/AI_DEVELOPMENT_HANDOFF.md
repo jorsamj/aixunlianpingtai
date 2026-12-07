@@ -1,5 +1,16 @@
 # AI 开发接续入口
 
+## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
+
+**基线**：`a72941cb6fa954b878ded23b3a761775b05a641b`（VERSION `42.24.592`）。真实 A800 上传自定义母模型曾被 `PUBLIC_ELIGIBILITY_UNPROVEN` 阻断。
+
+- **身份证据扩展**：eligibility 不再只看 `stored_path`/`sha256`；依次核对外部 `pretrained_sha256`/`external_weights` 摘要、正式版本 `ModelArtifact` 的 original 身份、`stored_path` 实际文件大小与 SHA、训练状态（失败/取消无产物不阻断）、外部无本地权重记录（不再误判为未知本地训练）。真实文件大小不同即可证明不同身份；目录不再作为模型文件。
+- **待核验资产**：仅 `PUBLIC_ELIGIBILITY_UNPROVEN` 时可保存为 pending 资产（`public_mother_eligible=false`，记录 `public_unproven_versions`），文件与校验状态保留；训练选项、`_ready`、PREPARE 均拒绝。已知外部/训练产物/专属冲突仍 409。
+- **摘要补齐与恢复**：新增 `backfill_version_artifact_digest`，优先使用 original ModelArtifact，其次真实文件，幂等写回 `sha256`/`model_sha256`/`size_bytes`/`size_mb`；新增 `POST /api/v63/base-models/assets/{id}/public-eligibility?backfill=` 逐资产重新核对，只按真实证据恢复，不批量置 true。
+- **UI**：母模型管理显示 `blocked_code`、具体算法/版本/模型名及“补齐历史摘要并重新核对”按钮；上传 pending 时明确提示已保存、不可训练及修复入口；公共资格未确认时安装/训练禁用。
+
+**验证**：母模型/注册/UAT 定向 73 passed；母模型单文件 42 passed（真实旧结构、外部无摘要、无产物、失败取消、ModelArtifact、真实文件大小不同、待核验恢复、backfill 幂等、同 SHA 改名）；前端母模型静态 24 passed；`py_compile`/`node --check` 通过。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+
 ## 2026-12-07 · CONVERSION-P0-RC（转换源与失败恢复收口）
 
 **基线**：`95c45c9a417d39c72605ddf69ccb1554bdfc6ed9`（VERSION `42.24.592`）。只修转换 P0 的三个已核实缺口。

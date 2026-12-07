@@ -199,6 +199,14 @@
 - **外部 PT 安全资格**：转换与退役预检共用 `external_pretrained_qualification`；安全状态缺失、未 VERIFIED、未 eligible、来源冲突、文件/大小/SHA 不符均阻断；列表/预检/创建一致；合法 PT 转换保留。
 - **验证**：转换/预检 129 passed；portable contract 36 passed。真实 A800/生产 `UAT_NOT_VERIFIED`。
 
+## 2026-12-07 公共母模型历史摘要与资格恢复 P0
+
+- **证据范围**：公共资格核对使用外部 PT/Weight SHA、original ModelArtifact、真实 stored 文件大小/SHA、训练状态和正式版本绑定；不再因单条历史版本缺摘要或 size_mb 为 0 阻断无关上传。
+- **待核验资产**：`PUBLIC_ELIGIBILITY_UNPROVEN` 时保存 pending 资产并记录涉及算法/版本/模型；训练选项、创建、PREPARE 均拒绝；已知业务 PT/训练产物/专属冲突仍拒绝。
+- **补齐/恢复**：`backfill_version_artifact_digest` 从 original ModelArtifact 或真实文件幂等补齐；逐资产 `public-eligibility` 重核接口与 UI 按钮恢复资格，不批量 public true。
+- **UI**：显示错误码、算法/版本/权重名与修复按钮；pending 上传提示不可训练。
+- **验证**：母模型/注册/UAT 73 passed；母模型 42 passed；前端静态 24 passed。真实 A800/生产 `UAT_NOT_VERIFIED`。
+
 ## 结论
 
 - **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。

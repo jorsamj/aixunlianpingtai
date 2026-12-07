@@ -428,14 +428,16 @@ def test_external_pt_identity_revokes_an_old_public_licence(tmp_path, monkeypatc
     assert f"asset:{uploaded['asset_id']}" not in values
 
 
-def test_unreadable_project_root_blocks_public_eligibility(tmp_path, monkeypatch):
+def test_unreadable_project_root_saves_a_pending_asset(tmp_path, monkeypatch):
     import app as platform
 
     monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
     (tmp_path / "projects").write_bytes(b"not a directory")
-    with pytest.raises(HTTPException) as blocked:
-        _upload(platform, "unproven.pt", b"unproven-identity" * 128)
-    assert blocked.value.status_code == 409
+    uploaded = _upload(platform, "unproven.pt", b"unproven-identity" * 128)
+    assert uploaded["ok"] is True
+    assert uploaded["pending_public"] is True
+    assert uploaded["public_mother_eligible"] is False
+    assert uploaded["public_mother_code"] == "PUBLIC_ELIGIBILITY_UNPROVEN"
 
 
 def test_missing_project_root_does_not_block_a_normal_upload(tmp_path, monkeypatch):
@@ -446,7 +448,7 @@ def test_missing_project_root_does_not_block_a_normal_upload(tmp_path, monkeypat
     assert uploaded["public_mother_eligible"] is True
 
 
-def test_missing_artifact_without_persisted_digest_fails_closed(tmp_path, monkeypatch):
+def test_missing_artifact_without_persisted_digest_is_saved_but_not_trainable(tmp_path, monkeypatch):
     import app as platform
 
     monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
@@ -457,9 +459,20 @@ def test_missing_artifact_without_persisted_digest_fails_closed(tmp_path, monkey
              "size_mb": round(len(payload) / 1024 / 1024, 4)},
         ]},
     ])
+    uploaded = _upload(platform, "candidate.pt", payload)
+    assert uploaded["pending_public"] is True
+    assert uploaded["public_mother_eligible"] is False
+    assert uploaded["public_unproven_versions"][0]["version_id"] == "lv1"
+    from platform_core import mother_model_assets
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": uploaded["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
     with pytest.raises(HTTPException) as blocked:
-        _upload(platform, "candidate.pt", payload)
-    assert blocked.value.status_code == 409
+        platform._ready_ultralytics_mother_model(
+            "p", f"asset:{uploaded['asset_id']}",
+            {"id": "local", "source_type": "LOCAL", "versions": []},
+        )
+    assert blocked.value.detail["code"] == "TRAINING_MOTHER_MODEL_NOT_PUBLIC"
 
 
 def test_persisted_artifact_digest_rejects_without_reading_the_file(tmp_path, monkeypatch):
@@ -752,3 +765,142 @@ def test_reverification_cannot_restore_a_licence_revoked_during_the_probe(tmp_pa
     assert result["validation_status"] == "VERIFIED"
     assert result["public_mother_eligible"] is False
     assert mother_model_assets.public_mother_model_identity_conflict(tmp_path, digest)
+
+
+def test_real_file_with_different_size_is_not_an_unproven_identity(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    history = tmp_path / "history-best.pt"
+    history.write_bytes(b"a-real-historical-model-with-a-different-size")
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": str(history), "model_name": history.name}],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-model" * 128)
+    assert uploaded["public_mother_eligible"] is True
+    assert uploaded["pending_public"] is False
+
+
+def test_external_version_without_local_digest_is_not_unknown_local_training(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "version_name": "v1", "model_origin": "external_import",
+            "pretrained_eligible": True, "pretrained_ready": False,
+            "pretrained_model_path": "", "size_mb": 0,
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-external-unrelated" * 128)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_failed_or_cancelled_version_without_artifact_does_not_block(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [
+            {"id": "failed", "training_status": "FAILED", "stored_path": "", "size_mb": 0},
+            {"id": "cancelled", "training_status": "CANCELLED", "stored_path": "", "size_mb": 0},
+        ],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-after-failures" * 128)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_registered_original_model_artifact_proves_a_different_identity(tmp_path, monkeypatch):
+    from platform_core.model_artifacts import ModelArtifactRepository
+
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    other = tmp_path / "other-artifact.pt"
+    other.write_bytes(b"registered-original-artifact")
+    other_sha = hashlib.sha256(other.read_bytes()).hexdigest()
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": "", "size_mb": 0}],
+    }])
+    repository = ModelArtifactRepository(tmp_path)
+    repository.upsert({
+        "artifact_id": "artifact-original-1", "project_id": "p",
+        "algorithm_id": "local", "version_id": "lv1",
+        "artifact_kind": "original", "target": "original",
+        "file_name": other.name, "source_path": str(other),
+        "sha256": other_sha, "size_bytes": other.stat().st_size, "metadata": {},
+    })
+    uploaded = _upload(platform, "custom.pt", b"custom-artifact-unrelated" * 128)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_backfill_version_digest_from_a_real_file_is_idempotent(tmp_path):
+    from platform_core import mother_model_assets
+    from platform_core.algorithms import list_algorithms
+
+    model = tmp_path / "real-version.pt"
+    model.write_bytes(b"real-version-file" * 64)
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": str(model)}],
+    }])
+    first = mother_model_assets.backfill_version_artifact_digest(
+        tmp_path, project_id="p", algorithm_id="local", version_id="lv1",
+    )
+    second = mother_model_assets.backfill_version_artifact_digest(
+        tmp_path, project_id="p", algorithm_id="local", version_id="lv1",
+    )
+    assert first["changed"] is True
+    assert second["changed"] is False
+    version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert version["sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
+    assert version["size_bytes"] == model.stat().st_size
+
+
+def test_pending_asset_can_be_restored_after_artifact_evidence(tmp_path, monkeypatch):
+    from platform_core.model_artifacts import ModelArtifactRepository
+
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": "", "size_mb": 0, "job_id": "train-pending"}],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"pending-public-model" * 128)
+    assert uploaded["pending_public"] is True
+    other = tmp_path / "artifact.pt"
+    other.write_bytes(b"registered-different-artifact")
+    repository = ModelArtifactRepository(tmp_path)
+    repository.upsert({
+        "artifact_id": "artifact-original-2", "project_id": "p",
+        "algorithm_id": "local", "version_id": "lv1",
+        "artifact_kind": "original", "target": "original",
+        "file_name": other.name, "source_path": str(other),
+        "sha256": hashlib.sha256(other.read_bytes()).hexdigest(),
+        "size_bytes": other.stat().st_size, "metadata": {},
+    })
+    result = platform._runtime_catalog_service().recheck_mother_model_public_eligibility(
+        uploaded["asset_id"], backfill=False,
+    )
+    assert result["public_mother_eligible"] is True
+
+
+def test_same_sha_rename_reuses_one_public_asset(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"renamed-public-identity" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    first = _upload(platform, "original.pt", payload)
+    second = _upload(platform, "renamed.pt", payload)
+    assert second["asset_id"] == first["asset_id"]
+    assert second["idempotent"] is True
+    assert not (tmp_path / "models" / "renamed.pt").exists()
+    rows = [row for row in platform.list_mother_model_assets()["items"]
+            if row.get("sha256") == digest]
+    assert len(rows) == 1

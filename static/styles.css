@@ -1692,6 +1692,7 @@ button[aria-busy="true"]:has(.tiny-spinner)::before{display:none}
 .mother-model-row-head strong{display:block;color:#1c3452;font-size:16px}.mother-model-row-head small{display:block;color:#8090a7;font-size:12px;margin-top:5px}
 .mother-model-categories{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;color:#718399}
 .mother-model-categories span{padding:5px 9px;background:#f3f6fb;border-radius:7px;font-size:12px}.mother-model-categories b{color:#4477b2}
+.mother-model-public-block{margin:10px 0;padding:10px 12px;border:1px solid #f0d9a8;border-radius:9px;background:#fffbf2;color:#6d5324;font-size:12px}.mother-model-public-block p{margin:4px 0}.mother-model-public-block small{display:block;margin:4px 0 8px;color:#8a744d;overflow-wrap:anywhere}
 .mother-model-row-foot{font-size:12px;color:#8493a4}.mother-model-discovery{display:flex;gap:12px;align-items:baseline;margin-top:18px;border-top:1px solid #edf0f6;padding-top:15px;font-size:12px;color:#8090a7}
 .mother-model-install{display:flex;gap:12px;justify-content:space-between;align-items:center;margin-top:13px;padding-top:12px;border-top:1px solid #eff3f8;font-size:12px;color:#4f7194}
 .mother-model-install>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

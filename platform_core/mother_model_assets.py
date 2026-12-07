@@ -12,6 +12,7 @@ import logging
 import os
 from collections.abc import Mapping
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import selectors
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 import zipfile
 
 from filelock import FileLock, Timeout
@@ -479,6 +481,7 @@ def claim_mother_model_asset(
     public_eligible: bool,
     public_code: str = "",
     public_detail: str = "",
+    allow_pending: bool = False,
 ) -> tuple[dict, bool]:
     """Atomically register one identity as public or as an algorithm-scoped PT.
 
@@ -527,12 +530,14 @@ def claim_mother_model_asset(
                 raise MotherModelAssetConflict(
                     "该权重已登记为算法专属 PT，不能重新登记为公共母模型")
             if not public_eligible:
-                put_asset(data_dir, {
+                updated = put_asset(data_dir, {
                     "asset_id": existing["asset_id"],
                     "public_mother_eligible": False,
                     "public_mother_code": public_code or "PUBLIC_ELIGIBILITY_UNPROVEN",
                     "public_mother_detail": str(public_detail or "")[:200],
                 })
+                if allow_pending:
+                    return updated, True
                 raise MotherModelAssetConflict(
                     "该权重当前来源存在冲突，不能恢复公共母模型资格")
             updated = put_asset(data_dir, {
@@ -558,6 +563,18 @@ def claim_mother_model_asset(
             })
             return asset, False
         if not public_eligible:
+            if allow_pending:
+                asset = initial_asset(data_dir, path, digest, source=source)
+                asset = put_asset(data_dir, {
+                    "asset_id": asset["asset_id"], "name": path.name,
+                    "path": str(path.resolve()), "size_bytes": path.stat().st_size,
+                    "sha256": digest, "source": source, "algorithm_scope": None,
+                    "public_mother_eligible": False,
+                    "public_mother_code": public_code or "PUBLIC_ELIGIBILITY_UNPROVEN",
+                    "public_mother_detail": str(public_detail or "")[:200],
+                    "public_evaluated_at": time.time(),
+                })
+                return asset, False
             raise MotherModelAssetConflict(
                 "无法确认该权重的公共使用资格：" + str(public_detail or "来源不明"))
         asset = initial_asset(data_dir, path, digest, source=source)
@@ -716,6 +733,60 @@ def invalidate_public_mother_model_identity(data_dir: Path, sha256: str) -> int:
         return invalidated
 
 
+def _version_external_weight_digests(version: Mapping[str, Any]) -> tuple[set[str], bool]:
+    """Known external-weight identities plus whether any weight is unprovable."""
+    digests: set[str] = set()
+    unknown = False
+    for weight in version.get("external_weights") or []:
+        if not isinstance(weight, Mapping):
+            continue
+        found = ""
+        for field in ("file_sha256", "local_sha256", "sha256", "artifact_sha256"):
+            candidate = _normalized_sha(weight.get(field))
+            if candidate:
+                found = candidate
+                break
+        if found:
+            digests.add(found)
+        elif str(weight.get("weight_id") or weight.get("file_path") or "").strip():
+            unknown = True
+    return digests, unknown
+
+
+def _version_terminal_without_model(version: Mapping[str, Any]) -> bool:
+    status = str(version.get("training_status") or version.get("status") or "").strip().upper()
+    return status in {
+        "FAILED", "CANCELLED", "CANCELED", "STOPPED", "IMPORT_FAILED",
+        "TRAINING_FAILED", "DELETED",
+    }
+
+
+def _version_original_artifact_identity(
+    repository: object | None, project_id: str, algorithm_id: str, version_id: str,
+) -> tuple[str, int] | None:
+    """Read the existing original-artifact identity without discovery or hashing."""
+    if repository is None:
+        return None
+    try:
+        display = repository.version_display(project_id, algorithm_id, version_id)
+    except Exception:
+        return None
+    candidates: set[tuple[str, int]] = set()
+    for artifact in display.get("items") or []:
+        kind = str(artifact.get("artifact_kind") or "").strip().lower()
+        target = str(artifact.get("target") or "").strip().lower()
+        if kind not in {"original", "model"} and target != "original":
+            continue
+        digest = _normalized_sha(artifact.get("sha256"))
+        try:
+            size = int(artifact.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if digest and size > 0:
+            candidates.add((digest, size))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def _project_algorithm_versions(data_dir: Path):
     """Bounded read-only view of every project's algorithm versions.
 
@@ -796,44 +867,143 @@ def public_mother_model_eligibility(
     if rows is None:
         return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
                 "detail": "项目或版本数量超出有界核对范围"}
+    artifact_repository = None
+    try:
+        if (Path(data_dir) / "model_artifacts" / "artifacts.sqlite3").is_file():
+            from .model_artifacts import ModelArtifactRepository
+            artifact_repository = ModelArtifactRepository(data_dir, read_only=True)
+    except Exception:
+        artifact_repository = None
     hashed = 0
     artifact_conflict = ""
+    unproven: list[dict[str, Any]] = []
     for project_id, algorithm, version in rows:
-        if _normalized_sha(version.get("pretrained_sha256")) == digest:
+        algorithm_id = str(algorithm.get("id") or "")
+        version_id = str(version.get("id") or "")
+        pretrained = _normalized_sha(version.get("pretrained_sha256"))
+        if pretrained == digest:
             return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
-                    "detail": f"与新畅联算法 {algorithm.get('id') or ''} 的业务 PT 身份相同"}
+                    "detail": f"与新畅联算法 {algorithm_id} 的业务 PT 身份相同"}
+        weight_digests, weight_unknown = _version_external_weight_digests(version)
+        if digest in weight_digests:
+            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
+                    "detail": f"与新畅联算法 {algorithm_id} 的外部权重身份相同"}
         persisted = _normalized_sha(version.get("sha256") or version.get("model_sha256"))
         if persisted:
             if persisted == digest:
                 return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
                         "detail": f"与项目 {project_id} 的训练产物身份相同"}
             continue
-        if not check_artifacts:
-            continue
         stored = str(version.get("stored_path") or "").strip()
         candidate = Path(stored) if stored else None
-        try:
-            info = candidate.stat() if candidate is not None else None
-        except OSError:
-            info = None
-        if info is not None and stat.S_ISREG(info.st_mode) and int(info.st_size) == int(size_bytes):
+        info = None
+        if candidate is not None and not candidate.is_symlink():
+            try:
+                info = candidate.stat()
+            except OSError:
+                info = None
+        if info is not None and stat.S_ISREG(info.st_mode):
+            if int(info.st_size) != int(size_bytes):
+                # A real file with a different size already proves a different
+                # identity; a missing historical size_mb must not block.
+                continue
             if hashed >= _ELIGIBILITY_HASH_LIMIT:
-                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
-                        "detail": "需要核对的历史训练产物超出有界范围"}
+                unproven.append({
+                    "project_id": project_id, "algorithm_id": algorithm_id,
+                    "algorithm_name": str(algorithm.get("name") or ""),
+                    "version_id": version_id, "version_name": str(version.get("version_name") or ""),
+                    "model_name": str(version.get("model_name") or candidate.name),
+                    "reason": "需要核对的历史训练产物超出有界范围",
+                })
+                continue
             hashed += 1
             try:
                 if _checkpoint_sha256(candidate) == digest:
-                    artifact_conflict = f"与项目 {project_id} 的训练产物身份相同"
-                    break
+                    return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                            "detail": f"与项目 {project_id} 的训练产物身份相同"}
             except OSError:
-                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
-                        "detail": "训练产物身份无法读取"}
+                unproven.append({
+                    "project_id": project_id, "algorithm_id": algorithm_id,
+                    "algorithm_name": str(algorithm.get("name") or ""),
+                    "version_id": version_id, "version_name": str(version.get("version_name") or ""),
+                    "model_name": str(version.get("model_name") or candidate.name),
+                    "reason": "训练产物文件无法读取",
+                })
             continue
-        # No persisted digest and no readable artifact: if the recorded size may
-        # still be this candidate, the identity is unprovable and must block.
+        if candidate is not None and candidate.exists() and not candidate.is_symlink() and not candidate.is_file():
+            # A directory/device path is not a produced model file; it cannot be
+            # this uploaded checkpoint.
+            continue
+        # No readable stored file. The existing ModelArtifact index is the
+        # authoritative identity for a produced original model.
+        artifact_identity = _version_original_artifact_identity(
+            artifact_repository, project_id, algorithm_id, version_id,
+        )
+        if artifact_identity is not None:
+            artifact_sha, _artifact_size = artifact_identity
+            if artifact_sha == digest:
+                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                        "detail": f"与项目 {project_id} 的训练产物身份相同"}
+            continue
+        external = bool(
+            version.get("pretrained_eligible")
+            or str(version.get("model_origin") or "") == "external_import"
+            or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
+        )
+        if external:
+            if pretrained and pretrained != digest:
+                continue
+            sizes = []
+            for weight in version.get("external_weights") or []:
+                if not isinstance(weight, Mapping):
+                    continue
+                try:
+                    size = int(weight.get("file_size") or weight.get("size_bytes") or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                if size > 0:
+                    sizes.append(size)
+            if sizes and all(size != int(size_bytes) for size in sizes):
+                continue
+            if not sizes and not weight_digests and not weight_unknown:
+                # A synced/failed external record with no local weight claim is
+                # not an unknown local training artifact.
+                continue
+            if weight_unknown or not sizes:
+                unproven.append({
+                    "project_id": project_id, "algorithm_id": algorithm_id,
+                    "algorithm_name": str(algorithm.get("name") or ""),
+                    "version_id": version_id, "version_name": str(version.get("version_name") or ""),
+                    "model_name": str(version.get("model_name") or ""),
+                    "reason": "新畅联权重身份缺少可信摘要",
+                })
+            continue
+        if _version_terminal_without_model(version):
+            # A failed/cancelled version without any produced file is not an
+            # unknown training artifact and must not block unrelated uploads.
+            continue
+        if not stored and not str(version.get("job_id") or "").strip():
+            # No path, no training job and no external identity: this is a
+            # placeholder/import record, not a produced local checkpoint.
+            continue
         if _version_size_may_match(version, size_bytes):
-            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
-                    "detail": f"项目 {project_id} 的历史训练产物缺少可核对的持久化摘要"}
+            unproven.append({
+                "project_id": project_id, "algorithm_id": algorithm_id,
+                "algorithm_name": str(algorithm.get("name") or ""),
+                "version_id": version_id, "version_name": str(version.get("version_name") or ""),
+                "model_name": str(version.get("model_name") or ""),
+                "reason": "历史训练产物缺少可核对的持久化摘要",
+            })
+    if unproven:
+        first = unproven[0]
+        return {
+            "eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+            "detail": (
+                f"项目 {first['project_id']} / 算法 {first['algorithm_name'] or first['algorithm_id']} / "
+                f"版本 {first['version_name'] or first['version_id']}：{first['reason']}"
+            ),
+            "unproven_versions": unproven[:20],
+        }
     if artifact_conflict:
         return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
                 "detail": artifact_conflict}
@@ -845,6 +1015,80 @@ def public_mother_model_eligibility(
                     "detail": "同一权重已登记为其他算法的专属 PT"}
     return {"eligible": True, "code": "", "detail": "",
             "checked_projects": projects, "checked_versions": versions, "hashed_artifacts": hashed}
+
+
+def backfill_version_artifact_digest(
+    data_dir: Path, *, project_id: str, algorithm_id: str, version_id: str,
+) -> dict:
+    """Persist an existing version's real artifact digest/size idempotently.
+
+    Evidence priority: the registered original ModelArtifact identity, then a
+    real stored/pretrained file. No discovery, upload, probe or public promotion
+    happens here; after backfill the caller must re-run eligibility.
+    """
+    for value in (project_id, algorithm_id, version_id):
+        if not value or Path(value).name != value or ".." in value:
+            raise MotherModelDiscoveryError(422, "项目、算法或版本编号无效")
+    from .algorithm_repository import open_algorithm_repository
+
+    algorithms_path = Path(data_dir) / "projects" / project_id / "algorithms.json"
+    repository = open_algorithm_repository(algorithms_path)
+    algorithm = repository.read_one(algorithm_id)
+    if not algorithm:
+        raise MotherModelDiscoveryError(404, "算法不存在")
+    version = next((row for row in algorithm.get("versions") or []
+                    if str(row.get("id") or "") == version_id), None)
+    if not isinstance(version, Mapping):
+        raise MotherModelDiscoveryError(404, "算法版本不存在")
+    existing_sha = _normalized_sha(version.get("sha256") or version.get("model_sha256"))
+    try:
+        existing_size = int(version.get("size_bytes") or 0)
+    except (TypeError, ValueError):
+        existing_size = 0
+    if existing_sha and existing_size > 0:
+        return {"ok": True, "changed": False, "project_id": project_id,
+                "algorithm_id": algorithm_id, "version_id": version_id,
+                "sha256": existing_sha, "size_bytes": existing_size}
+
+    artifact_repository = None
+    try:
+        if (Path(data_dir) / "model_artifacts" / "artifacts.sqlite3").is_file():
+            from .model_artifacts import ModelArtifactRepository
+            artifact_repository = ModelArtifactRepository(data_dir, read_only=True)
+    except Exception:
+        artifact_repository = None
+    identity = _version_original_artifact_identity(
+        artifact_repository, project_id, algorithm_id, version_id,
+    )
+    sha256, size_bytes = identity if identity is not None else ("", 0)
+    if not sha256:
+        for field in ("stored_path", "pretrained_model_path", "best_path", "last_path"):
+            raw = str(version.get(field) or "").strip()
+            if not raw:
+                continue
+            candidate = Path(raw)
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            try:
+                sha256 = _checkpoint_sha256(candidate)
+                size_bytes = candidate.stat().st_size
+            except OSError:
+                continue
+            break
+    if not sha256 or size_bytes <= 0:
+        raise MotherModelDiscoveryError(
+            409, "该版本没有可核对的原生产物文件或 ModelArtifact 摘要，无法补齐",
+        )
+    patched = repository.patch_version(algorithm_id, version_id, {
+        "sha256": sha256,
+        "model_sha256": sha256,
+        "size_bytes": int(size_bytes),
+        "size_mb": round(int(size_bytes) / (1024 * 1024), 6),
+    }, now=datetime.now(timezone.utc).isoformat())
+    return {"ok": True, "changed": True, "project_id": project_id,
+            "algorithm_id": algorithm_id, "version_id": version_id,
+            "sha256": sha256, "size_bytes": int(size_bytes),
+            "version": patched}
 
 
 def public_mother_model_selection(data_dir: Path, asset_id: str) -> dict | None:
