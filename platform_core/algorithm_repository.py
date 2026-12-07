@@ -206,7 +206,13 @@ class AlgorithmRepository(Protocol):
     ) -> dict: ...
 
     def patch_version(
-        self, algorithm_id: str, version_id: str, patch: Mapping[str, Any], *, now: str
+        self,
+        algorithm_id: str,
+        version_id: str,
+        patch: Mapping[str, Any],
+        *,
+        now: str,
+        expected: Mapping[str, Any] | None = None,
     ) -> dict: ...
 
     def rollback_version(
@@ -519,9 +525,12 @@ class SqliteAlgorithmRepository:
         )
 
     def patch_version(
-        self, algorithm_id: str, version_id: str, patch: Mapping[str, Any], *, now: str
+        self, algorithm_id: str, version_id: str, patch: Mapping[str, Any], *, now: str,
+        expected: Mapping[str, Any] | None = None,
     ) -> dict:
-        return self.store.patch_version(algorithm_id, version_id, patch, now=now)
+        return self.store.patch_version(
+            algorithm_id, version_id, patch, now=now, expected=expected,
+        )
 
     def rollback_version(
         self,

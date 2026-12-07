@@ -1291,7 +1291,12 @@ def backfill_version_artifact_digest(
                 "pretrained_size_bytes": int(size_bytes),
                 "pretrained_model_path": str(candidate_resolved),
                 "external_weights": weights,
-            }, now=datetime.now(timezone.utc).isoformat())
+            }, now=datetime.now(timezone.utc).isoformat(), expected={
+                field: version.get(field) for field in (
+                    "pretrained_sha256", "pretrained_size_bytes", "pretrained_model_path",
+                    "external_weights", "pretrained_source_weight_id",
+                )
+            })
             return {"ok": True, "changed": True, "identity_kind": "external_weight",
                     "project_id": project_id, "algorithm_id": algorithm_id,
                     "version_id": version_id, "weight_id": str(weight.get("weight_id") or ""),
@@ -1369,7 +1374,12 @@ def backfill_version_artifact_digest(
             "model_sha256": sha256,
             "size_bytes": int(size_bytes),
             "size_mb": round(int(size_bytes) / (1024 * 1024), 6),
-        }, now=datetime.now(timezone.utc).isoformat())
+        }, now=datetime.now(timezone.utc).isoformat(), expected={
+            field: version.get(field) for field in (
+                "sha256", "model_sha256", "size_bytes", "stored_path",
+                "pretrained_sha256", "pretrained_size_bytes", "pretrained_model_path",
+            )
+        })
         return {"ok": True, "changed": True, "identity_kind": identity_kind,
                 "project_id": project_id, "algorithm_id": algorithm_id,
                 "version_id": version_id, "sha256": sha256,

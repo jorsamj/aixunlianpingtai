@@ -148,6 +148,18 @@ export function installTrainingCreateHydrationRuntime({
       stage('resources',{status:'ready',cacheHit:true,error:''});
       return state.targets || [];
     }
+    // The project-wide public mother catalog is algorithm-independent. If it is
+    // already hydrated (or in flight) for the same project, an algorithm open
+    // must reuse it instead of issuing a second request; the authoritative base
+    // resolution still decides whether that algorithm may use a mother model.
+    if (!force && requestedAlgorithm && commonLoadedAt > 0 && commonAlgorithmId === ''
+        && trainingOptionsHydrated(state.targets)) {
+      stage('resources',{status:'ready',cacheHit:true,error:''});
+      return state.targets || [];
+    }
+    if (requestedAlgorithm && optionsInflight?.algorithmId === '') {
+      return optionsInflight.promise;
+    }
     if (optionsInflight?.contextKey === contextKey) return optionsInflight.promise;
 
     const started=clockNow();stage('resources',{status:'loading',error:'',cacheHit:false,url:'/api/training_options',requestCount:Number(state.trainingCreationLoading?.resources?.requestCount||0)+1});

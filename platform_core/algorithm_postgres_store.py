@@ -2243,7 +2243,8 @@ class PostgresAlgorithmRepository:
         return value
 
     def patch_version(
-        self, algorithm_id: str, version_id: str, patch: Mapping[str, Any], *, now: str
+        self, algorithm_id: str, version_id: str, patch: Mapping[str, Any], *, now: str,
+        expected: Mapping[str, Any] | None = None,
     ) -> dict:
         self.ensure_ready()
         algorithm_id = str(algorithm_id)
@@ -2298,6 +2299,13 @@ class PostgresAlgorithmRepository:
             row = dict(raw)
             before_record = _PROJECTION._version_from_row(row)
             value = _PROJECTION._version_from_row(row)
+            if expected and any(
+                value.get(field) != wanted for field, wanted in expected.items()
+            ):
+                raise PlatformError(
+                    "ALGORITHM_VERSION_CONFLICT", "版本已发生变化",
+                    version_id, "请重新读取版本后重试。", 409,
+                )
             value.update(dict(patch))
             value["updated_at"] = now
             self._update_version(

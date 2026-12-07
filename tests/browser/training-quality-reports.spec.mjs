@@ -356,6 +356,15 @@ test('versioned training locks the latest version and projects the current rando
         : item),
     }});
   });
+  await page.route(`**/algorithms/${algorithm.id}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithm.id, external: false,
+      creation_base: {allowed: true, version_id: latestVersion.id,
+        version_name: latestVersion.version_name, file_name: latestVersion.model_name,
+        path: latestVersion.stored_path, size_bytes: 2048,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: latestVersion.id, version_name: latestVersion.version_name}},
+  }));
   await routeReadyTrainingRuntime(page);
   await page.route(`**/api/v54/projects/${project.id}/algorithms/${algorithm.id}/iteration-base?framework=ultralytics`, async route => {
     await new Promise(resolve => setTimeout(resolve, 1200));
@@ -392,7 +401,7 @@ test('versioned training locks the latest version and projects the current rando
   await expect(dialog.locator('#trainBaseModeLabelV3')).toContainText('继承当前有效模型版本');
   const motherModel = dialog.locator('#tr429MotherModel');
   await expect(motherModel).toBeDisabled();
-  await expect(motherModel).toHaveText('从当前有效算法版本的 best.pt 继续训练');
+  await expect(motherModel).toContainText('latest-best.pt');
   await expect(motherModel).toHaveValue('');
   expect(await motherModel.evaluate(select => select.selectedIndex)).toBe(0);
   // The historical draft can still carry its original pretrained name. A
@@ -401,7 +410,7 @@ test('versioned training locks the latest version and projects the current rando
     window.TrainingDraftRuntime.update({config: {model: 'yolo11n.pt'}});
     window.applyTrainingCreationResources();
   });
-  await expect(motherModel).toHaveText('从当前有效算法版本的 best.pt 继续训练');
+  await expect(motherModel).toContainText('latest-best.pt');
   await expect(motherModel).toHaveValue('');
   expect(await motherModel.evaluate(select => select.selectedIndex)).toBe(0);
   await dialog.locator('button[data-training-step="2"]').click();

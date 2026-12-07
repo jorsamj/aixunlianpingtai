@@ -10,9 +10,11 @@
 - **资格证据**：历史版本逐权重、逐产物独立判断。外部权重每条单独核对可信 SHA / 本地已核验精确字节数；任一权重缺证据即 pending，不被其他权重的 SHA 或大小掩盖；版本级 `pretrained_sha256` 不再自动复制到多个权重。persisted/ModelArtifact 不匹配也不会跳过同版本未知权重。真实文件大小不同、original ModelArtifact、失败/取消任务回执均按证据单元处理。
 - **摘要补齐**：本地只认 official `stored_path`（且必须位于该算法或该训练任务目录）或 original ModelArtifact；外部只认绑定到具体 `weight_id` 的 `pretrained_model_path`/`local_path`，只补 pretrained 与对应权重 `local_sha256/local_verified_size`，不写本地训练字段。不猜 best/last/继承基座；已有可信摘要不覆盖；稳定文件快照 + 版本锁 + 版本再读一致性检查。
 - **状态分离**：上传、安全校验、架构兼容、公共来源、节点可用性仍独立；pending 资产可保存但训练/安装禁用；已有资产通过 `public-eligibility?backfill=` 逐资产恢复，不重复上传、不批量置真。重新核验传递 `algorithm_scope`，在同一 SHA 身份锁内重读资产、重算资格并检查撤销标记，专属/冲突/撤销资产不能恢复公共资格。
-- **正式基座一致性**：`resolve_training_base.creation_base` 精确绑定 `version_id` 的版本行文件、大小、来源和安全状态；Legacy 优先使用正式字段，不再由旧缓存路径/大小覆盖。请求绑定项目、算法、页面根节点和请求代次，快速关闭重开/切换项目的迟到响应被拒绝。hydration 的 project+algorithm 请求、preflight 合并键和迟到响应防护补齐。
+- **摘要补齐并发**：`algorithm_sql_store` 与 `algorithm_postgres_store` 的 `patch_version` 支持 `expected` 快照，在 SQLite `BEGIN IMMEDIATE` / PostgreSQL 写事务内比较后再更新；版本在补齐期间变化返回 `ALGORITHM_VERSION_CONFLICT`，旧摘要不能覆盖新版本。补齐仍使用稳定文件快照和版本锁作为第一道防护。
 
-**验证**：母模型/注册/UAT/base 定向 89 passed；母模型 58 passed；hydration 15 passed；Legacy base mapping 3 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+- **FIX-04 正式基座**：`resolve_training_base.creation_base` 精确绑定实际 `version_id` 的文件/大小/来源/安全状态；Legacy 优先使用正式字段并以加载中/失败阻断，迟到响应按项目、算法、页面根节点和请求代次拒绝；hydration 的 prewarm 合并键包含算法，项目级迟到响应不能覆盖算法级结果。
+
+**验证**：母模型/注册/UAT/base 定向 90 passed；母模型 58 passed；hydration 15 passed；Legacy base mapping 3 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

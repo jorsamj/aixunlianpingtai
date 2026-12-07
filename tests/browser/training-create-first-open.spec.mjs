@@ -267,6 +267,15 @@ test('training dialog shows canonical inherited labels horizontally without hist
     status: 200, contentType: 'application/json',
     body: JSON.stringify({recommended: 'cpu', options: [{id: 'cpu', label: 'CPU', available: true}]}),
   }));
+  await page.route(`**/algorithms/${algorithmId}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithmId, external: false,
+      creation_base: {allowed: true, version_id: 'merged-label-version',
+        version_name: '20260928180000', file_name: 'merged-label-best.pt',
+        path: '/controlled/merged-label-best.pt', size_bytes: 4096,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: 'merged-label-version', version_name: '20260928180000'}},
+  }));
   await page.route('**/api/v62/projects/*/training-labels/inherited**', route => route.fulfill({
     status: 200,
     contentType: 'application/json',
@@ -535,6 +544,15 @@ test('frozen feedback candidates stay aligned with training submit provenance', 
     }] : [];
     await route.fulfill({response, json: snapshot});
   });
+  await page.route(`**/algorithms/${algorithmId}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithmId, external: false,
+      creation_base: {allowed: true, version_id: 'feedback-version',
+        version_name: '20260919120000', file_name: 'feedback-best.pt',
+        path: '/controlled/feedback-best.pt', size_bytes: 8192,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: 'feedback-version', version_name: '20260919120000'}},
+  }));
   await page.route('**/api/projects/*/jobs*', async route => {
     if (new URL(route.request().url()).pathname !== `/api/projects/${project.id}/jobs`)
       return route.continue();
@@ -725,6 +743,15 @@ test('verified fixed benchmark stays aligned from backend availability to traini
   const catalog = await catalogResponse.json();
   seedBenchmarkVersion(Array.isArray(catalog) ? catalog : catalog.items);
   await page.route(url => url.pathname === catalogPath, route => route.fulfill({json:catalog}));
+  await page.route(`**/algorithms/${algorithmId}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithmId, external: false,
+      creation_base: {allowed: true, version_id: 'benchmark-version',
+        version_name: '20260919150000', file_name: 'benchmark-best.pt',
+        path: '/controlled/benchmark-best.pt', size_bytes: 12288,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: 'benchmark-version', version_name: '20260919150000'}},
+  }));
   await page.route('**/api/training_options**', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({targets:[{id:'benchmark-training-target',name:'Benchmark Training',type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Ultralytics Detect',base_model:'yolo11n.pt',default_epochs:20,default_imgsz:640,default_batch:4}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]})}));
   await page.route('**/api/system/recommendation', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({device:'cpu',batch:4,workers:0})}));
   await page.route('**/api/v62/training-devices', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({recommended:'cpu',options:[{id:'cpu',label:'CPU',available:true}]})}));

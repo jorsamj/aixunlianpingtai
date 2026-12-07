@@ -251,3 +251,29 @@ def test_creation_uses_the_admission_through_the_asset_resolver():
             project_id="p", payload=Payload("v1"), dependencies=dependencies,
         )
     assert code(error) == "TRAINING_BASE_NOT_CURRENT"
+
+
+def test_patch_version_rejects_a_stale_expected_identity_snapshot(tmp_path):
+    from platform_core.algorithms import save_algorithms
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.errors import PlatformError
+
+    path = tmp_path / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [{
+        "id": "a", "name": "A", "source_type": "LOCAL",
+        "versions": [{"id": "v1", "sha256": "", "size_bytes": 0, "stored_path": "/old.pt"}],
+    }])
+    repo = open_algorithm_repository(path)
+    stale = next(row for row in repo.read_one("a")["versions"] if row["id"] == "v1")
+    repo.patch_version("a", "v1", {"sha256": "b" * 64, "size_bytes": 99},
+                       now="2026-12-07T00:00:00+00:00")
+    with pytest.raises(PlatformError) as conflict:
+        repo.patch_version("a", "v1", {"sha256": "a" * 64, "size_bytes": 100},
+                           now="2026-12-07T00:00:01+00:00",
+                           expected={"sha256": stale.get("sha256"),
+                                     "size_bytes": stale.get("size_bytes")})
+    assert conflict.value.code == "ALGORITHM_VERSION_CONFLICT"
+    current = next(row for row in repo.read_one("a")["versions"] if row["id"] == "v1")
+    assert current["sha256"] == "b" * 64
+    assert current["size_bytes"] == 99
