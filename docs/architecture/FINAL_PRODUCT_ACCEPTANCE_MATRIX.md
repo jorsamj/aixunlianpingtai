@@ -3,6 +3,31 @@
 > 分支 `feature/external-algorithm-publishing`，PR #18（Open Draft），VERSION `42.24.592`。
 > 本表只记录真实实现、真实定向测试与真实 CI 状态；未取得现场/UAT 证据的一律标注 `UAT_NOT_VERIFIED`。
 
+## 最新候选状态（2026-12-07 · FINAL-HANDOVER）
+
+> 本节是当前权威状态。下方 CLOSE / RC 等批次记录保留为历史事实；其中的 `NOT_EXECUTED`、`CI_PENDING`、`BLOCKED` 只代表当时状态，已被本节取代的会逐条注明。
+
+- **分支 / PR**：`feature/external-algorithm-publishing`，PR #18 Open Draft（未合并、未创建 Release/Tag、未部署）。
+- **起始精确 SHA**：`5055de1d04fb675ac3c0bb05708248e69c90065e`，Tree `e9ac67bc3d712de6271f7c903314eafcb6dc001a`，VERSION.txt `42.24.592`。
+- **该 SHA 完整 CI**：80 项检查 / 78 SUCCESS / 2 SKIPPED（未显式触发的 `u3-scale-postgres`）/ 0 FAILURE / 0 IN_PROGRESS / 0 QUEUED；独立评测 contracts 通过。
+- **ZIP 两项正式规模验收**（Run `47735471759`，SHA `5055de1d`，两项均 SUCCESS，同一 workflow 的两个独立 job）：
+  - `genuine-10k-processing`（Job `146354376205`，Artifact `16023359159`）：HTTP 上传通道；ZIP 9,250,176 B（8.822 MiB）；10000 图 / 10000 素材 / 10000 标注 / 10000 框；服务端 41.85 s；238.854 图/秒；峰值 RSS 243.305 MB；进度查询 P95 4.787 ms；SQLite 锁冲突 0；Multipart 断点恢复通过；最终进度 100%；无缺失、无跳过、无无效框。**这是小字节量 HTTP 口径，不是 1GB 性能。**
+  - `representative-server-zip`（Job `146354376428`，Artifact `16024295051`）：1,301,564,259 B（1241.27 MiB，相对 1024 MiB +21.22%）；10000 图，实际 512×384、JPEG q85；10000 素材 / 10000 标注；生成 82.82 s；导入 189.33 s；52.82 图/秒；解压 104.76 s；发布 0.09 s；扫描 71.46 s；终态 `SUCCEEDED`；Runner Linux / Python 3.12.16 / 4 核。
+  - 两种口径不可互相替代，也不得外推真实生产网络、A800、OSS/NAS 性能。
+- **本轮收口范围**（仅质量收口；无业务功能、无架构、无 Scheduler/TaskRepository/Supervisor/Node Agent 安全核心改动）：
+  - RSS 单位修正：Linux `ru_maxrss` 为 KiB（÷1024 一次），macOS 为 bytes（÷1024 两次）；口径明确为“当前 Python 进程生命周期峰值 RSS”，不是 Runner 合计、也不是子进程合计。
+  - 代表性 harness 失败日志有界化：只输出任务状态、错误码/摘要、阶段、已处理/总成员与字节、当前文件、检查点大小与最多 5 条样例；完整证据写入独立 artifact（`zip-representative-10k-evidence.json`），不再灌入日志/模型上下文。
+  - 批量检查点安全恢复：新增“已有持久化记录 + 未持久化但已写入文件”的混合恢复定向用例；其余崩溃窗口、SHA/CRC 不符、发布前后恢复、取消与租约失效不发布沿用既有用例。
+  - 正确性证据加强：新增有界校验（正式成员身份、内容 SHA、正式标签、框数量与坐标、错误类别映射）；整集用聚合查询，抽样 12 个成员逐项比对生成字节。
+- **VERSION / 保护文档**：VERSION.txt `42.24.592` 不变；四份受保护未跟踪文档 SHA256 全部匹配且仍未跟踪。
+- **候选最终 SHA**：本轮收口提交推送后以远端分支 HEAD 为准（`git rev-parse HEAD`）；本记录不预填尚未产生的提交号。
+
+### 三种验收结论（不得混写）
+
+1. **软件已实现且有隔离/CI 证据**：需求 1、2、3、4、5（软件侧）、6（软件侧）、7（软件诊断与安全准入）、9、10、11、12、13（合同与自动档位）、14、15、17、18（软件侧）、19（代表性规模）、20（可信度机制）。证据入口见逐项矩阵与 CI 记录。
+2. **软件已实现、真实现场尚未验证（`UAT_NOT_VERIFIED` / `HARDWARE_PENDING`）**：外部平台真实同步与 PT 基座（5/6）、PT 沙箱真实执行（7）、真实 GPU/多节点/多存储协同（13/16）、新增服务节点现场接入（18）、真实浏览器 1GB/10k 上传与生产存储性能（19）、真实训练产物与 mAP 可信度（20）、真实推理/转换/板端验收。
+3. **尚未完成或尚未核实**：第 8 项上传待确认按钮（无可复现证据）、Legacy 低频边缘操作与旧对话框逐项等价、真实模型推理/转换/板端判定、A800 部署（未获授权）。CI 绿色不自动等于第 2 类通过，产品行为也不以 CI 代替。
+
 ## 状态口径
 
 - **软件完成**：代码已落地 + 本地定向测试通过（`LOCALLY_VERIFIED`），CI 结果单列。
@@ -27,11 +52,11 @@
 | 12 | 从正式已验证 PT 继承训练标签 | 后端 `resolve_training_label_contract` 既有；前端继承标签/顺序/冲突展示（FP-02b） | `native-training.spec.ts`、`test_training_label_contract.py` | 软件完成 |
 | 13 | 性能优先在领取/启动前分配；手动不得叠加自动档 | 既有 `training_metrics.plan_host_training_resources` + 客户端档位归一；固定测试 | `test_local_auto_resource_admission.py` 19 passed、`training-defaults.spec.ts` 3/3 | 软件完成；真实多 GPU 调度 `UAT_NOT_VERIFIED` |
 | 14 | 继承上一模型可验证精度与参数 | 后端契约既有；前端参数来源（预设/继承/用户/Worker/未取得） | `native-training.spec.ts` | 软件完成（权重 dtype 仍显示“未取得”） |
-| 15 | 快速/完整/复杂平台预设 | 正式配置 Owner + 管理员读写接口 + Vue 训练策略页 + 创建消费/冻结（CLOSE-03） | `test_training_preset_config.py` 20、`test_training_presets_api.py` 4、browser 3、defaults 5 | 软件完成（管理员可配置；head CI_PENDING） |
+| 15 | 快速/完整/复杂平台预设 | 正式配置 Owner + 管理员读写接口 + Vue 训练策略页 + 创建消费/冻结（CLOSE-03） | `test_training_preset_config.py` 20、`test_training_presets_api.py` 4、browser 3、defaults 5 | 软件完成（管理员可配置）；`5055de1d` 完整 CI 已覆盖（CI_PASS，见“最新候选状态”） |
 | 16 | 多训练服务器、多 OSS/NAS 协同 | 既有 Scheduler/Worker/Agent/存储 Provider；本轮未改 | `test_gpu_node_scoped_reservations.py`、`test_central_scheduler_api.py`、`test_storage_sources.py`、`test_service_node_api.py`（24 passed） | 软件契约有定向覆盖；真实多节点/存储 `UAT_NOT_VERIFIED` |
 | 17 | 平台对接页面杂乱需精简 | 四业务区（对接概览与连接 / 同步设置 / 发布配置 / 高级诊断）、同步历史、交互日志、发布对账（FP-07a～e）；自动同步/发布开关按规范保留 Legacy | `native-platform-integration.spec.ts`（四区顺序、日志不泄露请求体、对账总数） | 软件完成（开关迁移待授权；Legacy 等价性 `尚未核实`） |
 | 18 | 新增服务节点后无法连接 | 节点 `agent_url` 新增/编辑/展示 + 基于真实 `node_agent.py` 参数的注册指引（FP-03a/b） | `native-service-nodes.spec.ts`、`service-nodes.spec.ts` | 软件完成；真实节点接入 `UAT_NOT_VERIFIED` |
-| 19 | 约 1GB/1 万张 ZIP 导入超两小时 | 阶段耗时写入 `import-timings.json`（FP-06a）；优化待真实耗时定位 | `test_server_zip_import_worker.py` 6/6 | 部分完成（诊断已具备，性能目标 `UAT_NOT_VERIFIED`） |
+| 19 | 约 1GB/1 万张 ZIP 导入超两小时 | 阶段耗时 `import-timings.json`（FP-06a）；解压/扫描心跳改走 `WorkerContext` + 批量检查点（`88858645`）；代表性 harness 跨分辨率/质量校准（`5055de1d`） | **代表性规模 CI_PASS**：Run `47735471759` 两 job（HTTP 10k 41.85 s / 1.21 GiB server-ZIP 189.33 s，见“最新候选状态”）；`test_server_zip_import_worker.py` 6/6 | 软件完成 + 代表性规模 CI 验收通过；**真实浏览器 1GB 上传、生产网络/OSS/NAS 与 A800 性能 `UAT_NOT_VERIFIED`** |
 | 20 | 1 万张第 16 轮 mAP50 99.6% 可信度 | 报告“指标可信度提示”（真实样本数/独立 Test/重复调整/核对清单）+ 既有 Val/最佳/独立 Test 分栏 | `training-report-credibility.spec.ts`、`native-training-report.spec.ts` | 软件完成；现场训练产物缺失，根因 `UAT_NOT_VERIFIED` |
 
 ## CI 记录（按准确 SHA）
@@ -60,11 +85,15 @@
 |---|---|---|
 | 5/6 外部平台真实同步与 PT 基座 | 一次真实同步的 operation_id、同步回执、目标版本 PT 的 sha256 与 `pretrained_security_status=VERIFIED`、以其为基座的训练任务 payload | `UAT_NOT_VERIFIED` |
 | 7 PT 沙箱执行 | 目标环境 `bwrap` 可用性输出、真实 PT 校验回执（成功或 `SANDBOX_UNAVAILABLE` 原文） | `UAT_NOT_VERIFIED` |
-| 16 多节点 / 多 OSS/NAS | 两节点心跳与有效能力、两个存储 Provider 的健康状态、跨节点任务领取与缓存命中记录、任务结束后的资源释放记录 | `UAT_NOT_VERIFIED` |
-| 19 1GB/10k ZIP | 代表性 ZIP 的 `import-timings.json`（resolve/extract/publish/scan/total）、优化前后对照、正确性（成员数/SHA/GT） | `UAT_NOT_VERIFIED` |
+| 16 多节点 / 多 OSS/NAS / Agent / 母模型分发 | 两节点心跳与有效能力、两个存储 Provider 健康状态、跨节点任务领取与缓存命中、任务结束后的资源释放；Agent 实际安装/认证/心跳/资源上报；母模型在目标节点分发与校验回执 | `UAT_NOT_VERIFIED` |
+| 19 1GB/10k ZIP（真实浏览器口径） | 代表性规模已由 Run `47735471759` 的 `representative-server-zip` 取证；仍缺**真实浏览器上传**同一约 1GB 归档的端到端证据（真实网络、生产 OSS/NAS、A800 环境） | 代表性 CI 已通过（见“最新候选状态”）；真实浏览器/生产存储 `UAT_NOT_VERIFIED` |
 | 20 mAP 99.6% | 该次训练的任务 ID、冻结 input-freeze（成员/SHA/来源组）、results.csv、Val 上限设置、继承模型 ancestry、独立 Test 报告 | `UAT_NOT_VERIFIED`（产物未提供） |
 | 8 上传待确认按钮 | 出现该按钮的页面路由与截图（含 SHA/视口/数据环境） | **尚未核实** |
 | 18 节点接入 | 真实节点 `agent_url` 配置、连接测试输出（网络/心跳/认证分项）与首次心跳时间 | `UAT_NOT_VERIFIED` |
+| 7/13 真实训练 | 正式继承训练任务 ID、基座 PT sha256 与身份、GPU 实际领取/预留/释放记录、epoch/耗时与报告 | `UAT_NOT_VERIFIED` / `HARDWARE_PENDING` |
+| 真实生产存储 | 真实 OSS/S3/NAS 的上传、扫描、导入、删除保护与物理回收（不在生产验证删除） | `UAT_NOT_VERIFIED` |
+| 真实推理/转换/板端 | 真实 PT 推理、ONNX/RKNN/BModel 转换数值与检测一致性、板端运行证据 | `HARDWARE_PENDING` / `NOT_VERIFIED` |
+| 低频 Legacy 等价 | 算法库旧版低频边缘操作、旧交付对话框与 Vue 的逐项业务/视觉等价 | **尚未核实** |
 
 ## 本地最终验证（HEAD `397ed6c4`）
 
@@ -106,7 +135,7 @@
 | 完整新畅联交付工作台（发布规则/交付状态全量） | **Vue 已覆盖正式流程**：算法/版本选择、交付状态（身份/传输就绪）、产物质量与硬件事实、发布与失败重试、待核验恢复；旧版 `external-algorithm-publish.js` 交付对话框提供同一发布/刷新/权重清单能力，并支持挂载 Vue presenter | `ExternalPublish.vue`、`external-algorithm-publish.js` | 未发现已核实的缺失能力；旧对话框为兼容入口，差异 **尚未核实**，不写成已等价 |
 | 算法库旧版完整管理（回滚/归档/异常治理全量） | 算法库/版本/转换/回滚主路径已原生 | `ExternalPublish.vue`、`ConversionDetail.vue` 的旧版链接 | 逐项核对旧版差异，仅迁移确有缺口的能力 |
 
-以上五项均为**兼容入口保留、业务未迁移**，不是“已等价”；第 8 项与 1GB 负载仍见 UAT 清单。
+以上五项不能用同一结论概括：训练溯源与完整 ZIP 工作台为**已原生入口、共用同一 runtime**（旧链接仅为兼容）；存储导入为**已迁移**（旧入口为兼容链接）；新畅联交付工作台的 Vue 正式流程已覆盖、与旧对话框的逐项差异**尚未核实**；算法库旧版低频边缘操作**尚未核实**。均不写成“已等价”。第 8 项与真实 1GB/10k 浏览器负载仍见 UAT 清单。
 
 ## FINAL-CLOSE-RC 批次（2026-12-06 第三段）
 
@@ -117,13 +146,22 @@
 | RC-01C SEL Test 冻结 | Test union 带池成员按新合同 422；同时用内部冻结写入旧式引用，创建仍 400 `TRAINING_NEGATIVE_POOL_EVAL_CONFLICT` | SEL02b 1 passed | 软件完成 |
 | RC-01D 母模型模板合同 | 断言改为“原默认值保持 + 新增字段合法 + 真实 revision + 资源档位”，不删除母模型安全/HTTP 受理断言 | mother-model UAT 1 passed | 软件完成 |
 | RC-02 训练模板/基座 | 定向复核持久化、权限、Revision、首次/迭代、创建消费、自动档位、参数来源与基座身份；未发现新缺口 | preset owner/API/base/split 42 passed；浏览器 defaults 5、presets 3 | 软件完成（无新代码） |
-| RC-03 代表性 ZIP | harness 就绪；本环境无 CI 触发通道 | 未执行 | **BLOCKED**：无 workflow-dispatch 工具、禁止空提交/打 Tag；需授权环境执行 `RUN_ZIP_IMPORT_SCALE=1 …` |
+| RC-03 代表性 ZIP | harness 就绪；本环境无 CI 触发通道 | 未执行 | **历史 BLOCKED**（当时无 workflow-dispatch 工具、禁止空提交/打 Tag）。**已被 `5055de1d` 的 Run `47735471759` 取代**：两项正式规模 job 均 SUCCESS，见“最新候选状态”。 |
 | RC-04 Vue 等价性 | 操作级核验：回退、删除+清理重试、退役诊断、训练暂停/恢复/取消、AI 取消、清洗、存储导入、平台开关均已原生 | 源码入口核对（见保留台账） | 未发现真实缺口；低频边缘操作 `尚未核实` |
 | RC-05 视觉 | 复用 8 张 1440×900 截图；未新增（无新页面/无新布局风险） | 现有浏览器用例 | 第 8 项仍 `尚未核实` |
 
+## 候选交接（2026-12-07）
+
+- **候选 SHA**：起始 `5055de1d04fb675ac3c0bb05708248e69c90065e`；本轮收口提交推送后的远端 HEAD 为最终候选（见分支 `git rev-parse HEAD`，不预填未产生的 SHA）。
+- **VERSION / PR**：`42.24.592`，PR #18 Open Draft；未合并、未建 Release/Tag、未部署。
+- **CI**：起始 SHA 的完整 CI 为 80 项 / 78 SUCCESS / 2 SKIPPED / 0 FAILURE；本轮推送后以准确 SHA 的 CI 为准，未完成时记 `CI_PENDING`。
+- **ZIP 结果**：HTTP 10k（Job `146354376205`，Artifact `16023359159`）与代表性 server-ZIP（Job `146354376428`，Artifact `16024295051`）见“最新候选状态”；两者口径不可互换。
+- **视觉证据索引**：`test-results/vue-catalog/` 随 frontend workflow artifact 上传的 8 张 1440×900 截图（平台对接四区、训练环境探测、选材已选复核、服务节点 Agent 地址、训练策略、存储导入、存储管理、训练创建基座与资源）。本轮无 UI 变更，未新增截图。
+- **配置与迁移注意事项**：本轮无数据库 Schema、API、任务状态机、调度/租约、存储或产品布局变更；无需迁移、无需新环境变量。ZIP 心跳走 `WorkerContext`（租约随心跳续期）与批量检查点（每 200 成员或 5 秒，最后一个成员强制持久化）已在 `88858645` 生效，恢复语义为“最多重解压最后一个批次”，对外合同不变。
+- **未验证事项**：真实 A800/4070/GPU 训练、PT 安全沙箱真实执行、新畅联真实同步与历史转换、Agent 现场接入、母模型节点分发、多 OSS/NAS、真实浏览器 1GB/10k、生产存储性能、真实推理/转换/板端、第 8 项复现场景、第 20 项 99.6% 产物、低频 Legacy 等价。
+
 ## 结论
 
-- 软件已完成：1、2、3、4、5、6、7、9、10、11、12、13、14、15、17、18、20（20 的现场根因仍待真实产物）。
-- 部分完成：19（诊断已具备，性能优化待真实耗时）。
-- 未核实：8（无可复现证据）、16（需真实多节点/存储）。
-- 所有真实硬件、生产存储、外部平台写入、真实 1GB/10k 性能与真实 PT 推理均保持 `UAT_NOT_VERIFIED`。
+- **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。
+- **已有实现、现场未验证**：5/6 真实同步与 PT 基座、7 真实 PT 沙箱、13 真实 GPU、16 多节点/多存储、18 真实节点接入、19 真实浏览器与生产存储、20 真实训练产物，均为 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`。
+- **尚未完成 / 尚未核实**：第 8 项（无可复现证据）、Legacy 低频边缘操作与旧交付对话框逐项等价、真实推理/转换/板端验收；A800 部署未获授权，不在本轮范围。

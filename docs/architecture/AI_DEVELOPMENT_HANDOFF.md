@@ -1,5 +1,25 @@
 # AI 开发接续入口
 
+## 2026-12-07 · FINAL-HANDOVER 候选收口（当前状态）
+
+**分支 / PR / VERSION**：`feature/external-algorithm-publishing`，PR #18 Open Draft，VERSION.txt `42.24.592`；未合并、未建 Release/Tag、未部署，A800 未获授权。
+
+**起始精确 SHA**：`5055de1d04fb675ac3c0bb05708248e69c90065e`（Tree `e9ac67bc3d712de6271f7c903314eafcb6dc001a`，工作区干净）。该 SHA 完整 CI：80 项 / 78 SUCCESS / 2 SKIPPED（未显式触发的 `u3-scale-postgres`）/ 0 FAILURE。本轮在此之上只做质量收口，功能与安全核心未改。
+
+**本轮实际修改（4 项）**
+- RSS 单位：`_peak_rss_mb` 拆出纯函数 `_rss_mb`，Linux/POSIX 按 KiB 除 1024 一次、macOS 按 bytes 除两次；报告新增 `peak_rss_scope=process_lifetime_max_rss`，明确不代表 Runner 或子进程合计。新增单位断言（256 MiB 两种平台等价）。
+- 失败日志有界化：代表性 harness 失败只输出状态、错误码/消息/摘要、阶段、已处理/总成员与字节、当前文件、检查点字节数、最多 5 条成员样例；完整 `result`+`checkpoint` 写入独立 `*-evidence.json`（CI artifact 一并上传），不再把数万条成员灌入日志。
+- 批量检查点恢复：新增 `test_unrecorded_member_from_an_unpersisted_batch_is_reextracted`，覆盖“检查点已保存部分记录 + 已写入但未记录的文件”混合恢复（只信任可校验记录、其余重解压、仍完整发布）。既有崩溃窗口/SHA/CRC/发布前后/取消/租约失效用例未改。
+- 正确性证据：代表性 harness 新增有界校验 `_verify_members`——整集聚合（成员数、object_key 口径、内容 SHA 唯一、非 fire 标签 0、fire 且 box_count=1、annotated 数、框总数、错误 label/class/坐标 0）+ 12 个确定性抽样成员逐项比对生成字节 SHA 与 0.4/0.6 框坐标。
+
+**本地定向验证（本轮）**：`tests/performance/test_zip_import_representative.py` = 3 passed / 1 skipped（无 `RUN_ZIP_IMPORT_SCALE` 时只跑单元断言）；`RUN_ZIP_IMPORT_SCALE=1 ZIP_IMPORT_IMAGES=6` 小规模 harness 通过（报告 2.3 KB，校验字段齐全，Windows 下 `peak_rss_mb=null` 属预期）；`tests/unit/storage/test_zip_import.py` = 122 passed / 1 skipped；`tests/integration/test_server_zip_import_worker.py` = 6 passed。本机未生成 10k 图或 1GB ZIP。
+
+**真实规模证据（起始 SHA，Run `47735471759`）**：`genuine-10k-processing`（HTTP 10k，Job `146354376205`，Artifact `16023359159`，41.85 s / 238.854 图秒）与 `representative-server-zip`（Job `146354376428`，Artifact `16024295051`，1241.27 MiB、189.33 s、52.82 图秒、终态 SUCCEEDED）两项 SUCCESS；口径不同，不可混用或外推生产/ A800 / OSS / NAS。
+
+**尚未验证（现场 UAT 清单，详见验收矩阵）**：A800/4070 真实训练与 PT 安全沙箱、新畅联真实同步/历史转换/PT 基座、Agent 现场安装认证心跳、母模型节点分发、多节点与多 OSS/NAS、真实浏览器 1GB/10k 上传、生产存储性能、真实推理/转换/板端、第 8 项上传待确认按钮复现、第 20 项 99.6% mAP 产物、低频 Legacy 等价。均保持 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`，不写成通过。
+
+**下一步**：仅候选冻结与现场 UAT，不继续扩充开发；若 CI 出现真实回归，只修本轮改动引发的问题。
+
 ## 2026-12-06 · FINAL-CLOSE 最终状态（分支 feature/external-algorithm-publishing）
 
 **远端/本地 HEAD**：`8c19bd2b`（工作区干净）。FINAL-CLOSE 提交链：`d76ff349` CLOSE-01 池准入、`7df8d42f` CLOSE-02 基座一致、`9a58dfb0` CLOSE-03 可配置训练策略、`5c093c93` CLOSE-04 扫描完整性、`d33dd8f3` CLOSE-05/06、`91e3d9e3` 存储导入迁移、`9f8a5450` CI 修复、以及 `206c0c97`/`b20b237f`/`a79080f9`/`a8d4bbcc`/`c2bfe94e`/`b3044be9`/`e08a7c29`/`44844670`/`8c19bd2b` 文档与低风险提交。VERSION.txt = `42.24.592`，PR #18 Open Draft，四份保护文档哈希匹配。
@@ -7,7 +27,7 @@
 **CI_PASS（精确 SHA）**：`89ae3a05` 的 frontend / External Algorithm Platform；`b3044be9` 的 ZIP Import Durable Runtime / Training Input Integrity；`9f8a5450` 的 External Algorithm Platform；`d33dd8f3` 的 ZIP Import Durable Runtime；更早 `83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1`、`0a2e5a3c`、`43536f8d`、`0e402495`、`fbba84be`（frontend）与 `402f7217`（三个后端工作流）。
 **CI_PENDING**：`b20b237f`、`a8d4bbcc`、`b3044be9`、`e08a7c29`、`8c19bd2b` 的 frontend run 因运行器分片长期排队未执行；不外推为通过。
 
-**边界**：CLOSE-04 代表性 1GB/10k `NOT_EXECUTED`（harness `tests/performance/test_zip_import_representative.py` 已就绪，需 CI/授权环境执行命令）；CLOSE-06 第 8 项仍 `尚未核实`（定向源码核查无法复现，需现场路由/截图）；真实外部平台/PT 沙箱/多节点存储/mAP 99.6% 产物 `UAT_NOT_VERIFIED`。CLOSE-05 已核实：训练溯源与 ZIP 工作台已原生，存储导入已迁移，交付对话框共享 Vue presenter，未发现已核实的缺失能力。
+**边界**：CLOSE-04 代表性 1GB/10k `NOT_EXECUTED`（历史；已被 2026-12-07 的 `5055de1d` 与 Run `47735471759` 取代）；CLOSE-06 第 8 项仍 `尚未核实`（定向源码核查无法复现，需现场路由/截图）；真实外部平台/PT 沙箱/多节点存储/mAP 99.6% 产物 `UAT_NOT_VERIFIED`。CLOSE-05 已核实：训练溯源与 ZIP 工作台已原生，存储导入已迁移，交付对话框共享 Vue presenter，未发现已核实的缺失能力。
 
 ## 2026-12-06 · FINAL-PRODUCT FP-01～FP-04 连续批次（分支 feature/external-algorithm-publishing）
 
@@ -15,7 +35,7 @@
 
 **最新 CI**：`d76ff349`～`d33dd8f3` 的新 run 尚未完成，记 **CI_PENDING**；不把排队写成通过。历史 CI_PASS：`83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1`、`0a2e5a3c`、`43536f8d`、`0e402495`、`fbba84be`（frontend）与 `402f7217`（三个后端工作流）。
 
-**FINAL-CLOSE 未完成/边界**：CLOSE-04 代表性 1GB/10k 负载 **NOT_EXECUTED**（AGENTS 禁止本机大批量生成，需 GitHub-hosted 或授权环境）；CLOSE-05 其余 Legacy 业务菜单（算法库/版本、转换交付、回退、归档）未逐项迁移；CLOSE-06 第 8 项仍 **尚未核实**（定向核查后无法复现，需现场路由与截图）。
+**FINAL-CLOSE 未完成/边界**：CLOSE-04 代表性 1GB/10k 负载 **NOT_EXECUTED**（历史状态；AGENTS 禁止本机大批量生成，已由 2026-12-07 的 Run `47735471759` 在 GitHub-hosted CI 执行通过）；CLOSE-05 其余 Legacy 业务菜单（算法库/版本、转换交付、回退、归档）未逐项迁移；CLOSE-06 第 8 项仍 **尚未核实**（定向核查后无法复现，需现场路由与截图）。
 
 **已落地（代码 + 本地定向验证）**
 - FP-01：Train-only 池成员贯穿固定 ZIP/fallback/内容去重/freeze/PREPARE；负样本资格统一到 `training_label_tasks.confirmed_negative_ids`（正式 GT + 任务级回执）；真实 create→freeze→TRAINING_PREPARE→YOLO 数据集用例证明公共池与算法池负样本只进 Train 且标签为空；选材 UI 支持公共池↔算法池切换、仅 Train 提示，Test/评测不出现池入口（浏览器断言）。
