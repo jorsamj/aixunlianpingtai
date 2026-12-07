@@ -1218,7 +1218,7 @@ class TaskRepository(InferenceResourceMethods):
     def deleted_task_identity(self, task_id):
         """Explicit audit lookup; never returned as a schedulable current Task."""
         with closing(self._connect()) as database:
-            row=database.execute('SELECT task_id,project_id,kind,payload_ref,attempt FROM task_tombstones WHERE task_id=?',
+            row=database.execute('SELECT task_id,project_id,kind,payload_ref,attempt,deleted_at FROM task_tombstones WHERE task_id=?',
                                  (str(task_id),)).fetchone()
         return dict(row) if row is not None else None
 

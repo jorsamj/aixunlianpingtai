@@ -518,28 +518,52 @@ export function installTrainingSubmitRuntime({
   let submissionButton = null;
   // UI request receipts only: the TaskRepository remains execution truth.
   const uncertainSubmissions = new Map();
-  const receiptKey = pid => `training-create-pending:${pid}`;
-  function pendingOutcome() {
+  const receiptKey = (pid, algorithmId = '') => `training-create-pending:${pid}${algorithmId ? `:${algorithmId}` : ''}`;
+  function currentDraftAlgorithmId() {
+    return String((getState?.() || {}).trainingDraft?.algorithmId || '').trim();
+  }
+  function pendingOutcome(algorithmId = currentDraftAlgorithmId()) {
     const pid=String(projectId?.()||'');
-    if(!uncertainSubmissions.has(pid)){
+    const aid=String(algorithmId||'').trim();
+    const memoryKey=`${pid}:${aid}`;
+    if(!aid){
+      for(const [key,value] of uncertainSubmissions){
+        if(key.startsWith(`${pid}:`)&&value?.taskId)return value;
+      }
+    }
+    if(!uncertainSubmissions.has(memoryKey)){
       let receipt=null;
       try{
-        const saved=JSON.parse(window.sessionStorage?.getItem(receiptKey(pid))||'null');
-        if(saved?.projectId===pid && isCanonicalTrainingTaskId(saved.taskId) && typeof saved.algorithmId==='string')receipt=saved;
+        for(const storageKey of [receiptKey(pid,aid), receiptKey(pid)]){
+          const saved=JSON.parse(window.sessionStorage?.getItem(storageKey)||'null');
+          if(saved?.projectId===pid && isCanonicalTrainingTaskId(saved.taskId)
+              && typeof saved.algorithmId==='string' && (!aid || saved.algorithmId===aid)){
+            receipt=saved;break;
+          }
+        }
       }catch(error){console.warn('training creation receipt unavailable',error);}
-      uncertainSubmissions.set(pid,receipt);
+      uncertainSubmissions.set(memoryKey,receipt);
     }
-    return uncertainSubmissions.get(pid);
+    return uncertainSubmissions.get(memoryKey);
   }
   function rememberPending(project,algorithmId,taskId) {
-    const pid=String(project),receipt={projectId:pid,algorithmId:String(algorithmId),taskId};
-    uncertainSubmissions.set(pid,receipt);
-    try{window.sessionStorage?.setItem(receiptKey(pid),JSON.stringify(receipt));}
+    const pid=String(project),aid=String(algorithmId||''),receipt={projectId:pid,algorithmId:aid,taskId};
+    uncertainSubmissions.set(`${pid}:${aid}`,receipt);
+    try{window.sessionStorage?.setItem(receiptKey(pid,aid),JSON.stringify(receipt));}
     catch(error){console.warn('training creation receipt could not be saved',error);}
   }
-  function clearPending(project) {
-    const pid=String(project);uncertainSubmissions.set(pid,null);
-    try{window.sessionStorage?.removeItem(receiptKey(pid));}
+  function clearPending(project, algorithmId = '') {
+    const pid=String(project),aid=String(algorithmId||'');
+    uncertainSubmissions.set(`${pid}:${aid}`,null);
+    try{
+      window.sessionStorage?.removeItem(receiptKey(pid,aid));
+      if(aid){
+        const legacy=JSON.parse(window.sessionStorage?.getItem(receiptKey(pid))||'null');
+        if(legacy?.algorithmId===aid)window.sessionStorage?.removeItem(receiptKey(pid));
+      }else{
+        window.sessionStorage?.removeItem(receiptKey(pid));
+      }
+    }
     catch(error){console.warn('training creation receipt could not be cleared',error);}
   }
   const createdTaskIds = new Set();
@@ -582,6 +606,18 @@ export function installTrainingSubmitRuntime({
     catch(error) { console.error('training notification failed',error); }
   }
 
+  function readJsonWithSignal(response, signal) {
+    return new Promise((resolve,reject)=>{
+      let settled=false;
+      const finish=(callback,value)=>{
+        if(settled)return;settled=true;signal?.removeEventListener?.('abort',onAbort);callback(value);
+      };
+      const onAbort=()=>finish(reject,Object.assign(new Error('请求已取消'),{name:'AbortError'}));
+      if(signal?.aborted)return onAbort();
+      signal?.addEventListener?.('abort',onAbort,{once:true});
+      response.json().then(value=>finish(resolve,value),error=>finish(reject,error));
+    });
+  }
   function closeCreatedModal() {
     try {
       if (!ownsSubmissionModal() || (admissionOperation&&!admissionIsCurrent())) return;
@@ -812,6 +848,23 @@ export function installTrainingSubmitRuntime({
     }
   }
 
+  async function resolveTrainingCreateRecovery(pid, aid, taskId) {
+    const query = `algorithm_id=${encodeURIComponent(aid)}`;
+    return withRequestDeadline(async signal => {
+      const response = await window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/training-create-recovery/${encodeURIComponent(taskId)}?${query}`,
+        {headers: {Accept: 'application/json'}, signal},
+      );
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw Object.assign(new Error(`训练创建结果核验失败（HTTP ${response.status}）${text ? `：${text.slice(0, 500)}` : ''}`), {
+          code: `HTTP_${response.status}`, httpStatus: response.status,
+        });
+      }
+      return readJsonWithSignal(response, signal);
+    }, {label: '训练创建结果核验'});
+  }
+
   async function verifyPendingTask() {
     if(submitting || !pendingOutcome()?.taskId || !ownsSubmissionModal())return null;
     const pending=pendingOutcome();
@@ -819,19 +872,41 @@ export function installTrainingSubmitRuntime({
     submitting=true;
     try{
       setSubmitStage('verifying');
-      const body=await withRequestDeadline(async signal=>{
-        const response=await window.fetch(`/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId)}`,{signal,headers:{Accept:'application/json'}});
-        if(!response.ok)throw new Error(`查询任务失败（HTTP ${response.status}）；请保留原任务 ID，稍后再次查询`);
-        return response.json();
-      },{label:'训练任务核验'});
-      const task=validateTrainingCreatedResponse({ok:true,task:body?.task||body},taskId,{projectId:pid,algorithmId:aid,persistedLookup:true});
-      const sameTaskForm=ownsSubmissionModal()&&String(document.getElementById?.('tr429TaskId')?.value||'')===taskId;
-      createdTaskIds.add(taskId);clearPending(pid);lastStage=sameTaskForm?'created':'idle';
-      if(String(projectId?.()||'')===String(pid))trainingTaskRuntime?.acceptCreatedTask?.(task,{recoveredAfterNetworkError:true});
-      if(sameTaskForm)closeCreatedModal();
-      refreshCreatedLists(pid,taskId);
-      if(sameTaskForm)notifyUser(`已确认训练任务创建 · ${taskId} · 当前状态 ${task.status}`);
-      return task;
+      const recovery=await resolveTrainingCreateRecovery(pid,aid,taskId);
+      const state=String(recovery?.state||'unknown');
+      if(state==='created'){
+        const task=validateTrainingCreatedResponse({ok:true,task:recovery.task||recovery},taskId,{
+          projectId:pid,algorithmId:aid,persistedLookup:true,
+        });
+        const sameTaskForm=ownsSubmissionModal()&&String(document.getElementById?.('tr429TaskId')?.value||'')===taskId;
+        createdTaskIds.add(taskId);clearPending(pid,aid);lastStage=sameTaskForm?'created':'idle';
+        if(String(projectId?.()||'')===String(pid))trainingTaskRuntime?.acceptCreatedTask?.(task,{recoveredAfterNetworkError:true});
+        if(sameTaskForm)closeCreatedModal();
+        refreshCreatedLists(pid,taskId);
+        if(sameTaskForm)notifyUser(`已确认训练任务创建 · ${taskId} · 当前状态 ${task.status}`);
+        return task;
+      }
+      if(state==='deleted'||state==='not_created'){
+        clearPending(pid,aid);
+        if(state==='deleted'){
+          const input=document.getElementById?.('tr429TaskId');
+          if(input&&String(input.value||'')===taskId)input.value=createCanonicalTrainingTaskId();
+        }
+        const message=String(recovery?.message||(state==='deleted'
+          ?'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID'
+          :'后端确认原创建请求未创建，可以重新提交'));
+        lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+          error:message,failedAt:'recovery',outcomeUncertain:false,taskId,
+        });
+        if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId});notifyUser(message)}
+        return recovery;
+      }
+      const message=String(recovery?.message||'训练创建仍在受理中，请稍后再次核验原任务');
+      lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+        error:message,failedAt:'recovery',outcomeUncertain:true,taskId,
+      });
+      if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:true,taskId});notifyUser(message)}
+      return recovery;
     }catch(error){
       console.warn('training task status query failed',error);
       if(createdTaskIds.has(taskId)){
@@ -1124,12 +1199,12 @@ export function installTrainingSubmitRuntime({
         throw Object.assign(new Error(validationDetail?`${message}：${validationDetail}`:String(message)),{code:body.code||detail?.code||`HTTP_${response.status}`,detail,solution:body.solution||detail?.solution||'',serverRejected:true,httpStatus:response.status});
       }
       creationAccepted = true;
-      return await response.json();
+      return await readJsonWithSignal(response, signal);
       }, {label: '训练创建', mutation:true});
       const createdTask = validateTrainingCreatedResponse(body, payload.task_id, {projectId: pid, algorithmId: asset.id});
       const notifyOriginalForm = admissionIsCurrent();
       createdTaskIds.add(createdTask.task_id);
-      clearPending(pid);
+      clearPending(pid,asset.id);
       if(admissionIsCurrent())setSubmitStage('created');
       else{lastStage='idle';lastError='';lastPresentation=null;}
       const currentProjectMatches = !destroyed && String(projectId?.() || '') === String(pid);
@@ -1180,24 +1255,21 @@ export function installTrainingSubmitRuntime({
       if(error?.serverRejected&&[400,409,422].includes(error.httpStatus)&&admissionOperation&&currentErrorView)serverRejection={root:submissionRoot,signature:admissionOperation.signature,code:error.code,message:lastError};
       let outcomeUncertain = failedAt === 'posting' && (!responseReceived || !rejectionBodyDecoded || creationAccepted || responseStatus>=500 || Number(error?.httpStatus)>=500 || error?.code==='TRAINING_CREATE_IN_PROGRESS');
       if(outcomeUncertain)serverRejection=null;
-      else if(submittedTaskId)clearPending(submittedProjectId);
+      else if(submittedTaskId)clearPending(submittedProjectId,submittedAlgorithmId);
       if (outcomeUncertain && submittedTaskId) {
         rememberPending(submittedProjectId,submittedAlgorithmId,submittedTaskId);
         try {
           setSubmitStage('verifying');
           const pid = submittedProjectId;
-          const verification = await withRequestDeadline(async signal => { const response = await window.fetch(
-            `/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(submittedTaskId)}`,
-            {headers: {'Accept': 'application/json'}, signal},
-          ); return {ok: response.ok, body: response.ok ? await response.json() : null}; }, {label: '训练任务核验'});
-          if (verification.ok) {
-            const taskBody = verification.body;
+          const recovery = await resolveTrainingCreateRecovery(pid, submittedAlgorithmId, submittedTaskId);
+          const recoveryState = String(recovery?.state || 'unknown');
+          if (recoveryState === 'created') {
             const createdTask = validateTrainingCreatedResponse(
-              {ok: true, task: taskBody?.task || taskBody}, submittedTaskId,
-              {projectId: pid, algorithmId: submittedAlgorithmId,persistedLookup:true},
+              {ok: true, task: recovery.task || recovery}, submittedTaskId,
+              {projectId: pid, algorithmId: submittedAlgorithmId, persistedLookup: true},
             );
             const notifyOriginalForm=admissionIsCurrent();
-            createdTaskIds.add(createdTask.task_id);clearPending(pid);
+            createdTaskIds.add(createdTask.task_id);clearPending(pid,submittedAlgorithmId);
             if(admissionIsCurrent())setSubmitStage('created');
             else{lastStage='idle';lastError='';lastPresentation=null;}
             if (!destroyed && String(projectId?.() || '') === String(pid)) {
@@ -1210,6 +1282,24 @@ export function installTrainingSubmitRuntime({
             refreshCreatedLists(pid,createdTask.task_id);
             return {ok: true, task: createdTask, recovered: true};
           }
+          if (recoveryState === 'deleted' || recoveryState === 'not_created') {
+            clearPending(pid,submittedAlgorithmId);
+            if (recoveryState === 'deleted') {
+              const input=document.getElementById?.('tr429TaskId');
+              if(input&&String(input.value||'')===submittedTaskId)input.value=createCanonicalTrainingTaskId();
+            }
+            const message=String(recoveryState==='not_created'&&lastError
+              ?lastError
+              :recovery?.message||(recoveryState==='deleted'
+                ?'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID'
+                :'后端确认原创建请求未创建，可以重新提交'));
+            outcomeUncertain=false;lastStage='failed';lastError=message;
+            lastPresentation=trainingSubmitPresentation('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});
+            if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});notifyUser(message)}
+            return null;
+          }
+          outcomeUncertain=true;
+          lastError=String(recovery?.message||'训练创建仍在正式受理中，请稍后再次核验');
         } catch (verificationError) {
           if(createdTaskIds.has(submittedTaskId)){
             console.error('training verified; completion callback failed',verificationError);
