@@ -464,3 +464,33 @@ test('preparation deadline settles never-resolving inputs and prevents late publ
     assert.deepEqual(state.targets,[]);
   }finally{runtime.destroy();globalThis.window=previous;}
 });
+
+
+test('project mother catalog reuse respects TTL and explicit invalidation', async () => {
+  const originalWindow = globalThis.window;
+  const calls = [];
+  const targets = [{status: 'ready', algorithms: [{key: 'yolo11n'}], base_models: [{value: 'yolo11n.pt'}]}];
+  const state = {targets, rec: {device: 'cpu'}};
+  globalThis.window = {};
+  try {
+    const runtime = installTrainingCreateHydrationRuntime({
+      getState: () => state,
+      openTrainingForm: () => 'opened',
+      projectId: () => 'project-1',
+      request: async url => { calls.push(url); return url.startsWith('/api/training_options') ? {targets} : {device: 'cpu'}; },
+    });
+    await runtime.prewarm('', {includePreflight: false});
+    const afterProject = calls.length;
+    await runtime.hydrateOptions({algorithmId: 'alg-1'});
+    assert.equal(calls.length, afterProject);
+    await runtime.hydrateOptions({algorithmId: 'alg-2', maxAgeMs: 0});
+    assert.equal(calls.length, afterProject + 1);
+    assert.match(calls.at(-1), /algorithm_id=alg-2/);
+    runtime.invalidateOptions();
+    await runtime.hydrateOptions({algorithmId: 'alg-1'});
+    assert.equal(calls.length, afterProject + 2);
+    assert.match(calls.at(-1), /algorithm_id=alg-1/);
+  } finally {
+    globalThis.window = originalWindow;
+  }
+});

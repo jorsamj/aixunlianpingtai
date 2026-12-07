@@ -1243,3 +1243,91 @@ def test_model_artifact_read_failure_is_pending_not_absent(tmp_path, monkeypatch
     uploaded = _upload(platform, "candidate.pt", b"artifact-read-failure" * 128)
     assert uploaded["pending_public"] is True
     assert "ModelArtifact" in uploaded["public_mother_detail"]
+
+
+def test_external_weight_identity_resolves_paths_relative_to_data_dir(tmp_path, monkeypatch):
+    import app as platform
+
+    data_dir = tmp_path / "platform-data"
+    cwd = tmp_path / "process-cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(platform, "DATA_DIR", data_dir)
+    weight_file = data_dir / "projects" / "p" / "external" / "weight.pt"
+    weight_file.parent.mkdir(parents=True)
+    weight_file.write_bytes(b"relative-external-weight" * 32)
+    _save_project_algorithms(data_dir, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "external_weights": [{
+                "weight_id": "w1",
+                "local_path": "projects/p/external/weight.pt",
+                "local_verified_size": weight_file.stat().st_size,
+            }],
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-model-vs-relative-weight" * 64)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_external_backfill_binds_relative_weight_path(tmp_path, monkeypatch):
+    from platform_core import mother_model_assets
+
+    data_dir = tmp_path / "platform-data"
+    cwd = tmp_path / "process-cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    weight_file = data_dir / "projects" / "p" / "external" / "weight.pt"
+    weight_file.parent.mkdir(parents=True)
+    weight_file.write_bytes(b"relative-backfill-weight" * 32)
+    _save_project_algorithms(data_dir, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "pretrained_model_path": str(weight_file),
+            "external_weights": [{
+                "weight_id": "w1",
+                "local_path": "projects/p/external/weight.pt",
+            }],
+        }],
+    }])
+    result = mother_model_assets.backfill_version_artifact_digest(
+        data_dir, project_id="p", algorithm_id="external", version_id="ev1",
+    )
+    assert result["identity_kind"] == "external_weight"
+    assert result["weight_id"] == "w1"
+    from pathlib import Path
+    from platform_core.algorithms import list_algorithms
+    version = list_algorithms(data_dir / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert Path(version["external_weights"][0]["local_path"]) == Path("projects/p/external/weight.pt")
+    assert version["external_weights"][0]["local_sha256"]
+
+
+def test_backfill_never_overwrites_conflicting_external_weight_digests(tmp_path):
+    from platform_core import mother_model_assets
+    from platform_core.algorithms import list_algorithms
+
+    model = tmp_path / "projects" / "p" / "external" / "weight.pt"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"conflicting-external-weight" * 32)
+    remote_sha = hashlib.sha256(model.read_bytes()).hexdigest()
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "pretrained_model_path": str(model),
+            "external_weights": [{
+                "weight_id": "w1", "local_path": str(model),
+                "file_sha256": remote_sha,
+                "local_sha256": "b" * 64,
+            }],
+        }],
+    }])
+    with pytest.raises(mother_model_assets.MotherModelDiscoveryError):
+        mother_model_assets.backfill_version_artifact_digest(
+            tmp_path, project_id="p", algorithm_id="external", version_id="ev1",
+        )
+    version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert version["external_weights"][0]["local_sha256"] == "b" * 64
+    assert not version.get("pretrained_sha256")

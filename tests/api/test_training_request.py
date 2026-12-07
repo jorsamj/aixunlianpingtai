@@ -3992,3 +3992,35 @@ def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
             or 'CONTENT_HASH' in str(record.error or '')), record.error
 
 
+
+
+def test_non_default_public_mother_asset_reaches_training_prepare_freeze(client, seeded_project):
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    model = platform.project_dir(project_id) / "custom-public-mother.pt"
+    model.write_bytes(b"custom-non-default-public-mother" * 64)
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    asset = mother_model_assets.initial_asset(
+        platform.DATA_DIR, model, digest, source="upload",
+    )
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": model.name,
+        "path": str(model.resolve()), "size_bytes": model.stat().st_size,
+        "sha256": digest, "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "",
+        "public_mother_detail": "",
+    })
+    response = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={**payload, "model": f"asset:{asset['asset_id']}"},
+    )
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["task_id"]
+    request = _freeze_admitted_training(platform, task_id)
+    assert request["model"] == str(model.resolve())
+    assert request["base_model_reference"] == str(model.resolve())
+    assert request["base_model_sha256"] == digest
+    assert request["base_version_id"] in (None, "")

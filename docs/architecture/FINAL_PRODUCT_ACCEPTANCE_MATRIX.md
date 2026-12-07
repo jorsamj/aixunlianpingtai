@@ -215,7 +215,7 @@
 - **摘要补齐**：本地仅 official stored_path（算法/任务归属）或 original ModelArtifact；外部仅绑定具体 weight_id 的 pretrained 文件，补 pretrained 与该权重 local_sha256/大小；不猜 best/last/继承基座；不覆盖可信摘要；版本锁 + 再读一致性。
 - **重新核验**：传递 algorithm_scope，在同一 SHA 身份锁内重读资产、重算资格、检查撤销标记；专属/冲突/撤销资产不能变公共。
 - **正式基座**：`creation_base` 绑定实际 version_id 的文件/大小/来源/安全状态；Legacy 优先正式字段；迟到响应按项目/算法/页面代次拒绝；hydration 按 project+algorithm 缓存。
-- **验证**：母模型/注册/UAT/base 90；母模型 58；hydration 15；Legacy 静态 3；母模型前端 7；Legacy 真实浏览器 2。真实 A800/生产 `UAT_NOT_VERIFIED`。
+- **验证**：母模型/注册/UAT/base 94；母模型 61；hydration 16；Legacy 静态 4；母模型前端 7；Legacy 真实浏览器 2。真实 A800/生产 `UAT_NOT_VERIFIED`。
 
 ## 结论
 

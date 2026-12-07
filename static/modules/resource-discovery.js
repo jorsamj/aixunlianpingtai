@@ -143,6 +143,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
   const notify = dependencies.notify || (() => {});
   const showModal = dependencies.modal;
   const refreshApplication = dependencies.refresh || (async () => {});
+  const invalidateTrainingOptions = () => window.TrainingCreateHydrationRuntime?.invalidateOptions?.();
   const getPage = dependencies.getPage || (() => '');
   const registry = dependencies.pollRegistry || window.PollRegistryRuntime;
   if (typeof request !== 'function' || typeof showModal !== 'function' || !registry?.startTimeout || !registry?.clear) return null;
@@ -448,6 +449,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       if (result?.ok !== true || result?.model_status !== 'FOUND') throw new Error('服务器未确认母模型预置成功');
       runtime.cacheLoadedAt = 0;
       await refreshCache(true, {force:true});
+      invalidateTrainingOptions();
       await refreshApplication();
       if(result.pending_public)notify(`母模型 ${result.name} 已保存为待核验资产：${result.public_mother_detail||'历史版本摘要不足'}。请点击“补齐历史摘要并重新核对”，确认公共资格后才能训练`);else notify(result.validation_status==='VERIFIED'?`母模型 ${result.name} 已匹配官方可信 SHA256，校验通过；首次训练可直接选择`:`母模型 ${result.name} 已入库；请点击“安全校验”，通过后才能用于首次训练`);
       return result;
@@ -472,7 +474,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       let count=0;
       const poll=async()=>{
         if(getPage()!=='训练资源'||++count>40)return;
-        try{const response=await request('/api/v63/base-models/assets');runtime.assetModels=response?.items||[];runtime.verificationEnvironment=response?.verification_environment||{};renderCachePanel();const row=runtime.assetModels.find(item=>item.asset_id===key);if(row&&status(row.validation_status)!=='CHECKING'){if(status(row.validation_status)==='VERIFIED')await refreshApplication();return notify(status(row.validation_status)==='VERIFIED'?'母模型校验通过，首次训练时可选':`校验未通过：${motherModelVerifyReason(row.validation_error||row.validation_status)}`)}}catch(_){return}
+        try{const response=await request('/api/v63/base-models/assets');runtime.assetModels=response?.items||[];runtime.verificationEnvironment=response?.verification_environment||{};renderCachePanel();const row=runtime.assetModels.find(item=>item.asset_id===key);if(row&&status(row.validation_status)!=='CHECKING'){if(status(row.validation_status)==='VERIFIED'){invalidateTrainingOptions();await refreshApplication()}return notify(status(row.validation_status)==='VERIFIED'?'母模型校验通过，首次训练时可选':`校验未通过：${motherModelVerifyReason(row.validation_error||row.validation_status)}`)}}catch(_){return}
         registry.startTimeout(`mother-model-${key}`,['训练资源'],poll,1100);
       };
       registry.startTimeout(`mother-model-${key}`,['训练资源'],poll,1100);
@@ -488,6 +490,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       const result=await request(`/api/v63/base-models/assets/${encodeURIComponent(assetId)}/public-eligibility?backfill=true`,{method:'POST'});
       runtime.cacheLoadedAt=0;
       await refreshCache(false,{force:true});
+      invalidateTrainingOptions();
       if(result?.public_mother_eligible===true){
         await refreshApplication();
         notify('公共资格已恢复；请继续完成安全校验后再用于训练');

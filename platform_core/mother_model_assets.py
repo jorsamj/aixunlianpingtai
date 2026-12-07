@@ -733,6 +733,32 @@ def invalidate_public_mother_model_identity(data_dir: Path, sha256: str) -> int:
         return invalidated
 
 
+def _resolve_external_local_path(data_dir: Path, value: Any) -> Path | None:
+    """Use the same absolute/relative rule as the external download owner."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if candidate.is_absolute():
+        return candidate
+    relative_path = Path(data_dir) / candidate
+    if relative_path.is_symlink():
+        return None
+    resolved = relative_path.resolve()
+    try:
+        resolved.relative_to(Path(data_dir).resolve())
+    except (OSError, ValueError):
+        return None
+    return resolved
+
+
+def _external_local_ref(data_dir: Path, path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(Path(data_dir).resolve()))
+    except (OSError, ValueError):
+        return str(path.resolve())
+
+
 def _external_weight_units(version: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Independent identity evidence for every formal external weight.
 
@@ -933,7 +959,9 @@ def public_mother_model_eligibility(
         for unit in weight_units:
             if unit["shas"] or unit["ambiguous_sha"] or not unit["local_path"]:
                 continue
-            candidate = Path(unit["local_path"])
+            candidate = _resolve_external_local_path(data_dir, unit["local_path"])
+            if candidate is None:
+                continue
             if candidate.is_symlink() or not candidate.is_file():
                 unit["local_unreadable"] = True
                 continue
@@ -1245,8 +1273,9 @@ def backfill_version_artifact_digest(
             if not bound:
                 bound = [
                     weight for weight in weights
-                    if str(weight.get("local_path") or "").strip()
-                    and Path(str(weight.get("local_path"))).resolve() == candidate_resolved
+                    if _resolve_external_local_path(data_dir, weight.get("local_path")) is not None
+                    and _resolve_external_local_path(data_dir, weight.get("local_path")).resolve()
+                        == candidate_resolved
                 ]
             if len(bound) != 1:
                 raise MotherModelDiscoveryError(
@@ -1258,6 +1287,10 @@ def backfill_version_artifact_digest(
                 _normalized_sha(weight.get(field))
                 for field in ("file_sha256", "local_sha256", "sha256", "artifact_sha256")
             } - {""}
+            if len(known_weight_shas) > 1:
+                raise MotherModelDiscoveryError(
+                    409, "外部权重存在多个互相冲突的可信摘要，禁止用单一文件覆盖，请重新核验",
+                )
             if known_weight_shas and sha256 not in known_weight_shas:
                 raise MotherModelDiscoveryError(
                     409, "外部权重已有可信摘要与当前文件不一致，拒绝覆盖，请重新下载核验",
@@ -1275,7 +1308,7 @@ def backfill_version_artifact_digest(
                     409, "已有外部 PT 摘要与当前文件不一致，拒绝覆盖，请重新核验该权重",
                 )
             weight.update({
-                "local_path": str(candidate_resolved),
+                "local_path": _external_local_ref(data_dir, candidate_resolved),
                 "local_sha256": sha256,
                 "local_verified_size": int(size_bytes),
                 "local_verified_mtime_ns": candidate.stat().st_mtime_ns,

@@ -153,7 +153,8 @@ export function installTrainingCreateHydrationRuntime({
     // must reuse it instead of issuing a second request; the authoritative base
     // resolution still decides whether that algorithm may use a mother model.
     if (!force && requestedAlgorithm && commonLoadedAt > 0 && commonAlgorithmId === ''
-        && trainingOptionsHydrated(state.targets)) {
+        && trainingOptionsHydrated(state.targets)
+        && age >= 0 && age < Math.max(0, Number(maxAgeMs) || 0)) {
       stage('resources',{status:'ready',cacheHit:true,error:''});
       return state.targets || [];
     }
@@ -346,6 +347,15 @@ export function installTrainingCreateHydrationRuntime({
       };
     },
     build: 'training-create-hydration-20261028',
+    invalidateOptions(project = null) {
+      if (project != null && String(project) !== String(projectId?.() || '')) return false;
+      commonLoadedAt = 0;
+      commonAlgorithmId = '';
+      optionsController?.abort?.('options-invalidated');
+      optionsController = null;
+      optionsInflight = null;
+      return true;
+    },
     destroy() {
       destroyed = true;
       openEpoch += 1;

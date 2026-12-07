@@ -14,7 +14,9 @@
 
 - **FIX-04 正式基座**：`resolve_training_base.creation_base` 精确绑定实际 `version_id` 的文件/大小/来源/安全状态；Legacy 优先使用正式字段并以加载中/失败阻断，迟到响应按项目、算法、页面根节点和请求代次拒绝；hydration 的 prewarm 合并键包含算法，项目级迟到响应不能覆盖算法级结果。
 
-**验证**：母模型/注册/UAT/base 定向 90 passed；母模型 58 passed；hydration 15 passed；Legacy base mapping 3 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+- **生产兼容与缓存收口**：外部权重 `local_path` 统一复用下载 Owner 的 `DATA_DIR` 相对路径规则；身份核验、补齐全使用同一解析。Legacy 公共母模型目录复用增加 TTL；上传、校验、重核/撤销通过 `TrainingCreateHydrationRuntime.invalidateOptions()` 失效，保留已选且仍合格模型。外部权重多可信摘要冲突时 backfill 拒绝，不用单一文件匹配覆盖。
+
+**验证**：母模型/注册/UAT/base 定向 94 passed；母模型 61 passed；hydration 16 passed；Legacy base mapping 4 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

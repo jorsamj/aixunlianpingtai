@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 
 const app = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8');
 const hydration = readFileSync(new URL('../../static/modules/training-create-hydration.js', import.meta.url), 'utf8');
+const resourceDiscovery = readFileSync(new URL('../../static/modules/resource-discovery.js', import.meta.url), 'utf8');
 const draftRuntime = readFileSync(new URL('../../static/modules/training-draft-runtime.js', import.meta.url), 'utf8');
 
 test('Legacy training opens the formal base resolution for the selected algorithm', () => {
@@ -32,4 +33,11 @@ test('Legacy first-training model choice is retained when it is still in the qua
   const block = app.slice(start, end);
   assert.match(block, /models\.find\(m=>String\(m\.value\)===String\(c\.model\)\)/);
   assert.doesNotMatch(block, /c\.model\s*=\s*models\[0\]\.value\s*;/);
+});
+
+test('public mother catalog TTL and upload/recheck invalidation use the existing hydration owner', () => {
+  assert.match(hydration, /invalidateOptions\(project = null\)/);
+  assert.match(hydration, /age < Math\.max\(0, Number\(maxAgeMs\) \|\| 0\)/);
+  assert.match(resourceDiscovery, /invalidateTrainingOptions/);
+  assert.match(resourceDiscovery, /invalidateTrainingOptions\(\);/);
 });
