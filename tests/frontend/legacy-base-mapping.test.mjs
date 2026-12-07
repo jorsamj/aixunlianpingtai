@@ -41,3 +41,11 @@ test('public mother catalog TTL and upload/recheck invalidation use the existing
   assert.match(resourceDiscovery, /invalidateTrainingOptions/);
   assert.match(resourceDiscovery, /invalidateTrainingOptions\(\);/);
 });
+
+test('Legacy mother mapping UI sends an explicit one-to-one schema mapping', () => {
+  const draft = readFileSync(new URL('../../static/modules/training-draft.js', import.meta.url), 'utf8');
+  assert.match(app, /tr429BaseLabelMapping/);
+  assert.match(app, /selectBaseLabelMapping429/);
+  assert.match(app, /base_label_mapping/);
+  assert.match(draft, /base_label_mapping/);
+});

@@ -5184,7 +5184,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
               <div class="field train-v3-priority"><label for="tr429Priority">任务优先级</label><input id="tr429Priority" class="input" type="number" min="1" max="999" step="1" value="50"></div>
             </div>
             <div class="train-v3-mother-row">
-              <div class="field"><label for="tr429MotherModel">基础模型</label><select id="tr429MotherModel" class="select" onchange="selectTrainingMotherModel429(this.value)"></select><small id="tr429MotherModelHint" class="item-sub"></small><small id="tr429BaseVersionFacts" class="item-sub base-version-facts"></small></div>
+              <div class="field"><label for="tr429MotherModel">基础模型</label><select id="tr429MotherModel" class="select" onchange="selectTrainingMotherModel429(this.value)"></select><small id="tr429MotherModelHint" class="item-sub"></small><small id="tr429BaseVersionFacts" class="item-sub base-version-facts"></small><div id="tr429BaseLabelMapping" class="base-label-mapping" hidden></div></div>
             </div>
             <div data-training-input-status aria-live="polite"></div>
             <label class="field"><span>历史素材使用策略</span><select id="trainHistoryPolicy" class="select" onchange="TrainingDraftRuntime.update({history_policy:this.value});refreshTrainingMaterialSelectionUiV3()"><option value="new_for_algorithm">仅本算法未使用的新素材（默认）</option><option value="include_history">允许复用本算法历史素材</option></select><small>按本算法可信历史使用证据筛选；未知状态保留原因。继承模型已见过的来源不能作为新的独立 Test。</small></label>
@@ -5347,6 +5347,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       select.innerHTML=`<option value="">${esc(details.versionName)} · ${esc(details.fileName)}</option>`;
       if(hint)hint.textContent='已有版本只读继承该算法正式有效 PT；不能切换公共母模型或其他算法权重。';
       if(facts)facts.textContent=details.text;
+      window.renderBaseLabelMapping429?.();
       return;
     }
     if(facts)facts.textContent='首次训练：可选择任一已通过安全校验并取得公共资格的母模型。';
@@ -5364,7 +5365,77 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     }else if(!models.length&&String(config.model||'')){
       window.TrainingDraftRuntime?.update?.({config:{...config,model:''}});
     }
+    window.renderBaseLabelMapping429?.();
   }
+  function baseMotherClassNames429(row){
+    const raw=row?.names;
+    if(Array.isArray(raw))return raw.map(name=>String(name??''));
+    if(raw&&typeof raw==='object')return Object.keys(raw).sort((a,b)=>(Number(a)-Number(b))||String(a).localeCompare(String(b))).map(key=>String(raw[key]??''));
+    return [];
+  }
+  function baseLabelMappingDefault429(names,codes){
+    const used=new Set(),mapping={};
+    names.forEach((name,index)=>{
+      const key=String(name||'').trim().toLowerCase();
+      const matches=codes.filter(code=>String(code||'').trim().toLowerCase()===key&&!used.has(code));
+      if(matches.length===1){mapping[index]=matches[0];used.add(matches[0]);}
+    });
+    return Object.keys(mapping).length===names.length&&used.size===codes.length?mapping:null;
+  }
+  window.renderBaseLabelMapping429=function(){
+    const box=document.getElementById('tr429BaseLabelMapping');
+    if(!box)return;
+    const draft=state.trainingDraft||{},config=draft.config||{},target=selectedTarget429();
+    const modelValue=String(document.getElementById('tr429MotherModel')?.value||config.model||'');
+    const row=(target?.base_models||[]).find(item=>String(item?.value||item?.name||'')===modelValue)
+      ||(target?.base_models||[]).find(item=>String(item?.value||'')===String(config.model||''));
+    const names=baseMotherClassNames429(row);
+    const codes=(draft.newLabelCodes||[]).map(code=>String(code||'')).filter(Boolean);
+    if(!names.length||draft.baseVersionId){box.hidden=true;box.innerHTML='';return;}
+    box.hidden=false;
+    could_have_mapping: {
+      if(names.length!==codes.length){
+        box.innerHTML=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill warn">类别数量不同</span></div><div class="base-label-map-error">母模型有 ${names.length} 个原始类别，本次训练选择了 ${codes.length} 个标签；类别数量不一致时不能保留原检测头。</div>`;
+        break could_have_mapping;
+      }
+      if(!codes.length){
+        box.innerHTML=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill warn">待选择训练标签</span></div><div class="base-label-map-source">${names.map((name,index)=>`<span>#${index} ${esc(name||'未命名')}</span>`).join('')}</div><small>先选择本次训练标签，再确认母模型原始类别映射。</small>`;
+        break could_have_mapping;
+      }
+      const saved=Array.isArray(config.base_label_mapping)?config.base_label_mapping:[];
+      const savedBySource={};
+      saved.forEach(entry=>{const id=Number(entry?.source_class_id);if(Number.isInteger(id)&&id>=0&&id<names.length&&entry?.target_code)savedBySource[id]=String(entry.target_code);});
+      const auto=baseLabelMappingDefault429(names,codes);
+      const selected={};
+      names.forEach((_,index)=>selected[index]=savedBySource[index]||auto?.[index]||'');
+      const targets=new Set(Object.values(selected).filter(Boolean));
+      const complete=names.every((_,index)=>Boolean(selected[index]));
+      const duplicate=targets.size!==Object.values(selected).filter(Boolean).length;
+      const status=complete&&!duplicate?'<span class="pill ok">映射通过</span>':'<span class="pill warn">待确认</span>';
+      box.innerHTML=`<div class="base-label-map-head"><b>母模型类别映射</b>${status}</div><div class="base-label-map-note">按母模型原始 class_id 建立本次训练顺序，避免检测头类别错位；原始 PT 与项目全局标签不会被修改。</div>
+        <div class="base-label-map-list">${names.map((name,index)=>{
+          const value=selected[index];
+          const options=['<option value="">请选择</option>',...codes.map(code=>`<option value="${esc(code)}" ${String(code)===String(value)?'selected':''}>${esc(code)}</option>`)].join('');
+          const stateText=!value?'未映射':String(value).trim().toLowerCase()===String(name).trim().toLowerCase()?'自动匹配':'已确认';
+          return `<div class="base-label-map-row"><span class="base-label-map-source"><b>#${index}</b> ${esc(name||'未命名')}</span><span class="base-label-map-arrow">→</span><select class="select" data-base-label-source="${index}" onchange="selectBaseLabelMapping429()">${options}</select><small>${stateText}</small></div>`;
+        }).join('')}</div>${duplicate?'<div class="base-label-map-error">多个原始类别不能映射到同一个训练标签。</div>':complete?'':'<div class="base-label-map-error">请为每个原始类别选择唯一目标标签。</div>'}`;
+    }
+  };
+  window.selectBaseLabelMapping429=function(){
+    const box=document.getElementById('tr429BaseLabelMapping');
+    const draft=state.trainingDraft||{},config=draft.config||{},target=selectedTarget429();
+    const modelValue=String(document.getElementById('tr429MotherModel')?.value||config.model||'');
+    const row=(target?.base_models||[]).find(item=>String(item?.value||item?.name||'')===modelValue)
+      ||(target?.base_models||[]).find(item=>String(item?.value||'')===String(config.model||''));
+    const names=baseMotherClassNames429(row);
+    if(!names.length||!box)return;
+    const mapping=names.map((name,index)=>({
+      source_class_id:index,source_name:name,
+      target_code:String(box.querySelector(`[data-base-label-source="${index}"]`)?.value||''),
+    })).filter(entry=>entry.target_code);
+    window.TrainingDraftRuntime?.update?.({config:{...config,base_label_mapping:mapping}});
+    window.renderBaseLabelMapping429();
+  };
   window.syncTrainingMotherModel429=syncMotherModel429;
   window.setQuickEpoch429=function(value){
     const epochs=Number(value);

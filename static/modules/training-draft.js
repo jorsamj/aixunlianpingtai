@@ -261,6 +261,8 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     experiment_percent: normalized.experimentPercent,
     validation_percent: normalized.validationPercent,
     train_labels: normalized.newLabelCodes,
+    ...(Array.isArray(normalized.config?.base_label_mapping) && normalized.config.base_label_mapping.length
+      ? {base_label_mapping: normalized.config.base_label_mapping} : {}),
     resource_strategy: normalized.resource.strategy,
     resource_profile: normalized.resource.profile,
     device: normalized.resource.device,

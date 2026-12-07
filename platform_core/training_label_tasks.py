@@ -612,6 +612,136 @@ def _frozen_base_contract(
     return result
 
 
+def _label_match_key(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _source_class_names(value: object) -> list[str]:
+    if isinstance(value, Mapping):
+        try:
+            ordered = sorted(value.items(), key=lambda item: int(item[0]))
+        except (TypeError, ValueError):
+            ordered = sorted(value.items(), key=lambda item: str(item[0]))
+        return [str(name or "").strip() for _, name in ordered]
+    return [str(name or "").strip() for name in (value or [])]
+
+
+def _normalize_base_label_mapping(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw = payload.get("base_label_mapping") or payload.get("mother_label_mapping") or []
+    if isinstance(raw, Mapping):
+        raw = [{"source_class_id": key, "target_code": value} for key, value in raw.items()]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("母模型类别映射格式无效；请提供完整的一一映射")
+    return [dict(item) for item in raw if isinstance(item, Mapping)]
+
+
+def _resolve_base_model_label_mapping(
+    source_names: Sequence[str], effective: Sequence[Mapping[str, Any]],
+    raw_mapping: Sequence[Mapping[str, Any]],
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve mother-model classes to this task's canonical target codes.
+
+    Returns (relation, reordered_effective_schema, mapping). The training class
+    order follows the mother model's original class_id order so an existing
+    detection head is not silently permuted. Only explicit one-to-one evidence
+    is accepted; Chinese/English semantic guesses are never automatic.
+    """
+    sources = [str(name or "").strip() for name in source_names]
+    target_by_code = {str(item.get("code") or ""): dict(item) for item in effective}
+    target_codes = [str(item.get("code") or "") for item in effective]
+    if len(sources) != len(target_codes):
+        # Preserve the long-standing contract: differing class counts are a
+        # head-rebuild case, not an ordering/mapping conflict. There is no
+        # one-to-one head reuse to validate in this branch.
+        return "different_class_count", [dict(item) for item in effective], []
+    if not sources:
+        raise ValueError("所选母模型没有可核对的原始类别名称，不能建立类别映射")
+
+    mapping_by_source: dict[int, str] | None = None
+    relation = ""
+    if raw_mapping:
+        seen_targets: set[str] = set()
+        mapping_by_source = {}
+        for entry in raw_mapping:
+            source_id_raw = entry.get("source_class_id", entry.get("class_id", entry.get("source_id")))
+            source_name_raw = entry.get("source_name", entry.get("source"))
+            target_code = str(entry.get("target_code", entry.get("target")) or "").strip()
+            source_id: int | None = None
+            if source_id_raw is not None and str(source_id_raw).strip() != "":
+                try:
+                    source_id = int(source_id_raw)
+                except (TypeError, ValueError):
+                    raise ValueError("母模型类别映射包含无效的原始 class_id")
+                if source_id < 0 or source_id >= len(sources):
+                    raise ValueError("母模型类别映射包含越界的原始 class_id")
+                if source_name_raw is not None and str(source_name_raw).strip():
+                    if _label_match_key(source_name_raw) != _label_match_key(sources[source_id]):
+                        raise ValueError(
+                            f"母模型类别映射的原始名称与 class_id {source_id} 不一致"
+                        )
+            elif source_name_raw is not None:
+                matches = [index for index, name in enumerate(sources)
+                           if _label_match_key(name) == _label_match_key(source_name_raw)]
+                if len(matches) != 1:
+                    raise ValueError("母模型类别映射的原始名称无法唯一匹配")
+                source_id = matches[0]
+            else:
+                raise ValueError("母模型类别映射缺少 source_class_id 或 source_name")
+            if source_id in mapping_by_source:
+                raise ValueError(f"母模型原始类别 {source_id} 被重复映射")
+            if target_code not in target_by_code:
+                raise ValueError(f"母模型类别映射目标 {target_code} 不是本次训练标签")
+            if target_code in seen_targets:
+                raise ValueError(f"多个母模型类别不能映射到同一个训练标签 {target_code}")
+            mapping_by_source[source_id] = target_code
+            seen_targets.add(target_code)
+        if set(mapping_by_source) != set(range(len(sources))) or seen_targets != set(target_codes):
+            raise ValueError("母模型类别映射必须完整覆盖全部原始类别和本次训练标签")
+        relation = "explicit_mapping"
+    else:
+        automatic: dict[int, str] = {}
+        used: set[str] = set()
+        for index, source_name in enumerate(sources):
+            matches = [code for code in target_codes
+                       if _label_match_key(code) == _label_match_key(source_name)]
+            if len(matches) != 1 or matches[0] in used:
+                automatic = {}
+                break
+            automatic[index] = matches[0]
+            used.add(matches[0])
+        if len(automatic) == len(sources) and used == set(target_codes):
+            mapping_by_source = automatic
+            relation = (
+                "same_order" if sources == target_codes
+                else "normalized_mapping"
+            )
+    if mapping_by_source is None:
+        raise ValueError(
+            "所选母模型类别与本次训练标签不能自动一一对应。"
+            f"母模型原始类别: {', '.join(f'{index}={name}' for index, name in enumerate(sources))}；"
+            f"本次训练标签: {', '.join(target_codes)}。"
+            "请明确确认每个原始类别对应的训练标签，禁止重复、缺失或猜测中英文语义。"
+        )
+
+    reordered: list[dict[str, Any]] = []
+    mapping: list[dict[str, Any]] = []
+    for source_id, source_name in enumerate(sources):
+        target_code = mapping_by_source[source_id]
+        item = dict(target_by_code[target_code])
+        item["class_id"] = source_id
+        item["source_class_id"] = source_id
+        item["source_name"] = source_name
+        reordered.append(item)
+        mapping.append({
+            "source_class_id": source_id,
+            "source_name": source_name,
+            "target_code": target_code,
+            "target_name": str(item.get("display_name") or item.get("name") or target_code),
+            "match_status": "automatic" if relation != "explicit_mapping" else "confirmed",
+        })
+    return relation, reordered, mapping
+
+
 def resolve_training_label_contract(
     data_dir: str | Path,
     project: str | Path,
@@ -766,28 +896,40 @@ def resolve_training_label_contract(
                        and item.get("validation_status") == "VERIFIED"
                        and item.get("trainable") is True), None)
         if source:
-            original = list(source.get("names") or [])
-            target_names = [str(item.get("code") or "") for item in effective]
-            mapping = (
-                "same_order" if original == target_names
-                else "different_class_count" if len(original) != len(target_names)
-                else "different_class_meaning_or_order"
-            )
+            original = _source_class_names(source.get("names"))
+            try:
+                if original:
+                    relation, reordered, label_mapping = _resolve_base_model_label_mapping(
+                        original, effective, _normalize_base_label_mapping(payload),
+                    )
+                else:
+                    # Older/official registrations may not carry class names.
+                    # Preserve the prior compatibility contract: no guessed
+                    # mapping and no silent reorder. Verified custom uploads
+                    # always carry names and take the strict path above.
+                    relation, reordered, label_mapping = "names_unavailable", effective, []
+            except ValueError as error:
+                raise ValueError(str(error)) from error
+            if relation in {"normalized_mapping", "explicit_mapping"}:
+                # Keep the mother model's class-id order so the existing
+                # detection head is not silently permuted.
+                effective = reordered
+                if "base_model_class_mapping" not in schema_change_reasons:
+                    schema_change_reasons.append("base_model_class_mapping")
+                    label_schema_changed = True
             mother_evidence = {
                 "base_model_asset_id": source["asset_id"],
                 "base_model_original_names": original,
+                "base_model_original_class_ids": list(range(len(original))),
                 "base_model_original_task": source.get("task"),
-                "base_model_class_relation": mapping,
+                "base_model_class_relation": relation,
+                "base_model_label_mapping": label_mapping,
+                "base_model_label_mapping_confirmed": relation == "explicit_mapping",
                 "base_model_label_evidence": (
                     "official_release_sha256" if source.get("verification_method") == "official_release_sha256"
                     else "sandbox_verified"
                 ),
             }
-            if mapping == "different_class_meaning_or_order":
-                raise ValueError(
-                    "所选母模型类别数量一致，但原始标签顺序或含义不同；当前训练器未验证检测头重排/重置，"
-                    "已阻止静默错配。请选用原始标签一致的模型，或改用不同类别数的官方预训练权重。"
-                )
 
     contract = {
         "schema_version": 1,

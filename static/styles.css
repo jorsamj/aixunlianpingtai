@@ -1984,3 +1984,14 @@ button[aria-busy="true"]:has(.tiny-spinner)::before{display:none}
   outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
+
+.base-label-mapping{margin-top:8px;padding:10px 12px;border:1px solid #e5e7eb;border-radius:9px;background:#fafafa}
+.base-label-map-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.base-label-map-note,.base-label-map-list small{color:#6b7280;font-size:12px}
+.base-label-map-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.base-label-map-row{display:grid;grid-template-columns:minmax(120px,1fr) 20px minmax(140px,1fr) auto;align-items:center;gap:8px}
+.base-label-map-source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.base-label-map-arrow{text-align:center;color:#9ca3af}
+.base-label-map-error{margin-top:8px;color:#b91c1c;font-size:12px}
+.base-label-map-source span{display:inline-block;margin:2px 8px 2px 0;color:#6b7280}
+@media(max-width:640px){.base-label-map-row{grid-template-columns:1fr 20px 1fr}.base-label-map-row small{grid-column:1/-1}}

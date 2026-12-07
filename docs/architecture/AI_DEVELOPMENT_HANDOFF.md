@@ -18,7 +18,9 @@
 
 - **生产多原始PT**：公共资格通过 `ModelArtifactRepository.version_artifacts()` 读取版本内全部 original 产物，不再使用 LIMIT 20 的 `version_display()`；best/last 各自核验 SHA 与精确大小，转换产物排除。版本级摘要补齐只绑定 `metadata.version_field=stored_path` 的正式主权重，best/last 并存不再误报读取失败。Legacy 母模型管理在公共资格未通过时不再显示“可直接用于训练”。
 
-**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 4 passed；母模型前端 8 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+- **自定义母模型类别映射**：首次训练读取母模型 `names` 原始类别；同序/仅大小写空白/顺序不同且名称唯一对应时自动一一映射；名称不同时由 `base_label_mapping` 明确确认。训练有效 schema 按母模型原始 `class_id` 顺序重排，避免检测头错位；重复、缺失、歧义、类别数不同及完全语义不同且无确认继续阻断。Legacy 内联展示“原始类别 → 本次标签”并提交冻结合同。
+
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

@@ -239,6 +239,7 @@ export function installTrainingLabelRuntime({
     if (!trainingDraftRuntime?.update) return;
     try { trainingDraftRuntime.update({newLabelCodes: unique(codes)}); }
     catch (error) { notify?.(error?.message || error); }
+    window.renderBaseLabelMapping429?.();
   };
 
   const availableCodesFor = (state, ids) => {
