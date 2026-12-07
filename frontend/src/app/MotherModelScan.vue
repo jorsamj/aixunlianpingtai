@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { useReadScope } from '../composables/useReadScope';
 import { request } from './http';
+import { verificationReasonText, verificationStatusLabel } from './verification-reasons';
 
 interface ScanTask {
   task_id: string;
@@ -235,8 +236,8 @@ void loadOperation();
         <el-table-column v-if="pendingAssets" label="来源及摘要" min-width="160"><template #default="{row}">
           {{ row.source }} · {{ row.sha256?.slice(0,12) }}
         </template></el-table-column>
-        <el-table-column v-if="pendingAssets" label="校验状态" min-width="170"><template #default="{row}">
-          {{ row.validation_status }}<small v-if="row.validation_error"> · {{ row.validation_error }}</small>
+        <el-table-column v-if="pendingAssets" label="校验状态" min-width="240"><template #default="{row}">
+          {{ verificationStatusLabel(row.validation_status) }}<small v-if="row.validation_error"> · {{ verificationReasonText(row.validation_error) }}</small>
         </template></el-table-column>
       </el-table>
       <div v-if="candidates.has_next || page > 1" class="env-actions">

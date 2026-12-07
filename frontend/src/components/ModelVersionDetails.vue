@@ -5,6 +5,7 @@ import type {VersionDetail} from '../types/model-browse';
 import ReadOnlyFacts from './ReadOnlyFacts.vue';
 import TaskStatusTag from './TaskStatusTag.vue';
 import {shownValue} from '../api/model-browse';
+import {localizedReason} from '../app/verification-reasons';
 const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string}>();
 // Lineage identity is never guessed from version names: a parent/base version is
 // resolved only when the server returned its id and the caller already loaded that
@@ -101,7 +102,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <ul v-if="externalWeights.length">
    <li v-for="weight in externalWeights" :key="weight.weight_id">
     <strong>{{weight.file_name||weight.weight_id}}</strong> · {{weight.processing_label||'状态未知'}}
-    <span v-if="weight.processing_reason"> · {{weight.processing_reason}}</span>
+    <span v-if="weight.processing_reason"> · {{localizedReason(weight.processing_reason)}}</span>
     <el-button v-if="weight.file_path&&(weight.download_status==='FAILED'||weight.download_status==='REMOTE_CHANGED')" size="small" :loading="downloading===weight.weight_id" @click="downloadWeight(weight)">重试下载</el-button>
    </li>
   </ul>

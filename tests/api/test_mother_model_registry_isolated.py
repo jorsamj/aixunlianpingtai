@@ -1,8 +1,10 @@
 """Standard-library-only proof that PT registration never runs untrusted code."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,9 +13,10 @@ from unittest.mock import patch
 import zipfile
 
 from platform_core.mother_model_assets import (
-    asset_selection, initial_asset, list_assets, put_asset,
-    verify_checkpoint_in_sandbox, verifier_environment_status,
+    asset_selection, get_asset, initial_asset, list_assets, put_asset,
+    verify_checkpoint_in_sandbox, verify_registered_asset, verifier_environment_status,
     public_asset_status, _run_bounded_probe, verify_trusted_official_checkpoint,
+    _sandbox_failure, _sandbox_mount_plan, _sandbox_command,
 )
 
 
@@ -144,6 +147,304 @@ class MotherModelRegistryTests(unittest.TestCase):
             self.assertIn("--clearenv", command)
             self.assertIn("-I", command)
             self.assertIn(os.path.abspath("/opt/changlian-model-verifier-v1/bin/python"), command)  # Preserve venv prefix.
+
+
+class SandboxMountCompatibilityTests(unittest.TestCase):
+    """Missing optional roots are skipped; everything else still fails closed."""
+
+    @staticmethod
+    def _make_roots(root: Path, names):
+        for name in names:
+            (root / name).mkdir()
+
+    @staticmethod
+    def _torch_zip(root: Path) -> Path:
+        path = root / "weights.pt"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("archive/data.pkl", b"Y" * 2048)
+        return path
+
+    def test_absent_optional_roots_are_skipped_and_existing_roots_keep_masking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp"))
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(plan["ok"], plan)
+            masks = {Path(item) for item in plan["masks"]}
+            for name in ("root", "home", "var", "mnt", "run", "tmp"):
+                self.assertIn(root / name, masks)
+            self.assertNotIn(root / "data", masks)
+            self.assertNotIn(root / "workspace", masks)
+            self.assertEqual({Path(item) for item in plan["absent"]},
+                             {root / "data", root / "workspace"})
+            model = root / "model.pt"
+            model.write_bytes(b"probe")
+            command = _sandbox_command(
+                wrapper="/usr/bin/bwrap", python=Path("/opt/verifier/bin/python"),
+                model_path=model, probe="print('ok')", plan=plan)
+            self.assertIn("--unshare-all", command)
+            self.assertIn("--clearenv", command)
+            self.assertIn(str(Path("/opt/verifier/bin/python")), command)
+            self.assertNotIn(str(root / "workspace"), command)
+            self.assertNotIn(str(root / "data"), command)
+            self.assertIn(str(root / "home"), command)
+
+    def test_existing_workspace_is_still_masked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "data", "workspace", "var", "mnt", "run", "tmp"))
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(plan["ok"], plan)
+            masks = {Path(item) for item in plan["masks"]}
+            for name in ("root", "home", "data", "workspace", "var", "mnt", "run", "tmp"):
+                self.assertIn(root / name, masks)
+            self.assertEqual(plan["absent"], [])
+
+    def test_symlinked_root_masks_its_target_instead_of_being_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp", "srv_data"))
+            try:
+                os.symlink(root / "srv_data", root / "data", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not permitted here")
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(plan["ok"], plan)
+            masks = {Path(item) for item in plan["masks"]}
+            self.assertIn(root / "data", masks)
+            self.assertIn(root / "srv_data", masks)
+
+    def test_dangling_symlink_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp"))
+            try:
+                os.symlink(root / "missing", root / "data", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not permitted here")
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertFalse(plan["ok"])
+            self.assertEqual(plan["code"], "PT_SANDBOX_MOUNT_TARGET_MISSING")
+
+    def test_non_directory_sensitive_root_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp"))
+            (root / "workspace").write_bytes(b"not a directory")
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertFalse(plan["ok"])
+            self.assertEqual(plan["code"], "PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+
+    def test_missing_required_tmp_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run"))
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertFalse(plan["ok"])
+            self.assertEqual(plan["code"], "PT_SANDBOX_MOUNT_TARGET_MISSING")
+
+    def test_unreadable_mount_state_fails_closed(self):
+        with patch("platform_core.mother_model_assets._lstat_path",
+                   side_effect=PermissionError("denied")):
+            plan = _sandbox_mount_plan(Path("/"), platform_name="linux")
+        self.assertFalse(plan["ok"])
+        self.assertEqual(plan["code"], "PT_SANDBOX_MOUNT_INSPECT_FAILED")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mount preflight only")
+    def test_light_environment_status_reports_mount_preflight_without_sandbox(self):
+        ok_plan = {"ok": True, "masks": ["/tmp"], "absent": ["/workspace"],
+                   "symlinks": [], "signature": (), "code": ""}
+        failed_plan = {"ok": False, "code": "PT_SANDBOX_MOUNT_TARGET_MISSING",
+                       "masks": [], "absent": [], "symlinks": [], "signature": ()}
+        with patch("platform_core.mother_model_assets.shutil.which", return_value="/usr/bin/bwrap"), \
+             patch("platform_core.mother_model_assets._VERIFY_HIDDEN_ROOTS", ()), \
+             patch("platform_core.mother_model_assets._sandbox_mount_plan", return_value=ok_plan), \
+             patch("platform_core.mother_model_assets._run_bounded_probe") as runner:
+            result = verifier_environment_status(python_executable=sys.executable)
+        self.assertEqual(result["status"], "CONFIGURED")
+        self.assertEqual(result["mount_targets"], {"masked": 1, "absent": 1})
+        runner.assert_not_called()
+        with patch("platform_core.mother_model_assets.shutil.which", return_value="/usr/bin/bwrap"), \
+             patch("platform_core.mother_model_assets._VERIFY_HIDDEN_ROOTS", ()), \
+             patch("platform_core.mother_model_assets._sandbox_mount_plan", return_value=failed_plan):
+            failed = verifier_environment_status(python_executable=sys.executable)
+        self.assertEqual(failed["status"], "UNAVAILABLE")
+        self.assertEqual(failed["code"], "PT_SANDBOX_MOUNT_TARGET_MISSING")
+
+    def test_real_error_is_classified_as_mount_target_not_namespace(self):
+        cases = {
+            "bwrap: Can't mkdir /workspace: Read-only file system":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE"),
+            "bwrap: Can't bind mount /x on /tmp/model.pt: No such file or directory":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_MISSING"),
+            "bwrap: Can't mount proc on /proc: Invalid argument":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"),
+            "bwrap: Creating new namespace failed: Operation not permitted":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"),
+            "bwrap: execvp /opt/venv/bin/python: No such file or directory":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_PYTHON_NOT_EXECUTABLE"),
+            "Traceback (most recent call last):\nRuntimeError: bad checkpoint":
+                ("INVALID", "PT_MODEL_LOAD_FAILED"),
+        }
+        for stderr, expected in cases.items():
+            self.assertEqual(_sandbox_failure(1, "", stderr), expected, stderr)
+        self.assertEqual(
+            _sandbox_failure(44, "MODEL_PROBE_ENV:PT_VERIFY_DEPENDENCY_MISSING", ""),
+            ("SANDBOX_UNAVAILABLE", "PT_VERIFY_DEPENDENCY_MISSING"))
+
+    def test_read_only_mount_failure_is_never_trainable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._torch_zip(Path(tmp))
+            ready = {"status": "CONFIGURED", "code": ""}
+            with patch("platform_core.mother_model_assets.verifier_environment_status", return_value=ready), \
+                 patch("platform_core.mother_model_assets.shutil.which", return_value="/usr/bin/bwrap"), \
+                 patch("platform_core.mother_model_assets._run_bounded_probe",
+                       return_value=(1, "", "bwrap: Can't mkdir /workspace: Read-only file system")):
+                result = verify_checkpoint_in_sandbox(path)
+            self.assertEqual(result["validation_status"], "SANDBOX_UNAVAILABLE")
+            self.assertEqual(result["validation_error"], "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE")
+            self.assertFalse(result["trainable"])
+
+    def test_mount_plan_change_before_launch_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._torch_zip(Path(tmp))
+            ready = {"status": "CONFIGURED", "code": ""}
+            base = {"ok": True, "masks": ["/tmp"], "absent": [], "symlinks": [], "code": ""}
+            first = {**base, "signature": (("/tmp", "directory"),)}
+            second = {**base, "signature": (("/tmp", "directory"), ("/workspace", "absent"))}
+            with patch("platform_core.mother_model_assets.verifier_environment_status", return_value=ready), \
+                 patch("platform_core.mother_model_assets.shutil.which", return_value="/usr/bin/bwrap"), \
+                 patch("platform_core.mother_model_assets._sandbox_mount_plan",
+                       side_effect=[first, second]), \
+                 patch("platform_core.mother_model_assets._run_bounded_probe") as runner:
+                result = verify_checkpoint_in_sandbox(path)
+            self.assertEqual(result["validation_error"], "PT_SANDBOX_MOUNT_STATE_CHANGED")
+            self.assertFalse(result["trainable"])
+            runner.assert_not_called()
+
+    def test_external_pt_uses_the_same_sandbox_classification(self):
+        from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._torch_zip(Path(tmp))
+            unavailable = {
+                "validation_status": "SANDBOX_UNAVAILABLE",
+                "validation_error": "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE",
+                "trainable": False,
+            }
+            with patch("platform_core.mother_model_assets.verify_checkpoint_in_sandbox",
+                       return_value=unavailable):
+                evidence = ExternalAlgorithmPlatformService._pt_security_evidence(path)
+            self.assertEqual(evidence["status"], "SANDBOX_UNAVAILABLE")
+            self.assertEqual(evidence["detail"], "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE")
+            self.assertFalse(evidence["trainable"])
+
+    def test_same_asset_can_be_reverified_after_environment_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "models").mkdir()
+            path = home / "models" / "valid.pt"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("archive/data.pkl", b"Y" * 2048)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            registered = initial_asset(home, path, digest)
+            unavailable = {
+                "validation_status": "SANDBOX_UNAVAILABLE",
+                "validation_error": "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE",
+                "trainable": False,
+            }
+            verified = {
+                "validation_status": "VERIFIED", "validation_error": "",
+                "trainable": True, "names": ["fire"], "nc": 1, "task": "detect",
+                "architecture": "DetectionModel", "framework": "ultralytics",
+            }
+            with patch("platform_core.mother_model_assets.verify_trusted_official_checkpoint",
+                       return_value=None), \
+                 patch("platform_core.mother_model_assets.verify_checkpoint_in_sandbox",
+                       return_value=unavailable):
+                verify_registered_asset(home, registered["asset_id"])
+            failed = get_asset(home, registered["asset_id"])
+            self.assertEqual(failed["validation_status"], "SANDBOX_UNAVAILABLE")
+            self.assertFalse(failed["trainable"])
+            self.assertIsNone(asset_selection(home, registered["asset_id"]))
+            with patch("platform_core.mother_model_assets.verify_trusted_official_checkpoint",
+                       return_value=None), \
+                 patch("platform_core.mother_model_assets.verify_checkpoint_in_sandbox",
+                       return_value=verified):
+                verify_registered_asset(home, registered["asset_id"])
+            recovered = get_asset(home, registered["asset_id"])
+            self.assertEqual(recovered["validation_status"], "VERIFIED")
+            self.assertTrue(recovered["trainable"])
+            self.assertIsNotNone(asset_selection(home, registered["asset_id"]))
+
+
+def _real_bwrap_reason() -> tuple[bool, str]:
+    if sys.platform != "linux":
+        return False, "not Linux"
+    wrapper = shutil.which("bwrap")
+    if not wrapper:
+        return False, "bwrap not installed"
+    try:
+        probe = subprocess.run(
+            [wrapper, "--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "/bin/true"],
+            capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, f"bwrap probe failed: {error}"
+    if probe.returncode:
+        return False, probe.stderr.decode("utf-8", "replace")[:200]
+    return True, wrapper
+
+
+class RealBubblewrapLaunchTests(unittest.TestCase):
+    """Runs only where a real unprivileged bubblewrap namespace works."""
+
+    def test_real_sandbox_starts_with_missing_workspace_and_masks_existing_roots(self):
+        ready, wrapper = _real_bwrap_reason()
+        if not ready:
+            self.skipTest(f"real bubblewrap unavailable: {wrapper}")
+        plan = _sandbox_mount_plan(Path("/"))
+        if not plan["ok"]:
+            self.skipTest(f"host mount plan unavailable: {plan['code']}")
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "probe.pt"
+            model.write_bytes(b"probe-bytes")
+            masked = json.dumps(plan["masks"])
+            probe = (
+                "import json,os,socket,sys\n"
+                f"masked={masked}\n"
+                "def entries(path):\n"
+                "    try:\n"
+                "        return sorted(os.listdir(path))\n"
+                "    except OSError as error:\n"
+                "        return ['DENIED:'+type(error).__name__]\n"
+                "listing={path: entries(path) for path in masked}\n"
+                "net='connected'\n"
+                "try:\n"
+                "    sock=socket.socket(); sock.settimeout(1); sock.connect(('1.1.1.1',80)); sock.close()\n"
+                "except OSError as error:\n"
+                "    net=type(error).__name__\n"
+                "print('PROBE:'+json.dumps({'uid':os.getuid(),'listing':listing,'net':net,"
+                "'model':open('/tmp/model.pt','rb').read().decode()}))\n"
+            )
+            command = _sandbox_command(
+                wrapper=wrapper, python=Path(sys.executable), model_path=model,
+                probe=probe, plan=plan)
+            returncode, stdout, stderr = _run_bounded_probe(command)
+            self.assertEqual(returncode, 0, stderr[-400:])
+            payload = json.loads(next(
+                line.removeprefix("PROBE:") for line in stdout.splitlines()
+                if line.startswith("PROBE:")))
+            self.assertEqual(payload["model"], "probe-bytes")
+            self.assertNotEqual(payload["uid"], 0)
+            for path, entries in payload["listing"].items():
+                if path == "/tmp":
+                    self.assertEqual(entries, ["model.pt"])
+                else:
+                    # An empty tmpfs may be unreadable (fine) but must never
+                    # expose host entries.
+                    self.assertTrue(
+                        entries == [] or (len(entries) == 1 and str(entries[0]).startswith("DENIED:")),
+                        (path, entries))
+            self.assertNotEqual(payload["net"], "connected")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,19 @@
 # AI 开发接续入口
 
+## 2026-12-07 · PT-SANDBOX-FIX（A800 部署兼容性，当前批次）
+
+**基线**：冻结候选 `12a5d663f36bb2e1db3e5ad1f4776fa7ad028f80`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修 A800 现场确认的 P0：`bwrap: Can't mkdir /workspace: Read-only file system`。
+
+**真实原因**：旧命令固定对 8 个敏感根 `--tmpfs`，但 bwrap 需在只读 `/` 上创建挂载点；`/workspace` 等目录不存在时 `mkdir` 返回 EROFS，整次校验失败。现场 root 预建 `/workspace` 只是绕过。
+
+**修复**（统一 Owner `platform_core/mother_model_assets.py::verify_checkpoint_in_sandbox`，母模型与外部新畅联 PT 共用）：
+- 新增 `_sandbox_mount_plan`：确认缺失的敏感根不再生成 `--tmpfs`（`--ro-bind / /` 不会暴露不存在的路径）；存在目录继续空 `tmpfs`；符号链接不跳过并同时屏蔽解析后的真实目标；悬空链接、非目录、不可读状态一律 fail-closed；`/tmp` 为必需项。
+- 新增启动前二次检查与签名比对（`PT_SANDBOX_MOUNT_STATE_CHANGED`）；`--unshare-all`、只读根、65534、clearenv、资源/超时/输出限制与解释器原路径语义全部保持。
+- 错误分类新增 `PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE/MISSING/UNSAFE`、`PT_SANDBOX_MOUNT_INSPECT_FAILED`、`PT_SANDBOX_MOUNT_FAILED`、`PT_SANDBOX_MOUNT_STATE_CHANGED`、`PT_SANDBOX_PYTHON_NOT_EXECUTABLE`；命名空间、依赖、模型、超时沿用原码。全部环境类错误保持 `SANDBOX_UNAVAILABLE` 且 `trainable=false`。
+- `verifier_environment_status` 增加廉价挂载前置检查（不加载 Torch）；`pretrained_bases` 增加有界 `security_detail`；Legacy 资源页、Vue 训练环境/母模型扫描/训练创建基座原因/外部权重状态改为可操作中文映射。部署前置五级说明见 `docs/MOTHER_MODEL_SANDBOX_VERIFIER_P0_2026_11_09.md`。
+
+**验证边界**：`tests/api/test_mother_model_registry_isolated.py` 定向用例（缺失/存在/符号链接/悬空/非目录/不可读/真实错误串/状态变化/外部 PT 共用/恢复后重校验）本地通过；真实 bwrap 用例仅在具备用户命名空间时运行，否则 skip。真实 A800 完整沙箱启动与真实 PT 加载仍 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`，不得声称现场 PT 已验证。
+
 ## 2026-12-07 · FINAL-HANDOVER 候选收口（当前状态）
 
 **分支 / PR / VERSION**：`feature/external-algorithm-publishing`，PR #18 Open Draft，VERSION.txt `42.24.592`；未合并、未建 Release/Tag、未部署，A800 未获授权。

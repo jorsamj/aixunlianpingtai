@@ -10,6 +10,7 @@ import {removeResolvedTrainingMaterials} from '../../../static/modules/training-
 import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
 import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload} from '../../../static/modules/training-submit.js';
 import * as trainingApi from './training-api';
+import {localizedReason,verificationReasonText} from './verification-reasons';
 import {isDigest,readIteration,readTrainingSource,type IterationSource} from '../api/training-iteration';
 const router=useRouter();
 const route=useRoute(),projectId=String(route.params.projectId),algorithmId=String(route.params.algorithmId||route.query.algorithm||'');
@@ -79,7 +80,12 @@ const baseOptions=computed(()=>{
 // Non-ready 新畅联 PTs stay visible with their real reason; they are never
 // silently replaced by an older PT or a generic mother model.
 const unavailableBases=computed(()=>pretrainedBases.value.filter((row:any)=>row.ready!==true));
-const baseUnavailableReason=(row:any)=>row.security_status?`安全校验 ${row.security_status}`:'权重文件未就绪';
+const baseUnavailableReason=(row:any)=>{
+  if(!row.security_status)return '权重文件未就绪';
+  const detail=localizedReason(row.security_detail);
+  // Only a translated diagnostic (not the bare code) is preferred.
+  return detail&&detail!==String(row.security_detail||'').trim()?detail:verificationReasonText(row.security_status);
+};
 const latestVersion=computed(()=>baseResolution.value?.latest_version);
 const currentVersionName=computed(()=>{
   const id=asset.value?.current_version_id;

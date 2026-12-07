@@ -4641,6 +4641,13 @@ class ExternalAlgorithmPlatformService:
                 "ready": version.get("pretrained_ready") is True
                 and Path(str(version.get("pretrained_model_path") or "")).is_file(),
                 "security_status": str(version.get("pretrained_security_status") or ""),
+                # Bounded public code for the real reason; the UI maps known codes
+                # to actionable Chinese instead of showing a bare English token.
+                "security_detail": str(
+                    version.get("pretrained_security_detail")
+                    or version.get("pretrained_inspection_error")
+                    or ""
+                )[:200],
             })
         return rows
 

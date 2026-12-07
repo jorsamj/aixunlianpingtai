@@ -4,6 +4,7 @@ import {ElMessageBox} from 'element-plus';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {legacyUrl} from './navigation';
+import {verificationReasonText} from './verification-reasons';
 import MotherModelScan from './MotherModelScan.vue';
 
 const {projectId}=defineProps<{projectId:string}>();
@@ -266,7 +267,7 @@ loadAll();
     <el-table-column label="母模型" min-width="200"><template #default="{row}"><strong>{{row.file_name||row.name||row.asset_id}}</strong><small>{{row.asset_id}}</small></template></el-table-column>
     <el-table-column label="格式 / 大小" width="130"><template #default="{row}">{{row.format||'.pt'}} · {{sizeText(row.size_bytes)}}</template></el-table-column>
     <el-table-column label="来源" min-width="120"><template #default="{row}">{{row.source||'未提供'}}</template></el-table-column>
-    <el-table-column label="校验状态" min-width="140"><template #default="{row}"><el-tag :type="validationState(row.validation_status).tone" effect="plain" size="small">{{validationState(row.validation_status).label}}</el-tag><small v-if="row.validation_error">{{row.validation_error}}</small></template></el-table-column>
+    <el-table-column label="校验状态" min-width="240"><template #default="{row}"><el-tag :type="validationState(row.validation_status).tone" effect="plain" size="small">{{validationState(row.validation_status).label}}</el-tag><small v-if="row.validation_error">{{verificationReasonText(row.validation_error)}}</small></template></el-table-column>
     <el-table-column label="本机使用" min-width="200"><template #default="{row}">{{row.local_usage?.message||'本机使用状态未核验'}}</template></el-table-column>
     <el-table-column label="SHA256" min-width="150"><template #default="{row}"><code :title="row.sha256">{{row.sha256?String(row.sha256).slice(0,16)+'…':'未提供'}}</code></template></el-table-column>
     <el-table-column label="操作" width="110"><template #default="{row}"><el-button link :loading="verifying===row.asset_id" :disabled="!!verifying" @click="verifyAsset(row)">安全校验</el-button></template></el-table-column>

@@ -26,9 +26,142 @@ from filelock import FileLock, Timeout
 
 
 _VERIFY_HIDDEN_ROOTS = ("/root", "/home", "/data", "/workspace", "/tmp", "/var", "/mnt", "/run")
+# Only /tmp is required: it is the guest scratch directory and receives the
+# model through a read-only bind. The other roots are optional on a server.
+_VERIFY_REQUIRED_ROOT = "/tmp"
 _VERIFY_OUTPUT_LIMIT = 128 * 1024
 _VERIFY_TIMEOUT_SECONDS = 60
 _VERIFY_STALE_SECONDS = 180
+
+
+def _lstat_path(path: Path):
+    return os.lstat(path)
+
+
+def _inside_hidden_root(value: str) -> bool:
+    return any(value == root or value.startswith(root + "/") for root in _VERIFY_HIDDEN_ROOTS)
+
+
+def _sandbox_mount_plan(root: Path, *, platform_name: str = sys.platform) -> dict:
+    """Plan the empty tmpfs masks for the sensitive roots inside the guest.
+
+    bubblewrap cannot create a mount point on the read-only ``/`` bind, so a
+    sensitive root that is *confirmed absent* is left unmasked: ``--ro-bind / /``
+    cannot expose a path that does not exist in the guest. Existing roots are
+    always masked. A symlink is never skipped (skipping it would be a bypass):
+    bubblewrap resolves the mount destination, so its real target is masked as
+    well. A non-directory or unreadable entry fails closed instead of being
+    mistaken for an absent path.
+    """
+    if not str(platform_name).startswith("linux"):
+        # These POSIX roots are only meaningful on Linux. The verifier refuses
+        # to run elsewhere before it ever builds a command.
+        return {"ok": True, "masks": list(_VERIFY_HIDDEN_ROOTS), "absent": [],
+                "symlinks": [], "signature": tuple(_VERIFY_HIDDEN_ROOTS), "code": ""}
+    masks: list[str] = []
+    # Symlink masks are mounted first: a link may resolve into another hidden
+    # root that is masked later, and mounting onto it only works while the
+    # target is still visible.
+    link_masks: list[str] = []
+    absent: list[str] = []
+    symlinks: list[str] = []
+    signature: list[tuple[str, str]] = []
+
+    def failed(code: str) -> dict:
+        return {"ok": False, "code": code, "masks": [], "absent": [],
+                "symlinks": [], "signature": ()}
+
+    for name in _VERIFY_HIDDEN_ROOTS:
+        path = Path(root, name.lstrip("/"))
+        text = str(path)
+        try:
+            info = _lstat_path(path)
+        except FileNotFoundError:
+            kind = "absent"
+        except OSError:
+            return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
+        else:
+            mode = info.st_mode
+            if stat.S_ISLNK(mode):
+                kind = "symlink"
+                link_masks.append(text)
+                symlinks.append(text)
+                try:
+                    target = path.resolve(strict=True)
+                except FileNotFoundError:
+                    return failed("PT_SANDBOX_MOUNT_TARGET_MISSING")
+                except (OSError, RuntimeError):
+                    return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
+                try:
+                    target_info = _lstat_path(target)
+                except OSError:
+                    return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
+                if not stat.S_ISDIR(target_info.st_mode):
+                    return failed("PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+                # Mask the real directory too unless an existing hidden root
+                # already covers it, so an unlisted alias cannot read it.
+                if not _inside_hidden_root(str(target)):
+                    link_masks.append(str(target))
+            elif stat.S_ISDIR(mode):
+                kind = "directory"
+                masks.append(text)
+            else:
+                return failed("PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+        if name == _VERIFY_REQUIRED_ROOT and kind != "directory":
+            return failed("PT_SANDBOX_MOUNT_TARGET_MISSING" if kind == "absent"
+                          else "PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+        if kind == "absent":
+            absent.append(text)
+        signature.append((text, kind))
+    unique_masks: list[str] = []
+    for value in [*link_masks, *masks]:
+        if value not in unique_masks:
+            unique_masks.append(value)
+    return {"ok": True, "masks": unique_masks, "absent": absent, "symlinks": symlinks,
+            "signature": tuple(signature), "code": ""}
+
+
+def _sandbox_command(*, wrapper: str, python: Path, model_path: Path, probe: str, plan: dict) -> list[str]:
+    command = [wrapper, "--die-with-parent", "--unshare-all", "--new-session",
+               "--ro-bind", "/", "/"]
+    for target in plan.get("masks") or ():
+        command += ["--tmpfs", str(target)]
+    command += ["--ro-bind", str(model_path), "/tmp/model.pt",
+                "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp",
+                "--uid", "65534", "--gid", "65534",
+                "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin",
+                "--setenv", "PYTHONNOUSERSITE", "1", "--setenv", "HF_HUB_OFFLINE", "1",
+                "--setenv", "WANDB_MODE", "disabled", "--setenv", "OMP_NUM_THREADS", "1",
+                str(python), "-I", "-c", probe, "/tmp/model.pt"]
+    return command
+
+
+def _sandbox_failure(returncode: int, stdout: str, stderr: str) -> tuple[str, str]:
+    """Map a failed bwrap/probe run to a status and a precise public code."""
+    if returncode == 44 and "MODEL_PROBE_ENV:PT_VERIFY_DEPENDENCY_MISSING" in stdout:
+        return "SANDBOX_UNAVAILABLE", "PT_VERIFY_DEPENDENCY_MISSING"
+    lines = [line.strip().lower() for line in stderr.splitlines() if "bwrap:" in line.lower()]
+    if not lines:
+        # No bubblewrap diagnostic means the guest started and the probe itself
+        # failed to load the checkpoint.
+        return "INVALID", "PT_MODEL_LOAD_FAILED"
+    message = " ".join(lines)
+    if any(marker in message for marker in ("execvp", "can't exec")):
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_PYTHON_NOT_EXECUTABLE"
+    if any(marker in message for marker in (
+        "namespace", "operation not permitted", "creating new namespace failed",
+        "setting up uid map", "no permissions to create",
+    )):
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"
+    if any(marker in message for marker in (
+        "can't mkdir", "read-only file system", "can't create file",
+    )):
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE"
+    if "no such file or directory" in message:
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_MISSING"
+    if any(marker in message for marker in ("can't mount", "can't bind mount", "mount")):
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"
+    return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"
 
 # Exact SHA256 and byte counts published for the official Ultralytics assets
 # release v8.4.0. A filename alone must never authorize pickle deserialization.
@@ -75,7 +208,15 @@ def verifier_environment_status(*, python_executable: str | None = None) -> dict
     if any(any(path == Path(root) or Path(root) in path.parents for root in _VERIFY_HIDDEN_ROOTS)
            for path in (executable, resolved)):
         return {"status": "UNAVAILABLE", "code": "PT_PYTHON_RUNTIME_NOT_ISOLATABLE"}
-    return {"status": "CONFIGURED", "code": "", "runtime": "configured_python" if os.environ.get("MC_MOTHER_MODEL_VERIFY_PYTHON") else "web_python"}
+    plan = _sandbox_mount_plan(Path("/"))
+    if not plan["ok"]:
+        return {"status": "UNAVAILABLE", "code": plan["code"]}
+    return {
+        "status": "CONFIGURED", "code": "",
+        "runtime": "configured_python" if os.environ.get("MC_MOTHER_MODEL_VERIFY_PYTHON") else "web_python",
+        # Counts only: the light GET check still does not import Torch or load a PT.
+        "mount_targets": {"masked": len(plan["masks"]), "absent": len(plan["absent"])},
+    }
 
 
 def public_asset_status(row: dict, *, now: float | None = None) -> dict:
@@ -411,16 +552,21 @@ task=str(getattr(model,"task", "unknown"))
 architecture=type(model.model).__name__
 print("MODEL_PROBE_JSON:"+json.dumps({"task":task,"names":names,"nc":len(names),"architecture":architecture,"framework":"ultralytics"}))
 '''
-    command = [wrapper, "--die-with-parent", "--unshare-all", "--new-session",
-               "--ro-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/home",
-               "--tmpfs", "/root", "--tmpfs", "/data", "--tmpfs", "/workspace",
-               "--tmpfs", "/var", "--tmpfs", "/mnt", "--tmpfs", "/run",
-               "--ro-bind", str(path.resolve()), "/tmp/model.pt", "--proc", "/proc",
-               "--dev", "/dev", "--chdir", "/tmp", "--uid", "65534", "--gid", "65534",
-               "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin",
-               "--setenv", "PYTHONNOUSERSITE", "1", "--setenv", "HF_HUB_OFFLINE", "1",
-               "--setenv", "WANDB_MODE", "disabled", "--setenv", "OMP_NUM_THREADS", "1",
-               str(python), "-I", "-c", probe, "/tmp/model.pt"]
+    plan = _sandbox_mount_plan(Path("/"))
+    if not plan["ok"]:
+        return {"validation_status": "SANDBOX_UNAVAILABLE", "validation_error": plan["code"], "trainable": False}
+    command = _sandbox_command(
+        wrapper=wrapper, python=python, model_path=path.resolve(), probe=probe, plan=plan,
+    )
+    # The mask decision and the launch must agree. Re-inspect immediately before
+    # exec so a path that appeared (or changed kind) in between fails closed
+    # instead of being exposed through the read-only root bind.
+    confirmed = _sandbox_mount_plan(Path("/"))
+    if not confirmed["ok"]:
+        return {"validation_status": "SANDBOX_UNAVAILABLE", "validation_error": confirmed["code"], "trainable": False}
+    if confirmed["signature"] != plan["signature"]:
+        return {"validation_status": "SANDBOX_UNAVAILABLE",
+                "validation_error": "PT_SANDBOX_MOUNT_STATE_CHANGED", "trainable": False}
     try:
         returncode, stdout, stderr = _run_bounded_probe(command)
     except subprocess.TimeoutExpired:
@@ -430,12 +576,8 @@ print("MODEL_PROBE_JSON:"+json.dumps({"task":task,"names":names,"nc":len(names),
     except OSError:
         return {"validation_status": "SANDBOX_UNAVAILABLE", "validation_error": "PT_SANDBOX_NOT_EXECUTABLE", "trainable": False}
     if returncode:
-        if returncode == 44 and "MODEL_PROBE_ENV:PT_VERIFY_DEPENDENCY_MISSING" in stdout:
-            return {"validation_status": "SANDBOX_UNAVAILABLE", "validation_error": "PT_VERIFY_DEPENDENCY_MISSING", "trainable": False}
-        failure = stderr.lower()
-        error = "PT_SANDBOX_NOT_EXECUTABLE" if any(marker in failure for marker in ("namespace", "bwrap:", "operation not permitted")) else "PT_MODEL_LOAD_FAILED"
-        return {"validation_status": "SANDBOX_UNAVAILABLE" if error.endswith("NOT_EXECUTABLE") else "INVALID",
-                "validation_error": error, "trainable": False}
+        status, error = _sandbox_failure(returncode, stdout, stderr)
+        return {"validation_status": status, "validation_error": error, "trainable": False}
     lines = [line.removeprefix("MODEL_PROBE_JSON:") for line in stdout.splitlines() if line.startswith("MODEL_PROBE_JSON:")]
     try:
         meta = json.loads(lines[-1])
