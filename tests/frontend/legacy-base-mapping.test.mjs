@@ -11,6 +11,8 @@ test('Legacy training opens the formal base resolution for the selected algorith
   assert.match(app, /base-resolution/);
   assert.match(app, /trainingBaseResolution/);
   assert.match(app, /tr429BaseVersionFacts/);
+  assert.match(app, /trainingBaseRequestSeq/);
+  assert.match(app, /requestToken/);
   assert.match(app, /继承 .*fileName/);
   assert.match(app, /正式有效 PT/);
 });

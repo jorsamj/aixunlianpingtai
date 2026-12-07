@@ -36,6 +36,9 @@ export function installTrainingDraftRuntime({
     const id = String(algorithmId || '').trim();
     const formal = s.trainingBaseResolution;
     if (formal && String(formal.algorithmId || '') === id) {
+      if (formal.loading) {
+        return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: '正在读取正式训练基座'};
+      }
       if (formal.error) {
         return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: String(formal.error)};
       }

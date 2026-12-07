@@ -185,11 +185,19 @@ def test_read_api_publishes_the_same_creation_base_as_creation(tmp_path):
 
     path = tmp_path / "projects" / "p" / "algorithms.json"
     path.parent.mkdir(parents=True)
+    v2_path = tmp_path / "projects" / "p" / "v2.pt"
+    v1_path = tmp_path / "projects" / "p" / "v1.pt"
+    v2_path.write_bytes(b"v2-model-file")
+    v1_path.write_bytes(b"v1-model-file")
     local_versions = [
         {"id": "v2", "version_no": "2", "training_status": "SUCCEEDED",
-         "artifact_verified": True, "trainable": True},
+         "artifact_verified": True, "trainable": True,
+         "stored_path": str(v2_path), "model_name": "v2.pt",
+         "size_bytes": v2_path.stat().st_size},
         {"id": "v1", "version_no": "1", "training_status": "SUCCEEDED",
-         "artifact_verified": True, "trainable": True},
+         "artifact_verified": True, "trainable": True,
+         "stored_path": str(v1_path), "model_name": "v1.pt",
+         "size_bytes": v1_path.stat().st_size},
     ]
     save_algorithms(path, [
         {"id": "local", "name": "本地", "source_type": "LOCAL",
@@ -212,6 +220,9 @@ def test_read_api_publishes_the_same_creation_base_as_creation(tmp_path):
     local = service.resolve_training_base(project_id="p", algorithm_id="local")
     assert local["creation_base"]["allowed"] is True
     assert local["creation_base"]["version_id"] == "v1"
+    assert local["creation_base"]["file_name"] == "v1.pt"
+    assert local["creation_base"]["size_bytes"] == v1_path.stat().st_size
+    assert "本平台" in local["creation_base"]["source"]
 
     external = service.resolve_training_base(project_id="p", algorithm_id="ext")
     assert external["creation_base"]["allowed"] is True

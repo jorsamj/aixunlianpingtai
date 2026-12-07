@@ -842,7 +842,7 @@ def test_backfill_version_digest_from_a_real_file_is_idempotent(tmp_path):
     from platform_core import mother_model_assets
     from platform_core.algorithms import list_algorithms
 
-    model = tmp_path / "projects" / "p" / "real-version.pt"
+    model = tmp_path / "projects" / "p" / "algorithms" / "local" / "real-version.pt"
     model.parent.mkdir(parents=True)
     model.write_bytes(b"real-version-file" * 64)
     _save_project_algorithms(tmp_path, [{
@@ -981,15 +981,21 @@ def test_backfill_external_records_pretrained_identity_only(tmp_path):
         "versions": [{
             "id": "ev1", "model_origin": "external_import", "pretrained_eligible": True,
             "pretrained_model_path": str(model),
+            "external_weights": [{
+                "weight_id": "w1", "local_path": str(model),
+                "file_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+            }],
         }],
     }])
     result = mother_model_assets.backfill_version_artifact_digest(
         tmp_path, project_id="p", algorithm_id="external", version_id="ev1",
     )
-    assert result["identity_kind"] == "external_pretrained"
+    assert result["identity_kind"] == "external_weight"
+    assert result["weight_id"] == "w1"
     version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
     assert version["pretrained_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
     assert version["pretrained_size_bytes"] == model.stat().st_size
+    assert version["external_weights"][0]["local_sha256"] == version["pretrained_sha256"]
     assert not version.get("sha256")
 
 
@@ -1053,3 +1059,187 @@ def test_failed_task_with_checkpoint_receipt_stays_pending(tmp_path, monkeypatch
     assert uploaded["pending_public"] is True
     assert uploaded["public_mother_eligible"] is False
     assert "任务回执" in uploaded["public_mother_detail"]
+
+
+def test_external_weight_with_verified_exact_size_different_is_excluded(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "external_weights": [{"weight_id": "w1", "local_verified_size": 7}],
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-public-model" * 128)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_known_local_artifact_does_not_mask_an_unknown_external_weight(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "sha256": "a" * 64, "size_bytes": 123,
+            "external_weights": [{"weight_id": "unknown-weight"}],
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"custom-vs-unknown-weight" * 128)
+    assert uploaded["pending_public"] is True
+    assert uploaded["public_mother_eligible"] is False
+
+
+def test_external_weight_units_do_not_mask_each_other(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"same-as-one-external-weight" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "external_weights": [
+                {"weight_id": "different", "file_sha256": "1" * 64},
+                {"weight_id": "unknown"},
+                {"weight_id": "same", "file_sha256": digest},
+            ],
+        }],
+    }])
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "candidate.pt", payload)
+    assert blocked.value.status_code == 409
+    assert "新畅联" in str(blocked.value.detail)
+
+
+def test_external_weight_backfill_clears_a_pending_asset_without_reupload(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    external_model = tmp_path / "projects" / "p" / "external" / "weight.pt"
+    external_model.parent.mkdir(parents=True)
+    external_model.write_bytes(b"external-formal-weight" * 64)
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import", "pretrained_eligible": True,
+            "pretrained_model_path": str(external_model),
+            "pretrained_source_weight_id": "w1",
+            "external_weights": [{"weight_id": "w1"}],
+        }],
+    }])
+    uploaded = _upload(platform, "custom.pt", b"pending-custom-public" * 128)
+    assert uploaded["pending_public"] is True
+    result = platform._runtime_catalog_service().recheck_mother_model_public_eligibility(
+        uploaded["asset_id"], backfill=True,
+    )
+    assert result["public_mother_eligible"] is True
+    assert result["backfilled"]
+    assert result["backfilled"][0]["weight_id"] == "w1"
+    rows = [row for row in platform.list_mother_model_assets()["items"]
+            if row.get("sha256") == uploaded["sha256"]]
+    assert len(rows) == 1 and rows[0]["asset_id"] == uploaded["asset_id"]
+
+
+def test_scoped_asset_recheck_never_grants_public_eligibility(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    scoped = _scoped_upload(platform, "scoped.pt", b"scoped-public-never" * 128, "p", "a")
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": scoped["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
+    result = platform._runtime_catalog_service().recheck_mother_model_public_eligibility(
+        scoped["asset_id"], backfill=False,
+    )
+    assert result["public_mother_eligible"] is False
+    assert mother_model_assets.get_asset(tmp_path, scoped["asset_id"])["public_mother_eligible"] is False
+
+
+def test_no_version_local_and_external_share_the_qualified_public_set(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(platform, "get_active_ultralytics_env", lambda: {})
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地", "source_type": "LOCAL", "versions": []},
+        {"id": "external", "name": "新畅联", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    public = _upload(platform, "public.pt", b"shared-public-first-training" * 128)
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": public["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
+    def values(algorithm_id):
+        return {
+            row.get("value")
+            for target in platform.training_options("p", algorithm_id)["targets"]
+            for row in target.get("base_models", [])
+        }
+    local_values = values("local")
+    external_values = values("external")
+    assert f"asset:{public['asset_id']}" in local_values
+    assert local_values == external_values
+
+
+def test_backfill_refuses_another_algorithms_stored_path(tmp_path):
+    from platform_core import mother_model_assets
+
+    other = tmp_path / "projects" / "p" / "algorithms" / "other" / "best.pt"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"other-algorithm-artifact")
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": str(other)}],
+    }])
+    with pytest.raises(mother_model_assets.MotherModelDiscoveryError):
+        mother_model_assets.backfill_version_artifact_digest(
+            tmp_path, project_id="p", algorithm_id="local", version_id="lv1",
+        )
+
+
+def test_backfill_refuses_external_file_without_weight_binding(tmp_path):
+    from platform_core import mother_model_assets
+
+    model = tmp_path / "projects" / "p" / "external" / "best.pt"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"unbound-external-file")
+    _save_project_algorithms(tmp_path, [{
+        "id": "external", "name": "新畅联算法", "source_type": "EXTERNAL_IMPORT",
+        "versions": [{
+            "id": "ev1", "model_origin": "external_import",
+            "pretrained_model_path": str(model),
+            "external_weights": [{"weight_id": "w1", "local_path": ""}],
+        }],
+    }])
+    with pytest.raises(mother_model_assets.MotherModelDiscoveryError):
+        mother_model_assets.backfill_version_artifact_digest(
+            tmp_path, project_id="p", algorithm_id="external", version_id="ev1",
+        )
+
+
+def test_model_artifact_read_failure_is_pending_not_absent(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": "", "job_id": "train-artifact-read"}],
+    }])
+    monkeypatch.setattr(
+        mother_model_assets, "_version_original_artifact_identity",
+        lambda *_args, **_kwargs: ("", -1),
+    )
+    uploaded = _upload(platform, "candidate.pt", b"artifact-read-failure" * 128)
+    assert uploaded["pending_public"] is True
+    assert "ModelArtifact" in uploaded["public_mother_detail"]

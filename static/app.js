@@ -5277,23 +5277,24 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const versionId = String(creation.version_id || '');
     const {algorithm, version, iteration} = legacyBaseVersion429(aid, versionId, formal);
     const brief = formal?.effective_base_version || {};
-    const external = String(algorithm?.source_type || version?.source_type || brief.source_type || '').toUpperCase().includes('EXTERNAL')
-      || String(version?.model_origin || brief.model_origin || '').toLowerCase() === 'external_import';
-    const path = String(version?.stored_path || version?.pretrained_model_path || brief.path || iteration?.path || '');
-    const fileName = path ? String(path).split(/[\\/]/).pop() : String(version?.model_name || brief.file_name || iteration?.model_name || '文件身份由服务端解析');
-    const rawSize = Number(version?.size_bytes || version?.pretrained_size_bytes || brief.size_bytes || 0);
+    const external = String(algorithm?.source_type || version?.source_type || creation.source_type || brief.source_type || '').toUpperCase().includes('EXTERNAL')
+      || String(version?.model_origin || creation.model_origin || brief.model_origin || '').toLowerCase() === 'external_import';
+    const path = String(creation.path || version?.stored_path || version?.pretrained_model_path || brief.path || iteration?.path || '');
+    const fileName = String(creation.file_name || (path ? String(path).split(/[\\/]/).pop() : '') || version?.model_name || brief.file_name || iteration?.model_name || '文件身份由服务端解析');
+    const rawSize = Number(creation.size_bytes || version?.size_bytes || version?.pretrained_size_bytes || brief.size_bytes || 0);
     const sizeText = rawSize > 0 ? `${(rawSize / 1024 / 1024).toFixed(2)} MB` : '大小未记录';
-    const versionName = String(version?.version_name || version?.version_no || brief.version_name || versionId || '正式有效版本');
-    const security = String(version?.pretrained_security_status || brief.security_status || '').toUpperCase();
+    const versionName = String(creation.version_name || version?.version_name || version?.version_no || brief.version_name || versionId || '正式有效版本');
+    const security = String(creation.security_status || version?.pretrained_security_status || brief.security_status || '').toUpperCase();
+    const ready = creation.pretrained_ready === true || version?.pretrained_ready === true || brief.pretrained_ready === true;
     let statusText = '状态未记录';
     if (external) {
-      statusText = (version?.pretrained_ready === true || brief.pretrained_ready === true) && security === 'VERIFIED'
+      statusText = ready && security === 'VERIFIED'
         ? 'PT 已下载并通过安全校验'
-        : ((version?.pretrained_ready === true || brief.pretrained_ready === true) ? `PT 安全状态：${security || '待核验'}` : 'PT 尚未下载或未通过安全校验');
-    } else if (version?.artifact_verified === true || brief.artifact_verified === true) {
+        : (ready ? `PT 安全状态：${security || '待核验'}` : 'PT 尚未下载或未通过安全校验');
+    } else if (creation.artifact_verified === true || version?.artifact_verified === true || brief.artifact_verified === true) {
       statusText = '训练产物已登记校验';
-    } else if (version?.training_status || brief.training_status) {
-      statusText = String(version?.training_status || brief.training_status);
+    } else if (creation.training_status || version?.training_status || brief.training_status) {
+      statusText = String(creation.training_status || version?.training_status || brief.training_status);
     }
     return {
       inherited: Boolean(versionId),
@@ -5316,6 +5317,13 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const facts=document.getElementById('tr429BaseVersionFacts');
     const creation=formal?.creation_base||{};
     const formalReadFailed=Boolean(formal?.error);
+    if(formal?.loading){
+      select.disabled=true;
+      select.innerHTML='<option value="">正在读取正式训练基座…</option>';
+      if(hint)hint.textContent='正在核对正式版本、真实 PT 文件与安全状态，请稍候。';
+      if(facts)facts.textContent='正式基座未确认前不会进入首次训练选择。';
+      return;
+    }
     const formalBlocked=formalReadFailed || (formal && creation.allowed===false);
     if(formalBlocked){
       select.disabled=true;
@@ -7294,18 +7302,25 @@ materialIntegrityDialog47(Number(plan.included_groups||0)?'重复素材治理预
 
   // ---------- training iteration: authoritative base refresh ----------
   window.loadTrainingBaseResolution429=async function(aid){
-    const openingProject=String(pid()),algorithmId=String(aid||'');
+    const openingProject=String(pid()),algorithmId=String(aid||''),
+      openingRoot=document.querySelector('.train429-create'),
+      requestToken=Number(state.trainingBaseRequestSeq||0)+1;
+    state.trainingBaseRequestSeq=requestToken;
+    const currentRequest=()=>String(pid())===openingProject
+      && String(state.trainingDraft?.algorithmId||'')===algorithmId
+      && Number(state.trainingBaseRequestSeq||0)===requestToken
+      && document.querySelector('.train429-create')===openingRoot;
     try{
       const r=await window.PlatformCore.withRequestDeadline(
         signal=>api(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(openingProject)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal}),
         {label:'正式训练基座'});
-      if(String(pid())!==openingProject||String(state.trainingDraft?.algorithmId||'')!==algorithmId)return null;
+      if(!currentRequest())return null;
       state.trainingBaseResolution={algorithmId,...r};
     }catch(e){
-      if(String(pid())!==openingProject||String(state.trainingDraft?.algorithmId||'')!==algorithmId)return null;
+      if(!currentRequest())return null;
       state.trainingBaseResolution={algorithmId,error:String(e.message||e)};
     }
-    if(String(state.trainingDraft?.algorithmId||'')===algorithmId){
+    if(currentRequest()){
       window.TrainingDraftRuntime?.sync?.();
       window.syncTrainingMotherModel429?.();
       window.applyTrainingCreationResources?.();
@@ -8361,7 +8376,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const algorithmId=String(aid||'');
     const currentAlgorithm=(state.algorithms||[]).find(item=>String(item.id)===algorithmId);
     if(!currentAlgorithm){toast('训练算法不存在或已被删除，请刷新算法列表后重试');return false}
-    state.trainingBaseResolution=null;
+    state.trainingBaseResolution={algorithmId,loading:true};
     const cachedDevices=state.trainingDevicesV3?.options?.length?state.trainingDevicesV3:restoreTrainingDeviceCacheV3();
     const hasCachedDevices=Boolean(cachedDevices?.options?.length);
     const cacheFresh=hasCachedDevices&&Date.now()-Number(state.trainingDevicesV3LoadedAt||0)<TRAINING_DEVICE_CACHE_TTL_MS;

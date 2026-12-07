@@ -4633,38 +4633,59 @@ class ExternalAlgorithmPlatformService:
         external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
             "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
         }
-        effective_brief = dict(resolution.get("effective_base_version") or {})
-        if effective_brief:
-            effective_row = next((
-                row for row in versions
-                if str(row.get("id") or "") == str(effective_brief.get("version_id") or "")
+
+        def version_identity(version_id: str) -> Dict[str, Any] | None:
+            row = next((
+                item for item in versions
+                if str(item.get("id") or "") == str(version_id or "")
             ), None)
-            if isinstance(effective_row, Mapping):
-                model_path = str(
-                    effective_row.get("stored_path")
-                    or effective_row.get("pretrained_model_path")
-                    or ""
-                ).strip()
-                try:
-                    size_bytes = int(
-                        effective_row.get("size_bytes")
-                        or effective_row.get("pretrained_size_bytes")
-                        or 0
-                    )
-                except (TypeError, ValueError):
-                    size_bytes = 0
-                effective_brief.update({
-                    "file_name": Path(model_path).name if model_path else "",
-                    "path": model_path,
-                    "size_bytes": size_bytes,
-                    "size_mb": round(size_bytes / (1024 * 1024), 2) if size_bytes else 0,
-                    "source": "新畅联正式 PT" if (
-                        str(effective_row.get("model_origin") or "") == "external_import"
-                        or str(effective_row.get("source_type") or "").upper() in {"EXTERNAL", "EXTERNAL_IMPORT"}
-                    ) else "本平台训练产物",
-                    "security_status": str(effective_row.get("pretrained_security_status") or ""),
-                    "artifact_verified": effective_row.get("artifact_verified") is True,
+            if not isinstance(row, Mapping):
+                return None
+            model_path = str(
+                row.get("stored_path") or row.get("pretrained_model_path") or ""
+            ).strip()
+            try:
+                size_bytes = int(
+                    row.get("size_bytes") or row.get("pretrained_size_bytes") or 0
+                )
+            except (TypeError, ValueError):
+                size_bytes = 0
+            row_external = bool(
+                str(row.get("model_origin") or "") == "external_import"
+                or str(row.get("source_type") or "").upper() in {"EXTERNAL", "EXTERNAL_IMPORT"}
+            )
+            return {
+                "version_id": str(row.get("id") or ""),
+                "version_name": str(row.get("version_name") or row.get("version_no") or ""),
+                "model_name": str(row.get("model_name") or (Path(model_path).name if model_path else "")),
+                "file_name": Path(model_path).name if model_path else "",
+                "path": model_path,
+                "size_bytes": size_bytes,
+                "size_mb": round(size_bytes / (1024 * 1024), 2) if size_bytes else 0,
+                "source": "新畅联正式 PT" if row_external else "本平台训练产物",
+                "source_type": str(row.get("source_type") or ""),
+                "model_origin": str(row.get("model_origin") or ""),
+                "training_status": str(row.get("training_status") or ""),
+                "pretrained_ready": row.get("pretrained_ready") is True,
+                "security_status": str(row.get("pretrained_security_status") or ""),
+                "artifact_verified": row.get("artifact_verified") is True,
+            }
+
+        if creation_base.get("allowed") and creation_base.get("version_id"):
+            identity = version_identity(str(creation_base.get("version_id") or ""))
+            if identity is None:
+                creation_base.update({
+                    "allowed": False,
+                    "code": "TRAINING_BASE_IDENTITY_UNAVAILABLE",
+                    "message": "正式训练基座版本身份无法读取",
+                    "solution": "请刷新算法版本状态后重试。",
                 })
+            else:
+                creation_base.update(identity)
+        effective_brief = dict(resolution.get("effective_base_version") or {})
+        effective_identity = version_identity(str(effective_brief.get("version_id") or ""))
+        if effective_brief and effective_identity is not None:
+            effective_brief.update(effective_identity)
             resolution["effective_base_version"] = effective_brief
         return {
             "ok": True,

@@ -19,7 +19,7 @@ from fastapi import File, UploadFile
 from filelock import FileLock, Timeout
 from platform_core.annotations import atomic_write_json
 from platform_core.conversion import sha256_file
-from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status, public_mother_model_eligibility as _public_mother_model_eligibility, claim_mother_model_asset as _claim_mother_model_asset, find_asset_by_sha256 as _find_mother_asset_by_sha256, _same_algorithm_scope as _same_mother_scope, MotherModelAssetConflict as _MotherModelAssetConflict
+from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status, public_mother_model_eligibility as _public_mother_model_eligibility, claim_mother_model_asset as _claim_mother_model_asset, find_asset_by_sha256 as _find_mother_asset_by_sha256, _same_algorithm_scope as _same_mother_scope, MotherModelAssetConflict as _MotherModelAssetConflict, mother_model_identity_lock as _mother_model_identity_lock
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models, resolve_controller_scan_roots
 from platform_core.mother_model_assets import (MotherModelDiscoveryError, import_discovered_asset,
                                                 local_asset_status, local_training_runtime_status, verify_registered_asset,
@@ -643,11 +643,16 @@ class RuntimeCatalogService:
                       if str(row.get("asset_id") or "") == str(asset_id)), None)
         if not asset:
             raise HTTPException(status_code=404, detail="母模型资产不存在")
+        snapshot = {
+            "sha256": str(asset.get("sha256") or ""),
+            "size_bytes": int(asset.get("size_bytes") or 0),
+            "source": str(asset.get("source") or "upload"),
+            "algorithm_scope": asset.get("algorithm_scope"),
+        }
         backfilled, failures = [], []
         result = _public_mother_model_eligibility(
-            data_dir, sha256=str(asset.get("sha256") or ""),
-            size_bytes=int(asset.get("size_bytes") or 0),
-            source=str(asset.get("source") or "upload"),
+            data_dir, sha256=snapshot["sha256"], size_bytes=snapshot["size_bytes"],
+            source=snapshot["source"], algorithm_scope=snapshot["algorithm_scope"],
         )
         if backfill and not result.get("eligible"):
             for item in (result.get("unproven_versions") or [])[:20]:
@@ -665,20 +670,30 @@ class RuntimeCatalogService:
                         "version_id": str(item.get("version_id") or ""),
                         "error": str(error),
                     })
-            if backfilled:
-                result = _public_mother_model_eligibility(
-                    data_dir, sha256=str(asset.get("sha256") or ""),
-                    size_bytes=int(asset.get("size_bytes") or 0),
-                    source=str(asset.get("source") or "upload"),
-                )
-        asset = _update_mother_model_asset(data_dir, {
-            "asset_id": asset_id,
-            "public_mother_eligible": bool(result.get("eligible")),
-            "public_mother_code": str(result.get("code") or ""),
-            "public_mother_detail": str(result.get("detail") or "")[:200],
-            "public_unproven_versions": result.get("unproven_versions") or [],
-            "public_evaluated_at": time.time(),
-        })
+        # Re-read, re-evaluate and publish under the same SHA identity lock used
+        # by upload/scan/external sync. A concurrent asset or revocation change
+        # must not be overwritten by a stale backfill result.
+        with _mother_model_identity_lock(data_dir, snapshot["sha256"]):
+            current = next((row for row in _list_mother_model_assets(data_dir)
+                            if str(row.get("asset_id") or "") == str(asset_id)), None)
+            if not current:
+                raise HTTPException(status_code=409, detail="母模型资产已发生变化，请刷新后重试")
+            if (str(current.get("sha256") or "") != snapshot["sha256"]
+                    or int(current.get("size_bytes") or 0) != snapshot["size_bytes"]
+                    or current.get("algorithm_scope") != snapshot["algorithm_scope"]):
+                raise HTTPException(status_code=409, detail="母模型资产已发生变化，请刷新后重试")
+            result = _public_mother_model_eligibility(
+                data_dir, sha256=snapshot["sha256"], size_bytes=snapshot["size_bytes"],
+                source=snapshot["source"], algorithm_scope=snapshot["algorithm_scope"],
+            )
+            asset = _update_mother_model_asset(data_dir, {
+                "asset_id": asset_id,
+                "public_mother_eligible": bool(result.get("eligible")),
+                "public_mother_code": str(result.get("code") or ""),
+                "public_mother_detail": str(result.get("detail") or "")[:200],
+                "public_unproven_versions": result.get("unproven_versions") or [],
+                "public_evaluated_at": time.time(),
+            })
         return {
             "ok": True, "asset_id": asset_id,
             "public_mother_eligible": bool(asset.get("public_mother_eligible")),

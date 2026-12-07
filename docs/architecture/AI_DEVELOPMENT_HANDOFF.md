@@ -7,11 +7,12 @@
 - **Legacy 正式基座**：`openTrainingCreateCanonical429` 打开时读取正式 `base-resolution`；`training-draft-runtime.baseFor` 优先使用该结果，版本 ID/继承/阻断与创建一致。有版本时只读显示真实版本号、文件名、大小、来源和安全状态；不能切换公共母模型或其他算法 PT。读取失败/PT 未就绪显示具体原因，不按首次训练处理。
 - **资源缓存按项目+算法**：`training-create-hydration` 的请求、生成中的请求和 TTL 缓存键均包含 `algorithm_id`；切换算法不能复用另一个算法的 `base_models`，`hydrateCommon` 使用当前打开/草稿算法。
 - **无版本自由选择**：本地与新畅联无版本都使用同一 `training_options` 公共母模型集合；Legacy 不显示外部特殊提示，用户选择只要仍在合法列表就保留。
-- **资格证据**：历史版本按外部单权重摘要、original ModelArtifact、真实 stored 文件大小/SHA、任务回执逐项核验；大小不同不再提前跳过其他权重/产物；任一未知外部权重保持 pending。失败/取消任务不因状态直接放行，必须证明没有产物。
-- **摘要补齐**：本地只用官方 `stored_path` 或 original ModelArtifact，外部只写 `pretrained_sha256/pretrained_size_bytes`，不把 best/last/继承基座/外部 PT 写入本地产物；已有可信摘要不覆盖；稳定文件快照 + 版本锁。
-- **状态分离**：上传、安全校验、架构兼容、公共来源、节点可用性仍独立；pending 资产可保存但训练/安装禁用；已有资产可通过 `public-eligibility?backfill=` 逐资产恢复，不重复上传、不批量置真。
+- **资格证据**：历史版本逐权重、逐产物独立判断。外部权重每条单独核对可信 SHA / 本地已核验精确字节数；任一权重缺证据即 pending，不被其他权重的 SHA 或大小掩盖；版本级 `pretrained_sha256` 不再自动复制到多个权重。persisted/ModelArtifact 不匹配也不会跳过同版本未知权重。真实文件大小不同、original ModelArtifact、失败/取消任务回执均按证据单元处理。
+- **摘要补齐**：本地只认 official `stored_path`（且必须位于该算法或该训练任务目录）或 original ModelArtifact；外部只认绑定到具体 `weight_id` 的 `pretrained_model_path`/`local_path`，只补 pretrained 与对应权重 `local_sha256/local_verified_size`，不写本地训练字段。不猜 best/last/继承基座；已有可信摘要不覆盖；稳定文件快照 + 版本锁 + 版本再读一致性检查。
+- **状态分离**：上传、安全校验、架构兼容、公共来源、节点可用性仍独立；pending 资产可保存但训练/安装禁用；已有资产通过 `public-eligibility?backfill=` 逐资产恢复，不重复上传、不批量置真。重新核验传递 `algorithm_scope`，在同一 SHA 身份锁内重读资产、重算资格并检查撤销标记，专属/冲突/撤销资产不能恢复公共资格。
+- **正式基座一致性**：`resolve_training_base.creation_base` 精确绑定 `version_id` 的版本行文件、大小、来源和安全状态；Legacy 优先使用正式字段，不再由旧缓存路径/大小覆盖。请求绑定项目、算法、页面根节点和请求代次，快速关闭重开/切换项目的迟到响应被拒绝。hydration 的 project+algorithm 请求、preflight 合并键和迟到响应防护补齐。
 
-**验证**：母模型/注册/UAT/base 定向 80 passed；母模型 49 passed；hydration 15 passed；Legacy base mapping 3 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+**验证**：母模型/注册/UAT/base 定向 89 passed；母模型 58 passed；hydration 15 passed；Legacy base mapping 3 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

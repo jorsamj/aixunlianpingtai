@@ -164,6 +164,11 @@ export function installTrainingCreateHydrationRuntime({
           (liveDraftAlgorithm && liveDraftAlgorithm !== requestedAlgorithm)
           || (liveOpeningAlgorithm && liveOpeningAlgorithm !== requestedAlgorithm)
         )) return getState?.()?.targets || [];
+        if (!requestedAlgorithm && liveDraftAlgorithm && commonAlgorithmId === liveDraftAlgorithm) {
+          // A project-wide request was overtaken by the algorithm-specific
+          // response; do not replace the newer authoritative targets.
+          return getState?.()?.targets || [];
+        }
         const liveState = getState?.() || state;
         liveState.targets = Array.isArray(optionsResult?.targets) ? optionsResult.targets : [];
         const hydrated = trainingOptionsHydrated(liveState.targets);
@@ -252,7 +257,7 @@ export function installTrainingCreateHydrationRuntime({
     const externalChangLian = Boolean(algorithm)
       && String(algorithm?.source_type || '').toUpperCase() === 'EXTERNAL'
       && ['CHANG_LIAN', 'CHANGLIAN'].includes(String(algorithm?.provider_type || '').toUpperCase());
-    const key = String(projectId?.()||'')+':'+(externalChangLian && includePreflight ? algorithmId : '__common__');
+    const key = String(projectId?.()||'')+':'+algorithmId+':'+(includePreflight?'with-preflight':'common');
     if (prewarmInflight.has(key)) return prewarmInflight.get(key);
     const task = (async () => {
       const jobs = [hydrateOptions({requireTrainable:false,revalidate:true,algorithmId}), hydrateRecommendation()];

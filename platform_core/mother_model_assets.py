@@ -733,24 +733,37 @@ def invalidate_public_mother_model_identity(data_dir: Path, sha256: str) -> int:
         return invalidated
 
 
-def _version_external_weight_digests(version: Mapping[str, Any]) -> tuple[set[str], bool]:
-    """Known external-weight identities plus whether any weight is unprovable."""
-    digests: set[str] = set()
-    unknown = False
+def _external_weight_units(version: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Independent identity evidence for every formal external weight.
+
+    Only persisted SHA fields and locally verified exact byte counts are trusted.
+    Remote declarations such as size_mb or arbitrary size strings are not used
+    to prove that a weight has different bytes.
+    """
+    units: list[dict[str, Any]] = []
     for weight in version.get("external_weights") or []:
         if not isinstance(weight, Mapping):
             continue
-        found = ""
+        shas: set[str] = set()
         for field in ("file_sha256", "local_sha256", "sha256", "artifact_sha256"):
-            candidate = _normalized_sha(weight.get(field))
-            if candidate:
-                found = candidate
-                break
-        if found:
-            digests.add(found)
-        elif str(weight.get("weight_id") or weight.get("file_path") or "").strip():
-            unknown = True
-    return digests, unknown
+            value = _normalized_sha(weight.get(field))
+            if value:
+                shas.add(value)
+        sizes: set[int] = set()
+        for field in ("local_verified_size", "downloaded_size"):
+            try:
+                size = int(weight.get(field) or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size > 0:
+                sizes.add(size)
+        units.append({
+            "weight_id": str(weight.get("weight_id") or ""),
+            "shas": shas, "sizes": sizes,
+            "local_path": str(weight.get("local_path") or "").strip(),
+            "ambiguous_sha": len(shas) > 1,
+        })
+    return units
 
 
 def _version_job_model_evidence(
@@ -778,10 +791,17 @@ def _version_job_model_evidence(
         value = payload.get(field)
         if value:
             return True, True
+    if payload.get("verified_models") == [] and not any(
+        payload.get(field) for field in ("best_path", "last_path", "best_model",
+                                         "last_model", "model_path", "artifact_path")
+    ):
+        # The receipt explicitly recorded that no model was produced.
+        return True, False
     artifacts = payload.get("artifacts") or payload.get("outputs")
     if isinstance(artifacts, (list, tuple, Mapping)) and artifacts:
         return True, True
-    return True, False
+    # A receipt exists but does not prove that no checkpoint was produced.
+    return True, True
 
 
 def _version_original_artifact_identity(
@@ -793,7 +813,7 @@ def _version_original_artifact_identity(
     try:
         display = repository.version_display(project_id, algorithm_id, version_id)
     except Exception:
-        return None
+        return ("", -1)
     candidates: set[tuple[str, int]] = set()
     for artifact in display.get("items") or []:
         kind = str(artifact.get("artifact_kind") or "").strip().lower()
@@ -807,7 +827,9 @@ def _version_original_artifact_identity(
             size = 0
         if digest and size > 0:
             candidates.add((digest, size))
-    return next(iter(candidates)) if len(candidates) == 1 else None
+    if len(candidates) > 1:
+        return ("", -1)
+    return next(iter(candidates)) if candidates else None
 
 
 def _project_algorithm_versions(data_dir: Path):
@@ -903,16 +925,44 @@ def public_mother_model_eligibility(
         algorithm_id = str(algorithm.get("id") or "")
         version_id = str(version.get("id") or "")
         pretrained = _normalized_sha(version.get("pretrained_sha256"))
-        weight_digests, weight_unknown = _version_external_weight_digests(version)
-        if pretrained == digest or digest in weight_digests:
+        weight_units = _external_weight_units(version)
+        weight_conflict = any(digest in unit["shas"] for unit in weight_units)
+        if pretrained == digest or weight_conflict:
             return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
                     "detail": f"与新畅联算法 {algorithm_id} 的业务 PT/权重身份相同"}
+        for unit in weight_units:
+            if unit["shas"] or unit["ambiguous_sha"] or not unit["local_path"]:
+                continue
+            candidate = Path(unit["local_path"])
+            if candidate.is_symlink() or not candidate.is_file():
+                unit["local_unreadable"] = True
+                continue
+            try:
+                size = candidate.stat().st_size
+            except OSError:
+                unit["local_unreadable"] = True
+                continue
+            if int(size) != int(size_bytes):
+                unit["excluded"] = True
+                continue
+            if hashed >= _ELIGIBILITY_HASH_LIMIT:
+                unit["local_unreadable"] = True
+                continue
+            hashed += 1
+            try:
+                if _checkpoint_sha256(candidate) == digest:
+                    return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
+                            "detail": f"与新畅联算法 {algorithm_id} 的外部权重身份相同"}
+                unit["excluded"] = True
+            except OSError:
+                unit["local_unreadable"] = True
         persisted = _normalized_sha(version.get("sha256") or version.get("model_sha256"))
+        persisted_different = False
         if persisted:
             if persisted == digest:
                 return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
                         "detail": f"与项目 {project_id} 的训练产物身份相同"}
-            continue
+            persisted_different = True
 
         stored = str(version.get("stored_path") or "").strip()
         candidate = Path(stored) if stored else None
@@ -957,13 +1007,22 @@ def public_mother_model_eligibility(
         artifact_identity = _version_original_artifact_identity(
             artifact_repository, project_id, algorithm_id, version_id,
         )
+        artifact_different = False
         if artifact_identity is not None:
+            if artifact_identity[1] < 0:
+                unproven.append({
+                    "project_id": project_id, "algorithm_id": algorithm_id,
+                    "algorithm_name": str(algorithm.get("name") or ""),
+                    "version_id": version_id,
+                    "version_name": str(version.get("version_name") or ""),
+                    "model_name": str(version.get("model_name") or ""),
+                    "reason": "ModelArtifact 身份读取失败，不能视为没有产物",
+                })
+                continue
             if artifact_identity[0] == digest:
                 return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
                         "detail": f"与项目 {project_id} 的训练产物身份相同"}
-            # A registered original ModelArtifact is authoritative for this
-            # version; no other same-version artifact may mask a different SHA.
-            continue
+            artifact_different = True
 
         external = bool(
             version.get("pretrained_eligible")
@@ -971,24 +1030,49 @@ def public_mother_model_eligibility(
             or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
         )
         if external:
-            if weight_unknown:
+            external_unknown = False
+            unknown_weight_id = ""
+            for unit in weight_units:
+                if unit.get("excluded"):
+                    continue
+                if unit["ambiguous_sha"]:
+                    external_unknown = True
+                    unknown_weight_id = unit["weight_id"] or unknown_weight_id
+                    break
+                if unit["shas"]:
+                    # A known SHA different from the upload excludes this unit.
+                    continue
+                if unit["sizes"] and all(size != int(size_bytes) for size in unit["sizes"]):
+                    # A locally verified exact byte count proves these bytes are
+                    # not this weight. Unverified size_mb/file declarations never do.
+                    continue
+                if unit.get("local_unreadable"):
+                    external_unknown = True
+                    unknown_weight_id = unit["weight_id"] or unknown_weight_id
+                    break
+                external_unknown = True
+                unknown_weight_id = unit["weight_id"] or unknown_weight_id
+                break
+            if external_unknown:
                 unproven.append({
                     "project_id": project_id, "algorithm_id": algorithm_id,
                     "algorithm_name": str(algorithm.get("name") or ""),
                     "version_id": version_id,
                     "version_name": str(version.get("version_name") or ""),
                     "model_name": str(version.get("model_name") or ""),
-                    "reason": "新畅联存在缺少可信摘要的外部权重记录",
+                    "weight_id": unknown_weight_id,
+                    "reason": "新畅联存在缺少可信摘要/精确大小的外部权重记录",
                 })
                 continue
-            if weight_digests or pretrained:
-                # Every listed external weight has a known SHA and none matches
-                # this upload; sizes elsewhere cannot mask that fact.
-                continue
-            # A synced/failed external row with no formal weight identity is not
-            # an unknown local training artifact.
+            # All formal weights are excluded by trusted SHA or locally verified
+            # exact size. A local training digest/artifact differing also remains
+            # a known different identity; neither can be this upload.
             continue
 
+        if persisted_different or artifact_different or stored_different:
+            # A trusted persisted digest, original ModelArtifact or real file
+            # already proves this version's produced identity is different.
+            continue
         if stored_unknown:
             unproven.append({
                 "project_id": project_id, "algorithm_id": algorithm_id,
@@ -998,10 +1082,6 @@ def public_mother_model_eligibility(
                 "model_name": str(version.get("model_name") or ""),
                 "reason": "历史训练产物文件无法读取",
             })
-            continue
-        if stored_different:
-            # The only recorded file has a different size/hash and no other
-            # authoritative identity exists for this version.
             continue
         if stored_nonfile:
             # A directory/device path cannot be the uploaded model; it is not a
@@ -1075,6 +1155,20 @@ def _stable_checkpoint_identity(path: Path) -> tuple[str, int]:
     return digest, int(after.st_size)
 
 
+def _version_still_matches(
+    repository: object, algorithm_id: str, version_id: str,
+    version: Mapping[str, Any], fields: tuple[str, ...],
+) -> bool:
+    fresh_algorithm = repository.read_one(algorithm_id)  # type: ignore[attr-defined]
+    fresh = next((
+        row for row in (fresh_algorithm or {}).get("versions") or []
+        if str(row.get("id") or "") == str(version_id)
+    ), None)
+    if not isinstance(fresh, Mapping):
+        return False
+    return all(str(fresh.get(field)) == str(version.get(field)) for field in fields)
+
+
 def backfill_version_artifact_digest(
     data_dir: Path, *, project_id: str, algorithm_id: str, version_id: str,
 ) -> dict:
@@ -1116,36 +1210,92 @@ def backfill_version_artifact_digest(
             or source_type in {"EXTERNAL_IMPORT", "EXTERNAL"}
         )
         if external:
+            weights = [dict(weight) for weight in (version.get("external_weights") or [])
+                       if isinstance(weight, Mapping)]
             existing_sha = _normalized_sha(version.get("pretrained_sha256"))
             try:
                 existing_size = int(version.get("pretrained_size_bytes") or 0)
             except (TypeError, ValueError):
                 existing_size = 0
-            if existing_sha and existing_size > 0:
-                return {"ok": True, "changed": False, "identity_kind": "external_pretrained",
-                        "project_id": project_id, "algorithm_id": algorithm_id,
-                        "version_id": version_id, "sha256": existing_sha,
-                        "size_bytes": existing_size}
             raw = str(version.get("pretrained_model_path") or "").strip()
             candidate = Path(raw) if raw else None
             if candidate is None or candidate.is_symlink() or not candidate.is_file():
+                if existing_sha and existing_size > 0 and not any(
+                    unit["ambiguous_sha"] or (not unit["shas"] and not unit["sizes"])
+                    for unit in _external_weight_units(version)
+                ):
+                    return {"ok": True, "changed": False,
+                            "identity_kind": "external_pretrained",
+                            "project_id": project_id, "algorithm_id": algorithm_id,
+                            "version_id": version_id, "sha256": existing_sha,
+                            "size_bytes": existing_size}
                 raise MotherModelDiscoveryError(
                     409, "该新畅联版本没有可核对的正式 pretrained_model_path 文件，无法补齐",
                 )
+            if not weights:
+                raise MotherModelDiscoveryError(
+                    409, "该新畅联版本没有正式 external_weights 权重记录，不能把文件摘要写入版本级身份",
+                )
+            source_weight_id = str(version.get("pretrained_source_weight_id") or "").strip()
+            candidate_resolved = candidate.resolve()
+            bound = [
+                weight for weight in weights
+                if str(weight.get("weight_id") or "") == source_weight_id
+            ] if source_weight_id else []
+            if not bound:
+                bound = [
+                    weight for weight in weights
+                    if str(weight.get("local_path") or "").strip()
+                    and Path(str(weight.get("local_path"))).resolve() == candidate_resolved
+                ]
+            if len(bound) != 1:
+                raise MotherModelDiscoveryError(
+                    409, "无法把该文件唯一绑定到本版本的某个正式外部权重，拒绝补齐",
+                )
+            weight = bound[0]
             sha256, size_bytes = _stable_checkpoint_identity(candidate)
+            known_weight_shas = {
+                _normalized_sha(weight.get(field))
+                for field in ("file_sha256", "local_sha256", "sha256", "artifact_sha256")
+            } - {""}
+            if known_weight_shas and sha256 not in known_weight_shas:
+                raise MotherModelDiscoveryError(
+                    409, "外部权重已有可信摘要与当前文件不一致，拒绝覆盖，请重新下载核验",
+                )
+            try:
+                verified_size = int(weight.get("local_verified_size") or 0)
+            except (TypeError, ValueError):
+                verified_size = 0
+            if verified_size > 0 and verified_size != int(size_bytes):
+                raise MotherModelDiscoveryError(
+                    409, "外部权重已核验大小与当前文件不一致，拒绝覆盖",
+                )
             if existing_sha and existing_sha != sha256:
                 raise MotherModelDiscoveryError(
                     409, "已有外部 PT 摘要与当前文件不一致，拒绝覆盖，请重新核验该权重",
                 )
+            weight.update({
+                "local_path": str(candidate_resolved),
+                "local_sha256": sha256,
+                "local_verified_size": int(size_bytes),
+                "local_verified_mtime_ns": candidate.stat().st_mtime_ns,
+            })
+            if not _version_still_matches(
+                repository, algorithm_id, version_id, version,
+                ("pretrained_sha256", "pretrained_size_bytes", "pretrained_model_path",
+                 "external_weights", "pretrained_source_weight_id"),
+            ):
+                raise MotherModelDiscoveryError(409, "版本在补齐期间发生变化，请重试",)
             patched = repository.patch_version(algorithm_id, version_id, {
                 "pretrained_sha256": sha256,
                 "pretrained_size_bytes": int(size_bytes),
-                "pretrained_model_path": str(candidate.resolve()),
+                "pretrained_model_path": str(candidate_resolved),
+                "external_weights": weights,
             }, now=datetime.now(timezone.utc).isoformat())
-            return {"ok": True, "changed": True, "identity_kind": "external_pretrained",
+            return {"ok": True, "changed": True, "identity_kind": "external_weight",
                     "project_id": project_id, "algorithm_id": algorithm_id,
-                    "version_id": version_id, "sha256": sha256,
-                    "size_bytes": int(size_bytes), "version": patched}
+                    "version_id": version_id, "weight_id": str(weight.get("weight_id") or ""),
+                    "sha256": sha256, "size_bytes": int(size_bytes), "version": patched}
 
         existing_sha = _normalized_sha(version.get("sha256") or version.get("model_sha256"))
         try:
@@ -1168,6 +1318,10 @@ def backfill_version_artifact_digest(
         identity = _version_original_artifact_identity(
             artifact_repository, project_id, algorithm_id, version_id,
         )
+        if identity is not None and identity[1] < 0:
+            raise MotherModelDiscoveryError(
+                409, "ModelArtifact 身份读取失败，不能按没有产物处理",
+            )
         if identity is not None:
             sha256, size_bytes = identity
             identity_kind = "original_model_artifact"
@@ -1179,11 +1333,21 @@ def backfill_version_artifact_digest(
                     409, "该版本没有官方 stored_path 文件或 original ModelArtifact，无法补齐",
                 )
             try:
-                candidate.resolve().relative_to(project_root.resolve())
+                resolved_candidate = candidate.resolve()
+                resolved_candidate.relative_to(project_root.resolve())
             except (OSError, ValueError) as error:
                 raise MotherModelDiscoveryError(
                     409, "stored_path 不属于目标项目，拒绝补齐",
                 ) from error
+            allowed_roots = [(project_root / "algorithms" / algorithm_id).resolve()]
+            job_id = str(version.get("job_id") or version.get("training_job_id") or "").strip()
+            if job_id:
+                allowed_roots.append((project_root / "jobs" / job_id).resolve())
+            if not any(resolved_candidate == root or root in resolved_candidate.parents
+                       for root in allowed_roots):
+                raise MotherModelDiscoveryError(
+                    409, "stored_path 未绑定到该算法或该训练任务，拒绝补齐",
+                )
             sha256, size_bytes = _stable_checkpoint_identity(candidate)
             identity_kind = "stored_path_file"
         if existing_sha and existing_sha != sha256:
@@ -1194,6 +1358,12 @@ def backfill_version_artifact_digest(
             raise MotherModelDiscoveryError(
                 409, "已有版本大小与当前正式产物不一致，拒绝覆盖，请重新核验",
             )
+        if not _version_still_matches(
+            repository, algorithm_id, version_id, version,
+            ("sha256", "model_sha256", "size_bytes", "stored_path",
+             "pretrained_sha256", "pretrained_size_bytes", "pretrained_model_path"),
+        ):
+            raise MotherModelDiscoveryError(409, "版本在补齐期间发生变化，请重试")
         patched = repository.patch_version(algorithm_id, version_id, {
             "sha256": sha256,
             "model_sha256": sha256,

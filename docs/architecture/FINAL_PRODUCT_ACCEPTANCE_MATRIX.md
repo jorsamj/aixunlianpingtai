@@ -211,9 +211,11 @@
 
 - **Legacy 正式基座**：打开训练读取 `base-resolution`；有版本只读展示真实版本/文件/大小/来源/安全状态，禁止切换公共母模型；无版本显示公共母模型选择器；未就绪/读取失败阻断，不误判首次训练。
 - **缓存身份**：Legacy `training_options` hydration 按 project+algorithm 请求、合并和缓存，切换算法不复用他算法模型。
-- **历史证据**：外部单权重 SHA、original ModelArtifact、真实 stored 文件大小/SHA、job 回执逐项核对；大小不同不掩盖其他未知权重；失败/取消有产物回执时不放行。
-- **摘要补齐**：本地只认 official stored_path/original artifact，外部只补 pretrained 身份；不误绑 best/last/base/external；不覆盖可信摘要；版本锁+稳定快照。
-- **验证**：母模型/注册/UAT/base 80；母模型 49；hydration 15；Legacy base mapping 3；母模型前端 7；Legacy 真实浏览器 2。真实 A800/生产 `UAT_NOT_VERIFIED`。
+- **历史证据**：外部权重逐条按可信 SHA/本地已核验精确大小判断；单个未知权重不会被其他权重掩盖；persisted/ModelArtifact 不同也不跳过同版本未知权重。失败/取消任务必须有产物回执才 pending。
+- **摘要补齐**：本地仅 official stored_path（算法/任务归属）或 original ModelArtifact；外部仅绑定具体 weight_id 的 pretrained 文件，补 pretrained 与该权重 local_sha256/大小；不猜 best/last/继承基座；不覆盖可信摘要；版本锁 + 再读一致性。
+- **重新核验**：传递 algorithm_scope，在同一 SHA 身份锁内重读资产、重算资格、检查撤销标记；专属/冲突/撤销资产不能变公共。
+- **正式基座**：`creation_base` 绑定实际 version_id 的文件/大小/来源/安全状态；Legacy 优先正式字段；迟到响应按项目/算法/页面代次拒绝；hydration 按 project+algorithm 缓存。
+- **验证**：母模型/注册/UAT/base 89；母模型 58；hydration 15；Legacy 静态 3；母模型前端 7；Legacy 真实浏览器 2。真实 A800/生产 `UAT_NOT_VERIFIED`。
 
 ## 结论
 
