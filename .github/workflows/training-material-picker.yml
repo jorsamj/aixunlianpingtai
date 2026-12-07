@@ -34,6 +34,7 @@ on:
       - 'static/modules/negative-pool-runtime.js'
       - 'static/modules/negative-pool.css'
       - 'tests/unit/test_negative_pool.py'
+- 'tests/unit/test_model_evaluation.py'
       - 'tests/frontend/negative-pool-runtime.test.mjs'
       - 'tests/browser/target-negative-workflow.spec.mjs'
       - 'tests/browser/negative-pool-members.spec.mjs'
