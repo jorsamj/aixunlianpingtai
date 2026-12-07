@@ -192,6 +192,13 @@
 - **首次训练合同**：本地与新畅联无版本算法使用同一公共母模型选择器；有版本只继承正式有效版本；读取失败/最新 PT 不可用不降级；Vue/Legacy 一致，无专属 PT 强制面板。
 - **验证**：Worker 4；preinstall 35；base admission+Worker 14；external platform 170；三个浏览器用例 2+1；`vue-tsc`/前端静态通过。真实 A800/生产 `UAT_NOT_VERIFIED`。
 
+## 2026-12-07 CONVERSION-P0-RC
+
+- **同 request_id 锁内补偿**：失败清理/孤儿恢复与创建共用同一 FileLock；A 失败补偿期间 B 不能进入，迟到清理不会删除 B 的目录。确定性顺序用例覆盖 A 失败、B 重试成功且 job/任务/回执/源文件完整。
+- **所有源类型持久效果保护**：先核对 `job.json` 与 durable task，再读取预约；预约身份来自持久化 steps，不依据新请求。已授权/已观察的存储、传输效果不得改写为 `not_applied`。project_model 有任务无 job.json 时不清理。
+- **外部 PT 安全资格**：转换与退役预检共用 `external_pretrained_qualification`；安全状态缺失、未 VERIFIED、未 eligible、来源冲突、文件/大小/SHA 不符均阻断；列表/预检/创建一致；合法 PT 转换保留。
+- **验证**：转换/预检 129 passed；portable contract 36 passed。真实 A800/生产 `UAT_NOT_VERIFIED`。
+
 ## 结论
 
 - **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。

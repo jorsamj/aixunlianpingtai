@@ -1,5 +1,15 @@
 # AI 开发接续入口
 
+## 2026-12-07 · CONVERSION-P0-RC（转换源与失败恢复收口）
+
+**基线**：`95c45c9a417d39c72605ddf69ccb1554bdfc6ed9`（VERSION `42.24.592`）。只修转换 P0 的三个已核实缺口。
+
+- **请求锁内补偿**：`v39_create_deploy_job` 的失败清理和孤儿恢复移入同一 `request_id` FileLock；重试必须等待前一次补偿结束，迟到的 `rmtree` 不可能删除 B 已取得所有权的准备目录。新增确定性顺序测试：A 复制失败且清理被阻塞 → B 重试无法进入 → 释放后 A 409、B 成功，B 的 job/任务/回执/源文件完整。
+- **全部源类型的持久效果保护**：`_recover_orphan_conversion_admission` 先检查 `job.json` 和 durable task，再按源类型查看预约；只有真实业务效果、任务及受理证据均不存在时才允许 `not_applied` 重建。预约的 algorithm/version 从持久化 `steps_json` 读取，不从新请求内容推断；已授权/已观察的存储、传输等非创建效果一律拒绝恢复。新增 project_model 有任务无 job.json 不清理、以及已授权 `storage_upload` 不被改写为 not_applied 的用例。
+- **外部 PT 安全资格**：复用 `version_retirement_preflight.external_pretrained_qualification` 作为正式 Owner；要求 `pretrained_security_status == VERIFIED`、`pretrained_eligible is True`、来源权重一致、ready、SHA/大小/文件一致；预检与创建再校验 SHA。安全状态缺失不再因 `ready=True` 放行，列表/预检/创建同一合同。新增缺失安全状态用例，保留合法外部 PT 转换。
+
+**验证**：转换/预检定向 129 passed；`test_conversion_portable_contract` 36 passed（含锁顺序、project_model 持久任务、授权存储效果）；`test_conversion_pretrained_source_api`/`imported_pt_run`/`unit` 通过。真实 A800/生产未操作，`UAT_NOT_VERIFIED`。
+
 ## 2026-12-07 · FP-BASE-UI-FIX-RC2（真实 CI 回归与公共母模型归属）
 
 **基线**：`9443aa89cabc4c205d748760a98544ac8b095621`（在其上继续，不回退到生产旧 SHA）。VERSION `42.24.592`。

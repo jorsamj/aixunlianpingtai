@@ -13,6 +13,7 @@ def test_conversion_source_api_lists_verified_pretrained_pt(client):
         "id": "a1", "name": "Imported", "algorithm_type": "yolo_ultralytics",
         "current_version_id": "", "versions": [{
             "id": "v1", "version_name": "v1", "pretrained_eligible": True, "pretrained_ready": True,
+            "pretrained_security_status": "VERIFIED",
             "pretrained_model_path": str(checkpoint), "pretrained_framework": "ultralytics", "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size,
         }],
     }])
@@ -62,6 +63,7 @@ def test_conversion_source_api_reports_blocked_reason_and_real_size(client):
     _save_source_version(project["id"], {
         "id": "v1", "version_name": "20261015181405",
         "model_origin": "external_import", "pretrained_eligible": True,
+        "pretrained_security_status": "VERIFIED",
         "pretrained_ready": False, "pretrained_model_path": "",
     })
     blocked_payload = client.get(f"/api/v39/projects/{project['id']}/deploy/source-models").json()
@@ -125,3 +127,30 @@ def test_conversion_create_rejects_directory_source_before_any_job_directory(cli
     assert "MODEL_PATH_NOT_FILE" in str(response.json()["detail"])
     job_id = app_module._deploy_request_job_id(project["id"], request["request_id"])
     assert not (app_module.deploy_root(project["id"]) / "jobs" / job_id).exists()
+
+
+def test_conversion_source_api_blocks_missing_pt_security_status(client):
+    import hashlib
+    import pytest
+    from fastapi import HTTPException
+
+    project = client.post("/api/projects", json={"name": "conversion missing security"}).json()
+    project_dir = Path(app_module.project_dir(project["id"]))
+    checkpoint = project_dir / "missing-security.pt"
+    checkpoint.write_bytes(b"ready-without-security")
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "v1", "model_origin": "external_import",
+        "pretrained_eligible": True, "pretrained_ready": True,
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": digest,
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+    })
+    listed = client.get(f"/api/v39/projects/{project['id']}/deploy/source-models").json()
+    assert listed["items"] == []
+    blocked = next(row for row in listed["blocked"] if row["id"] == "version::a1::v1")
+    assert blocked["blocked_code"] == "EXTERNAL_PT_SECURITY_UNVERIFIED"
+    with pytest.raises(HTTPException) as raised:
+        app_module._resolve_deploy_source(project["id"], "version::a1::v1")
+    assert raised.value.status_code == 409
+    assert "EXTERNAL_PT_SECURITY_UNVERIFIED" in str(raised.value.detail)

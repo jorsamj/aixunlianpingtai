@@ -355,6 +355,48 @@ class ConversionManagementService:
         return {"blocked_code": code, "blocked_message": message, "blocked_action": action}
 
     @classmethod
+    def _blocked_external_qualification(cls, code: str) -> Dict[str, Any]:
+        mapping = {
+            "EXTERNAL_PT_SECURITY_UNVERIFIED": (
+                "新畅联 PT 缺少可信的安全验证状态（VERIFIED），不能仅凭 ready、文件存在、SHA 与大小视为已通过安全校验",
+                "请在算法库重新下载/校验该权重，确认安全状态为 VERIFIED 并取得正式资格后重试。",
+            ),
+            "EXTERNAL_PT_NOT_ELIGIBLE": (
+                "新畅联 PT 未取得正式训练/转换资格",
+                "请重新完成该权重的安全校验与资格确认后重试。",
+            ),
+            "EXTERNAL_PT_SOURCE_CONFLICT": (
+                "新畅联 PT 的来源权重记录与外部权重身份不一致",
+                "请核对来源权重绑定并重新同步/校验该版本。",
+            ),
+            "EXTERNAL_PT_FILE_MISSING": (
+                "该版本记录的 PT 文件不存在",
+                "请重新下载/归档该 PT 后重试。",
+            ),
+            "EXTERNAL_PT_SIZE_MISMATCH": (
+                "新畅联 PT 文件大小与安全校验记录不一致",
+                "文件可能已被替换；请重新下载并校验该权重后重试。",
+            ),
+            "EXTERNAL_PT_DIGEST_MISMATCH": (
+                "新畅联 PT 文件 SHA256 与安全校验记录不一致",
+                "文件可能已被替换；请重新下载并完成安全校验后重试。",
+            ),
+            "EXTERNAL_PT_NOT_READY": (
+                "新畅联 PT 尚未下载或尚未通过平台安全校验",
+                "请在算法库打开该版本，完成权重下载与安全校验后重试。",
+            ),
+        }
+        message, action = mapping.get(
+            code,
+            ("新畅联 PT 的安全/身份证据不完整", "请重新同步、下载并校验该权重后重试。"),
+        )
+        blocked_code = (
+            "EXTERNAL_PT_SHA256_CHANGED" if code == "EXTERNAL_PT_DIGEST_MISMATCH"
+            else code if code in mapping else "EXTERNAL_PT_NOT_VERIFIED"
+        )
+        return cls._blocked_source(blocked_code, message, action)
+
+    @classmethod
     def _resolve_version_source(
         cls, version: Mapping[str, Any], *, verify_sha: bool = False,
     ) -> Dict[str, Any]:
@@ -367,34 +409,22 @@ class ConversionManagementService:
         """
         external = cls._is_external_version(version)
         if external:
-            if version.get("pretrained_ready") is not True:
-                return cls._blocked_source(
-                    "EXTERNAL_PT_NOT_READY",
-                    "新畅联 PT 尚未下载或尚未通过平台安全校验",
-                    "请在算法库打开该版本，完成权重下载与安全校验后重试。",
-                )
-            security = str(version.get("pretrained_security_status") or "").upper()
-            if security and security != "VERIFIED":
-                return cls._blocked_source(
-                    "EXTERNAL_PT_NOT_VERIFIED",
-                    f"新畅联 PT 安全状态为 {security}",
-                    "请重新执行安全校验，确认状态为 VERIFIED 后再转换。",
-                )
+            from .version_retirement_preflight import external_pretrained_qualification
+
+            qualified, code = external_pretrained_qualification(
+                version, verify_digest=verify_sha,
+            )
+            if not qualified:
+                return cls._blocked_external_qualification(code)
             expected_sha = str(version.get("pretrained_sha256") or "").strip().lower()
             try:
                 expected_size = int(version.get("pretrained_size_bytes") or 0)
             except (TypeError, ValueError):
                 expected_size = 0
-            if len(expected_sha) != 64 or expected_size <= 0:
-                return cls._blocked_source(
-                    "EXTERNAL_PT_IDENTITY_INCOMPLETE",
-                    "新畅联 PT 缺少可信 SHA256 或大小记录",
-                    "请重新同步或重新校验该版本权重，补齐身份记录后重试。",
-                )
         else:
             expected_sha = ""
             expected_size = 0
-        fields = (("pretrained_model_path", "stored_path", "best_path", "last_path")
+        fields = (("pretrained_model_path", "stored_path", "pretrained_path")
                   if external else ("stored_path", "best_path", "last_path", "pretrained_model_path"))
         raw = ""
         for field in fields:
@@ -620,34 +650,6 @@ class ConversionManagementService:
                     version["report"] = report
             except Exception:
                 pass
-        if (
-            version
-            and str(version.get("pretrained_eligible")) in {"True", "true", "1"}
-            and (
-                version.get("pretrained_ready") is not True
-                or len(str(version.get("pretrained_sha256") or "")) != 64
-                or int(version.get("pretrained_size_bytes") or 0) <= 0
-            )
-            and not (version.get("job_id") or version.get("stored_path"))
-        ):
-            # Only an imported PT candidate can be blocked here; a locally trained
-            # version always keeps its own model path and stays selectable.
-            raise ValueError(
-                "EXTERNAL_PT_NOT_READY：该外部 PT 尚未通过平台安全验证，不能作为转换源"
-            )
-        if (
-            version
-            and str(version.get("pretrained_eligible")) in {"True", "true", "1"}
-            and not (version.get("job_id") or version.get("stored_path"))
-        ):
-            from platform_core.pt_model_inspection import verify_checkpoint_bytes
-            check = verify_checkpoint_bytes(
-                str(version.get("pretrained_model_path") or ""),
-                expected_sha256=version.get("pretrained_sha256"),
-                expected_size_bytes=version.get("pretrained_size_bytes"),
-            )
-            if not check["ok"]:
-                raise ValueError(f"EXTERNAL_PT_NOT_VERIFIED：{check['error']}")
         return project_current_version(algorithm), version
 
     def v39_deploy_source_models(self, project_id: str):
@@ -873,27 +875,28 @@ class ConversionManagementService:
                             status_code=409,
                             detail="转换请求的未完成准备目录无法安全清理，请检查项目存储后重试",
                         ) from error
-                return self._v39_create_deploy_job_with_version_fence(project_id, payload)
+                try:
+                    return self._v39_create_deploy_job_with_version_fence(project_id, payload)
+                except Exception:
+                    # Compensation stays inside the same request-id lock. A
+                    # retry can only start after this cleanup; a late cleanup
+                    # can never delete a directory the retry now owns.
+                    try:
+                        path = self._deploy_job_dir(project_id, job_id)
+                        if (not (path / "job.json").exists()
+                                and self._recover_orphan_conversion_admission(
+                                    project_id, payload.source_id, job_id,
+                                )):
+                            shutil.rmtree(path, ignore_errors=True)
+                    except Exception:
+                        pass
+                    raise
         except Timeout as error:
             raise PlatformError(
                 code="CONVERSION_CREATE_IN_PROGRESS", status_code=409,
                 message="相同转换请求正在创建，请按请求 ID 查询结果",
                 detail=payload.request_id, solution="请保留原请求 ID，不要换一个 ID 重复提交。",
             ) from error
-        except Exception:
-            # A failure before the durable job receipt must not strand the
-            # original request behind a partial directory. Real task/job
-            # evidence is never deleted (the recovery helper refuses it).
-            try:
-                path = self._deploy_job_dir(project_id, job_id)
-                if (not (path / "job.json").exists()
-                        and self._recover_orphan_conversion_admission(
-                            project_id, payload.source_id, job_id,
-                        )):
-                    shutil.rmtree(path, ignore_errors=True)
-            except Exception:
-                pass
-            raise
 
     def _deploy_request_job_id(self, project_id: str, request_id: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", str(request_id or "")):
@@ -908,38 +911,71 @@ class ConversionManagementService:
     def _recover_orphan_conversion_admission(self, project_id: str, source_id: str, job_id: str) -> bool:
         """Return whether an incomplete request may be safely rebuilt.
 
-        No admission means the previous attempt failed before any durable effect.
-        An ACTIVE admission may be closed as ``not_applied`` only when both the
-        job receipt and the durable task are absent; otherwise it stays
-        ambiguous and the caller must not delete evidence.
+        Job and durable-task checks apply to every source type. Only after both
+        are absent may a version source inspect its persisted admission; the
+        reservation's own algorithm/version/steps identity is authoritative, not
+        the new request body. Authorized or observed storage/transport effects
+        are never rewritten as ``not_applied``.
         """
-        parts = str(source_id or "").split("::")
-        if len(parts) != 3 or parts[0] != "version" or not parts[1]:
-            return True
-        algorithm_id, version_id = parts[1], parts[2]
         if (self._deploy_job_dir(project_id, job_id) / "job.json").exists():
             return False
-        if self.dependencies.shared_task_repository().get(job_id) is not None:
+        try:
+            if self.dependencies.shared_task_repository().get(job_id) is not None:
+                return False
+        except Exception:
             return False
+        parts = str(source_id or "").split("::")
+        if len(parts) != 3 or parts[0] != "version":
+            return True
         path = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
         try:
             from .algorithm_repository import open_retirement_mutation_store
             from .version_retirement_store import issue_delivery_evidence
 
+            algorithms = self.dependencies.list_algorithms_internal(project_id)
+            algorithm_ids = [
+                str(row.get("id") or "") for row in algorithms
+                if isinstance(row, Mapping) and str(row.get("id") or "")
+            ]
             retirement, scope = open_retirement_mutation_store(path)
             owner = f"conversion-admission:{job_id}"
-            row = next((
-                candidate for candidate in retirement.reservation_list(
-                    **scope, algorithm_id=algorithm_id, unresolved_only=True,
+            rows = []
+            for algorithm_id in algorithm_ids:
+                rows.extend(
+                    candidate for candidate in retirement.reservation_list(
+                        **scope, algorithm_id=algorithm_id, unresolved_only=True,
+                    )
+                    if str(candidate.get("owner") or "") == owner
                 )
-                if str(candidate.get("owner") or "") == owner
-            ), None)
-            if row is None:
+            if not rows:
                 return True
+            if len(rows) != 1:
+                return False
+            row = rows[0]
             if str(row.get("state") or "") != "ACTIVE":
                 return False
-            reservation = {**row, "version_id": version_id}
+            steps = list(row.get("steps_json") or row.get("steps") or [])
+            persisted_versions = [
+                str(step).removeprefix("version:")
+                for step in steps
+                if str(step).startswith("version:") and str(step).removeprefix("version:")
+            ]
+            if len(persisted_versions) != 1:
+                return False
+            persisted_version = persisted_versions[0]
             effects = dict((row.get("evidence_json") or {}).get("delivery_effects") or {})
+            for effect in effects.values():
+                if str(effect.get("state") or "") == "OBSERVED":
+                    return False
+                if str(effect.get("kind") or "") not in {
+                    "task_input_freeze", "task_admission",
+                }:
+                    return False
+            reservation = {
+                **row,
+                "algorithm_id": str(row["algorithm_id"]),
+                "version_id": persisted_version,
+            }
             for effect_id, effect in effects.items():
                 if str(effect.get("state") or "") != "AUTHORIZED":
                     continue
@@ -953,8 +989,9 @@ class ConversionManagementService:
                 )
             proof = {
                 "verdict": "not_applied", "natural_key": job_id,
-                "project_id": project_id, "algorithm_id": algorithm_id,
-                "version_id": version_id,
+                "project_id": str(row.get("project_id") or project_id),
+                "algorithm_id": str(row["algorithm_id"]),
+                "version_id": persisted_version,
                 "reason": "create_failed_before_job_receipt",
             }
             retirement.complete_reservation(

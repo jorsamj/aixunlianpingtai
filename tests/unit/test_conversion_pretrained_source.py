@@ -14,7 +14,8 @@ def test_conversion_sources_include_verified_pretrained_pt(tmp_path: Path):
             "id": "a1", "name": "Imported", "current_version_id": "",
             "versions": [{
                 "id": "v1", "version_name": "v1", "pretrained_model_path": str(checkpoint), "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size,
-                "pretrained_eligible": True, "pretrained_ready": True, "model_name": "history.pt",
+                "pretrained_eligible": True, "pretrained_ready": True,
+                "pretrained_security_status": "VERIFIED", "model_name": "history.pt",
             }],
         }],
     )

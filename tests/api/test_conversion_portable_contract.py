@@ -1047,11 +1047,29 @@ def test_conversion_source_resolver_rejects_empty_directory_and_unready_pt(tmp_p
     checkpoint.write_bytes(b"not-ready")
     not_ready = service._resolve_version_source({
         "pretrained_eligible": True, "pretrained_ready": False,
+        "pretrained_security_status": "VERIFIED",
         "pretrained_model_path": str(checkpoint),
         "pretrained_sha256": "0" * 64, "pretrained_size_bytes": checkpoint.stat().st_size,
     })
     assert not_ready["blocked_code"] == "EXTERNAL_PT_NOT_READY"
     assert "下载" in not_ready["blocked_action"]
+
+
+def test_conversion_source_requires_trusted_external_pt_security_status(tmp_path):
+    checkpoint = tmp_path / "missing-security.pt"
+    checkpoint.write_bytes(b"ready-but-no-security-verdict")
+    digest = __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest()
+    service = object.__new__(ConversionManagementService)
+    version = {
+        "id": "v1", "version_name": "v1", "model_origin": "external_import",
+        "pretrained_eligible": True, "pretrained_ready": True,
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": digest,
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+    }
+    blocked = service._resolve_version_source(version, verify_sha=True)
+    assert blocked["blocked_code"] == "EXTERNAL_PT_SECURITY_UNVERIFIED"
+    assert "安全验证" in blocked["blocked_message"]
 
 
 def test_conversion_source_resolver_verifies_external_sha_and_actual_size(tmp_path):
@@ -1148,3 +1166,129 @@ def test_orphan_with_active_admission_is_released_as_not_applied(tmp_path, monke
     assert response["job"]["id"] == job_id
     store, scope = open_retirement_mutation_store(tmp_path / "projects" / "p1" / "algorithms.json")
     assert store.reservation_list(**scope, algorithm_id="algorithm-a", unresolved_only=True) == []
+
+
+def test_conversion_cleanup_stays_inside_the_request_id_lock(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    transport = FakeTransport(result=_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    request = app_module.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="onnx",
+        resource_id="local-onnx", params={"opset": 12},
+        request_id="conversion-request-lock-order",
+    )
+    job_id = app_module._deploy_request_job_id("p1", request.request_id)
+    original_copy = conversion_management_owner.shutil.copy2
+    original_rmtree = conversion_management_owner.shutil.rmtree
+    copy_calls = {"count": 0}
+    cleanup_started, allow_cleanup, second_entered = Event(), Event(), Event()
+    entered = []
+
+    def first_copy_fails(source, destination):
+        copy_calls["count"] += 1
+        if copy_calls["count"] == 1:
+            raise OSError(21, "Is a directory")
+        return original_copy(source, destination)
+
+    def blocked_cleanup(target, *args, **kwargs):
+        cleanup_started.set()
+        assert allow_cleanup.wait(10)
+        return original_rmtree(target, *args, **kwargs)
+
+    original_create = ConversionManagementService._v39_create_deploy_job_with_version_fence
+
+    def observe_entry(self, project_id, payload):
+        entered.append(get_ident())
+        if len(entered) > 1:
+            second_entered.set()
+        return original_create(self, project_id, payload)
+
+    monkeypatch.setattr(conversion_management_owner.shutil, "copy2", first_copy_fails)
+    monkeypatch.setattr(conversion_management_owner.shutil, "rmtree", blocked_cleanup)
+    monkeypatch.setattr(
+        ConversionManagementService, "_v39_create_deploy_job_with_version_fence", observe_entry,
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(app_module.v39_create_deploy_job, "p1", request)
+        assert cleanup_started.wait(10)
+        second = pool.submit(app_module.v39_create_deploy_job, "p1", request)
+        # The retry cannot enter the create owner while the first request is
+        # still compensating under the same request-id lock.
+        assert not second_entered.wait(0.2)
+        allow_cleanup.set()
+        with pytest.raises(HTTPException) as failed:
+            first.result(timeout=20)
+        second_result = second.result(timeout=20)
+
+    assert failed.value.status_code == 409
+    assert second_entered.is_set()
+    assert second_result["job"]["id"] == job_id
+    assert job_id in jobs
+    assert artifacts.rows[(job_id, "request.json")]["source_id"] == request.source_id
+    assert (tmp_path / "deploy" / "jobs" / job_id / "source" / model.name).is_file()
+
+
+def test_project_model_orphan_with_durable_task_is_never_cleaned(tmp_path, monkeypatch):
+    transport = FakeTransport(result=_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    request = app_module.DeployJobReq(
+        source_id="model::source-model", target="onnx", resource_id="local-onnx",
+        params={"opset": 12}, request_id="conversion-request-project-orphan",
+    )
+    job_id = app_module._deploy_request_job_id("p1", request.request_id)
+    monkeypatch.setattr(
+        app_module, "_resolve_deploy_source",
+        lambda _project_id, _source_id: {
+            "id": "model::source-model", "kind": "project_model",
+            "name": model.name, "path": str(model), "config_path": "",
+        },
+    )
+    task = app_module.TaskRecord.new(
+        job_id, "p1", app_module.TaskKind.MODEL_CONVERSION,
+        "request.json", "conversion:local",
+    )
+    repository.create(task)
+    orphan = tmp_path / "deploy" / "jobs" / job_id / "source"
+    orphan.mkdir(parents=True)
+    (orphan / "owned.bin").write_bytes(b"owned")
+
+    with pytest.raises(HTTPException) as blocked:
+        app_module.v39_create_deploy_job("p1", request)
+
+    assert blocked.value.status_code == 409
+    assert repository.get(job_id) is task
+    assert (orphan / "owned.bin").is_file()
+    assert job_id not in jobs
+
+
+def test_orphan_with_authorized_external_effect_is_not_marked_not_applied(tmp_path, monkeypatch):
+    transport = FakeTransport(result=_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    request = app_module.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="onnx",
+        resource_id="local-onnx", params={"opset": 12},
+        request_id="conversion-request-authorized-effect",
+    )
+    job_id = app_module._deploy_request_job_id("p1", request.request_id)
+    service = app_module._conversion_management_service()
+    admission = service._begin_conversion_admission(
+        "p1", _source(model), job_id, app_module._deploy_request_identity(request),
+    )
+    retirement, scope, reservation, _digest = admission
+    retirement.record_delivery_effect(
+        **scope, reservation=reservation, effect_id="storage-upload",
+        kind="storage_upload", natural_key=job_id, request_digest="",
+    )
+    orphan = tmp_path / "deploy" / "jobs" / job_id / "source"
+    orphan.mkdir(parents=True)
+    (orphan / "authorized.bin").write_bytes(b"authorized")
+
+    with pytest.raises(HTTPException) as blocked:
+        app_module.v39_create_deploy_job("p1", request)
+
+    assert blocked.value.status_code == 409
+    assert (orphan / "authorized.bin").is_file()
+    assert job_id not in jobs

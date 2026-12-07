@@ -227,6 +227,59 @@ def _authoritative_order(
     return ordered, blockers
 
 
+def external_pretrained_qualification(
+    version: Mapping[str, Any], *, file_exists: Callable[[str], bool] = os.path.isfile,
+    verify_digest: bool = False,
+) -> tuple[bool, str]:
+    """Shared authoritative qualification for an imported 新畅联 PT.
+
+    A ready flag, a file and a recorded size are not security evidence. The
+    persisted security status and eligibility must explicitly prove that the
+    checkpoint passed the platform's PT inspection; conversion and rollback use
+    this same owner so neither can accept a partially populated legacy row.
+    """
+    if str(version.get("pretrained_security_status") or "").upper() != "VERIFIED":
+        return False, "EXTERNAL_PT_SECURITY_UNVERIFIED"
+    if version.get("pretrained_eligible") is not True:
+        return False, "EXTERNAL_PT_NOT_ELIGIBLE"
+    source_weight = str(version.get("pretrained_source_weight_id") or "").strip()
+    external_weight = str(version.get("external_weight_id") or "").strip()
+    if source_weight and external_weight and source_weight != external_weight:
+        return False, "EXTERNAL_PT_SOURCE_CONFLICT"
+    if version.get("pretrained_ready") is not True:
+        return False, "EXTERNAL_PT_NOT_READY"
+    sha = str(version.get("pretrained_sha256") or "").strip().lower()
+    if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
+        return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+    try:
+        size = int(version.get("pretrained_size_bytes") or 0)
+    except (TypeError, ValueError):
+        return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+    if size <= 0:
+        return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
+    path = str(
+        version.get("pretrained_model_path")
+        or version.get("stored_path")
+        or version.get("pretrained_path")
+        or ""
+    ).strip()
+    if not path or not file_exists(path):
+        return False, "EXTERNAL_PT_FILE_MISSING"
+    try:
+        actual_size = Path(path).stat().st_size
+    except OSError:
+        return False, "EXTERNAL_PT_FILE_MISSING"
+    if actual_size != size:
+        return False, "EXTERNAL_PT_SIZE_MISMATCH"
+    if verify_digest:
+        verdict = verify_checkpoint_bytes(
+            path, expected_sha256=sha, expected_size_bytes=size,
+        )
+        if not verdict.get("ok"):
+            return False, "EXTERNAL_PT_DIGEST_MISMATCH"
+    return True, ""
+
+
 def _model_available(
     version: Mapping[str, Any], *, file_exists: Callable[[str], bool] = os.path.isfile,
 ) -> tuple[bool, str]:
@@ -236,49 +289,10 @@ def _model_available(
         or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
     )
     if external:
-        # Real P0-A/P0-B qualification, not just the ready flag.
-        if str(version.get("pretrained_security_status") or "").upper() != "VERIFIED":
-            return False, "EXTERNAL_PT_SECURITY_UNVERIFIED"
-        if version.get("pretrained_eligible") is not True:
-            return False, "EXTERNAL_PT_NOT_ELIGIBLE"
-        source_weight = str(version.get("pretrained_source_weight_id") or "").strip()
-        external_weight = str(version.get("external_weight_id") or "").strip()
-        if source_weight and external_weight and source_weight != external_weight:
-            return False, "EXTERNAL_PT_SOURCE_CONFLICT"
-        if version.get("pretrained_ready") is not True:
-            return False, "EXTERNAL_PT_NOT_READY"
-        sha = str(version.get("pretrained_sha256") or "").strip().lower()
-        if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
-            return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
-        try:
-            size = int(version.get("pretrained_size_bytes") or 0)
-        except (TypeError, ValueError):
-            return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
-        if size <= 0:
-            return False, "EXTERNAL_PT_EVIDENCE_INCOMPLETE"
-        path = str(
-            version.get("pretrained_model_path")
-            or version.get("stored_path")
-            or version.get("pretrained_path")
-            or ""
-        ).strip()
-        if not path:
-            return False, "EXTERNAL_PT_FILE_MISSING"
-        if not file_exists(path):
-            return False, "EXTERNAL_PT_FILE_MISSING"
-        try:
-            actual_size = Path(path).stat().st_size
-        except OSError:
-            return False, "EXTERNAL_PT_FILE_MISSING"
-        if actual_size != size:
-            return False, "EXTERNAL_PT_SIZE_MISMATCH"
-        # Same contract P0-A/P0-B use: streaming byte identity, never a load.
-        verdict = verify_checkpoint_bytes(
-            path, expected_sha256=sha, expected_size_bytes=size,
+        # Same authoritative evidence contract as conversion and PT training.
+        return external_pretrained_qualification(
+            version, file_exists=file_exists, verify_digest=True,
         )
-        if not verdict.get("ok"):
-            return False, "EXTERNAL_PT_DIGEST_MISMATCH"
-        return True, ""
     if not is_trainable_version(version, str(version.get("framework") or "ultralytics")):
         return False, "VERSION_NOT_TRAINABLE"
     path = str(version.get("stored_path") or "")

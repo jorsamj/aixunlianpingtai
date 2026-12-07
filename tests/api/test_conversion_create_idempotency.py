@@ -57,7 +57,7 @@ def test_conversion_replay_rejects_different_body(monkeypatch, tmp_path):
     assert raised.value.status_code == 409
 
 
-def test_conversion_partial_preparation_is_never_restarted(monkeypatch, tmp_path):
+def test_conversion_partial_preparation_without_admission_is_cleaned(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "DATA_DIR", tmp_path)
     monkeypatch.setattr(api, "get_project", lambda _: {"id": "p1"})
     request = _request()
@@ -65,9 +65,10 @@ def test_conversion_partial_preparation_is_never_restarted(monkeypatch, tmp_path
     (path / "source").mkdir(parents=True)
     with pytest.raises(HTTPException) as raised:
         api.v39_create_deploy_job("p1", request)
-    assert raised.value.status_code == 409
+    assert raised.value.status_code == 404
+    assert not path.exists()
     status = api.v39_conversion_job_by_request("p1", request.request_id)
-    assert status == {"ok": True, "found": False, "pending": True}
+    assert status == {"ok": True, "found": False, "pending": False}
 
 
 def test_conversion_request_id_requires_safe_token():
