@@ -118,6 +118,7 @@ from platform_core.mother_model_assets import (
     verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint,
     verifier_environment_status as _mother_model_verifier_environment,
     public_asset_status as _public_mother_model_asset_status,
+    public_mother_model_identity_conflict as _public_mother_model_identity_conflict,
     local_asset_status,
     local_training_runtime_status,
 )
@@ -5588,19 +5589,34 @@ def _ready_ultralytics_mother_model(
     if not verified:
         raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"此母模型尚未通过安全校验，或权重 SHA256 已变化；请到母模型管理执行校验"})
     asset_row = _get_mother_model_asset(DATA_DIR, asset_id) or {}
-    if algorithm is not None and _algorithm_is_external(algorithm):
-        scope = asset_row.get("algorithm_scope") if isinstance(asset_row, dict) else None
+    scope = asset_row.get("algorithm_scope") if isinstance(asset_row, dict) else None
+    if scope:
+        external = algorithm is not None and _algorithm_is_external(algorithm)
         scoped = (
             isinstance(scope, dict)
             and str(scope.get("project_id") or "") == str(project_id)
+            and external
             and str(scope.get("algorithm_id") or "") == str(algorithm.get("id") or "")
         )
         if not scoped:
             raise HTTPException(status_code=409, detail={
                 "code": "TRAINING_ALGORITHM_PT_SCOPE_REQUIRED",
-                "message": "新畅联算法首次训练只能使用该算法专属上传并完成安全校验的 PT；不能使用公共母模型或其他算法权重",
+                "message": "该权重是其他算法或本平台算法专属 PT，不能作为首次训练基座；请选择公共母模型或该算法自己的专属 PT",
             })
         return str(Path(verified["path"]).resolve())
+    conflict = _public_mother_model_identity_conflict(
+        DATA_DIR, str(asset_row.get("sha256") or ""),
+    )
+    if conflict:
+        _update_mother_model_asset(DATA_DIR, {
+            "asset_id": asset_id, "public_mother_eligible": False,
+            "public_mother_code": conflict["code"],
+            "public_mother_detail": conflict["detail"][:200],
+        })
+        raise HTTPException(status_code=409, detail={
+            "code": "TRAINING_MOTHER_MODEL_NOT_PUBLIC",
+            "message": "该母模型公共资格已失效：" + conflict["detail"],
+        })
     if asset_row.get("public_mother_eligible") is not True:
         raise HTTPException(status_code=409, detail={
             "code": "TRAINING_MOTHER_MODEL_NOT_PUBLIC",
@@ -6245,8 +6261,16 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
     # licence is invalidated by the formal external-sync/training owners and
     # re-checked at verification, so normal GET never scans every historical PT.
     def _qualified_public_rows():
-        return [row for row in _prepared_mother_model_rows()
-                if row.get("public_mother_eligible") is True]
+        rows = []
+        for row in _prepared_mother_model_rows():
+            if row.get("public_mother_eligible") is not True:
+                continue
+            if _public_mother_model_identity_conflict(
+                DATA_DIR, str(row.get("sha256") or ""),
+            ):
+                continue
+            rows.append(row)
+        return rows
 
     prepared_models = _qualified_public_rows()
     if algorithm_id:
@@ -6257,7 +6281,11 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
         elif has_versions:
             prepared_models = []
         elif external_algorithm:
-            prepared_models = _scoped_algorithm_pt_rows(str(project_id), str(algorithm_id))
+            # A 新畅联 algorithm without any formal version is a normal first
+            # training: it may use the same qualified public mother models as a
+            # local algorithm. Algorithm-scoped PTs remain owned assets but are
+            # not a mandatory or separate first-training pool.
+            prepared_models = _qualified_public_rows()
     if ultra or prepared_models:
         algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("framework") == "ultralytics"]
         models = []

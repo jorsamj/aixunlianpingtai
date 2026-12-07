@@ -492,6 +492,20 @@ def claim_mother_model_asset(
         raise MotherModelAssetConflict("模型摘要无效", code="PUBLIC_ELIGIBILITY_UNPROVEN")
     requested_scope = dict(algorithm_scope) if algorithm_scope else None
     with mother_model_identity_lock(data_dir, digest):
+        if requested_scope is None:
+            conflict = public_mother_model_identity_conflict(data_dir, digest)
+            if conflict:
+                existing = find_asset_by_sha256(data_dir, digest)
+                if existing is not None and existing.get("public_mother_eligible") is True:
+                    put_asset(data_dir, {
+                        "asset_id": existing["asset_id"],
+                        "public_mother_eligible": False,
+                        "public_mother_code": conflict["code"],
+                        "public_mother_detail": conflict["detail"][:200],
+                    })
+                raise MotherModelAssetConflict(
+                    "该权重公共资格已失效：" + conflict["detail"], code=conflict["code"],
+                )
         existing = find_asset_by_sha256(data_dir, digest)
         if existing is not None:
             existing_scope = existing.get("algorithm_scope")
@@ -560,26 +574,146 @@ def claim_mother_model_asset(
         return asset, False
 
 
-def invalidate_public_mother_model_identity(data_dir: Path, sha256: str) -> int:
-    """A formal external PT identity revokes an older public qualification."""
+def claim_discovered_mother_model_asset(
+    data_dir: Path, *, path: Path, sha256: str, source: str,
+) -> tuple[dict, bool]:
+    """Publish a discovered file through the same identity lock as uploads.
+
+    Eligibility is re-evaluated while holding the identity lock, so a scoped
+    upload or external business PT that wins the race cannot be overwritten by
+    an older discovery snapshot.
+    """
     digest = _normalized_sha(sha256)
     if not digest:
-        return 0
-    invalidated = 0
-    for row in list_assets(data_dir):
-        if _normalized_sha(row.get("sha256")) != digest:
-            continue
-        if row.get("algorithm_scope") or row.get("public_mother_eligible") is not True:
-            continue
-        put_asset(data_dir, {
-            "asset_id": row["asset_id"],
-            "public_mother_eligible": False,
-            "public_mother_code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
-            "public_mother_detail": "该身份已被新畅联业务 PT 占用，公共资格失效",
+        raise MotherModelAssetConflict("模型摘要无效", code="PUBLIC_ELIGIBILITY_UNPROVEN")
+    with mother_model_identity_lock(data_dir, digest):
+        eligibility = public_mother_model_eligibility(
+            data_dir, sha256=digest, size_bytes=path.stat().st_size, source=source,
+        )
+        existing = find_asset_by_sha256(data_dir, digest)
+        if existing is not None:
+            if isinstance(existing.get("algorithm_scope"), Mapping):
+                raise MotherModelAssetConflict(
+                    "该权重已登记为算法专属 PT，不能由扫描登记为公共母模型",
+                    code="PUBLIC_ELIGIBILITY_ALGORITHM_SCOPED",
+                )
+            if not eligibility["eligible"]:
+                put_asset(data_dir, {
+                    "asset_id": existing["asset_id"],
+                    "public_mother_eligible": False,
+                    "public_mother_code": str(eligibility.get("code") or "PUBLIC_ELIGIBILITY_UNPROVEN"),
+                    "public_mother_detail": str(eligibility.get("detail") or "")[:200],
+                })
+                raise MotherModelAssetConflict(
+                    "该权重当前来源存在冲突，不能恢复公共母模型资格",
+                    code=str(eligibility.get("code") or "PUBLIC_ELIGIBILITY_UNPROVEN"),
+                )
+            return put_asset(data_dir, {
+                "asset_id": existing["asset_id"],
+                "public_mother_eligible": True,
+                "public_mother_code": "",
+                "public_mother_detail": str(eligibility.get("detail") or ""),
+                "public_evaluated_at": time.time(),
+            }), True
+        if not eligibility["eligible"]:
+            raise MotherModelAssetConflict(
+                "该权重不能登记为公共母模型：" + str(eligibility.get("detail") or "来源或身份未通过核对"),
+                code=str(eligibility.get("code") or "PUBLIC_ELIGIBILITY_UNPROVEN"),
+            )
+        asset = initial_asset(data_dir, path, digest, source=source)
+        asset = put_asset(data_dir, {
+            "asset_id": asset["asset_id"], "name": path.name,
+            "path": str(path.resolve()), "size_bytes": path.stat().st_size,
+            "sha256": digest, "source": source, "algorithm_scope": None,
+            "public_mother_eligible": True, "public_mother_code": "",
+            "public_mother_detail": str(eligibility.get("detail") or ""),
             "public_evaluated_at": time.time(),
         })
-        invalidated += 1
-    return invalidated
+        return asset, False
+
+
+def _official_sha256() -> set[str]:
+    return {str(value[1]).strip().lower() for value in _OFFICIAL_YOLO11_DETECT.values()}
+
+
+def _public_invalidation_path(data_dir: Path, sha256: str) -> Path:
+    return Path(data_dir) / "models" / "public_identity_invalidations" / f"{sha256}.json"
+
+
+def public_mother_model_identity_conflict(data_dir: Path, sha256: str) -> dict | None:
+    """Return persistent evidence that a public licence was revoked.
+
+    The marker is written before an external business PT is committed, so a
+    subsequent training admission cannot rely on a stale boolean even if the
+    asset-row update itself failed. Official pinned content is explicitly exempt.
+    """
+    digest = _normalized_sha(sha256)
+    if not digest or digest in _official_sha256():
+        return None
+    path = _public_invalidation_path(data_dir, digest)
+    if not path.exists():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, Mapping):
+            raise ValueError("invalid marker")
+        return {
+            "code": str(value.get("code") or "PUBLIC_ELIGIBILITY_EXTERNAL_PT"),
+            "detail": str(value.get("detail") or "该身份已被新畅联业务 PT 占用，公共资格失效"),
+        }
+    except (OSError, ValueError, TypeError):
+        return {
+            "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+            "detail": "公共资格失效证据无法读取，已阻断该来源",
+        }
+
+
+def _write_public_invalidation_marker(data_dir: Path, sha256: str, detail: str) -> None:
+    path = _public_invalidation_path(data_dir, sha256)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.urandom(8).hex()}.tmp")
+    try:
+        temporary.write_text(json.dumps({
+            "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
+            "detail": str(detail or "该身份已被新畅联业务 PT 占用，公共资格失效")[:200],
+            "created_at": time.time(),
+        }, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def invalidate_public_mother_model_identity(data_dir: Path, sha256: str) -> int:
+    """A formal external PT identity revokes an older public qualification.
+
+    Official pinned content identities are explicitly exempt. The persistent
+    marker is committed before the external version row, and the asset update
+    runs under the same identity lock as upload/scan, so a concurrent claim or
+    re-verification cannot restore a conflicting public licence.
+    """
+    digest = _normalized_sha(sha256)
+    if not digest or digest in _official_sha256():
+        return 0
+    with mother_model_identity_lock(data_dir, digest):
+        _write_public_invalidation_marker(
+            data_dir, digest,
+            "该身份已被新畅联业务 PT 占用，公共资格失效",
+        )
+        invalidated = 0
+        for row in list_assets(data_dir):
+            if _normalized_sha(row.get("sha256")) != digest:
+                continue
+            if row.get("algorithm_scope") or row.get("public_mother_eligible") is not True:
+                continue
+            put_asset(data_dir, {
+                "asset_id": row["asset_id"],
+                "public_mother_eligible": False,
+                "public_mother_code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
+                "public_mother_detail": "该身份已被新畅联业务 PT 占用，公共资格失效",
+                "public_evaluated_at": time.time(),
+            })
+            invalidated += 1
+        return invalidated
 
 
 def _project_algorithm_versions(data_dir: Path):
@@ -654,6 +788,9 @@ def public_mother_model_eligibility(
     official = {value[1] for value in _OFFICIAL_YOLO11_DETECT.values()}
     if digest in official:
         return {"eligible": True, "code": "", "detail": "官方发布权重"}
+    conflict = public_mother_model_identity_conflict(data_dir, digest)
+    if conflict:
+        return {"eligible": False, "code": conflict["code"], "detail": conflict["detail"]}
 
     rows, projects, versions = _project_algorithm_versions(data_dir)
     if rows is None:
@@ -817,13 +954,6 @@ def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official:
                 raise MotherModelDiscoveryError(409, "扫描后模型内容已变化，请重新扫描")
 
         sha256 = digest.hexdigest()
-        eligibility = public_mother_model_eligibility(
-            data_dir, sha256=sha256, size_bytes=copied, source="controller_discovery")
-        if not eligibility["eligible"]:
-            raise MotherModelDiscoveryError(
-                409,
-                "该权重不能登记为公共母模型：" + str(eligibility.get("detail") or "来源或身份未通过核对"),
-            )
         suffix = sha256[:16]
         destination = root / f"discovered-{suffix}.pt"
         with FileLock(str(root / f".discovered-{suffix}.lock"), timeout=30):
@@ -839,16 +969,20 @@ def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official:
                         raise MotherModelDiscoveryError(409, "已存在同名但内容不同的母模型")
             else:
                 os.replace(temporary, destination)
-            asset = initial_asset(data_dir, destination, sha256, source="controller_discovery")
-            if asset["sha256"] != sha256:
-                raise MotherModelDiscoveryError(409, "已存在摘要冲突的母模型资产")
-            asset = put_asset(data_dir, {
-                "asset_id": asset["asset_id"],
-                "public_mother_eligible": True,
-                "public_mother_code": "",
-                "public_mother_detail": str(eligibility.get("detail") or ""),
-                "public_evaluated_at": time.time(),
-            })
+            try:
+                asset, idempotent = claim_discovered_mother_model_asset(
+                    data_dir, path=destination, sha256=sha256, source="controller_discovery",
+                )
+            except MotherModelAssetConflict as error:
+                destination_referenced = any(
+                    row.get("path") and Path(str(row["path"])).resolve() == destination.resolve()
+                    for row in list_assets(data_dir)
+                )
+                if not destination_referenced:
+                    destination.unlink(missing_ok=True)
+                raise MotherModelDiscoveryError(409, str(error)) from error
+            if (idempotent and Path(str(asset.get("path") or "")).resolve() != destination.resolve()):
+                destination.unlink(missing_ok=True)
             origin = candidate.get("candidate_id")
             if origin and origin not in asset.get("discovery_origins", []):
                 asset = put_asset(data_dir, {"asset_id": asset["asset_id"],
@@ -859,7 +993,7 @@ def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official:
                 if official:
                     asset = put_asset(data_dir, {"asset_id": asset["asset_id"], "name": source.name, **official,
                                                  "verified_at": time.time(), "verified_mtime_ns": destination.stat().st_mtime_ns})
-        return {"ok": True, "reused": reused, "asset_id": asset["asset_id"],
+        return {"ok": True, "reused": reused or idempotent, "asset_id": asset["asset_id"],
                 "validation_status": asset["validation_status"], "sha256": sha256}
     except Timeout as error:
         raise MotherModelDiscoveryError(409, "模型正在登记，请稍后重试") from error
@@ -1057,7 +1191,19 @@ def verify_registered_asset(data_dir: Path, asset_id: str, *, background: bool =
                                 public_mother_detail=str(eligibility.get("detail") or "")[:200],
                                 public_evaluated_at=time.time(),
                             )
-            return put_asset(data_dir, {"asset_id": asset_id, **result})
+            with mother_model_identity_lock(data_dir, asset["sha256"]):
+                if result.get("public_mother_eligible") is True:
+                    conflict = public_mother_model_identity_conflict(
+                        data_dir, str(asset.get("sha256") or ""),
+                    )
+                    if conflict:
+                        result = {
+                            **result,
+                            "public_mother_eligible": False,
+                            "public_mother_code": conflict["code"],
+                            "public_mother_detail": conflict["detail"][:200],
+                        }
+                return put_asset(data_dir, {"asset_id": asset_id, **result})
         except Exception:
             logging.getLogger(__name__).exception("Mother model sandbox probe failed for asset %s", asset_id)
             return put_asset(data_dir, {"asset_id": asset_id, "validation_status": "FAILED", "trainable": False,

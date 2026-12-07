@@ -2772,7 +2772,7 @@ def _assert_prepare_mother_model_identity(
     data_dir: Path, *, payload: Mapping[str, Any], algorithm: Mapping[str, Any], model_path: str,
 ) -> None:
     """Re-check the registered asset and its source scope at execution time."""
-    from .mother_model_assets import list_assets
+    from .mother_model_assets import list_assets, public_mother_model_identity_conflict
 
     target = Path(str(model_path or "")).expanduser()
     try:
@@ -2791,17 +2791,20 @@ def _assert_prepare_mother_model_identity(
         "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
     }
     scope = asset.get("algorithm_scope")
-    if external:
-        if not isinstance(scope, Mapping) or (
+    if scope:
+        if not external or (
             str(scope.get("project_id") or "") != str(payload.get("project_id") or "")
             or str(scope.get("algorithm_id") or "") != str(algorithm.get("id") or "")
         ):
-            raise ValueError("frozen mother model is not scoped to this algorithm")
+            raise ValueError("frozen algorithm-scoped PT is not owned by this algorithm")
         return
-    if scope:
-        raise ValueError("an algorithm-scoped PT cannot start a local first training")
     if asset.get("public_mother_eligible") is not True:
         raise ValueError("frozen mother model has no public licence")
+    conflict = public_mother_model_identity_conflict(
+        data_dir, str(asset.get("sha256") or ""),
+    )
+    if conflict:
+        raise ValueError("frozen mother model public licence was revoked")
 
 
 def resolve_frozen_training_base(

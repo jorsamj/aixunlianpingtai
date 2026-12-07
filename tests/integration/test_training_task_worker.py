@@ -24,6 +24,21 @@ def test_training_prepare_then_handler_runs_and_commits_verified_result(tmp_path
     (project / "annotations").mkdir()
     (project / "jobs").mkdir()
     (project / "models").mkdir()
+    from platform_core import mother_model_assets
+
+    mother_path = project / "models" / "mother.pt"
+    mother_path.write_bytes(b"verified-mother-model")
+    mother_sha = hashlib.sha256(mother_path.read_bytes()).hexdigest()
+    mother_asset = mother_model_assets.initial_asset(
+        data_dir, mother_path, mother_sha, source="upload",
+    )
+    mother_model_assets.put_asset(data_dir, {
+        "asset_id": mother_asset["asset_id"], "name": mother_path.name,
+        "path": str(mother_path.resolve()), "size_bytes": mother_path.stat().st_size,
+        "sha256": mother_sha, "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "algorithm_scope": None,
+        "public_mother_code": "", "public_mother_detail": "",
+    })
     (project / "meta.json").write_text(
         json.dumps({"id": project_id, "labels": ["fire"], "label_meta": [{"code": "fire", "class_id": 0}]}),
         encoding="utf-8",
@@ -66,7 +81,11 @@ def test_training_prepare_then_handler_runs_and_commits_verified_result(tmp_path
         )
     (project / "images.json").write_text(json.dumps(images), encoding="utf-8")
     (project / "algorithms.json").write_text(
-        json.dumps([{"id": "algorithm-one", "name": "fire", "versions": []}]), encoding="utf-8"
+        json.dumps([{
+            "id": "algorithm-one", "name": "fire",
+            "source_type": "EXTERNAL_IMPORT" if selection_reference else "LOCAL",
+            "versions": [],
+        }]), encoding="utf-8"
     )
     StorageSourceRepository(data_dir / "storage" / "storage_sources.sqlite3").create(
         {
@@ -87,7 +106,7 @@ def test_training_prepare_then_handler_runs_and_commits_verified_result(tmp_path
         "training_input_state": "PREPARING",
         "training_prepare_task_id": "trainprep_task-one",
         "algorithm_asset_id": "algorithm-one",
-        "model": "mother.pt",
+        "model": str(mother_path),
         "split_mode": "random_test_from_training_pool",
         "train_image_ids": [f"image-{index}" for index in range(7)],
         "test_image_ids": [],

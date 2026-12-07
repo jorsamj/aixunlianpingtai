@@ -1,5 +1,17 @@
 # AI 开发接续入口
 
+## 2026-12-07 · FP-BASE-UI-FIX-RC2（真实 CI 回归与公共母模型归属）
+
+**基线**：`9443aa89cabc4c205d748760a98544ac8b095621`（在其上继续，不回退到生产旧 SHA）。VERSION `42.24.592`。
+
+- **RC2-01 Worker 夹具**：`test_training_task_worker.py` 新增隔离 `mother.pt`、真实大小/SHA、`initial_asset` 正式登记、`VERIFIED`/`trainable`/公共资格；payload 使用该绝对路径。两个参数化用例分别覆盖本地与新畅联无版本首次训练，真实 TRAINING_PREPARE/Handler、TaskRepository、READY 发布与恢复断言不变。
+- **RC2-02 Legacy 浏览器夹具**：`training-duplicate-conflicts` 与 `training-on-demand-admission` 在生成 `yolo11n.pt` 后登记正式公共资产，`training_options` 与直接 POST 使用 `asset:pt_...`；三个失败用例本地通过，未恢复裸 PT 训练，也未 mock 正式 GT/创建/持久化合同。
+- **RC2-03 统一归属**：`import_discovered_asset` 改走 `claim_discovered_mother_model_asset`；扫描与上传共用 `mother_model_identity_lock`，在锁内重新核对候选资格。扫描不能把已绑定其他算法的专属 PT 变公共，公共/专属不可互转，同 SHA 并发只有一个归属，幂等扫描追加 origin；失败只删除本次未发布文件。本地首次训练对 `algorithm_scope` 非空资产明确拒绝，不只看公共布尔。
+- **RC2-04 撤销闭环**：`invalidate_public_mother_model_identity` 使用同一身份锁和持久失效标记；外部同步在写业务 PT **之前**撤销，撤销失败返回 409 而不是 warning；创建、选项、PREPARE 都检查标记，陈旧公共布尔不能放行；重新校验在身份锁内复核标记，不能恢复并发撤销的资格。官方固定 SHA 在失效标记中显式豁免，文档/测试/实现一致。
+- **训练基座纠偏**：本地与新畅联无版本算法都使用同一公共母模型选择器；有版本时只继承正式有效版本；版本读取失败、最新不可用不降级。前端移除外部无版本专属 PT 面板，Legacy 仍走同一 `/api/training_options`。专属资产能力保留但只在所属算法内可用。
+
+**验证**：Worker 集成 4 passed；preinstall/身份归属/撤销定向 35 passed；base admission 与 Worker 14 passed；external platform 170 passed；两个 Legacy 浏览器失败用例 2 passed + on-demand 1 passed；`vue-tsc` 与前端定向静态测试通过。真实 A800/生产未操作，`UAT_NOT_VERIFIED`。
+
 ## 2026-12-07 · P0 转换源解析与创建失败恢复
 
 **基线**：`a6fbf1b46518c2eee0db7bec40c01d018afcc567`（不是生产旧 SHA `4e0b5b0e`）。VERSION `42.24.592`。
@@ -24,7 +36,7 @@
 **RC-03 来源资格失效**：外部新畅联写入业务 PT `pretrained_sha256` 后，由正式同步 Owner 调用 `invalidate_public_mother_model_identity()` 撤销同 SHA 旧公共资格；创建冻结、TRAINING_PREPARE 与训练选项只消费该持久资格，不在普通 GET 扫描/哈希全部历史 PT。官方固定 SHA 明确始终具有公共身份（按内容身份，不按文件名）；冲突资产重新上传/改名/直接请求均不能恢复公共资格。
 **RC-04 核对正确性**：项目根不存在（No such file）视为无项目；项目根读取异常/不可读则来源核对 UNPROVEN 并阻断。训练产物优先使用持久化 `sha256`/`model_sha256`；无持久摘要且文件缺失、按 `size_mb` 可能匹配时 fail-closed；有界上限保持，不靠扩大上限冒充性能。
 **RC-05 专属 PT 幂等/原子性**：新增 `mother_model_identity_lock`（线程锁+FileLock）与 `claim_mother_model_asset`：同一 project+algorithm 同 SHA 重复上传幂等返回原资产；其他算法、公共↔专属转换一律 409；失败只清理本次未复用的文件。补同 SHA 并发、同名不同内容不同算法定向用例。
-**RC-06 消费合同**：`training_options` 对指定算法已有版本或读取失败时不再返回任何母模型候选；本地首次训练与外部无版本专属 PT 仍按既有合同。TRAINING_PREPARE 在正式 `label_contract` 母模型模式下重新核对冻结路径对应的已登记资产、VERIFIED/trainable、公共资格或算法作用域。Legacy 入口仍走同一 `/api/training_options`（只含公共合格模型），已有版本沿用当前 `best.pt` 且隐藏母模型选择。
+**RC-06 消费合同**：`training_options` 对指定算法已有版本或读取失败时不再返回任何母模型候选；本地与新畅联无版本首次训练都只使用合格公共母模型。TRAINING_PREPARE 在正式 `label_contract` 母模型模式下重新核对冻结路径对应的已登记资产、VERIFIED/trainable、公共资格或所属算法作用域。Legacy 入口仍走同一 `/api/training_options`，已有版本沿用当前 `best.pt` 且隐藏母模型选择。
 
 **本地验证**：`test_training_request.py` **85 passed / 5 skipped**（含改写后的同 ID 并发、子任务创建失败恢复、父任务插入崩溃恢复；不再依赖 class 级 Repository patch）；`test_mother_model_preinstall.py` **28 passed**（新增同 SHA 外部冲突撤回、幂等/并发/同名不同内容、项目根异常、持久摘要/缺失产物、恢复后重校验、prepare 复核）；`test_training_base_admission`、`test_mother_model_registry_isolated`、`test_uat_local_mother_model`、`test_model_configs`、前端静态测试与 `vue-tsc` 通过。真实 A800 现场仍 `UAT_NOT_VERIFIED`。
 
@@ -35,17 +47,17 @@
 **训练基座**
 - `base-resolution` 新增只读 `creation_base`：由 `resolve_base_admission` 以空 `base_version_id` 计算，返回普通迭代实际会冻结的版本或 409 原因。前端不再自行推断基座，权威读、创建准入、草稿恢复使用同一身份。
 - 训练创建页删除“训练基座/历史 PT”下拉：有版本时显示只读信息卡（算法、来源、版本、模型文件、PT 状态、框架、继承标签、可展开版本/产品/权重 ID 与 SHA、算法库版本链接）；草稿中的旧版本在加载时被权威基座覆盖，不合法则清空。
-- 外部算法永远不显示通用母模型；无版本时显示“该算法专属 PT”上传/校验面板；基座读取失败、最新版未就绪、版本顺序未知等直接阻断，并保留算法库/训练环境/平台对接恢复入口。
-- `resolve_base_admission`：无版本时允许首次训练（本地用公共母模型、外部用算法专属 PT），请求指定不存在版本仍 409；外部有版本但最新不可用仍 409，不降级。
-- 母模型冻结 Owner 改为接收算法：新畅联首次训练只接受绑定该 project+algorithm 且 VERIFIED 的专属 PT；本地首次训练只接受显式 `public_mother_eligible=true` 且 VERIFIED 的公共母模型；裸路径/未登记文件拒绝。
+- 无正式版本时，本地与新畅联算法显示同一个公共母模型选择器；已有版本时只显示只读继承卡，不提供母模型/历史 PT 选择。基座读取失败、最新版未就绪、版本顺序未知等直接阻断，并保留算法库/训练环境/平台对接恢复入口。
+- `resolve_base_admission`：无版本时允许首次训练（本地与新畅联都使用合格公共母模型），请求指定不存在版本仍 409；已有版本但最新不可用仍 409，不降级。
+- 母模型冻结 Owner 接收算法：首次训练接受显式 `public_mother_eligible=true` 且 VERIFIED 的公共母模型；算法专属 PT 仅在其所属 project+algorithm 内可选用，本地或其他算法使用仍拒绝；裸路径/未登记文件拒绝。
 
 **公共母模型来源隔离**
 - `mother_model_assets` 新增公共资格核对：官方固定 SHA 直接合格；同 SHA 若命中任一项目的新畅联 `pretrained_sha256`、训练版本 `stored_path` 内容或其他算法的专属 PT，则拒绝为公共母模型；来源不是用户上传/本机登记或无法在有限范围内证明时 fail-closed。
 - 上传与扫描登记在落库前核对身份，冲突时拒绝并清理本次新写入文件；正式校验成功时重新核对并写入 `public_mother_eligible`/原因，供旧资产通过“重新校验”完成对账。
-- `training_options` 只返回合格的公共母模型；外部算法无版本时只返回该算法专属 PT，外部有版本时不返回母模型候选；环境目录扫描不再自动成为母模型候选。
+- `training_options` 只返回合格的公共母模型；本地与新畅联无版本算法返回同一列表，已有版本时不返回母模型候选；专属 PT 不进入公共列表；环境目录扫描不再自动成为母模型候选。
 - 新增 `project_id`+`algorithm_id` 的专属 PT 上传（复用现有上传/安全校验/资产 Owner，文件存于 project 算法目录，不进入公共模型目录），专属资产永不进入公共候选。
 
-**验证**：`tests/unit/test_training_base_admission.py`（含 read API 与本地回退 current 一致性）、`tests/api/test_mother_model_preinstall.py`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`tests/api/test_mother_model_registry_isolated.py`、`test_uat_local_mother_model.py` 本地通过；浏览器 `native-training.spec.ts` 13 passed（新增 external 三版本只读卡、基座读取失败阻断、外部无版本专属 PT 面板，更新旧历史 PT 断言），并输出 1440×900 证据：`training-base-inherited-1440x900.png`、`training-base-blocked-1440x900.png`、`training-base-scoped-pt-1440x900.png`（`test-results/vue-catalog/`，随 frontend artifact 上传）；`vue-tsc` 通过。真实 A800 UI/UAT 仍待现场，不声称已生产验收。
+**验证**：`tests/unit/test_training_base_admission.py`（含 read API 与本地回退 current 一致性）、`tests/api/test_mother_model_preinstall.py`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`tests/api/test_mother_model_registry_isolated.py`、`test_uat_local_mother_model.py` 本地通过；浏览器 `native-training.spec.ts` 通过（external 三版本只读卡、基座读取失败阻断、无版本外部算法使用公共母模型选择器，更新旧历史 PT 断言），并输出 1440×900 证据：`training-base-inherited-1440x900.png`、`training-base-blocked-1440x900.png`、`training-base-external-first-1440x900.png`（`test-results/vue-catalog/`，随 frontend artifact 上传）；`vue-tsc` 通过。真实 A800 UI/UAT 仍待现场，不声称已生产验收。
 
 ## 2026-12-07 · PT-SANDBOX-FIX（A800 部署兼容性，当前批次）
 

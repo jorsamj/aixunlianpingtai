@@ -682,7 +682,7 @@ test('native training: an unreadable base blocks instead of offering a mother mo
  await page.screenshot({path:'../test-results/vue-catalog/training-base-blocked-1440x900.png',animations:'disabled'});
 });
 
-test('native training: external algorithm without versions only offers its own PT upload',async({page})=>{
+test('native training: external algorithm without versions uses the same public mother selector',async({page})=>{
  const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
@@ -696,19 +696,20 @@ test('native training: external algorithm without versions only offers its own P
    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,
    creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[{value:'asset:pt_public',name:'公共母模型',trainable:true,public_mother_eligible:true,source:'upload',model_status:'FOUND'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
  });
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
- const card=page.locator('.base-card[aria-label="该算法专属 PT"]');
- await expect(card).toBeVisible();
- await expect(card).toContainText('只能使用本算法专属 PT');
- await expect(card).toContainText('不会使用公共母模型池');
- await expect(card.locator('input[type=file]')).toHaveCount(1);
- await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ const mother=page.locator('.el-form-item').filter({hasText:'母模型'});
+ await expect(mother).toBeVisible();
+ await expect(mother.locator('.el-select')).toBeVisible();
+ await expect(mother).toContainText('仅展示取得公共使用资格的母模型');
+ await expect(page.locator('.base-card[aria-label="该算法专属 PT"]')).toHaveCount(0);
+ await expect(page.getByText('只能使用本算法专属 PT')).toHaveCount(0);
+ await expect(page.getByText('不会使用公共母模型池')).toHaveCount(0);
  await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
  await page.setViewportSize({width:1440,height:900});
- await page.screenshot({path:'../test-results/vue-catalog/training-base-scoped-pt-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-external-first-1440x900.png',animations:'disabled'});
 });

@@ -26,6 +26,23 @@ function bmp(index){const b=Buffer.alloc(54+16*16*3,40+index*30);b.fill(0,0,54);
 async function fixture(page,request,{realCompatibility=false,empty=false,conflict=false,admissionMode='synchronous'}={}){
   const project=await(await request.post('/api/projects',{data:{name:`按需准入-${Date.now()}-${Math.random()}`,labels:[{code:'smoke',display_name:'烟雾'}]}})).json();
   const created=await(await request.post(`/api/v12/projects/${project.id}/algorithms`,{data:{name:'按需准入隔离算法',algorithm_type:'yolo_ultralytics',industry:'测试'}})).json();
+  let modelValue='yolo11n.pt';
+  if(!empty){
+    const mother=JSON.parse(isolatedPython(project.id,`import app,hashlib,json
+from platform_core import mother_model_assets
+from contextlib import redirect_stdout
+import sys
+with redirect_stdout(sys.stderr):
+ from ultralytics import YOLO
+ root=app.DATA_DIR/'models';root.mkdir(exist_ok=True)
+ path=root/'yolo11n.pt'
+ if not path.is_file(): YOLO('yolo11n.yaml').save(str(path))
+sha=hashlib.sha256(path.read_bytes()).hexdigest()
+asset=mother_model_assets.initial_asset(app.DATA_DIR,path,sha,source='upload')
+mother_model_assets.put_asset(app.DATA_DIR,{'asset_id':asset['asset_id'],'name':path.name,'path':str(path.resolve()),'size_bytes':path.stat().st_size,'sha256':sha,'validation_status':'VERIFIED','trainable':True,'public_mother_eligible':True,'algorithm_scope':None,'public_mother_code':'','public_mother_detail':''})
+print(json.dumps({'value':'asset:'+asset['asset_id']}))`));
+    modelValue=mother.value;
+  }
   const images=[];
   for(let i=0;i<3;i++){
     const response=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{name:`demand-${i}.bmp`,mimeType:'image/bmp',buffer:bmp(i)}}});
@@ -40,7 +57,7 @@ async function fixture(page,request,{realCompatibility=false,empty=false,conflic
   }
   await request.post(`/api/v52/projects/${project.id}/images/mark-ready`,{data:{image_ids:ids}});
   await page.route('**/api/v53/bootstrap/snapshot**',async route=>{const url=new URL(route.request().url());url.searchParams.set('preferred_project_id',project.id);await route.fallback({url:String(url)});});
-  await page.route('**/api/training_options**',route=>route.fulfill({json:{targets:[{id:'demand-cpu',name:'隔离调度资源',scheduler_owned:true,type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:1,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]}}));
+  await page.route('**/api/training_options**',route=>route.fulfill({json:{targets:[{id:'demand-cpu',name:'隔离调度资源',scheduler_owned:true,type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:1,default_imgsz:640,default_batch:1}],base_models:[{value:modelValue,label:'YOLO11n',model_status:'FOUND'}]}]}}));
   await page.route('**/api/system/recommendation',route=>route.fulfill({json:{device:'cpu',batch:1,workers:0}}));
   await page.route('**/api/v62/training-devices',route=>route.fulfill({json:{recommended:'cpu',options:[{id:'cpu',label:'CPU',available:true}]}}));
   const calls={checks:[],posts:[],lookups:[]};
@@ -57,11 +74,11 @@ async function fixture(page,request,{realCompatibility=false,empty=false,conflic
   await page.locator('[data-algorithm-card]',{hasText:'按需准入隔离算法'}).getByRole('button',{name:'训练',exact:true}).click();
   await expect(training(page)).toBeVisible();
   if(!empty){
-    await page.evaluate(({algorithmId,ids})=>window.TrainingDraftRuntime.update({algorithmId,materialIds:ids,newLabelCodes:['smoke'],config:{model:'yolo11n.pt'}}),{algorithmId:created.algorithm.id,ids});
+    await page.evaluate(({algorithmId,ids,modelValue})=>window.TrainingDraftRuntime.update({algorithmId,materialIds:ids,newLabelCodes:['smoke'],config:{model:modelValue}}),{algorithmId:created.algorithm.id,ids,modelValue});
     await expect.poll(()=>page.evaluate(()=>window.TrainingMaterialSummaryRuntime.summaryReadyFor())).toBe(true);
     const label=training(page).locator('[data-training-label-code="smoke"]');if(await label.count())await label.check();
   }
-  return {project,ids,algorithmId:created.algorithm.id,calls,setCheck:fn=>{check=fn;},setCreate:fn=>{create=fn;}};
+  return {project,ids,algorithmId:created.algorithm.id,modelValue,calls,setCheck:fn=>{check=fn;},setCreate:fn=>{create=fn;}};
 }
 async function assertQuiet(page,calls){
   await page.evaluate(()=>{for(let i=0;i<3;i++)window.TrainingSubmitRuntime.updateReadiness();});
@@ -81,9 +98,8 @@ test('formal first open and ordinary editing stay quiet even without selected ma
 
 test('one click checks real GT, shows busy stages and creates exactly one durable task (controlled timing only)',async({page,request},testInfo)=>{
   const f=await fixture(page,request);await assertQuiet(page,f.calls);
-  // Build local untrained weights from packaged architecture; never download,
+  // The fixture registered a verified public mother model; never download,
   // claim a Worker lease, or execute training. Only real queued creation is tested.
-  isolatedPython(f.project.id,`import app,sys\nfrom contextlib import redirect_stdout\nwith redirect_stdout(sys.stderr):\n from ultralytics import YOLO\n root=app.DATA_DIR/'models';root.mkdir(exist_ok=True)\n YOLO('yolo11n.yaml').save(str(root/'yolo11n.pt'))`);
   const checkGate=gate(),postGate=gate();
   f.setCheck(async route=>{await checkGate.promise;await route.continue();});
   f.setCreate(async route=>{await postGate.promise;await route.continue();});

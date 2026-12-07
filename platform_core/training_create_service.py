@@ -71,9 +71,11 @@ def resolve_base_admission(
     """Return the only base identity this creation request may freeze (FP-02).
 
     A plain iteration inherits the algorithm's formal current version. An external
-    (新畅联) algorithm trains only from its latest effective business PT: an older
-    PT, a generic mother model or a silent downgrade is refused at creation instead
-    of being accepted and failing later in TRAINING_PREPARE.
+    (新畅联) algorithm with no formal version is a normal first training and may use
+    the same qualified public mother model as a local algorithm. Once it has a
+    version, only its latest effective business PT is inherited: an older PT, a
+    generic mother model or a silent downgrade is refused at creation instead of
+    being accepted and failing later in TRAINING_PREPARE.
     """
     versions = [
         row for row in (asset_algorithm.get("versions") or [])
@@ -92,10 +94,9 @@ def resolve_base_admission(
                 "该算法尚无可继承的正式版本，首次训练不能指定历史基座",
                 "请清空基础版本后按首次训练提交。",
             )
-        # A local algorithm starts from a public mother model; a 新畅联 algorithm
-        # without any synced version starts from a PT uploaded and bound to that
-        # algorithm. The mother-model freeze below enforces which of the two is
-        # allowed, so admission must not fall back to a generic mother model.
+        # A local or 新畅联 algorithm without any formal version starts from the
+        # same qualified public mother-model contract. The freeze owner enforces
+        # security and provenance; having no version is not a special case.
         return ""
     if resolution is None:
         from .external_algorithm_platform import resolve_base_from_versions

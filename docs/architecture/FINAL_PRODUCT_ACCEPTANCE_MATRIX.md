@@ -162,10 +162,10 @@
 
 ## 2026-12-07 FP-BASE-UI-FIX（训练基座与母模型来源）
 
-- **训练基座合同**：`base-resolution` 新增 `creation_base`（由 `resolve_base_admission` 以空 `base_version_id` 计算）；前端只读该结论。有版本时训练创建页为只读继承卡，不再提供历史 PT/母模型/算法文件下拉；外部算法无版本时仅提供该算法专属 PT 上传，外部有版本时永不显示母模型；读取失败/最新版未就绪/版本顺序未知均阻断并给出恢复入口。草稿中旧 `base_version_id` 在加载时被权威值覆盖或清空。
-- **服务端一致性**：`resolve_base_admission` 无版本时允许首次训练（本地公共母模型 / 外部算法专属 PT），指定不存在版本仍 409；外部有版本但最新不可用仍 409；母模型冻结校验算法作用域与公共资格，裸路径/未登记/非公共资产拒绝。
+- **训练基座合同**：`base-resolution` 新增 `creation_base`（由 `resolve_base_admission` 以空 `base_version_id` 计算）；前端只读该结论。有版本时训练创建页为只读继承卡，不再提供历史 PT/母模型/算法文件下拉；本地与新畅联无版本时提供同一公共母模型选择器；已有版本时永不显示母模型/历史 PT；读取失败/最新版未就绪/版本顺序未知均阻断并给出恢复入口。草稿中旧 `base_version_id` 在加载时被权威值覆盖或清空。
+- **服务端一致性**：`resolve_base_admission` 无版本时允许首次训练（本地与新畅联都使用合格公共母模型），指定不存在版本仍 409；已有版本但最新不可用仍 409；母模型冻结校验公共资格及专属 PT 所属作用域，裸路径/未登记/非公共资产拒绝。
 - **母模型来源隔离**：公共资格按官方固定 SHA、来源、同 SHA 的新畅联 PT / 训练产物 / 其他算法专属 PT 核对；上传与扫描登记拒绝冲突身份并清理本次写入；正式校验后写入 `public_mother_eligible`，旧资产可通过重新校验对账。`training_options` 只返回合格公共母模型；专属 PT 只属于其项目+算法。
-- **验证边界**：`test_training_base_admission`（含 read API 与回退 current）、`test_mother_model_preinstall`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`test_mother_model_registry_isolated`、`test_uat_local_mother_model` 本地通过；`native-training.spec.ts` 13 passed（external 三版本只读卡、读取失败阻断、无版本专属 PT 面板），并输出 1440×900 证据 `training-base-inherited-1440x900.png` / `training-base-blocked-1440x900.png` / `training-base-scoped-pt-1440x900.png`；`vue-tsc` 通过。真实 A800 UI/UAT 仍 `UAT_NOT_VERIFIED`。
+- **验证边界**：`test_training_base_admission`（含 read API 与回退 current）、`test_mother_model_preinstall`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`test_mother_model_registry_isolated`、`test_uat_local_mother_model` 本地通过；`native-training.spec.ts` 通过（external 三版本只读卡、读取失败阻断、无版本外部算法使用公共母模型选择器），并输出 1440×900 证据 `training-base-inherited-1440x900.png` / `training-base-blocked-1440x900.png` / `training-base-external-first-1440x900.png`；`vue-tsc` 通过。真实 A800 UI/UAT 仍 `UAT_NOT_VERIFIED`。
 
 
 ## 2026-12-07 FP-BASE-UI-FIX-RC（真实 CI 回归与来源资格）
@@ -183,6 +183,14 @@
 - **创建恢复**：复制在受理预约与 job 回执之前完成；复制失败清理本次准备目录并返回 409 `MODEL_COPY_FAILED`，原请求可重试。孤儿准备目录在无 job/任务证据且仅有活动受理预约时以 `not_applied` 证据释放并重建；有真实任务证据仍拒绝静默重建。
 - **UI**：转换源列表显示真实文件大小及阻断原因/操作入口；算法版本详情新增“创建转换”入口（有效存储模型或外部权重）。
 - **定向验证**：转换套件 65 passed；`vue-tsc`、转换前端静态测试通过。真实 A800/生产 `UAT_NOT_VERIFIED`。
+
+## 2026-12-07 FP-BASE-UI-FIX-RC2
+
+- **五个真实 CI 失败**：Worker 两个参数化用例补齐正式母模型资产（文件/大小/SHA/VERIFIED/公共资格，payload 绝对路径），保留真实 TRAINING_PREPARE/Handler 合同；Legacy 三个真实浏览器夹具改为登记 `asset:pt_...` 后再训练，三项本地通过。
+- **统一登记 Owner**：扫描与上传共用 SHA 身份锁和原子归属；专属 PT 不能被扫描登记为公共，公共/专属不可互转，同 SHA 并发只有一个归属，幂等扫描保留 origin，失败只清理本次未发布文件。本地首次训练明确拒绝 scoped 资产。
+- **撤销闭环**：外部同步在提交业务 PT 前撤销旧公共资格；失效标记持久化并受同一身份锁保护；撤销失败返回 409，不静默放行。创建、选项、PREPARE 检查标记，重新校验不能恢复并发撤销资格。官方固定 SHA 显式豁免并有一致测试/文档。
+- **首次训练合同**：本地与新畅联无版本算法使用同一公共母模型选择器；有版本只继承正式有效版本；读取失败/最新 PT 不可用不降级；Vue/Legacy 一致，无专属 PT 强制面板。
+- **验证**：Worker 4；preinstall 35；base admission+Worker 14；external platform 170；三个浏览器用例 2+1；`vue-tsc`/前端静态通过。真实 A800/生产 `UAT_NOT_VERIFIED`。
 
 ## 结论
 

@@ -144,10 +144,10 @@ def test_an_unavailable_or_missing_external_pt_blocks_instead_of_downgrading():
     assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
 
 
-def test_external_without_versions_allows_only_a_scoped_first_training():
-    # No synced version: first training may start from a PT uploaded and bound
-    # to this algorithm. Admission allows the first run; the mother-model freeze
-    # enforces the algorithm scope instead of falling back to a generic model.
+def test_external_without_versions_is_a_normal_first_training():
+    # No synced version: a 新畅联 algorithm is a normal first training and may
+    # use the same qualified public mother model as a local algorithm. The
+    # mother-model freeze still enforces provenance/security.
     assert resolve_base_admission(
         asset_algorithm=external([]), payload=Payload(),
         reference_version_id="", resolution=resolution(""),
