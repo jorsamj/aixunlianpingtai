@@ -222,3 +222,10 @@
 - **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。
 - **已有实现、现场未验证**：5/6 真实同步与 PT 基座、7 真实 PT 沙箱、13 真实 GPU、16 多节点/多存储、18 真实节点接入、19 真实浏览器与生产存储、20 真实训练产物，均为 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`。
 - **尚未完成 / 尚未核实**：第 8 项（无可复现证据）、Legacy 低频边缘操作与旧交付对话框逐项等价、真实推理/转换/板端验收；A800 部署未获授权，不在本轮范围。
+
+## 2026-12-08 算能 TPU-MLIR 子进程环境与日志
+
+- **环境**：统一 `sophon_subprocess_env()`，SDK Python bin 置 PATH 首位，清理继承 Python-home，支持 env_script/lib 路径；transform/deploy/model_tool 与内部 `#!/usr/bin/env python3` 共用；不修改主进程环境。
+- **预检**：tqdm/numpy、PATH python、最小 NPZ 实际 compare；npz_tool `--help` 不再作为门槛；缺依赖给出具体解释器/模块。
+- **日志**：完整原始日志保留；前端清洗 ANSI/退格/进度，优先 Traceback/ModuleNotFoundError，显示阶段/退出码，并提供复制完整日志。
+- **验证**：算能 env/日志定向 114 passed、2 skipped（POSIX-only）；真实 BM1688 SDK/编译未执行，`UAT_NOT_VERIFIED`。

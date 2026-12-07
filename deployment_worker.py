@@ -16,7 +16,7 @@ from platform_core.rknn_runtime import (
     probe_rknn_toolkit,
 )
 
-from platform_core.sophon_runtime import (find_sophon_tools, require_sophon_toolchain, tool_argv)
+from platform_core.sophon_runtime import (find_sophon_tools, require_sophon_toolchain, sophon_subprocess_env, tool_argv)
 
 from platform_core.conversion import (
     ConversionError,
@@ -95,26 +95,99 @@ def which(candidates: List[str]) -> Optional[str]:
     return None
 
 
-def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None):
-    pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
-    append_log(log_file, '执行命令：' + pretty)
-    cp = subprocess.run(
-        [str(x) for x in cmd],
-        cwd=str(cwd),
-        env=env or os.environ.copy(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding='utf-8',
-        errors='ignore',
-        timeout=timeout,
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PROGRESS_RE = re.compile(r"(?:\b\d{1,3}%\||\d+(?:\.\d+)?\s*(?:it/s|s/it|B/s))", re.I)
+
+
+def clean_conversion_log(text: str) -> str:
+    """Filter ANSI/backspace/progress noise for display; raw log stays intact."""
+    value = _ANSI_RE.sub("", str(text or ""))
+    chars: list[str] = []
+    for char in value:
+        if char == "\b":
+            if chars:
+                chars.pop()
+        elif char == "\r":
+            chars.append("\n")
+        else:
+            chars.append(char)
+    lines = []
+    for line in "".join(chars).splitlines():
+        line = line.rstrip()
+        if not line.strip():
+            continue
+        if _PROGRESS_RE.search(line) and not re.search(r"(?i)traceback|error|exception|failed|compare", line):
+            continue
+        lines.append(line[:4000])
+    return "\n".join(lines)
+
+
+def conversion_failure_excerpt(text: str, limit: int = 10000) -> str:
+    lines = clean_conversion_log(text).splitlines()
+    if not lines:
+        return ""
+    priority = re.compile(
+        r"(?i)traceback|modulenotfounderror|importerror|error|exception|failed|failure|"
+        r"assertion|compare|mismatch|not pass|abort|segmentation|killed|out of memory|"
+        r"permission denied|no such file|cannot|fatal"
     )
+    selected: set[int] = set()
+    for index, line in enumerate(lines):
+        if not priority.search(line):
+            continue
+        selected.update(range(max(0, index - 2), min(len(lines), index + 4)))
+    if not selected:
+        selected.update(range(max(0, len(lines) - 80), len(lines)))
+    excerpt = "\n".join(lines[index] for index in sorted(selected))
+    return excerpt[-limit:]
+
+
+def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None, stage: str = '子进程命令'):
+    pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
+    command_values = [str(x) for x in cmd]
+    if "-c" in command_values and len(command_values[command_values.index("-c") + 1]) > 200:
+        index = command_values.index("-c")
+        head = subprocess.list2cmdline(command_values[:index + 1]) if os.name == "nt" else " ".join(
+            shlex_quote(value) for value in command_values[:index + 1]
+        )
+        tail = command_values[index + 1] if index + 1 < len(command_values) else ""
+        pretty = f"{head} <script {len(tail)} chars>"
+    elif len(pretty) > 2000:
+        pretty = pretty[:2000] + " …"
+    append_log(log_file, f'[{stage}] 执行命令：' + pretty)
+    try:
+        cp = subprocess.run(
+            [str(x) for x in cmd],
+            cwd=str(cwd),
+            env=env or os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding='utf-8',
+            errors='ignore',
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raw = error.stdout or ""
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        append_log(log_file, f'命令超时（{timeout}s）')
+        if raw:
+            for line in str(raw).splitlines():
+                append_log(log_file, line)
+        raise RuntimeError(
+            f'命令执行超时（{timeout}s），阶段：{stage}\n{pretty}\n'
+            f'{conversion_failure_excerpt(str(raw))}\n完整日志：{log_file}'
+        ) from error
     if cp.stdout:
         for line in cp.stdout.splitlines():
             append_log(log_file, line)
     if cp.returncode != 0:
-        tail = (cp.stdout or '')[-5000:]
-        raise RuntimeError(f'命令执行失败，退出码 {cp.returncode}\n{tail}')
+        raw = cp.stdout or ''
+        raise RuntimeError(
+            f'命令执行失败，退出码 {cp.returncode}，阶段：{stage}\n{pretty}\n'
+            f'{conversion_failure_excerpt(raw)}\n完整日志：{log_file}'
+        )
     return cp.stdout or ''
 
 
@@ -581,6 +654,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
+    sdk_env = environment.get("subprocess_env") or sophon_subprocess_env(resource, python_path=py)
     height, width = conversion_input_shape(params)
     # Caller supplies normalized NCHW in the selected input_color_order. Do not fuse
     # mean/scale/letterbox again. The exact caller contract travels in manifest.
@@ -605,7 +679,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         reference_output = out_dir / "sophon_mlir_reference_v1.npz"
         reference_output.unlink(missing_ok=True)
         transform_args.extend(["--test_input", str(reference_input), "--test_result", str(reference_output)])
-    run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, timeout=timeout)
+    run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_transform")
     file_record(mlir)
     if reference_available:
         file_record(reference_output)
@@ -623,12 +697,12 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         if compare_all_requested:
             deploy_args.append("--compare_all")
     try:
-        run_cmd(tool_argv(py, "model_deploy", tools["model_deploy"], *deploy_args), out_dir, log_file, timeout=timeout)
+        run_cmd(tool_argv(py, "model_deploy", tools["model_deploy"], *deploy_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_deploy")
     except Exception as error:
         raise classify_sophon_deploy_failure(error, reference_available=reference_available) from error
     file_record(model)
     info = run_cmd(tool_argv(py, "model_tool", tools["model_tool"], "--info", str(model)),
-                   out_dir, log_file, timeout=min(timeout, 30))
+                   out_dir, log_file, env=sdk_env, timeout=min(timeout, 30), stage="Sophon model_tool --info")
     import re
     observed_chips = set(re.findall(r"\b(?:bm|cv)\d+[a-z]*\b", info.lower()))
     if observed_chips != {params["chip"]}:

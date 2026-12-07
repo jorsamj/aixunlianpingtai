@@ -2244,16 +2244,34 @@ window.installUsability417=function(){
   window.submitRknnHardwareVerify=async function(id){const file=document.getElementById('rknnVerifyFile')?.files?.[0];if(!file)return toast('请选择测试图片');const btn=document.getElementById('rknnVerifySubmit'),status=document.getElementById('rknnVerifyState');if(btn)btn.disabled=true;try{const form=new FormData();form.append('file',file);let task=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/hardware-tests`,{method:'POST',body:form});const taskId=task.id||task.task_id;if(!taskId)throw new Error('板端验证任务创建失败');task=await window.PlatformCore.taskPoller.waitForTaskTerminal({initialTask:task,registry:window.PollRegistryRuntime,key:`rknn-hardware-verify:${taskId}`,ownerPages:String(state.page||'算法列表'),delay:900,maxAttempts:700,load:()=>api(`/api/v62/projects/${pid()}/tasks/${taskId}`),onUpdate:current=>patchRknnHardwareVerifyProgress(status,current,taskId)});if(String(task.status||'').toUpperCase()!=='SUCCEEDED')throw new Error(task.error||`板端验证未通过：${task.status}`);if(!(await window.refreshActiveVersionConvert428?.())){await loadDeployData(true);renderDeployJobsOnly()}closeModal();toast('RKNN 已完成瑞芯微实机 Runtime 验证')}catch(e){if(e?.name==='AbortError')return;if(status){status.className='alert err';status.textContent=e.message||String(e)}toast(e.message||e)}finally{if(btn)btn.disabled=false}};
   window.openRknnAcceptanceReport=async function(id){try{const report=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/hardware-tests/report`),v=report.verification||{},board=report.board||{},model=report.model||{},target=report.target||{},input=v.input||{};modal('RKNN 实机验收报告',`<div class="deploy-hw-report"><div class="alert ok"><b>板端 Runtime 验收通过</b> · ${esc(String(target.chip||'').toUpperCase())}</div><div class="report429-kpis"><div><span>验收节点</span><b>${esc(board.node_id||'-')}</b></div><div><span>RKNNLite</span><b>${esc(board.rknn_lite_version||'-')}</b></div><div><span>推理耗时</span><b>${Number(v.inference_ms||0).toFixed(2)} ms</b></div><div><span>输出数量</span><b>${Number(v.output_count||0)}</b></div></div><div class="field"><label>模型 SHA256</label><code>${esc(model.sha256||'-')}</code></div><div class="field"><label>测试图 SHA256</label><code>${esc(input.sha256||'-')}</code></div><div class="field"><label>验证任务 / generation</label><div>${esc(v.task_id||'-')} / ${esc(v.execution_generation??'-')}</div></div><div class="field"><label>验证时间</label><div>${esc(v.verified_at||'-')}</div></div><div class="field"><label>输出 shape</label><pre class="log small-log">${esc(JSON.stringify(v.output_shapes||[]))}</pre></div><div class="alert soft">${esc(report.statement||'')}</div><div class="row end"><a class="btn" href="/api/v39/projects/${pid()}/deploy/jobs/${id}/hardware-tests/report?download=true" target="_blank" rel="noopener">下载 JSON 报告</a><button class="btn primary" onclick="closeModal()">关闭</button></div></div>`,true)}catch(e){toast(e.message||e)}};
   window.deleteDeployJob=async id=>{if(!confirm('确认删除这条转换任务和产物？'))return;const result=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}`,{method:'DELETE'}));if(!result)return;if(await window.refreshActiveVersionConvert428?.())return;await loadDeployData(true);renderDeployJobsOnly()};
+  function cleanDeployLogText(value){
+    let text=String(value||'').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
+    const chars=[];
+    for(const char of text){if(char==='\b'){if(chars.length)chars.pop();}else if(char==='\r'){chars.push('\n');}else chars.push(char);}
+    return chars.join('').split('\n').filter(line=>{
+      const clean=line.trim();
+      if(!clean)return false;
+      if(/(?:\b\d{1,3}%\||\d+(?:\.\d+)?\s*(?:it\/s|s\/it|B\/s))/i.test(clean)&&!/(?:traceback|error|exception|failed|compare)/i.test(clean))return false;
+      return true;
+    }).join('\n');
+  }
+  window.copyDeployLogRaw=async id=>{
+    const raw=String(state.deployLogRaw?.id===String(id)?state.deployLogRaw.text:'');
+    if(!raw)return toast('当前没有可复制的日志');
+    try{await navigator.clipboard.writeText(raw);toast('完整原始日志已复制')}
+    catch(_){const area=document.createElement('textarea');area.value=raw;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();toast('完整原始日志已复制')}
+  };
   window.openDeployLog=async id=>{
     const owner=window.ModalContentRuntime?.beginAsyncOpen?.();
     const job=window.versionConversionJob428?.(id)||(state.deployJobs||[]).find(x=>x.id===id)||{};
     let txt='';
     try{txt=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`)}catch(error){if(!owner||owner.isCurrent())toast(error.message||error);return}
     if(owner&&!owner.isCurrent())return;
-    modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div><pre id="deployLogText" class="log deploy-log">${esc(txt)}</pre>`,true);
+    const raw=String(txt??'');state.deployLogRaw={id:String(id),text:raw};
+    modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><div class="row"><button class="btn mini" onclick="copyDeployLogRaw('${id}')">复制完整日志</button><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div></div><pre id="deployLogText" class="log deploy-log">${esc(cleanDeployLogText(raw))}</pre>`,true);
     const pre=document.getElementById('deployLogText');if(pre)pre.scrollTop=pre.scrollHeight;
   };
-  window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const p=document.getElementById('deployLogText');if(p){p.textContent=txt;p.scrollTop=p.scrollHeight}};
+  window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const raw=String(txt);state.deployLogRaw={id:String(id),text:raw};const p=document.getElementById('deployLogText');if(p){p.textContent=cleanDeployLogText(raw);p.scrollTop=p.scrollHeight}};
 
   // Add deployment action to algorithm version management.
   window.startDeployVersion=(aid,vid)=>{closeModal();return window.openVersionConvert428?.(aid,vid)};

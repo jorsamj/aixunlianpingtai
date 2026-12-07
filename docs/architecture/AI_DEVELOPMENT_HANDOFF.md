@@ -20,7 +20,9 @@
 
 - **自定义母模型类别映射**：首次训练读取母模型 `names` 原始类别；同序/仅大小写空白/顺序不同且名称唯一对应时自动一一映射；名称不同时由 `base_label_mapping` 明确确认。训练有效 schema 按母模型原始 `class_id` 顺序重排，避免检测头错位；重复、缺失、歧义、类别数不同及完全语义不同且无确认继续阻断。Legacy 内联展示“原始类别 → 本次标签”并提交冻结合同。
 
-**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+- **算能 TPU-MLIR 子进程环境**：新增 `sophon_subprocess_env()`，统一将配置解释器 bin 置 PATH 首位、清理继承的 PYTHONHOME/PYTHONPATH、支持官方 env_script、补充 SDK lib/LD_LIBRARY_PATH；`probe`/`build_sophon` 的 transform/deploy/model_tool 使用同一 env，不修改主进程环境。预检检查 tqdm/numpy、PATH python 及真实最小 NPZ compare；`--help` 不再作为 npz_tool 门槛。`run_cmd` 保留完整原始日志，失败摘要过滤 ANSI/退格/进度并优先 Traceback/ModuleNotFoundError；Legacy 日志弹窗默认清洗并提供复制完整原始日志。
+
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 
