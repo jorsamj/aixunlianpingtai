@@ -1237,8 +1237,8 @@ def test_model_artifact_read_failure_is_pending_not_absent(tmp_path, monkeypatch
         "versions": [{"id": "lv1", "stored_path": "", "job_id": "train-artifact-read"}],
     }])
     monkeypatch.setattr(
-        mother_model_assets, "_version_original_artifact_identity",
-        lambda *_args, **_kwargs: ("", -1),
+        mother_model_assets, "_version_original_artifact_units",
+        lambda *_args, **_kwargs: ([], True),
     )
     uploaded = _upload(platform, "candidate.pt", b"artifact-read-failure" * 128)
     assert uploaded["pending_public"] is True
@@ -1331,3 +1331,176 @@ def test_backfill_never_overwrites_conflicting_external_weight_digests(tmp_path)
     version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
     assert version["external_weights"][0]["local_sha256"] == "b" * 64
     assert not version.get("pretrained_sha256")
+
+
+def _register_original_artifact(data_dir, algorithm_id, version_id, artifact_id,
+                                role, sha256, size_bytes):
+    from platform_core.model_artifacts import ModelArtifactRepository
+    ModelArtifactRepository(data_dir).upsert({
+        "artifact_id": artifact_id, "project_id": "p",
+        "algorithm_id": algorithm_id, "version_id": version_id,
+        "artifact_kind": "original", "target": "original",
+        "file_name": f"{role}.pt", "source_path": "", "sha256": sha256,
+        "size_bytes": int(size_bytes), "metadata": {"version_field": role},
+    })
+
+
+def _production_original_pair(tmp_path, monkeypatch):
+    import app as platform
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    best = tmp_path / "projects" / "p" / "best.pt"
+    last = tmp_path / "projects" / "p" / "last.pt"
+    best.parent.mkdir(parents=True)
+    best.write_bytes(b"B" * 4096)
+    last.write_bytes(b"L" * 4096)
+    best_sha = hashlib.sha256(best.read_bytes()).hexdigest()
+    last_sha = hashlib.sha256(last.read_bytes()).hexdigest()
+    assert best.stat().st_size == last.stat().st_size
+    assert best_sha != last_sha
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{
+            "id": "lv1", "stored_path": str(best), "last_path": str(last),
+            "size_bytes": best.stat().st_size, "model_name": "best.pt",
+            "training_status": "SUCCEEDED", "artifact_verified": True,
+            "trainable": True, "framework": "ultralytics",
+        }],
+    }])
+    _register_original_artifact(tmp_path, "local", "lv1", "art-best", "stored_path",
+                                best_sha, best.stat().st_size)
+    _register_original_artifact(tmp_path, "local", "lv1", "art-last", "last_path",
+                                last_sha, last.stat().st_size)
+    return platform, best, last, best_sha, last_sha
+
+
+def test_best_and_last_are_independent_original_pt_identities(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    uploaded = _upload(platform, "fire_smoke1111.pt", b"unrelated-fire-smoke" * 256)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_upload_matching_best_is_rejected(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "best-copy.pt", best.read_bytes())
+    assert blocked.value.status_code == 409
+
+
+def test_upload_matching_last_is_rejected(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "last-copy.pt", last.read_bytes())
+    assert blocked.value.status_code == 409
+
+
+def test_conversion_output_does_not_make_original_pt_ambiguous(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    from platform_core.model_artifacts import ModelArtifactRepository
+    ModelArtifactRepository(tmp_path).upsert({
+        "artifact_id": "art-rknn", "project_id": "p", "algorithm_id": "local",
+        "version_id": "lv1", "artifact_kind": "conversion", "target": "rknn",
+        "file_name": "model.rknn", "source_path": "", "sha256": "c" * 64,
+        "size_bytes": 2048, "metadata": {"chip_code": "rk3588"},
+    })
+    uploaded = _upload(platform, "fire_smoke1111.pt", b"unrelated-with-rknn" * 256)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_backfill_binds_only_the_stored_path_artifact(tmp_path):
+    from platform_core import mother_model_assets
+    from platform_core.algorithms import list_algorithms
+    best = tmp_path / "projects" / "p" / "algorithms" / "local" / "best.pt"
+    last = tmp_path / "projects" / "p" / "algorithms" / "local" / "last.pt"
+    best.parent.mkdir(parents=True)
+    best.write_bytes(b"best-main-checkpoint" * 32)
+    last.write_bytes(b"last-aux-checkpoint" * 32)
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{
+            "id": "lv1", "stored_path": str(best), "last_path": str(last),
+            "size_bytes": best.stat().st_size,
+        }],
+    }])
+    _register_original_artifact(tmp_path, "local", "lv1", "art-best", "stored_path",
+                                hashlib.sha256(best.read_bytes()).hexdigest(), best.stat().st_size)
+    _register_original_artifact(tmp_path, "local", "lv1", "art-last", "last_path",
+                                hashlib.sha256(last.read_bytes()).hexdigest(), last.stat().st_size)
+    mother_model_assets.backfill_version_artifact_digest(
+        tmp_path, project_id="p", algorithm_id="local", version_id="lv1",
+    )
+    version = list_algorithms(tmp_path / "projects" / "p" / "algorithms.json")[0]["versions"][0]
+    assert version["sha256"] == hashlib.sha256(best.read_bytes()).hexdigest()
+    assert version["sha256"] != hashlib.sha256(last.read_bytes()).hexdigest()
+
+
+def test_unknown_additional_original_artifact_stays_pending(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    from platform_core.model_artifacts import ModelArtifactRepository
+    ModelArtifactRepository(tmp_path).upsert({
+        "artifact_id": "art-unknown", "project_id": "p", "algorithm_id": "local",
+        "version_id": "lv1", "artifact_kind": "original", "target": "original",
+        "file_name": "unknown.pt", "source_path": "", "sha256": "",
+        "size_bytes": 0, "metadata": {"version_field": "path"},
+    })
+    uploaded = _upload(platform, "candidate.pt", b"unknown-additional-artifact" * 256)
+    assert uploaded["pending_public"] is True
+
+
+def test_artifact_identity_beyond_display_limit_is_checked(tmp_path, monkeypatch):
+    import app as platform
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"late-artifact-identity" * 256
+    digest = hashlib.sha256(payload).hexdigest()
+    _save_project_algorithms(tmp_path, [{
+        "id": "local", "name": "本地算法", "source_type": "LOCAL",
+        "versions": [{"id": "lv1", "stored_path": "", "size_mb": 0}],
+    }])
+    for index in range(20):
+        _register_original_artifact(
+            tmp_path, "local", "lv1", f"art-{index}", "last_path",
+            f"{index:02x}" * 32, 4096 + index,
+        )
+    _register_original_artifact(tmp_path, "local", "lv1", "art-late", "last_path",
+                                digest, len(payload))
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "late-copy.pt", payload)
+    assert blocked.value.status_code == 409
+
+
+def test_pending_asset_recovers_when_artifact_identity_read_recovers(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    from platform_core import mother_model_assets
+    original_units = mother_model_assets._version_original_artifact_units
+    monkeypatch.setattr(
+        mother_model_assets, "_version_original_artifact_units",
+        lambda *_args, **_kwargs: ([], True),
+    )
+    uploaded = _upload(platform, "fire_smoke1111.pt", b"pending-fire-smoke" * 256)
+    assert uploaded["pending_public"] is True
+    monkeypatch.setattr(
+        mother_model_assets, "_version_original_artifact_units", original_units,
+    )
+    result = platform._runtime_catalog_service().recheck_mother_model_public_eligibility(
+        uploaded["asset_id"], backfill=False,
+    )
+    assert result["public_mother_eligible"] is True
+    assert len([row for row in platform.list_mother_model_assets()["items"]
+                if row.get("sha256") == uploaded["sha256"]]) == 1
+
+
+def test_existing_pending_asset_recovers_after_multi_artifact_fix(tmp_path, monkeypatch):
+    platform, best, last, best_sha, last_sha = _production_original_pair(tmp_path, monkeypatch)
+    from platform_core import mother_model_assets
+    uploaded = _upload(platform, "fire_smoke1111.pt", b"existing-pending-fire-smoke" * 256)
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": uploaded["asset_id"],
+        "public_mother_eligible": False,
+        "public_mother_code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+        "public_mother_detail": "历史多原始产物",
+    })
+    result = platform._runtime_catalog_service().recheck_mother_model_public_eligibility(
+        uploaded["asset_id"], backfill=False,
+    )
+    assert result["public_mother_eligible"] is True
+    assert len([row for row in platform.list_mother_model_assets()["items"]
+                if row.get("sha256") == uploaded["sha256"]]) == 1

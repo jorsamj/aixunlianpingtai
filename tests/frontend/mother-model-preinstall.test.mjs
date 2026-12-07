@@ -104,3 +104,8 @@ test('unverified uploaded weights remain visible but disabled in first-training 
   assert.equal(config.model,'');
   assert.match(resources, /官方可信 YOLO11n\/s\/m 权重按发布 SHA256 自动校验/);
 });
+
+test('pending public asset does not advertise direct training', () => {
+  assert.match(resources, /公共资格未通过，不能直接用于训练/);
+  assert.doesNotMatch(resources, /<p>\$\{escapeHtml\(row\.local_usage\?\.message/);
+});

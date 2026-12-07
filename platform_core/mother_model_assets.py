@@ -830,32 +830,71 @@ def _version_job_model_evidence(
     return True, True
 
 
-def _version_original_artifact_identity(
+def _version_original_artifact_units(
     repository: object | None, project_id: str, algorithm_id: str, version_id: str,
-) -> tuple[str, int] | None:
-    """Read the existing original-artifact identity without discovery or hashing."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read every original artifact in the exact version scope.
+
+    ``version_display`` is a paginated UI projection (LIMIT 20), so public
+    eligibility must not use it. This uses the repository's complete,
+    read-only exact-version query and keeps conversions out of the original-PT
+    set. The boolean is a real read failure, not "multiple artifacts".
+    """
     if repository is None:
-        return None
+        return [], False
     try:
-        display = repository.version_display(project_id, algorithm_id, version_id)
+        rows = repository.version_artifacts(project_id, algorithm_id, version_id)
     except Exception:
-        return ("", -1)
-    candidates: set[tuple[str, int]] = set()
-    for artifact in display.get("items") or []:
+        return [], True
+    units: list[dict[str, Any]] = []
+    for artifact in rows:
         kind = str(artifact.get("artifact_kind") or "").strip().lower()
         target = str(artifact.get("target") or "").strip().lower()
+        if kind == "conversion":
+            continue
         if kind not in {"original", "model"} and target != "original":
             continue
+        metadata = artifact.get("metadata") if isinstance(artifact.get("metadata"), Mapping) else {}
         digest = _normalized_sha(artifact.get("sha256"))
         try:
             size = int(artifact.get("size_bytes") or 0)
         except (TypeError, ValueError):
             size = 0
-        if digest and size > 0:
-            candidates.add((digest, size))
-    if len(candidates) > 1:
-        return ("", -1)
-    return next(iter(candidates)) if candidates else None
+        units.append({
+            "artifact_id": str(artifact.get("artifact_id") or ""),
+            "role": str(metadata.get("version_field") or "").strip(),
+            "sha256": digest,
+            "size_bytes": size,
+        })
+    return units, False
+
+
+def _version_main_original_identity(
+    repository: object | None, project_id: str, algorithm_id: str, version_id: str,
+) -> tuple[tuple[str, int] | None, str]:
+    """Identify only the version's formal main checkpoint (stored_path role).
+
+    best/last are legitimate additional original artifacts but are never the
+    version-level ``sha256``. A missing/conflicting main record is reported
+    explicitly so backfill can fall back only to the official stored_path file
+    or refuse, never silently choose last.pt.
+    """
+    units, read_error = _version_original_artifact_units(
+        repository, project_id, algorithm_id, version_id,
+    )
+    if read_error:
+        return None, "artifact_read_error"
+    main = [unit for unit in units if unit["role"] == "stored_path"]
+    if not main:
+        return None, ""
+    identities: set[tuple[str, int]] = set()
+    for unit in main:
+        if not unit["sha256"] or int(unit["size_bytes"]) <= 0:
+            return None, "main_artifact_unproven"
+        identities.add((unit["sha256"], int(unit["size_bytes"])))
+    if len(identities) > 1:
+        return None, "main_artifact_conflict"
+    return next(iter(identities)), ""
 
 
 def _project_algorithm_versions(data_dir: Path):
@@ -1032,24 +1071,54 @@ def public_mother_model_eligibility(
                         except OSError:
                             stored_unknown = True
 
-        artifact_identity = _version_original_artifact_identity(
+        artifact_units, artifact_read_error = _version_original_artifact_units(
             artifact_repository, project_id, algorithm_id, version_id,
         )
         artifact_different = False
-        if artifact_identity is not None:
-            if artifact_identity[1] < 0:
+        if artifact_read_error:
+            unproven.append({
+                "project_id": project_id, "algorithm_id": algorithm_id,
+                "algorithm_name": str(algorithm.get("name") or ""),
+                "version_id": version_id,
+                "version_name": str(version.get("version_name") or ""),
+                "model_name": str(version.get("model_name") or ""),
+                "reason": "ModelArtifact 身份读取失败，不能视为没有产物",
+            })
+            continue
+        if artifact_units:
+            role_identities: dict[str, set[tuple[str, int]]] = {}
+            artifact_unknown = False
+            for unit in artifact_units:
+                if not unit["sha256"] or int(unit["size_bytes"]) <= 0:
+                    artifact_unknown = True
+                    continue
+                if unit["sha256"] == digest:
+                    return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                            "detail": f"与项目 {project_id} 的原始训练产物身份相同"}
+                role = unit["role"] or f"artifact:{unit['artifact_id']}"
+                role_identities.setdefault(role, set()).add(
+                    (unit["sha256"], int(unit["size_bytes"]))
+                )
+            if artifact_unknown:
                 unproven.append({
                     "project_id": project_id, "algorithm_id": algorithm_id,
                     "algorithm_name": str(algorithm.get("name") or ""),
                     "version_id": version_id,
                     "version_name": str(version.get("version_name") or ""),
                     "model_name": str(version.get("model_name") or ""),
-                    "reason": "ModelArtifact 身份读取失败，不能视为没有产物",
+                    "reason": "存在缺少可信摘要或精确大小的原始训练产物",
                 })
                 continue
-            if artifact_identity[0] == digest:
-                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
-                        "detail": f"与项目 {project_id} 的训练产物身份相同"}
+            if any(len(identities) > 1 for identities in role_identities.values()):
+                unproven.append({
+                    "project_id": project_id, "algorithm_id": algorithm_id,
+                    "algorithm_name": str(algorithm.get("name") or ""),
+                    "version_id": version_id,
+                    "version_name": str(version.get("version_name") or ""),
+                    "model_name": str(version.get("model_name") or ""),
+                    "reason": "同一产物身份字段存在互相冲突的摘要",
+                })
+                continue
             artifact_different = True
 
         external = bool(
@@ -1353,13 +1422,16 @@ def backfill_version_artifact_digest(
                 artifact_repository = ModelArtifactRepository(data_dir, read_only=True)
         except Exception:
             artifact_repository = None
-        identity = _version_original_artifact_identity(
+        identity, identity_reason = _version_main_original_identity(
             artifact_repository, project_id, algorithm_id, version_id,
         )
-        if identity is not None and identity[1] < 0:
-            raise MotherModelDiscoveryError(
-                409, "ModelArtifact 身份读取失败，不能按没有产物处理",
-            )
+        if identity_reason:
+            message = {
+                "artifact_read_error": "ModelArtifact 身份读取失败，不能按没有产物处理",
+                "main_artifact_unproven": "正式主权重记录缺少可信摘要或精确大小，无法补齐",
+                "main_artifact_conflict": "正式主权重记录存在多个互相冲突的身份，无法补齐",
+            }.get(identity_reason, "无法唯一确定正式主权重身份")
+            raise MotherModelDiscoveryError(409, message)
         if identity is not None:
             sha256, size_bytes = identity
             identity_kind = "original_model_artifact"

@@ -1204,6 +1204,10 @@ class ModelArtifactRepository:
             rows = database.execute(sql, args).fetchall()
         return [self._public(row) for row in rows]
 
+    def version_artifacts(self, project_id: str, algorithm_id: str, version_id: str) -> list[dict[str, Any]]:
+        """Read every artifact in one exact version scope without display truncation."""
+        return self.retirement_version_artifacts(project_id, algorithm_id, version_id)
+
     def retirement_version_artifacts(self, project_id: str, algorithm_id: str, version_id: str) -> list[dict[str, Any]]:
         """Read all records in the exact version scope from one SQLite snapshot."""
         if not all((project_id, algorithm_id, version_id)):

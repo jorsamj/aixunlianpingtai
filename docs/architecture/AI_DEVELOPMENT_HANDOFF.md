@@ -16,7 +16,9 @@
 
 - **生产兼容与缓存收口**：外部权重 `local_path` 统一复用下载 Owner 的 `DATA_DIR` 相对路径规则；身份核验、补齐全使用同一解析。Legacy 公共母模型目录复用增加 TTL；上传、校验、重核/撤销通过 `TrainingCreateHydrationRuntime.invalidateOptions()` 失效，保留已选且仍合格模型。外部权重多可信摘要冲突时 backfill 拒绝，不用单一文件匹配覆盖。
 
-**验证**：母模型/注册/UAT/base 定向 94 passed；母模型 61 passed；hydration 16 passed；Legacy base mapping 4 passed；母模型前端 7 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+- **生产多原始PT**：公共资格通过 `ModelArtifactRepository.version_artifacts()` 读取版本内全部 original 产物，不再使用 LIMIT 20 的 `version_display()`；best/last 各自核验 SHA 与精确大小，转换产物排除。版本级摘要补齐只绑定 `metadata.version_field=stored_path` 的正式主权重，best/last 并存不再误报读取失败。Legacy 母模型管理在公共资格未通过时不再显示“可直接用于训练”。
+
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 4 passed；母模型前端 8 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 
