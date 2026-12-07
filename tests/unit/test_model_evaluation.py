@@ -45,11 +45,37 @@ def _image_bytes(color=(200, 30, 30)) -> bytes:
 
 
 class FakeMaterials:
+    """Real MaterialRepository owner over an isolated database.
+
+    The evaluation admission path now consults the real negative-pool owner
+    (`open_negative_pool(...).restricted_identity`), so a dict-only double would
+    hide that check. The fixture therefore keeps the same small API the tests
+    use, backed by the real repository and its real (empty) pool.
+    """
+
     def __init__(self, rows):
+        import tempfile
+        from platform_core.material_repository import MaterialRepository
+
         self.rows = {str(row["id"]): row for row in rows}
+        self.repository = MaterialRepository(Path(tempfile.mkdtemp(prefix="meval-materials-")))
+        self.repository.upsert_many([
+            {
+                "storage_source_id": "default_local",
+                "storage_type": "local",
+                "object_key": f"uploads/{row['id']}.jpg",
+                "processing_status": "processed",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                **row,
+            }
+            for row in self.rows.values()
+        ])
 
     def get_many(self, image_ids):
-        return [self.rows[value] for value in image_ids if value in self.rows]
+        return self.repository.get_many(list(image_ids))
+
+    def _connect(self):
+        return self.repository._connect()
 
 
 class FakeAnnotations:
