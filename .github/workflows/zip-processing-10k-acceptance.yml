@@ -116,6 +116,7 @@ jobs:
           name: zip-representative-10k
           path: |
             /tmp/zip-representative-10k.json
+            /tmp/zip-representative-10k-evidence.json
             /tmp/zip-representative-10k.log
           if-no-files-found: warn
           retention-days: 14
