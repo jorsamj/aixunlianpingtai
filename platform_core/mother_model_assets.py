@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import selectors
@@ -41,6 +42,10 @@ _PUBLIC_ASSET_SOURCES = frozenset({"upload", "controller_discovery", "preinstall
 _ELIGIBILITY_PROJECT_LIMIT = 200
 _ELIGIBILITY_VERSION_LIMIT = 5000
 _ELIGIBILITY_HASH_LIMIT = 64
+# One in-process lock per checkpoint identity in addition to the cross-process
+# file lock, so two threads cannot both pass the check-then-register window.
+_IDENTITY_THREAD_LOCKS: dict[str, threading.Lock] = {}
+_IDENTITY_LOCKS_GUARD = threading.Lock()
 
 
 def _lstat_path(path: Path):
@@ -418,6 +423,165 @@ def _normalized_sha(value: object) -> str:
     return text if len(text) == 64 and all(char in "0123456789abcdef" for char in text) else ""
 
 
+def _version_size_may_match(version: Mapping[str, Any], size_bytes: int) -> bool:
+    try:
+        size_mb = float(version.get("size_mb") or 0)
+    except (TypeError, ValueError):
+        size_mb = 0.0
+    if size_mb <= 0:
+        return True
+    return abs(size_mb * 1024 * 1024 - int(size_bytes)) <= 1024 * 1024
+
+
+@contextmanager
+def mother_model_identity_lock(data_dir: Path, sha256: str):
+    """Serialize one checkpoint identity across threads and processes."""
+    digest = _normalized_sha(sha256) or "unverified"
+    key = digest[:24]
+    with _IDENTITY_LOCKS_GUARD:
+        thread_lock = _IDENTITY_THREAD_LOCKS.setdefault(key, threading.Lock())
+    root = Path(data_dir) / "models"
+    root.mkdir(parents=True, exist_ok=True)
+    with thread_lock, FileLock(str(root / f".identity-{key}.lock"), timeout=30):
+        yield
+
+
+def find_asset_by_sha256(data_dir: Path, sha256: str) -> dict | None:
+    digest = _normalized_sha(sha256)
+    if not digest:
+        return None
+    return next((row for row in list_assets(data_dir)
+                 if _normalized_sha(row.get("sha256")) == digest), None)
+
+
+class MotherModelAssetConflict(ValueError):
+    """An existing asset owns this identity and cannot be re-bound."""
+
+    def __init__(self, message: str, code: str = "MOTHER_MODEL_IDENTITY_CONFLICT"):
+        super().__init__(message)
+        self.code = code
+
+
+def _same_algorithm_scope(left: object, right: object) -> bool:
+    if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+        return False
+    return (str(left.get("project_id") or "") == str(right.get("project_id") or "")
+            and str(left.get("algorithm_id") or "") == str(right.get("algorithm_id") or ""))
+
+
+def claim_mother_model_asset(
+    data_dir: Path,
+    *,
+    path: Path,
+    sha256: str,
+    source: str,
+    algorithm_scope: Mapping[str, Any] | None = None,
+    public_eligible: bool,
+    public_code: str = "",
+    public_detail: str = "",
+) -> tuple[dict, bool]:
+    """Atomically register one identity as public or as an algorithm-scoped PT.
+
+    Returns ``(asset, idempotent)``. The same identity may never be re-bound:
+    a public asset cannot become scoped, a scoped asset cannot become public,
+    and another algorithm's scope is refused. A repeated upload with the exact
+    same algorithm scope is idempotent and returns the original asset.
+    """
+    digest = _normalized_sha(sha256)
+    if not digest:
+        raise MotherModelAssetConflict("模型摘要无效", code="PUBLIC_ELIGIBILITY_UNPROVEN")
+    requested_scope = dict(algorithm_scope) if algorithm_scope else None
+    with mother_model_identity_lock(data_dir, digest):
+        existing = find_asset_by_sha256(data_dir, digest)
+        if existing is not None:
+            existing_scope = existing.get("algorithm_scope")
+            if requested_scope:
+                if _same_algorithm_scope(existing_scope, requested_scope):
+                    updated = put_asset(data_dir, {
+                        "asset_id": existing["asset_id"],
+                        "algorithm_scope": requested_scope,
+                        "public_mother_eligible": False,
+                        "public_mother_code": "PUBLIC_ELIGIBILITY_SCOPED",
+                    })
+                    return updated, True
+                if isinstance(existing_scope, Mapping):
+                    raise MotherModelAssetConflict(
+                        "该权重已绑定其他算法，不能覆盖原正式作用域")
+                raise MotherModelAssetConflict(
+                    "该权重已作为公共母模型登记，不能改为算法专属 PT")
+            if isinstance(existing_scope, Mapping):
+                raise MotherModelAssetConflict(
+                    "该权重已登记为算法专属 PT，不能重新登记为公共母模型")
+            if not public_eligible:
+                put_asset(data_dir, {
+                    "asset_id": existing["asset_id"],
+                    "public_mother_eligible": False,
+                    "public_mother_code": public_code or "PUBLIC_ELIGIBILITY_UNPROVEN",
+                    "public_mother_detail": str(public_detail or "")[:200],
+                })
+                raise MotherModelAssetConflict(
+                    "该权重当前来源存在冲突，不能恢复公共母模型资格")
+            updated = put_asset(data_dir, {
+                "asset_id": existing["asset_id"],
+                "public_mother_eligible": True,
+                "public_mother_code": "",
+                "public_mother_detail": "",
+                "public_evaluated_at": time.time(),
+            })
+            return updated, True
+        if requested_scope:
+            asset = initial_asset(data_dir, path, digest, source=source,
+                                  algorithm_scope=requested_scope)
+            asset = put_asset(data_dir, {
+                "asset_id": asset["asset_id"], "name": path.name,
+                "path": str(path.resolve()), "size_bytes": path.stat().st_size,
+                "sha256": digest, "source": source,
+                "algorithm_scope": requested_scope,
+                "public_mother_eligible": False,
+                "public_mother_code": "PUBLIC_ELIGIBILITY_SCOPED",
+                "public_mother_detail": "算法专属 PT 不属于公共母模型",
+                "public_evaluated_at": time.time(),
+            })
+            return asset, False
+        if not public_eligible:
+            raise MotherModelAssetConflict(
+                "无法确认该权重的公共使用资格：" + str(public_detail or "来源不明"))
+        asset = initial_asset(data_dir, path, digest, source=source)
+        asset = put_asset(data_dir, {
+            "asset_id": asset["asset_id"], "name": path.name,
+            "path": str(path.resolve()), "size_bytes": path.stat().st_size,
+            "sha256": digest, "source": source,
+            "algorithm_scope": None,
+            "public_mother_eligible": True,
+            "public_mother_code": "",
+            "public_mother_detail": "",
+            "public_evaluated_at": time.time(),
+        })
+        return asset, False
+
+
+def invalidate_public_mother_model_identity(data_dir: Path, sha256: str) -> int:
+    """A formal external PT identity revokes an older public qualification."""
+    digest = _normalized_sha(sha256)
+    if not digest:
+        return 0
+    invalidated = 0
+    for row in list_assets(data_dir):
+        if _normalized_sha(row.get("sha256")) != digest:
+            continue
+        if row.get("algorithm_scope") or row.get("public_mother_eligible") is not True:
+            continue
+        put_asset(data_dir, {
+            "asset_id": row["asset_id"],
+            "public_mother_eligible": False,
+            "public_mother_code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
+            "public_mother_detail": "该身份已被新畅联业务 PT 占用，公共资格失效",
+            "public_evaluated_at": time.time(),
+        })
+        invalidated += 1
+    return invalidated
+
+
 def _project_algorithm_versions(data_dir: Path):
     """Bounded read-only view of every project's algorithm versions.
 
@@ -430,8 +594,12 @@ def _project_algorithm_versions(data_dir: Path):
     root = Path(data_dir) / "projects"
     try:
         projects = sorted(path for path in root.iterdir() if path.is_dir())
-    except OSError:
+    except FileNotFoundError:
         return [], 0, 0
+    except OSError:
+        # An unreadable project root is not "no projects": eligibility must fail
+        # closed instead of silently licensing an unknown identity.
+        return None, 0, 0
     if len(projects) > _ELIGIBILITY_PROJECT_LIMIT:
         return None, len(projects), 0
     rows: list[tuple[str, dict, dict]] = []
@@ -465,6 +633,7 @@ def public_mother_model_eligibility(
     size_bytes: int,
     source: str,
     algorithm_scope: Mapping[str, Any] | None = None,
+    check_artifacts: bool = True,
 ) -> dict:
     """Decide whether a checkpoint may be a *public* mother model.
 
@@ -496,27 +665,38 @@ def public_mother_model_eligibility(
         if _normalized_sha(version.get("pretrained_sha256")) == digest:
             return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
                     "detail": f"与新畅联算法 {algorithm.get('id') or ''} 的业务 PT 身份相同"}
+        persisted = _normalized_sha(version.get("sha256") or version.get("model_sha256"))
+        if persisted:
+            if persisted == digest:
+                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                        "detail": f"与项目 {project_id} 的训练产物身份相同"}
+            continue
+        if not check_artifacts:
+            continue
         stored = str(version.get("stored_path") or "").strip()
-        if not stored:
-            continue
-        candidate = Path(stored)
+        candidate = Path(stored) if stored else None
         try:
-            info = candidate.stat()
+            info = candidate.stat() if candidate is not None else None
         except OSError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode) and int(info.st_size) == int(size_bytes):
+            if hashed >= _ELIGIBILITY_HASH_LIMIT:
+                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                        "detail": "需要核对的历史训练产物超出有界范围"}
+            hashed += 1
+            try:
+                if _checkpoint_sha256(candidate) == digest:
+                    artifact_conflict = f"与项目 {project_id} 的训练产物身份相同"
+                    break
+            except OSError:
+                return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                        "detail": "训练产物身份无法读取"}
             continue
-        if not stat.S_ISREG(info.st_mode) or int(info.st_size) != int(size_bytes):
-            continue
-        if hashed >= _ELIGIBILITY_HASH_LIMIT:
+        # No persisted digest and no readable artifact: if the recorded size may
+        # still be this candidate, the identity is unprovable and must block.
+        if _version_size_may_match(version, size_bytes):
             return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
-                    "detail": "需要核对的历史训练产物超出有界范围"}
-        hashed += 1
-        try:
-            if _checkpoint_sha256(candidate) == digest:
-                artifact_conflict = f"与项目 {project_id} 的训练产物身份相同"
-                break
-        except OSError:
-            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
-                    "detail": "训练产物身份无法读取"}
+                    "detail": f"项目 {project_id} 的历史训练产物缺少可核对的持久化摘要"}
     if artifact_conflict:
         return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
                 "detail": artifact_conflict}

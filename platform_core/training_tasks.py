@@ -2768,6 +2768,42 @@ def _training_completion_metadata(job: Mapping[str, Any], payload: Mapping[str, 
     }
 
 
+def _assert_prepare_mother_model_identity(
+    data_dir: Path, *, payload: Mapping[str, Any], algorithm: Mapping[str, Any], model_path: str,
+) -> None:
+    """Re-check the registered asset and its source scope at execution time."""
+    from .mother_model_assets import list_assets
+
+    target = Path(str(model_path or "")).expanduser()
+    try:
+        target = target.resolve(strict=True)
+    except OSError as error:
+        raise ValueError("frozen mother model file is not readable") from error
+    asset = next((row for row in list_assets(data_dir)
+                  if row.get("path") and Path(str(row["path"])).resolve() == target), None)
+    if not isinstance(asset, Mapping):
+        raise ValueError("frozen mother model is not a registered asset")
+    if asset.get("validation_status") != "VERIFIED" or asset.get("trainable") is not True:
+        raise ValueError("frozen mother model is no longer verified")
+    source_type = str(algorithm.get("source_type") or "").strip().upper()
+    provider_type = str(algorithm.get("provider_type") or "").strip().upper()
+    external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
+        "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
+    }
+    scope = asset.get("algorithm_scope")
+    if external:
+        if not isinstance(scope, Mapping) or (
+            str(scope.get("project_id") or "") != str(payload.get("project_id") or "")
+            or str(scope.get("algorithm_id") or "") != str(algorithm.get("id") or "")
+        ):
+            raise ValueError("frozen mother model is not scoped to this algorithm")
+        return
+    if scope:
+        raise ValueError("an algorithm-scoped PT cannot start a local first training")
+    if asset.get("public_mother_eligible") is not True:
+        raise ValueError("frozen mother model has no public licence")
+
+
 def resolve_frozen_training_base(
     payload: Mapping[str, Any],
 ) -> dict[str, Any] | None:
@@ -3736,6 +3772,11 @@ class TrainingHandler:
         mother = str(payload.get("model") or "").strip()
         framework = str(payload.get("framework") or "ultralytics").strip().lower()
         base = resolve_frozen_training_base(payload)
+        if base is not None and str(base.get("base_training_mode") or "") == "mother_model_init":
+            _assert_prepare_mother_model_identity(
+                self.data_dir, payload=payload, algorithm=algorithm,
+                model_path=str(base.get("base_model_path") or mother),
+            )
         if base is None:
             # Compatibility for tasks created before submit-time base freezing.
             base = choose_algorithm_iteration_base(

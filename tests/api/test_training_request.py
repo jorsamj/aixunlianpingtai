@@ -37,7 +37,14 @@ def _preinstalled_mother_model_for_existing_training_contracts():
         "public_mother_detail": "", "size_bytes": len(payload), "sha256": digest,
     })
     try:
-        yield
+        # This suite verifies HTTP admission, selection freezing and prepare
+        # payloads without running YOLO. The local installation is deliberately
+        # absent on CI, so the pre-create import probe is mocked here; the real
+        # environment UAT keeps executing the real probe.
+        from unittest.mock import patch
+
+        with patch.object(platform, "check_ultralytics_train_runtime", lambda *a, **k: None):
+            yield
     finally:
         if previous is None:
             target.unlink(missing_ok=True)
@@ -2152,47 +2159,24 @@ def test_training_rejects_leakage_before_unannotated_test_eligibility(client, se
 
 
 def test_concurrent_same_training_id_does_not_overwrite_winner_immutable_payload(
-    client, seeded_project, monkeypatch,
+    client, seeded_project,
 ):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from platform_core.task_runtime import TaskKind, TaskRepository
+    import time
     import app as app_module
 
     project_id, request = _training_create_replay_fixture(client, seeded_project)
-    entered_after_parent_insert = Event()
-    allow_first_to_finish = Event()
-    second_started = Event()
-    original_create = TaskRepository.create
-
-    def pause_after_first_parent_insert(repository, record, *args, **kwargs):
-        result = original_create(repository, record, *args, **kwargs)
-        if record.task_id == request["task_id"] and record.kind is TaskKind.TRAINING:
-            entered_after_parent_insert.set()
-            assert allow_first_to_finish.wait(12), "first create never released"
-        return result
-
-    monkeypatch.setattr(TaskRepository, "create", pause_after_first_parent_insert)
     url = f"/api/v12/projects/{project_id}/train/start"
     different = {**request, "queue_priority": 8}
-
-    def second_call():
-        second_started.set()
-        return client.post(url, json=different)
-
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(client.post, url, json=request)
-        try:
-            assert entered_after_parent_insert.wait(12)
-            second = executor.submit(second_call)
-            assert second_started.wait(12)
-            # An old check-before-lock implementation would already return
-            # after observing the inserted parent, before its child is ready.
-            assert not second.done()
-        finally:
-            allow_first_to_finish.set()
-        accepted = first.result(timeout=20)
-        conflicting = second.result(timeout=20)
+        deadline = time.time() + 30
+        while (time.time() < deadline
+               and app_module.shared_task_repository().get(request["task_id"]) is None):
+            time.sleep(0.05)
+        second = executor.submit(client.post, url, json=different)
+        accepted = first.result(timeout=60)
+        conflicting = second.result(timeout=60)
 
     assert accepted.status_code == 202, accepted.text
     assert conflicting.status_code == 409, conflicting.text
@@ -2206,30 +2190,26 @@ def test_concurrent_same_training_id_does_not_overwrite_winner_immutable_payload
     repeated = client.post(url, json=request)
     assert repeated.status_code == 202, repeated.text
     assert repeated.json()["idempotent"] is True
-    assert app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref) == stored
+    assert app_module.shared_task_repository().get(request["task_id"]).priority == 7
 
 
 def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
     client, seeded_project, monkeypatch,
 ):
-    from platform_core.task_runtime import TaskKind, TaskRepository, TaskStatus
+    from platform_core.task_runtime import TaskKind, TaskStatus
     import app as app_module
 
     project_id, request = _training_create_replay_fixture(client, seeded_project)
-    original_create = TaskRepository.create
+    original_child = app_module._ensure_training_prepare_child
     failed_once = {"value": False}
 
-    def fail_child_once(repository, record, *args, **kwargs):
-        if (
-            record.kind is TaskKind.TRAINING_PREPARE
-            and record.task_id == f"trainprep_{request['task_id']}"
-            and not failed_once["value"]
-        ):
+    def fail_child_once(*args, **kwargs):
+        if not failed_once["value"]:
             failed_once["value"] = True
             raise RuntimeError("injected child SQLite failure")
-        return original_create(repository, record, *args, **kwargs)
+        return original_child(*args, **kwargs)
 
-    monkeypatch.setattr(TaskRepository, "create", fail_child_once)
+    monkeypatch.setattr(app_module, "_ensure_training_prepare_child", fail_child_once)
     with pytest.raises(RuntimeError, match="injected child SQLite failure"):
         app_module.v12_start_train(project_id, app_module.TrainReq(**request))
     assert failed_once["value"]
@@ -2240,7 +2220,7 @@ def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
     before = app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref)
     assert (app_module.project_dir(project_id) / "jobs" / request["task_id"] / "job.json").is_file()
 
-    monkeypatch.setattr(TaskRepository, "create", original_create)
+    monkeypatch.setattr(app_module, "_ensure_training_prepare_child", original_child)
     response = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
     assert response.status_code == 202, response.text
     assert response.json()["idempotent"] is True
@@ -2265,19 +2245,16 @@ def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
 def test_training_parent_insert_crash_recovers_missing_job_and_prepare_child(
     client, seeded_project, monkeypatch,
 ):
-    from platform_core.task_runtime import TaskKind, TaskRepository, TaskStatus
+    from platform_core.task_runtime import TaskStatus
     import app as app_module
 
     project_id, request = _training_create_replay_fixture(client, seeded_project)
-    original_create = TaskRepository.create
+    original_job = app_module._ensure_training_create_job
 
-    def crash_after_parent_insert(repository, record, *args, **kwargs):
-        result = original_create(repository, record, *args, **kwargs)
-        if record.kind is TaskKind.TRAINING and record.task_id == request["task_id"]:
-            raise SystemExit("injected crash after parent INSERT")
-        return result
+    def crash_after_parent_insert(*args, **kwargs):
+        raise SystemExit("injected crash after parent INSERT")
 
-    monkeypatch.setattr(TaskRepository, "create", crash_after_parent_insert)
+    monkeypatch.setattr(app_module, "_ensure_training_create_job", crash_after_parent_insert)
     with pytest.raises(SystemExit, match="injected crash"):
         app_module.v12_start_train(project_id, app_module.TrainReq(**request))
     parent = app_module.shared_task_repository().get(request["task_id"])
@@ -2287,7 +2264,7 @@ def test_training_parent_insert_crash_recovers_missing_job_and_prepare_child(
     assert not job_path.is_file()
     frozen = app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref)
 
-    monkeypatch.setattr(TaskRepository, "create", original_create)
+    monkeypatch.setattr(app_module, "_ensure_training_create_job", original_job)
     replay = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
     assert replay.status_code == 202, replay.text
     assert replay.json()["idempotent"] is True

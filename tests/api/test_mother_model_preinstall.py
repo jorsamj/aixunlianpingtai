@@ -270,3 +270,274 @@ def test_scoped_upload_is_refused_when_the_algorithm_already_has_versions(tmp_pa
         _scoped_upload(platform, "own.pt", b"owned-pt" * 128, "p", "a")
     assert blocked.value.status_code == 409
     assert "已有历史版本" in str(blocked.value.detail)
+
+
+def test_scoped_upload_is_idempotent_and_never_rebinds_another_algorithm(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
+        {"id": "b", "name": "外部B", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    payload = b"scoped-idempotent-pt" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    first = _scoped_upload(platform, "first.pt", payload, "p", "a")
+    second = _scoped_upload(platform, "second.pt", payload, "p", "a")
+    assert second["asset_id"] == first["asset_id"]
+    assert second["idempotent"] is True
+    assert second["algorithm_scope"] == {"project_id": "p", "algorithm_id": "a"}
+    assert not (tmp_path / "projects" / "p" / "algorithms" / "a" / "uploaded_pt" / "second.pt").exists()
+    with pytest.raises(HTTPException) as blocked:
+        _scoped_upload(platform, "third.pt", payload, "p", "b")
+    assert blocked.value.status_code == 409
+    assert not (tmp_path / "projects" / "p" / "algorithms" / "b" / "uploaded_pt" / "third.pt").exists()
+    rows = [row for row in platform.list_mother_model_assets()["items"]
+            if row.get("sha256") == digest]
+    assert len(rows) == 1
+    assert rows[0]["algorithm_scope"] == {"project_id": "p", "algorithm_id": "a"}
+
+
+def test_public_and_scoped_identity_cannot_be_converted(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    public_payload = b"public-identity" * 128
+    public = _upload(platform, "public.pt", public_payload)
+    with pytest.raises(HTTPException) as blocked:
+        _scoped_upload(platform, "as-scoped.pt", public_payload, "p", "a")
+    assert blocked.value.status_code == 409
+
+    scoped_payload = b"scoped-identity" * 128
+    scoped = _scoped_upload(platform, "own.pt", scoped_payload, "p", "a")
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "as-public.pt", scoped_payload)
+    assert blocked.value.status_code == 409
+    assert not (tmp_path / "models" / "as-public.pt").exists()
+    assert scoped["asset_id"] != public["asset_id"]
+
+
+def test_same_filename_different_algorithm_and_content_stays_distinct(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
+        {"id": "b", "name": "外部B", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    first = _scoped_upload(platform, "best.pt", b"algorithm-a-best" * 128, "p", "a")
+    second = _scoped_upload(platform, "best.pt", b"algorithm-b-best" * 128, "p", "b")
+    assert first["asset_id"] != second["asset_id"]
+    assert first["path"] != second["path"]
+    assert first["algorithm_scope"] == {"project_id": "p", "algorithm_id": "a"}
+    assert second["algorithm_scope"] == {"project_id": "p", "algorithm_id": "b"}
+
+
+def test_concurrent_scoped_identity_has_exactly_one_owner(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
+        {"id": "b", "name": "外部B", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    payload = b"concurrent-scoped-identity" * 128
+
+    def attempt(algorithm_id):
+        try:
+            return ("ok", _scoped_upload(platform, f"{algorithm_id}.pt", payload, "p", algorithm_id))
+        except HTTPException as error:
+            return ("conflict", error)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, ["a", "b"]))
+    successes = [value for state, value in results if state == "ok"]
+    conflicts = [value for state, value in results if state == "conflict"]
+    assert len(successes) == 1 and len(conflicts) == 1
+    assert conflicts[0].status_code == 409
+    winner = successes[0]
+    rows = [row for row in platform.list_mother_model_assets()["items"]
+            if row.get("sha256") == winner["sha256"]]
+    assert len(rows) == 1
+    assert rows[0]["algorithm_scope"]["algorithm_id"] == winner["algorithm_scope"]["algorithm_id"]
+    for algorithm_id in ("a", "b"):
+        directory = tmp_path / "projects" / "p" / "algorithms" / algorithm_id / "uploaded_pt"
+        files = list(directory.glob("*.pt")) if directory.is_dir() else []
+        if algorithm_id != winner["algorithm_scope"]["algorithm_id"]:
+            assert files == []
+
+
+def test_external_pt_identity_revokes_an_old_public_licence(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地算法", "source_type": "LOCAL", "versions": []},
+    ])
+    local_algorithm = {"id": "local", "source_type": "LOCAL", "versions": []}
+    payload = b"late-external-conflict" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    uploaded = _upload(platform, "public.pt", payload)
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": uploaded["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
+    assert platform._ready_ultralytics_mother_model(
+        "p", f"asset:{uploaded['asset_id']}", local_algorithm) == str(uploaded["path"])
+
+    # The same bytes later become a 新畅联 business PT; the formal sync owner
+    # revokes the old public licence.
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地算法", "source_type": "LOCAL", "versions": []},
+        {"id": "ext", "name": "外部", "source_type": "EXTERNAL_IMPORT",
+         "versions": [{"id": "ev1", "pretrained_sha256": digest, "pretrained_ready": True}]},
+    ])
+    invalidated = mother_model_assets.invalidate_public_mother_model_identity(tmp_path, digest)
+    assert invalidated == 1
+    with pytest.raises(HTTPException) as blocked:
+        platform._ready_ultralytics_mother_model(
+            "p", f"asset:{uploaded['asset_id']}", local_algorithm)
+    assert blocked.value.detail["code"] == "TRAINING_MOTHER_MODEL_NOT_PUBLIC"
+    stored = mother_model_assets.get_asset(tmp_path, uploaded["asset_id"])
+    assert stored["public_mother_eligible"] is False
+    with pytest.raises(HTTPException) as renamed:
+        _upload(platform, "renamed.pt", payload)
+    assert renamed.value.status_code == 409
+    options = platform.training_options("p", "local")
+    values = {row.get("value") for target in options["targets"] for row in target["base_models"]}
+    assert f"asset:{uploaded['asset_id']}" not in values
+
+
+def test_unreadable_project_root_blocks_public_eligibility(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    (tmp_path / "projects").write_bytes(b"not a directory")
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "unproven.pt", b"unproven-identity" * 128)
+    assert blocked.value.status_code == 409
+
+
+def test_missing_project_root_does_not_block_a_normal_upload(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    uploaded = _upload(platform, "normal.pt", b"normal-public-model" * 128)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_missing_artifact_without_persisted_digest_fails_closed(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"missing-artifact-same-size" * 128
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地算法", "source_type": "LOCAL", "versions": [
+            {"id": "lv1", "stored_path": str(tmp_path / "missing-best.pt"),
+             "size_mb": round(len(payload) / 1024 / 1024, 4)},
+        ]},
+    ])
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "candidate.pt", payload)
+    assert blocked.value.status_code == 409
+
+
+def test_persisted_artifact_digest_rejects_without_reading_the_file(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"persisted-artifact-digest" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地算法", "source_type": "LOCAL", "versions": [
+            {"id": "lv1", "sha256": digest, "stored_path": str(tmp_path / "already-missing.pt")},
+        ]},
+    ])
+    with pytest.raises(HTTPException) as blocked:
+        _upload(platform, "candidate.pt", payload)
+    assert blocked.value.status_code == 409
+
+
+def test_official_pinned_identity_stays_public_even_if_copied(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    payload = b"official-public-identity" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(mother_model_assets, "_OFFICIAL_YOLO11_DETECT",
+                        {"official.pt": (len(payload), digest)})
+    _save_project_algorithms(tmp_path, [
+        {"id": "ext", "name": "外部", "source_type": "EXTERNAL_IMPORT",
+         "versions": [{"id": "ev1", "pretrained_sha256": digest, "pretrained_ready": True}]},
+    ])
+    uploaded = _upload(platform, "official.pt", payload)
+    assert uploaded["public_mother_eligible"] is True
+
+
+def test_training_options_show_no_mother_candidates_for_algorithms_with_versions(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(platform, "get_active_ultralytics_env", lambda: {})
+    public = _upload(platform, "public.pt", b"public-first-training" * 128)
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": public["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地已有版本", "source_type": "LOCAL",
+         "current_version_id": "lv2", "versions": [
+             {"id": "lv2", "version_no": "2", "training_status": "SUCCEEDED",
+              "artifact_verified": True, "trainable": True},
+         ]},
+    ])
+    options = platform.training_options("p", "local")
+    assert all(not target.get("base_models") for target in options["targets"])
+    missing = platform.training_options("p", "missing-algorithm")
+    assert all(not target.get("base_models") for target in missing["targets"])
+
+
+def test_prepare_rechecks_the_registered_mother_model_identity_and_scope(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+    from platform_core.training_tasks import _assert_prepare_mother_model_identity
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    _save_project_algorithms(tmp_path, [
+        {"id": "local", "name": "本地算法", "source_type": "LOCAL", "versions": []},
+        {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
+    ])
+    local_algorithm = {"id": "local", "source_type": "LOCAL", "versions": []}
+    public = _upload(platform, "public.pt", b"prepare-public-mother" * 128)
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": public["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
+    _assert_prepare_mother_model_identity(
+        tmp_path, payload={"project_id": "p"}, algorithm=local_algorithm,
+        model_path=str(public["path"]),
+    )
+    with pytest.raises(ValueError):
+        _assert_prepare_mother_model_identity(
+            tmp_path, payload={"project_id": "p"}, algorithm=local_algorithm,
+            model_path=str(tmp_path / "unregistered.pt"),
+        )
+    scoped = _scoped_upload(platform, "scope.pt", b"prepare-scoped-pt" * 128, "p", "a")
+    mother_model_assets.put_asset(tmp_path, {
+        "asset_id": scoped["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+    })
+    with pytest.raises(ValueError):
+        _assert_prepare_mother_model_identity(
+            tmp_path, payload={"project_id": "p"}, algorithm=local_algorithm,
+            model_path=str(scoped["path"]),
+        )
+    external_algorithm = {"id": "a", "source_type": "EXTERNAL_IMPORT", "versions": []}
+    _assert_prepare_mother_model_identity(
+        tmp_path, payload={"project_id": "p"}, algorithm=external_algorithm,
+        model_path=str(scoped["path"]),
+    )

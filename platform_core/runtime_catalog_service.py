@@ -19,7 +19,7 @@ from fastapi import File, UploadFile
 from filelock import FileLock, Timeout
 from platform_core.annotations import atomic_write_json
 from platform_core.conversion import sha256_file
-from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status, public_mother_model_eligibility as _public_mother_model_eligibility
+from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status, public_mother_model_eligibility as _public_mother_model_eligibility, claim_mother_model_asset as _claim_mother_model_asset, find_asset_by_sha256 as _find_mother_asset_by_sha256, _same_algorithm_scope as _same_mother_scope, MotherModelAssetConflict as _MotherModelAssetConflict
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models, resolve_controller_scan_roots
 from platform_core.mother_model_assets import (MotherModelDiscoveryError, import_discovered_asset,
                                                 local_asset_status, local_training_runtime_status, verify_registered_asset)
@@ -266,69 +266,70 @@ class RuntimeCatalogService:
             # Identity is authoritative: a checkpoint that is a 新畅联 business
             # PT or any algorithm's training artifact is never public, even when
             # its bytes are uploaded again under a friendly name.
-            eligibility = _public_mother_model_eligibility(
-                data_dir, sha256=digest.hexdigest(), size_bytes=size, source="upload")
-            conflict_codes = {
-                "PUBLIC_ELIGIBILITY_EXTERNAL_PT", "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
-                "PUBLIC_ELIGIBILITY_ALGORITHM_SCOPED",
-            }
-            if eligibility["code"] in conflict_codes:
+            digest_hex = digest.hexdigest()
+            existing = _find_mother_asset_by_sha256(data_dir, digest_hex)
+            same_scope = bool(scope and existing
+                              and _same_mother_scope(existing.get("algorithm_scope"), scope))
+            if same_scope:
+                # Repeated upload for the exact same algorithm scope is idempotent.
+                eligibility = {"eligible": False, "code": "", "detail": ""}
+            else:
+                eligibility = _public_mother_model_eligibility(
+                    data_dir, sha256=digest_hex, size_bytes=size, source="upload")
+                conflict_codes = {
+                    "PUBLIC_ELIGIBILITY_EXTERNAL_PT", "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                    "PUBLIC_ELIGIBILITY_ALGORITHM_SCOPED",
+                }
+                if eligibility["code"] in conflict_codes:
+                    if not reused:
+                        path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=409,
+                        detail="该权重属于新畅联算法或训练产物，不能登记为母模型：" + str(eligibility.get("detail") or ""),
+                    )
+                if scope is None and not eligibility["eligible"]:
+                    if not reused:
+                        path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=409,
+                        detail="无法确认该权重的公共使用资格：" + str(eligibility.get("detail") or "来源不明"),
+                    )
+            try:
+                asset, idempotent = _claim_mother_model_asset(
+                    data_dir, path=path, sha256=digest_hex, source=source,
+                    algorithm_scope=scope,
+                    public_eligible=bool(scope is None and eligibility["eligible"]),
+                    public_code="" if scope is None else "PUBLIC_ELIGIBILITY_SCOPED",
+                    public_detail="" if scope is None else "算法专属 PT 不属于公共母模型",
+                )
+            except _MotherModelAssetConflict as error:
                 if not reused:
                     path.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=409,
-                    detail="该权重属于新畅联算法或训练产物，不能登记为母模型：" + str(eligibility.get("detail") or ""),
-                )
-            if scope is None and not eligibility["eligible"]:
-                if not reused:
-                    path.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=409,
-                    detail="无法确认该权重的公共使用资格：" + str(eligibility.get("detail") or "来源不明"),
-                )
-            if scope is not None and any(
-                str(row.get("sha256") or "").lower() == digest.hexdigest()
-                and row.get("public_mother_eligible") is True
-                and not row.get("algorithm_scope")
-                for row in _list_mother_model_assets(data_dir)
-            ):
-                if not reused:
-                    path.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=409,
-                    detail="该权重已作为公共母模型登记，不能同时绑定为算法专属 PT",
-                )
-            asset = _register_mother_model_asset(
-                data_dir, path, digest.hexdigest(), source=source, algorithm_scope=scope)
-            public_eligible = bool(scope is None and eligibility["eligible"])
-            public_code = "" if public_eligible else (
-                "PUBLIC_ELIGIBILITY_SCOPED" if scope else str(eligibility.get("code") or ""))
-            public_detail = "" if public_eligible else (
-                "算法专属 PT 不属于公共母模型" if scope else str(eligibility.get("detail") or "")[:200])
-            asset = _update_mother_model_asset(data_dir, {
-                "asset_id": asset["asset_id"], "name": filename,
-                "path": str(path.resolve()), "size_bytes": size, "sha256": digest.hexdigest(),
-                "source": source, "algorithm_scope": scope,
-                "public_mother_eligible": public_eligible,
-                "public_mother_code": public_code,
-                "public_mother_detail": public_detail,
-                "public_evaluated_at": time.time(),
-                "node_locations": [{"node_id": "controller", "state": "PRESENT", "sha256": digest.hexdigest()}],
-            })
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            asset_path = Path(str(asset.get("path") or path))
+            if idempotent and not reused and asset_path.resolve() != path.resolve():
+                path.unlink(missing_ok=True)
             # Official, byte-for-byte pinned weights need no pickle load or sandbox.
             # All unknown or repacked PT files retain the explicit sandbox gate.
-            official = _verify_official_mother_model_checkpoint(path)
-            if official:
-                asset = _update_mother_model_asset(data_dir, {
-                    "asset_id": asset["asset_id"], "name": filename,
-                    "path": str(path.resolve()), "size_bytes": size,
-                    "node_locations": [{"node_id": "controller", "state": "PRESENT", "sha256": digest.hexdigest()}],
-                    **official, "verified_at": time.time(), "verified_mtime_ns": path.stat().st_mtime_ns,
-                })
-            return {"ok": True, "reused": reused, "name": filename, "path": str(path.resolve()),
+            if asset_path.is_file():
+                official = _verify_official_mother_model_checkpoint(asset_path)
+                if official:
+                    asset = _update_mother_model_asset(data_dir, {
+                        "asset_id": asset["asset_id"], "name": str(asset.get("name") or filename),
+                        "path": str(asset_path.resolve()), "size_bytes": asset_path.stat().st_size,
+                        "node_locations": [{"node_id": "controller", "state": "PRESENT",
+                                            "sha256": digest_hex}],
+                        **official, "verified_at": time.time(),
+                        "verified_mtime_ns": asset_path.stat().st_mtime_ns,
+                    })
+            return {"ok": True, "reused": bool(reused or idempotent), "name": str(asset.get("name") or filename),
+                    "path": str(asset_path.resolve()),
                     "asset_id": asset["asset_id"], "validation_status": asset["validation_status"],
-                    "size_bytes": size, "sha256": digest.hexdigest(), "model_status": "FOUND",
-                    "algorithm_scope": scope, "public_mother_eligible": public_eligible}
+                    "size_bytes": int(asset.get("size_bytes") or size), "sha256": digest_hex,
+                    "model_status": "FOUND",
+                    "algorithm_scope": asset.get("algorithm_scope"),
+                    "public_mother_eligible": bool(asset.get("public_mother_eligible")),
+                    "idempotent": bool(idempotent)}
         except Timeout as error:
             raise HTTPException(status_code=409, detail="相同母模型正在上传，请稍后重试") from error
         finally:

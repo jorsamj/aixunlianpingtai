@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 import sqlite3
@@ -4258,6 +4259,7 @@ class ExternalAlgorithmPlatformService:
             expect_remote_sha=str(weight.get("file_sha256") or "").strip().lower(),
             expect_remote_size=int(weight.get("file_size") or 0),
         )
+        self._invalidate_public_identity(patched.get("version_patch") or version_patch)
         if patched.get("superseded"):
             return {"ok": False, "reason": "SUPERSEDED_BY_REMOTE_CHANGE", "weight_id": str(weight_id)}
         return {
@@ -4268,6 +4270,19 @@ class ExternalAlgorithmPlatformService:
             },
         }
 
+
+    def _invalidate_public_identity(self, version_patch: Mapping[str, Any] | None) -> None:
+        """An external business PT identity revokes an older public licence."""
+        sha = str((version_patch or {}).get("pretrained_sha256") or "").strip().lower()
+        if not sha:
+            return
+        from .mother_model_assets import invalidate_public_mother_model_identity
+
+        try:
+            invalidate_public_mother_model_identity(self.data_dir, sha)
+        except Exception:  # pragma: no cover - admission re-checks at creation
+            logging.getLogger(__name__).warning(
+                "Could not invalidate a public mother-model identity after an external PT update")
 
     @staticmethod
     def _weight_key(entry: Mapping[str, Any]) -> str:
@@ -4963,6 +4978,7 @@ class ExternalAlgorithmPlatformService:
             expect_remote_sha=frozen_sha, expect_remote_size=frozen_size,
             expect_remote_path=str(weight.get("file_path") or ""),
         )
+        self._invalidate_public_identity(patched.get("version_patch") or version_patch)
         superseded = bool(patched.get("superseded"))
         return {
             "ok": True,

@@ -17,12 +17,24 @@ test('training resources allow explicit trusted .pt preload into the existing du
   assert.match(resources,/\/api\/v63\/base-models\/upload/);
   assert.match(backend,/root = DATA_DIR \/ "models"/);
   assert.match(backend,/app\.include_router\(create_runtime_catalog_router_4\(_runtime_catalog_service\)\)/);
-  assert.match(catalogApi,/@router\.post\('\/api\/v63\/base-models\/upload'\)[\s\S]*?return await service\(\)\.upload_preinstalled_base_model\(file\)/);
+  assert.match(catalogApi,/@router\.post\('\/api\/v63\/base-models\/upload'\)[\s\S]*?return await service\(\)\.upload_preinstalled_base_model\(\s*file, project_id=project_id, algorithm_id=algorithm_id\s*\)/);
   const upload = catalogService.split('async def upload_preinstalled_base_model(')[1].split('\n    def ')[0];
-  assert.match(upload,/root = self\.dependencies\.DATA_DIR\(\) \/ "models"/);
+  assert.match(upload,/root = data_dir \/ "models"/);
   assert.match(upload,/sha256_file\(path\)/);
   assert.match(upload,/os\.replace\(temp, path\)/);
-  assert.match(upload,/_verify_official_mother_model_checkpoint\(path\)/);
+  assert.match(upload,/_verify_official_mother_model_checkpoint\(\s*asset_path\s*\)/);
+});
+
+test('algorithm-scoped upload requires a complete scope and cannot replace an inherited base', () => {
+  assert.match(catalogApi,/project_id: str = Form\(""\)/);
+  assert.match(catalogApi,/algorithm_id: str = Form\(""\)/);
+  assert.match(catalogService,/if bool\(project_id\) != bool\(algorithm_id\)/);
+  assert.match(catalogService,/def _require_scoped_upload_algorithm/);
+  assert.match(catalogService,/已有历史版本，必须自动继承最新正式有效 PT/);
+  assert.match(catalogService,/algorithm_scope/);
+  assert.match(catalogService,/public_mother_eligible/);
+  assert.match(catalogService,/claim_mother_model_asset/);
+  assert.match(catalogService,/MotherModelAssetConflict/);
 });
 
 test('mother-model verifier displays distinct environment, interrupted and model errors without extra modal owners', () => {

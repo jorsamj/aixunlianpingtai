@@ -5632,6 +5632,7 @@ def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
             "label": f"{path.name}（已预置）", "name": path.name,
             "value": f"asset:{model['asset_id']}" if model else str(path.resolve()),
             "asset_id": model.get("asset_id") if model else None,
+            "sha256": str((model or {}).get("sha256") or ""),
             "validation_status": status,
             "validation_error": model.get("validation_error") if model else "",
             "verification_method": model.get("verification_method") if model else "",
@@ -6240,12 +6241,23 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
     ultra = get_active_ultralytics_env()
     # Only explicitly eligible public assets are mother models. A 新畅联
     # algorithm without versions may instead use a PT bound to itself; an
-    # algorithm with versions never offers any mother candidate.
-    prepared_models = [row for row in _prepared_mother_model_rows()
-                       if row.get("public_mother_eligible") is True]
-    if algorithm_row is not None and external_algorithm:
-        prepared_models = [] if has_versions else _scoped_algorithm_pt_rows(
-            str(project_id), str(algorithm_id))
+    # algorithm with versions never offers any mother candidate. The persisted
+    # licence is invalidated by the formal external-sync/training owners and
+    # re-checked at verification, so normal GET never scans every historical PT.
+    def _qualified_public_rows():
+        return [row for row in _prepared_mother_model_rows()
+                if row.get("public_mother_eligible") is True]
+
+    prepared_models = _qualified_public_rows()
+    if algorithm_id:
+        if algorithm_row is None:
+            # A failed/unknown algorithm read must not fall back to the generic
+            # public list for an external algorithm.
+            prepared_models = []
+        elif has_versions:
+            prepared_models = []
+        elif external_algorithm:
+            prepared_models = _scoped_algorithm_pt_rows(str(project_id), str(algorithm_id))
     if ultra or prepared_models:
         algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("framework") == "ultralytics"]
         models = []

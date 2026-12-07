@@ -168,6 +168,15 @@
 - **验证边界**：`test_training_base_admission`（含 read API 与回退 current）、`test_mother_model_preinstall`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`test_mother_model_registry_isolated`、`test_uat_local_mother_model` 本地通过；`native-training.spec.ts` 13 passed（external 三版本只读卡、读取失败阻断、无版本专属 PT 面板），并输出 1440×900 证据 `training-base-inherited-1440x900.png` / `training-base-blocked-1440x900.png` / `training-base-scoped-pt-1440x900.png`；`vue-tsc` 通过。真实 A800 UI/UAT 仍 `UAT_NOT_VERIFIED`。
 
 
+## 2026-12-07 FP-BASE-UI-FIX-RC（真实 CI 回归与来源资格）
+
+- **CI 回归共同根因**：测试夹具改为正式登记公共母模型后，创建入口进入原有本机 Torch 探针；GitHub Runner 无该环境导致 40 项 API 及 PostgreSQL 用例返回 `TRAINING_LOCAL_RUNTIME_UNAVAILABLE`。仅在不执行 YOLO 的隔离 HTTP 套件内 mock 探针；真实环境 UAT 仍真实核验，生产准入保持不变。
+- **来源资格失效**：外部业务 PT 写入时由正式同步 Owner 撤销同 SHA 旧公共资格；创建/冻结/PREPARE 消费持久资格，普通 GET 不扫描全部历史 PT。官方固定 SHA 按内容身份始终公共，冲突资产不能通过重传、改名或直接请求恢复。
+- **核对正确性**：项目根不存在与不可读区分；读取异常 fail-closed；训练产物优先使用持久化 SHA，缺失且无摘要时按可能大小阻断；保留有界上限。
+- **专属 PT**：同 project+algorithm 同 SHA 幂等；跨算法/公共↔专属转换拒绝；线程+FileLock 保证并发归属原子性；失败只清理本次文件。
+- **消费合同**：`training_options` 对已有版本或读取失败的指定算法不再返回母模型；TRAINING_PREPARE 复核资产登记、VERIFIED/trainable 与公共/算法作用域；Legacy 仍走同一公共合格列表。
+- **验证**：`test_training_request.py` 85 passed / 5 skipped；`test_mother_model_preinstall.py` 28 passed；base admission、母模型 registry、UAT 母模型、model configs、前端静态与 `vue-tsc` 通过。真实 A800 现场 `UAT_NOT_VERIFIED`。
+
 ## 结论
 
 - **已有实现 + 隔离/CI 证据**：1、2、3、4、5（软件）、6（软件）、7（软件诊断）、9、10、11、12、13（合同）、14、15、17、18（软件）、19（代表性规模）、20（可信度机制）。CI 绿色仅代表对应自动化范围，不等于现场验收。

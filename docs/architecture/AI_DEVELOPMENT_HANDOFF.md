@@ -1,5 +1,18 @@
 # AI 开发接续入口
 
+## 2026-12-07 · FP-BASE-UI-FIX-RC（真实 CI 回归与来源资格收口，当前批次）
+
+**基线**：`d86633a7d44fa2c22da3bff5d260412aebd9404c`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修上一提交的真实 CI 回归（40 项 API + PostgreSQL + 前端旧断言）及来源资格/幂等缺口。
+
+**RC-01 运行环境共同根因**：测试夹具把预置权重登记为正式公共母模型后，创建入口进入原有 `check_ultralytics_train_runtime()` 分支；GitHub Runner 无本机 Torch 环境，返回 409 `TRAINING_LOCAL_RUNTIME_UNAVAILABLE`。只在 `test_training_request` 这一组不执行 YOLO 的 HTTP/冻结/SEL/PREPARE 用例内 mock 该探针；真实隔离 UAT（`test_uat_local_mother_model`）仍执行真实核验，生产准入未删除或改写。PostgreSQL `test_full_input_freeze_12_pg_handler_run` 同一根因同修。
+**RC-02 前端旧断言**：`tests/frontend/mother-model-preinstall.test.mjs` 更新为当前 `upload_preinstalled_base_model(file, project_id=..., algorithm_id=...)`，并新增“必须成对提供项目+算法、已有版本不能专属上传替换继承”的源码合同断言。
+**RC-03 来源资格失效**：外部新畅联写入业务 PT `pretrained_sha256` 后，由正式同步 Owner 调用 `invalidate_public_mother_model_identity()` 撤销同 SHA 旧公共资格；创建冻结、TRAINING_PREPARE 与训练选项只消费该持久资格，不在普通 GET 扫描/哈希全部历史 PT。官方固定 SHA 明确始终具有公共身份（按内容身份，不按文件名）；冲突资产重新上传/改名/直接请求均不能恢复公共资格。
+**RC-04 核对正确性**：项目根不存在（No such file）视为无项目；项目根读取异常/不可读则来源核对 UNPROVEN 并阻断。训练产物优先使用持久化 `sha256`/`model_sha256`；无持久摘要且文件缺失、按 `size_mb` 可能匹配时 fail-closed；有界上限保持，不靠扩大上限冒充性能。
+**RC-05 专属 PT 幂等/原子性**：新增 `mother_model_identity_lock`（线程锁+FileLock）与 `claim_mother_model_asset`：同一 project+algorithm 同 SHA 重复上传幂等返回原资产；其他算法、公共↔专属转换一律 409；失败只清理本次未复用的文件。补同 SHA 并发、同名不同内容不同算法定向用例。
+**RC-06 消费合同**：`training_options` 对指定算法已有版本或读取失败时不再返回任何母模型候选；本地首次训练与外部无版本专属 PT 仍按既有合同。TRAINING_PREPARE 在正式 `label_contract` 母模型模式下重新核对冻结路径对应的已登记资产、VERIFIED/trainable、公共资格或算法作用域。Legacy 入口仍走同一 `/api/training_options`（只含公共合格模型），已有版本沿用当前 `best.pt` 且隐藏母模型选择。
+
+**本地验证**：`test_training_request.py` **85 passed / 5 skipped**（含改写后的同 ID 并发、子任务创建失败恢复、父任务插入崩溃恢复；不再依赖 class 级 Repository patch）；`test_mother_model_preinstall.py` **28 passed**（新增同 SHA 外部冲突撤回、幂等/并发/同名不同内容、项目根异常、持久摘要/缺失产物、恢复后重校验、prepare 复核）；`test_training_base_admission`、`test_mother_model_registry_isolated`、`test_uat_local_mother_model`、`test_model_configs`、前端静态测试与 `vue-tsc` 通过。真实 A800 现场仍 `UAT_NOT_VERIFIED`。
+
 ## 2026-12-07 · FP-BASE-UI-FIX（训练基座自动继承与母模型来源隔离，当前批次）
 
 **基线**：`4e0b5b0ebf85e96f1674d1ed379b4f5cf1e66c86`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修训练基座产品行为、前后端基座合同及公共母模型/算法专属 PT 来源隔离。
