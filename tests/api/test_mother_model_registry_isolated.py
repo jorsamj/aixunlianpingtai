@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -200,7 +201,7 @@ class SandboxMountCompatibilityTests(unittest.TestCase):
                 self.assertIn(root / name, masks)
             self.assertEqual(plan["absent"], [])
 
-    def test_symlinked_root_masks_its_target_instead_of_being_skipped(self):
+    def test_symlinked_root_in_a_simulated_root_is_masked_with_its_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp", "srv_data"))
@@ -211,8 +212,118 @@ class SandboxMountCompatibilityTests(unittest.TestCase):
             plan = _sandbox_mount_plan(root, platform_name="linux")
             self.assertTrue(plan["ok"], plan)
             masks = {Path(item) for item in plan["masks"]}
+            # The simulated root must not be judged against host /tmp: the
+            # target lives outside every planned mask and must be masked.
             self.assertIn(root / "data", masks)
             self.assertIn(root / "srv_data", masks)
+            self.assertEqual(plan["absent"], [str(root / "workspace")])
+
+    def test_symlink_target_covered_by_another_mask_is_not_remounted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp", "data"))
+            (root / "data" / "inner").mkdir()
+            try:
+                os.symlink(root / "data" / "inner", root / "workspace", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not permitted here")
+            plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(plan["ok"], plan)
+            masks = {Path(item) for item in plan["masks"]}
+            # /data is masked later, so the alias is already hidden; adding a
+            # tmpfs under the masked parent would fail after that mount.
+            self.assertIn(root / "data", masks)
+            self.assertNotIn(root / "workspace", masks)
+            self.assertNotIn(root / "data" / "inner", masks)
+
+    def test_mount_plan_signature_tracks_identity_target_and_mount_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp"))
+            absent = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(absent["ok"], absent)
+            (root / "workspace").mkdir()
+            appeared = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertNotEqual(appeared["signature"], absent["signature"])
+            try:
+                (root / "srv_one").mkdir()
+                (root / "srv_two").mkdir()
+                (root / "workspace").rmdir()
+                os.symlink(root / "srv_one", root / "workspace", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not permitted here")
+            linked = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(linked["ok"], linked)
+            self.assertNotEqual(linked["signature"], appeared["signature"])
+            os.unlink(root / "workspace")
+            os.symlink(root / "srv_two", root / "workspace", target_is_directory=True)
+            retargeted = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertNotEqual(retargeted["signature"], linked["signature"])
+            self.assertIn(str(root / "srv_two"), retargeted["masks"])
+            self.assertNotIn(str(root / "srv_one"), retargeted["masks"])
+
+    @staticmethod
+    def _fake_symlink(link: Path, target: Path, *, dangling: bool = False):
+        """Patch lstat/resolve so a simulated root can be tested everywhere."""
+        real_lstat = os.lstat
+        real_resolve = Path.resolve
+        link_info = os.stat_result((stat.S_IFLNK | 0o777, 9001, 1, 1, 0, 0, 0, 0, 0, 0))
+
+        def fake_lstat(path):
+            if Path(path) == link:
+                return link_info
+            return real_lstat(path)
+
+        def fake_resolve(path_self, strict=False):
+            if Path(path_self) == link:
+                if dangling:
+                    raise FileNotFoundError(str(link))
+                return target
+            return real_resolve(path_self, strict=strict)
+
+        return fake_lstat, fake_resolve
+
+    def test_simulated_symlink_plan_uses_the_same_coordinate_system(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp", "srv_data"))
+            link, target = root / "data", root / "srv_data"
+            fake_lstat, fake_resolve = self._fake_symlink(link, target)
+            with patch("platform_core.mother_model_assets._lstat_path", side_effect=fake_lstat), \
+                 patch.object(Path, "resolve", fake_resolve):
+                plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(plan["ok"], plan)
+            masks = {Path(item) for item in plan["masks"]}
+            self.assertIn(link, masks)
+            self.assertIn(target, masks)
+
+    def test_simulated_symlink_target_covered_by_a_masked_root_is_not_remounted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp", "data"))
+            (root / "data" / "inner").mkdir()
+            link, target = root / "workspace", root / "data" / "inner"
+            fake_lstat, fake_resolve = self._fake_symlink(link, target)
+            with patch("platform_core.mother_model_assets._lstat_path", side_effect=fake_lstat), \
+                 patch.object(Path, "resolve", fake_resolve):
+                plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertTrue(plan["ok"], plan)
+            masks = {Path(item) for item in plan["masks"]}
+            self.assertIn(root / "data", masks)
+            self.assertNotIn(link, masks)
+            self.assertNotIn(target, masks)
+
+    def test_simulated_dangling_symlink_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_roots(root, ("root", "home", "var", "mnt", "run", "tmp"))
+            link = root / "data"
+            fake_lstat, fake_resolve = self._fake_symlink(link, root / "missing", dangling=True)
+            with patch("platform_core.mother_model_assets._lstat_path", side_effect=fake_lstat), \
+                 patch.object(Path, "resolve", fake_resolve):
+                plan = _sandbox_mount_plan(root, platform_name="linux")
+            self.assertFalse(plan["ok"])
+            self.assertEqual(plan["code"], "PT_SANDBOX_MOUNT_TARGET_MISSING")
 
     def test_dangling_symlink_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,11 +386,23 @@ class SandboxMountCompatibilityTests(unittest.TestCase):
         cases = {
             "bwrap: Can't mkdir /workspace: Read-only file system":
                 ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE"),
+            # A concrete mount failure that also says "operation not permitted"
+            # must not be reported as a user-namespace permission problem.
+            "bwrap: Can't mkdir /workspace: Operation not permitted":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE"),
+            "bwrap: Can't bind mount /x on /tmp/model.pt: Operation not permitted":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"),
+            "bwrap: Can't mount proc on /proc: Permission denied":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"),
             "bwrap: Can't bind mount /x on /tmp/model.pt: No such file or directory":
                 ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_MISSING"),
             "bwrap: Can't mount proc on /proc: Invalid argument":
                 ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"),
             "bwrap: Creating new namespace failed: Operation not permitted":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"),
+            "bwrap: No permissions to creating new namespace, likely because the kernel does not allow setting up user namespaces":
+                ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"),
+            "bwrap: setting up uid map: Permission denied":
                 ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"),
             "bwrap: execvp /opt/venv/bin/python: No such file or directory":
                 ("SANDBOX_UNAVAILABLE", "PT_SANDBOX_PYTHON_NOT_EXECUTABLE"),
@@ -306,21 +429,36 @@ class SandboxMountCompatibilityTests(unittest.TestCase):
             self.assertFalse(result["trainable"])
 
     def test_mount_plan_change_before_launch_fails_closed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self._torch_zip(Path(tmp))
-            ready = {"status": "CONFIGURED", "code": ""}
-            base = {"ok": True, "masks": ["/tmp"], "absent": [], "symlinks": [], "code": ""}
-            first = {**base, "signature": (("/tmp", "directory"),)}
-            second = {**base, "signature": (("/tmp", "directory"), ("/workspace", "absent"))}
-            with patch("platform_core.mother_model_assets.verifier_environment_status", return_value=ready), \
-                 patch("platform_core.mother_model_assets.shutil.which", return_value="/usr/bin/bwrap"), \
-                 patch("platform_core.mother_model_assets._sandbox_mount_plan",
-                       side_effect=[first, second]), \
-                 patch("platform_core.mother_model_assets._run_bounded_probe") as runner:
-                result = verify_checkpoint_in_sandbox(path)
-            self.assertEqual(result["validation_error"], "PT_SANDBOX_MOUNT_STATE_CHANGED")
-            self.assertFalse(result["trainable"])
-            runner.assert_not_called()
+        base = {"ok": True, "masks": ["/tmp"], "absent": [], "symlinks": [], "code": ""}
+        first_signature = (("/tmp", "directory"), ("masks", ("/tmp",)))
+        cases = {
+            "absent root became a directory": (
+                ("/tmp", "directory"), ("/workspace", "directory"),
+                ("masks", ("/tmp", "/workspace"))),
+            "directory became a symlink": (
+                ("/tmp", "directory"), ("/workspace", "symlink"),
+                ("/workspace", "/srv/data"), ("masks", ("/tmp",))),
+            "symlink target changed": (
+                ("/tmp", "directory"), ("/workspace", "symlink"),
+                ("/workspace", "/srv/two"), ("masks", ("/tmp",))),
+            "mount set changed": (
+                ("/tmp", "directory"), ("masks", ("/tmp", "/workspace"))),
+        }
+        for name, changed_signature in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                path = self._torch_zip(Path(tmp))
+                ready = {"status": "CONFIGURED", "code": ""}
+                first = {**base, "signature": first_signature}
+                second = {**base, "signature": changed_signature}
+                with patch("platform_core.mother_model_assets.verifier_environment_status", return_value=ready), \
+                     patch("platform_core.mother_model_assets.shutil.which", return_value="/usr/bin/bwrap"), \
+                     patch("platform_core.mother_model_assets._sandbox_mount_plan",
+                           side_effect=[first, second]), \
+                     patch("platform_core.mother_model_assets._run_bounded_probe") as runner:
+                    result = verify_checkpoint_in_sandbox(path)
+                self.assertEqual(result["validation_error"], "PT_SANDBOX_MOUNT_STATE_CHANGED")
+                self.assertFalse(result["trainable"])
+                runner.assert_not_called()
 
     def test_external_pt_uses_the_same_sandbox_classification(self):
         from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService

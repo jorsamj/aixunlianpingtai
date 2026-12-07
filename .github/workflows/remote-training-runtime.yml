@@ -396,7 +396,7 @@ jobs:
           platform_core/worker_registry.py
       - name: Remote training creation API
         run: >-
-          python -m pytest -q
+          python -m pytest -q -rs
           tests/api/test_training_request.py
           tests/api/test_legacy_archive_cas.py
           tests/api/test_evaluation_diagnostic_image.py

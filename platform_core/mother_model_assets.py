@@ -38,86 +38,131 @@ def _lstat_path(path: Path):
     return os.lstat(path)
 
 
-def _inside_hidden_root(value: str) -> bool:
-    return any(value == root or value.startswith(root + "/") for root in _VERIFY_HIDDEN_ROOTS)
+def _path_identity(info) -> tuple[int, int, int]:
+    """Filesystem identity used to detect replacement or retargeting."""
+    return (int(info.st_dev), int(info.st_ino), int(stat.S_IFMT(info.st_mode)))
 
 
 def _sandbox_mount_plan(root: Path, *, platform_name: str = sys.platform) -> dict:
     """Plan the empty tmpfs masks for the sensitive roots inside the guest.
 
+    Every inspection and every coverage decision is made in the same coordinate
+    system as ``root``: production uses ``/``, tests may use a simulated root.
     bubblewrap cannot create a mount point on the read-only ``/`` bind, so a
     sensitive root that is *confirmed absent* is left unmasked: ``--ro-bind / /``
     cannot expose a path that does not exist in the guest. Existing roots are
-    always masked. A symlink is never skipped (skipping it would be a bypass):
-    bubblewrap resolves the mount destination, so its real target is masked as
-    well. A non-directory or unreadable entry fails closed instead of being
-    mistaken for an absent path.
+    always masked. A symlink is never blindly skipped: its resolved target is
+    also masked when no other planned mask already hides it. If another planned
+    mask covers the target (a masked parent root, another masked symlink root or
+    its resolved target), the alias is not mounted again, because the covering
+    mask already hides that content and remounting could fail once the covering
+    mount is applied. A non-directory, dangling target or unreadable entry fails
+    closed instead of being treated as absent.
+
+    The signature records the kind, dev/inode identity and resolved target of
+    every root plus the effective mount set. Re-inspecting before launch narrows
+    the check/exec window but does not remove the race: only root can create or
+    retarget these top-level paths, and the final ``exec`` remains the boundary.
     """
     if not str(platform_name).startswith("linux"):
         # These POSIX roots are only meaningful on Linux. The verifier refuses
         # to run elsewhere before it ever builds a command.
         return {"ok": True, "masks": list(_VERIFY_HIDDEN_ROOTS), "absent": [],
-                "symlinks": [], "signature": tuple(_VERIFY_HIDDEN_ROOTS), "code": ""}
-    masks: list[str] = []
-    # Symlink masks are mounted first: a link may resolve into another hidden
-    # root that is masked later, and mounting onto it only works while the
-    # target is still visible.
-    link_masks: list[str] = []
-    absent: list[str] = []
-    symlinks: list[str] = []
-    signature: list[tuple[str, str]] = []
+                "symlinks": [], "signature": ("legacy", tuple(_VERIFY_HIDDEN_ROOTS)), "code": ""}
 
     def failed(code: str) -> dict:
         return {"ok": False, "code": code, "masks": [], "absent": [],
                 "symlinks": [], "signature": ()}
 
+    records: list[dict] = []
     for name in _VERIFY_HIDDEN_ROOTS:
         path = Path(root, name.lstrip("/"))
-        text = str(path)
         try:
             info = _lstat_path(path)
         except FileNotFoundError:
-            kind = "absent"
+            records.append({"name": name, "path": path, "kind": "absent"})
+            continue
         except OSError:
             return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
-        else:
-            mode = info.st_mode
-            if stat.S_ISLNK(mode):
-                kind = "symlink"
-                link_masks.append(text)
-                symlinks.append(text)
-                try:
-                    target = path.resolve(strict=True)
-                except FileNotFoundError:
-                    return failed("PT_SANDBOX_MOUNT_TARGET_MISSING")
-                except (OSError, RuntimeError):
-                    return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
-                try:
-                    target_info = _lstat_path(target)
-                except OSError:
-                    return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
-                if not stat.S_ISDIR(target_info.st_mode):
-                    return failed("PT_SANDBOX_MOUNT_TARGET_UNSAFE")
-                # Mask the real directory too unless an existing hidden root
-                # already covers it, so an unlisted alias cannot read it.
-                if not _inside_hidden_root(str(target)):
-                    link_masks.append(str(target))
-            elif stat.S_ISDIR(mode):
-                kind = "directory"
-                masks.append(text)
-            else:
+        mode = info.st_mode
+        if stat.S_ISLNK(mode):
+            try:
+                target = path.resolve(strict=True)
+            except FileNotFoundError:
+                return failed("PT_SANDBOX_MOUNT_TARGET_MISSING")
+            except (OSError, RuntimeError):
+                return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
+            try:
+                target_info = _lstat_path(target)
+            except OSError:
+                return failed("PT_SANDBOX_MOUNT_INSPECT_FAILED")
+            if not stat.S_ISDIR(target_info.st_mode):
                 return failed("PT_SANDBOX_MOUNT_TARGET_UNSAFE")
-        if name == _VERIFY_REQUIRED_ROOT and kind != "directory":
-            return failed("PT_SANDBOX_MOUNT_TARGET_MISSING" if kind == "absent"
-                          else "PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+            records.append({
+                "name": name, "path": path, "kind": "symlink",
+                "identity": _path_identity(info), "target": target,
+                "target_identity": _path_identity(target_info),
+            })
+        elif stat.S_ISDIR(mode):
+            records.append({
+                "name": name, "path": path, "kind": "directory",
+                "identity": _path_identity(info),
+            })
+        else:
+            return failed("PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+
+    required = next(record for record in records if record["name"] == _VERIFY_REQUIRED_ROOT)
+    if required["kind"] != "directory":
+        return failed("PT_SANDBOX_MOUNT_TARGET_MISSING" if required["kind"] == "absent"
+                      else "PT_SANDBOX_MOUNT_TARGET_UNSAFE")
+
+    covering: list[Path] = []
+    for record in records:
+        if record["kind"] == "directory":
+            covering.append(record["path"])
+        elif record["kind"] == "symlink":
+            covering.extend([record["path"], record["target"]])
+
+    link_masks: list[str] = []
+    directory_masks: list[str] = []
+    absent: list[str] = []
+    symlinks: list[str] = []
+    for record in records:
+        kind = record["kind"]
         if kind == "absent":
-            absent.append(text)
-        signature.append((text, kind))
-    unique_masks: list[str] = []
-    for value in [*link_masks, *masks]:
-        if value not in unique_masks:
-            unique_masks.append(value)
-    return {"ok": True, "masks": unique_masks, "absent": absent, "symlinks": symlinks,
+            absent.append(str(record["path"]))
+        elif kind == "directory":
+            directory_masks.append(str(record["path"]))
+        else:
+            symlinks.append(str(record["path"]))
+            target = record["target"]
+            own = (record["path"], target)
+            covered = any(
+                candidate not in own
+                and (target == candidate or candidate in target.parents)
+                for candidate in covering
+            )
+            if not covered:
+                link_masks.extend([str(record["path"]), str(target)])
+
+    masks: list[str] = []
+    for value in [*link_masks, *directory_masks]:
+        if value not in masks:
+            masks.append(value)
+
+    signature: list[tuple] = []
+    for record in records:
+        if record["kind"] == "absent":
+            signature.append((str(record["path"]), "absent"))
+        elif record["kind"] == "directory":
+            signature.append((str(record["path"]), "directory", record["identity"]))
+        else:
+            signature.append((
+                str(record["path"]), "symlink", record["identity"],
+                str(record["target"]), record["target_identity"],
+            ))
+    signature.append(("masks", tuple(masks)))
+    return {"ok": True, "masks": masks, "absent": absent, "symlinks": symlinks,
             "signature": tuple(signature), "code": ""}
 
 
@@ -146,21 +191,26 @@ def _sandbox_failure(returncode: int, stdout: str, stderr: str) -> tuple[str, st
         # failed to load the checkpoint.
         return "INVALID", "PT_MODEL_LOAD_FAILED"
     message = " ".join(lines)
+    # Classify the concrete failed operation first; a mount failure may also
+    # contain "operation not permitted" and must not be reported as a namespace
+    # permission problem.
     if any(marker in message for marker in ("execvp", "can't exec")):
         return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_PYTHON_NOT_EXECUTABLE"
+    if any(marker in message for marker in (
+        "can't mkdir", "read-only file system", "can't create file",
+    )):
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE"
+    if any(marker in message for marker in ("can't bind mount", "can't mount")):
+        if "no such file or directory" in message:
+            return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_MISSING"
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"
+    if "no such file or directory" in message:
+        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_MISSING"
     if any(marker in message for marker in (
         "namespace", "operation not permitted", "creating new namespace failed",
         "setting up uid map", "no permissions to create",
     )):
         return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"
-    if any(marker in message for marker in (
-        "can't mkdir", "read-only file system", "can't create file",
-    )):
-        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE"
-    if "no such file or directory" in message:
-        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_TARGET_MISSING"
-    if any(marker in message for marker in ("can't mount", "can't bind mount", "mount")):
-        return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_MOUNT_FAILED"
     return "SANDBOX_UNAVAILABLE", "PT_SANDBOX_NOT_EXECUTABLE"
 
 # Exact SHA256 and byte counts published for the official Ultralytics assets

@@ -102,3 +102,14 @@ bwrap: Can't mkdir /workspace: Read-only file system
 
 - 新增/加强 `tests/api/test_mother_model_registry_isolated.py`：缺失/存在/符号链接/悬空链接/非目录/不可读计划、真实错误串分类、`read-only` 失败不可训练、启动期状态变化、外部 PT 共用同一 Owner、同一资产环境恢复后重新校验。
 - 新增真实 bwrap 启动用例（本机/CI 无可用命名空间时 **skip**，不伪造成功），校验非 root、敏感根为空、模型只读 bind 与网络隔离；真实 A800 完整启动及真实 PT 加载仍待现场。
+
+### 2026-12-07 RC 收口（真实 CI 回归修复）
+
+上一提交 `f1965b4c` 的 75 项 CI 中 3 项失败，均在本 RC 修复：
+
+- **RC-01 符号链接目标坐标系**：`_sandbox_mount_plan(root)` 的 `lstat`、`resolve`、覆盖判断现在全部以 `root` 为基准（生产 `/`，测试模拟根），不再用宿主绝对 `_VERIFY_HIDDEN_ROOTS` 判断模拟根内的目标。模拟根测试不再被宿主 `/tmp` 误判。
+- **覆盖关系基于最终有效挂载集合**：每个根的目录/符号链接路径与真实目标构成覆盖集合；若别名目标已被其他计划挂载覆盖（被遮蔽的父目录、其他屏蔽根、其他链接的真实目标），不重复挂载该别名，避免覆盖挂载后目标不存在导致启动失败；未覆盖时同时挂载链接路径和真实目标。悬空、非目录、不可读仍 fail-closed。
+- **RC-02 二次检查签名**：每个根记录 kind、`st_dev/st_ino/文件类型`，符号链接额外记录真实目标路径及其身份，并记录最终挂载集合。缺失→存在、目录↔链接、链接目标变化、挂载集合变化都会触发 `PT_SANDBOX_MOUNT_STATE_CHANGED` 并拒绝启动。该二次检查缩小但不消除 TOCTOU：顶层敏感路径只能由 root 创建或改链，最终 `exec` 仍是边界。
+- **RC-04 错误分类顺序**：改为“具体操作优先”——Python exec → 目录创建/只读文件系统 → bind/tmpfs 挂载（带 `operation not permitted` 的挂载失败不再误报用户命名空间）→ 命名空间/uid map → 通用 bwrap。所有环境失败仍 `SANDBOX_UNAVAILABLE` 且 `trainable=false`。
+- **RC-03 前端回归**：`frontend/tests/native-training.spec.ts` 的 union-retry 断言更新为中文原因（“历史 PT 甲（安全校验失败）”“以下新畅联 PT 不能用于训练”），并保留“不可选择基座、不自动降级、不切换母模型、既有 union/retry”约束；实测该 spec 通过。
+- **真实 bwrap 证据**：本机为 Windows，无 bwrap；CI 该 job 位于 Ubuntu 24.04，工作流未安装 bubblewrap，也未调整用户命名空间策略，因此真实启动用例只能 skip（已在 workflow 的 pytest 命令加 `-rs` 输出具体跳过原因）。真实 A800/bwrap 0.6.1 仍为现场 UAT，不得以 API 测试绿色声称真实沙箱已启动。

@@ -316,10 +316,18 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
   await expect(page.getByRole('button',{name:/选择训练素材.*22015/})).toBeVisible();
   if(union){
-   // A non-ready 新畅联 PT stays visible with its real security state; it is never
-   // silently replaced by an older PT or a generic mother model.
+   // A non-ready 新畅联 PT stays visible with its real Chinese security reason; it is
+   // never silently replaced by an older PT or a generic mother model.
    await expect(page.getByText(/历史 PT 甲/)).toBeVisible();
-   await expect(page.locator('.base-unavailable')).toContainText('INVALID');
+   const unavailable=page.locator('.base-unavailable');
+   await expect(unavailable).toContainText('以下新畅联 PT 不能用于训练');
+   await expect(unavailable).toContainText('历史 PT 甲（安全校验失败）');
+   // The user-facing text is the actionable Chinese reason, not the bare code.
+   await expect(unavailable).not.toContainText('INVALID');
+   // The invalid PT is not offered as a selectable base and the form stays on
+   // the mother model: no fallback to an older PT and no model switch.
+   await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
+   await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(1);
    async function openPool(){
     await page.getByRole('button',{name:/从公共池添加负样本/}).click();
     await expect(picker).toContainText('background.jpg');

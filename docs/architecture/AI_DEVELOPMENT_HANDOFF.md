@@ -14,6 +14,8 @@
 
 **验证边界**：`tests/api/test_mother_model_registry_isolated.py` 定向用例（缺失/存在/符号链接/悬空/非目录/不可读/真实错误串/状态变化/外部 PT 共用/恢复后重校验）本地通过；真实 bwrap 用例仅在具备用户命名空间时运行，否则 skip。真实 A800 完整沙箱启动与真实 PT 加载仍 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`，不得声称现场 PT 已验证。
 
+**2026-12-07 RC 收口（真实 CI 回归）**：`f1965b4c` 的 75 项 CI 有 3 项失败，已修复：符号链接目标判断改用与 `_sandbox_mount_plan(root)` 相同的坐标系并按最终有效挂载集合判断覆盖（模拟根不再被宿主 `/tmp` 误判）；二次检查签名加入 dev/inode、真实目标身份与挂载集合，可发现缺失→存在、目录↔链接、目标变化与挂载集合变化；错误分类改为具体操作优先，带 `operation not permitted` 的挂载失败不再误报命名空间；`native-training.spec.ts` union-retry 断言改为中文原因并保留不可选/不降级/不切母模型约束。真实 bwrap 仍只在本机/CI 能力允许时运行（CI workflow 未安装 bubblewrap，已加 `-rs` 记录跳过原因），A800 现场 UAT 不变。
+
 ## 2026-12-07 · FINAL-HANDOVER 候选收口（当前状态）
 
 **分支 / PR / VERSION**：`feature/external-algorithm-publishing`，PR #18 Open Draft，VERSION.txt `42.24.592`；未合并、未建 Release/Tag、未部署，A800 未获授权。
