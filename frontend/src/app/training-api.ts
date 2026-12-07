@@ -153,7 +153,7 @@ function post<T>(url: string, payload: Record<string, unknown>, signal?: AbortSi
   return request<T>(url, {method: 'POST', body: JSON.stringify(payload), signal});
 }
 
-export function loadTrainingOptions(projectId: string, signal?: AbortSignal) {
+export function loadTrainingOptions(projectId: string, algorithmId = '', signal?: AbortSignal) {
   return request<{
     targets: TrainingTarget[];
     training_presets?: {
@@ -161,7 +161,9 @@ export function loadTrainingOptions(projectId: string, signal?: AbortSignal) {
       revision: string;
       modes: Record<string, {first?: Record<string, number>; iteration?: Record<string, number>}>;
     };
-  }>('/api/training_options?' + new URLSearchParams({project_id: projectId}), {signal});
+  }>('/api/training_options?' + new URLSearchParams({
+    project_id: projectId, ...(algorithmId ? {algorithm_id: algorithmId} : {}),
+  }), {signal});
 }
 
 export function loadTrainingRecommendation(signal?: AbortSignal) {

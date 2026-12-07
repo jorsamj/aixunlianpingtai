@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 import re
 import selectors
@@ -32,6 +33,14 @@ _VERIFY_REQUIRED_ROOT = "/tmp"
 _VERIFY_OUTPUT_LIMIT = 128 * 1024
 _VERIFY_TIMEOUT_SECONDS = 60
 _VERIFY_STALE_SECONDS = 180
+
+# A checkpoint is only a *public* mother model when its origin and identity are
+# proven. The only public origins are an explicit user upload and a controller
+# discovery that was copied into the managed model registry by this platform.
+_PUBLIC_ASSET_SOURCES = frozenset({"upload", "controller_discovery", "preinstalled"})
+_ELIGIBILITY_PROJECT_LIMIT = 200
+_ELIGIBILITY_VERSION_LIMIT = 5000
+_ELIGIBILITY_HASH_LIMIT = 64
 
 
 def _lstat_path(path: Path):
@@ -404,7 +413,152 @@ def get_asset(data_dir: Path, asset_id: str) -> dict | None:
     return next((row for row in list_assets(data_dir) if row.get("asset_id") == asset_id), None)
 
 
-def initial_asset(data_dir: Path, path: Path, sha256: str, *, source: str = "upload") -> dict:
+def _normalized_sha(value: object) -> str:
+    text = str(value or "").strip().lower()
+    return text if len(text) == 64 and all(char in "0123456789abcdef" for char in text) else ""
+
+
+def _project_algorithm_versions(data_dir: Path):
+    """Bounded read-only view of every project's algorithm versions.
+
+    The algorithm store is SQLite-backed, so this uses the existing repository
+    reader instead of parsing the legacy JSON file. A bound breach is reported
+    as ``None`` so eligibility fails closed.
+    """
+    from .algorithms import list_algorithms
+
+    root = Path(data_dir) / "projects"
+    try:
+        projects = sorted(path for path in root.iterdir() if path.is_dir())
+    except OSError:
+        return [], 0, 0
+    if len(projects) > _ELIGIBILITY_PROJECT_LIMIT:
+        return None, len(projects), 0
+    rows: list[tuple[str, dict, dict]] = []
+    total = 0
+    for project in projects:
+        try:
+            algorithms = list_algorithms(project / "algorithms.json")
+        except Exception:
+            # A project that owns an algorithm store but cannot be read makes the
+            # identity question unprovable; never treat it as conflict-free.
+            if (project / "algorithms.json").exists() or (project / "algorithms.sqlite3").exists():
+                return None, len(projects), 0
+            continue
+        for algorithm in algorithms or []:
+            if not isinstance(algorithm, dict):
+                continue
+            for version in algorithm.get("versions") or []:
+                if not isinstance(version, dict):
+                    continue
+                total += 1
+                if total > _ELIGIBILITY_VERSION_LIMIT:
+                    return None, len(projects), total
+                rows.append((str(project.name), dict(algorithm), dict(version)))
+    return rows, len(projects), total
+
+
+def public_mother_model_eligibility(
+    data_dir: Path,
+    *,
+    sha256: str,
+    size_bytes: int,
+    source: str,
+    algorithm_scope: Mapping[str, Any] | None = None,
+) -> dict:
+    """Decide whether a checkpoint may be a *public* mother model.
+
+    Security verification alone is not a cross-algorithm licence. A checkpoint
+    that is the identity of an external (新畅联) business PT or of a training
+    artifact produced by any algorithm is never public, even when its bytes were
+    copied, re-registered or renamed. Unknown provenance fails closed.
+    """
+    digest = _normalized_sha(sha256)
+    if not digest or int(size_bytes or 0) <= 0:
+        return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN", "detail": "模型身份不完整"}
+    if algorithm_scope:
+        return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_SCOPED",
+                "detail": "算法专属 PT 不属于公共母模型"}
+    if str(source or "") not in _PUBLIC_ASSET_SOURCES:
+        return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_SOURCE",
+                "detail": "来源不是用户上传或本机登记"}
+    official = {value[1] for value in _OFFICIAL_YOLO11_DETECT.values()}
+    if digest in official:
+        return {"eligible": True, "code": "", "detail": "官方发布权重"}
+
+    rows, projects, versions = _project_algorithm_versions(data_dir)
+    if rows is None:
+        return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                "detail": "项目或版本数量超出有界核对范围"}
+    hashed = 0
+    artifact_conflict = ""
+    for project_id, algorithm, version in rows:
+        if _normalized_sha(version.get("pretrained_sha256")) == digest:
+            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_EXTERNAL_PT",
+                    "detail": f"与新畅联算法 {algorithm.get('id') or ''} 的业务 PT 身份相同"}
+        stored = str(version.get("stored_path") or "").strip()
+        if not stored:
+            continue
+        candidate = Path(stored)
+        try:
+            info = candidate.stat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or int(info.st_size) != int(size_bytes):
+            continue
+        if hashed >= _ELIGIBILITY_HASH_LIMIT:
+            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                    "detail": "需要核对的历史训练产物超出有界范围"}
+        hashed += 1
+        try:
+            if _checkpoint_sha256(candidate) == digest:
+                artifact_conflict = f"与项目 {project_id} 的训练产物身份相同"
+                break
+        except OSError:
+            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                    "detail": "训练产物身份无法读取"}
+    if artifact_conflict:
+        return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                "detail": artifact_conflict}
+    # Another registry row binding these bytes to a specific algorithm is a
+    # scope conflict even when its source looks public.
+    for row in list_assets(data_dir):
+        if row.get("algorithm_scope") and _normalized_sha(row.get("sha256")) == digest:
+            return {"eligible": False, "code": "PUBLIC_ELIGIBILITY_ALGORITHM_SCOPED",
+                    "detail": "同一权重已登记为其他算法的专属 PT"}
+    return {"eligible": True, "code": "", "detail": "",
+            "checked_projects": projects, "checked_versions": versions, "hashed_artifacts": hashed}
+
+
+def public_mother_model_selection(data_dir: Path, asset_id: str) -> dict | None:
+    """Verified, trainable and explicitly public; never inferred from FOUND."""
+    row = get_asset(data_dir, asset_id)
+    if not row or row.get("public_mother_eligible") is not True:
+        return None
+    return asset_selection(data_dir, asset_id)
+
+
+def algorithm_scoped_model_selection(
+    data_dir: Path, asset_id: str, *, project_id: str, algorithm_id: str,
+) -> dict | None:
+    """Verified, trainable and scoped to exactly this project+algorithm."""
+    row = get_asset(data_dir, asset_id)
+    scope = row.get("algorithm_scope") if isinstance(row, dict) else None
+    if not isinstance(scope, Mapping):
+        return None
+    if str(scope.get("project_id") or "") != str(project_id) or str(scope.get("algorithm_id") or "") != str(algorithm_id):
+        return None
+    return asset_selection(data_dir, asset_id)
+
+
+def initial_asset(
+    data_dir: Path,
+    path: Path,
+    sha256: str,
+    *,
+    source: str = "upload",
+    algorithm_scope: Mapping[str, Any] | None = None,
+) -> dict:
     asset_id = "pt_" + sha256[:24]
     existing = get_asset(data_dir, asset_id)
     if existing:
@@ -416,6 +570,8 @@ def initial_asset(data_dir: Path, path: Path, sha256: str, *, source: str = "upl
         "size_bytes": path.stat().st_size,
         "path": str(path.resolve()),
         "source": source,
+        "algorithm_scope": dict(algorithm_scope) if algorithm_scope else None,
+        "public_mother_eligible": False,
         "node_locations": [{"node_id": "controller", "state": "PRESENT", "sha256": sha256}],
         "validation_status": "UNVERIFIED",
         "trainable": False,
@@ -481,6 +637,13 @@ def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official:
                 raise MotherModelDiscoveryError(409, "扫描后模型内容已变化，请重新扫描")
 
         sha256 = digest.hexdigest()
+        eligibility = public_mother_model_eligibility(
+            data_dir, sha256=sha256, size_bytes=copied, source="controller_discovery")
+        if not eligibility["eligible"]:
+            raise MotherModelDiscoveryError(
+                409,
+                "该权重不能登记为公共母模型：" + str(eligibility.get("detail") or "来源或身份未通过核对"),
+            )
         suffix = sha256[:16]
         destination = root / f"discovered-{suffix}.pt"
         with FileLock(str(root / f".discovered-{suffix}.lock"), timeout=30):
@@ -499,6 +662,13 @@ def import_discovered_asset(data_dir: Path, candidate: dict, *, verify_official:
             asset = initial_asset(data_dir, destination, sha256, source="controller_discovery")
             if asset["sha256"] != sha256:
                 raise MotherModelDiscoveryError(409, "已存在摘要冲突的母模型资产")
+            asset = put_asset(data_dir, {
+                "asset_id": asset["asset_id"],
+                "public_mother_eligible": True,
+                "public_mother_code": "",
+                "public_mother_detail": str(eligibility.get("detail") or ""),
+                "public_evaluated_at": time.time(),
+            })
             origin = candidate.get("candidate_id")
             if origin and origin not in asset.get("discovery_origins", []):
                 asset = put_asset(data_dir, {"asset_id": asset["asset_id"],
@@ -680,6 +850,33 @@ def verify_registered_asset(data_dir: Path, asset_id: str, *, background: bool =
                     result = changed
                 else:
                     result = {**result, "verified_at": time.time(), "verified_mtime_ns": before["modified_ns"]}
+                    if result.get("validation_status") == "VERIFIED":
+                        scope = asset.get("algorithm_scope")
+                        if isinstance(scope, Mapping):
+                            result.update(
+                                public_mother_eligible=False,
+                                public_mother_code="PUBLIC_ELIGIBILITY_SCOPED",
+                                public_mother_detail="算法专属 PT 不属于公共母模型",
+                                public_evaluated_at=time.time(),
+                            )
+                        else:
+                            try:
+                                eligibility = public_mother_model_eligibility(
+                                    data_dir,
+                                    sha256=str(asset.get("sha256") or ""),
+                                    size_bytes=int(asset.get("size_bytes") or 0),
+                                    source=str(asset.get("source") or ""),
+                                )
+                            except Exception:
+                                eligibility = {"eligible": False,
+                                               "code": "PUBLIC_ELIGIBILITY_UNPROVEN",
+                                               "detail": "来源核对失败"}
+                            result.update(
+                                public_mother_eligible=bool(eligibility.get("eligible")),
+                                public_mother_code=str(eligibility.get("code") or ""),
+                                public_mother_detail=str(eligibility.get("detail") or "")[:200],
+                                public_evaluated_at=time.time(),
+                            )
             return put_asset(data_dir, {"asset_id": asset_id, **result})
         except Exception:
             logging.getLogger(__name__).exception("Mother model sandbox probe failed for asset %s", asset_id)

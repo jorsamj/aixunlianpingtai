@@ -109,6 +109,7 @@ from platform_core.model_artifacts import (
 )
 from platform_core.mother_model_assets import (
     asset_selection as _verified_mother_model_asset,
+    algorithm_scoped_model_selection as _algorithm_scoped_mother_model,
     get_asset as _get_mother_model_asset,
     initial_asset as _register_mother_model_asset,
     list_assets as _list_mother_model_assets,
@@ -5543,39 +5544,73 @@ def resolve_ultralytics_model(model_value: str, project_id: Optional[str] = None
     return resolver.resolve(model_value, project_id=project_id)
 
 
-def _ready_ultralytics_mother_model(project_id: str, requested: str) -> str:
-    """Require a real local weight, never a downloadable filename, at submission."""
+def _algorithm_is_external(algorithm: Optional[Dict[str, Any]]) -> bool:
+    row = algorithm if isinstance(algorithm, dict) else {}
+    source_type = str(row.get("source_type") or "").strip().upper()
+    provider_type = str(row.get("provider_type") or "").strip().upper()
+    return source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
+        "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
+    }
+
+
+def _ready_ultralytics_mother_model(
+    project_id: str, requested: str, algorithm: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Admit only a verified *public* mother model, or an algorithm-scoped PT.
+
+    Security verification is not a cross-algorithm licence: a checkpoint that is
+    a 新畅联 business PT or another algorithm's training artifact must never be
+    frozen as a new local algorithm's first-training base.
+    """
     reference = str(requested or "").strip()
     if not reference:
         raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_UNAVAILABLE","message":"尚未选择母模型，请先到训练资源上传 .pt 权重"})
+    asset_id = ""
     if reference.startswith("asset:"):
         asset_id = reference[6:]
-        verified = _verified_mother_model_asset(DATA_DIR, asset_id)
-        if not verified:
-            raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"此母模型尚未通过安全校验，或权重 SHA256 已变化；请到母模型管理执行校验"})
+        tracked = _get_mother_model_asset(DATA_DIR, asset_id)
+        if not tracked:
+            raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_UNAVAILABLE","message":"所选母模型资产不存在，请刷新后重新选择"})
+    else:
+        resolution = resolve_ultralytics_model(reference, project_id)
+        candidate = resolution.path
+        if not resolution.found or candidate is None:
+            raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_UNAVAILABLE","message":f"母模型 {Path(reference).name} 未就绪；请先在训练资源预置 .pt 权重，训练时不自动下载"})
+        candidate = candidate.resolve()
+        if candidate.suffix.lower() != ".pt" or not candidate.is_file() or candidate.stat().st_size < 1024:
+            raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_UNAVAILABLE","message":"母模型不是可用的本地 .pt 权重文件"})
+        tracked = next((item for item in _list_mother_model_assets(DATA_DIR)
+                        if Path(str(item.get("path") or "")).resolve() == candidate), None)
+        if tracked is None:
+            raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_REGISTERED","message":"该文件尚未登记为母模型资产；请先在母模型管理登记并完成安全校验与来源核对"})
+        asset_id = str(tracked.get("asset_id") or "")
+    verified = _verified_mother_model_asset(DATA_DIR, asset_id)
+    if not verified:
+        raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"此母模型尚未通过安全校验，或权重 SHA256 已变化；请到母模型管理执行校验"})
+    asset_row = _get_mother_model_asset(DATA_DIR, asset_id) or {}
+    if algorithm is not None and _algorithm_is_external(algorithm):
+        scope = asset_row.get("algorithm_scope") if isinstance(asset_row, dict) else None
+        scoped = (
+            isinstance(scope, dict)
+            and str(scope.get("project_id") or "") == str(project_id)
+            and str(scope.get("algorithm_id") or "") == str(algorithm.get("id") or "")
+        )
+        if not scoped:
+            raise HTTPException(status_code=409, detail={
+                "code": "TRAINING_ALGORITHM_PT_SCOPE_REQUIRED",
+                "message": "新畅联算法首次训练只能使用该算法专属上传并完成安全校验的 PT；不能使用公共母模型或其他算法权重",
+            })
         return str(Path(verified["path"]).resolve())
-    resolution = resolve_ultralytics_model(reference, project_id)
-    candidate = resolution.path
-    if not resolution.found or candidate is None:
-        raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_UNAVAILABLE","message":f"母模型 {Path(reference).name} 未就绪；请先在训练资源预置 .pt 权重，训练时不自动下载"})
-    candidate = candidate.resolve()
-    if candidate.suffix.lower() != ".pt" or not candidate.is_file() or candidate.stat().st_size < 1024:
-        raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_UNAVAILABLE","message":"母模型不是可用的本地 .pt 权重文件"})
-    tracked = next((item for item in _list_mother_model_assets(DATA_DIR)
-                    if Path(str(item.get("path") or "")).resolve() == candidate), None)
-    if tracked and not _verified_mother_model_asset(DATA_DIR, tracked["asset_id"]):
-        raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"已上传的母模型须先完成安全兼容性校验才能训练"})
-    if tracked is None and not _legacy_preinstalled_mother_model(candidate):
-        raise HTTPException(status_code=409, detail={"code":"TRAINING_MOTHER_MODEL_NOT_VERIFIED","message":"此路径不属于既有预置母模型目录，请先登记并完成安全校验"})
-    return str(candidate)
-
-
-def _legacy_preinstalled_mother_model(path: Path) -> bool:
-    return path.resolve().parent in {(DATA_DIR / "models").resolve(), (BASE_DIR / "models").resolve()}
+    if asset_row.get("public_mother_eligible") is not True:
+        raise HTTPException(status_code=409, detail={
+            "code": "TRAINING_MOTHER_MODEL_NOT_PUBLIC",
+            "message": "该母模型未取得公共使用资格（可能来源于新畅联 PT 或其他算法训练产物）；请重新登记并完成来源核对",
+        })
+    return str(Path(verified["path"]).resolve())
 
 
 def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
-    """Read-only view of the existing ModelResolver DATA_DIR/models directory."""
+    """Read-only view of the managed model directory with public eligibility."""
     root = DATA_DIR / "models"
     if not root.is_dir():
         return []
@@ -5589,6 +5624,10 @@ def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
         status = str(model.get("validation_status") or "UNVERIFIED") if model else "LEGACY_UNVERIFIED"
         usage = local_asset_status(model, runtime) if model else None
         valid_file = not usage or usage["status"] not in {"FILE_MISSING", "FILE_UNREADABLE", "FILE_CHANGED"}
+        public_eligible = bool(model.get("public_mother_eligible")) if model else False
+        public_code = str((model or {}).get("public_mother_code") or "") if model else "PUBLIC_ELIGIBILITY_UNREGISTERED"
+        if model and not public_eligible and not public_code:
+            public_code = "PUBLIC_ELIGIBILITY_UNPROVEN"
         result.append({
             "label": f"{path.name}（已预置）", "name": path.name,
             "value": f"asset:{model['asset_id']}" if model else str(path.resolve()),
@@ -5600,13 +5639,52 @@ def _prepared_mother_model_rows() -> List[Dict[str, Any]]:
             "nc": model.get("nc") if model else None,
             "task": model.get("task") if model else "unknown",
             "framework": model.get("framework") if model else "ultralytics",
-            "train_framework": "ultralytics", "source": "preinstalled",
+            "train_framework": "ultralytics", "source": str((model or {}).get("source") or "preinstalled"),
+            "public_mother_eligible": public_eligible,
+            "public_mother_code": public_code if not public_eligible else "",
+            "public_mother_detail": str((model or {}).get("public_mother_detail") or "")[:200],
             "model_status": "FOUND", "found": True, "downloadable": False,
-            "size_bytes": path.stat().st_size, "trainable": valid_file and (bool(model.get("trainable")) if model else _legacy_preinstalled_mother_model(path)),
+            "size_bytes": path.stat().st_size,
+            "trainable": bool(valid_file and model and public_eligible and model.get("trainable")),
             **({"local_usage": usage} if usage else {}),
-            "note": ("官方发布权重 SHA256 已核对" if model.get("verification_method") == "official_release_sha256" else "已完成隔离验证") if status == "VERIFIED" else "待安全校验，暂不可用于首次训练" if model else "历史预置权重；尚无结构化验证记录",
+            "note": (
+                "已完成隔离验证，可作公共母模型" if status == "VERIFIED" and public_eligible
+                else "尚未登记，请先登记为母模型并完成来源核对" if not model
+                else "来源或身份核对未通过，不能作为新算法公共母模型"
+                if not public_eligible else "待安全校验，暂不可用于首次训练"
+            ),
         })
     return result
+
+
+def _scoped_algorithm_pt_rows(project_id: str, algorithm_id: str) -> List[Dict[str, Any]]:
+    """Only this 新畅联 algorithm's own uploaded PTs; never other weights."""
+    rows: List[Dict[str, Any]] = []
+    for model in _list_mother_model_assets(DATA_DIR):
+        scope = model.get("algorithm_scope")
+        if not isinstance(scope, dict):
+            continue
+        if str(scope.get("project_id") or "") != str(project_id) or str(scope.get("algorithm_id") or "") != str(algorithm_id):
+            continue
+        asset_id = str(model.get("asset_id") or "")
+        verified = _algorithm_scoped_mother_model(
+            DATA_DIR, asset_id, project_id=project_id, algorithm_id=algorithm_id)
+        rows.append({
+            "label": str(model.get("name") or asset_id), "name": str(model.get("name") or asset_id),
+            "value": f"asset:{asset_id}", "asset_id": asset_id,
+            "validation_status": str(model.get("validation_status") or "UNVERIFIED"),
+            "validation_error": str(model.get("validation_error") or ""),
+            "names": list(model.get("names") or []), "nc": model.get("nc"),
+            "task": model.get("task") or "unknown", "framework": model.get("framework") or "unknown",
+            "train_framework": "ultralytics", "source": "algorithm_upload",
+            "public_mother_eligible": False,
+            "algorithm_scope": dict(scope),
+            "model_status": "FOUND", "found": True, "downloadable": False,
+            "size_bytes": int(model.get("size_bytes") or 0),
+            "trainable": bool(verified),
+            "note": "该算法专属 PT，已通过安全校验" if verified else "该算法专属 PT，待安全校验",
+        })
+    return rows
 
 
 def resolve_ultralytics_model_path(model_value: str, project_id: Optional[str] = None) -> str:
@@ -6127,10 +6205,22 @@ def _record_legacy_health(server_id: str, checked_server: Dict[str, Any], caps: 
 
 @app.get("/api/training_options")
 @performance_stage("training_options")
-def training_options(project_id: Optional[str] = None):
-    """Offer real preloaded mother weights and preserve verified version iteration."""
+def training_options(project_id: Optional[str] = None, algorithm_id: Optional[str] = None):
+    """Offer only qualified public mother models, or the algorithm's own PT."""
     options: List[Dict[str, Any]] = []
     has_iteration_base = False
+    algorithm_row: Optional[Dict[str, Any]] = None
+    if project_id and algorithm_id:
+        try:
+            algorithm_row = next(
+                (row for row in list_algorithm_assets(algorithms_file(project_id))
+                 if str(row.get("id") or "") == str(algorithm_id)),
+                None,
+            )
+        except Exception:
+            algorithm_row = None
+    external_algorithm = _algorithm_is_external(algorithm_row)
+    has_versions = bool((algorithm_row or {}).get("versions"))
     if project_id:
         try:
             # Only the current effective version qualifies. This is a local
@@ -6148,18 +6238,20 @@ def training_options(project_id: Optional[str] = None):
             has_iteration_base = False
     # 本机 Ultralytics
     ultra = get_active_ultralytics_env()
-    prepared_models = _prepared_mother_model_rows()
+    # Only explicitly eligible public assets are mother models. A 新畅联
+    # algorithm without versions may instead use a PT bound to itself; an
+    # algorithm with versions never offers any mother candidate.
+    prepared_models = [row for row in _prepared_mother_model_rows()
+                       if row.get("public_mother_eligible") is True]
+    if algorithm_row is not None and external_algorithm:
+        prepared_models = [] if has_versions else _scoped_algorithm_pt_rows(
+            str(project_id), str(algorithm_id))
     if ultra or prepared_models:
         algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("framework") == "ultralytics"]
         models = []
-        managed_paths = {Path(row["path"]).resolve() for row in _list_mother_model_assets(DATA_DIR) if row.get("path")}
-        for m in ultra.get("models", []) if isinstance(ultra.get("models", []), list) else []:
-            candidate = Path(str(m.get("path") or ""))
-            if (candidate.suffix.lower() == ".pt" and candidate.is_file() and candidate.stat().st_size >= 1024
-                    and candidate.resolve() not in managed_paths):
-                models.append({"label": m.get("name") or candidate.name, "value": str(candidate.resolve()), "framework":"ultralytics", "source":"env", "model_status":"FOUND", "downloadable":False, "environment_status":str(ultra.get("status") or "AVAILABLE").upper(), "trainable":_legacy_preinstalled_mother_model(candidate)})
-        # Shared MODEL directory is already searched by canonical ModelResolver.
-        # Never advertise a missing official name as a training-ready weight.
+        # The legacy environment scan is intentionally not a mother-model
+        # source: an unregistered .pt has unknown provenance and therefore no
+        # public cross-algorithm licence.
         models.extend(prepared_models)
         runtime_status = local_training_runtime_status(ultra, DATA_DIR)
         # Iteration weights belong to the verified version resolver, not the
@@ -7191,8 +7283,8 @@ _TRAINING_IDENTITY = TrainingIdentityDependencies(
     confirmed_iteration_action=lambda asset_algorithm, payload: (
         _validated_training_iteration_action(asset_algorithm, payload)
     ),
-    freeze_mother_model=lambda project_id, model: _ready_ultralytics_mother_model(
-        project_id, model
+    freeze_mother_model=lambda project_id, model, algorithm: _ready_ultralytics_mother_model(
+        project_id, model, algorithm
     ),
 )
 

@@ -26,7 +26,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   }
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',local_usage:{message:'本机缺少模型权重'}}]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',trainable:false,public_mother_eligible:true,source:'upload',local_usage:{message:'本机缺少模型权重'}}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
@@ -131,7 +131,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
    resolutionCalls++;
    return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
     latest_version:null,latest_trainable_version:null,effective_base_version:null,
-    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
+    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   }
     if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
@@ -170,7 +170,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   const modelOptions=page.getByRole('listbox').filter({has:page.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/})});
   await expect(modelOptions.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/})).toBeEnabled();
   await expect(modelOptions.getByRole('option',{name:/工业视觉检测母模型长名称版本乙/})).toBeEnabled();
-  await expect(modelOptions.getByRole('option',{name:/不可用母模型.*本机缺少模型权重/})).toBeDisabled();
+  await expect(page.getByRole('option',{name:/不可用母模型/})).toHaveCount(0);
   await uxSample(page,'training-mother-model-options');
   await page.keyboard.press('Escape');
   if(process.env.MC_UI3A_EVIDENCE){
@@ -316,16 +316,10 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
   await expect(page.getByRole('button',{name:/选择训练素材.*22015/})).toBeVisible();
   if(union){
-   // A non-ready 新畅联 PT stays visible with its real Chinese security reason; it is
-   // never silently replaced by an older PT or a generic mother model.
-   await expect(page.getByText(/历史 PT 甲/)).toBeVisible();
-   const unavailable=page.locator('.base-unavailable');
-   await expect(unavailable).toContainText('以下新畅联 PT 不能用于训练');
-   await expect(unavailable).toContainText('历史 PT 甲（安全校验失败）');
-   // The user-facing text is the actionable Chinese reason, not the bare code.
-   await expect(unavailable).not.toContainText('INVALID');
-   // The invalid PT is not offered as a selectable base and the form stays on
-   // the mother model: no fallback to an older PT and no model switch.
+   // No synced version: the page stays on the public mother model and a
+   // historical PT is never rendered as a selectable base.
+   await expect(page.getByText(/历史 PT 甲/)).toHaveCount(0);
+   await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
    await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
    await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(1);
    async function openPool(){
@@ -408,10 +402,10 @@ test('native training: a saved draft cannot keep an invalid base under NO_HISTOR
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
   if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
     latest_version:null,latest_trainable_version:null,effective_base_version:null,
-    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
+    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'本地CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:150,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'本地CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:150,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
@@ -450,10 +444,10 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
-  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
@@ -536,10 +530,10 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'补选算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'补选算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
-  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
@@ -611,4 +605,104 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
  await expect(picker).toBeHidden();
  expect(unionCalls).toBe(2);
+});
+
+
+test('native training: external histories inherit one read-only base',async({page})=>{
+ const asset={id:'a',name:'新畅联外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[
+  {id:'v1',version_name:'历史版本甲',version_no:'1',pretrained_sha256:'a'.repeat(64),label_schema:[{code:'fire'},{code:'smoke'}]},
+  {id:'v2',version_name:'历史版本乙',version_no:'2',pretrained_sha256:'b'.repeat(64),label_schema:[{code:'fire'},{code:'smoke'}]},
+  {id:'v3',version_name:'最新正式版本丙',version_no:'3',pretrained_sha256:'c'.repeat(64),pretrained_model_path:'/srv/external/best-c.pt',pretrained_framework:'ultralytics',pretrained_source_weight_id:'weight-c',label_schema:[{code:'fire'},{code:'smoke'}]},
+ ]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',external:true,
+   latest_version:{version_id:'v3',version_name:'最新正式版本丙'},latest_trainable_version:{version_id:'v3'},effective_base_version:{version_id:'v3',version_name:'最新正式版本丙'},
+   blocked_reason:'',latest_block_detail:'',unorderable_version_ids:[],version_count:3,
+   creation_base:{allowed:true,version_id:'v3',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[
+   {version_id:'v1',version_name:'历史版本甲',ready:true,security_status:'VERIFIED',class_count:2},
+   {version_id:'v2',version_name:'历史版本乙',ready:true,security_status:'VERIFIED',class_count:2},
+   {version_id:'v3',version_name:'最新正式版本丙',ready:true,security_status:'VERIFIED',class_count:2,sha256:'c'.repeat(64),source_weight_id:'weight-c',task:'detect'},
+  ]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const card=page.locator('.base-card[aria-label="自动继承训练基座"]');
+ await expect(card).toBeVisible();
+ await expect(card).toContainText('自动继承，无需选择模型文件');
+ await expect(card).toContainText('最新正式版本丙');
+ await expect(card).toContainText('best-c.pt');
+ await expect(card).toContainText('新畅联');
+ await expect(card).toContainText('2 类');
+ await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ await expect(page.getByText(/历史版本甲|历史版本乙/)).toHaveCount(0);
+ await card.getByText('技术详情',{exact:true}).click();
+ await expect(card).toContainText('weight-c');
+ await expect(card).toContainText('c'.repeat(64));
+ await expect(card.getByRole('link',{name:'在算法库查看该版本'})).toHaveAttribute('href',/version=v3/);
+});
+
+test('native training: an unreadable base blocks instead of offering a mother model',async({page})=>{
+ const asset={id:'a',name:'外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[{id:'v3',version_name:'最新版'}]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({status:503,json:{detail:'base resolution unavailable'}});
+  if(path.endsWith('/training_options')||path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[{value:'yolo11n.pt',name:'公共母模型',trainable:true,public_mother_eligible:true,source:'upload',model_status:'FOUND'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const block=page.locator('.base-block');
+ await expect(block).toBeVisible();
+ await expect(block).toContainText('无法读取正式训练基座');
+ await expect(block).toContainText('TRAINING_BASE_READ_FAILED');
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
+});
+
+test('native training: external algorithm without versions only offers its own PT upload',async({page})=>{
+ const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',external:true,
+   latest_version:null,latest_trainable_version:null,effective_base_version:null,
+   blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,
+   creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const card=page.locator('.base-card[aria-label="该算法专属 PT"]');
+ await expect(card).toBeVisible();
+ await expect(card).toContainText('只能使用本算法专属 PT');
+ await expect(card).toContainText('不会使用公共母模型池');
+ await expect(card.locator('input[type=file]')).toHaveCount(1);
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
 });

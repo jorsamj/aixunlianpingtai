@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query
 from .runtime_catalog_service import RuntimeCatalogService
 from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, MotherModelVerifyReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
-from fastapi import File, UploadFile
+from fastapi import File, Form, UploadFile
 
 
 def create_runtime_catalog_router_1(service: Callable[[], RuntimeCatalogService]) -> APIRouter:
@@ -81,9 +81,14 @@ def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]
         return service().training_catalog()
 
     @router.post('/api/v63/base-models/upload')
-    async def upload_preinstalled_base_model(file: UploadFile=File(...)):
-        """Explicit opt-in preload to durable storage. Does not invoke Ultralytics."""
-        return await service().upload_preinstalled_base_model(file)
+    async def upload_preinstalled_base_model(
+        file: UploadFile = File(...),
+        project_id: str = Form(""),
+        algorithm_id: str = Form(""),
+    ):
+        """Explicit opt-in preload; optional project+algorithm makes it scoped."""
+        return await service().upload_preinstalled_base_model(
+            file, project_id=project_id, algorithm_id=algorithm_id)
 
     @router.get('/api/v63/base-models/assets')
     def list_mother_model_assets():

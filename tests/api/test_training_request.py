@@ -14,13 +14,28 @@ from PIL import Image
 
 @pytest.fixture(scope="module", autouse=True)
 def _preinstalled_mother_model_for_existing_training_contracts():
-    """The training API suite uses a preloaded fixture rather than the retired
-    implicit GitHub download from an official model name."""
+    """The training API suite uses a formally registered public mother model.
+
+    A bare file in ``models/`` is no longer a cross-algorithm licence, so the
+    fixture registers the same bytes with the real asset owner and marks the
+    verification/public provenance the production upload flow would record.
+    """
     import app as platform
+    from platform_core import mother_model_assets
+
     target = platform.DATA_DIR / "models" / "yolo11n.pt"
     target.parent.mkdir(parents=True, exist_ok=True)
     previous = target.read_bytes() if target.is_file() else None
-    target.write_bytes(b"preinstalled-test-mother" * 128)
+    payload = b"preinstalled-test-mother" * 128
+    target.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    asset = mother_model_assets.initial_asset(
+        platform.DATA_DIR, target, digest, source="upload")
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "",
+        "public_mother_detail": "", "size_bytes": len(payload), "sha256": digest,
+    })
     try:
         yield
     finally:
@@ -28,6 +43,14 @@ def _preinstalled_mother_model_for_existing_training_contracts():
             target.unlink(missing_ok=True)
         else:
             target.write_bytes(previous)
+        try:
+            registry = mother_model_assets.registry_path(platform.DATA_DIR)
+            body = json.loads(registry.read_text(encoding="utf-8"))
+            body["items"] = [row for row in body.get("items", [])
+                             if row.get("asset_id") != asset["asset_id"]]
+            registry.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
 
 
 def test_server_generated_training_task_id_uses_canonical_contract():

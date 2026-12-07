@@ -4,15 +4,17 @@ import pytest
 from fastapi import HTTPException
 
 from platform_core.training_create_service import (
+    freeze_training_mother_model,
     resolve_algorithm_asset,
     resolve_base_admission,
 )
 
 
 class Payload:
-    def __init__(self, base_version_id=None, algorithm_asset_id="a"):
+    def __init__(self, base_version_id=None, algorithm_asset_id="a", model=""):
         self.base_version_id = base_version_id
         self.algorithm_asset_id = algorithm_asset_id
+        self.model = model
 
 
 def code(error):
@@ -140,12 +142,86 @@ def test_an_unavailable_or_missing_external_pt_blocks_instead_of_downgrading():
             resolution=resolution("", "LATEST_NOT_TRAINABLE", "PT_NOT_READY:DOWNLOADING"),
         )
     assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
+
+
+def test_external_without_versions_allows_only_a_scoped_first_training():
+    # No synced version: first training may start from a PT uploaded and bound
+    # to this algorithm. Admission allows the first run; the mother-model freeze
+    # enforces the algorithm scope instead of falling back to a generic model.
+    assert resolve_base_admission(
+        asset_algorithm=external([]), payload=Payload(),
+        reference_version_id="", resolution=resolution(""),
+    ) == ""
     with pytest.raises(HTTPException) as error:
         resolve_base_admission(
-            asset_algorithm=external([]), payload=Payload(),
+            asset_algorithm=external([]), payload=Payload("v1"),
             reference_version_id="", resolution=resolution(""),
         )
-    assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
+    assert code(error) == "TRAINING_BASE_NOT_AVAILABLE"
+
+
+def test_freeze_receives_the_algorithm_so_scope_is_enforced_by_the_owner():
+    from types import SimpleNamespace
+
+    seen = {}
+
+    def freeze(project_id, model, algorithm):
+        seen.update(project_id=project_id, model=model, algorithm=algorithm)
+        return "/tmp/scoped.pt"
+
+    frozen = freeze_training_mother_model(
+        project_id="p", payload=Payload(model="asset:pt_scoped"),
+        asset_algorithm=external([]),
+        dependencies=SimpleNamespace(freeze_mother_model=freeze),
+    )
+    assert frozen == "/tmp/scoped.pt"
+    assert seen["model"] == "asset:pt_scoped"
+    assert seen["algorithm"]["id"] == "a"
+
+
+def test_read_api_publishes_the_same_creation_base_as_creation(tmp_path):
+    from platform_core.algorithms import save_algorithms
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+
+    path = tmp_path / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    local_versions = [
+        {"id": "v2", "version_no": "2", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True},
+        {"id": "v1", "version_no": "1", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True},
+    ]
+    save_algorithms(path, [
+        {"id": "local", "name": "本地", "source_type": "LOCAL",
+         "current_version_id": "v1", "versions": local_versions},
+        {"id": "ext", "name": "外部", "source_type": "EXTERNAL_IMPORT",
+         "current_version_id": "ev3", "versions": [
+             {"id": "ev3", "version_no": "3", "source_type": "EXTERNAL_IMPORT",
+              "pretrained_ready": True, "pretrained_sha256": "d" * 64},
+             {"id": "ev2", "version_no": "2", "source_type": "EXTERNAL_IMPORT",
+              "pretrained_ready": True, "pretrained_sha256": "e" * 64},
+         ]},
+        {"id": "ext-none", "name": "外部无版本", "source_type": "EXTERNAL_IMPORT",
+         "versions": []},
+    ])
+    service = ExternalAlgorithmPlatformService(
+        data_dir=tmp_path, secret_store_factory=lambda: None)
+
+    # A formal rollback leaves the persisted current version authoritative even
+    # when a newer trainable version exists.
+    local = service.resolve_training_base(project_id="p", algorithm_id="local")
+    assert local["creation_base"]["allowed"] is True
+    assert local["creation_base"]["version_id"] == "v1"
+
+    external = service.resolve_training_base(project_id="p", algorithm_id="ext")
+    assert external["creation_base"]["allowed"] is True
+    assert external["creation_base"]["version_id"] == "ev3"
+
+    # No synced version: first training is allowed; the freeze enforces the
+    # algorithm-scoped PT instead of a generic mother model.
+    empty = service.resolve_training_base(project_id="p", algorithm_id="ext-none")
+    assert empty["creation_base"]["allowed"] is True
+    assert empty["creation_base"]["version_id"] == ""
 
 
 def test_creation_uses_the_admission_through_the_asset_resolver():

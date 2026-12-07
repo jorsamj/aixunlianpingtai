@@ -58,7 +58,7 @@ class TrainingIdentityDependencies:
     list_algorithms: Callable[[str], list[dict[str, Any]]]
     current_version_id: Callable[[Mapping[str, Any]], str]
     confirmed_iteration_action: Callable[[Mapping[str, Any], Any], Any]
-    freeze_mother_model: Callable[[str, str], str]
+    freeze_mother_model: Callable[[str, str, Mapping[str, Any]], str]
 
 
 def resolve_base_admission(
@@ -86,18 +86,16 @@ def resolve_base_admission(
     }
     requested = str(getattr(payload, "base_version_id", "") or "").strip()
     if not versions:
-        if external:
-            raise training_base_conflict(
-                "TRAINING_EXTERNAL_BASE_UNAVAILABLE",
-                "新畅联算法尚无已就绪的正式 PT 版本，不能使用通用母模型开始训练",
-                "请先在平台对接中同步并核验该算法的正式 PT 版本。",
-            )
         if requested:
             raise training_base_conflict(
                 "TRAINING_BASE_NOT_AVAILABLE",
-                "该算法尚无可继承的正式版本，首次训练必须使用正式母模型",
+                "该算法尚无可继承的正式版本，首次训练不能指定历史基座",
                 "请清空基础版本后按首次训练提交。",
             )
+        # A local algorithm starts from a public mother model; a 新畅联 algorithm
+        # without any synced version starts from a PT uploaded and bound to that
+        # algorithm. The mother-model freeze below enforces which of the two is
+        # allowed, so admission must not fall back to a generic mother model.
         return ""
     if resolution is None:
         from .external_algorithm_platform import resolve_base_from_versions
@@ -227,7 +225,8 @@ def freeze_training_mother_model(
     """
     if list(asset_algorithm.get("versions") or []):
         return ""
-    return str(dependencies.freeze_mother_model(project_id, payload.model))
+    return str(dependencies.freeze_mother_model(
+        project_id, payload.model, asset_algorithm))
 
 
 def training_background_confirmation(

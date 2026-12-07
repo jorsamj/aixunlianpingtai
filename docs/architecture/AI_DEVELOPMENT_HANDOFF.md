@@ -1,5 +1,24 @@
 # AI 开发接续入口
 
+## 2026-12-07 · FP-BASE-UI-FIX（训练基座自动继承与母模型来源隔离，当前批次）
+
+**基线**：`4e0b5b0ebf85e96f1674d1ed379b4f5cf1e66c86`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修训练基座产品行为、前后端基座合同及公共母模型/算法专属 PT 来源隔离。
+
+**训练基座**
+- `base-resolution` 新增只读 `creation_base`：由 `resolve_base_admission` 以空 `base_version_id` 计算，返回普通迭代实际会冻结的版本或 409 原因。前端不再自行推断基座，权威读、创建准入、草稿恢复使用同一身份。
+- 训练创建页删除“训练基座/历史 PT”下拉：有版本时显示只读信息卡（算法、来源、版本、模型文件、PT 状态、框架、继承标签、可展开版本/产品/权重 ID 与 SHA、算法库版本链接）；草稿中的旧版本在加载时被权威基座覆盖，不合法则清空。
+- 外部算法永远不显示通用母模型；无版本时显示“该算法专属 PT”上传/校验面板；基座读取失败、最新版未就绪、版本顺序未知等直接阻断，并保留算法库/训练环境/平台对接恢复入口。
+- `resolve_base_admission`：无版本时允许首次训练（本地用公共母模型、外部用算法专属 PT），请求指定不存在版本仍 409；外部有版本但最新不可用仍 409，不降级。
+- 母模型冻结 Owner 改为接收算法：新畅联首次训练只接受绑定该 project+algorithm 且 VERIFIED 的专属 PT；本地首次训练只接受显式 `public_mother_eligible=true` 且 VERIFIED 的公共母模型；裸路径/未登记文件拒绝。
+
+**公共母模型来源隔离**
+- `mother_model_assets` 新增公共资格核对：官方固定 SHA 直接合格；同 SHA 若命中任一项目的新畅联 `pretrained_sha256`、训练版本 `stored_path` 内容或其他算法的专属 PT，则拒绝为公共母模型；来源不是用户上传/本机登记或无法在有限范围内证明时 fail-closed。
+- 上传与扫描登记在落库前核对身份，冲突时拒绝并清理本次新写入文件；正式校验成功时重新核对并写入 `public_mother_eligible`/原因，供旧资产通过“重新校验”完成对账。
+- `training_options` 只返回合格的公共母模型；外部算法无版本时只返回该算法专属 PT，外部有版本时不返回母模型候选；环境目录扫描不再自动成为母模型候选。
+- 新增 `project_id`+`algorithm_id` 的专属 PT 上传（复用现有上传/安全校验/资产 Owner，文件存于 project 算法目录，不进入公共模型目录），专属资产永不进入公共候选。
+
+**验证**：`tests/unit/test_training_base_admission.py`（含 read API 与本地回退 current 一致性）、`tests/api/test_mother_model_preinstall.py`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`tests/api/test_mother_model_registry_isolated.py`、`test_uat_local_mother_model.py` 本地通过；浏览器 `native-training.spec.ts` 13 passed（新增 external 三版本只读卡、基座读取失败阻断、外部无版本专属 PT 面板，更新旧历史 PT 断言），`vue-tsc` 通过。真实 A800 UI/UAT 仍待现场，不声称已生产验收。
+
 ## 2026-12-07 · PT-SANDBOX-FIX（A800 部署兼容性，当前批次）
 
 **基线**：冻结候选 `12a5d663f36bb2e1db3e5ad1f4776fa7ad028f80`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修 A800 现场确认的 P0：`bwrap: Can't mkdir /workspace: Read-only file system`。

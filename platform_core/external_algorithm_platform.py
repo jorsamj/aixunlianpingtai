@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterable, Literal, Mapping, Optional
 from urllib.parse import urljoin, urlparse
 
 import requests
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field
 
@@ -4580,11 +4580,45 @@ class ExternalAlgorithmPlatformService:
             if isinstance(row, Mapping):
                 model_path = str(row.get("pretrained_model_path") or "")
                 versions.append({**row, "pretrained_file_missing": bool(model_path and not Path(model_path).is_file())})
+        resolution = resolve_base_from_versions(versions)
+        # The read page and task creation must name the same version. Instead of
+        # re-implementing admission in the browser, expose what creation would
+        # freeze for a plain iteration through the same owner.
+        from types import SimpleNamespace
+
+        from .training_create_service import resolve_base_admission
+
+        try:
+            frozen = resolve_base_admission(
+                asset_algorithm=algorithm,
+                payload=SimpleNamespace(base_version_id=""),
+                reference_version_id=str(algorithm.get("current_version_id") or ""),
+                resolution=resolution,
+            )
+            creation_base = {
+                "allowed": True, "version_id": frozen,
+                "code": "", "message": "", "solution": "",
+            }
+        except HTTPException as error:
+            detail = error.detail if isinstance(error.detail, dict) else {}
+            creation_base = {
+                "allowed": False, "version_id": "",
+                "code": str(detail.get("code") or "TRAINING_BASE_NOT_READY"),
+                "message": str(detail.get("message") or ""),
+                "solution": str(detail.get("solution") or ""),
+            }
+        source_type = str(algorithm.get("source_type") or "").strip().upper()
+        provider_type = str(algorithm.get("provider_type") or "").strip().upper()
+        external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
+            "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
+        }
         return {
             "ok": True,
             "project_id": str(project_id),
             "algorithm_id": str(algorithm_id),
-            **resolve_base_from_versions(versions),
+            "external": external,
+            "creation_base": creation_base,
+            **resolution,
         }
     def version_states(self, *, project_id: str, algorithm_id: str) -> Dict[str, Any]:
         algorithms_path = self.data_dir / "projects" / str(project_id) / "algorithms.json"

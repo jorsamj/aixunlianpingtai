@@ -19,7 +19,7 @@ from fastapi import File, UploadFile
 from filelock import FileLock, Timeout
 from platform_core.annotations import atomic_write_json
 from platform_core.conversion import sha256_file
-from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status
+from platform_core.mother_model_assets import asset_selection as _verified_mother_model_asset, initial_asset as _register_mother_model_asset, list_assets as _list_mother_model_assets, put_asset as _update_mother_model_asset, verify_trusted_official_checkpoint as _verify_official_mother_model_checkpoint, verifier_environment_status as _mother_model_verifier_environment, public_asset_status as _public_mother_model_asset_status, public_mother_model_eligibility as _public_mother_model_eligibility
 from platform_core.mother_model_inventory import project_node_inventory as _project_node_mother_models, resolve_controller_scan_roots
 from platform_core.mother_model_assets import (MotherModelDiscoveryError, import_discovered_asset,
                                                 local_asset_status, local_training_runtime_status, verify_registered_asset)
@@ -211,17 +211,38 @@ class RuntimeCatalogService:
     def training_catalog(self, ):
         return {"ok": True, **self.dependencies.TRAINING_CATALOG()}
 
-    async def upload_preinstalled_base_model(self, file: UploadFile = File(...)):
-        """Explicit opt-in preload to durable storage. Does not invoke Ultralytics."""
+    async def upload_preinstalled_base_model(
+        self, file: UploadFile = File(...), *, project_id: str = "", algorithm_id: str = "",
+    ):
+        """Register an explicit upload as a public mother model or an algorithm PT.
+
+        A local first training may only use a public mother model. A 新畅联
+        algorithm without any version may upload its own PT, which is bound to
+        exactly that project+algorithm and is never offered to other algorithms.
+        """
         filename = str(file.filename or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.pt", filename, re.IGNORECASE):
             raise HTTPException(status_code=422, detail="母模型文件名仅支持字母数字点横线下划线，必须为 .pt")
-        root = self.dependencies.DATA_DIR() / "models"
+        project_id = str(project_id or "").strip()
+        algorithm_id = str(algorithm_id or "").strip()
+        if bool(project_id) != bool(algorithm_id):
+            raise HTTPException(status_code=422, detail="算法专属 PT 上传需要同时提供项目与算法编号")
+        scope = None
+        source = "upload"
+        data_dir = self.dependencies.DATA_DIR()
+        if project_id:
+            self._require_scoped_upload_algorithm(project_id, algorithm_id)
+            scope = {"project_id": project_id, "algorithm_id": algorithm_id}
+            source = "algorithm_upload"
+            root = data_dir / "projects" / project_id / "algorithms" / algorithm_id / "uploaded_pt"
+        else:
+            root = data_dir / "models"
         root.mkdir(parents=True, exist_ok=True)
         path = root / filename
         temp = root / f".{uuid.uuid4().hex}.model-upload"
         digest = hashlib.sha256()
         size = 0
+        reused = False
         try:
             with temp.open("xb") as stream:
                 while chunk := await file.read(4 * 1024 * 1024):
@@ -242,12 +263,63 @@ class RuntimeCatalogService:
                 else:
                     os.replace(temp, path)
                     reused = False
-            asset = _register_mother_model_asset(self.dependencies.DATA_DIR(), path, digest.hexdigest())
+            # Identity is authoritative: a checkpoint that is a 新畅联 business
+            # PT or any algorithm's training artifact is never public, even when
+            # its bytes are uploaded again under a friendly name.
+            eligibility = _public_mother_model_eligibility(
+                data_dir, sha256=digest.hexdigest(), size_bytes=size, source="upload")
+            conflict_codes = {
+                "PUBLIC_ELIGIBILITY_EXTERNAL_PT", "PUBLIC_ELIGIBILITY_TRAINING_ARTIFACT",
+                "PUBLIC_ELIGIBILITY_ALGORITHM_SCOPED",
+            }
+            if eligibility["code"] in conflict_codes:
+                if not reused:
+                    path.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=409,
+                    detail="该权重属于新畅联算法或训练产物，不能登记为母模型：" + str(eligibility.get("detail") or ""),
+                )
+            if scope is None and not eligibility["eligible"]:
+                if not reused:
+                    path.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=409,
+                    detail="无法确认该权重的公共使用资格：" + str(eligibility.get("detail") or "来源不明"),
+                )
+            if scope is not None and any(
+                str(row.get("sha256") or "").lower() == digest.hexdigest()
+                and row.get("public_mother_eligible") is True
+                and not row.get("algorithm_scope")
+                for row in _list_mother_model_assets(data_dir)
+            ):
+                if not reused:
+                    path.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=409,
+                    detail="该权重已作为公共母模型登记，不能同时绑定为算法专属 PT",
+                )
+            asset = _register_mother_model_asset(
+                data_dir, path, digest.hexdigest(), source=source, algorithm_scope=scope)
+            public_eligible = bool(scope is None and eligibility["eligible"])
+            public_code = "" if public_eligible else (
+                "PUBLIC_ELIGIBILITY_SCOPED" if scope else str(eligibility.get("code") or ""))
+            public_detail = "" if public_eligible else (
+                "算法专属 PT 不属于公共母模型" if scope else str(eligibility.get("detail") or "")[:200])
+            asset = _update_mother_model_asset(data_dir, {
+                "asset_id": asset["asset_id"], "name": filename,
+                "path": str(path.resolve()), "size_bytes": size, "sha256": digest.hexdigest(),
+                "source": source, "algorithm_scope": scope,
+                "public_mother_eligible": public_eligible,
+                "public_mother_code": public_code,
+                "public_mother_detail": public_detail,
+                "public_evaluated_at": time.time(),
+                "node_locations": [{"node_id": "controller", "state": "PRESENT", "sha256": digest.hexdigest()}],
+            })
             # Official, byte-for-byte pinned weights need no pickle load or sandbox.
             # All unknown or repacked PT files retain the explicit sandbox gate.
             official = _verify_official_mother_model_checkpoint(path)
             if official:
-                asset = _update_mother_model_asset(self.dependencies.DATA_DIR(), {
+                asset = _update_mother_model_asset(data_dir, {
                     "asset_id": asset["asset_id"], "name": filename,
                     "path": str(path.resolve()), "size_bytes": size,
                     "node_locations": [{"node_id": "controller", "state": "PRESENT", "sha256": digest.hexdigest()}],
@@ -255,12 +327,43 @@ class RuntimeCatalogService:
                 })
             return {"ok": True, "reused": reused, "name": filename, "path": str(path.resolve()),
                     "asset_id": asset["asset_id"], "validation_status": asset["validation_status"],
-                    "size_bytes": size, "sha256": digest.hexdigest(), "model_status": "FOUND"}
+                    "size_bytes": size, "sha256": digest.hexdigest(), "model_status": "FOUND",
+                    "algorithm_scope": scope, "public_mother_eligible": public_eligible}
         except Timeout as error:
             raise HTTPException(status_code=409, detail="相同母模型正在上传，请稍后重试") from error
         finally:
             temp.unlink(missing_ok=True)
             await file.close()
+
+    def _require_scoped_upload_algorithm(self, project_id: str, algorithm_id: str) -> dict:
+        """Only a 新畅联 algorithm without versions may own an uploaded PT."""
+        from platform_core.algorithms import list_algorithms
+
+        for value in (project_id, algorithm_id):
+            if not value or len(value) > 120 or Path(value).name != value or ".." in value:
+                raise HTTPException(status_code=422, detail="项目或算法编号无效")
+        try:
+            algorithms = list_algorithms(
+                self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json")
+        except Exception as error:
+            raise HTTPException(status_code=404, detail="项目算法不存在") from error
+        algorithm = next(
+            (row for row in algorithms or [] if str(row.get("id") or "") == algorithm_id), None)
+        if not isinstance(algorithm, dict):
+            raise HTTPException(status_code=404, detail="算法不存在")
+        source_type = str(algorithm.get("source_type") or "").strip().upper()
+        provider_type = str(algorithm.get("provider_type") or "").strip().upper()
+        external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
+            "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
+        }
+        if not external:
+            raise HTTPException(status_code=409, detail="算法专属 PT 上传仅适用于新畅联同步算法")
+        if list(algorithm.get("versions") or []):
+            raise HTTPException(
+                status_code=409,
+                detail="该算法已有历史版本，必须自动继承最新正式有效 PT，不能上传其他权重替代",
+            )
+        return algorithm
 
     def list_mother_model_assets(self, ):
         """Cached evidence only. GET must never import torch or scan Agent disks."""
