@@ -280,9 +280,7 @@ class StorageImportHandler:
             "current_object": current_key,
         }
         context.save_checkpoint(checkpoint)
-        context.repository.heartbeat(
-            context.task.task_id,
-            context.lease.lease_token,
+        context.heartbeat(
             stage="SCANNING",
             current_item=(
                 f"已扫描 {scanned} 个对象 · 可导入 {counts.get('IMPORTABLE', 0)} 张 · "
@@ -318,8 +316,7 @@ class StorageImportHandler:
         def yolo_progress(key):
             nonlocal last_heartbeat
             if time.monotonic() - last_heartbeat >= 5:
-                context.repository.heartbeat(
-                    context.task.task_id, context.lease.lease_token,
+                context.heartbeat(
                     stage="SCANNING", current_item=f"YOLO 数据集分析：{key}",
                 )
                 last_heartbeat = time.monotonic()
@@ -399,9 +396,7 @@ class StorageImportHandler:
             labels = [{**(meta.get('label_meta', [])[i] if i < len(meta.get('label_meta', [])) else {}), 'code': code}
                       for i, code in enumerate(meta.get('labels') or [])]
             result['external_classes'] = external_label_facts(store.external_classes())
-        context.repository.heartbeat(
-            context.task.task_id,
-            context.lease.lease_token,
+        context.heartbeat(
             progress=50,
             stage="FINALIZING",
             current_item=(
@@ -538,8 +533,17 @@ class StorageImportHandler:
             else:
                 completed = saved.get("completed_members")
                 completed = completed if isinstance(completed, dict) else {}
+                # A checkpoint serializes every completed member. Writing it once
+                # per member is quadratic on a 10k-file archive, so persist in
+                # bounded batches: a crash re-extracts at most the last batch and
+                # extraction stays idempotent, while the final published checkpoint
+                # still records the complete member set.
+                persist_every = 200
+                persisted_count = 0
+                last_persist = time.monotonic()
 
                 def on_extract(progress):
+                    nonlocal persisted_count, last_persist
                     if progress.completed_member is not None:
                         completed[progress.completed_member.name] = asdict(
                             progress.completed_member
@@ -557,17 +561,23 @@ class StorageImportHandler:
                     }
                     live_state.clear()
                     live_state.update(state)
-                    # Persist only completed members. Chunk heartbeats remain live
-                    # without rewriting an ever-growing checkpoint every MiB.
                     if progress.completed_member is not None:
-                        context.save_checkpoint({"stage": "extracting", "zip_import": state})
+                        now = time.monotonic()
+                        final_member = progress.extracted_files >= progress.declared_files
+                        if (final_member
+                                or len(completed) - persisted_count >= persist_every
+                                or now - last_persist >= 5.0):
+                            # The last member is persisted even inside a batch so a
+                            # crash after publication can still verify every member
+                            # through the published-marker recovery path.
+                            context.save_checkpoint({"stage": "extracting", "zip_import": state})
+                            persisted_count = len(completed)
+                            last_persist = now
                     percent = (
                         min(45.0, 45.0 * progress.extracted_bytes / progress.declared_bytes)
                         if progress.declared_bytes else 0.0
                     )
-                    context.repository.heartbeat(
-                        context.task.task_id,
-                        context.lease.lease_token,
+                    context.heartbeat(
                         progress=percent,
                         stage="extracting",
                         current_item=(
@@ -892,8 +902,7 @@ class StorageImportHandler:
                 break
             batch_start = indexed_at_least + 1
             batch_end = min(selected_count, indexed_at_least + len(batch))
-            context.repository.heartbeat(
-                context.task.task_id, context.lease.lease_token,
+            context.heartbeat(
                 progress=(50.0 if selected_count <= 0 else min(98.0, 50.0 + 49.0 * indexed_at_least / selected_count)),
                 stage="mapping_labels",
                 current_item=f"正在转换标签：{batch_start} - {batch_end} / {selected_count}",
@@ -1013,8 +1022,7 @@ class StorageImportHandler:
             # durable pair is fenced so cancellation/label mutation cannot split it.
             if context.cancel_requested():
                 return TaskStatus.CANCELLED, None
-            context.repository.heartbeat(
-                context.task.task_id, context.lease.lease_token,
+            context.heartbeat(
                 progress=(50.0 if selected_count <= 0 else min(98.5, 50.0 + 49.0 * (indexed_at_least + len(batch) * 0.55) / selected_count)),
                 stage="writing_annotations",
                 current_item=f"正在写入标签与标注：{batch_start} - {batch_end} / {selected_count}",
@@ -1069,9 +1077,7 @@ class StorageImportHandler:
                 if selected_count <= 0
                 else min(99.0, 50.0 + 49.0 * indexed_at_least / selected_count)
             )
-            context.repository.heartbeat(
-                context.task.task_id,
-                context.lease.lease_token,
+            context.heartbeat(
                 progress=indexing_progress,
                 stage="indexing",
                 current_item=f"正在建立素材索引：已处理 {checkpoint['indexed_at_least']} / {selected_count}",
