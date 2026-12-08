@@ -203,7 +203,7 @@
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`fea12b1de484d7d79ecc4fa8664da64bd1dd51c7`，远端尚未推送（PUSH_BLOCKED）。
+- 代码 HEAD：`fea12b1de484d7d79ecc4fa8664da64bd1dd51c7`，已推送远端。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
 - CI：`fa77325d` 已触发但未完成；`fea12b1d` 尚未推送，故无新 CI。当前 `CI_PENDING`。
 - 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
