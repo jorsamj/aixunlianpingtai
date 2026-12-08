@@ -134,7 +134,7 @@ def compare_formal_gt(
         return intersection / max(1e-12, aa + bb - intersection)
 
     truth = [
-        {"label": str(box.get("label") or ""),
+        {"label": str(box.get("label") or box.get("code") or ""),
          "box": [float(box[k]) for k in ("x1", "y1", "x2", "y2")]}
         for box in formal_boxes
         if all(k in box for k in ("x1", "y1", "x2", "y2"))
@@ -161,6 +161,61 @@ def compare_formal_gt(
             "false_negative": len(truth)-tp}
 
 
+def frozen_class_mapping(request: Mapping[str, Any], detector_names: Any) -> dict[int, str]:
+    """Map trained class ids to canonical project codes from the frozen schema.
+
+    The class order comes from the formal version/snapshot label schema, never
+    from the current project label list. When the frozen row records an
+    ``output_name``, the loaded model must expose exactly that name (a real
+    cross-check of the artifact). Without a recorded output name the class id
+    order is the evidence, so ``Smoke`` (canonical) and ``smoke`` (model output)
+    still resolve correctly. Anything incomplete fails closed.
+    """
+    schema = request.get("mining_label_schema")
+    if not isinstance(schema, (list, tuple)) or not schema:
+        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    rows: list[dict[str, Any]] = []
+    for entry in schema:
+        if not isinstance(entry, Mapping):
+            raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+        code = str(entry.get("code") or "").strip()
+        try:
+            class_id = int(entry.get("class_id"))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED") from error
+        output_name = str(entry.get("output_name") or "").strip()
+        if not code:
+            raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+        rows.append({"class_id": class_id, "code": code,
+                     "output_name": output_name, "recorded": bool(output_name)})
+    rows.sort(key=lambda row: row["class_id"])
+    if [row["class_id"] for row in rows] != list(range(len(rows))):
+        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    if len({row["code"] for row in rows}) != len(rows):
+        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    allowed = {str(value) for value in request.get("labels") or []}
+    if allowed != {row["code"] for row in rows}:
+        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    if isinstance(detector_names, list):
+        names = {index: str(value) for index, value in enumerate(detector_names)}
+    elif isinstance(detector_names, Mapping):
+        try:
+            names = {int(key): str(value) for key, value in detector_names.items()}
+        except (TypeError, ValueError, OverflowError) as error:
+            raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED") from error
+    else:
+        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    if sorted(names) != list(range(len(rows))) or any(not str(name).strip() for name in names.values()):
+        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    mapping: dict[int, str] = {}
+    for row in rows:
+        model_name = names[row["class_id"]].strip()
+        if row["recorded"] and model_name != row["output_name"]:
+            raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_MISMATCH")
+        mapping[row["class_id"]] = row["code"]
+    return mapping
+
+
 def inspect_formal_annotation(
     project_path: str | Path,
     image_id: str,
@@ -170,16 +225,27 @@ def inspect_formal_annotation(
 ) -> dict[str, Any]:
     """Read formal training GT only after inference; incomplete scopes stay unverified."""
     from .annotation_repository import AnnotationRepository
+    scope_labels = {str(value).strip() for value in label_scope if str(value).strip()}
+    if not scope_labels:
+        return dict(initial_signals)
     record = AnnotationRepository(project_path).get(str(image_id))
     if not isinstance(record, dict):
         return dict(initial_signals)
     scope = set(str(v) for v in record.get("annotation_scope") or [])
     state = str(record.get("annotation_state") or "").lower()
     if state not in {"annotated", "confirmed_empty"} or (
-        "*" not in scope and not set(label_scope).issubset(scope)
+        "*" not in scope and not scope_labels.issubset(scope)
     ):
         return dict(initial_signals)
-    stats = compare_formal_gt(predictions, record.get("boxes") or [])
+    all_boxes = list(record.get("boxes") or [])
+    # Only boxes inside the current model's complete target scope participate in
+    # TP/FP/FN. Other classes stay untouched in the formal GT and are never
+    # reported as this model's false negatives.
+    scoped_boxes = [
+        box for box in all_boxes
+        if str(box.get("label") or box.get("code") or "").strip() in scope_labels
+    ]
+    stats = compare_formal_gt(predictions, scoped_boxes)
     signals = list(initial_signals.get("signals") or [])
     if stats["false_positive"]:
         signals.append("gt_disagreement_fp")
@@ -195,6 +261,13 @@ def inspect_formal_annotation(
                                + 30 * int(bool(stats["false_negative"]))),
         "ground_truth_compared": True,
         "gt_comparison": stats,
+        "gt_comparison_scope": {
+            "label_codes": sorted(scope_labels),
+            "total_boxes": len(all_boxes),
+            "compared_boxes": len(scoped_boxes),
+            "excluded_boxes": len(all_boxes) - len(scoped_boxes),
+            "original_gt_unchanged": True,
+        },
         "root_cause_confirmed": False,
     }
 
@@ -222,18 +295,25 @@ def infer_with_frozen_yolo(request: dict[str, Any], image: Mapping[str, Any]) ->
     if detector is None:
         detector = YOLO(str(model_path))
         request["_hard_sample_detector"] = detector
-    allowed = {str(value) for value in request.get("labels") or []}
-    names = detector.names
-    if isinstance(names, list):
-        names = dict(enumerate(names))
-    names = {int(k): str(v) for k, v in dict(names).items()}
-    if not names or any(not code or code not in allowed for code in names.values()):
-        raise HardSampleSafetyError("HARD_SAMPLE_MODEL_LABEL_MAPPING_REQUIRED")
+    mapping = frozen_class_mapping(request, getattr(detector, "names", None))
+    try:
+        candidate_conf = float(request.get("mining_candidate_conf", 0.05))
+        operating_conf = float(request.get("mining_operating_conf", 0.25))
+        nms_iou = float(request.get("mining_nms_iou", 0.7))
+        imgsz = int(request.get("mining_imgsz", 640))
+        max_det = int(request.get("mining_max_det", 300))
+        device = request.get("mining_device", 0)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise HardSampleSafetyError("HARD_SAMPLE_INFERENCE_PARAMETERS_INVALID") from error
+    if not (0 < candidate_conf <= operating_conf <= 1) or not (0 < nms_iou <= 1):
+        raise HardSampleSafetyError("HARD_SAMPLE_INFERENCE_PARAMETERS_INVALID")
+    if imgsz < 32 or imgsz > 4096 or imgsz % 32 or not 1 <= max_det <= 3000:
+        raise HardSampleSafetyError("HARD_SAMPLE_INFERENCE_PARAMETERS_INVALID")
     path = Path(str(image.get("path") or ""))
     if not path.is_file():
         raise HardSampleSafetyError("HARD_SAMPLE_MATERIAL_MISSING")
-    results = detector.predict(source=str(path), conf=0.05, imgsz=640, device=0,
-                               max_det=300, save=False, verbose=False)
+    results = detector.predict(source=str(path), conf=candidate_conf, imgsz=imgsz, device=device,
+                               max_det=max_det, iou=nms_iou, save=False, verbose=False)
     if not results:
         raise HardSampleSafetyError("HARD_SAMPLE_INFERENCE_RESULT_MISSING")
     result = results[0]
@@ -246,10 +326,10 @@ def infer_with_frozen_yolo(request: dict[str, Any], image: Mapping[str, Any]) ->
         classes = boxes.cls.cpu().tolist()
         for index, (coord, conf, cls) in enumerate(zip(coordinates, scores, classes)):
             class_id = int(cls)
-            if class_id not in names:
+            if class_id not in mapping:
                 raise HardSampleSafetyError("HARD_SAMPLE_UNKNOWN_MODEL_CLASS")
             x1, y1, x2, y2 = [float(value) for value in coord]
-            label = names[class_id]
+            label = mapping[class_id]
             row = {"box": [x1, y1, x2, y2], "confidence": float(conf), "label": label}
             predictions.append(row)
             candidates.append({
@@ -264,8 +344,23 @@ def infer_with_frozen_yolo(request: dict[str, Any], image: Mapping[str, Any]) ->
     if request.get("_project_dir"):
         signals = inspect_formal_annotation(
             str(request["_project_dir"]), str(image.get("id") or ""),
-            predictions, list(names.values()), signals,
+            predictions, sorted(mapping.values()), signals,
         )
+    inference_parameters = {
+        "candidate_conf": candidate_conf,
+        "operating_conf": operating_conf,
+        "nms_iou": nms_iou,
+        "gt_matching_iou": 0.5,
+        "imgsz": imgsz,
+        "device": device,
+        "max_det": max_det,
+        "source": "diagnostic_defaults" if not any(
+            key in request for key in ("mining_candidate_conf", "mining_operating_conf",
+                                       "mining_nms_iou", "mining_imgsz", "mining_max_det",
+                                       "mining_device")
+        ) else "explicit_request",
+        "note": "困难样本诊断参数，不代表 BM1688 现场推理配置",
+    }
     return {
         "boxes": candidates,
         "provider": "ultralytics",
@@ -274,6 +369,8 @@ def infer_with_frozen_yolo(request: dict[str, Any], image: Mapping[str, Any]) ->
         "hard_sample_priority": signals["review_priority"],
         "ground_truth_compared": bool(signals["ground_truth_compared"]),
         "gt_comparison": signals.get("gt_comparison"),
+        "gt_comparison_scope": signals.get("gt_comparison_scope"),
+        "inference_parameters": inference_parameters,
         "root_cause_confirmed": False,
     }
 

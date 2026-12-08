@@ -389,7 +389,8 @@ def run_ai_annotation(
                     "raw_response_hash", "request_id", "latency_ms", "provider", "model", "diagnostics",
                     "manual_review_required", "review_conflicts",
                     "hard_sample_signals", "hard_sample_priority", "ground_truth_compared",
-                    "gt_comparison", "root_cause_confirmed",
+                    "gt_comparison", "gt_comparison_scope", "inference_parameters",
+                    "root_cause_confirmed",
                 ) if generated.get(key) is not None and generated.get(key) != ""},
             }
             if prior_errors:
