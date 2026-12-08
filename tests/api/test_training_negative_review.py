@@ -300,7 +300,11 @@ def test_algorithm_pool_review_to_real_yolo_background(client, tmp_path, join_mo
  assert review.status_code==200,review.text
  assert review.json()['succeeded']==[iid]
  listing=client.get(pool,params={'algorithm_id':algorithm['id'],'target_label':'fire'}).json()
- assert listing['items'][0]['negative_pool']['qualification']=='confirmed_for_requested_scope'
+ assert listing['scope_kind']=='project'
+ # Pool management no longer carries an algorithm qualification: the formal
+ # negative evidence is the task-scope receipt below plus the unchanged GT.
+ assert listing['items'][0]['negative_pool']['has_target_boxes'] is False
+ assert listing['items'][0]['negative_pool']['annotation_state']=='confirmed_empty'
  formal=platform_app.read_annotation(pid,iid)
  material=platform_app.material_store(pid).get(iid)
  row={**material,**formal,'id':iid,'annotation_source_content_sha256':formal.get('source_content_sha256','')}

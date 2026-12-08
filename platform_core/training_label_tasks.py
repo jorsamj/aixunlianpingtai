@@ -1413,6 +1413,8 @@ def confirmed_negative_ids(
     annotations: Any,
     image_ids: Sequence[str],
     contract: Mapping[str, Any],
+    *,
+    require_zero_boxes: bool = False,
 ) -> set[str]:
     """Return the ids whose formal GT is a confirmed negative for this task.
 
@@ -1422,6 +1424,11 @@ def confirmed_negative_ids(
     material cannot stand in as a formal negative sample. A legal zero-target
     confirmation is honoured through ``training_material_role`` exactly as the
     picker does, including task-level confirmation receipts for this contract.
+
+    ``require_zero_boxes`` adds the public-pool contract: a pool member may not
+    keep *any* current formal target box, even for a label outside this task's
+    scope. Legacy pool rows that were never transferred stay excluded until the
+    explicit transfer clears their current GT.
     """
     ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or "").strip()]
     if ids:
@@ -1447,6 +1454,8 @@ def confirmed_negative_ids(
                          "annotation_hash": str(annotation.get("content_digest") or ""),
                          "annotation_source_content_sha256": str(annotation.get("source_content_sha256") or "")}
             if training_material_role(candidate, contract)["role"] == "confirmed_negative":
+                if require_zero_boxes and candidate["boxes"]:
+                    continue
                 confirmed.add(str(row["id"]))
     return confirmed
 

@@ -325,11 +325,16 @@ def _confirmed_negative_ids(repository, annotations, image_ids, contract):
     """Return the ids whose formal GT is a confirmed negative for this task.
 
     The qualification truth lives in the label-contract owner so creation,
-    freeze and prepare consume exactly the same answer as the picker.
+    freeze and prepare consume exactly the same answer as the picker. Public-pool
+    sources additionally require zero current target boxes: a legacy member that
+    still carries formal GT is a visible conflict, never a legal background
+    sample.
     """
     from .training_label_tasks import confirmed_negative_ids
 
-    return confirmed_negative_ids(repository, annotations, image_ids, contract)
+    return confirmed_negative_ids(
+        repository, annotations, image_ids, contract, require_zero_boxes=True,
+    )
 
 
 def _pool_member_ids(repository, image_ids, *, algorithm_id, scope):
@@ -415,17 +420,17 @@ def _public_usage_fact(fact, algorithm_id=""):
 def _negative_pool_scope(body):
     """Normalize the negative-pool selection source for this request.
 
-    ``negative_pool_scope`` is the explicit source contract: ``project`` is the
-    shared project pool (never another algorithm's dedicated negatives) and
-    ``algorithm`` is the current algorithm's own pool. The legacy
-    ``negative_pool_only`` entry keeps its algorithm-pool meaning.
+    ``project`` is the single public background pool. ``algorithm`` remains a
+    read-only compatibility scope for already frozen references; new selections
+    default to the public pool even when a legacy client only sends
+    ``negative_pool_only`` / category filters.
     """
     scope = str((body or {}).get('negative_pool_scope') or '').strip()
     if scope and scope not in {'project', 'algorithm'}:
-        raise ValueError('负样本池来源无效，只能是项目公共池或当前算法专属池')
+        raise ValueError('负样本池来源无效，只能是项目公共池或历史算法池')
     if not scope and ((body or {}).get('negative_pool_only') is True
                       or (body or {}).get('negative_category_ids')):
-        scope = 'algorithm'
+        scope = 'project'
     return scope
 
 
@@ -438,7 +443,7 @@ def _pool_filters(repository, filters):
     if scope or body.get('negative_pool_only') or categories:
         from .negative_pool import NegativePool, open_negative_pool
         if not scope:
-            scope='algorithm'
+            scope='project'
         body['negative_pool_only']=True
         body['negative_pool_scope']=scope
         if repository.__class__.__name__ == "PostgresMaterialRepository":
@@ -526,6 +531,12 @@ def _picker_filter_sql(filters=None):
             if pool['category_ids']:
                 clauses.append('EXISTS (SELECT 1 FROM negative_pool_links nl WHERE nl.material_id=m.id AND nl.category_id IN (SELECT value FROM json_each(?)))')
                 params.append(json.dumps(pool['category_ids']))
+            if pool.get('scope') == 'project':
+                # Legacy pool members that still keep current formal GT are
+                # conflicts: management shows them, training selection never
+                # treats them as background.
+                clauses.append("COALESCE(json_extract(m.payload_json,'$.annotation_state'),'') <> 'annotated'")
+                clauses.append("COALESCE(json_array_length(json_extract(m.payload_json,'$.labels')),0)=0")
             if pool.get('scope_unavailable'):
                 clauses.append('0')
             elif pool.get('scope_clause'):

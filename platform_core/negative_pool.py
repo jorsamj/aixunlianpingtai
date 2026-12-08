@@ -28,6 +28,22 @@ class MemberOperationScopeError(ValueError):
     """Receipt does not belong to the requested membership scope."""
 
 
+class NegativePoolAnnotationConflict(ValueError):
+    """Materials still keep current formal target boxes in this transfer.
+
+    The public pool is a background source: a member's current GT must be
+    cleared. Clearing needs the caller's explicit confirmation, so the default
+    answer is a conflict the API maps to 409 instead of silently deleting GT.
+    """
+
+    def __init__(self, material_ids):
+        self.material_ids = [str(value) for value in material_ids]
+        self.count = len(self.material_ids)
+        super().__init__(
+            f"{self.count} 张素材仍具有当前正式目标标注；转入负样本池需要明确确认"
+        )
+
+
 _DDL = (
     "CREATE TABLE IF NOT EXISTS negative_pool_members (material_id TEXT PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE, joined_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS ix_negative_pool_joined ON negative_pool_members(joined_at,material_id)",
@@ -266,8 +282,10 @@ class NegativePool:
     def scoped_member_ids(self, image_ids, *, algorithm_id="", scope="algorithm"):
         """Requested identities that belong to one declared negative-pool source.
 
-        ``project`` keeps every project member except materials another algorithm
-        already claimed; ``algorithm`` keeps only this algorithm's own members.
+        ``project`` is the single public pool: every project member qualifies,
+        including materials that a historical algorithm association once
+        pointed at. ``algorithm`` keeps the legacy per-algorithm membership for
+        already frozen references only; new product entrances never create it.
         """
         ids=self._ids(image_ids)
         if not ids:
@@ -279,14 +297,11 @@ class NegativePool:
                 return set()
             clause=' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
             values=[]
-            has_algorithms=db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
             if scope=='algorithm':
+                has_algorithms=db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
                 if not has_algorithms:
                     return set()
                 clause += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
-                values.append(str(algorithm_id or '').strip())
-            elif has_algorithms:
-                clause += ' AND NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id<>?)'
                 values.append(str(algorithm_id or '').strip())
             rows=db.execute('SELECT m.id FROM materials m WHERE '+_LIVE+' AND m.id IN (SELECT value FROM json_each(?))'+clause,
                 [json.dumps(ids), *values]).fetchall()
@@ -315,19 +330,18 @@ class NegativePool:
     def project_scope_sql(self, algorithm_id, *, alias='m'):
         """Read-only SQL predicate for the shared project negative pool.
 
-        The public pool may not borrow a negative sample that another algorithm
-        has already claimed as its own. The current algorithm's dedicated
-        members stay eligible, so the two sources can overlap without ever
-        leaking a foreign algorithm's negatives.
+        The pool is project-wide. A historical ``negative_pool_algorithm_members``
+        row is legacy provenance, not an exclusive claim, so it never removes a
+        material from the public candidate set. ``algorithm_id`` stays in the
+        signature for existing callers and frozen references.
         """
         alias = str(alias or 'm')
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', alias):
             raise ValueError('invalid SQL alias')
         with closing(self.materials._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
-                return True, '', []
-        return True, ('NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am '
-                      f'WHERE am.material_id={alias}.id AND am.algorithm_id<>?)'), [str(algorithm_id or '').strip()]
+            if not self._exists(db):
+                return False, '', []
+        return True, '', []
 
     def categories(self, query=''):
         with closing(self.materials._connect()) as db:
@@ -383,10 +397,14 @@ class NegativePool:
                 raise MemberOperationScopeError('member operation receipt not found')
             return result
 
-    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None):
-        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool:
-            raise ValueError('report_counts/require_empty_gt must be boolean')
+    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None, clear_annotations=False):
+        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool or type(clear_annotations) is not bool:
+            raise ValueError('report_counts/require_empty_gt/clear_annotations must be boolean')
+        if require_empty_gt and clear_annotations:
+            raise ValueError('require_empty_gt and clear_annotations are mutually exclusive')
         ids, categories = self._ids(image_ids), self._ids(category_ids)
+        if clear_annotations and (action != 'add' or categories_only or len(ids) > 200):
+            raise ValueError('clear_annotations supports only member add with at most 200 images')
         if operation_kind and (expected_revision is None or operation_id is None):
             raise ValueError('scoped member operations require a revision and operation ID')
         receipt = None
@@ -434,11 +452,20 @@ class NegativePool:
                     self._emit_members(db, ids)
                     return {'affected':removed, 'already_absent':len(ids)-removed, 'algorithm_id':str(algorithm_id), **({'removed':removed} if report_counts else {})}
                 if action == 'remove':
-                    if db.execute('SELECT 1 FROM negative_pool_algorithm_members am JOIN pool_requested r ON r.id=am.material_id LIMIT 1').fetchone():
-                        raise ValueError('历史算法关联仍存在，无法移出公共池。可调整分类，历史记录已保留。')
+                    # Legacy per-algorithm links are management provenance, not
+                    # training history: they no longer block the project owner
+                    # from taking a material out of the public pool. Drop them in
+                    # this same transaction so the FK cascade cannot hide the
+                    # change, and report the count for the receipt.
+                    has_algorithms = db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
+                    algorithm_links = (db.execute('DELETE FROM negative_pool_algorithm_members WHERE material_id IN (SELECT id FROM pool_requested)').rowcount
+                                       if has_algorithms else 0)
                     removed = db.execute('DELETE FROM negative_pool_members WHERE material_id IN (SELECT id FROM pool_requested)').rowcount
                     self._emit_members(db, ids)
-                    return {'affected':len(ids), **({'removed':removed, 'already_absent':len(ids)-removed} if report_counts else {})}
+                    counts = {'removed':removed, 'already_absent':len(ids)-removed}
+                    if algorithm_links:
+                        counts['removed_algorithm_links'] = algorithm_links
+                    return {'affected':len(ids), **(counts if report_counts else {})}
                 if report_counts:
                     if algorithm_id:
                         existing = db.execute('SELECT COUNT(*) FROM negative_pool_algorithm_members am JOIN pool_requested r ON r.id=am.material_id WHERE am.algorithm_id=?', (str(algorithm_id),)).fetchone()[0]
@@ -475,18 +502,84 @@ class NegativePool:
                 if conflicts:
                     raise ValueError('素材 ' + '、'.join(conflicts[:10]) + ' 存在正式GT目标框；本批未更改，请先处理冲突')
                 return self._mutate(write)
+        if action == 'add' and not categories_only and not algorithm_id:
+            return self._add_with_annotation_transfer(
+                ids, write, receipt=receipt, clear_annotations=clear_annotations,
+            )
         return self._mutate(write, member_receipt=receipt) if receipt else self._mutate(write)
+
+    @staticmethod
+    def _keeps_current_target(record):
+        return bool((record or {}).get('boxes')) or str((record or {}).get('annotation_state') or '') == 'annotated'
+
+    def _add_with_annotation_transfer(self, ids, write, *, receipt, clear_annotations):
+        """Public-pool add under the "no current target GT" contract.
+
+        The pool is a background source, so a member may not keep current formal
+        target boxes. When the caller explicitly confirms the transfer, this
+        method writes a new ``confirmed_empty`` revision with no scope: the
+        current projection stops carrying labels, the previous revision stays in
+        the append-only annotation change log, and the prior version/digest is
+        echoed in the operation receipt. It never widens the negative review
+        scope, so training still needs its own explicit task confirmation.
+
+        Membership commits first. A failed clear therefore leaves a visible
+        membership/label conflict that fails closed for training and can simply
+        be retried, instead of losing annotations without a trace.
+        """
+        from .annotation_repository import AnnotationRepository
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            annotations = AnnotationRepository(self.materials.project_path)
+            records = annotations.get_many(ids)
+            conflicts = [image_id for image_id in ids
+                         if self._keeps_current_target(records.get(image_id))]
+            if conflicts and not clear_annotations:
+                raise NegativePoolAnnotationConflict(conflicts)
+            result = self._mutate(write, member_receipt=receipt) if receipt else self._mutate(write)
+            if not conflicts:
+                return result
+            cleared = []
+            rows = []
+            try:
+                for image_id in conflicts:
+                    record = records.get(image_id) or {}
+                    cleared.append({
+                        'image_id': str(image_id),
+                        'version': int(record.get('version') or 0),
+                        'content_digest': str(record.get('content_digest') or ''),
+                        'boxes': len(record.get('boxes') or []),
+                    })
+                    rows.append({
+                        'image_id': image_id,
+                        'boxes': [],
+                        'annotation_state': 'confirmed_empty',
+                        'annotation_scope': [],
+                        'expected_version': int(record.get('version') or 0),
+                    })
+                persisted = annotations.upsert_many(rows, return_rows=True)
+                versions = {str(row['image_id']): int(row['version']) for row in persisted}
+            except Exception as error:
+                raise ValueError(
+                    'TRANSFER_PARTIAL: 素材已加入负样本池，但当前标注清理失败。原标注未被删除，'
+                    '该素材在训练中按冲突处理，请重试转入以完成收口'
+                ) from error
+            result['cleared_annotations'] = len(cleared)
+            result['annotation_transfer'] = cleared
+            result['annotation_versions'] = versions
+            return result
 
     def set_positive_upload_intent(self, image_ids, label_codes):
         """Record labels the uploader plans to annotate, never formal GT.
 
+        Empty codes are a legal ordinary-material confirmation: the uploader did
+        not preselect a target, so no intent is persisted and no GT is written.
         This is intentionally separate from material.labels, label_counts and
         AnnotationRepository. A detector needs real boxes before these images
         can count as positive training evidence.
         """
         ids, codes = self._ids(image_ids), self._ids(label_codes)
-        if not ids or not codes:
-            raise ValueError('positive upload requires images and target labels')
+        if not ids:
+            raise ValueError('positive upload requires images')
 
         def write(db):
             records = []
@@ -495,7 +588,10 @@ class NegativePool:
                 if row is None:
                     raise ValueError('material missing or being deleted; no upload intent changed')
                 record = self.materials._row_payload(row)
-                record['upload_intended_label_codes'] = list(codes)
+                if codes:
+                    record['upload_intended_label_codes'] = list(codes)
+                else:
+                    record.pop('upload_intended_label_codes', None)
                 records.append(record)
             for record in records:
                 self.materials._write_row(db, record)
@@ -541,11 +637,6 @@ class NegativePool:
         with closing(self.materials._connect()) as db:
             if not self._exists(db):
                 return {'items':[], 'total':0, 'page':page,'page_size':page_size}
-            if algorithm_id:
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
-                    return {'items':[], 'total':0, 'page':page,'page_size':page_size}
-                base += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
-                params.append(str(algorithm_id))
             db.execute('BEGIN')
             total = db.execute('SELECT COUNT(*)'+base,params).fetchone()[0]
             if ids_only:

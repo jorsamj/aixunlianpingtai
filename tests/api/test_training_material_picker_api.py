@@ -245,22 +245,20 @@ def test_negative_pool_filter_parity_and_role_cache_revision(tmp_path, monkeypat
     _,repository=_client(tmp_path)
     pool=NegativePool(repository)
     a=pool.category(name='手机')['id']; b=pool.category(name='反光')['id']
-    pool.members(['m0000','m0001'],category_ids=[a])
-    pool.members(['m0002'],category_ids=[b])
-    assert pool.candidate_ids([a])==['m0000','m0001']
-    monkeypatch.setattr(NegativePool, 'candidate_ids', lambda *a, **k: (_ for _ in ()).throw(AssertionError('page must not expand the entire pool')))
     pool.members(['m0000','m0001'],category_ids=[a],algorithm_id='a')
     pool.members(['m0002'],category_ids=[b],algorithm_id='a')
+    assert pool.candidate_ids([a],algorithm_id='a')==['m0000','m0001']
+    monkeypatch.setattr(NegativePool, 'candidate_ids', lambda *a, **k: (_ for _ in ()).throw(AssertionError('page must not expand the entire pool')))
     revision=pool.revision()
     app=FastAPI()
     app.include_router(training_material_picker_router(lambda p:{'id':p},repository.project_path.parents[1],algorithm_provider=lambda *a:{'id':'a'}))
     with TestClient(app) as client:
         endpoint='/api/v62/projects/p1/training-materials'
-        query={'negative_pool_only':True,'negative_category_id':a,'history_policy':'include_history'}
+        query={'negative_pool_only':True,'negative_pool_scope':'algorithm','negative_category_id':a,'history_policy':'include_history'}
         page=client.get(endpoint,params=query)
         assert page.status_code==200,page.text
         assert {r['id'] for r in page.json()['items']}=={'m0000','m0001'}
-        body={'negative_pool_only':True,'negative_category_ids':[a],'history_policy':'include_history','algorithm_asset_id':'a'}
+        body={'negative_pool_only':True,'negative_pool_scope':'algorithm','negative_category_ids':[a],'history_policy':'include_history','algorithm_asset_id':'a'}
         roles=client.post(endpoint+'/role-page',json=body)
         assert roles.status_code==200,roles.text
         assert roles.json()['sample_role_counts']['positive']==1
@@ -454,12 +452,12 @@ def test_gt_page_rejects_stale_negative_pool_filter_snapshot(tmp_path, monkeypat
     annotations = AnnotationRepository(repository.project_path)
     pool = NegativePool(repository)
     category = pool.category(name="安全教育")['id']
-    pool.members(["m0000"], category_ids=[category])
+    pool.members(["m0000"], category_ids=[category], algorithm_id="a")
     original_pool_filters = picker_module._pool_filters
 
     def changed_after_selection(*args, **kwargs):
         selected = original_pool_filters(*args, **kwargs)
-        pool.members(["m0002"], category_ids=[category])
+        pool.members(["m0002"], category_ids=[category], algorithm_id="a")
         return selected
 
     monkeypatch.setattr(picker_module, "_pool_filters", changed_after_selection)
@@ -477,12 +475,12 @@ def test_role_page_rejects_stale_negative_pool_filter_snapshot(tmp_path, monkeyp
     annotations = AnnotationRepository(repository.project_path)
     pool = NegativePool(repository)
     category = pool.category(name="行为风险")['id']
-    pool.members(["m0000"], category_ids=[category])
+    pool.members(["m0000"], category_ids=[category], algorithm_id="a")
     original_pool_filters = picker_module._pool_filters
 
     def changed_after_selection(*args, **kwargs):
         selected = original_pool_filters(*args, **kwargs)
-        pool.members(["m0002"], category_ids=[category])
+        pool.members(["m0002"], category_ids=[category], algorithm_id="a")
         return selected
 
     monkeypatch.setattr(picker_module, "_pool_filters", changed_after_selection)

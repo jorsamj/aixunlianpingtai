@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
 from .material_repository import material_from_postgres
-from .negative_pool import MemberOperationConflict
+from .negative_pool import MemberOperationConflict, NegativePoolAnnotationConflict
 
 SCHEMA = "w3_material_gt"
 STORE = "negative_pool"
@@ -190,7 +190,11 @@ class PostgresNegativePool:
             return [str(row["id"]) for row in cursor.fetchall()]
 
     def scoped_member_ids(self, image_ids, *, algorithm_id: str = "", scope: str = "algorithm") -> set[str]:
-        """Requested identities that belong to one declared negative-pool source."""
+        """Requested identities that belong to one declared negative-pool source.
+
+        ``project`` is the single public pool and ignores historical algorithm
+        associations; ``algorithm`` keeps legacy frozen-reference semantics.
+        """
         ids = self._ids(image_ids)
         if not ids:
             return set()
@@ -208,12 +212,6 @@ class PostgresNegativePool:
                 clauses.append(
                     f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
                     "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id=%s)"
-                )
-                params.append(str(algorithm_id or "").strip())
-            else:
-                clauses.append(
-                    f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
-                    "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id <> %s)"
                 )
                 params.append(str(algorithm_id or "").strip())
             cursor.execute(
@@ -257,13 +255,17 @@ class PostgresNegativePool:
         self, image_ids, *, action="add", category_ids=(), categories_only=False,
         algorithm_id="", report_counts=False, require_empty_gt=False,
         expected_revision=None, operation_id=None, project_id=None,
-        operation_kind=None, zip_folder=None,
+        operation_kind=None, zip_folder=None, clear_annotations=False,
     ):
         if zip_folder:
             raise NegativePoolPostgresUnsupported("PostgreSQL negative pool does not implement ZIP association yet")
-        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool:
-            raise ValueError("report_counts/require_empty_gt must be boolean")
+        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool or type(clear_annotations) is not bool:
+            raise ValueError("report_counts/require_empty_gt/clear_annotations must be boolean")
+        if require_empty_gt and clear_annotations:
+            raise ValueError("require_empty_gt and clear_annotations are mutually exclusive")
         ids, categories = self._ids(image_ids), self._ids(category_ids)
+        if clear_annotations and (action != "add" or categories_only or algorithm_id or len(ids) > 200):
+            raise ValueError("clear_annotations supports only public member add with at most 200 images")
         if operation_kind and (expected_revision is None or operation_id is None):
             raise ValueError("scoped member operations require a revision and operation ID")
         receipt = None
@@ -291,13 +293,23 @@ class PostgresNegativePool:
         if require_empty_gt:
             if action != "add" or categories_only or len(ids) > 200:
                 raise ValueError("require_empty_gt supports only member add with at most 200 images")
+        annotations = None
+        conflicts: list[str] = []
+        if require_empty_gt or (action == "add" and not categories_only and not algorithm_id):
             from .annotation_postgres_repository import PostgresAnnotationRepository
 
             annotations = PostgresAnnotationRepository(self.materials.project_path, self.dsn, project_id=self.project_id)
             records = annotations.get_many(ids)
-            conflicts = [identity for identity in ids if (records.get(identity) or {}).get("boxes")]
-            if conflicts:
-                raise ValueError("素材 " + "、".join(conflicts[:10]) + " 存在正式GT目标框；本批未更改，请先处理冲突")
+            if require_empty_gt:
+                present = [identity for identity in ids if (records.get(identity) or {}).get("boxes")]
+                if present:
+                    raise ValueError("素材 " + "、".join(present[:10]) + " 存在正式GT目标框；本批未更改，请先处理冲突")
+            else:
+                conflicts = [identity for identity in ids
+                             if (records.get(identity) or {}).get("boxes")
+                             or str((records.get(identity) or {}).get("annotation_state") or "") == "annotated"]
+                if conflicts and not clear_annotations:
+                    raise NegativePoolAnnotationConflict(conflicts)
         with closing(self._connect()) as connection, connection.cursor() as cursor:
             if receipt:
                 prior = self._prior_operation(cursor, receipt["operation_id"])
@@ -349,19 +361,25 @@ class PostgresNegativePool:
                     result = {"affected": removed, "already_absent": len(ids) - removed,
                               "algorithm_id": str(algorithm_id), **({"removed": removed} if report_counts else {})}
                 elif action == "remove":
+                    # Legacy algorithm links are provenance, not training history:
+                    # they no longer block the project owner from removing a
+                    # public-pool member. Delete them explicitly and report the
+                    # count instead of relying on an FK cascade.
                     cursor.execute(
-                        f"SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member "
-                        "WHERE project_id=%s AND material_id = ANY(%s) LIMIT 1",
+                        f"DELETE FROM {SCHEMA}.negative_pool_algorithm_member "
+                        "WHERE project_id=%s AND material_id = ANY(%s)",
                         (self.project_id, ids),
                     )
-                    if cursor.fetchone() is not None:
-                        raise ValueError("历史算法关联仍存在，无法移出公共池。可调整分类，历史记录已保留。")
+                    algorithm_links = int(cursor.rowcount or 0)
                     cursor.execute(
                         f"DELETE FROM {SCHEMA}.negative_pool_member WHERE project_id=%s AND material_id = ANY(%s)",
                         (self.project_id, ids),
                     )
                     removed = int(cursor.rowcount or 0)
-                    result = {"affected": len(ids), **({"removed": removed, "already_absent": len(ids) - removed} if report_counts else {})}
+                    counts = {"removed": removed, "already_absent": len(ids) - removed}
+                    if algorithm_links:
+                        counts["removed_algorithm_links"] = algorithm_links
+                    result = {"affected": len(ids), **(counts if report_counts else {})}
                 else:
                     existing = 0
                     if report_counts:
@@ -429,6 +447,30 @@ class PostgresNegativePool:
                      json.dumps(result, ensure_ascii=False, sort_keys=True), datetime.now(timezone.utc).isoformat()),
                 )
             connection.commit()
+        if conflicts:
+            cleared = [{
+                "image_id": str(identity),
+                "version": int((records.get(identity) or {}).get("version") or 0),
+                "content_digest": str((records.get(identity) or {}).get("content_digest") or ""),
+                "boxes": len((records.get(identity) or {}).get("boxes") or []),
+            } for identity in conflicts]
+            try:
+                persisted = annotations.upsert_many([{
+                    "image_id": identity,
+                    "boxes": [],
+                    "annotation_state": "confirmed_empty",
+                    "annotation_scope": [],
+                    "expected_version": item["version"],
+                } for identity, item in zip(conflicts, cleared)], return_rows=True)
+                versions = {str(row["image_id"]): int(row["version"]) for row in persisted}
+            except Exception as error:
+                raise ValueError(
+                    "TRANSFER_PARTIAL: 素材已加入负样本池，但当前标注清理失败。原标注未被删除，"
+                    "该素材在训练中按冲突处理，请重试转入以完成收口"
+                ) from error
+            result["cleared_annotations"] = len(cleared)
+            result["annotation_transfer"] = cleared
+            result["annotation_versions"] = versions
         return result
 
     def restore_members(self, snapshots, *, expected_revision, operation_id):

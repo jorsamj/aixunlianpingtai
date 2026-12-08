@@ -7320,6 +7320,7 @@ def _training_negative_qualified_ids(project_id: str, algorithm_id: str,
     materials = MaterialRepository(path)
     return sorted(confirmed_negative_ids(
         materials, open_annotation_repository(path), ids, contract,
+        require_zero_boxes=True,
     ))
 
 
