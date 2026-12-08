@@ -118,7 +118,137 @@ def test_absent_task_without_formal_evidence_is_not_created(client, seeded_proje
     )
     assert repeated.status_code == 200
     assert repeated.json()["state"] == "deleted"
-    delayed = client.post(f"/api/v12/projects/{project_id}/train/start", json={"task_id": task_id})
-    assert delayed.status_code != 202
+    delayed = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        "task_id": task_id, "split_mode": "independent_test_set",
+        "algorithm_asset_id": algorithm_id, "train_image_ids": ["a", "b"], "test_image_ids": [],
+    })
+    assert delayed.status_code == 409
+    assert "TASK_ID_RETIRED" in delayed.text
     import app as platform
     assert platform.shared_task_repository().get(task_id) is None
+
+
+def _reserve_training_admission(project_id, algorithm_id, task_id):
+    import app as platform
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    retirement, scope = open_retirement_mutation_store(platform.algorithms_file(project_id))
+    return retirement.reserve(
+        **scope, algorithm_id=algorithm_id, writer="training",
+        kind="training_admission", owner=f"training-create:{task_id}",
+        steps=["task"], ttl_seconds=300,
+    )
+
+
+def test_release_created_rejects_cross_algorithm_and_project(client, seeded_project):
+    project_id, _ = seeded_project
+    algorithm_id = _algorithm(client, project_id, "release-created-owner")
+    other_algorithm = _algorithm(client, project_id, "release-created-other")
+    task_id, _prepare_id, _repository = _task_fixture(client, project_id, algorithm_id, suffix="release-created")
+    response = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": other_algorithm},
+    )
+    assert response.status_code == 404
+    other_project = client.post("/api/projects", json={"name": "release-created-project", "labels": []}).json()
+    response = client.post(
+        f"/api/v62/projects/{other_project['id']}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert response.status_code == 404
+
+
+def test_release_cannot_bypass_active_prepare_or_unresolved_admission(client, seeded_project):
+    project_id, _ = seeded_project
+    algorithm_id = _algorithm(client, project_id, "release-active-prepare")
+    task_id, prepare_id, repository = _task_fixture(client, project_id, algorithm_id, suffix="release-active")
+    _delete_parent(repository, project_id, task_id, prepare_id, finish_prepare=False)
+    response = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "in_progress"
+    assert body["can_clear_pending"] is False
+    assert repository.is_deleted(task_id, project_id=project_id) is True
+
+    tombstone_id, tombstone_prepare, tombstone_repo = _task_fixture(
+        client, project_id, algorithm_id, suffix="release-tombstone-admission",
+    )
+    _delete_parent(tombstone_repo, project_id, tombstone_id, tombstone_prepare)
+    _reserve_training_admission(project_id, algorithm_id, tombstone_id)
+    response = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{tombstone_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert response.status_code == 200
+    assert response.json()["state"] == "in_progress"
+    assert response.json()["can_clear_pending"] is False
+
+    pending_id = "train_" + uuid.uuid4().hex[:24]
+    _reserve_training_admission(project_id, algorithm_id, pending_id)
+    response = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{pending_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "in_progress"
+    assert body["can_clear_pending"] is False
+    assert repository.is_deleted(pending_id, project_id=project_id) is False
+
+
+def test_released_identity_is_recoverable_after_lost_response(client, seeded_project):
+    project_id, _ = seeded_project
+    algorithm_id = _algorithm(client, project_id, "release-lost-response")
+    task_id = "train_" + uuid.uuid4().hex[:24]
+    released = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert released.status_code == 200
+    assert released.json()["state"] == "released"
+    recovered = _recover(client, project_id, task_id, algorithm_id)
+    assert recovered.status_code == 200
+    body = recovered.json()
+    assert body["state"] == "deleted"
+    assert body["can_clear_pending"] is True
+    assert body["retirement_reason"] == "UNCREATED_IDENTITY_RELEASED"
+    other_algorithm = _algorithm(client, project_id, "release-lost-response-other")
+    assert _recover(client, project_id, task_id, other_algorithm).status_code == 404
+    denied = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": other_algorithm},
+    )
+    assert denied.status_code == 404
+    repeated = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["state"] == "deleted"
+
+
+def test_release_waits_for_creation_lock_and_never_clears_in_flight_post(client, seeded_project):
+    import app as platform
+    from filelock import FileLock
+
+    project_id, _ = seeded_project
+    algorithm_id = _algorithm(client, project_id, "release-lock-owner")
+    task_id = "train_" + uuid.uuid4().hex[:24]
+    locks_dir = Path(platform.DATA_DIR) / "task_runtime" / "training_create_locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(locks_dir / f"{task_id}.lock"))
+    lock.acquire()
+    try:
+        response = client.post(
+            f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+            params={"algorithm_id": algorithm_id},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["state"] == "in_progress"
+        assert body["can_clear_pending"] is False
+        assert platform.shared_task_repository().is_deleted(task_id, project_id=project_id) is False
+    finally:
+        lock.release()

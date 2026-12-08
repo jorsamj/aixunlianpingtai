@@ -1,4 +1,5 @@
 """Read-only v62 task HTTP boundary; execution and persistence retain their owners."""
+import json
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -7,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from filelock import FileLock, Timeout
 from platform_core.task_runtime import TaskKind, TaskStatus, WorkerInstanceService, task_to_public
 from platform_core.task_runtime.repository import TERMINAL_STATUSES
-from ..algorithm_repository import open_algorithm_repository
+from ..algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
 
 
 def create_task_query_router(
@@ -116,21 +117,36 @@ def create_task_query_router(
         return task_to_public(_runtime_task_for_project(project_id, task_id), repository)
 
 
-    @router.get("/api/v62/projects/{project_id}/training-create-recovery/{task_id}")
-    def training_create_recovery(
-        project_id: str, task_id: str, algorithm_id: str = Query(..., min_length=1, max_length=160),
-    ):
-        """Resolve the formal outcome of one client-side training-create receipt.
+    def _training_create_retirement_marker(tombstone):
+        raw = tombstone.get("task_json") if isinstance(tombstone, dict) else None
+        if not raw:
+            return {}
+        try:
+            value = json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        marker = value.get("training_create_retirement")
+        return marker if isinstance(marker, dict) else {}
 
-        A plain task-detail 404 is not proof that creation never happened. This
-        consults the task, its tombstone, its TRAINING_PREPARE child and the
-        formal training-admission reservation owner before allowing release.
+    def _training_create_admission_rows(project_id, algorithm_id, task_id):
+        try:
+            retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
+            rows = [row for row in retirement.reservation_list(
+                **scope, algorithm_id=algorithm_id, unresolved_only=True,
+            ) if row.get("owner") == f"training-create:{task_id}"]
+            return rows, ""
+        except Exception as error:
+            return [], str(error)
+
+    def _training_create_recovery_identity(project_id, task_id, algorithm_id):
+        """Single formal owner for GET recovery and POST release.
+
+        Every branch verifies project, algorithm, task kind and the prepare/
+        admission owners. Release consumes this answer and may not bypass a
+        protected state.
         """
-        get_project(project_id)
-        task_id = str(task_id or "").strip()
-        algorithm_id = str(algorithm_id or "").strip()
-        if not re.fullmatch(r"train_[A-Za-z0-9]+", task_id):
-            raise HTTPException(404, detail="训练创建回执不存在")
         repository = shared_task_repository()
         artifacts = shared_task_artifacts()
         task = repository.get(task_id)
@@ -138,17 +154,17 @@ def create_task_query_router(
         child = repository.get(f"trainprep_{task_id}")
         prepare_status = str(child.status.value if child is not None else "")
         prepare_terminal = child is None or child.status in TERMINAL_STATUSES
+        if child is not None and (
+            child.project_id != project_id or child.kind is not TaskKind.TRAINING_PREPARE
+        ):
+            raise HTTPException(404, detail="训练创建回执不存在")
 
         if task is not None:
             if task.project_id != project_id or task.kind is not TaskKind.TRAINING:
                 raise HTTPException(404, detail="训练创建回执不存在")
-            payload_loaded = True
             try:
                 payload = artifacts.read_json(task_id, task.payload_ref, default={}) or {}
             except Exception:
-                payload_loaded = False
-                payload = {}
-            if not payload_loaded:
                 return {
                     "ok": True, "project_id": project_id, "task_id": task_id,
                     "algorithm_id": algorithm_id, "state": "unknown",
@@ -167,26 +183,26 @@ def create_task_query_router(
             }
 
         if tombstone is not None:
-            if str(tombstone.get("project_id") or "") != project_id or str(tombstone.get("kind") or "") != TaskKind.TRAINING.value:
+            if (str(tombstone.get("project_id") or "") != project_id
+                    or str(tombstone.get("kind") or "") != TaskKind.TRAINING.value):
                 raise HTTPException(404, detail="训练创建回执不存在")
+            payload = {}
             payload_ref = str(tombstone.get("payload_ref") or "")
-            try:
-                payload = artifacts.read_json(task_id, payload_ref, default={}) if payload_ref else {}
-            except Exception:
-                payload = {}
-            if str((payload or {}).get("algorithm_asset_id") or "") != algorithm_id:
+            if payload_ref:
+                try:
+                    payload = artifacts.read_json(task_id, payload_ref, default={}) or {}
+                except Exception:
+                    payload = {}
+            payload_algorithm = str((payload or {}).get("algorithm_asset_id") or "")
+            marker = _training_create_retirement_marker(tombstone)
+            marker_algorithm = str(marker.get("algorithm_asset_id") or "")
+            identity_algorithm = payload_algorithm or marker_algorithm
+            if not identity_algorithm or identity_algorithm != algorithm_id:
                 raise HTTPException(404, detail="训练创建回执不存在")
-            active_admission = False
-            admission_error = ""
-            try:
-                from platform_core.algorithm_repository import open_retirement_mutation_store
-                retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
-                rows = [row for row in retirement.reservation_list(
-                    **scope, algorithm_id=algorithm_id, unresolved_only=True,
-                ) if row.get("owner") == f"training-create:{task_id}"]
-                active_admission = bool(rows)
-            except Exception as error:
-                admission_error = str(error)
+            if child is not None and (
+                child.project_id != project_id or child.kind is not TaskKind.TRAINING_PREPARE
+            ):
+                raise HTTPException(404, detail="训练创建回执不存在")
             if not prepare_terminal:
                 return {
                     "ok": True, "project_id": project_id, "task_id": task_id,
@@ -195,58 +211,49 @@ def create_task_query_router(
                     "message": "原训练任务已删除，但 TRAINING_PREPARE 子任务仍未完成，不能解除保护",
                     "prepare_status": prepare_status,
                 }
-            if active_admission or admission_error:
+            rows, admission_error = _training_create_admission_rows(project_id, algorithm_id, task_id)
+            if rows or admission_error:
                 return {
                     "ok": True, "project_id": project_id, "task_id": task_id,
-                    "algorithm_id": algorithm_id, "state": "in_progress" if active_admission else "unknown",
+                    "algorithm_id": algorithm_id,
+                    "state": "in_progress" if rows else "unknown",
                     "can_clear_pending": False, "reuse_task_id": False,
                     "message": ("原训练任务已删除，但正式受理预约仍未释放"
-                                if active_admission else "无法核对正式受理预约状态，暂不解除保护"),
+                                if rows else "无法核对正式受理预约状态，暂不解除保护"),
                     "prepare_status": prepare_status,
                 }
+            retirement_reason = str(marker.get("reason") or "TRAINING_TASK_DELETED")
             return {
                 "ok": True, "project_id": project_id, "task_id": task_id,
                 "algorithm_id": algorithm_id, "state": "deleted",
                 "can_clear_pending": True, "reuse_task_id": False,
                 "deleted_at": str(tombstone.get("deleted_at") or ""),
+                "retirement_reason": retirement_reason,
                 "message": "原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID",
                 "prepare_status": prepare_status,
             }
 
-        # No current task and no tombstone: only release when neither the formal
-        # admission owner nor an active prepare child claims this identity.
-        try:
-            from platform_core.algorithm_repository import open_retirement_mutation_store
-            retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
-            rows = [row for row in retirement.reservation_list(
-                **scope, algorithm_id=algorithm_id, unresolved_only=True,
-            ) if row.get("owner") == f"training-create:{task_id}"]
-        except Exception:
-            rows = [{"state": "UNKNOWN"}]
-        if rows:
+        if child is not None and (
+            child.project_id != project_id or child.kind is not TaskKind.TRAINING_PREPARE
+        ):
+            raise HTTPException(404, detail="训练创建回执不存在")
+        rows, admission_error = _training_create_admission_rows(project_id, algorithm_id, task_id)
+        if rows or admission_error:
             return {
                 "ok": True, "project_id": project_id, "task_id": task_id,
-                "algorithm_id": algorithm_id, "state": "in_progress",
-                "can_clear_pending": False, "reuse_task_id": True,
-                "message": "训练创建仍在正式受理中，请稍后再次核验",
+                "algorithm_id": algorithm_id,
+                "state": "in_progress" if rows else "unknown",
+                "can_clear_pending": False, "reuse_task_id": False,
+                "message": ("训练创建仍在正式受理中，请稍后再次核验"
+                            if rows else "无法核对正式受理预约状态，暂不解除保护"),
                 "prepare_status": prepare_status,
             }
-        if child is not None:
-            if child.project_id != project_id or child.kind is not TaskKind.TRAINING_PREPARE:
-                raise HTTPException(404, detail="训练创建回执不存在")
-            if prepare_terminal:
-                return {
-                    "ok": True, "project_id": project_id, "task_id": task_id,
-                    "algorithm_id": algorithm_id, "state": "not_created",
-                    "can_clear_pending": True, "reuse_task_id": True,
-                    "message": "原训练主任务不存在，关联准备任务已结束，可以重新提交",
-                    "prepare_status": prepare_status,
-                }
+        if child is not None and not prepare_terminal:
             return {
                 "ok": True, "project_id": project_id, "task_id": task_id,
                 "algorithm_id": algorithm_id, "state": "in_progress",
-                "can_clear_pending": False, "reuse_task_id": True,
-                "message": "关联准备任务仍在执行，不能确认原创建未成功",
+                "can_clear_pending": False, "reuse_task_id": False,
+                "message": "关联准备任务仍在执行，不能确认原创建未完成",
                 "prepare_status": prepare_status,
             }
         return {
@@ -257,6 +264,18 @@ def create_task_query_router(
             "prepare_status": "",
         }
 
+    @router.get("/api/v62/projects/{project_id}/training-create-recovery/{task_id}")
+    def training_create_recovery(
+        project_id: str, task_id: str, algorithm_id: str = Query(..., min_length=1, max_length=160),
+    ):
+        """Resolve the formal outcome of one client-side training-create receipt."""
+        get_project(project_id)
+        task_id = str(task_id or "").strip()
+        algorithm_id = str(algorithm_id or "").strip()
+        if not re.fullmatch(r"train_[A-Za-z0-9]+", task_id):
+            raise HTTPException(404, detail="训练创建回执不存在")
+        return _training_create_recovery_identity(project_id, task_id, algorithm_id)
+
     @router.post("/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release")
     def release_training_create_identity(
         project_id: str, task_id: str, request: Request,
@@ -264,12 +283,10 @@ def create_task_query_router(
     ):
         """Retire an uncreated planned identity under the same lock as POST.
 
-        A delayed POST may arrive after the client timed out. This acquires the
-        per-task formal creation lock, rechecks every durable owner and writes
-        the tombstone before the browser is allowed to generate a new ID.
+        GET and release share one decision owner. Release can retire only the
+        not_created state; created/deleted/in_progress/unknown answers are
+        returned unchanged, so release cannot bypass a protected state.
         """
-        import re
-
         get_project(project_id)
         if actor_resolver is not None:
             actor_resolver(request, project_id)
@@ -280,65 +297,24 @@ def create_task_query_router(
         project_root = Path(algorithms_file(project_id)).parent
         locks_dir = project_root.parent.parent / "task_runtime" / "training_create_locks"
         locks_dir.mkdir(parents=True, exist_ok=True)
-        repository = shared_task_repository()
-        artifacts = shared_task_artifacts()
         try:
             with FileLock(str(locks_dir / f"{task_id}.lock"), timeout=5):
-                task = repository.get(task_id)
-                if task is not None:
-                    if task.project_id != project_id or task.kind is not TaskKind.TRAINING:
-                        raise HTTPException(404, detail="训练创建回执不存在")
-                    return {
-                        "ok": True, "project_id": project_id, "task_id": task_id,
-                        "algorithm_id": algorithm_id, "state": "created",
-                        "can_clear_pending": True, "reuse_task_id": True,
-                        "message": "训练任务已创建", "task": task_to_public(task, repository),
+                decision = _training_create_recovery_identity(project_id, task_id, algorithm_id)
+                if decision.get("state") != "not_created":
+                    return decision
+                marker = {
+                    "training_create_retirement": {
+                        "project_id": project_id,
+                        "algorithm_asset_id": algorithm_id,
+                        "task_id": task_id,
+                        "reason": "UNCREATED_IDENTITY_RELEASED",
+                        "request_identity": f"training-create-recovery:{task_id}",
                     }
-                tombstone = repository.deleted_task_identity(task_id)
-                if tombstone is not None:
-                    if (str(tombstone.get("project_id") or "") != project_id
-                            or str(tombstone.get("kind") or "") != TaskKind.TRAINING.value):
-                        raise HTTPException(404, detail="训练创建回执不存在")
-                    payload = {}
-                    if tombstone.get("payload_ref"):
-                        try:
-                            payload = artifacts.read_json(task_id, str(tombstone["payload_ref"]), default={})
-                        except Exception:
-                            payload = {}
-                    if payload and str(payload.get("algorithm_asset_id") or "") != algorithm_id:
-                        raise HTTPException(404, detail="训练创建回执不存在")
-                    return {
-                        "ok": True, "project_id": project_id, "task_id": task_id,
-                        "algorithm_id": algorithm_id, "state": "deleted",
-                        "can_clear_pending": True, "reuse_task_id": False,
-                        "deleted_at": str(tombstone.get("deleted_at") or ""),
-                        "message": "原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID",
-                    }
-                child = repository.get(f"trainprep_{task_id}")
-                if child is not None and child.status not in TERMINAL_STATUSES:
-                    return {
-                        "ok": True, "project_id": project_id, "task_id": task_id,
-                        "algorithm_id": algorithm_id, "state": "in_progress",
-                        "can_clear_pending": False, "reuse_task_id": False,
-                        "message": "关联准备任务仍在执行，不能退役该创建身份",
-                    }
+                }
                 try:
-                    from platform_core.algorithm_repository import open_retirement_mutation_store
-                    retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
-                    rows = [row for row in retirement.reservation_list(
-                        **scope, algorithm_id=algorithm_id, unresolved_only=True,
-                    ) if row.get("owner") == f"training-create:{task_id}"]
-                except Exception:
-                    rows = [{"state": "UNKNOWN"}]
-                if rows:
-                    return {
-                        "ok": True, "project_id": project_id, "task_id": task_id,
-                        "algorithm_id": algorithm_id, "state": "in_progress",
-                        "can_clear_pending": False, "reuse_task_id": False,
-                        "message": "训练创建仍在正式受理中，不能退役该创建身份",
-                    }
-                try:
-                    repository.record_legacy_deletion(task_id, project_id)
+                    shared_task_repository().record_legacy_deletion(
+                        task_id, project_id, task_json=marker,
+                    )
                 except ValueError:
                     return {
                         "ok": True, "project_id": project_id, "task_id": task_id,
@@ -351,6 +327,7 @@ def create_task_query_router(
                     "algorithm_id": algorithm_id, "state": "released",
                     "can_clear_pending": True, "reuse_task_id": False,
                     "retired_task_id": task_id,
+                    "retirement_reason": "UNCREATED_IDENTITY_RELEASED",
                     "message": "原创建身份已退役，可以重新创建训练任务；请使用新的任务 ID",
                 }
         except Timeout:

@@ -1218,7 +1218,7 @@ class TaskRepository(InferenceResourceMethods):
     def deleted_task_identity(self, task_id):
         """Explicit audit lookup; never returned as a schedulable current Task."""
         with closing(self._connect()) as database:
-            row=database.execute('SELECT task_id,project_id,kind,payload_ref,attempt,deleted_at FROM task_tombstones WHERE task_id=?',
+            row=database.execute('SELECT task_id,project_id,kind,payload_ref,attempt,deleted_at,task_json FROM task_tombstones WHERE task_id=?',
                                  (str(task_id),)).fetchone()
         return dict(row) if row is not None else None
 
@@ -1234,13 +1234,13 @@ class TaskRepository(InferenceResourceMethods):
                     (str(project_id),*batch)))
         return result
 
-    def record_legacy_deletion(self, task_id, project_id):
+    def record_legacy_deletion(self, task_id, project_id, *, task_json=None):
         with closing(self._connect()) as database:
             database.execute('BEGIN IMMEDIATE')
             if database.execute('SELECT 1 FROM tasks WHERE task_id=?',(str(task_id),)).fetchone():
                 raise ValueError('task appeared during legacy deletion; reload its state')
-            database.execute("INSERT OR IGNORE INTO task_tombstones(task_id,project_id,kind,deleted_at) VALUES (?,?,'TRAINING',?)",
-                (str(task_id),str(project_id),utc_now()))
+            database.execute("INSERT OR IGNORE INTO task_tombstones(task_id,project_id,kind,deleted_at,task_json) VALUES (?,?,'TRAINING',?,?)",
+                (str(task_id),str(project_id),utc_now(),json.dumps(task_json,ensure_ascii=False) if task_json is not None else None))
             row=database.execute('SELECT project_id FROM task_tombstones WHERE task_id=?',(str(task_id),)).fetchone()
             if row['project_id']!=str(project_id):
                 raise ValueError('task project mismatch')
