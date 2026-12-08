@@ -167,12 +167,23 @@ def test_conversion_source_publication_state_without_external_id_uses_publicatio
     project_dir = Path(app_module.project_dir(project["id"]))
     checkpoint = project_dir / "pending.pt"
     checkpoint.write_bytes(b"pending-local-model")
+    digest = __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest()
+    # A locally trained version carries its formal archive binding; the recorded
+    # digest alone never qualifies a conversion source.
     _save_source_version(project["id"], {
         "id": "v1", "version_name": "v1", "stored_path": str(checkpoint),
         "training_status": "SUCCEEDED", "artifact_verified": True,
         "model_origin": "local_training",
-        "model_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+        "model_sha256": digest,
         "model_size_bytes": checkpoint.stat().st_size,
+        "task_id": "train-pending-v1", "job_id": "train-pending-v1",
+        "training_job_id": "train-pending-v1",
+        "snapshot_id": "snapshot-pending-v1",
+        "training_lineage": {"task_id": "train-pending-v1", "snapshot_id": "snapshot-pending-v1"},
+        "verified_models": [{
+            "ref": "outputs/00_pending.pt", "sha256": digest,
+            "size_bytes": checkpoint.stat().st_size,
+        }],
     })
     database = Path(app_module.DATA_DIR) / "external_algorithm_publish" / "publications.sqlite3"
     database.parent.mkdir(parents=True, exist_ok=True)

@@ -1055,6 +1055,48 @@ def test_file_only_row_cannot_buy_the_legacy_compatibility_branch(client, task_r
     assert not jobs_root.exists() or not any(jobs_root.iterdir())
 
 
+def test_correct_digest_without_trusted_archive_cannot_qualify_for_local_conversion(
+    client, task_runtime,
+):
+    """A valid self-declared SHA/size never replaces the trusted archive qualification."""
+    context = _legacy_row_fixture(client, with_formal_binding=False)
+    model_bytes = context.model.read_bytes()
+    digest = hashlib.sha256(model_bytes).hexdigest()
+    _repository(context.project_id).patch_version(
+        context.algorithm_id, str(context.version["id"]),
+        {"model_sha256": digest, "model_size_bytes": len(model_bytes)},
+        now="2026-12-08T00:00:00+00:00",
+    )
+    stored = _algorithm(context.project_id, context.algorithm_id)["versions"][0]
+    # The declared digest/size are exactly correct for the file; only the source
+    # qualification is missing.
+    assert stored["model_sha256"] == digest
+    assert int(stored["model_size_bytes"]) == len(model_bytes)
+    assert hashlib.sha256(Path(str(stored["stored_path"])).read_bytes()).hexdigest() == digest
+    assert not stored.get("verified_models")
+    assert not stored.get("task_id") and not stored.get("job_id")
+    assert not stored.get("snapshot_id") and not stored.get("training_lineage")
+
+    listed = client.get(f"/api/v39/projects/{context.project_id}/deploy/source-models")
+    assert listed.status_code == 200, listed.text
+    payload = listed.json()
+    assert not any(row["id"] == f"version::{context.algorithm_id}::legacy-v1"
+                   for row in payload["items"])
+    blocked = next(row for row in payload["blocked"]
+                   if row["id"] == f"version::{context.algorithm_id}::legacy-v1")
+    assert blocked["blocked_code"] == "MODEL_SOURCE_UNPROVEN"
+
+    request_id = f"digest-only-{uuid.uuid4().hex[:8]}"
+    response = client.post(
+        f"/api/v39/projects/{context.project_id}/deploy/jobs",
+        json=_legacy_conversion_request(context, request_id),
+    )
+    assert response.status_code == 409, response.text
+    assert "MODEL_SOURCE_UNPROVEN" in str(response.json()["detail"])
+    assert not (api.deploy_root(context.project_id) / "jobs").exists() or \
+        not any((api.deploy_root(context.project_id) / "jobs").iterdir())
+
+
 def _polluted_version(context) -> None:
     _repository(context.project_id).patch_version(
         context.algorithm_id, str(context.version["id"]),

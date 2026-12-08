@@ -467,6 +467,22 @@ class ConversionManagementService:
         return "", 0, "", "missing"
 
     @classmethod
+    def _conversion_source_qualified(cls, version: Mapping[str, Any]) -> bool:
+        """Local source qualification, independent from file digest integrity.
+
+        A recorded SHA/size only proves which bytes a file should have; it never
+        proves that the file came from a formal training archive. Qualification
+        therefore requires trusted archive evidence or a provable legacy archive
+        binding, and a digest must never be consumed as a substitute for either.
+        External PT qualification is a separate branch.
+        """
+        from .model_provenance import has_formal_archive_binding, has_local_training_evidence
+
+        return bool(
+            has_local_training_evidence(version) or has_formal_archive_binding(version)
+        )
+
+    @classmethod
     def _legacy_local_qualification(cls, version: Mapping[str, Any]) -> Dict[str, str]:
         """Qualify a pre-migration local row that has no archive digest.
 
@@ -531,6 +547,14 @@ class ConversionManagementService:
                     "MODEL_SOURCE_EVIDENCE_CONFLICT",
                     "该版本记录的产物摘要与正式训练归档选中的原始产物不一致，不能进入可验证转换",
                     "请重新核对该版本的正式训练归档产物，修复来源证据后再重试转换。",
+                )
+            if (not cls._conversion_source_qualified(version)
+                    and expected_sha and expected_size > 0):
+                # A correct self-declared digest is not source evidence.
+                return cls._blocked_source(
+                    "MODEL_SOURCE_UNPROVEN",
+                    "该版本声明了模型摘要，但缺少可信训练归档绑定（任务、Snapshot、血缘与归档产物），不能取得本地转换资格",
+                    "请从正式训练归档选择有效本地版本，或先完成来源审计与修复后重试。",
                 )
             if not expected_sha or expected_size <= 0:
                 if explicit_origin or version.get("model_origin_evidence"):
@@ -1501,6 +1525,9 @@ class ConversionManagementService:
                 expected_sha, expected_size, _, identity_conflict = self._local_archive_identity(resolved_version)
                 if identity_conflict == "conflict":
                     raise HTTPException(status_code=409, detail="MODEL_SOURCE_EVIDENCE_CONFLICT：该版本记录的产物摘要与正式训练归档选中的原始产物不一致，不能制作可验证转换源。")
+                if (not self._conversion_source_qualified(resolved_version)
+                        and expected_sha and expected_size > 0):
+                    raise HTTPException(status_code=409, detail="MODEL_SOURCE_UNPROVEN：该版本声明了模型摘要，但缺少可信训练归档绑定（任务、Snapshot、血缘与归档产物），不能取得本地转换资格。")
                 if expected_sha and expected_size > 0:
                     if int(local_src.stat().st_size) != expected_size:
                         raise HTTPException(status_code=409, detail="MODEL_LOCAL_SIZE_CHANGED：本地训练模型大小与正式训练归档不一致。")

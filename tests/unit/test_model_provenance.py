@@ -152,6 +152,9 @@ def test_local_conversion_rejects_same_size_changed_artifact(tmp_path):
     path.write_bytes(original)
     version = {
         "id": "v1", "model_origin": "local_training", "stored_path": str(path),
+        # The evidence only counts when the version carries the same task and
+        # snapshot the archive recorded.
+        "task_id": "t1", "snapshot_id": "s1",
         "model_origin_evidence": {
             "source": "formal_training_archive", "task_id": "t1", "snapshot_id": "s1",
             "artifact_sha256": hashlib.sha256(original).hexdigest(),
@@ -161,6 +164,34 @@ def test_local_conversion_rejects_same_size_changed_artifact(tmp_path):
     path.write_bytes(b"X" * len(original))
     resolved = object.__new__(ConversionManagementService)._resolve_version_source(version, verify_sha=True)
     assert resolved["blocked_code"] == "MODEL_LOCAL_SHA256_CHANGED"
+
+
+def test_declared_digest_without_archive_binding_is_not_a_local_conversion_source(tmp_path):
+    from platform_core.conversion_management_service import ConversionManagementService
+
+    path = tmp_path / "best.pt"
+    payload = b"digest-only-unproven-source"
+    path.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    unproven = {
+        "id": "v1", "model_origin": "local_training", "stored_path": str(path),
+        "model_sha256": digest, "model_size_bytes": len(payload),
+    }
+    resolved = ConversionManagementService._resolve_version_source(unproven, verify_sha=True)
+    assert resolved["blocked_code"] == "MODEL_SOURCE_UNPROVEN"
+    # The same version becomes convertible only when its formal archive binding
+    # is provable, and the file digest check still applies.
+    bound = {
+        **unproven, "task_id": "t1", "snapshot_id": "s1", "artifact_verified": True,
+        "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+        "verified_models": [
+            {"ref": "outputs/00_best.pt", "sha256": digest, "size_bytes": len(payload)},
+        ],
+    }
+    resolved = ConversionManagementService._resolve_version_source(bound, verify_sha=True)
+    assert resolved["blocked_code"] == ""
+    assert ConversionManagementService._conversion_source_qualified(bound) is True
+    assert ConversionManagementService._conversion_source_qualified(unproven) is False
 
 
 def test_repair_cas_uses_only_persisted_version_fields(tmp_path, monkeypatch):
