@@ -1711,6 +1711,167 @@ def training_material_picker_router(
         return resolve_training_label_contract(data_dir(), repository.project_path, dict(body), algorithm,
                                                require_positive_evidence=False, include_base_weight_digest=False)
 
+    @router.get("/historical-train")
+    def historical_train(project_id: str, algorithm_asset_id: str = "", version_id: str = "",
+                         page: int = 1, page_size: int = 24, train_labels: list[str] = Query(default=())):
+        """Page the inherited version's frozen Train set with current validity.
+
+        The snapshot is the only source of historical membership. Each row is
+        rechecked against the current material digest, formal GT, pool identity
+        and formal Test protection before it can be added to this training.
+        """
+        from .task_runtime import ArtifactStore
+        from .training_label_tasks import training_material_role
+        from .training_material_usage import TrainingMaterialUsage
+        from .negative_pool import open_negative_pool
+        from .hard_sample_mining import frozen_test_identifiers
+
+        try:
+            page, size = int(page), int(page_size)
+            if page < 1 or not 1 <= size <= 100:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="invalid historical train page")
+        if not algorithm_asset_id or not version_id or algorithm_provider is None:
+            raise HTTPException(status_code=422, detail="历史训练素材需要算法与继承版本")
+        algorithm = algorithm_provider(project_id, algorithm_asset_id)
+        if not isinstance(algorithm, dict):
+            raise HTTPException(status_code=404, detail="算法不存在")
+        version = next((row for row in algorithm.get("versions") or []
+                        if str(row.get("id") or "") == version_id), None)
+        if version is None:
+            raise HTTPException(status_code=404, detail="继承版本不存在")
+        lineage = version.get("training_lineage") if isinstance(version.get("training_lineage"), dict) else {}
+        task_id = str(lineage.get("task_id") or version.get("training_job_id") or version.get("task_id") or "")
+        snapshot_id = str(version.get("snapshot_id") or lineage.get("snapshot_id") or "").lower()
+        repository = materials(project_id)
+        version_name = str(version.get("name") or version.get("version_name") or version_id)
+        unavailable = {"status": "unavailable", "version_id": version_id, "version_name": version_name, "total": 0, "page": page,
+                       "page_size": size, "items": [], "eligible_on_page": 0,
+                       "message": "该版本暂无可信的历史训练 Snapshot，不能构造历史素材"}
+        import re
+        if not task_id or not re.fullmatch(r"[0-9a-f]{64}", snapshot_id):
+            return unavailable
+        artifacts = ArtifactStore(data_dir() / "task_runtime" / "artifacts")
+        try:
+            snapshot = artifacts.read_json(task_id, "snapshot.json", default={})
+        except (OSError, ValueError):
+            snapshot = {}
+        if (not isinstance(snapshot, dict)
+                or (snapshot.get("snapshot_id") and str(snapshot.get("snapshot_id")).lower() != snapshot_id)):
+            return unavailable
+        roles = snapshot.get("ids") if isinstance(snapshot.get("ids"), dict) else {}
+        train_ids = [str(value) for value in (roles.get("train") or snapshot.get("train_image_ids") or [])
+                     if str(value or "").strip()]
+        train_ids = list(dict.fromkeys(train_ids))
+        snapshot_hashes = {}
+        snapshot_labels = []
+        for row in snapshot.get("images") or []:
+            if not isinstance(row, dict):
+                continue
+            image_id = str(row.get("image_id") or row.get("id") or "")
+            if image_id:
+                snapshot_hashes[image_id] = str(row.get("content_sha256") or "").strip().lower()
+        for row in snapshot.get("label_schema") or []:
+            if isinstance(row, dict) and str(row.get("code") or "").strip():
+                snapshot_labels.append(str(row["code"]).strip())
+        labels = [str(value) for value in train_labels if str(value or "").strip()]
+        if not labels:
+            labels = list(dict.fromkeys(snapshot_labels))
+        # Listing only needs the current canonical label scope. Full iteration
+        # admission is still resolved by the formal creation owner.
+        from .training_label_tasks import _project_label_catalog
+        catalog_codes, _catalog_meta = _project_label_catalog(repository.project_path)
+        labels = [code for code in labels if code in set(catalog_codes)]
+        if not labels:
+            raise HTTPException(status_code=409, detail="当前项目没有可用于核验历史素材的有效 canonical 标签")
+        contract = {"effective_label_codes": labels}
+        effective = labels
+        total = len(train_ids)
+        page_ids = train_ids[(page - 1) * size: page * size]
+        if not page_ids:
+            return {"status": "ok", "version_id": version_id, "snapshot_id": snapshot_id,
+                    "task_id": task_id, "total": total, "page": page, "page_size": size,
+                    "version_name": version_name,
+                    "eligible_on_page": 0, "items": [], "effective_label_codes": effective}
+        rows = repository.get_many(page_ids)
+        by_id = {str(row.get("id") or ""): row for row in rows}
+        annotations = open_annotation_repository(repository.project_path).get_many(page_ids)
+        pool = open_negative_pool(repository)
+        restricted = pool.restricted_identity(page_ids)
+        blocked_ids, blocked_hashes = frozen_test_identifiers(repository.project_path)
+        task_path = repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3"
+        try:
+            usage = TrainingMaterialUsage(task_path).query_filter(
+                project_id, algorithm_asset_id, rows, exclude_used=False, role="train")
+        except (OSError, ValueError):
+            usage = {"by_image_id": {}}
+        usage_by_id = usage.get("by_image_id") or {}
+        items = []
+        eligible = 0
+        for image_id in page_ids:
+            material = by_id.get(image_id)
+            record = annotations.get(image_id) or {}
+            reasons = []
+            if material is None:
+                reasons.append("素材已删除或不可用")
+            elif (material.get("source_available") is False or material.get("_dataset_delete_claim")
+                  or material.get("_material_batch_delete_claim") or material.get("deleted")
+                  or material.get("deleted_at")):
+                reasons.append("素材处于删除或不可用状态")
+            current_hash = str((material or {}).get("content_sha256") or "").strip().lower()
+            snapshot_hash = snapshot_hashes.get(image_id, "")
+            if not snapshot_hash:
+                reasons.append("历史 Snapshot 缺少内容摘要")
+            elif material is not None and snapshot_hash != current_hash:
+                reasons.append("素材内容已变化")
+            if image_id in (restricted.get("member_ids") or set()):
+                reasons.append("已属于公共负样本池，请在负样本选择器中按当前资格复用")
+            elif image_id in (restricted.get("alias_ids") or set()):
+                reasons.append("与公共负样本池成员内容相同，只能通过负样本选择器复用")
+            if image_id in blocked_ids or (current_hash and current_hash in blocked_hashes):
+                reasons.append("已保留为正式 Test，不能回流训练")
+            state = str((usage_by_id.get(image_id) or {}).get("state") or "")
+            if state == "test_reserved" or (usage_by_id.get(image_id) or {}).get("benchmark_protected"):
+                reasons.append("已保留为独立 Test，不能回流训练")
+            candidate = {
+                **(material or {}), "id": image_id,
+                "annotation_state": record.get("annotation_state", "unannotated"),
+                "boxes": record.get("boxes") or [],
+                "annotation_scope": record.get("annotation_scope") or [],
+                "annotation_version": int(record.get("version") or 0),
+                "annotation_hash": str(record.get("content_digest") or ""),
+                "annotation_source_content_sha256": str(record.get("source_content_sha256") or ""),
+            }
+            role = training_material_role(candidate, contract)["role"] if material is not None else "pending_review"
+            if material is not None and not reasons:
+                if role != "positive":
+                    reasons.append("当前正式标注不再构成该训练目标的正样本")
+            reusable = not reasons
+            if reusable:
+                eligible += 1
+            items.append({
+                "id": image_id,
+                "filename": str((material or {}).get("filename") or ""),
+                "content_sha256": current_hash,
+                "snapshot_content_sha256": snapshot_hash,
+                "annotation_state": candidate["annotation_state"],
+                "box_count": int((material or {}).get("box_count") or len(candidate["boxes"])),
+                "labels": sorted({str(box.get("label") or box.get("code") or "").strip()
+                                  for box in candidate["boxes"] if str(box.get("label") or box.get("code") or "").strip()}),
+                "sample_role": role,
+                "training_usage": {key: (usage_by_id.get(image_id) or {}).get(key)
+                                   for key in ("state", "training_task_count", "benchmark_protected")},
+                "reusable": reusable,
+                "reasons": reasons,
+            })
+        return {"status": "ok", "version_id": version_id, "snapshot_id": snapshot_id,
+                "task_id": task_id, "total": total, "page": page, "page_size": size,
+                "version_name": version_name,
+                "eligible_on_page": eligible, "items": items,
+                "effective_label_codes": effective,
+                "source": "frozen_training_snapshot_train"}
+
     @router.post("/history")
     def picker_history(project_id: str, payload: dict):
         from .training_material_usage import TrainingMaterialUsage

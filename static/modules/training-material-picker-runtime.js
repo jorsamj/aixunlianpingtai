@@ -1109,7 +1109,7 @@ export function installTrainingMaterialPickerRuntime({
       <label>算法训练范围<select class="select" data-filter-key="historyScope" onchange="TrainingMaterialPickerRuntime.setFilter('historyScope',this.value)"><option value="">所有算法范围</option><option value="current_only">当前算法训练（含共同使用）</option><option value="other_only">仅其他算法训练（已知证据）</option></select></label><p class="train-v3-history-note">历史未完整回填时，“仅”表示当前已知证据；未知素材不能据此证明独立。</p>
       </div></details></aside><main class="train-v3-results"><div class="train-v3-view"><button class="btn mini" onclick="TrainingMaterialPickerRuntime.setView('grid')">网格</button><button class="btn mini" onclick="TrainingMaterialPickerRuntime.setView('list')">紧凑列表</button><details class="train-v3-selected"><summary>本次已选 <span id="trV3SelectedTotal">0</span></summary><div><input class="input" aria-label="搜索已选素材" placeholder="搜索已选名称或ID" oninput="TrainingMaterialPickerRuntime.searchSelected(this.value)"><p id="trV3SelectedSummary"></p><div id="trV3SelectedList"></div></div></details></div>
       <div class="picker412-actions train-v3-batch"><button class="btn mini" data-picker-action="freeze-filtered" onclick="trainMaterialSelectV3('freeze-filtered')">冻结当前筛选</button><button class="btn mini" id="trV3ClearExclusions" hidden onclick="trainMaterialSelectV3('clear-exclusions')">清空排除</button><button class="btn mini" id="trV3RestoreConfirmed" hidden onclick="trainMaterialSelectV3('restore-confirmed')">改用已确认范围</button><button class="btn mini" data-picker-action="select-filtered" onclick="trainMaterialSelectV3('select-filtered')">全选当前筛选</button><details class="train-v3-more"><summary class="btn mini">更多</summary><button class="btn mini" data-picker-action="invert-filtered" onclick="trainMaterialSelectV3('invert-filtered')">反选当前筛选</button><button class="btn mini" data-picker-action="select-all" onclick="trainMaterialSelectV3('select-all')">全选全部可用素材</button><button class="btn mini" onclick="trainMaterialSelectV3('clear-all')">全部不选</button><button class="btn mini" data-picker-action="invert-all" onclick="trainMaterialSelectV3('invert-all')">反选全部</button></details><button class="btn mini" data-picker-action="select-page" onclick="trainMaterialSelectV3('select-page')">全选本页</button><span id="trV3PageMeta" class="train-v3-page-meta"></span></div>
-      <label class="train-v3-policy">训练素材使用策略 <select class="select" onchange="TrainingMaterialPickerRuntime.setHistoryPolicy(this.value)"><option value="new_for_algorithm" ${taskPayload().history_policy==='new_for_algorithm'?'selected':''}>仅使用未训练素材</option><option value="include_history" ${taskPayload().history_policy==='include_history'?'selected':''}>允许复用历史训练素材</option></select></label>
+      <label class="train-v3-policy">训练素材使用策略 <select class="select" onchange="TrainingMaterialPickerRuntime.setHistoryPolicy(this.value)"><option value="new_for_algorithm" ${taskPayload().history_policy==='new_for_algorithm'?'selected':''}>仅使用未训练素材</option><option value="include_history" ${taskPayload().history_policy==='include_history'?'selected':''}>允许复用历史训练素材</option></select></label><button type="button" class="btn mini" data-historical-train onclick="TrainingMaterialPickerRuntime.openHistoricalTrain()">上一版本训练素材</button>
       <div id="trV3Grid" class="train-v3-grid"></div>
       <div id="trV3Pager" class="data426-pager"></div>
       </main></div><footer class="row end train-v3-footer"><button class="btn" onclick="TrainingMaterialPickerRuntime.close()">取消</button><button class="btn primary" data-picker-confirm onclick="confirmTrainMaterialPickerV3()">确认选择</button></footer>
@@ -1899,6 +1899,114 @@ export function installTrainingMaterialPickerRuntime({
     return true;
   };
 
+  function addSelected(ids) {
+    if (!picker || picker.role !== 'train' || picker.reviewPending || picker.bulkPending) return 0;
+    let added = 0;
+    for (const value of ids || []) {
+      const id = String(value || '');
+      if (!id || picker.selected.has(id)) continue;
+      if (picker.selected.size >= 2000) {
+        notify('显式选择最多 2000 张；更大范围请使用筛选后冻结选择');
+        break;
+      }
+      picker.selected.add(id);
+      added += 1;
+    }
+    if (added) { updateCounts(); renderPage(); }
+    return added;
+  }
+
+  async function openHistoricalTrain() {
+    if (!picker || picker.reviewPending || picker.bulkPending || picker.loading) return notify('当前不可选择历史素材');
+    if (picker.reference) return notify('请先清除冻结选择，再复用历史训练素材');
+    const payload = taskPayload();
+    const versionId = String(payload.base_version_id || '');
+    if (!versionId) return notify('当前训练没有继承版本；首次训练没有上一版本素材可复用');
+    if (typeof window.modal !== 'function') return notify('当前界面不支持历史素材弹窗');
+    const pidNow = String(projectId());
+    let page = 1, total = 0, pages = 1, busy = false;
+    const picked = new Set();
+    const endpoint = suffix => `/api/v62/projects/${encodeURIComponent(pidNow)}/training-materials/historical-train${suffix}`;
+    const query = nextPage => {
+      const q = new URLSearchParams({
+        algorithm_asset_id: String(payload.algorithm_asset_id || ''),
+        version_id: versionId,
+        page: String(nextPage),
+        page_size: '24',
+      });
+      for (const code of uniqueIds(payload.train_labels)) q.append('train_labels', code);
+      return q;
+    };
+    const layer = window.modal?.('上一版本训练素材', `<form id="trHistoricalTrain" class="negative-pool-dialog">
+      <div data-ht-summary role="status">正在读取…</div>
+      <div data-ht-list class="negative-pool-browse-grid"></div>
+      <div class="row between"><button type="button" class="btn" data-ht-prev disabled>上一页</button><span data-ht-page></span><button type="button" class="btn" data-ht-next disabled>下一页</button></div>
+      <p class="negative-pool-hint">来源是实际继承版本的冻结 Train Snapshot；素材会按当前内容摘要、正式标注、负样本池身份与正式 Test 保护重新核验，Snapshot 不会被修改。</p>
+      <div class="row end"><button type="button" class="btn" data-ht-cancel>取消</button><button type="button" class="btn primary" data-ht-add disabled>加入本次选择</button></div>
+      <div role="alert" data-ht-error class="uc-error"></div>
+    </form>`, true);
+    const form = layer?.querySelector?.('#trHistoricalTrain') || document.getElementById('trHistoricalTrain');
+    if (!form) return;
+    const list = form.querySelector('[data-ht-list]'), summary = form.querySelector('[data-ht-summary]'),
+      pager = form.querySelector('[data-ht-page]'), prev = form.querySelector('[data-ht-prev]'),
+      next = form.querySelector('[data-ht-next]'), add = form.querySelector('[data-ht-add]'), error = form.querySelector('[data-ht-error]');
+    const sync = () => {
+      add.disabled = busy || !picked.size;
+      add.textContent = picked.size ? `加入本次选择（${picked.size} 张）` : '加入本次选择';
+    };
+    const load = async () => {
+      error.textContent = ''; summary.textContent = '正在读取历史训练素材…'; list.innerHTML = '';
+      try {
+        const response = await withRequestDeadline(
+          async signal => readJson(await fetchImpl(endpoint('?' + query(page)), {signal}), '历史训练素材读取失败'),
+          {signal: picker?.lifetime?.signal, label: '历史训练素材读取'},
+        );
+        if (!form.isConnected) return;
+        if (response.status !== 'ok') {
+          summary.textContent = response.message || '该版本暂无可复用的历史训练素材';
+          prev.disabled = true; next.disabled = true; sync(); return;
+        }
+        total = Number(response.total || 0);
+        pages = Math.max(1, Math.ceil(total / 24));
+        summary.innerHTML = `<b>继承版本 ${esc(response.version_name || response.version_id)}</b> · 历史 Train <b>${total}</b> 张 · 本页可复用 <b>${Number(response.eligible_on_page || 0)}</b> 张`;
+        list.innerHTML = (response.items || []).map(row => `<label class="negative-pool-browse-card${row.reusable ? '' : ' is-conflict'}">
+          <input type="checkbox" data-ht-id="${esc(row.id)}" ${picked.has(String(row.id)) ? 'checked' : ''} ${row.reusable ? '' : 'disabled'}>
+          <img src="/api/v61/projects/${encodeURIComponent(pidNow)}/materials/${encodeURIComponent(row.id)}/content/thumbnail?edge=384" loading="lazy" alt="">
+          <b title="${esc(row.filename || '')}">${esc(row.filename || row.id)}</b>
+          <small>${row.reusable ? `可复用 · ${esc((row.labels || []).join('、') || '未标注')}` : esc((row.reasons || []).join('；') || '不可复用')}</small>
+        </label>`).join('') || '<p>本页没有历史训练素材</p>';
+        pager.textContent = `第 ${page} / ${pages} 页`;
+        prev.disabled = page <= 1; next.disabled = page >= pages; sync();
+      } catch (e) {
+        if (form.isConnected) { summary.textContent = '读取失败'; error.textContent = e.message || String(e); }
+      }
+    };
+    form.addEventListener('change', event => {
+      const input = event.target.closest?.('[data-ht-id]');
+      if (!input) return;
+      const id = String(input.dataset.htId);
+      input.checked ? picked.add(id) : picked.delete(id);
+      sync();
+    });
+    prev.onclick = () => { if (page > 1) { page -= 1; void load(); } };
+    next.onclick = () => { if (page < pages) { page += 1; void load(); } };
+    form.querySelector('[data-ht-cancel]').onclick = () => window.closeModalLayer424?.(layer);
+    add.onclick = () => {
+      if (busy || !picked.size) return;
+      busy = true; sync();
+      if (String(taskPayload().history_policy || '') !== 'include_history') {
+        trainingDraftRuntime.update({history_policy: 'include_history'});
+        picker.expectedIdentity = taskIdentity();
+        picker.editKey = pickerJournalKey(picker);
+      }
+      const added = addSelected([...picked]);
+      busy = false;
+      window.closeModalLayer424?.(layer);
+      notify(added ? `已加入 ${added} 张上一版本训练素材；确认时将重新核验资格` : '这些素材已在当前选择中');
+    };
+    void load();
+  }
+
   const runtime = {
     build: 'training-material-picker-runtime-422616',
     setVuePresenter(presenter){vuePresenter=typeof presenter==='function'?presenter:null;},
@@ -2035,6 +2143,8 @@ export function installTrainingMaterialPickerRuntime({
       if(picker.editKey && pickerJournalKey(picker)!==previousKey)switchSourceJournal(picker);
       return resetFiltersAndLoad();
     },
+    openHistoricalTrain,
+    addSelected(ids) { return addSelected(ids); },
     loadNegativeCategories,
     removeFilter,
     clearFilters,

@@ -230,6 +230,8 @@ test('training picker keeps TrainingDraftRuntime as the selection truth owner wi
   assert.match(source, /window\.refreshTrainingMaterialSelectionUiV3\?\.\(\)/);
   assert.match(source, /window\.confirmTrainMaterialPickerV3 = function confirmPicker/);
   assert.match(main, /installTrainingMaterialPickerRuntime/);
+  assert.match(source, /historical-train/);
+  assert.match(source, /openHistoricalTrain/);
   assert.match(main, /trainingDraftRuntime,/);
   assert.match(main, /PlatformCore\.runtime\.trainingMaterialPickerRuntime/);
 });
