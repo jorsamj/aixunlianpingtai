@@ -203,7 +203,7 @@
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`ec7caeb38202776533f54f24391a8cfd29010892`，已推送远端。
+- 代码 HEAD：`f2d6bc17da2dc97711cc70df543f2df8393bbd99`，已推送远端。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
 - CI：`92162f8a` 已触发但未完成；当前 `CI_PENDING`。
 - 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
@@ -287,3 +287,10 @@
 - 发布状态先查 `ExternalPublicationRepository`，即便尚无 `external_version_id`，也能显示发布中/失败/已发布；外部导入无本平台记录显示未发布。
 - 旧版历史无 `model_origin_evidence` 时，审计只在 task/job、Snapshot、lineage、归档 SHA/大小全部一致时恢复；修复写完整来源证据。
 - CAS 只使用版本实际持久化字段（`job_id` 或 `training_job_id`），已用真实 SQLite Repository 验证；新增真实 HTTP/Repository 审计修复后转换目录消费测试。
+
+
+### 来源证据与版本内部一致性（2026-12-08 最终补修）
+
+- `has_local_training_evidence()` 现在核对 evidence.task_id、version.task_id/job_id、evidence.snapshot_id、version.snapshot_id、evidence.artifact_sha256 与 version.model_sha256、evidence.artifact_size_bytes 与 version.model_size_bytes/size_bytes。
+- 仅 source 字符串/格式正确但内嵌身份与版本不一致时不认定可信本地来源。
+- 最终代码 SHA `f2d6bc17`；组合回归仍未完成，见验收矩阵 PROV-08。
