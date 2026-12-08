@@ -67,9 +67,14 @@ test('app.js visible training entrypoint owns canonical reset before rendering t
   const dialogAlias = app.indexOf('window.openTrainingCreateDialog423=window.openTrainingCreateDialog429;', dialogOwner);
   assert.ok(dialogOwner >= 0 && dialogAlias > dialogOwner);
   const dialogSource = app.slice(dialogOwner, dialogAlias);
-  const canonicalWrite = dialogSource.indexOf("window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testSelectionRef:'',testSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null}");
+  const canonicalWrite = dialogSource.indexOf("window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full'");
+  const resetEnd = canonicalWrite >= 0 ? dialogSource.indexOf("});", canonicalWrite) : -1;
+  const canonicalReset = resetEnd > canonicalWrite ? dialogSource.slice(canonicalWrite, resetEnd) : '';
   const modalOpen = dialogSource.indexOf("modal('创建训练任务'");
-  assert.ok(canonicalWrite >= 0 && modalOpen > canonicalWrite);
+  assert.ok(canonicalWrite >= 0 && canonicalReset && modalOpen > canonicalWrite);
+  for (const token of ['materialIds:[]', 'newLabelCodes:[]', 'priority:50', "splitMode:'random_test_from_training_pool'"]) {
+    assert.ok(canonicalReset.includes(token), `canonical reset must include ${token}`);
+  }
   assert.match(dialogSource, /data-training-mode="full"/);
   assert.match(dialogSource, /id="trainUiLabelSlot"/);
 

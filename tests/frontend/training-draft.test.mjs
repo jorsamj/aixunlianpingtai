@@ -256,3 +256,10 @@ test('advanced label UI exposes collapsed table, quick actions and persistence c
   assert.match(source, /training-advanced-labels:/);
   assert.match(source, /renderAdvancedLabels429/);
 });
+
+test('untouched training draft does not submit advanced label config', () => {
+  const request = trainingDraftToRequest(createTrainingDraft({
+    algorithmId: 'alg-plain', materialIds: ['a'], newLabelCodes: ['fire'],
+  }));
+  assert.equal('advanced_label_config' in request, false);
+});

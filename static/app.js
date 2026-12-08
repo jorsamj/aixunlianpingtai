@@ -5291,21 +5291,92 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function advancedLabelDefault429(codes) {
     return codes.map((code, index) => ({code: String(code), class_id: index, output_name: String(code)}));
   }
-  function advancedLabelStorageKey429() {
+  let advancedInherited429 = {key: '', status: 'idle', labels: [], error: ''};
+  function advancedContext429() {
     const draft = window.TrainingDraftRuntime?.current?.() || {};
-    return `training-advanced-labels:${String(pid?.() || '')}:${String(draft.algorithmId || '')}:${String(draft.config?.model || '')}`;
+    return {
+      draft,
+      pid: String(pid?.() || ''),
+      algorithmId: String(draft.algorithmId || ''),
+      baseVersionId: String(draft.baseVersionId || ''),
+      model: String(draft.config?.model || ''),
+    };
+  }
+  function advancedLabelStorageKey429() {
+    const context = advancedContext429();
+    return `training-advanced-labels:${context.pid}:${context.algorithmId}:${context.model}`;
+  }
+  function advancedInheritedKey429() {
+    const context = advancedContext429();
+    return context.pid && context.algorithmId && context.baseVersionId
+      ? `${context.pid}:${context.algorithmId}:${context.baseVersionId}` : '';
+  }
+  function ensureAdvancedInherited429() {
+    const key = advancedInheritedKey429();
+    if (!key) {
+      if (advancedInherited429.key) advancedInherited429 = {key: '', status: 'idle', labels: [], error: ''};
+      return;
+    }
+    if (advancedInherited429.key === key && ['loading', 'ready', 'error'].includes(advancedInherited429.status)) return;
+    const context = advancedContext429();
+    advancedInherited429 = {key, status: 'loading', labels: [], error: ''};
+    const url = `/api/v62/projects/${encodeURIComponent(context.pid)}/training-labels/inherited?algorithm_id=${encodeURIComponent(context.algorithmId)}&base_version_id=${encodeURIComponent(context.baseVersionId)}`;
+    window.fetch(url, {headers: {Accept: 'application/json'}})
+      .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
+      .then(result => {
+        if (advancedInheritedKey429() !== key) return;
+        const labels = (Array.isArray(result?.labels) ? result.labels : []).map(row => ({
+          code: String(row?.code || '').trim(),
+          display_name: String(row?.display_name || row?.code || '').trim(),
+          class_id: Number(row?.class_id),
+          output_name: String(row?.output_name || row?.code || '').trim(),
+        })).filter(row => row.code);
+        advancedInherited429 = {key, status: 'ready', labels, error: ''};
+        window.renderAdvancedLabels429?.();
+      })
+      .catch(error => {
+        if (advancedInheritedKey429() !== key) return;
+        advancedInherited429 = {key, status: 'error', labels: [], error: String(error?.message || error)};
+        window.renderAdvancedLabels429?.();
+      });
+  }
+  function advancedEffectiveCodes429(draft) {
+    const inherited = advancedInherited429.key === advancedInheritedKey429()
+      ? advancedInherited429.labels : [];
+    const inheritedByCode = Object.fromEntries(inherited.map(row => [row.code, row]));
+    const codes = inherited.map(row => row.code);
+    for (const code of (draft.newLabelCodes || []).map(String)) {
+      if (!codes.includes(code)) codes.push(code);
+    }
+    return {codes, inheritedByCode};
+  }
+  function advancedLabelDefault429(codes, inheritedByCode = {}) {
+    return codes.map((code, index) => ({
+      code: String(code), class_id: index,
+      output_name: String(inheritedByCode[code]?.output_name || code),
+    }));
+  }
+  function advancedStoredRows429(codes) {
+    try {
+      const stored = JSON.parse(window.sessionStorage?.getItem(advancedLabelStorageKey429()) || 'null');
+      if (!Array.isArray(stored) || stored.length !== codes.length) return null;
+      const rows = stored.map(row => ({
+        code: String(row?.code || ''), class_id: Number(row?.class_id),
+        output_name: String(row?.output_name || ''),
+      }));
+      if (new Set(rows.map(row => row.code)).size !== codes.length
+          || rows.some(row => !codes.includes(row.code))
+          || rows.some(row => !Number.isInteger(row.class_id))) return null;
+      rows.sort((a, b) => a.class_id - b.class_id);
+      return rows.every((row, index) => row.class_id === index) ? rows : null;
+    } catch (_) { return null; }
   }
   function advancedLabelRows429() {
-    const draft = window.TrainingDraftRuntime?.current?.() || {};
-    const codes = [...new Set((draft.newLabelCodes || []).map(String))];
+    const context = advancedContext429();
+    const {codes, inheritedByCode} = advancedEffectiveCodes429(context.draft);
     if (!codes.length) return [];
-    let current = Array.isArray(draft.advancedLabelConfig) ? draft.advancedLabelConfig : [];
-    if (!current.length) {
-      try {
-        const stored = JSON.parse(window.sessionStorage?.getItem(advancedLabelStorageKey429()) || 'null');
-        if (Array.isArray(stored)) current = stored;
-      } catch (_) {}
-    }
+    let current = Array.isArray(context.draft.advancedLabelConfig) ? context.draft.advancedLabelConfig : [];
+    if (!current.length) current = advancedStoredRows429(codes) || [];
     const valid = current.length === codes.length
       && current.every(row => codes.includes(String(row.code)))
       && new Set(current.map(row => String(row.code))).size === codes.length
@@ -5313,11 +5384,9 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     let rows = valid ? current.map(row => ({
       code: String(row.code), class_id: Number(row.class_id),
       output_name: String(row.output_name || ''),
-    })) : advancedLabelDefault429(codes);
+    })) : advancedLabelDefault429(codes, inheritedByCode);
     rows.sort((a, b) => a.class_id - b.class_id);
-    if (rows.some((row, index) => row.class_id !== index)) {
-      rows = advancedLabelDefault429(codes);
-    }
+    if (rows.some((row, index) => row.class_id !== index)) rows = advancedLabelDefault429(codes, inheritedByCode);
     return rows;
   }
   function advancedLabelSave429(rows) {
@@ -5328,7 +5397,29 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     window.TrainingDraftRuntime?.update?.({advancedLabelConfig: normalized});
     window.renderAdvancedLabels429?.();
   }
-  function advancedLabelIssues429(rows) {
+  function advancedOrderIssues429(rows, context) {
+    const issues = [];
+    if (context.baseVersionId && advancedInherited429.status === 'ready') {
+      const inheritedCodes = advancedInherited429.labels.map(row => row.code);
+      if (rows.slice(0, inheritedCodes.length).map(row => row.code).join('|') !== inheritedCodes.join('|')) {
+        issues.push('继承类别的 class_id/顺序由上一版本锁定，只能调整输出名称或追加新类别');
+      }
+    }
+    const mapping = Array.isArray(context.draft.config?.base_label_mapping)
+      ? context.draft.config.base_label_mapping : [];
+    if (mapping.length && mapping.length === rows.length) {
+      const byCode = Object.fromEntries(rows.map(row => [row.code, row]));
+      if (mapping.every(item => byCode[String(item.target_code)])) {
+        const expected = [...mapping].sort((a, b) => Number(a.source_class_id) - Number(b.source_class_id))
+          .map(item => String(item.target_code));
+        if (rows.map(row => row.code).join('|') !== expected.join('|')) {
+          issues.push('当前母模型检测头继承不支持重排类别顺序，请跟随母模型原始 class_id');
+        }
+      }
+    }
+    return issues;
+  }
+  function advancedLabelIssues429(rows, context) {
     const issues = [];
     if (!rows.length) return ['请先选择训练标签'];
     if (rows.some((row, index) => Number(row.class_id) !== index)) issues.push('类别 ID 必须从 0 连续且唯一');
@@ -5337,20 +5428,19 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if (names.some(name => [...name].some(char => char.charCodeAt(0) < 32))) issues.push('输出名称包含非法控制字符');
     const folded = names.map(name => name.toLocaleLowerCase());
     if (new Set(folded).size !== folded.length) issues.push('模型输出名称重复或歧义');
+    issues.push(...advancedOrderIssues429(rows, context));
     return issues;
   }
   window.renderAdvancedLabels429 = function renderAdvancedLabels429() {
+    ensureAdvancedInherited429();
     const root = document.querySelector('.train429-create');
     const details = root?.querySelector('#trainAdvancedLabels429');
     if (!details) return;
-    const rows = advancedLabelRows429();
+    const context = advancedContext429();
+    const {codes, inheritedByCode} = advancedEffectiveCodes429(context.draft);
     const body = details.querySelector('[data-advanced-label-rows]');
     if (!body) return;
-    const draftState = window.TrainingDraftRuntime?.current?.() || {};
-    if (rows.length && JSON.stringify(draftState.advancedLabelConfig || []) !== JSON.stringify(rows)) {
-      window.TrainingDraftRuntime?.update?.({advancedLabelConfig: rows});
-    }
-    if (!rows.length) {
+    if (!codes.length) {
       body.innerHTML = '<tr><td colspan="7" class="train-advanced-label-empty">先选择本次训练标签，再配置类别 ID、顺序和模型输出名称。</td></tr>';
       const status = details.querySelector('[data-advanced-label-status]');
       if (status) { status.textContent = '尚未选择标签'; status.dataset.tone = 'muted'; }
@@ -5358,15 +5448,20 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       if (preview) preview.textContent = '';
       return;
     }
-    const draft = window.TrainingDraftRuntime?.current?.() || {};
-    const mapping = Array.isArray(draft.config?.base_label_mapping) ? draft.config.base_label_mapping : [];
-    const motherByCode = Object.fromEntries(mapping.map(item => [String(item.target_code), String(item.source_name || '')]));
+    if (!Array.isArray(context.draft.advancedLabelConfig) || !context.draft.advancedLabelConfig.length) {
+      const stored = advancedStoredRows429(codes);
+      if (stored) window.TrainingDraftRuntime?.update?.({advancedLabelConfig: stored});
+    }
+    const rows = advancedLabelRows429();
     const labels = state.labels || [];
-    const issues = advancedLabelIssues429(rows);
+    const issues = advancedLabelIssues429(rows, context);
     const valid = issues.length === 0;
+    const mapping = Array.isArray(context.draft.config?.base_label_mapping)
+      ? context.draft.config.base_label_mapping : [];
+    const motherByCode = Object.fromEntries(mapping.map(item => [String(item.target_code), String(item.source_name || '')]));
     body.innerHTML = rows.map((row, index) => {
-      const label = labels.find(item => String(item.code) === String(row.code)) || {};
-      const mother = motherByCode[row.code] || '—';
+      const label = labels.find(item => String(item.code) === String(row.code)) || inheritedByCode[row.code] || {};
+      const mother = motherByCode[row.code] || inheritedByCode[row.code]?.source_name || '—';
       const options = rows.map((_, id) => `<option value="${id}" ${id === row.class_id ? 'selected' : ''}>${id}</option>`).join('');
       return `<tr draggable="true" data-advanced-code="${esc(row.code)}" ondragstart="window.advancedLabelDragStart429?.(event,'${esc(row.code)}')" ondragover="event.preventDefault()" ondrop="window.advancedLabelDrop429?.(event,'${esc(row.code)}')">
         <td><select class="select mini" data-advanced-class-id onchange="window.setAdvancedLabelClassId429?.('${esc(row.code)}',this.value)">${options}</select></td>
@@ -5380,15 +5475,23 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     }).join('');
     const status = details.querySelector('[data-advanced-label-status]');
     if (status) {
-      status.textContent = valid ? '配置有效：类别 ID 连续唯一，模型输出名称无冲突。' : issues.join('；');
+      status.textContent = valid ? '配置有效：类别 ID 连续唯一，输出名称无冲突，顺序与正式合同一致。' : issues.join('；');
       status.dataset.tone = valid ? 'ok' : 'error';
     }
     const preview = details.querySelector('[data-advanced-label-preview]');
     if (preview) preview.innerHTML = `<span>模型类别预览</span>${rows.map(row => `<b>${row.class_id} · ${esc(row.output_name)}</b>`).join('')}`;
     const motherButton = details.querySelector('[data-advanced-name="mother"]');
-    if (motherButton) { motherButton.disabled = true; motherButton.title = '需使用已验证的母模型检测头继承方案'; }
+    if (motherButton) {
+      const canFollowMother = mapping.length === rows.length && mapping.every(item => rows.some(row => row.code === String(item.target_code)));
+      motherButton.disabled = !canFollowMother;
+      motherButton.title = canFollowMother ? '按已验证母模型原始 class_id 排列' : '当前母模型类别数不同或缺少已验证映射';
+    }
     const previousButton = details.querySelector('[data-advanced-name="previous"]');
-    if (previousButton) { previousButton.disabled = true; previousButton.title = '类别 ID 与语义顺序由上一版本合同锁定'; }
+    if (previousButton) {
+      const canFollowPrevious = Boolean(context.baseVersionId) && advancedInherited429.status === 'ready' && advancedInherited429.labels.length > 0;
+      previousButton.disabled = !canFollowPrevious;
+      previousButton.title = canFollowPrevious ? '继承上一版本正式输出名称与类别顺序' : '当前没有可读取的上一版本正式标签合同';
+    }
     details.querySelectorAll('[data-advanced-name]').forEach(button => {
       if (button.dataset.advancedBound === '1') return;
       button.dataset.advancedBound = '1';
@@ -5443,12 +5546,37 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     advancedLabelSave429(rows);
   };
   window.applyAdvancedLabelCase429 = function (mode) {
+    const context = advancedContext429();
+    if (mode === 'reset') {
+      try { window.sessionStorage?.removeItem(advancedLabelStorageKey429()); } catch (_) {}
+      window.TrainingDraftRuntime?.update?.({advancedLabelConfig: []});
+      window.renderAdvancedLabels429?.();
+      return;
+    }
+    if (mode === 'mother') {
+      const mapping = Array.isArray(context.draft.config?.base_label_mapping)
+        ? context.draft.config.base_label_mapping : [];
+      if (!mapping.length) return;
+      const rows = [...mapping].sort((a, b) => Number(a.source_class_id) - Number(b.source_class_id))
+        .map((item, index) => ({
+          code: String(item.target_code), class_id: index,
+          output_name: String(item.source_name || item.target_code),
+        }));
+      return advancedLabelSave429(rows);
+    }
+    if (mode === 'previous') {
+      if (advancedInherited429.status !== 'ready' || !advancedInherited429.labels.length) return;
+      const inheritedCodes = new Set(advancedInherited429.labels.map(row => row.code));
+      const rows = advancedInherited429.labels.map((row, index) => ({
+        code: row.code, class_id: index, output_name: row.output_name || row.code,
+      }));
+      for (const code of (context.draft.newLabelCodes || []).map(String)) {
+        if (!inheritedCodes.has(code)) rows.push({code, class_id: rows.length, output_name: code});
+      }
+      return advancedLabelSave429(rows);
+    }
     const rows = advancedLabelRows429();
     if (!rows.length) return;
-    if (mode === 'reset') {
-      const draft = window.TrainingDraftRuntime?.current?.() || {};
-      return advancedLabelSave429(advancedLabelDefault429([...new Set((draft.newLabelCodes || []).map(String))]));
-    }
     rows.forEach(row => {
       const value = String(row.output_name || '');
       if (mode === 'lower') row.output_name = value.toLocaleLowerCase();
