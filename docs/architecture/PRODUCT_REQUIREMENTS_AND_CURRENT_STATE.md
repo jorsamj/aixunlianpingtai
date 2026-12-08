@@ -1,0 +1,224 @@
+# 畅联云算法训练平台：产品需求、正式 Owner 与当前状态
+
+> 权威范围：本文件是**完整产品需求与当前状态总览**的正式入口；具体历史专项证据仍以对应专项文档为准。
+> 当前代码基线：`97befd27c92dcf444140d6e71d979fbe42dae1b2`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
+> 状态口径：代码实现、定向测试、GitHub CI、生产/硬件验收分开记录，不互相替代。最新 CI 为 `CI_PENDING`，不表示通过。
+
+## 1. 系统定位与业务场景
+
+平台面向视觉检测算法的生产流程：项目与算法管理、素材导入/清洗、人工正式 GT、AI 预标注与审核、标签治理、母模型管理、训练创建与调度、训练恢复、独立评测、算法版本、模型转换、部署验证及新畅联发布。
+
+当前以 Windows 本机 CPU 开发闭环和 GitHub-hosted CI 为主；NVIDIA/Atlas/RKNN/Sophon 等能力只有在对应 SDK、Runtime 与真实硬件验证后才可标记通过。真实 A800、生产数据库、新畅联、OSS/NAS 未在本轮操作。
+
+## 2. 正式架构与 Owner
+
+| 领域 | 正式 Owner | 主要入口 |
+|---|---|---|
+| Web/API | FastAPI 模块化单体 | `app.py`、`platform_core/*_api.py` |
+| 任务状态/调度 | TaskRepository、Scheduler、Worker、Agent | `platform_core/task_runtime/`、`platform_core/scheduler*`、`platform_core/node_agent*` |
+| 训练创建 | 训练创建服务 + 正式任务受理 | `platform_core/training_create_api.py`、`training_create_service.py`、`app.py::_enqueue_explicit_training*` |
+| 训练标签合同 | `training_label_tasks.resolve_training_label_contract()` | `platform_core/training_label_tasks.py` |
+| 训练输入冻结/数据集 | `training_tasks.freeze_training_inputs()`、`materialize_portable_dataset()` | `platform_core/training_tasks.py` |
+| 训练执行/恢复 | 训练 Worker、PREPARE、checkpoint resume | `platform_core/remote_training_tasks.py`、`training_checkpoint_resume_tasks.py` |
+| 素材/GT/审核 | MaterialRepository、AnnotationRepository、CandidateStore | `platform_core/material_batches.py`、`annotation_repository.py`、`annotation_governance_service.py` |
+| AI 标注 | AI Annotation Service/Worker | `platform_core/ai_annotation_service.py` |
+| 母模型 | `mother_model_assets`、ModelArtifactRepository | `platform_core/mother_model_assets.py`、`platform_core/model_artifacts.py` |
+| 算法/版本 | AlgorithmRepository；SQLite 权威、PostgreSQL 读取投影 | `platform_core/algorithm_repository.py`、`algorithm_sql_store.py`、`algorithm_postgres_store.py` |
+| 评测 | ModelEvaluationService/Tasks | `platform_core/model_evaluation*.py`、`evaluation_analysis.py` |
+| 转换 | ConversionManagementService、deployment_worker、Sophon runtime | `platform_core/conversion*.py`、`deployment_worker.py`、`sophon_runtime.py` |
+| 发布/新畅联 | ExternalAlgorithmPlatform / 发布 Owner | `platform_core/external_algorithm_platform.py`、`platform_core/external_algorithm_publish.py` |
+| Legacy UI | `static/app.js` + `static/modules/*` | 当前训练、标注、素材主入口 |
+| Vue 试点 | 受控入口，不是默认正式入口 | `static/vue-app/`、`static/vue-catalog/` |
+
+## 3. 完整产品模块
+
+| ID | 模块 | 业务目标与核心规则 | 当前状态 |
+|---|---|---|---|
+| PR-01 | 项目及算法管理 | 项目隔离；算法卡片；算法名称保持“算法库”；版本/权重/评测身份可追溯 | IMPLEMENTED / CI_PENDING |
+| PR-02 | 素材库及导入 | 单张/批量/ZIP/服务器/对象存储导入；扫描只建索引；删除有引用保护；total 以服务端为准 | VERIFIED（隔离）/生产待验 |
+| PR-03 | 公共负样本池 | 仅 Train 使用；资格由服务端判定；不得进入 Val/Test；算法级归属 | VERIFIED（隔离） |
+| PR-04 | 人工标注及正式 GT | 正式 GT 仅由 AnnotationRepository/正式提交写入；草稿、AI 候选不自动成为 GT；CAS/版本/审核回执 | VERIFIED（隔离） |
+| PR-05 | AI 预标注及审核 | Worker 执行；候选独立持久化；人工接受/拒绝/修改；全拒绝任务可正常结束 | VERIFIED（隔离） |
+| PR-06 | 标签管理及治理 | 项目 canonical code/display_name；合并/停用/别名治理；历史版本不可变 | VERIFIED（隔离） |
+| PR-07 | 母模型管理及公共资格 | SHA/大小/原始 names；公共资格独立校验；无版本算法可自由选择；已有版本严格继承自身当前有效版本 | VERIFIED（隔离）/A800 待验 |
+| PR-08 | 新畅联算法/版本/权重/转换同步 | 外部平台身份、版本、权重、转换记录；幂等与发布证据 | IMPLEMENTED / 生产待验 |
+| PR-09 | 全新训练与版本继承 | 首次训练用母模型；已有版本强制继承当前有效 PT；不能回退母模型 | VERIFIED（隔离） |
+| PR-10 | 训练素材选择/排除/恢复/冻结 | 只选正式处理且已标注素材；SEL 冻结选择；Test 独立；历史使用排除 | VERIFIED（隔离） |
+| PR-11 | 训练标签及高级配置 | 项目标签身份/GT 不变；本次模型 class_id/order/output_name 可配置；默认折叠、可选；兼容性检查 | IMPLEMENTED / LOCALLY_VERIFIED / CI_PENDING |
+| PR-12 | 训练创建、状态恢复及异常 | 幂等 task_id；后台 PREPARE；created ≠ training success；GET/release 统一恢复 Owner；tombstone | VERIFIED（隔离）/生产性能待验 |
+| PR-13 | 资源、GPU、Scheduler/Worker/Agent | 单卡单任务隔离；lease/fencing；资源 admission；本地/远程节点 | VERIFIED（隔离）/真实 GPU 待验 |
+| PR-14 | 训练过程/暂停/取消/重试/断点 | 服务端权威状态；可信停止证明；checkpoint resume 类别顺序校验 | VERIFIED（隔离） |
+| PR-15 | 独立评测/试验集/Test/历史排除 | 冻结 Test；Val/Test 分离；历史训练素材终身不得进入同算法 Test；按 model class_id 映射 GT | VERIFIED（隔离）/生产待验 |
+| PR-16 | 算法版本及回退 | 版本绑定 PT/Snapshot/标签/评测；回退使用正式版本合同，不重写历史 | VERIFIED（隔离） |
+| PR-17 | 模型转换及 SDK 环境 | L0–L5 证据；SDK Python/PATH/二级子进程；tqdm/numpy/NPZ 预检；数值 fail-closed | IMPLEMENTED / CI_PENDING / BM1688 待验 |
+| PR-18 | 模型产物/标签文件/元数据 | canonical code 与 output_name 分离；PT names/转换标签用 output_name；GT 用 canonical code | IMPLEMENTED / LOCALLY_VERIFIED |
+| PR-19 | 新畅联发布及 OSS 一致性 | 发布 Owner、幂等、确认、对象一致性；不静默覆盖 | IMPLEMENTED / 生产待验 |
+| PR-20 | 本地及远程执行节点 | 同一任务协议；相对路径；Agent 安装/租约/取消；远程结果回传 | VERIFIED（隔离）/真实节点待验 |
+| PR-21 | 权限、项目隔离、安全治理 | 登录/项目授权；跨项目/跨算法不泄露；release 正式写权限 | VERIFIED（隔离） |
+| PR-22 | Legacy/Vue 前端状态 | Legacy 是当前正式主入口；Vue 为受控试点；不双 Owner | IMPLEMENTED / 部分页面待验 |
+| PR-23 | 配置、部署、运维 | 环境变量、数据目录、CI、生产部署清单；不记录生产凭据 | IMPLEMENTED / 生产未部署 |
+
+### 3.1 模块异常处理、验收标准与限制
+
+| ID | 异常处理 | 验收标准 | 已知限制 |
+|---|---|---|---|
+| PR-01 | 项目不存在/无权限 404/401；算法重名/删除有引用保护 | 项目隔离、算法卡片、版本身份可追溯 | 真实组织权限未启用多角色 |
+| PR-02 | 导入失败保留任务/错误；ZIP Slip/Bomb/空间检查；删除引用保护 | 索引/缩略图/总数一致；失败不伪造空态 | 真实 OSS/NAS 生产网络未验 |
+| PR-03 | 非 Train 角色拒绝；资格未知 fail-closed | 池成员只进 Train，不进 Val/Test | 真实大规模池未压测 |
+| PR-04 | CAS/版本冲突 409；AI/草稿不能写正式 GT | GT 可由正式提交追溯；历史不变 | 未做真实生产 GT 迁移 |
+| PR-05 | 模型/网络失败记录；全拒绝任务可结束 | 候选与正式 GT 分离；审核回执可追溯 | 真实外部视觉模型未验 |
+| PR-06 | 合并循环/停用无目标拒绝；历史版本不变 | canonical code/display_name/治理可追溯 | 复杂历史治理需现场核对 |
+| PR-07 | SHA/大小/names 不符阻断；公共资格未证 pending | 原始 PT/母模型资格可验证 | 真实 A800/第三方权重未验 |
+| PR-08 | 外部平台失败/冲突幂等；不覆盖本地 | 版本/权重/转换记录可追溯 | 真实新畅联未操作 |
+| PR-09 | 已有版本不能回退母模型；无有效 PT 拒绝 | 首训/迭代继承身份正确 | A800 真实训练待验 |
+| PR-10 | 未处理/无 GT/历史暴露拒绝；冻结失败回滚 | 选中集合=冻结集合；Test 独立 | 20k 真实生产未验 |
+| PR-11 | 结构/顺序/名称冲突 409/422；继承/母模型锁定 | 默认不改变普通训练；显式配置全链路冻结 | A800 高级配置训练待验 |
+| PR-12 | 响应丢失/超时/删除/并发走恢复 Owner；未知保持保护 | 无重复任务/无永久 pending/旧 ID 不复用 | 生产创建耗时待测 |
+| PR-13 | 资源不足等待/拒绝；lease 过期不执行 | 单卡单任务、资源归属可追溯 | 真实 GPU/多节点待验 |
+| PR-14 | 取消/恢复校验 lease/fencing；迟到结果拒绝 | 无双跑、无假成功 | 真实故障注入待验 |
+| PR-15 | 历史暴露/无 GT/基准冲突拒绝；类别身份冲突拒绝 | Val/Test 分离、class_id→GT 映射正确 | 真实评测/生产 Test 待验 |
+| PR-16 | 版本不存在/权重失效拒绝；不重写历史 | 版本绑定 PT/Snapshot/标签 | 真实回退演练待验 |
+| PR-17 | SDK 缺失/依赖/NPZ 预检失败 fail-closed | 三态明确、无静默降级 | BM1688 真实转换/板端待验 |
+| PR-18 | 元数据冲突拒绝；canonical/output 分离 | PT names/转换标签/GT 语义一致 | 真实转换/发布待验 |
+| PR-19 | 发布冲突/OSS 不一致拒绝；不静默覆盖 | 版本/标签/对象一致 | 真实新畅联/OSS 未操作 |
+| PR-20 | 节点离线/租约失败/结果迟到拒绝 | 本地远程同协议、结果可追溯 | 真实节点待验 |
+| PR-21 | 未登录 401、跨项目/算法 404、release 无写权限 401 | 项目隔离和写权限 | 多角色 RBAC 未实现 |
+| PR-22 | Vue 失败回退 Legacy；不双 Owner | Legacy 主入口、Vue 受控试点 | 部分 Vue 页面未等价验收 |
+| PR-23 | 配置缺失/部署失败阻断；不记录凭据 | 环境/部署可复现 | 生产未部署 |
+
+## 4. 高级标签配置正式合同
+
+### 4.1 用户可见行为
+
+- 训练配置“训练标签”下方提供“高级标签配置”，默认折叠。
+- 表格字段：类别 ID、原始编码、原始显示名称、模型输出名称、母模型原始类别、兼容性状态、排序。
+- 支持 class ID 选择、拖拽、上下移动、全部小写/大写/首字母大写、恢复默认。
+- “跟随母模型”仅在存在完整已验证映射时可用；“跟随上一版本”仅在读取到上一版本正式标签合同时可用。
+- 未启用/未修改时不提交 `advanced_label_config`，普通训练行为不变。
+- 用户修改后写入 TrainingDraftRuntime 和 sessionStorage（project+algorithm+model 作用域）；刷新/步骤切换恢复同一草稿的显式配置；新算法/新模型/新标签集合不静默复用。
+- 恢复默认会清除显式配置并回到正式默认合同，不强制启用不兼容配置。
+
+### 4.2 不可变身份
+
+- 项目标签 canonical code、display_name、正式 GT 不可由训练任务修改。
+- 模型输出名称只属于本次模型/版本合同。
+- 类别 ID/顺序只属于本次训练模型；同一数组是唯一顺序状态，必须连续唯一 `0..N-1`。
+- 原始 PT、母模型 SHA、正式 GT、项目标签身份不可变。
+
+### 4.3 兼容性规则
+
+- 全新训练：在训练器支持范围内可调整 class ID/顺序/输出名称。
+- 官方/第三方母模型同类别检测头继承：默认跟随母模型原始 class_id 顺序；仅调整输出名称；未验证的权重重排拒绝。
+- 母模型类别数量不同（正式 `different_class_count` 重建合同）：允许新类别自由排序。
+- 已有算法版本：继承类别 ID/语义顺序锁定；允许输出名称调整和按正式追加合同新增类别。
+- 结构校验：class_id 严格整数（拒绝 bool/float/字符串小数）、非负、连续唯一；输出名称非空、无控制字符、大小写不敏感唯一。
+- 创建前：TrainReq 结构 gate + 上下文预检；母模型不兼容重排返回 409；PREPARE 使用同一正式合同 Owner。
+
+### 4.4 数据链路
+
+```text
+训练配置
+  -> TrainReq（base_label_mapping / advanced_label_config）
+  -> request_identity / admission_request
+  -> TRAINING_PREPARE
+  -> resolve_training_label_contract()
+  -> frozen label schema（code + class_id + output_name）
+  -> Dataset Snapshot
+  -> dataset YAML names（output_name） / YOLO labels（class_id）
+  -> local/remote training
+  -> algorithm version label_schema/label_codes
+  -> evaluation（class_id -> canonical GT code）
+  -> conversion source manifest（output names + canonical schema）
+  -> label files / 新畅联发布映射
+```
+
+不可变：原始 PT、项目 canonical code、正式 GT、历史版本。
+可变（任务局部）：本次模型 class_id、顺序、output_name。
+
+## 5. 训练创建与恢复
+
+- 创建 POST 正式受理后先持久化 TRAINING 任务，再创建 TRAINING_PREPARE 子任务；创建成功不代表训练成功。
+- task_id 幂等；已创建任务可重放；重复请求不得生成第二个任务。
+- `GET /api/v62/projects/{project_id}/training-create-recovery/{task_id}` 与 `POST .../release` 共用统一恢复 Owner。
+- 状态：`created`、`deleted`、`not_created`、`in_progress`、`unknown`。
+- `not_created` 必须先在创建锁内退役旧身份，写 tombstone marker（project/algorithm/task/request_identity/reason），前端才生成新 ID。
+- 已删除任务保留 tombstone；旧 ID 永不复用；延迟 POST 返回 409。
+- 活跃 PREPARE、未释放 training_admission、锁占用、payload 算法无法核对时保持保护。
+- 跨项目/跨算法 GET/release 404；release 使用正式登录/项目授权。
+- 前端待确认回执按 project+algorithm 作用域；POST/响应正文有界中止；刷新/重开可查询；列表刷新失败不降级创建成功。
+- 生产创建耗时仍待 A800 分段测量；15 秒浏览器断言不是性能优化证据。
+
+## 6. Sophon 转换与日志
+
+- `sophon_subprocess_env()`：SDK Python bin 置 PATH 首、清理继承 PYTHONHOME/PYTHONPATH、支持 env_script/LD_LIBRARY_PATH；transform/deploy/model_tool 同一环境。
+- 预检：tqdm/numpy、PATH python、真实最小 NPZ compare；不以 `--help` 代替。
+- 三态：`UNSUPPORTED`、`SUPPORTED_PROBE_FAILED`、`VERIFIED`。
+- SDK 声明支持数值对照但预检失败：`build_sophon` 抛 `SOPHON_NUMERIC_PROBE_FAILED`，不跳过数值门槛、不发布 BMODEL。
+- 保留完整原始日志；用户摘要清洗 ANSI/退格/进度条，优先真实 Traceback；失败阶段/命令/退出码可见。
+- BM1688 真实 SDK、NPZ、BMODEL、板端推理：`HARDWARE_PENDING`。
+
+## 7. 业务红线
+
+| 红线 | 目的/范围 | 实现入口 | 测试 |
+|---|---|---|---|
+| 训练/测试素材只能来自正式选中集/允许负样本 | 防止污染训练与评测 | `training_splits`、`material_batches` | 训练请求/负样本测试 |
+| 公共负样本池 Train-only | 防止 Val/Test 泄漏 | `negative_pool_api`、training contract | 负样本合同测试 |
+| 同算法历史训练素材不得进入正式 Test | 保证独立评测 | usage index / evaluation qualification | evaluation/usage 测试 |
+| 正式 GT/项目标签身份不可变 | 训练只做任务投影 | AnnotationRepository、training_label_tasks | GT/标签合同测试 |
+| 高级配置只改模型类别合同 | 防止改坏项目身份 | `advanced_label_config`/frozen schema | 高级标签测试 |
+| 母模型/版本权重身份可验证 | 防止错权重/错顺序 | mother_model_assets、ModelArtifactRepository | 母模型/版本测试 |
+| 禁止静默检测头重排 | 防止类别语义错位 | `_apply_advanced_label_config`、create gate | 80→3/同类别测试 |
+| SEL 冻结/不可变引用 | 防止素材选择漂移 | selection reference/freeze | 选择冻结测试 |
+| 任务幂等/并发/权限/资源隔离 | 防止双任务/越权 | TaskRepository、FileLock、admission | recovery/route 测试 |
+| 新畅联/版本/OSS 一致性 | 防止发布错版本 | external publish owner | 发布合同测试（隔离） |
+| 数值验证不得静默降级 | 防止未验证 BMODEL | sophon_runtime/deployment_worker | Sophon 测试 |
+| SQLite 权威、PostgreSQL 投影 | 防止双写 | algorithm repository/store | SQL store 测试 |
+
+## 8. 当前状态（截至 2026-12-08）
+
+- 代码 HEAD：`97befd27c92dcf444140d6e71d979fbe42dae1b2`，远端同名，工作区干净。
+- 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
+- CI：`97befd27` 已触发，当前 `CI_PENDING`（queued/in_progress）；未取得通过结论。
+- 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已在本轮 `97befd27` 修复。
+- 生产：未部署。A800、BM1688、真实新畅联、OSS/NAS、生产数据库未操作。
+- 代码/测试/生产状态必须分列；本文件不把隔离测试当生产验收。
+
+## 9. 验收矩阵（摘要）
+
+| 需求 | 代码 | 定向测试 | CI | 生产 |
+|---|---|---|---|---|
+| 高级标签配置（class_id/顺序/output_name） | IMPLEMENTED | 13 后端 + 5 metadata + 4 browser + 93 frontend | CI_PENDING | PRODUCTION_PENDING |
+| 母模型映射/80→3 | IMPLEMENTED | HTTP→PREPARE 3 passed | CI_PENDING | A800_PENDING |
+| 已有版本 output_name 继承 | IMPLEMENTED | version HTTP/PREPARE + preview tests | CI_PENDING | A800_PENDING |
+| 训练创建恢复 | IMPLEMENTED | 8 HTTP security tests | CI_PENDING | A800_PENDING |
+| Sophon 数值 fail-closed | IMPLEMENTED | 63 passed, 2 skipped | CI_PENDING | BM1688_PENDING |
+| 转换/评测标签身份 | IMPLEMENTED | metadata/manifest/evaluation unit | CI_PENDING | 转换/发布待验 |
+
+完整历史验收矩阵见 `FINAL_PRODUCT_ACCEPTANCE_MATRIX.md`。
+
+## 10. 生产部署/现场验收清单
+
+部署前：
+
+1. 确认 CI 对准确 SHA 通过；不把旧 SHA 绿灯外推。
+2. 备份生产数据库/配置；只读核对，不执行迁移。
+3. 检查 Worker/Agent/GPU/Scheduler 健康、磁盘、SDK 路径。
+4. 确认新畅联/OSS 凭据只来自环境，不写入文档/仓库。
+
+部署后（需单独授权）：
+
+1. 真实烟火母模型迁移训练；核对 PT names/class_id/SHA。
+2. 高级标签配置训练与续训；核对 YAML names、YOLO class_id、评测映射、版本/转换标签。
+3. 已删除训练任务恢复：GET/release 真实状态、tombstone、PREPARE/admission。
+4. 创建任务持续转圈/耗时：A800 分段测量，不以浏览器等待时间代替。
+5. BM1688：真实 tqdm/numpy/npz_tool、数值比较、BMODEL、板端推理。
+6. 新畅联发布：标签映射、OSS 对象、版本一致性。
+7. Worker/Agent/GPU 资源与取消/恢复。
+
+## 11. 下一步
+
+1. 等待 `97befd27` CI；仅失败项按真实 Job 修复。
+2. A800 现场验证高级标签配置、恢复、母模型迁移和创建性能。
+3. BM1688 真实转换/数值/板端验证。
+4. 新畅联/OSS 发布验收。
+5. 不重新开发已验收专项；新会话先读本文件、handoff、验收矩阵，再按需读专项。

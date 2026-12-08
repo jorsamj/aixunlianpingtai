@@ -1,5 +1,22 @@
 # AI 开发接续入口
 
+## 2026-12-08 · P0-A-ADVANCED-FIX + 文档统一收口
+
+**基线**：`97befd27c92dcf444140d6e71d979fbe42dae1b2`（VERSION `42.24.592`，PR #18 Open Draft）。工作区干净；远端同名。CI 对 `97befd27` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败是 `training-draft-direct-write.test.mjs` 的相邻字段静态断言，已在本轮修复。
+
+本轮完成六项高级标签配置补修：
+
+- `69cdb510`：高级标签后端合同、TrainReq/请求身份/admission_request/PREPARE/冻结合同/dataset YAML 接线。
+- `bae8f813`：高级标签 Legacy UI、draft/sessionStorage 与浏览器交互。
+- `04bc5694`：canonical code 与 output_name 分离；评测 class_id 映射；上一版本 output_name 继承；80→3 母模型自由排序；严格整数 class_id；conversion source manifest 身份。
+- `97befd27`：高级配置默认不自动提交；继承标签/跟随上一版本；跟随母模型；本地/继承顺序兼容性状态；真实浏览器覆盖。
+
+**验证边界**：定向测试 93 frontend、13 后端合同、3 HTTP→PREPARE、5 metadata/eval/conversion、8 recovery HTTP、4 Legacy browser、63 Sophon（2 skipped）、6 browser workspace/advanced。CI 未完成；A800/BM1688/新畅联/OSS/生产数据库未操作，生产未部署。
+
+**正式文档**：完整需求与当前状态以 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md` 为总入口；本文件只维护接续信息；验收状态以 `FINAL_PRODUCT_ACCEPTANCE_MATRIX.md` 为准。新会话顺序：README → PRODUCT_REQUIREMENTS_AND_CURRENT_STATE → 本文件 → 验收矩阵 → 相关专项。
+
+**接续方式**：Codex 与 DeepSeek 均可承担开发任务，不绑定专项；GPT 负责需求设计、独立源码审计、CI 核验和最终验收。新 Agent 先读上述四份文档，按需求 ID/Owner 定位代码，不重复读取全部历史。只有代码任务完成、必要定向测试通过、代码已提交推送，且仅剩 CI/生产/硬件验证时才停止；不得以文档更新代替开发，也不得把 CI_PENDING 写成通过。
+
 ## 2026-12-07 · P0-BASE-MAPPING + 母模型来源资格补充
 
 **基线**：`aba76c280fb4259b5edd3f509705eb667e1c72c1`（VERSION `42.24.592`）。本轮继续修复 Legacy 基座映射、无版本公共母模型选择及历史摘要/来源资格。
@@ -26,7 +43,7 @@
 
 - **CI 收口**：requirements 增加 `tqdm`，Sophon 预检区分工具可发现/编译器可运行/数值对照已验证；SDK 声明支持但 npz 预检失败时 build_sophon fail-closed，不静默跳过数值门槛；task query 路由合同更新 recovery GET/release POST，release 使用正式登录/项目授权；浏览器 recovery 夹具改为正式 GET/release；新增 Fire/Smoke→fire/smoke 的人工映射 HTTP→PREPARE 冻结算例，并投影实际 dataset YAML/YOLO class_id、中文 display_name 与冲突映射拒绝；训练配置新增高级标签配置（class_id、顺序、模型输出名称、大小写/恢复默认、会话持久化），经 TrainReq/请求身份/admission_request/PREPARE/冻结合同/dataset YAML 消费，母模型或上一版本不兼容重排在创建前拒绝。
 
-**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 8 passed；TrainReq 映射字段 1 passed；映射 HTTP→PREPARE 1 passed；高级标签合同 12 passed；高级标签 HTTP 1 passed；draft/UI 21 passed；前端 submit 68 passed；浏览器 lifecycle 35 passed；on-demand 17 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 8 passed；TrainReq 映射字段 1 passed；映射 HTTP→PREPARE 1 passed；高级标签合同 13 passed；metadata/eval/conversion 5 passed；高级标签 HTTP→PREPARE 3 passed；draft/direct 25 passed；高级标签 Legacy browser 4 passed；前端 submit 68 passed；浏览器 lifecycle 35 passed；on-demand 17 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

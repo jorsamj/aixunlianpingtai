@@ -1,10 +1,22 @@
-# 算法训练 v42.24.561
+# 算法训练平台 v42.24.592
 
 面向视觉算法生产流程的一体化平台，覆盖素材上传、数据清洗、人工与 AI 标注、训练任务调度、算法版本迭代、模型转换和部署测试。
 
 当前优先保证 Windows 本机开发与 CPU 闭环可运行；同一套任务协议、相对路径和 Worker 机制可迁移到 NVIDIA Linux。华为 Atlas、瑞芯微 RKNN、NVIDIA TensorRT 和算能 Sophon 等能力只有在对应 SDK、Runtime 与硬件验证通过后才会标记成功，不使用假进度、空产物或改后缀文件模拟结果。
 
+## 正式文档入口
+
+- [产品需求、Owner 与当前状态](docs/architecture/PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md)：完整需求、23 个模块、业务红线、数据流、验收矩阵。
+- [AI 开发交接](docs/architecture/AI_DEVELOPMENT_HANDOFF.md)：当前基线、已完成专项、阻断与接续顺序。
+- [最终产品验收矩阵](docs/architecture/FINAL_PRODUCT_ACCEPTANCE_MATRIX.md)：模块级代码/测试/CI/生产状态。
+- [现有功能保留台账](docs/architecture/EXISTING_FEATURE_PRESERVATION.md)：Legacy/Vue 入口与功能保留结论。
+- [A800 现场验收](docs/A800_FIELD_ACCEPTANCE.md)、[转换 L0–L5 证据](docs/architecture/CONVERSION_L0_L5_EVIDENCE_MATRIX_20261126.md)：生产/硬件待验边界。
+
+当前代码基线 `97befd27c92dcf444140d6e71d979fbe42dae1b2`，VERSION `42.24.592`，PR #18 Open Draft。最新 CI 状态为 `CI_PENDING`，不表示已通过；生产未部署，真实 A800/BM1688/新畅联/OSS 未操作。
+
 ## 当前版本重点
+
+42.24.592：训练高级标签配置（任务局部 class_id/顺序/output_name、母模型与上一版本继承）、训练创建恢复 GET/release 统一 Owner、Sophon 数值预检 fail-closed、恢复/映射/前端 CI 收口。当前状态与生产边界见 [产品需求、Owner 与当前状态](docs/architecture/PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md)。
 
 42.24.544：AI审核草稿服务器持久化、带修订的批量转池/撤销、后端剩余审核范围、失败分图诊断与三栏工作台。需求、接口、验证和未实机验证边界见 [审核专项](docs/AI_REVIEW_WORKBENCH_2026_11_06.md)。
 

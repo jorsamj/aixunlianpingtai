@@ -3,6 +3,8 @@
 日期：2026-11-26。分支：`feature/external-algorithm-publishing`，基线 `2bc8a01f`。
 本文只描述**当前代码实际做了什么**，每条结论给出 `file:line`。凡"代码只计算指标但没有门禁""只有编译/结构证据""没有实现"的，一律标为 **GAP** 或 **HARDWARE_PENDING**，不写成既有合同。
 
+> 2026-12-08 增量：`sophon_runtime` 将工具可发现/编译器可运行/数值对照已验证分离为 `UNSUPPORTED` / `SUPPORTED_PROBE_FAILED` / `VERIFIED`；SDK 声明支持但 npz 预检失败时 `build_sophon` fail-closed。`model_metadata`/`conversion.build_source_manifest` 分离 canonical project code 与 model output_name。真实 BM1688 数值、BMODEL、板端仍为 `HARDWARE_PENDING`；当前代码基线 `97befd27`，CI `CI_PENDING`。
+
 历史文档映射：任务给定的四份路径全部存在，无需 glob 替换：
 
 - `docs/MODEL_CONVERSION_DETECTION_CONSISTENCY_2026_11_04.md`（L2/L3 原始设计、`compare_yolo_detections` 与阈值跨越）

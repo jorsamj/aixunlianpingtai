@@ -1,6 +1,8 @@
 # 畅联云算法训练平台｜架构与性能深度审计（2026-11-21）
 
-> 本文是 2026-11-21 架构改造的**总依据**：记录为什么改、现在是什么、哪里慢、哪里还不确定、以及各项技术决策的状态。
+> 本文是 2026-11-21 架构改造的**历史总依据**：记录当时为什么改、当时是什么、哪里慢、哪里还不确定。当前完整需求、模块 Owner、数据流和状态以 [产品需求、Owner 与当前状态](PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md) 为准；本文不覆盖其新状态。
+>
+> 2026-12-08 增量：训练标签合同新增 `advanced_label_config`（canonical code / model class_id / output_name 分离）；训练创建恢复 GET/release 共用统一 Owner；Sophon 数值预检 fail-closed。当前代码基线 `97befd27c92dcf444140d6e71d979fbe42dae1b2`，CI `CI_PENDING`，生产未部署。
 >
 > **状态标识约定**（全文使用，不得混用）：
 >
