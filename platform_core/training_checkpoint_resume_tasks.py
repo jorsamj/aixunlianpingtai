@@ -205,7 +205,7 @@ def inspect_training_resume_candidate(context, data_dir: Path) -> dict[str, Any]
              if isinstance(item, Mapping) and item.get("code")),
             key=lambda item: (int(item.get("class_id", 10**9)), str(item["code"])),
         )
-    expected_class_names = [str(item["code"]) for item in ordered_schema]
+    expected_class_names = [str(item.get("output_name") or item["code"]) for item in ordered_schema]
     if not expected_class_names:
         return _resume_rejection("class_schema_unavailable")
 

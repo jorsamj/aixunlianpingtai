@@ -664,7 +664,8 @@ def materialize_portable_dataset(
         key=lambda item: (int(item.get("class_id", 10**9)), str(item.get("code"))),
     )
     class_ids = {str(item["code"]): int(item.get("class_id", index)) for index, item in enumerate(schema)}
-    names = {class_id: code for code, class_id in class_ids.items()}
+    names = {int(item.get("class_id", index)): str(item.get("output_name") or item["code"])
+             for index, item in enumerate(schema)}
     snapshot_records = {str(row.get("image_id")): row for row in snapshot.get("images") or []}
     planned: list[dict[str, Any]] = []
     for role in ("train", "validation", "test"):
@@ -863,7 +864,7 @@ def _verify_portable_training_yaml(path: Path, manifest: Mapping[str, Any], snap
     if not isinstance(data, Mapping):
         raise ValueError("portable training YAML must be a mapping")
     schema = snapshot.get("label_schema") or []
-    names = {int(row["class_id"]): str(row["code"]) for row in schema}
+    names = {int(row["class_id"]): str(row.get("output_name") or row["code"]) for row in schema}
     if not names or len(names) != len(schema) or data.get("names") != names:
         raise ValueError("portable training YAML names differ from frozen snapshot")
     if any(data.get(key) != value for key, value in (

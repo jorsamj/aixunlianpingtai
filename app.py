@@ -7404,6 +7404,23 @@ def _enqueue_explicit_training_locked(
     asset_algorithm, reference_version_id = resolve_algorithm_asset(
         project_id=project_id, payload=payload, dependencies=_TRAINING_IDENTITY,
     )
+    if payload.advanced_label_config:
+        # Cheap context-aware gate: no material scan (positive evidence is
+        # deferred), but mother/previous class-order compatibility is checked
+        # before any task is persisted.
+        from platform_core.training_label_tasks import resolve_training_label_contract
+        try:
+            resolve_training_label_contract(
+                DATA_DIR, project_dir(project_id),
+                payload.model_dump(mode="json", exclude_none=True),
+                asset_algorithm, require_positive_evidence=False,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail={
+                "code": "TRAINING_LABEL_CONFIG_INVALID",
+                "message": str(error),
+                "solution": "请按兼容性提示调整高级标签配置后再创建训练。",
+            }) from error
     try:
         requested_split = resolve_training_split(
             payload=payload, project_id=project_id,
@@ -7481,6 +7498,35 @@ def _enqueue_explicit_training_locked(
                                                 "message": "本机训练环境未通过 Ultralytics/Torch 核验，请到训练环境重新检测"}) from error
         payload.model = frozen_mother_model
         raw_request["model"] = frozen_mother_model
+    if payload.advanced_label_config and mother_asset is not None:
+        mother_names = [str(value or "").strip() for value in (mother_asset.get("names") or [])]
+        target_codes = [str(value) for value in (payload.train_labels or [])]
+        if mother_names and len(mother_names) == len(target_codes):
+            mapping = {str(item.get("target_code") or ""): int(item.get("source_class_id", -1))
+                       for item in (payload.base_label_mapping or []) if isinstance(item, dict)}
+            expected = target_codes
+            if mapping and all(code in mapping for code in target_codes):
+                expected = [code for code in sorted(target_codes, key=lambda code: mapping[code])]
+            else:
+                normalized = {}
+                for index, name in enumerate(mother_names):
+                    matches = [code for code in target_codes if code.casefold() == name.casefold()]
+                    if len(matches) == 1:
+                        normalized[matches[0]] = index
+                if len(normalized) == len(target_codes):
+                    expected = sorted(target_codes, key=lambda code: normalized[code])
+                else:
+                    expected = []
+            actual = [str(item.get("code") or "") for item in sorted(
+                (item for item in payload.advanced_label_config if isinstance(item, dict)),
+                key=lambda item: int(item.get("class_id", 10**9)),
+            )]
+            if expected and actual != expected:
+                raise HTTPException(status_code=409, detail={
+                    "code": "TRAINING_HEAD_REORDER_UNVERIFIED",
+                    "message": "当前母模型检测头继承不支持重排类别顺序；请跟随母模型原始 class_id 顺序，或使用已验证的检测头重建方案。",
+                    "solution": "将高级标签配置的类别 ID/顺序恢复为母模型原始顺序，仅调整模型输出名称。",
+                })
     prepare_task_id = f"trainprep_{task_id}"
     frozen_robustness = {}
     if payload.robustness_policy is not None:

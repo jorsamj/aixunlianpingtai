@@ -51,6 +51,9 @@ class TrainReq(BaseModel):
             raise ValueError("训练任务只按素材 image_id 选择，不能提交数据集分组")
         if isinstance(value, dict):
             value = dict(value)
+            if value.get("advanced_label_config"):
+                from .training_label_tasks import validate_advanced_label_config_shape
+                validate_advanced_label_config_shape(value.get("advanced_label_config"))
             if isinstance(value.get("cache"), bool):
                 value["cache"] = "True" if value["cache"] else "False"
             value["device"] = normalize_training_device(value.get("device", "auto"))
@@ -135,6 +138,9 @@ class TrainReq(BaseModel):
     # completeness/injectivity; this field must survive TrainReq.model_dump()
     # into request identity, admission_request and TRAINING_PREPARE.
     base_label_mapping: Optional[List[Dict[str, Any]]] = None
+    # Task-local model class IDs/order/output names. This never changes the
+    # project label identity or formal GT; the frozen label contract projects it.
+    advanced_label_config: Optional[List[Dict[str, Any]]] = None
     val_labels: Optional[List[str]] = None
     train_selection_ref: Optional[str] = None
     test_selection_ref: Optional[str] = None

@@ -67,7 +67,7 @@ def frozen_weight_labels(version: Mapping[str, Any]) -> list[str] | None:
             ordered = sorted(schema, key=lambda row: int(row["class_id"]))
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
-        frozen_codes = [str(row["code"]).strip() for row in ordered]
+        frozen_codes = [str(row.get("output_name") or row["code"]).strip() for row in ordered]
         if len(set(frozen_codes)) != len(frozen_codes):
             return None
     if isinstance(codes, list) and codes:

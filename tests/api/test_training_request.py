@@ -4108,6 +4108,10 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
             {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
             {"source_class_id": 1, "source_name": "Smoke", "target_code": "smoke"},
         ],
+        "advanced_label_config": [
+            {"code": "fire", "class_id": 0, "output_name": "Fire"},
+            {"code": "smoke", "class_id": 1, "output_name": "Smoke"},
+        ],
     }
     response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
     assert response.status_code == 202, response.text
@@ -4121,6 +4125,12 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
     assert contract["base_model_class_relation"] == "explicit_mapping"
     assert [row["source_class_id"] for row in contract["base_model_label_mapping"]] == [0, 1]
     assert contract["effective_label_codes"] == ["fire", "smoke"]
+    assert contract["model_output_names"] == ["Fire", "Smoke"]
+    assert [row["output_name"] for row in frozen["label_schema"]] == ["Fire", "Smoke"]
+    assert frozen["label_contract"]["advanced_label_config"] == [
+        {"code": "fire", "class_id": 0, "output_name": "Fire"},
+        {"code": "smoke", "class_id": 1, "output_name": "Smoke"},
+    ]
     assert [row.get("display_name") for row in frozen["label_schema"]] == ["明火", "烟雾"]
     assert contract["base_model_label_mapping"][0]["target_name"] == "明火"
     assert contract["base_model_label_mapping"][1]["target_name"] == "烟雾"
@@ -4156,7 +4166,7 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
                                            source, safety_reserve_bytes=0)
     import yaml
     data_yaml = yaml.safe_load((bundle / "dataset" / "data.yaml").read_text(encoding="utf-8"))
-    assert data_yaml["names"] == {0: "fire", 1: "smoke"}
+    assert data_yaml["names"] == {0: "Fire", 1: "Smoke"}
     observed = set()
     for image_id in split["train_image_ids"]:
         label = bundle / "dataset" / "labels" / "train" / f"{image_id}.txt"
@@ -4167,6 +4177,31 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
     assert client.get(f"/api/projects/{project_id}/annotations/{smoke['id']}").json()["annotation"] == before_smoke
     assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
     from uuid import uuid4
+    invalid_names = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={
+            **payload,
+            "task_id": "train_" + uuid4().hex[:24],
+            "advanced_label_config": [
+                {"code": "fire", "class_id": 0, "output_name": "Same"},
+                {"code": "smoke", "class_id": 1, "output_name": "same"},
+            ],
+        },
+    )
+    assert invalid_names.status_code == 422
+    incompatible = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={
+            **payload,
+            "task_id": "train_" + uuid4().hex[:24],
+            "advanced_label_config": [
+                {"code": "smoke", "class_id": 0, "output_name": "Smoke"},
+                {"code": "fire", "class_id": 1, "output_name": "Fire"},
+            ],
+        },
+    )
+    assert incompatible.status_code == 409
+    assert "母模型" in incompatible.text or "class_id" in incompatible.text
     conflicting = client.post(
         f"/api/v12/projects/{project_id}/train/start",
         json={

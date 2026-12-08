@@ -143,3 +143,66 @@ def test_real_contract_accepts_explicit_chinese_mapping(client):
     assert contract['base_model_class_relation'] == 'explicit_mapping'
     assert contract['effective_label_codes'] == ['明火', '烟雾']
     assert [item['class_id'] for item in contract['effective_label_schema']] == [0, 1]
+
+from platform_core.training_label_tasks import _apply_advanced_label_config
+
+
+def _schema(*codes):
+    return [{"code": code, "display_name": code.upper(), "class_id": index}
+            for index, code in enumerate(codes)]
+
+
+def test_advanced_config_reorders_new_training_and_keeps_project_codes():
+    rows, meta = _apply_advanced_label_config(
+        _schema("fire", "smoke", "water"),
+        [
+            {"code": "water", "class_id": 0, "output_name": "Water"},
+            {"code": "fire", "class_id": 1, "output_name": "Fire"},
+            {"code": "smoke", "class_id": 2, "output_name": "Smoke"},
+        ],
+    )
+    assert [row["code"] for row in rows] == ["water", "fire", "smoke"]
+    assert [row["class_id"] for row in rows] == [0, 1, 2]
+    assert [row["output_name"] for row in rows] == ["Water", "Fire", "Smoke"]
+    assert meta["model_class_order"] == ["water", "fire", "smoke"]
+    assert meta["project_label_identity_unchanged"] is True
+
+
+def test_advanced_config_rejects_duplicate_ids_names_and_previous_reorder():
+    import pytest
+    rows = _schema("fire", "smoke")
+    for config in (
+        [{"code": "fire", "class_id": 0, "output_name": "Fire"},
+         {"code": "smoke", "class_id": 0, "output_name": "Smoke"}],
+        [{"code": "fire", "class_id": 0, "output_name": "Fire"},
+         {"code": "smoke", "class_id": 1, "output_name": "fire"}],
+        [{"code": "fire", "class_id": 0, "output_name": ""},
+         {"code": "smoke", "class_id": 1, "output_name": "Smoke"}],
+    ):
+        with pytest.raises(ValueError):
+            _apply_advanced_label_config(rows, config)
+    with pytest.raises(ValueError, match="已有算法版本"):
+        _apply_advanced_label_config(
+            _schema("fire", "smoke"),
+            [{"code": "smoke", "class_id": 0, "output_name": "Smoke"},
+             {"code": "fire", "class_id": 1, "output_name": "Fire"}],
+            previous_schema=_schema("fire", "smoke"),
+        )
+    with pytest.raises(ValueError, match="母模型"):
+        _apply_advanced_label_config(
+            _schema("fire", "smoke"),
+            [{"code": "smoke", "class_id": 0, "output_name": "Smoke"},
+             {"code": "fire", "class_id": 1, "output_name": "Fire"}],
+            mother_original_names=["Fire", "Smoke"],
+        )
+
+def test_advanced_config_allows_output_name_change_on_existing_version():
+    rows, meta = _apply_advanced_label_config(
+        _schema("fire", "smoke"),
+        [{"code": "fire", "class_id": 0, "output_name": "Fire"},
+         {"code": "smoke", "class_id": 1, "output_name": "Smoke"}],
+        previous_schema=_schema("fire", "smoke"),
+    )
+    assert [row["output_name"] for row in rows] == ["Fire", "Smoke"]
+    assert [row["code"] for row in rows] == ["fire", "smoke"]
+    assert meta["model_output_names"] == ["Fire", "Smoke"]

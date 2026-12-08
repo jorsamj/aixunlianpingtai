@@ -742,6 +742,123 @@ def _resolve_base_model_label_mapping(
     return relation, reordered, mapping
 
 
+def validate_advanced_label_config_shape(raw_config: Any) -> None:
+    """Cheap create-time shape gate; context compatibility is checked by the contract owner."""
+    if raw_config in (None, [], ()):
+        return
+    if not isinstance(raw_config, (list, tuple)):
+        raise ValueError("高级标签配置格式无效；必须是标签配置数组")
+    seen_codes: set[str] = set()
+    seen_ids: set[int] = set()
+    seen_names: set[str] = set()
+    for raw in raw_config:
+        if not isinstance(raw, Mapping):
+            raise ValueError("高级标签配置包含无效行")
+        code = str(raw.get("code") or "").strip()
+        if not code or code in seen_codes:
+            raise ValueError("高级标签配置必须包含唯一且非空的标签编码")
+        try:
+            class_id = int(raw.get("class_id"))
+        except (TypeError, ValueError):
+            raise ValueError(f"标签 {code} 的 class_id 必须是整数")
+        if class_id < 0 or class_id in seen_ids:
+            raise ValueError("class_id 必须是非负且唯一的整数")
+        output_name = str(raw.get("output_name") or "").strip()
+        if not output_name:
+            raise ValueError(f"标签 {code} 的模型输出名称不能为空")
+        if len(output_name) > 120 or any(ord(char) < 32 for char in output_name):
+            raise ValueError(f"标签 {code} 的模型输出名称包含非法控制字符或过长")
+        if output_name.casefold() in seen_names:
+            raise ValueError(f"模型输出名称重复或歧义: {output_name}")
+        seen_codes.add(code)
+        seen_ids.add(class_id)
+        seen_names.add(output_name.casefold())
+
+
+def _apply_advanced_label_config(
+    effective: list[dict[str, Any]], raw_config: Any, *,
+    previous_schema: Sequence[Mapping[str, Any]] = (),
+    mother_original_names: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply task-local model class IDs/order/output names without changing GT identity."""
+    if raw_config in (None, [], ()):
+        return effective, {}
+    if not isinstance(raw_config, (list, tuple)):
+        raise ValueError("高级标签配置格式无效；必须是标签配置数组")
+    by_code = {str(item.get("code") or ""): dict(item) for item in effective}
+    entries: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    seen_ids: set[int] = set()
+    seen_names: set[str] = set()
+    for raw in raw_config:
+        if not isinstance(raw, Mapping):
+            raise ValueError("高级标签配置包含无效行")
+        code = str(raw.get("code") or "").strip()
+        if code not in by_code:
+            raise ValueError(f"高级标签配置包含本次训练之外的标签: {code or '空编码'}")
+        if code in seen_codes:
+            raise ValueError(f"高级标签配置重复包含标签: {code}")
+        try:
+            class_id = int(raw.get("class_id"))
+        except (TypeError, ValueError):
+            raise ValueError(f"标签 {code} 的 class_id 必须是整数")
+        if class_id < 0 or class_id >= len(effective):
+            raise ValueError(f"标签 {code} 的 class_id 必须在 0..{len(effective)-1}")
+        if class_id in seen_ids:
+            raise ValueError(f"class_id {class_id} 重复；类别编号必须连续且唯一")
+        output_name = str(raw.get("output_name") or "").strip()
+        if not output_name:
+            raise ValueError(f"标签 {code} 的模型输出名称不能为空")
+        if len(output_name) > 120 or any(ord(char) < 32 for char in output_name):
+            raise ValueError(f"标签 {code} 的模型输出名称包含非法控制字符或过长")
+        folded = output_name.casefold()
+        if folded in seen_names:
+            raise ValueError(f"模型输出名称重复或歧义: {output_name}")
+        seen_names.add(folded)
+        seen_codes.add(code)
+        seen_ids.add(class_id)
+        entries.append({"code": code, "class_id": class_id, "output_name": output_name})
+    if seen_codes != set(by_code) or seen_ids != set(range(len(effective))):
+        raise ValueError("高级标签配置必须完整覆盖本次训练标签，class_id 必须从 0 连续且唯一")
+    entries.sort(key=lambda item: item["class_id"])
+    advanced_codes = [item["code"] for item in entries]
+    if previous_schema:
+        previous_rows = sorted(
+            (dict(item) for item in previous_schema if isinstance(item, Mapping) and item.get("code")),
+            key=lambda item: (int(item.get("class_id", 10**9)), str(item["code"])),
+        )
+        previous_pairs = [(str(item["code"]), int(item.get("class_id", -1))) for item in previous_rows]
+        advanced_pairs = [(item["code"], item["class_id"]) for item in entries]
+        if (len(advanced_pairs) < len(previous_pairs)
+                or advanced_pairs[:len(previous_pairs)] != previous_pairs):
+            raise ValueError(
+                "已有算法版本继续训练时，继承类别的 ID 与语义顺序默认锁定；高级配置只能追加新类别并调整模型输出名称。"
+            )
+    if mother_original_names:
+        mother_order = [str(item["code"]) for item in effective]
+        if advanced_codes != mother_order:
+            raise ValueError(
+                "当前母模型使用同类别检测头继承，不能仅通过 YAML/names 重排类别；"
+                "请跟随母模型原始 class_id 顺序，或使用已验证的检测头重建方案。"
+            )
+    reordered: list[dict[str, Any]] = []
+    output_names: list[str] = []
+    for entry in entries:
+        row = dict(by_code[entry["code"]])
+        row["class_id"] = entry["class_id"]
+        row["output_name"] = entry["output_name"]
+        row["model_output_name"] = entry["output_name"]
+        reordered.append(row)
+        output_names.append(entry["output_name"])
+    return reordered, {
+        "advanced_label_config": entries,
+        "model_output_names": output_names,
+        "model_class_ids": [item["class_id"] for item in entries],
+        "model_class_order": advanced_codes,
+        "project_label_identity_unchanged": True,
+    }
+
+
 def resolve_training_label_contract(
     data_dir: str | Path,
     project: str | Path,
@@ -931,6 +1048,18 @@ def resolve_training_label_contract(
                 ),
             }
 
+    advanced_meta: dict[str, Any] = {}
+    if payload.get("advanced_label_config"):
+        previous_schema = inherited if previous is not None else ()
+        mother_names = mother_evidence.get("base_model_original_names") or ()
+        effective, advanced_meta = _apply_advanced_label_config(
+            effective, payload.get("advanced_label_config"),
+            previous_schema=previous_schema, mother_original_names=mother_names,
+        )
+        if advanced_meta:
+            schema_change_reasons.append("advanced_label_config")
+            label_schema_changed = True
+
     contract = {
         "schema_version": 1,
         "strict_target_negative_scope": True,
@@ -954,6 +1083,7 @@ def resolve_training_label_contract(
         "optimizer_state_resumed": False,
         "mother_model_labels_inherited": False,
         "project_label_count": len(project_rank),
+        **advanced_meta,
     }
 
     receipt_ids = _unique_codes([*(payload.get("train_image_ids") or []), *(payload.get("val_image_ids") or []),
