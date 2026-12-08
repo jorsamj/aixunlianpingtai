@@ -118,3 +118,7 @@ def test_absent_task_without_formal_evidence_is_not_created(client, seeded_proje
     )
     assert repeated.status_code == 200
     assert repeated.json()["state"] == "deleted"
+    delayed = client.post(f"/api/v12/projects/{project_id}/train/start", json={"task_id": task_id})
+    assert delayed.status_code != 202
+    import app as platform
+    assert platform.shared_task_repository().get(task_id) is None
