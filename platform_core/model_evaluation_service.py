@@ -435,7 +435,8 @@ class ModelEvaluationService:
             row = versions.get(version_id)
             if row is None:
                 raise _conflict("EVALUATION_VERSION_NOT_FOUND", "所选模型版本不存在", version_id)
-            codes = [str(code) for code in (frozen_weight_labels(row) or [])]
+            identity = frozen_label_identity(row) or {}
+            codes = [str(code) for code in (identity.get("canonical_codes") or [])]
             if not codes:
                 raise _conflict("EVALUATION_MODEL_CLASSES_MISSING", "模型没有可用的类别身份", version_id)
             try:

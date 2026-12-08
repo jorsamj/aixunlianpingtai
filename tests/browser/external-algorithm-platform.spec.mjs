@@ -460,8 +460,12 @@ test('stale changlian algorithm is visibly blocked before training submit', asyn
   const card = page.locator('.alg428-card', {hasText: '待同步抽烟检测'});
   await expect(card).toBeVisible();
   await sourceFilter.selectOption('internal');
+  await expect.poll(() => page.evaluate(() => window.AlgorithmListRuntime?.filterState?.().source))
+    .toBe('internal');
   await expect(card).toBeHidden();
   await sourceFilter.selectOption('external');
+  await expect.poll(() => page.evaluate(() => window.AlgorithmListRuntime?.filterState?.().source))
+    .toBe('external');
   await expect(card).toBeVisible();
   await categoryPopover.locator('[data-category-check="c1"]').check();
   await categoryPopover.locator('[data-category-confirm]').click();
