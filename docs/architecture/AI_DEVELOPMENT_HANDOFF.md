@@ -3,7 +3,7 @@
 
 ## 2026-12-09 · NPQ 公共负样本合同与精度优化批次
 
-**代码**：NPQ-01 `204149fa`（公共池合同）、NPQ-02 `77705202`（Legacy 公共池与训练选材）、NPQ-03 `178c8544`（普通上传与回执）、NPQ-04 `5e871452`（困难样本诊断）、NPQ-05 `327551f9`（继承版本历史 Train 复用）、NPQ-06 `7eb508ea`（真实 OpenCV 与来源/近重复证据）、NPQ-07 `5dfe68f4`（反馈分页与采纳闭环）、NPQ-09 `b589d5cb`（转池前原正式 GT 证据表，SQLite/PostgreSQL）、NPQ-10 `9ab7f597`（公共池草稿按钮可见性与空算法 ZIP 断言）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+**代码**：NPQ-01 `204149fa`（公共池合同）、NPQ-02 `77705202`（Legacy 公共池与训练选材）、NPQ-03 `178c8544`（普通上传与回执）、NPQ-04 `5e871452`（困难样本诊断）、NPQ-05 `327551f9`（继承版本历史 Train 复用）、NPQ-06 `7eb508ea`（真实 OpenCV 与来源/近重复证据）、NPQ-07 `5dfe68f4`（反馈分页与采纳闭环）、NPQ-09 `b589d5cb`（转池前原正式 GT 证据表，SQLite/PostgreSQL）、NPQ-10 `9ab7f597`（公共池草稿按钮可见性与空算法 ZIP 断言）、NPQ-11 `d1d0fff0`（清洗会话保留确认指针）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
 
 - 公共负样本池改为项目级：算法关联不再排除候选或阻断移出；入池统一要求当前无正目标框，已标注素材需显式 `clear_annotations` 确认，确认后写 `confirmed_empty` + 空范围的新 revision，原标注留在追加变更日志；移除会显式清理旧算法附属关系并报告数量。
 - Legacy 负样本池移除目标算法/目标范围控件，分类改为可选多选（任一命中、未分类、搜索、清空），筛选/翻页只更新图库与分页并保留跨页选择；训练选材只提供普通素材/公共负样本池，分类不再强制算法池；确认弹窗显示普通素材、公共负样本与待确认数量。
@@ -13,7 +13,7 @@
 - 评测可信度读取冻结 `video_task_id`、`near_duplicate_group_id`、`derived_from_image_id` 关系；新增真实 OpenCV 测试证明模糊分数、精确/近似重复候选与 OpenCV 缺失时的 fail-closed 行为；视频抽帧来源持久化由既有 video 测试核验。
 - 线上反馈列表增加 (created_at,id) 游标与“加载更早反馈”，不取消 1–500 条不可变补样候选集合；AI 审核转池继续阻断正式 GT 混合场景。
 
-**验证（LOCALLY_VERIFIED）**：NPQ 汇总定向 pytest 151 passed（公共池/来源合同/历史 Train/困难样本/反馈/真实 OpenCV/评测可信度）；此前各批另跑 negative pool 41、picker/contract/选材约 70、AI review 71、upload/clean 47、video 7、evaluation 176、frontend node 测试全绿。真实浏览器、PostgreSQL 集成与全量回归未在本机执行，交由准确 SHA 的 GitHub CI。**CI_PENDING**；生产 A800、真实新畅联、BM1688 未操作。
+**验证（LOCALLY_VERIFIED）**：NPQ 汇总定向 pytest 151 passed（公共池/来源合同/历史 Train/困难样本/反馈/真实 OpenCV/评测可信度）；此前各批另跑 negative pool 41、picker/contract/选材约 70、AI review 71、upload/clean 47、video 7、evaluation 176、frontend node 测试全绿。使用真实 Chrome + 真实隔离后端执行定向浏览器验收（先 `npm run build:app` 生成与 CI 相同的 Vue 包）：`target-negative-workflow` 公共池/分类草稿与无算法 ZIP 2 passed，`negative-pool-members` 4 passed，`native-upload-confirmation` 正样本 intent、清洗、负样本 intent/延迟回执 3 passed。PostgreSQL 集成与全量回归未在本机执行，交由准确 SHA 的 GitHub CI。**CI_PENDING**；生产 A800、真实新畅联、BM1688 未操作。
 
 **接续**：按本轮 push 的准确 SHA 查看 CI；`903916cc` 的真实浏览器 picker 已暴露并修复两处真实回归（草稿按钮被折叠、空算法 ZIP 字段断言），`9ab7f597` 待重跑。失败项只修为真实回归。未完成/边界：Legacy 负样本池与训练 picker 的真实浏览器视觉验收、Vue 公共池页面迁移、生产历史上传回执 1 张记录、真实 A800 清洗与 BM1688 板端、补样候选集合超过 500 条的协议扩展。
 
