@@ -37,7 +37,55 @@ def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: st
         return {"status": "insufficient", "reason": "training_task_algorithm_missing", "task_id": job_id}
     if payload_algorithm != str(algorithm_id):
         return {"status": "conflict", "reason": "training_task_algorithm_mismatch", "task_id": job_id}
-    return {"status": "verified", "reason": "succeeded_training_task", "task_id": job_id}
+    try:
+        result = artifacts.read_json(job_id, "result.json", default={}) or {}
+    except Exception:
+        return {"status": "missing", "reason": "training_result_unreadable", "task_id": job_id}
+    result_version = str(result.get("version_id") or "").strip()
+    if result_version and result_version != str(version.get("id") or ""):
+        return {"status": "conflict", "reason": "training_result_version_mismatch", "task_id": job_id}
+    result_snapshot = str(result.get("snapshot_id") or "").strip()
+    if result_snapshot and result_snapshot != str(version.get("snapshot_id") or ""):
+        return {"status": "conflict", "reason": "training_result_snapshot_mismatch", "task_id": job_id}
+    version_evidence = version.get("model_origin_evidence")
+    result_evidence = result.get("model_origin_evidence")
+    evidence = result_evidence if isinstance(result_evidence, Mapping) else version_evidence
+    if not isinstance(evidence, Mapping):
+        return {"status": "insufficient", "reason": "formal_archive_evidence_missing", "task_id": job_id}
+    if str(evidence.get("task_id") or "") != job_id:
+        return {"status": "conflict", "reason": "archive_task_mismatch", "task_id": job_id}
+    if str(evidence.get("snapshot_id") or "") != str(version.get("snapshot_id") or ""):
+        return {"status": "conflict", "reason": "archive_snapshot_mismatch", "task_id": job_id}
+    artifact_sha = str(evidence.get("artifact_sha256") or "").strip().lower()
+    try:
+        artifact_size = int(evidence.get("artifact_size_bytes") or 0)
+    except (TypeError, ValueError):
+        artifact_size = 0
+    if len(artifact_sha) != 64 or any(ch not in "0123456789abcdef" for ch in artifact_sha) or artifact_size <= 0:
+        return {"status": "insufficient", "reason": "archive_artifact_identity_invalid", "task_id": job_id}
+    stored_path = str(version.get("stored_path") or version.get("best_path") or "").strip()
+    file_state = "missing"
+    if stored_path:
+        try:
+            path = Path(stored_path)
+            file_state = "present" if path.is_file() else "missing"
+            if path.is_file():
+                if int(path.stat().st_size) != artifact_size:
+                    return {"status": "conflict", "reason": "archive_artifact_size_mismatch", "task_id": job_id}
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                if digest.hexdigest() != artifact_sha:
+                    return {"status": "conflict", "reason": "archive_artifact_sha_mismatch", "task_id": job_id}
+        except OSError:
+            file_state = "unreadable"
+    return {
+        "status": "verified", "reason": "formal_training_archive",
+        "task_id": job_id, "result_version_id": result_version,
+        "snapshot_id": result_snapshot, "artifact_sha256": artifact_sha,
+        "artifact_size_bytes": artifact_size, "file_state": file_state,
+    }
 
 
 def audit_model_origins(
@@ -51,6 +99,11 @@ def audit_model_origins(
         (dict(row) for row in algorithm.get("versions") or []),
         key=lambda row: str(row.get("id") or ""),
     )
+    task_owners: dict[str, list[str]] = {}
+    for version in versions:
+        task_key = str(version.get("training_job_id") or version.get("job_id") or "").strip()
+        if task_key:
+            task_owners.setdefault(task_key, []).append(str(version.get("id") or ""))
     items = []
     for version in versions:
         version_id = str(version.get("id") or "")
@@ -64,7 +117,10 @@ def audit_model_origins(
             str(version.get("training_job_id") or version.get("job_id") or "").strip()
             and (str(version.get("snapshot_id") or "").strip() or version.get("training_lineage"))
         )
+        task_key = str(version.get("training_job_id") or version.get("job_id") or "").strip()
         if evidence["status"] == "conflict":
+            classification = "conflict"
+        elif task_key and len(task_owners.get(task_key) or []) > 1:
             classification = "conflict"
         elif current == LOCAL_TRAINING and evidence["status"] == "verified" and candidate:
             classification = "already_local"
@@ -148,10 +204,27 @@ def repair_model_origins(
             with audit_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({**base_record, "result": "pending"},
                                         ensure_ascii=False, sort_keys=True) + "\n")
+            origin_evidence = {
+                "schema_version": 1,
+                "source": "formal_training_archive",
+                "project_id": project_id,
+                "algorithm_id": algorithm_id,
+                "task_id": str(recheck["task_id"]),
+                "snapshot_id": str(recheck["snapshot_id"]),
+                "artifact_sha256": str(recheck["artifact_sha256"]),
+                "artifact_size_bytes": int(recheck["artifact_size_bytes"]),
+                "training_lineage_present": bool(current.get("training_lineage")),
+            }
             try:
                 repository.patch_version(
-                    algorithm_id, version_id, {"model_origin": LOCAL_TRAINING},
-                    now=now, expected={"model_origin": str(current.get("model_origin") or "")},
+                    algorithm_id, version_id,
+                    {"model_origin": LOCAL_TRAINING, "model_origin_evidence": origin_evidence},
+                    now=now,
+                    expected={
+                        "model_origin": str(current.get("model_origin") or ""),
+                        "snapshot_id": str(current.get("snapshot_id") or ""),
+                        "training_job_id": str(current.get("training_job_id") or current.get("job_id") or ""),
+                    },
                 )
             except Exception as error:
                 with audit_path.open("a", encoding="utf-8") as stream:

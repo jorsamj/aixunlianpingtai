@@ -47,6 +47,15 @@ class _Tasks:
 
 class _Artifacts:
     def read_json(self, task_id, ref, default=None):
+        if ref == "result.json":
+            return {
+                "version_id": "v-local", "snapshot_id": "s1",
+                "model_origin_evidence": {
+                    "source": "formal_training_archive", "task_id": "t1",
+                    "snapshot_id": "s1", "artifact_sha256": "a" * 64,
+                    "artifact_size_bytes": 123,
+                },
+            }
         return {"algorithm_asset_id": "alg"}
 
 
@@ -84,7 +93,10 @@ def test_audit_and_repair_only_proven_local_training(tmp_path, monkeypatch):
         data_dir=tmp_path, project_id="p", algorithm_id="alg",
     )
     assert repaired["repaired_count"] == 1
-    assert repo.patches == [("v-local", {"model_origin": LOCAL_TRAINING})]
+    assert repo.patches[0][0] == "v-local"
+    assert repo.patches[0][1]["model_origin"] == LOCAL_TRAINING
+    assert repo.patches[0][1]["model_origin_evidence"]["task_id"] == "t1"
+    assert repo.patches[0][1]["model_origin_evidence"]["artifact_sha256"] == "a" * 64
     audit_file = Path(tmp_path) / "model_provenance_audit" / "p__alg.jsonl"
     assert audit_file.is_file()
     again = repair_model_origins(

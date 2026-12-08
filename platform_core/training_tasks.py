@@ -3415,6 +3415,19 @@ class TrainingHandler:
                     ) from error
                 raise
 
+        result["version_id"] = str(committed_version_id)
+        result["model_origin_evidence"] = {
+            "schema_version": 1, "source": "formal_training_archive",
+            "project_id": str(context.task.project_id),
+            "algorithm_id": str(algorithm.get("id") or ""),
+            "task_id": str(context.task.task_id),
+            "snapshot_id": str(snapshot_id),
+            "artifact_sha256": str(model_sha256),
+            "artifact_size_bytes": int(model_size_bytes),
+            "training_lineage_present": bool(training_lineage),
+        }
+        context.artifacts.atomic_write_json(context.task.task_id, "result.json", result)
+
         external_publish_requested = _request_external_publish_after_training(
             data_dir=self.data_dir,
             algorithms_path=algorithms_path,
