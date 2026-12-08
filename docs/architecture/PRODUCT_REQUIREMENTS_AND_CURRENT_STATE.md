@@ -1,7 +1,7 @@
 # 畅联云算法训练平台：产品需求、正式 Owner 与当前状态
 
 > 权威范围：本文件是**完整产品需求与当前状态总览**的正式入口；具体历史专项证据仍以对应专项文档为准。
-> 当前代码基线：`190ae4081471cc10fd09ca7184399a2191700adc`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
+> 当前代码基线：`8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
 > 状态口径：代码实现、定向测试、GitHub CI、生产/硬件验收分开记录，不互相替代。最新 CI 为 `CI_PENDING`，不表示通过。
 
 ## 1. 系统定位与业务场景
@@ -306,3 +306,11 @@
 - **发布状态**：Publication Repository 读取成功但无记录时，真正外部导入显示“外部导入”，本平台训练显示“未发布”，读取失败才“状态待核验”；发布中/部分/失败/已发布判断不变。
 - **负向证据**：同大小换内容拒绝、外部 PT 未取得安全资格阻断、未知来源不能伪装可信本地来源、任务/版本不匹配不修复、同任务多版本不误修、锁内证据变化不写入、重复修复幂等、跨项目/跨算法隔离。SQLite 使用真实 Repository；PostgreSQL 走现有正式集成测试路径（GitHub-hosted CI）。
 - **验证边界**：以上为 `LOCALLY_VERIFIED`；`190ae408` 为 `CI_PENDING`。真实 A800、BM1688、真实新畅联/OSS、生产历史来源修复均未执行（`UAT_NOT_VERIFIED` / `PRODUCTION_PENDING`）。
+
+
+### 历史兼容边界定向核查（2026-12-08，`8f9ccab5`）
+
+- **真正旧版本历史修复**：`test_historical_origin_repair_uses_the_real_archived_artifact` 现按旧系统真实形态模拟：版本无 `model_origin_evidence`，`result.json` 无 `model_origin_evidence` 与本次新增 `version_id`，保留正式训练结果、`verified_models`、`best_model_ref`/`last_model_ref`、Snapshot、`training_lineage` 与 canonical ModelArtifact 行；并把版本自身归档行顺序反转，证明修复不依赖版本自身声明。
+- **身份来源**：审计/修复 `_formal_result_artifact()` 从正式训练结果的归档行（结合 `best_model_ref`/`last_model_ref` 与所选路径）确定目标版本与所选原始产物 SHA/大小，再与版本自身记录交叉核对；版本摘要与正式结果冲突、正式结果无归档行、无法对应所选产物分别判为 `conflict`/`insufficient`/`conflict`，一律不写入。修复后仍核对实际文件大小与流式 SHA。
+- **未知来源兼容资格**：仅“有文件、无来源、无归档证据”的版本不再进入兼容转换分支；`has_formal_archive_binding()` 要求任务、Snapshot、血缘、`artifact_verified` 与所选归档行同时成立。目录与正式创建统一返回 `MODEL_SOURCE_EVIDENCE_MISSING`（文件本身有问题时仍先返回原文件错误码）；仍具备正式归档绑定的合法历史本地版本保留兼容转换能力，且不会被标记为已验证来源；外部 PT 安全资格路径不变。
+- **验证**：新 CI step 23 passed（组合模块 13、审计 HTTP、来源 API、旧外部 PT 单测）；provenance/退役单测 70 passed；external platform 170；external publish 211；portable contract 36；rollback 13；conversion API 组 57。`8f9ccab5` 为 `CI_PENDING`；生产历史修复、A800、真实新畅联/OSS 未执行。

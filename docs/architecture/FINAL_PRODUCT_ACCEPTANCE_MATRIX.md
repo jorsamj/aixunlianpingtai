@@ -3,7 +3,21 @@
 > 分支 `feature/external-algorithm-publishing`，PR #18（Open Draft），VERSION `42.24.592`。
 > 本表只记录真实实现、真实定向测试与真实 CI 状态；未取得现场/UAT 证据的一律标注 `UAT_NOT_VERIFIED`。
 
-## 2026-12-08 · 正式组合回归与剩余边界收口（当前权威增量）
+## 2026-12-08 · PROVENANCE-LAST-CHECK（当前权威增量）
+
+> 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
+
+- **代码 SHA**：`8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`；VERSION `42.24.592` 不变。
+- **真正旧版本历史修复**：版本与 `result.json` 均无 `model_origin_evidence`、结果无 `version_id`，仅保留正式训练结果/`verified_models`/`best_model_ref`/`last_model_ref`/Snapshot/`training_lineage`/ModelArtifact；修复身份取自正式训练结果归档行并与版本自身摘要交叉核对；证据缺失、冲突或无法对应所选产物不修复。
+- **未知来源兼容资格**：仅有文件路径的版本不再进入兼容转换分支；目录与正式创建统一 `MODEL_SOURCE_EVIDENCE_MISSING`；仍具正式归档绑定的历史本地版本保留兼容转换且不成为已验证来源；外部 PT 安全资格不变。
+- **CI**：`8f9ccab5` 为 `CI_PENDING`。
+
+| 需求ID | 功能 | 实现状态 | 正式Owner | 测试证据 | CI状态 | 生产状态 | 剩余问题 |
+|---|---|---|---|---|---|---|---|
+| PROV-15 | 真正旧版本历史修复（无迁移字段） | IMPLEMENTED | `model_provenance_audit.py`、v63 audit/repair | 历史修复 HTTP 1 + 拒绝 2 + 单测 3 | CI_PENDING | 生产未执行 | 先 dry-run |
+| PROV-16 | 未知来源兼容资格（目录/创建一致） | IMPLEMENTED | `model_provenance.has_formal_archive_binding`、`conversion_management_service` | 合法历史 1 + 仅文件拒绝 1 + 单测 1 | CI_PENDING | A800 待验 | 真实历史行 |
+
+## 2026-12-08 · 正式组合回归与剩余边界收口（上一批次）
 
 > 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
 

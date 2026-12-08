@@ -1,6 +1,19 @@
 # AI 开发接续入口
 
-## 2026-12-08 · FORMAL-COMBINED-REGRESSION（当前接续点）
+## 2026-12-08 · PROVENANCE-LAST-CHECK（当前接续点）
+
+**代码**：`8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+
+- **真正旧版本历史修复**：组合模块历史用例改为旧系统真实形态——版本无 `model_origin_evidence`，`result.json` 无 `model_origin_evidence` 与 `version_id`，只保留正式训练结果、`verified_models`、`best_model_ref`/`last_model_ref`、Snapshot、`training_lineage` 与 canonical ModelArtifact；版本自身归档行顺序被反转。
+- 审计/修复改由 `model_provenance_audit._formal_result_artifact()` 从正式训练结果证明目标版本与所选原始产物身份，再与版本自身摘要交叉核对；证据缺失/冲突/无法对应所选产物不修复；修复后仍核对文件大小与 SHA；重复修复幂等；修复后可正式转换。
+- **未知来源兼容资格**：`model_provenance.has_formal_archive_binding()` 要求任务、Snapshot、血缘、`artifact_verified`、所选归档行同时成立；仅有文件路径的版本不再进入兼容转换分支，目录与正式创建统一 `MODEL_SOURCE_EVIDENCE_MISSING`（文件自身错误仍优先返回原错误码）。具备正式归档绑定的合法历史版本保留兼容转换，但不会成为已验证来源；外部 PT 安全资格不变。
+- 为此把只用于转换测试的“已训练版本”夹具补上真实归档绑定（rollback、dynamic catalog、旧外部 PT 单测），不改变被测行为。
+
+**验证（LOCALLY_VERIFIED）**：新 CI step 23 passed；provenance/退役单测 70；external platform 170；external publish 211；portable contract 36；rollback 13；conversion API 组 57。**CI_PENDING**。真实 A800/BM1688/新畅联/OSS、生产历史来源修复未执行（`UAT_NOT_VERIFIED` / `PRODUCTION_PENDING`）。
+
+**接续**：只按 `8f9ccab5` 的真实 CI 失败项修复；CI 通过后再安排 A800 现场与真实新畅联验收；不重开组合回归、Legacy UI、评测、高级标签、Sophon、训练创建恢复专项。
+
+## 2026-12-08 · FORMAL-COMBINED-REGRESSION（上一批次）
 
 **代码**：`190ae4081471cc10fd09ca7184399a2191700adc`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
 
