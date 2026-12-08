@@ -52,9 +52,9 @@ test('target negative confirmation happens only on final creation, preserves GT 
 test('pool and category tabs reuse images, filter across pages and add to original training draft',async({page,request})=>{
  const f=await seed(request,50),base=`/api/v61/projects/${f.project.id}/negative-pool`;
  const category=(await(await request.post(base+'/categories',{data:{name:'拿手机'}})).json());
- expect((await request.post(base+'/members',{data:{image_ids:f.images.map(i=>i.id),action:'add',category_ids:[category.id]}})).ok()).toBeTruthy();
+ expect((await request.post(base+'/members',{data:{image_ids:f.images.map(i=>i.id),action:'add',category_ids:[category.id],clear_annotations:true}})).ok()).toBeTruthy();
  await open(page,f,'数据集');const tabs=page.locator('.negative-pool-tabs');await tabs.getByRole('button',{name:'负样本池',exact:true}).click();
- await expect(page.locator('.negative-pool-card')).toHaveCount(48);await page.getByRole('button',{name:'全选当前筛选结果',exact:true}).click();await expect(page.locator('#negativePoolSelection')).toContainText('已选 50 张');
+ await expect(page.locator('.negative-pool-card')).toHaveCount(48);await page.getByRole('button',{name:'全选当前结果',exact:true}).click();await expect(page.locator('#negativePoolSelection')).toContainText('已选 50 张');
  await page.getByRole('button',{name:'下一页',exact:true}).click();await expect(page.locator('.negative-pool-card')).toHaveCount(2);await expect(page.locator('.negative-pool-card input:checked')).toHaveCount(2);
  await page.locator('.negative-pool-card input').first().uncheck();await expect(page.locator('#negativePoolSelection')).toContainText('已选 49 张');await expect.poll(()=>page.locator('.negative-pool-card img').evaluateAll(nodes=>nodes.length===2&&nodes.every(n=>n.complete&&n.naturalWidth>0))).toBe(true);await expect(page.locator('.negative-pool-card .material-image-issue:visible')).toHaveCount(0);await shot(page,'negative-pool.png');
  await page.getByRole('button',{name:'加入训练草稿',exact:true}).click();const choose=page.getByRole('dialog',{name:'选择训练算法',exact:true});await expect(choose).toBeVisible();await choose.getByRole('button',{name:'进入训练配置',exact:true}).click();
@@ -66,52 +66,21 @@ test('pool and category tabs reuse images, filter across pages and add to origin
  expect((await(await request.get(base+'/ids')).json()).items).toHaveLength(50);
 });
 
-test('algorithm-scoped pool shows pending and confirmed target review in the original owner',async({page,request})=>{
- const f=await seed(request,1),base=`/api/v61/projects/${f.project.id}/negative-pool`;
- expect((await request.post(base+'/members',{data:{algorithm_id:f.algorithm.id,image_ids:[f.images[0].id]}})).ok()).toBeTruthy();
- await open(page,f,'数据集');await page.locator('.negative-pool-tabs').getByRole('button',{name:'负样本池',exact:true}).click();
- await expect(page.locator('.negative-pool-advanced')).not.toHaveAttribute('open');
- const filters=page.locator('[data-np-form="filters"]');
- await filters.locator('[name=algorithm_id]').selectOption(f.algorithm.id);
- await filters.locator('[name=target_label]').selectOption('cigarette');
- await filters.getByRole('button',{name:'筛选',exact:true}).click();
- await expect(page.locator('.negative-pool-card')).toHaveCount(1);
- await expect(page.locator('.negative-pool-card')).toContainText('待确认');
- await shot(page,'algorithm-pool-pending.png');
- await page.locator('.negative-pool-card [data-np-select]').check();
- await page.getByRole('button',{name:'确认无本算法目标',exact:true}).click();
- const review=page.locator('#negativePoolDialog');
- await review.locator('[name=target_labels]').selectOption('cigarette');
- await review.locator('[name=reviewed]').check();await review.getByRole('button',{name:'确认',exact:true}).click();
- await expect(review).toHaveCount(0);
- await expect(page.locator('.negative-pool-card')).toContainText('已确认所选范围');
- for(const viewport of [{width:1440,height:900},{width:1280,height:800},{width:768,height:1024},{width:390,height:844}]){
- await page.setViewportSize(viewport);await expect(page.getByRole('button',{name:'确认无本算法目标',exact:true})).toBeVisible();
- expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
- await shot(page,`algorithm-pool-confirmed-${viewport.width}.png`);
- }
- await shot(page,'algorithm-pool-confirmed.png');
- const annotation=(await(await request.get(`/api/projects/${f.project.id}/annotations/${f.images[0].id}`)).json()).annotation;
- expect(annotation.annotation_scope).toContain('cigarette');
-});
-
-
 test('scoped ZIP upload restores frozen algorithm and imports through original task owner',async({page,request})=>{
  const f=await seed(request,1),base=`/api/v61/projects/${f.project.id}/negative-pool`;
  const category=(await(await request.post(base+'/categories',{data:{name:'ZIP背景'}})).json()).id;
  await open(page,f,'数据集');await page.locator('.negative-pool-tabs').getByRole('button',{name:'负样本池',exact:true}).click();
- const filters=page.locator('[data-np-form="filters"]');await filters.locator('[name=algorithm_id]').selectOption(f.algorithm.id);await filters.getByRole('button',{name:'筛选',exact:true}).click();
- await page.getByRole('button',{name:'上传到负样本池',exact:true}).click();
+ await page.getByRole('button',{name:'上传负样本',exact:true}).click();
  const upload=page.locator('#negativePoolDialog');await upload.locator('[name=files]').setInputFiles({name:'pool-background.zip',mimeType:'application/zip',buffer:storedZip([['raw.bmp',bitmap(9)]])});
  await upload.getByRole('button',{name:'确认',exact:true}).click();await expect(upload).toHaveCount(0);
  let jobs;
- await expect.poll(async()=>{jobs=(await(await request.get(`/api/v19/projects/${f.project.id}/import/jobs`)).json()).items||[];return jobs.some(j=>j.upload_algorithm_id===f.algorithm.id&&j.status==='selecting')}).toBe(true);
- const job=jobs.find(j=>j.upload_algorithm_id===f.algorithm.id);
+ await expect.poll(async()=>{jobs=(await(await request.get(`/api/v19/projects/${f.project.id}/import/jobs`)).json()).items||[];return jobs.some(j=>j.status==='selecting'&&!j.upload_algorithm_id)}).toBe(true);
+ const job=jobs.find(j=>j.status==='selecting'&&!j.upload_algorithm_id);
  await page.reload();await expect.poll(()=>page.evaluate(()=>Boolean(state.uiReady&&window.ZipImportRuntime))).toBe(true);
  await page.evaluate(id=>window.ZipImportRuntime.openTask(id),job.id);
  await page.getByLabel('负样本 · 选择负样本池分类',{exact:false}).check();
  await page.getByLabel('ZIP背景',{exact:false}).check();
  await page.locator('[data-zip-confirm-button]').click();
- await expect.poll(async()=>{const result=await(await request.get(base+`?algorithm_id=${f.algorithm.id}`)).json();return result.total}).toBe(1);
- const detail=await(await request.get(`/api/v19/projects/${f.project.id}/import/jobs/${job.id}`)).json();expect(detail.upload_algorithm_id).toBe(f.algorithm.id);
+ await expect.poll(async()=>{const result=await(await request.get(base)).json();return result.total}).toBe(1);
+ const detail=await(await request.get(`/api/v19/projects/${f.project.id}/import/jobs/${job.id}`)).json();expect(detail.upload_algorithm_id).toBe('');
 });

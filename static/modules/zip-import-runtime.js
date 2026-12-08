@@ -241,11 +241,11 @@ export function zipBatchDuplicateKey(fingerprint) {
   return `${version}:${parts.join(':')}:${size}:${digest}`;
 }
 
-export async function createZipUploadSession(projectId,file,{fetchImpl=globalThis.fetch,expectedUploadId='',algorithmId=''}={}) {
+export async function createZipUploadSession(projectId,file,{fetchImpl=globalThis.fetch,expectedUploadId='',algorithmId='',sampleClassification=false}={}) {
   const fingerprint=await zipFingerprint(file);
   return json(await fetchImpl(`/api/v19/projects/${encodeURIComponent(String(projectId))}/datasets/default/import/uploads`,{
     method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({file_name:file.name,file_size:file.size,fingerprint,part_size:8*1024*1024,resume_upload_id:expectedUploadId||'',...(algorithmId?{algorithm_id:algorithmId}:{folder_confirmation:true})}),
+    body:JSON.stringify({file_name:file.name,file_size:file.size,fingerprint,part_size:8*1024*1024,resume_upload_id:expectedUploadId||'',...(algorithmId?{algorithm_id:algorithmId}:sampleClassification?{sample_classification:true}:{folder_confirmation:true})}),
   }));
 }
 
@@ -1440,7 +1440,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         if(fingerprintRow?.duplicateOf){failLocalUpload(entry,'本批次已选择内容相同的 ZIP 文件');return null}
         let item=null;
         try{
-            const session=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(input.resumeUploadId||''),algorithmId:String(input.negativePoolAlgorithmId||'')});
+            const session=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(input.resumeUploadId||''),algorithmId:String(input.negativePoolAlgorithmId||''),sampleClassification:Boolean(input.sampleClassification)});
             const id=String(session.upload_id||'');
             if(!id)throw new Error('服务器未返回 ZIP 上传会话 ID');
             if(input.resumeUploadId&&id!==String(input.resumeUploadId))throw new Error('原ZIP身份未匹配历史会话，未发送任何分片');

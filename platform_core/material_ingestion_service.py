@@ -205,6 +205,7 @@ class MaterialIngestionService:
                 "id": job_id, "project_id": project_id, "dataset_id": dataset_id,
                 "batch_id": job_id, "file_name": filename,
                 "folder_confirmation_requested": payload.folder_confirmation and not payload.algorithm_id,
+                "upload_classification_requested": bool(payload.sample_classification) and not payload.algorithm_id,
                 "file_size_mb": round(int(payload.file_size) / 1024 / 1024, 2),
                 "uploaded_bytes": int(session.get("received_bytes") or 0),
                 "upload_progress": float(session.get("upload_progress") or 0),
@@ -232,6 +233,8 @@ class MaterialIngestionService:
             if current.get('folder_confirmation_requested'):
                 raise HTTPException(409, detail='文件夹确认任务不绑定算法')
             current['upload_algorithm_id'] = payload.algorithm_id
+        elif payload.sample_classification:
+            current['upload_classification_requested'] = True
         self.dependencies.v19_write_job(project_id, current)
         return {"ok": True, **session, "job": self.v19_public_job(project_id, current, image_limit=0)}
 

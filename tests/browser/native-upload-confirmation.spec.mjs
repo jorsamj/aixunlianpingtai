@@ -86,7 +86,7 @@ test('native confirmation opens a real preview and submits a positive upload int
       return route.fulfill({response});
     });
     const intentPromise = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/negative-pool/upload-intent'));
-    await page.locator('[data-upload-action="ready"]').click();
+    await page.locator('[data-upload-action="ready-annotate"]').click();
     const intent = (await intentPromise).postDataJSON();
     expect(intent.sample_type).toBe('positive');
     expect(intent.label_codes).toEqual(['fire']);
@@ -294,8 +294,8 @@ test('another tab upload cannot be overwritten by later or refresh on the first 
 
     await page.locator('[data-upload-action="later"]').click();
     await expect(second.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
-    await expect(page.getByRole('button', {name: /本次上传图片/})).toBeVisible({timeout: 30000});
-    await page.getByRole('button', {name: /本次上传图片/}).click();
+    await expect(page.getByRole('button', {name: /完成图片上传/})).toBeVisible({timeout: 30000});
+    await page.getByRole('button', {name: /完成图片上传/}).click();
     await expect(page.locator('.upload-confirmation .uc-workspace')).toBeVisible({timeout: 30000});
     expect(posts).toBe(2);
 
@@ -358,7 +358,7 @@ test('negative pool intent and later-deferred confirmation survive a page refres
     }, keyPrefix)).toBe(true);
 
     await page.reload();
-    await expect(page.locator('.upload-confirmation')).toContainText('本次上传图片', {timeout: 45000});
+    await expect(page.locator('.upload-confirmation')).toContainText('完成图片上传', {timeout: 45000});
     await expect(page.locator('.upload-confirmation')).toContainText('1 张待处理');
     await page.goto(`${origin}/app/#/projects/${project.id}/materials/tasks`);
     const row = page.getByRole('row').filter({hasText: '图片上传批次'}).filter({hasText: '待确认 1'});

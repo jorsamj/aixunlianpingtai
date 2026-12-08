@@ -581,7 +581,7 @@ test('single and multi-image uploads always end with cleaning decisions', async 
     name: 'single.bmp', mimeType: 'image/bmp', buffer: bmp(100, 80, [80, 120, 210])
   });
   const workspace=page.locator('[data-upload-confirmation]');
-  await expect(workspace.getByRole('heading',{name:'本次上传图片'})).toBeVisible();
+  await expect(workspace.getByRole('heading',{name:'完成图片上传'})).toBeVisible();
   await expect(workspace.locator('.uc-summary')).toContainText('成功入库 1 张');
   await expect(workspace.locator('.uc-grid article')).toHaveCount(1);
   await workspace.locator('input[name="uc-kind"][value="positive"]').check();

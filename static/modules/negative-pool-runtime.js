@@ -202,7 +202,14 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
       results.innerHTML=rows.map(cardHTML).join('')||`<div class="empty">${total?'当前页没有素材':'当前筛选没有素材'}</div>`;
     }
     const pager=host.querySelector?.('#negativePoolPager');if(pager)pager.innerHTML=pagerHTML();
-    const label=host.querySelector?.('[data-np-catfilter] summary b');if(label)label.textContent=categoryLabel();
+    const menu=host.querySelector?.('[data-np-catfilter]');
+    if(menu){
+      const chosen=new Set((filters.category_id||[]).map(String));
+      menu.querySelectorAll?.('[data-np-cat]').forEach(box=>{box.checked=chosen.has(String(box.dataset.npCat))});
+      const uncategorized=menu.querySelector?.('[data-np-uncategorized]');
+      if(uncategorized)uncategorized.checked=Boolean(filters.uncategorized);
+      const label=menu.querySelector?.('summary b');if(label)label.textContent=categoryLabel();
+    }
     syncSelection();
   }
   function poolHTML(){
@@ -384,7 +391,7 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
             if(archives.length!==files.length)throw Error('ZIP 与图片请分批上传');
             if(!window.ZipImportRuntime?.uploadBatch)throw Error('ZIP 导入尚未就绪，请稍后重试');
             closeModal?.();
-            await window.ZipImportRuntime.uploadBatch({files:archives,value:'',externalView:true});
+            await window.ZipImportRuntime.uploadBatch({files:archives,value:'',externalView:true,sampleClassification:true});
             toast('ZIP 已交由原导入任务处理，请确认负样本分类后入池');return;
           }
           const body=new FormData();files.forEach(file=>body.append('files',file));body.append('dataset_id','default');

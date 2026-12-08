@@ -332,6 +332,14 @@ def test_pool_zip_session_freezes_algorithm_ownership(client):
  assert created.status_code==200,created.text
  job=platform_app.read_json(platform_app.v19_job_file(pid,created.json()['upload_id']),{})
  assert job['upload_algorithm_id']==algorithm['id']
+ # Negative-pool ZIP uploads no longer bind an algorithm but still need the
+ # material-purpose dialog before import.
+ classify=client.post(endpoint,json={'file_name':'negative-classify.zip','file_size':100,'fingerprint':'pool-classify','sample_classification':True})
+ assert classify.status_code==200,classify.text
+ classify_job=platform_app.read_json(platform_app.v19_job_file(pid,classify.json()['upload_id']),{})
+ assert classify_job.get('upload_classification_requested') is True
+ assert not classify_job.get('upload_algorithm_id')
+ assert not classify_job.get('folder_confirmation_requested')
 
 def test_raw_zip_import_applies_only_frozen_algorithm_pool(client):
  import zipfile,time
