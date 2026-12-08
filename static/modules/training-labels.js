@@ -239,7 +239,7 @@ export function installTrainingLabelRuntime({
     if (!trainingDraftRuntime?.update) return;
     const config = {...(state?.trainingDraft?.config || {})};
     delete config.base_label_mapping;
-    try { trainingDraftRuntime.update({newLabelCodes: unique(codes), config}); }
+    try { trainingDraftRuntime.update({newLabelCodes: unique(codes), config, advancedLabelConfig: []}); }
     catch (error) { notify?.(error?.message || error); }
     window.renderBaseLabelMapping429?.();
   };

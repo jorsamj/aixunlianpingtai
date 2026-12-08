@@ -5190,7 +5190,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function selectedTrainAlg429(){const t=selectedTarget429(),k=document.getElementById('tr429Alg')?.value;return(t?.algorithms||[]).find(x=>x.key===k)}
   function pool429(){return(state.images||[]).filter(x=>processed429(x)&&x.annotated)}
   function cfg429(){return window.trainingConfigCanonical428()}
-  window.openTrainingCreateDialog429=function(aid){const a=(state.algorithms||[]).find(x=>x.id===aid);if(!a)return toast('算法不存在');const plannedTaskId=window.TrainingSubmitRuntime?.createTaskId?.();if(!plannedTaskId)return toast('训练任务身份模块尚未就绪，请刷新页面后重试');const ts=readyTargets429();window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testSelectionRef:'',testSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null},config:{model:'',epochs:150,imgsz:null,patience:40,early_stopping_enabled:false,...window.PlatformCore.trainingDraft.trainingInheritedDefaults(a)}});
+  window.openTrainingCreateDialog429=function(aid){const a=(state.algorithms||[]).find(x=>x.id===aid);if(!a)return toast('算法不存在');const plannedTaskId=window.TrainingSubmitRuntime?.createTaskId?.();if(!plannedTaskId)return toast('训练任务身份模块尚未就绪，请刷新页面后重试');const ts=readyTargets429();window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testSelectionRef:'',testSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],advancedLabelConfig:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null},config:{model:'',epochs:150,imgsz:null,patience:40,early_stopping_enabled:false,...window.PlatformCore.trainingDraft.trainingInheritedDefaults(a)}});
     modal('创建训练任务',`<div class="train428-create train429-create train-create-saas train-create-saas-v2" data-algorithm-id="${esc(a.id)}" data-training-mode="full" data-training-project-id="${esc(pid())}" data-training-step="1">
       <nav class="training-workbench-steps" aria-label="训练创建步骤"><button type="button" data-training-step="1" onclick="setTrainingWorkbenchStep(1)">1 数据与模型</button><button type="button" data-training-step="2" onclick="setTrainingWorkbenchStep(2)">2 训练方案</button><button type="button" data-training-step="3" onclick="setTrainingWorkbenchStep(3)">3 确认创建</button></nav>
       <div class="train-create-layout">
@@ -5238,6 +5238,27 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
             <header><span class="train-ui-card-icon">◇</span><div><b>训练标签</b><small id="trainUiLabelSelectedV3">请从本次训练素材对应标签中选择</small></div></header>
             <label class="train-ui-label-search"><span>⌕</span><input id="trainUiLabelSearch" type="search" placeholder="搜索标签"></label>
             <div id="trainUiLabelSlot" class="train-ui-label-slot"><div class="train-ui-label-wait">选择训练素材后显示可选标签</div></div>
+            <details id="trainAdvancedLabels429" class="train-advanced-labels">
+              <summary><span>高级标签配置</span><small>类别 ID、输出名称与顺序</small></summary>
+              <div class="train-advanced-labels-body">
+                <div class="train-advanced-label-actions">
+                  <button type="button" class="btn mini" data-advanced-name="lower">全部小写</button>
+                  <button type="button" class="btn mini" data-advanced-name="upper">全部大写</button>
+                  <button type="button" class="btn mini" data-advanced-name="title">首字母大写</button>
+                  <button type="button" class="btn mini" data-advanced-name="mother" disabled title="当前场景不可用">跟随母模型</button>
+                  <button type="button" class="btn mini" data-advanced-name="previous" disabled title="当前场景不可用">跟随上一版本</button>
+                  <button type="button" class="btn mini" data-advanced-name="reset">恢复默认</button>
+                </div>
+                <div class="train-advanced-label-table-wrap">
+                  <table class="train-advanced-label-table">
+                    <thead><tr><th>类别 ID</th><th>原始编码</th><th>原始名称</th><th>模型输出名称</th><th>母模型原始类别</th><th>状态</th><th>排序</th></tr></thead>
+                    <tbody data-advanced-label-rows></tbody>
+                  </table>
+                </div>
+                <div class="train-advanced-label-status" data-advanced-label-status aria-live="polite"></div>
+                <div class="train-advanced-label-preview" data-advanced-label-preview></div>
+              </div>
+            </details>
           </section>
           <section class="train-ui-card train-ui-summary-card"><header><b>本次训练摘要</b></header><div id="trainUiSummary" class="train-ui-summary"></div></section>
         </aside>
@@ -5266,6 +5287,175 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(button)button.textContent=advanced?'收起高级设置':'高级设置';
     const summary=root.querySelector('.train-ui-summary-card');
     if(summary)summary.hidden=!advanced;
+  };
+  function advancedLabelDefault429(codes) {
+    return codes.map((code, index) => ({code: String(code), class_id: index, output_name: String(code)}));
+  }
+  function advancedLabelStorageKey429() {
+    const draft = window.TrainingDraftRuntime?.current?.() || {};
+    return `training-advanced-labels:${String(pid?.() || '')}:${String(draft.algorithmId || '')}:${String(draft.config?.model || '')}`;
+  }
+  function advancedLabelRows429() {
+    const draft = window.TrainingDraftRuntime?.current?.() || {};
+    const codes = [...new Set((draft.newLabelCodes || []).map(String))];
+    if (!codes.length) return [];
+    let current = Array.isArray(draft.advancedLabelConfig) ? draft.advancedLabelConfig : [];
+    if (!current.length) {
+      try {
+        const stored = JSON.parse(window.sessionStorage?.getItem(advancedLabelStorageKey429()) || 'null');
+        if (Array.isArray(stored)) current = stored;
+      } catch (_) {}
+    }
+    const valid = current.length === codes.length
+      && current.every(row => codes.includes(String(row.code)))
+      && new Set(current.map(row => String(row.code))).size === codes.length
+      && current.every(row => Number.isInteger(Number(row.class_id)));
+    let rows = valid ? current.map(row => ({
+      code: String(row.code), class_id: Number(row.class_id),
+      output_name: String(row.output_name || ''),
+    })) : advancedLabelDefault429(codes);
+    rows.sort((a, b) => a.class_id - b.class_id);
+    if (rows.some((row, index) => row.class_id !== index)) {
+      rows = advancedLabelDefault429(codes);
+    }
+    return rows;
+  }
+  function advancedLabelSave429(rows) {
+    const normalized = rows.map(row => ({
+      code: row.code, class_id: Number(row.class_id), output_name: String(row.output_name || ''),
+    }));
+    try { window.sessionStorage?.setItem(advancedLabelStorageKey429(), JSON.stringify(normalized)); } catch (_) {}
+    window.TrainingDraftRuntime?.update?.({advancedLabelConfig: normalized});
+    window.renderAdvancedLabels429?.();
+  }
+  function advancedLabelIssues429(rows) {
+    const issues = [];
+    if (!rows.length) return ['请先选择训练标签'];
+    if (rows.some((row, index) => Number(row.class_id) !== index)) issues.push('类别 ID 必须从 0 连续且唯一');
+    const names = rows.map(row => String(row.output_name || '').trim());
+    if (names.some(name => !name)) issues.push('模型输出名称不能为空');
+    if (names.some(name => [...name].some(char => char.charCodeAt(0) < 32))) issues.push('输出名称包含非法控制字符');
+    const folded = names.map(name => name.toLocaleLowerCase());
+    if (new Set(folded).size !== folded.length) issues.push('模型输出名称重复或歧义');
+    return issues;
+  }
+  window.renderAdvancedLabels429 = function renderAdvancedLabels429() {
+    const root = document.querySelector('.train429-create');
+    const details = root?.querySelector('#trainAdvancedLabels429');
+    if (!details) return;
+    const rows = advancedLabelRows429();
+    const body = details.querySelector('[data-advanced-label-rows]');
+    if (!body) return;
+    const draftState = window.TrainingDraftRuntime?.current?.() || {};
+    if (rows.length && JSON.stringify(draftState.advancedLabelConfig || []) !== JSON.stringify(rows)) {
+      window.TrainingDraftRuntime?.update?.({advancedLabelConfig: rows});
+    }
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="7" class="train-advanced-label-empty">先选择本次训练标签，再配置类别 ID、顺序和模型输出名称。</td></tr>';
+      const status = details.querySelector('[data-advanced-label-status]');
+      if (status) { status.textContent = '尚未选择标签'; status.dataset.tone = 'muted'; }
+      const preview = details.querySelector('[data-advanced-label-preview]');
+      if (preview) preview.textContent = '';
+      return;
+    }
+    const draft = window.TrainingDraftRuntime?.current?.() || {};
+    const mapping = Array.isArray(draft.config?.base_label_mapping) ? draft.config.base_label_mapping : [];
+    const motherByCode = Object.fromEntries(mapping.map(item => [String(item.target_code), String(item.source_name || '')]));
+    const labels = state.labels || [];
+    const issues = advancedLabelIssues429(rows);
+    const valid = issues.length === 0;
+    body.innerHTML = rows.map((row, index) => {
+      const label = labels.find(item => String(item.code) === String(row.code)) || {};
+      const mother = motherByCode[row.code] || '—';
+      const options = rows.map((_, id) => `<option value="${id}" ${id === row.class_id ? 'selected' : ''}>${id}</option>`).join('');
+      return `<tr draggable="true" data-advanced-code="${esc(row.code)}" ondragstart="window.advancedLabelDragStart429?.(event,'${esc(row.code)}')" ondragover="event.preventDefault()" ondrop="window.advancedLabelDrop429?.(event,'${esc(row.code)}')">
+        <td><select class="select mini" data-advanced-class-id onchange="window.setAdvancedLabelClassId429?.('${esc(row.code)}',this.value)">${options}</select></td>
+        <td><code>${esc(row.code)}</code></td>
+        <td>${esc(label.display_name || label.name || row.code)}</td>
+        <td><input class="input mini" data-advanced-output value="${esc(row.output_name)}" maxlength="120" onchange="window.setAdvancedLabelOutput429?.('${esc(row.code)}',this.value)"></td>
+        <td>${esc(mother)}</td>
+        <td><span class="pill ${valid ? 'ok' : 'warn'}">${valid ? '有效' : '待修正'}</span></td>
+        <td class="train-advanced-label-order"><button type="button" class="btn mini" ${index === 0 ? 'disabled' : ''} onclick="window.moveAdvancedLabel429?.('${esc(row.code)}',-1)" aria-label="上移">↑</button><button type="button" class="btn mini" ${index === rows.length - 1 ? 'disabled' : ''} onclick="window.moveAdvancedLabel429?.('${esc(row.code)}',1)" aria-label="下移">↓</button></td>
+      </tr>`;
+    }).join('');
+    const status = details.querySelector('[data-advanced-label-status]');
+    if (status) {
+      status.textContent = valid ? '配置有效：类别 ID 连续唯一，模型输出名称无冲突。' : issues.join('；');
+      status.dataset.tone = valid ? 'ok' : 'error';
+    }
+    const preview = details.querySelector('[data-advanced-label-preview]');
+    if (preview) preview.innerHTML = `<span>模型类别预览</span>${rows.map(row => `<b>${row.class_id} · ${esc(row.output_name)}</b>`).join('')}`;
+    const motherButton = details.querySelector('[data-advanced-name="mother"]');
+    if (motherButton) { motherButton.disabled = true; motherButton.title = '需使用已验证的母模型检测头继承方案'; }
+    const previousButton = details.querySelector('[data-advanced-name="previous"]');
+    if (previousButton) { previousButton.disabled = true; previousButton.title = '类别 ID 与语义顺序由上一版本合同锁定'; }
+    details.querySelectorAll('[data-advanced-name]').forEach(button => {
+      if (button.dataset.advancedBound === '1') return;
+      button.dataset.advancedBound = '1';
+      button.addEventListener('click', () => window.applyAdvancedLabelCase429?.(button.dataset.advancedName));
+    });
+  };
+  window.setAdvancedLabelOutput429 = function (code, value) {
+    const rows = advancedLabelRows429();
+    const row = rows.find(item => item.code === code);
+    if (!row) return;
+    row.output_name = String(value || '');
+    advancedLabelSave429(rows);
+  };
+  window.setAdvancedLabelClassId429 = function (code, value) {
+    const rows = advancedLabelRows429();
+    const row = rows.find(item => item.code === code);
+    if (!row) return;
+    const targetId = Number(value);
+    if (!Number.isInteger(targetId) || targetId < 0 || targetId >= rows.length) return;
+    const occupant = rows.find(item => item.class_id === targetId);
+    if (occupant && occupant.code !== code) occupant.class_id = row.class_id;
+    row.class_id = targetId;
+    rows.sort((a, b) => a.class_id - b.class_id);
+    advancedLabelSave429(rows);
+  };
+  window.moveAdvancedLabel429 = function (code, delta) {
+    const rows = advancedLabelRows429();
+    const index = rows.findIndex(item => item.code === code);
+    const target = index + Number(delta);
+    if (index < 0 || target < 0 || target >= rows.length) return;
+    [rows[index], rows[target]] = [rows[target], rows[index]];
+    rows.forEach((row, id) => { row.class_id = id; });
+    advancedLabelSave429(rows);
+  };
+  let advancedDragCode429 = '';
+  window.advancedLabelDragStart429 = function (event, code) {
+    advancedDragCode429 = code;
+    event?.dataTransfer?.setData?.('text/plain', code);
+  };
+  window.advancedLabelDrop429 = function (event, targetCode) {
+    event.preventDefault();
+    const source = advancedDragCode429 || event?.dataTransfer?.getData?.('text/plain') || '';
+    if (!source || source === targetCode) return;
+    const rows = advancedLabelRows429();
+    const sourceRow = rows.find(item => item.code === source);
+    if (!sourceRow) return;
+    rows.splice(rows.findIndex(item => item.code === source), 1);
+    const targetIndex = rows.findIndex(item => item.code === targetCode);
+    rows.splice(targetIndex < 0 ? rows.length : targetIndex, 0, sourceRow);
+    rows.forEach((row, id) => { row.class_id = id; });
+    advancedDragCode429 = '';
+    advancedLabelSave429(rows);
+  };
+  window.applyAdvancedLabelCase429 = function (mode) {
+    const rows = advancedLabelRows429();
+    if (!rows.length) return;
+    if (mode === 'reset') {
+      const draft = window.TrainingDraftRuntime?.current?.() || {};
+      return advancedLabelSave429(advancedLabelDefault429([...new Set((draft.newLabelCodes || []).map(String))]));
+    }
+    rows.forEach(row => {
+      const value = String(row.output_name || '');
+      if (mode === 'lower') row.output_name = value.toLocaleLowerCase();
+      else if (mode === 'upper') row.output_name = value.toLocaleUpperCase();
+      else if (mode === 'title') row.output_name = value.replace(/\S+/g, token => token.charAt(0).toLocaleUpperCase() + token.slice(1));
+    });
+    advancedLabelSave429(rows);
   };
   window.openTrainingCreateDialog423=window.openTrainingCreateDialog429;
   window.trainTarget429=function(){const t=selectedTarget429(),sel=document.getElementById('tr429Alg');if(!sel)return;sel.innerHTML=(t?.algorithms||[]).map(x=>`<option value="${esc(x.key)}">${esc(x.name||x.short_name||x.key)}</option>`).join('')||'<option value="">当前资源没有可执行训练算法</option>';const c=cfg429();c.device='auto';window.TrainingDraftRuntime?.update?.({config:c,resource:{device:'auto'}});trainAlg429()};
@@ -5380,11 +5570,11 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       const first=String(models[0].value),nextConfig={...config,model:first};
       delete nextConfig.base_label_mapping;
       select.value=first;
-      window.TrainingDraftRuntime?.update?.({config:nextConfig});
+      window.TrainingDraftRuntime?.update?.({config:nextConfig,advancedLabelConfig:[]});
     }else if(!models.length&&String(config.model||'')){
       const nextConfig={...config,model:''};
       delete nextConfig.base_label_mapping;
-      window.TrainingDraftRuntime?.update?.({config:nextConfig});
+      window.TrainingDraftRuntime?.update?.({config:nextConfig,advancedLabelConfig:[]});
     }
     window.renderBaseLabelMapping429?.();
   }
@@ -5467,9 +5657,10 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   window.selectTrainingMotherModel429=function(value){
     const selected=preparedModels429(selectedTarget429()).find(m=>String(m.value)===String(value));
     if(!selected)return toast('母模型未就绪，请先到训练资源上传 .pt');
+    const changed=String(cfg429().model||'')!==String(selected.value);
     const config={...cfg429(),model:selected.value};
-    if(String(cfg429().model||'')!==String(selected.value))delete config.base_label_mapping;
-    window.TrainingDraftRuntime?.update?.({config});
+    if(changed)delete config.base_label_mapping;
+    window.TrainingDraftRuntime?.update?.({config, ...(changed?{advancedLabelConfig:[]}:{})});
     refreshTrain429();
   };
   window.trainAlg429=function(){
@@ -8190,7 +8381,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     const search=root.querySelector('#trainUiLabelSearch');if(search&&!search.dataset.trainingUiBound){search.dataset.trainingUiBound='true';search.addEventListener('input',()=>filterTrainingLabelsUi(root))}
     if(!root.dataset.trainingUiBound){root.dataset.trainingUiBound='true';const refresh=()=>queueMicrotask(()=>refreshTrainingCreateUi());root.addEventListener('input',refresh);root.addEventListener('change',refresh)}
-    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);return true;
+    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);window.renderAdvancedLabels429?.();return true;
   }
   window.refreshTrainingCreateUi=refreshTrainingCreateUi;
   window.setTrainingWorkbenchStep=function(step){

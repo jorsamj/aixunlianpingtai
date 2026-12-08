@@ -116,6 +116,13 @@ export function createTrainingDraft(values = {}) {
       : null,
     validationPercent: splitMode === 'fixed_zip_train_val_test' ? null : numberOr(values.validationPercent, 20),
     newLabelCodes: unique(values.newLabelCodes),
+    advancedLabelConfig: Array.isArray(values.advancedLabelConfig)
+      ? values.advancedLabelConfig.map(item => ({
+          code: String(item?.code || ''),
+          class_id: Number(item?.class_id),
+          output_name: String(item?.output_name || ''),
+        })).filter(item => item.code)
+      : [],
     benchmarkReuseEnabled: Boolean(values.benchmarkReuseEnabled),
     history_policy: String(values.history_policy || 'new_for_algorithm'),
     robustness_policy: JSON.parse(JSON.stringify(values.robustness_policy || {mode:'inherit'})),
@@ -261,6 +268,8 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     experiment_percent: normalized.experimentPercent,
     validation_percent: normalized.validationPercent,
     train_labels: normalized.newLabelCodes,
+    ...(Array.isArray(normalized.advancedLabelConfig) && normalized.advancedLabelConfig.length
+      ? {advanced_label_config: normalized.advancedLabelConfig} : {}),
     ...(Array.isArray(normalized.config?.base_label_mapping) && normalized.config.base_label_mapping.length
       ? {base_label_mapping: normalized.config.base_label_mapping} : {}),
     resource_strategy: normalized.resource.strategy,

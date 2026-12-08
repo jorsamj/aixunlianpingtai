@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 
 import {
   createTrainingDraft,
@@ -229,4 +230,29 @@ test('returning from independent Test restores the original random Test default 
  const random=createTrainingDraft({...independent,splitMode:'random_test_from_training_pool',testMaterialIds:[]});
  assert.equal(random.experimentPercent,createTrainingDraft().experimentPercent);
  assert.equal(createTrainingDraft({experimentPercent:0}).experimentPercent,0);
+});
+
+test('advanced label config survives draft normalization and request projection', () => {
+  const advancedLabelConfig = [
+    {code: 'smoke', class_id: 0, output_name: 'Smoke'},
+    {code: 'fire', class_id: 1, output_name: 'Fire'},
+  ];
+  const draft = createTrainingDraft({
+    algorithmId: 'alg-advanced', materialIds: ['a', 'b'],
+    newLabelCodes: ['fire', 'smoke'], advancedLabelConfig,
+  });
+  assert.deepEqual(draft.advancedLabelConfig, advancedLabelConfig);
+  const request = trainingDraftToRequest(draft);
+  assert.deepEqual(request.advanced_label_config, advancedLabelConfig);
+  assert.deepEqual(request.train_labels, ['fire', 'smoke']);
+});
+
+test('advanced label UI exposes collapsed table, quick actions and persistence contract', () => {
+  const source = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8');
+  assert.match(source, /id="trainAdvancedLabels429"/);
+  assert.match(source, /data-advanced-label-rows/);
+  assert.match(source, /data-advanced-output/);
+  assert.match(source, /applyAdvancedLabelCase429/);
+  assert.match(source, /training-advanced-labels:/);
+  assert.match(source, /renderAdvancedLabels429/);
 });
