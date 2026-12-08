@@ -16,7 +16,9 @@ def test_external_history_sync_never_overwrites_proven_local_origin(tmp_path):
         "external_version_id": "9001", "stored_path": str(tmp_path / "best.pt"),
         "model_origin_evidence": {
             "source": "formal_training_archive", "task_id": "train_local",
-            "snapshot_id": "snapshot-1", "artifact_sha256": "a" * 64,
+            "snapshot_id": "snapshot-1",
+            "artifact_sha256": __import__("hashlib").sha256(b"local training artifact" * 7).hexdigest(),
+            "artifact_size_bytes": len(b"local training artifact" * 7),
         },
         "label_schema": [{"code": "fire", "class_id": 0, "output_name": "Fire"}],
     }
@@ -66,7 +68,8 @@ def test_external_history_sync_never_overwrites_proven_local_origin(tmp_path):
 
     from platform_core.conversion_management_service import ConversionManagementService
     source_file = tmp_path / "best.pt"
-    source_file.write_bytes(b"local training artifact")
+    source_bytes = b"local training artifact" * 7
+    source_file.write_bytes(source_bytes)
     stored["stored_path"] = str(source_file)
     resolved = object.__new__(ConversionManagementService)._resolve_version_source(stored)
     assert resolved["blocked_code"] == ""

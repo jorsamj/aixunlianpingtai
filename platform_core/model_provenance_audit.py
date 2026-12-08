@@ -51,7 +51,41 @@ def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: st
     result_evidence = result.get("model_origin_evidence")
     evidence = result_evidence if isinstance(result_evidence, Mapping) else version_evidence
     if not isinstance(evidence, Mapping):
-        return {"status": "insufficient", "reason": "formal_archive_evidence_missing", "task_id": job_id}
+        # Pre-migration versions have no model_origin_evidence. Recover only
+        # when the formal task, snapshot, lineage and archived artifact still
+        # agree; never infer from a bare file name/path.
+        lineage = version.get("training_lineage")
+        lineage = lineage if isinstance(lineage, Mapping) else {}
+        if (str(version.get("task_id") or version.get("job_id") or "") != job_id
+                or not str(version.get("snapshot_id") or "").strip()
+                or str(lineage.get("task_id") or "") != job_id
+                or str(lineage.get("snapshot_id") or "") != str(version.get("snapshot_id") or "")):
+            return {"status": "insufficient", "reason": "formal_archive_evidence_missing", "task_id": job_id}
+        legacy_sha, legacy_size = "", 0
+        for row in version.get("verified_models") or []:
+            if not isinstance(row, Mapping):
+                continue
+            sha = str(row.get("sha256") or "").strip().lower()
+            try:
+                size = int(row.get("size_bytes") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if len(sha) == 64 and size > 0:
+                legacy_sha, legacy_size = sha, size
+                break
+        if not legacy_sha:
+            legacy_sha = str(version.get("model_sha256") or "").strip().lower()
+            try:
+                legacy_size = int(version.get("model_size_bytes") or version.get("size_bytes") or 0)
+            except (TypeError, ValueError):
+                legacy_size = 0
+        if len(legacy_sha) != 64 or legacy_size <= 0:
+            return {"status": "insufficient", "reason": "legacy_archive_artifact_missing", "task_id": job_id}
+        evidence = {
+            "task_id": job_id, "snapshot_id": str(version.get("snapshot_id") or ""),
+            "artifact_sha256": legacy_sha, "artifact_size_bytes": legacy_size,
+            "source": "legacy_formal_training_archive",
+        }
     if str(evidence.get("task_id") or "") != job_id:
         return {"status": "conflict", "reason": "archive_task_mismatch", "task_id": job_id}
     if str(evidence.get("snapshot_id") or "") != str(version.get("snapshot_id") or ""):
@@ -215,16 +249,16 @@ def repair_model_origins(
                 "artifact_size_bytes": int(recheck["artifact_size_bytes"]),
                 "training_lineage_present": bool(current.get("training_lineage")),
             }
+            expected_fields = {}
+            for field in ("model_origin", "snapshot_id", "task_id", "job_id", "training_job_id"):
+                if field in current:
+                    expected_fields[field] = current.get(field)
             try:
                 repository.patch_version(
                     algorithm_id, version_id,
                     {"model_origin": LOCAL_TRAINING, "model_origin_evidence": origin_evidence},
                     now=now,
-                    expected={
-                        "model_origin": str(current.get("model_origin") or ""),
-                        "snapshot_id": str(current.get("snapshot_id") or ""),
-                        "training_job_id": str(current.get("training_job_id") or current.get("job_id") or ""),
-                    },
+                    expected=expected_fields,
                 )
             except Exception as error:
                 with audit_path.open("a", encoding="utf-8") as stream:

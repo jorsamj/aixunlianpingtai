@@ -159,3 +159,34 @@ def test_conversion_source_api_blocks_missing_pt_security_status(client):
         app_module._resolve_deploy_source(project["id"], "version::a1::v1")
     assert raised.value.status_code == 409
     assert "EXTERNAL_PT_SECURITY_UNVERIFIED" in str(raised.value.detail)
+
+def test_conversion_source_publication_state_without_external_id_uses_publication_repository(client):
+    import sqlite3
+    project = client.post("/api/projects", json={"name": "conversion publication pending"}).json()
+    project_dir = Path(app_module.project_dir(project["id"]))
+    checkpoint = project_dir / "pending.pt"
+    checkpoint.write_bytes(b"pending-local-model")
+    _save_source_version(project["id"], {
+        "id": "v1", "version_name": "v1", "stored_path": str(checkpoint),
+        "training_status": "SUCCEEDED", "artifact_verified": True,
+        "model_origin": "local_training",
+        "model_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+        "model_size_bytes": checkpoint.stat().st_size,
+    })
+    database = Path(app_module.DATA_DIR) / "external_algorithm_publish" / "publications.sqlite3"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS external_version_publications ("
+            "provider TEXT, project_id TEXT, algorithm_id TEXT, version_id TEXT, status TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO external_version_publications(publication_key,provider,project_id,algorithm_id,version_id,external_product_id,version_name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("pub-pending", "CHANG_LIAN", project["id"], "a1", "v1", "p1", "v1", "PENDING",
+             "2026-12-08T00:00:00+00:00", "2026-12-08T00:00:00+00:00"),
+        )
+        connection.commit()
+    item = next(row for row in client.get(f"/api/v39/projects/{project['id']}/deploy/source-models").json()["items"]
+                if row["id"] == "version::a1::v1")
+    assert item["publication_status"] == "发布中"
+    assert item["publication_status_code"] == "PENDING"

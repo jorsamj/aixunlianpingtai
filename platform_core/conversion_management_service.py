@@ -350,8 +350,6 @@ class ConversionManagementService:
     def _publication_facts(self, project_id: str, algorithm_id: str, version: Mapping[str, Any]) -> Dict[str, str]:
         """Publication state comes from the formal publication repository, not external_version_id."""
         external_id = str(version.get("external_version_id") or "").strip()
-        if not external_id:
-            return {"publication_status": "未发布", "publication_status_code": "NOT_PUBLISHED"}
         try:
             from .external_algorithm_publish import ExternalPublicationRepository
             repository = ExternalPublicationRepository(Path(self.dependencies.DATA_DIR()), read_only=True)
@@ -423,6 +421,38 @@ class ConversionManagementService:
         )
         return cls._blocked_source(blocked_code, message, action)
 
+    @staticmethod
+    def _local_archive_identity(version: Mapping[str, Any]) -> tuple[str, int, str]:
+        """Return archived SHA/size/evidence source, never a freshly computed file hash."""
+        evidence = version.get("model_origin_evidence")
+        if isinstance(evidence, Mapping):
+            sha = str(evidence.get("artifact_sha256") or "").strip().lower()
+            try:
+                size = int(evidence.get("artifact_size_bytes") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
+                return sha, size, "model_origin_evidence"
+        sha = str(version.get("model_sha256") or "").strip().lower()
+        try:
+            size = int(version.get("model_size_bytes") or version.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
+            return sha, size, "version_model_digest"
+        verified = version.get("verified_models")
+        for row in (verified if isinstance(verified, list) else []):
+            if not isinstance(row, Mapping) or row.get("verified") is False:
+                continue
+            sha = str(row.get("sha256") or "").strip().lower()
+            try:
+                size = int(row.get("size_bytes") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
+                return sha, size, "verified_models"
+        return "", 0, ""
+
     @classmethod
     def _resolve_version_source(
         cls, version: Mapping[str, Any], *, verify_sha: bool = False,
@@ -449,8 +479,25 @@ class ConversionManagementService:
             except (TypeError, ValueError):
                 expected_size = 0
         else:
-            expected_sha = ""
-            expected_size = 0
+            from .model_provenance import source_origin
+            expected_sha, expected_size, identity_source = cls._local_archive_identity(version)
+            explicit_origin = str(version.get("model_origin") or "").strip().lower()
+            if not expected_sha or expected_size <= 0:
+                if explicit_origin or version.get("model_origin_evidence"):
+                    return cls._blocked_source(
+                        "MODEL_SOURCE_EVIDENCE_MISSING",
+                        "本地模型缺少正式训练归档的产物 SHA256/大小，不能进入可验证转换",
+                        "请从正式训练归档选择有效本地版本，或先恢复该版本的正式产物身份。",
+                    )
+                # Pre-existing legacy rows without the newer origin fields keep
+                # the historical local file path; they are never marked verified.
+                expected_sha, expected_size, identity_source = "", 0, "legacy_unversioned"
+            if source_origin(version) == "external_import":
+                return cls._blocked_source(
+                    "MODEL_SOURCE_CONFLICT",
+                    "模型来源身份存在冲突，不能进入本地转换",
+                    "请先完成来源审计并修复，再重试转换。",
+                )
         fields = (("pretrained_model_path", "stored_path", "pretrained_path")
                   if external else ("stored_path", "best_path", "last_path", "pretrained_model_path"))
         raw = ""
@@ -524,6 +571,27 @@ class ConversionManagementService:
                         "EXTERNAL_PT_SHA256_CHANGED",
                         "新畅联 PT 文件 SHA256 与安全校验记录不一致",
                         "文件可能已被替换；请重新下载并完成安全校验后重试。",
+                    )
+        if not external:
+            if expected_size and int(info.st_size) != expected_size:
+                return cls._blocked_source(
+                    "MODEL_LOCAL_SIZE_CHANGED",
+                    "本地训练模型大小与正式训练归档不一致",
+                    "请重新核验并归档该版本产物后重试。",
+                )
+            if verify_sha:
+                try:
+                    actual_sha = sha256_file(path)
+                except OSError:
+                    return cls._blocked_source(
+                        "MODEL_FILE_UNREADABLE", "转换源文件无法计算 SHA256",
+                        "请检查文件权限与存储状态后重试。",
+                    )
+                if actual_sha != expected_sha:
+                    return cls._blocked_source(
+                        "MODEL_LOCAL_SHA256_CHANGED",
+                        "本地训练模型 SHA256 与正式训练归档不一致",
+                        "请重新核验并归档该版本产物后重试。",
                     )
         return {
             "path": path.resolve(), "size_bytes": int(info.st_size),
@@ -1359,17 +1427,28 @@ class ConversionManagementService:
             local_src=srcd/src.name;shutil.copy2(src,local_src)
             source_sha256 = sha256_file(local_src)
             resolved_version = source.get("_resolved_version") or {}
-            expected_sha = (
-                str(resolved_version.get("pretrained_sha256") or "").strip().lower()
-                if isinstance(resolved_version, Mapping)
-                and self._is_external_version(resolved_version)
-                else ""
-            )
-            if expected_sha and source_sha256 != expected_sha:
-                raise HTTPException(
-                    status_code=409,
-                    detail="EXTERNAL_PT_SHA256_CHANGED：转换源 SHA256 与安全校验记录不一致；请重新下载并校验该权重后重试。",
-                )
+            if isinstance(resolved_version, Mapping) and self._is_external_version(resolved_version):
+                expected_sha = str(resolved_version.get("pretrained_sha256") or "").strip().lower()
+                try:
+                    expected_size = int(resolved_version.get("pretrained_size_bytes") or 0)
+                except (TypeError, ValueError):
+                    expected_size = 0
+                if expected_size and int(local_src.stat().st_size) != expected_size:
+                    raise HTTPException(status_code=409, detail="EXTERNAL_PT_SIZE_CHANGED")
+                if expected_sha and source_sha256 != expected_sha:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="EXTERNAL_PT_SHA256_CHANGED：转换源 SHA256 与安全校验记录不一致；请重新下载并校验该权重后重试。",
+                    )
+            elif isinstance(resolved_version, Mapping):
+                expected_sha, expected_size, _ = self._local_archive_identity(resolved_version)
+                if expected_sha and expected_size > 0:
+                    if int(local_src.stat().st_size) != expected_size:
+                        raise HTTPException(status_code=409, detail="MODEL_LOCAL_SIZE_CHANGED：本地训练模型大小与正式训练归档不一致。")
+                    if source_sha256 != expected_sha:
+                        raise HTTPException(status_code=409, detail="MODEL_LOCAL_SHA256_CHANGED：本地训练模型 SHA256 与正式训练归档不一致；请重新核验并归档该版本产物后重试。")
+                elif str(resolved_version.get("model_origin") or "").strip() or resolved_version.get("model_origin_evidence"):
+                    raise HTTPException(status_code=409, detail="MODEL_SOURCE_EVIDENCE_MISSING：本地训练模型缺少正式归档产物 SHA/大小，不能制作可验证转换源。")
         except HTTPException:
             if not (jd/"job.json").exists():
                 shutil.rmtree(jd, ignore_errors=True)
