@@ -2,7 +2,7 @@
 
 ## 2026-12-08 · P0-MODEL-PROVENANCE
 
-**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（转换来源/芯片 UI）。本地 HEAD `fea12b1d`；远端仍为 `fa77325d`，推送因网络 PUSH_BLOCKED。
+**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（转换来源/芯片 UI）。本地 HEAD `fea12b1d`；已推送远端。
 
 - 新增 `model_provenance.py`：local_training 需正式训练任务 + Snapshot/血缘；external_import 仅在无更强本地证据时成立；pretrained_eligible 不等于来源。
 - 新畅联历史同步保留已证明的本地来源、训练状态、Snapshot、标签合同和产物证据；重复同步幂等。publication mapping 先解析本地版本。
