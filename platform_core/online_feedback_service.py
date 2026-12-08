@@ -297,13 +297,40 @@ class OnlineFeedbackService:
         return prediction_boxes(project, evidence, self._project_label_items)
 
     # -- reads ------------------------------------------------------------
-    def list_feedback(self, project_id: str, status: str = "", limit: int = 100):
+    def list_feedback(self, project_id: str, status: str = "", limit: int = 100,
+                      before_created_at: str = "", before_id: str = ""):
         self._get_project(project_id)
         allowed = {"", "pending_review", "confirmed", "dismissed"}
         if status not in allowed:
             raise HTTPException(status_code=400, detail="反馈状态无效")
-        rows = self.repository(project_id).list(status=status, limit=limit)
+        rows = self.repository(project_id).list(
+            status=status, limit=limit,
+            before_created_at=before_created_at, before_id=before_id,
+        )
         return [public_feedback(row, compact=True) for row in rows]
+
+    def list_feedback_page(self, project_id: str, status: str = "", limit: int = 100,
+                           before_created_at: str = "", before_id: str = ""):
+        """Newest-first page plus an explicit cursor for older feedback."""
+        self._get_project(project_id)
+        allowed = {"", "pending_review", "confirmed", "dismissed"}
+        if status not in allowed:
+            raise HTTPException(status_code=400, detail="反馈状态无效")
+        repository = self.repository(project_id)
+        if hasattr(repository, "list_page"):
+            rows, has_more = repository.list_page(
+                status=status, limit=limit,
+                before_created_at=before_created_at, before_id=before_id,
+            )
+        else:  # pragma: no cover - compatibility with an older repository
+            rows = repository.list(status=status, limit=limit)
+            has_more = len(rows) >= min(500, max(1, int(limit)))
+        items = [public_feedback(row, compact=True) for row in rows]
+        cursor = None
+        if has_more and rows:
+            cursor = {"created_at": str(rows[-1].get("created_at") or ""),
+                      "id": str(rows[-1].get("id") or "")}
+        return {"items": items, "has_more": bool(has_more), "next_cursor": cursor}
 
     def feedback_detail(self, project_id: str, feedback_id: str):
         self._get_project(project_id)

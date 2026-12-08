@@ -11048,6 +11048,8 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
 /* v63: reviewable online inference sampling/feedback. */
 (()=>{
   state.onlineFeedback63=state.onlineFeedback63||[];
+  state.onlineFeedback63Cursor=state.onlineFeedback63Cursor||null;
+  state.onlineFeedback63HasMore=Boolean(state.onlineFeedback63HasMore);
   state.onlineFeedback63LoadedAt=Number(state.onlineFeedback63LoadedAt||0);
   state.onlineFeedback63ProjectId=String(state.onlineFeedback63ProjectId||'');
   state.onlineFeedback63RefreshPromise=null;
@@ -11096,7 +11098,9 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const summary=document.getElementById('onlineFeedbackSummary63');
     if(summary){
       const rows=state.onlineFeedback63||[],pending=rows.filter(item=>item.status==='pending_review').length;
-      summary.textContent=`${rows.length} 条 · 待复核 ${pending} 条`;
+      summary.textContent=`${rows.length} 条${state.onlineFeedback63HasMore?'（还有更早记录）':''} · 待复核 ${pending} 条`;
+      const more=document.getElementById('onlineFeedbackLoadMore63');
+      if(more)more.hidden=!state.onlineFeedback63HasMore;
     }
   }
 
@@ -11112,6 +11116,8 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const task=api(`/api/v63/projects/${projectId}/online-feedback?limit=100`).then(result=>{
       if(String(pid()||'')!==projectId)return state.onlineFeedback63||[];
       state.onlineFeedback63=result.items||[];
+      state.onlineFeedback63Cursor=result.next_cursor||null;
+      state.onlineFeedback63HasMore=Boolean(result.has_more);
       state.onlineFeedback63ProjectId=projectId;
       state.onlineFeedback63LoadedAt=Date.now();
       renderFeedbackRows63();
@@ -11132,13 +11138,30 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     return task;
   };
 
+  window.loadMoreOnlineFeedback63=async function(){
+    const projectId=String(pid()||''),cursor=state.onlineFeedback63Cursor;
+    if(!projectId||!cursor||!cursor.created_at||!cursor.id)return [];
+    const params=new URLSearchParams({limit:'100',before_created_at:String(cursor.created_at),before_id:String(cursor.id)});
+    try{
+      const result=await api(`/api/v63/projects/${encodeURIComponent(projectId)}/online-feedback?${params}`);
+      if(String(pid()||'')!==projectId)return [];
+      const seen=new Set((state.onlineFeedback63||[]).map(row=>String(row.id)));
+      state.onlineFeedback63=[...(state.onlineFeedback63||[]),...(result.items||[]).filter(row=>!seen.has(String(row.id)))];
+      state.onlineFeedback63Cursor=result.next_cursor||null;
+      state.onlineFeedback63HasMore=Boolean(result.has_more);
+      renderFeedbackRows63();
+      return state.onlineFeedback63;
+    }catch(error){toast(error.message||error);return []}
+  };
+
   window.renderOnlineFeedbackPanel63=function(root=document.getElementById('view')){
     if(!root)return false;
     const feedbackProjectId=String(pid()||''),hasFeedbackSnapshot=state.onlineFeedback63ProjectId===feedbackProjectId&&state.onlineFeedback63LoadedAt>0;
     const feedbackRows=hasFeedbackSnapshot?feedbackRows63():'<tr><td colspan="6">首次读取线上抽检反馈…</td></tr>';
     const feedbackSummary=hasFeedbackSnapshot?(()=>{const rows=state.onlineFeedback63||[],pending=rows.filter(item=>item.status==='pending_review').length;return `${rows.length} 条 · 待复核 ${pending} 条`})():'首次读取…';
+    const feedbackHasMore=Boolean(state.onlineFeedback63HasMore);
     if(!root.querySelector('#onlineFeedback63')){
-      root.insertAdjacentHTML('beforeend',`<section id="onlineFeedback63" class="panel online-feedback-quality63"><div class="panel-head"><div><div class="panel-title">线上抽检 / 反馈</div><div class="subline">正式算法版本检测可显式提交人工复核；只有复核确认后才允许提升为素材或标注真值。</div></div><div class="row"><span id="onlineFeedbackSummary63" class="item-sub">${feedbackSummary}</span><button class="btn small" onclick="openExternalFeedbackIntake63()">外部接入</button><button class="btn small" onclick="loadOnlineFeedback63({force:true})">刷新</button></div></div><div class="panel-body"><table class="table"><thead><tr><th>反馈</th><th>状态</th><th>来源算法 / 版本</th><th>预测框</th><th>提交时间</th><th>操作</th></tr></thead><tbody id="onlineFeedbackRows63">${feedbackRows}</tbody></table></div></section>`);
+      root.insertAdjacentHTML('beforeend',`<section id="onlineFeedback63" class="panel online-feedback-quality63"><div class="panel-head"><div><div class="panel-title">线上抽检 / 反馈</div><div class="subline">正式算法版本检测可显式提交人工复核；只有复核确认后才允许提升为素材或标注真值。</div></div><div class="row"><span id="onlineFeedbackSummary63" class="item-sub">${feedbackSummary}</span><button class="btn small" onclick="openExternalFeedbackIntake63()">外部接入</button><button class="btn small" onclick="loadOnlineFeedback63({force:true})">刷新</button></div></div><div class="panel-body"><table class="table"><thead><tr><th>反馈</th><th>状态</th><th>来源算法 / 版本</th><th>预测框</th><th>提交时间</th><th>操作</th></tr></thead><tbody id="onlineFeedbackRows63">${feedbackRows}</tbody></table><div class="row end"><button type="button" class="btn small" id="onlineFeedbackLoadMore63" ${feedbackHasMore?'':'hidden'} onclick="loadMoreOnlineFeedback63()">加载更早反馈</button></div></div></section>`);
     }else renderFeedbackRows63();
     const feedbackAge=Date.now()-Number(state.onlineFeedback63LoadedAt||0);
     if(!hasFeedbackSnapshot||feedbackAge<0||feedbackAge>=ONLINE_FEEDBACK_CACHE_TTL_MS)void loadOnlineFeedback63();

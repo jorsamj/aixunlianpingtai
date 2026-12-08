@@ -670,21 +670,36 @@ class OnlineFeedbackRepository:
             ).fetchall()
         return [self._decode(row) for row in rows], total
 
-    def list(self, *, status: str = "", limit: int = 100) -> list[dict[str, Any]]:
+    def list(self, *, status: str = "", limit: int = 100,
+             before_created_at: str = "", before_id: str = "") -> list[dict[str, Any]]:
+        rows, _has_more = self.list_page(
+            status=status, limit=limit,
+            before_created_at=before_created_at, before_id=before_id,
+        )
+        return rows
+
+    def list_page(self, *, status: str = "", limit: int = 100,
+                  before_created_at: str = "", before_id: str = "") -> tuple[list[dict[str, Any]], bool]:
+        """Newest-first page with an exclusive (created_at,id) cursor.
+
+        The extra row only decides ``has_more``; the caller never sees it.
+        """
         limit = min(500, max(1, int(limit)))
+        clauses, params = [], []
+        if status:
+            clauses.append("status=?")
+            params.append(str(status))
+        if before_created_at and before_id:
+            clauses.append("(created_at < ? OR (created_at = ? AND id < ?))")
+            params.extend([str(before_created_at), str(before_created_at), str(before_id)])
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with closing(self._connect()) as db:
-            if status:
-                rows = db.execute(
-                    "SELECT * FROM online_feedback WHERE status=? "
-                    "ORDER BY created_at DESC,id DESC LIMIT ?",
-                    (str(status), limit),
-                ).fetchall()
-            else:
-                rows = db.execute(
-                    "SELECT * FROM online_feedback ORDER BY created_at DESC,id DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-        return [self._decode(row) for row in rows]
+            rows = db.execute(
+                f"SELECT * FROM online_feedback{where} ORDER BY created_at DESC,id DESC LIMIT ?",
+                (*params, limit + 1),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return [self._decode(row) for row in rows[:limit]], has_more
 
     def stage(
         self,

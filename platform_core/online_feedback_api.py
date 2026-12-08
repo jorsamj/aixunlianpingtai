@@ -46,8 +46,13 @@ def create_online_feedback_router(service: OnlineFeedbackService) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/v63/projects/{project_id}/online-feedback")
-    def list_online_feedback(project_id: str, status: str = "", limit: int = 100):
-        return {"ok": True, "items": service.list_feedback(project_id, status=status, limit=limit)}
+    def list_online_feedback(project_id: str, status: str = "", limit: int = 100,
+                             before_created_at: str = "", before_id: str = ""):
+        page = service.list_feedback_page(
+            project_id, status=status, limit=limit,
+            before_created_at=before_created_at, before_id=before_id,
+        )
+        return {"ok": True, **page}
 
     @router.get("/api/v63/projects/{project_id}/online-feedback/{feedback_id}")
     def get_online_feedback(project_id: str, feedback_id: str):
