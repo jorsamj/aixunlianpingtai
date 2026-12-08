@@ -203,7 +203,7 @@
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`92162f8a1ab885c8a02f11fae77b6cba59cda2b7`，已推送远端。
+- 代码 HEAD：`c98d082f16c5e28130fb80ac91616dbecc06e332`，已推送远端。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
 - CI：`92162f8a` 已触发但未完成；当前 `CI_PENDING`。
 - 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
@@ -270,3 +270,11 @@
 - 本地复用校验实际 SHA256（同大小不同内容拒绝），不授予外部 PT 资格。
 - 发布状态读取 ExternalPublicationRepository（PUBLISHED/发布中/部分/失败/待核验），不再按 `external_version_id` 推断。
 - Legacy 新建转换弹窗显示来源/发布/完整性/资格，并阻断被正式目录标记不可转换的源；芯片显示真实名称，后端 ID 不变。
+
+
+### 审计归档身份补修（2026-12-08）
+
+- 正式训练归档在版本 attach 后把 `version_id` 与 `model_origin_evidence` 写回 `result.json`。
+- 审计 `_task_evidence()` 核对成功任务 result 的 `version_id`、Snapshot、归档 artifact SHA/大小；若当前文件存在，再核对实际大小与流式 SHA。result/归档证据缺失或与版本不一致不得修复；同一任务绑定多个版本按冲突处理。
+- 修复写入完整 `model_origin_evidence`，CAS 期望 origin/snapshot/training task 字段；修复后转换与来源 Owner 可直接消费。
+- 文件丢失保留来源身份，文件使用资格单独阻断；未知/冲突来源不走本地转换资格。

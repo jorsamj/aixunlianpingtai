@@ -33,6 +33,8 @@
 | PROV-04 | 本地资产复用安全 | IMPLEMENTED | external platform reuse | external 170（含同大小换内容拒绝） | CI_PENDING | 真实新畅联待验 | 真实外部 PT |
 | PROV-05 | 正式归档写入本地来源 | IMPLEMENTED | `training_tasks.py` | archive/provenance tests | CI_PENDING | A800 待验 | 真实训练归档 |
 | PROV-06 | Legacy 转换来源/芯片事实 | IMPLEMENTED | `static/app.js`、conversion catalog | Legacy browser 1 + vue-tsc | CI_PENDING | PRODUCTION_PENDING | 真实 Legacy 页面 |
+| PROV-07 | 归档 result 版本/产物绑定 | IMPLEMENTED | `training_tasks.py`、`model_provenance_audit.py` | audit 4 + archive evidence | CI_PENDING | A800 待验 | 真实训练归档 |
+| PROV-08 | 无单条完整发布→同步→转换组合回归 | PARTIAL | sync/conversion suites | sync 1 + conversion 45 | CI_PENDING | PRODUCTION_PENDING | 需补单一组合测试 |
 
 
 ## 最新候选状态（2026-12-07 · FINAL-HANDOVER）
