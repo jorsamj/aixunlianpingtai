@@ -65,6 +65,7 @@ print(json.dumps({'value':'asset:'+asset['asset_id']}))`));
   let create=route=>route.fulfill({status:409,json:{detail:'隔离场景未授权创建'}});
   await page.route(`**/api/v62/projects/${project.id}/training-materials/compatibility`,async route=>{calls.checks.push(route.request().postDataJSON());if(realCompatibility)return route.continue();return check(route);});
   await page.route(`**/api/v12/projects/${project.id}/train/start`,async route=>{calls.posts.push(route.request().postDataJSON());return create(route);});
+  await page.route(`**/api/v62/projects/${project.id}/training-create-recovery/**`,route=>{calls.lookups.push(route.request().url());const release=new URL(route.request().url()).pathname.endsWith('/release');return route.fulfill({json:release?{ok:true,state:'released',can_clear_pending:true,reuse_task_id:false,message:'isolated released'}:{ok:true,state:'unknown',can_clear_pending:false,message:'isolated unknown outcome'}});});
   await page.route(`**/api/v62/projects/${project.id}/tasks/*`,route=>{calls.lookups.push(route.request().url());return route.fulfill({status:404,json:{detail:'isolated unknown outcome'}});});
   await page.addInitScript(mode=>{
     window.MC_TRAIN_ADMISSION_MODE=mode;
@@ -272,7 +273,10 @@ for (const recovered of [false,true]) test(`late ${recovered?'lookup-recovered':
   await page.evaluate(()=>{const owner=window.TrainingTaskRuntime,accept=owner.acceptCreatedTask;window.acceptedDemandTasks=[];owner.acceptCreatedTask=function(task,...args){window.acceptedDemandTasks.push(task.task_id);return accept.call(this,task,...args);};});
   const task=()=>({task_id:f.calls.posts[0].task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',persisted_status:'QUEUED',project_id:f.project.id,algorithm_id:f.algorithmId});
   f.setCreate(async route=>{await pending.promise;if(recovered)return route.abort('failed');return route.fulfill({json:{ok:true,task:task()}});});
-  if(recovered)await page.route(`**/api/v62/projects/${f.project.id}/tasks/*`,route=>route.fulfill({json:{task:task()}}));
+  if(recovered)await page.route(`**/api/v62/projects/${f.project.id}/training-create-recovery/**`,async route=>{
+    const release=new URL(route.request().url()).pathname.endsWith('/release');
+    return route.fulfill({json:release?{ok:true,state:'created',can_clear_pending:true,task:task()}:{ok:true,state:'created',can_clear_pending:true,task:task()}});
+  });
   await training(page).locator('button[data-training-step="3"]').click();await start(page).click();await expect.poll(()=>f.calls.posts.length).toBe(1);
   // Simulate a canonical configuration update while the original POST is in flight;
   // the visible submit overlay correctly prevents ordinary pointer edits.

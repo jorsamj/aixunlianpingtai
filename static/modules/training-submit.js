@@ -530,6 +530,19 @@ export function installTrainingSubmitRuntime({
       for(const [key,value] of uncertainSubmissions){
         if(key.startsWith(`${pid}:`)&&value?.taskId)return value;
       }
+      try{
+        const prefix=receiptKey(pid)+':';
+        for(let index=0;index<Number(window.sessionStorage?.length||0);index++){
+          const key=String(window.sessionStorage?.key(index)||'');
+          if(!key.startsWith(prefix))continue;
+          const saved=JSON.parse(window.sessionStorage?.getItem(key)||'null');
+          if(saved?.projectId===pid&&isCanonicalTrainingTaskId(saved.taskId)&&typeof saved.algorithmId==='string'){
+            uncertainSubmissions.set(`${pid}:${saved.algorithmId}`,saved);
+            uncertainSubmissions.set(`${pid}:`,saved);
+            return saved;
+          }
+        }
+      }catch(error){console.warn('training creation receipts unavailable',error);}
     }
     if(!uncertainSubmissions.has(memoryKey)){
       let receipt=null;
@@ -666,7 +679,9 @@ export function installTrainingSubmitRuntime({
   }
 
   function renderPendingActions(panel) {
-    if(!pendingOutcome() || !panel)return;
+    let pending=null;
+    try{pending=pendingOutcome();}catch(_){return;}
+    if(!pending || !panel)return;
     if(!panel.querySelector?.('[data-training-query-result]')){
       const query=document.createElement('button');query.type='button';query.className='btn';query.dataset.trainingQueryResult='1';query.textContent='查询任务状态';
       query.addEventListener('click',()=>{void verifyPendingTask();});panel.append(query);
@@ -823,14 +838,20 @@ export function installTrainingSubmitRuntime({
   function restoreSubmissionUI() {
     let readinessRestored=false;
     try { updateReadiness(); readinessRestored=true; }
-    catch (error) { console.error('training readiness recovery failed', error); }
+    catch (error) {
+      console.error('training readiness recovery failed', error);
+      try { notifyUser(`训练创建状态恢复失败：${String(error?.message || error)}`); }
+      catch (notifyError) { console.error('training readiness recovery notice failed', notifyError); }
+    }
     if (!ownsSubmissionModal()) return;
     const button=submissionButton;
+    let pendingTask='';
+    try{pendingTask=String(pendingOutcome()?.taskId||'');}catch(_){pendingTask='';}
     if(button){
-      if(!readinessRestored)button.disabled=Boolean(pendingOutcome()?.taskId);
+      if(!readinessRestored)button.disabled=Boolean(pendingTask);
       button.setAttribute?.('aria-busy','false');
       button.classList?.remove?.('loading');
-      button.textContent=pendingOutcome()?.taskId?'结果待确认':lastStage==='created'?(button.dataset.trainingSubmitIdleText||'开始训练'):lastStage==='failed'?'重新检查':button.dataset.trainingSubmitIdleText||'开始训练';
+      button.textContent=pendingTask?'结果待确认':lastStage==='created'?(button.dataset.trainingSubmitIdleText||'开始训练'):lastStage==='failed'?'重新检查':button.dataset.trainingSubmitIdleText||'开始训练';
     }
     submissionRoot?.classList?.remove?.('training-submit-active');
     submissionRoot?.classList?.toggle?.('training-submit-failed',lastStage==='failed');
@@ -838,10 +859,10 @@ export function installTrainingSubmitRuntime({
     panel?.setAttribute?.('aria-busy','false');
     if(panel && lastStage==='idle')panel.hidden=true;
     if(panel && lastStage==='failed'){
-      panel.hidden=false;panel.dataset.tone=pendingOutcome()?.taskId?'uncertain':'error';
+      panel.hidden=false;panel.dataset.tone=pendingTask?'uncertain':'error';
       const title=panel.querySelector?.('[data-training-submit-title]');
       const detail=panel.querySelector?.('[data-training-submit-detail]');
-      if(title)title.textContent=pendingOutcome()?.taskId?'创建结果暂未确认':'训练任务创建失败';
+      if(title)title.textContent=pendingTask?'创建结果暂未确认':'训练任务创建失败';
       if(detail)detail.textContent=['error','uncertain'].includes(lastPresentation?.tone)?lastPresentation.detail:lastError;
       panel.querySelectorAll?.('[data-training-submit-step]').forEach(item=>{if(item.dataset.status==='active')item.dataset.status='pending';});
       renderPendingActions(panel);
@@ -967,8 +988,18 @@ export function installTrainingSubmitRuntime({
       notifyUser(`训练任务已创建，请在任务列表查看 ${plannedId}`);
       return null;
     }
-    if (pendingOutcome()) {
-      notifyUser(`创建结果尚未确认，请先在任务列表查询 ${pendingOutcome()?.taskId}，不要重复创建`);
+    try {
+      if (pendingOutcome()) {
+        notifyUser(`创建结果尚未确认，请先在任务列表查询 ${pendingOutcome()?.taskId}，不要重复创建`);
+        return null;
+      }
+    } catch (error) {
+      lastStage='failed';
+      lastError=String(error?.message || error || '训练创建状态读取失败');
+      try {
+        setSubmitStage('failed',{error:lastError,failedAt:'initial-state',taskId:plannedId});
+      } catch (_) {}
+      notifyUser(lastError);
       return null;
     }
     const workbench=document.querySelector?.('.train429-create');
@@ -1340,7 +1371,7 @@ export function installTrainingSubmitRuntime({
             lastError=String(released?.message||'原创建身份仍在核验，暂不能解除保护');
           }
           outcomeUncertain=true;
-          lastError=String(recovery?.message||'训练创建仍在正式受理中，请稍后再次核验');
+          lastError=String(lastError||recovery?.message||'训练创建仍在正式受理中，请稍后再次核验');
         } catch (verificationError) {
           if(createdTaskIds.has(submittedTaskId)){
             console.error('training verified; completion callback failed',verificationError);
