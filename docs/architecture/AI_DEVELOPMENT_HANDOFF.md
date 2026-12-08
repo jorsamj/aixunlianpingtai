@@ -24,7 +24,7 @@
 
 - **训练创建恢复**：新增 `GET /api/v62/projects/{project_id}/training-create-recovery/{task_id}`，正式核对 task、tombstone、TRAINING_PREPARE 子任务、training_admission 预约及算法归属；区分 created/deleted/not_created/in_progress/unknown。前端回执按 project+algorithm 作用域，POST/响应读取超时自动走恢复接口；删除任务清除待确认并生成新任务 ID，未创建可安全重提，活跃子任务/PREPARE 或无法核对时保持锁定。日志/状态不再无限转圈。
 
-**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 4 passed；前端 submit 68 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 4 passed；TrainReq 映射字段 1 passed；前端 submit 68 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

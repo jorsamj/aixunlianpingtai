@@ -1,8 +1,10 @@
 """Read-only v62 task HTTP boundary; execution and persistence retain their owners."""
 import re
+from pathlib import Path
 from typing import Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from filelock import FileLock, Timeout
 from platform_core.task_runtime import TaskKind, TaskStatus, WorkerInstanceService, task_to_public
 from platform_core.task_runtime.repository import TERMINAL_STATUSES
 from ..algorithm_repository import open_algorithm_repository
@@ -249,9 +251,110 @@ def create_task_query_router(
         return {
             "ok": True, "project_id": project_id, "task_id": task_id,
             "algorithm_id": algorithm_id, "state": "not_created",
-            "can_clear_pending": True, "reuse_task_id": True,
-            "message": "后端确认原训练创建请求未形成正式任务，可以重新提交",
+            "can_clear_pending": False, "release_required": True, "reuse_task_id": False,
+            "message": "后端未发现原任务，但必须先在创建锁内退役该任务身份，才能安全重新提交",
             "prepare_status": "",
         }
+
+    @router.post("/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release")
+    def release_training_create_identity(
+        project_id: str, task_id: str, algorithm_id: str = Query(..., min_length=1, max_length=160),
+    ):
+        """Retire an uncreated planned identity under the same lock as POST.
+
+        A delayed POST may arrive after the client timed out. This acquires the
+        per-task formal creation lock, rechecks every durable owner and writes
+        the tombstone before the browser is allowed to generate a new ID.
+        """
+        import re
+
+        get_project(project_id)
+        task_id = str(task_id or "").strip()
+        algorithm_id = str(algorithm_id or "").strip()
+        if not re.fullmatch(r"train_[A-Za-z0-9]+", task_id):
+            raise HTTPException(404, detail="训练创建回执不存在")
+        project_root = Path(algorithms_file(project_id)).parent
+        locks_dir = project_root.parent.parent / "task_runtime" / "training_create_locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        repository = shared_task_repository()
+        artifacts = shared_task_artifacts()
+        try:
+            with FileLock(str(locks_dir / f"{task_id}.lock"), timeout=5):
+                task = repository.get(task_id)
+                if task is not None:
+                    if task.project_id != project_id or task.kind is not TaskKind.TRAINING:
+                        raise HTTPException(404, detail="训练创建回执不存在")
+                    return {
+                        "ok": True, "project_id": project_id, "task_id": task_id,
+                        "algorithm_id": algorithm_id, "state": "created",
+                        "can_clear_pending": True, "reuse_task_id": True,
+                        "message": "训练任务已创建", "task": task_to_public(task, repository),
+                    }
+                tombstone = repository.deleted_task_identity(task_id)
+                if tombstone is not None:
+                    if (str(tombstone.get("project_id") or "") != project_id
+                            or str(tombstone.get("kind") or "") != TaskKind.TRAINING.value):
+                        raise HTTPException(404, detail="训练创建回执不存在")
+                    payload = {}
+                    if tombstone.get("payload_ref"):
+                        try:
+                            payload = artifacts.read_json(task_id, str(tombstone["payload_ref"]), default={})
+                        except Exception:
+                            payload = {}
+                    if payload and str(payload.get("algorithm_asset_id") or "") != algorithm_id:
+                        raise HTTPException(404, detail="训练创建回执不存在")
+                    return {
+                        "ok": True, "project_id": project_id, "task_id": task_id,
+                        "algorithm_id": algorithm_id, "state": "deleted",
+                        "can_clear_pending": True, "reuse_task_id": False,
+                        "deleted_at": str(tombstone.get("deleted_at") or ""),
+                        "message": "原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID",
+                    }
+                child = repository.get(f"trainprep_{task_id}")
+                if child is not None and child.status not in TERMINAL_STATUSES:
+                    return {
+                        "ok": True, "project_id": project_id, "task_id": task_id,
+                        "algorithm_id": algorithm_id, "state": "in_progress",
+                        "can_clear_pending": False, "reuse_task_id": False,
+                        "message": "关联准备任务仍在执行，不能退役该创建身份",
+                    }
+                try:
+                    from platform_core.algorithm_repository import open_retirement_mutation_store
+                    retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
+                    rows = [row for row in retirement.reservation_list(
+                        **scope, algorithm_id=algorithm_id, unresolved_only=True,
+                    ) if row.get("owner") == f"training-create:{task_id}"]
+                except Exception:
+                    rows = [{"state": "UNKNOWN"}]
+                if rows:
+                    return {
+                        "ok": True, "project_id": project_id, "task_id": task_id,
+                        "algorithm_id": algorithm_id, "state": "in_progress",
+                        "can_clear_pending": False, "reuse_task_id": False,
+                        "message": "训练创建仍在正式受理中，不能退役该创建身份",
+                    }
+                try:
+                    repository.record_legacy_deletion(task_id, project_id)
+                except ValueError:
+                    return {
+                        "ok": True, "project_id": project_id, "task_id": task_id,
+                        "algorithm_id": algorithm_id, "state": "in_progress",
+                        "can_clear_pending": False, "reuse_task_id": False,
+                        "message": "任务身份在核验期间发生变化，请再次查询",
+                    }
+                return {
+                    "ok": True, "project_id": project_id, "task_id": task_id,
+                    "algorithm_id": algorithm_id, "state": "released",
+                    "can_clear_pending": True, "reuse_task_id": False,
+                    "retired_task_id": task_id,
+                    "message": "原创建身份已退役，可以重新创建训练任务；请使用新的任务 ID",
+                }
+        except Timeout:
+            return {
+                "ok": True, "project_id": project_id, "task_id": task_id,
+                "algorithm_id": algorithm_id, "state": "in_progress",
+                "can_clear_pending": False, "reuse_task_id": False,
+                "message": "原创建请求仍持有创建锁，请稍后再次核验",
+            }
 
     return router

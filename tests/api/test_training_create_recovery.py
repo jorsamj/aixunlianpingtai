@@ -99,5 +99,22 @@ def test_absent_task_without_formal_evidence_is_not_created(client, seeded_proje
     assert response.status_code == 200
     body = response.json()
     assert body["state"] == "not_created"
-    assert body["can_clear_pending"] is True
-    assert body["reuse_task_id"] is True
+    assert body["can_clear_pending"] is False
+    assert body["release_required"] is True
+    released = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert released.status_code == 200, released.text
+    released_body = released.json()
+    assert released_body["state"] == "released"
+    assert released_body["can_clear_pending"] is True
+    assert released_body["reuse_task_id"] is False
+    import app as platform
+    assert platform.shared_task_repository().is_deleted(task_id, project_id=project_id) is True
+    repeated = client.post(
+        f"/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release",
+        params={"algorithm_id": algorithm_id},
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["state"] == "deleted"

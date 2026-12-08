@@ -827,9 +827,11 @@ test('2xx without the formal durable task identity is not success and keeps the 
   let accepted = 0;
   globalThis.window = {
     submitTrain429: () => 'legacy',
-    fetch: async url => String(url).includes('/training-create-recovery/')
-      ? {ok: true, async json() { return {ok: true, state: 'not_created', message: '后端确认未创建', can_clear_pending: true}; }}
-      : {ok: true, async json() { return {ok: true, task: {id: 'legacy-only', status: 'QUEUED'}}; }},
+    fetch: async url => String(url).includes('/release')
+      ? {ok: true, async json() { return {ok: true, state: 'released', message: '原创建身份已退役', can_clear_pending: true}; }}
+      : String(url).includes('/training-create-recovery/')
+        ? {ok: true, async json() { return {ok: true, state: 'not_created', message: '后端确认未创建', can_clear_pending: false, release_required: true}; }}
+        : {ok: true, async json() { return {ok: true, task: {id: 'legacy-only', status: 'QUEUED'}}; }},
   };
   const runtime = installTrainingSubmitRuntime({
     getState: () => state,
@@ -855,9 +857,11 @@ test('durable response task id must match the submitted planned task id', async 
   let closed = 0;
   globalThis.window = {
     submitTrain429: () => 'legacy',
-    fetch: async url => String(url).includes('/training-create-recovery/')
-      ? {ok: true, async json() { return {ok: true, state: 'not_created', message: '后端确认未创建', can_clear_pending: true}; }}
-      : {ok: true, async json() { return durableTask('train_bbbbbbbbbbbbbbbbbbbb'); }},
+    fetch: async url => String(url).includes('/release')
+      ? {ok: true, async json() { return {ok: true, state: 'released', message: '原创建身份已退役', can_clear_pending: true}; }}
+      : String(url).includes('/training-create-recovery/')
+        ? {ok: true, async json() { return {ok: true, state: 'not_created', message: '后端确认未创建', can_clear_pending: false, release_required: true}; }}
+        : {ok: true, async json() { return durableTask('train_bbbbbbbbbbbbbbbbbbbb'); }},
   };
   const runtime = installTrainingSubmitRuntime({
     getState: () => state,
