@@ -174,7 +174,7 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
     result = dict(available=False, python_path=python_path, tools=tools, version="",
                   supported_chips=[], supported_precisions=[], error_code="TPU_MLIR_NOT_FOUND",
                   error="", solution=SOPHON_SOLUTION, execution_environment="configured-python",
-                  calibration_available=False)
+                  calibration_available=False, numeric_compare_verified=False)
     missing = [key for key in ("model_transform", "model_deploy", "model_tool") if not tools[key]]
     if not python_path:
         missing.append("python_path（必须显式配置独立解释器）")
@@ -256,6 +256,16 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
             result["npz_tool_probe"] = "passed" if npz_ok is True else "unknown_cli"
             if npz_detail:
                 result["npz_tool_detail"] = npz_detail[-1000:]
+        # Tool discovery, compiler executability and numeric comparison are
+        # separate states. A missing/unknown npz_tool must not advertise the
+        # reference-compare gate as fully verified.
+        numeric_verified = bool(result.get("offline_reference_available")) and result.get("npz_tool_probe") == "passed"
+        result["numeric_compare_verified"] = numeric_verified
+        if not numeric_verified and result.get("offline_reference_available"):
+            result["offline_reference_available"] = False
+            result["numeric_compare_reason"] = (
+                "npz_tool 未发现或最小数值对照未取得成功证据，不能宣称完整数值验证"
+            )
         result.update(available=True, version=version.group(0), supported_chips=chips,
                       supported_precisions=sorted({p for c in capabilities.values() for p in c["precisions"]}),
                       chip_capabilities=capabilities, error_code="", error="", solution="")
