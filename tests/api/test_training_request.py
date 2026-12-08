@@ -4024,3 +4024,25 @@ def test_non_default_public_mother_asset_reaches_training_prepare_freeze(client,
     assert request["base_model_reference"] == str(model.resolve())
     assert request["base_model_sha256"] == digest
     assert request["base_version_id"] in (None, "")
+
+def test_train_req_preserves_base_label_mapping_in_request_identity_and_frozen_payload(client, seeded_project):
+    import app as platform
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    mapping = [
+        {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
+        {"source_class_id": 1, "source_name": "Smoke", "target_code": "smoke"},
+    ]
+    response = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={**payload, "base_label_mapping": mapping},
+    )
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["task_id"]
+    repository = platform.shared_task_repository()
+    task = repository.get(task_id)
+    assert task is not None
+    frozen = platform.shared_task_artifacts().read_json(task_id, task.payload_ref, default={})
+    assert frozen["base_label_mapping"] == mapping
+    assert frozen["admission_request"]["base_label_mapping"] == mapping
+    assert frozen["request_identity"]

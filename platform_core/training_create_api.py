@@ -130,6 +130,11 @@ class TrainReq(BaseModel):
     paddle_eval: bool = False
     # v42.4 数据选择与阶段质量门禁
     train_labels: Optional[List[str]] = None
+    # Explicit mother-model class mapping: each entry binds one source class to
+    # one canonical training-label code. The contract owner validates
+    # completeness/injectivity; this field must survive TrainReq.model_dump()
+    # into request identity, admission_request and TRAINING_PREPARE.
+    base_label_mapping: Optional[List[Dict[str, Any]]] = None
     val_labels: Optional[List[str]] = None
     train_selection_ref: Optional[str] = None
     test_selection_ref: Optional[str] = None

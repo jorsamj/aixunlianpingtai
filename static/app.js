@@ -5377,11 +5377,14 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(!known.length)select.innerHTML='<option value="">没有预置母模型，请先到训练资源上传 .pt</option>';
     if(hint)hint.textContent=pending.length?`有 ${pending.length} 个已上传模型暂不可用：${motherModelReason429(pending[0],target)}。请到「训练资源 → 母模型管理」处理。`:models.length?'已通过校验的公共母模型可以自由用于首次训练。':'先到「训练资源」上传并校验 .pt 母模型。';
     if(models.length&&!models.some(m=>String(m.value)===String(config.model))){
-      const first=String(models[0].value);
+      const first=String(models[0].value),nextConfig={...config,model:first};
+      delete nextConfig.base_label_mapping;
       select.value=first;
-      window.TrainingDraftRuntime?.update?.({config:{...config,model:first}});
+      window.TrainingDraftRuntime?.update?.({config:nextConfig});
     }else if(!models.length&&String(config.model||'')){
-      window.TrainingDraftRuntime?.update?.({config:{...config,model:''}});
+      const nextConfig={...config,model:''};
+      delete nextConfig.base_label_mapping;
+      window.TrainingDraftRuntime?.update?.({config:nextConfig});
     }
     window.renderBaseLabelMapping429?.();
   }
@@ -5464,7 +5467,9 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   window.selectTrainingMotherModel429=function(value){
     const selected=preparedModels429(selectedTarget429()).find(m=>String(m.value)===String(value));
     if(!selected)return toast('母模型未就绪，请先到训练资源上传 .pt');
-    window.TrainingDraftRuntime?.update?.({config:{...cfg429(),model:selected.value}});
+    const config={...cfg429(),model:selected.value};
+    if(String(cfg429().model||'')!==String(selected.value))delete config.base_label_mapping;
+    window.TrainingDraftRuntime?.update?.({config});
     refreshTrain429();
   };
   window.trainAlg429=function(){

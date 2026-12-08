@@ -237,7 +237,9 @@ export function installTrainingLabelRuntime({
 
   const syncDraftLabels = (state, codes) => {
     if (!trainingDraftRuntime?.update) return;
-    try { trainingDraftRuntime.update({newLabelCodes: unique(codes)}); }
+    const config = {...(state?.trainingDraft?.config || {})};
+    delete config.base_label_mapping;
+    try { trainingDraftRuntime.update({newLabelCodes: unique(codes), config}); }
     catch (error) { notify?.(error?.message || error); }
     window.renderBaseLabelMapping429?.();
   };
