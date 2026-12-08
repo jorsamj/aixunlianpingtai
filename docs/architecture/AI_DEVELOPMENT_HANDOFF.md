@@ -1,6 +1,18 @@
 # AI 开发接续入口
 
-## 2026-12-08 · PROVENANCE-LAST-CHECK（当前接续点）
+## 2026-12-08 · LAST-CONDITION-FIX（当前接续点）
+
+**代码**：`089fbdabdbe2a8f448305d78f55ee8241fab090d`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+
+- **问题**：`_resolve_version_source()` 只在缺少 `expected_sha`/`expected_size` 时设置历史资格，未知来源但自带正确 SHA/大小的版本可跳过 `_legacy_local_qualification()` 取得本地转换资格。
+- **修复**：`_conversion_source_qualified()` 要求 `has_local_training_evidence()`（版本绑定的正式归档证据）或 `has_formal_archive_binding()`（任务、Snapshot、血缘、`artifact_verified`、所选归档行）；来源资格与摘要完整性独立，摘要正确但来源未证明 → `MODEL_SOURCE_UNPROVEN`。目录/预检与正式创建共用同一判断；文件自身错误码不变；外部 PT 安全资格不变；合法历史版本仍可兼容转换且不成为已验证来源。
+- **测试**：新增真实 HTTP 负向用例（未知来源 + 正确 SHA/大小 + 无归档证据 → 目录 blocked、创建 409、无 job）；单测覆盖该规则与补齐绑定后的正例；原同大小 SHA 变更用例补版本任务/Snapshot 证据；发布状态用例补真实归档绑定。
+
+**验证（LOCALLY_VERIFIED）**：新 CI step 24 passed（连续两次）；conversion/provenance 单测 147；external platform 170；external publish 211；portable/rollback/idempotency 55；dynamic catalog 35（本机 spawn 专测除外）；组合回归与合法历史兼容仍通过。**CI_PENDING**；生产、A800、真实新畅联/OSS 未执行。
+
+**接续**：只按 `089fbdab` 的真实 CI 失败项修复；CI 通过后再安排 A800 与真实新畅联验收；不重开其他专项。
+
+## 2026-12-08 · PROVENANCE-LAST-CHECK（上一批次）
 
 **代码**：`8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
 

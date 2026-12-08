@@ -1,7 +1,7 @@
 # 畅联云算法训练平台：产品需求、正式 Owner 与当前状态
 
 > 权威范围：本文件是**完整产品需求与当前状态总览**的正式入口；具体历史专项证据仍以对应专项文档为准。
-> 当前代码基线：`8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
+> 当前代码基线：`089fbdabdbe2a8f448305d78f55ee8241fab090d`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
 > 状态口径：代码实现、定向测试、GitHub CI、生产/硬件验收分开记录，不互相替代。最新 CI 为 `CI_PENDING`，不表示通过。
 
 ## 1. 系统定位与业务场景
@@ -314,3 +314,12 @@
 - **身份来源**：审计/修复 `_formal_result_artifact()` 从正式训练结果的归档行（结合 `best_model_ref`/`last_model_ref` 与所选路径）确定目标版本与所选原始产物 SHA/大小，再与版本自身记录交叉核对；版本摘要与正式结果冲突、正式结果无归档行、无法对应所选产物分别判为 `conflict`/`insufficient`/`conflict`，一律不写入。修复后仍核对实际文件大小与流式 SHA。
 - **未知来源兼容资格**：仅“有文件、无来源、无归档证据”的版本不再进入兼容转换分支；`has_formal_archive_binding()` 要求任务、Snapshot、血缘、`artifact_verified` 与所选归档行同时成立。目录与正式创建统一返回 `MODEL_SOURCE_EVIDENCE_MISSING`（文件本身有问题时仍先返回原文件错误码）；仍具备正式归档绑定的合法历史本地版本保留兼容转换能力，且不会被标记为已验证来源；外部 PT 安全资格路径不变。
 - **验证**：新 CI step 23 passed（组合模块 13、审计 HTTP、来源 API、旧外部 PT 单测）；provenance/退役单测 70 passed；external platform 170；external publish 211；portable contract 36；rollback 13；conversion API 组 57。`8f9ccab5` 为 `CI_PENDING`；生产历史修复、A800、真实新畅联/OSS 未执行。
+
+
+### 来源资格与文件摘要完整性分离（2026-12-08，`089fbdab`）
+
+- **问题**：`_resolve_version_source()` 仅在缺少 `expected_sha`/`expected_size` 时才进入历史资格判断，因此“未知来源但自带正确 SHA/大小”的版本可能跳过 `_legacy_local_qualification()` 而取得本地转换资格。
+- **修复**：新增 `_conversion_source_qualified()` = `has_local_training_evidence()`（版本自身绑定正式归档证据）或 `has_formal_archive_binding()`（任务、Snapshot、血缘、`artifact_verified`、所选归档行）。来源资格与文件摘要完整性成为两个独立判断：摘要正确但来源未证明 → `MODEL_SOURCE_UNPROVEN`，目录/预检与正式创建同一判断；文件自身问题（缺失、空、目录、后缀）仍先返回原错误码。
+- **边界保持**：真正外部 PT 仍只走 `external_pretrained_qualification`；具备正式归档绑定的合法历史本地版本保留兼容转换且不会成为已验证来源。
+- **测试**：新增真实 HTTP 负向用例——未知来源、文件 SHA/大小完全正确、无可信训练归档证据 → 目录 blocked `MODEL_SOURCE_UNPROVEN`、正式创建 409 且不产生转换 job；单测覆盖同一规则与“补齐归档绑定后可用”。原同大小换内容拒绝用例补上版本任务/Snapshot 证据，发布状态用例的本地版本补上真实归档绑定。
+- **验证**：新 CI step 24 passed（连续两次）；conversion/provenance 单测 147；external platform 170；external publish 211；portable/rollback/idempotency 55；dynamic catalog 35（本机 spawn 专测除外，由 Linux CI 覆盖）；组合回归与合法历史兼容用例仍通过。`089fbdab` 为 `CI_PENDING`；生产、A800、真实新畅联/OSS 未执行。

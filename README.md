@@ -12,7 +12,7 @@
 - [现有功能保留台账](docs/architecture/EXISTING_FEATURE_PRESERVATION.md)：Legacy/Vue 入口与功能保留结论。
 - [A800 现场验收](docs/A800_FIELD_ACCEPTANCE.md)、[转换 L0–L5 证据](docs/architecture/CONVERSION_L0_L5_EVIDENCE_MATRIX_20261126.md)：生产/硬件待验边界。
 
-当前代码基线 `8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`，VERSION `42.24.592`，PR #18 Open Draft。最新 CI 状态为 `CI_PENDING`，不表示已通过；生产未部署，真实 A800/BM1688/新畅联/OSS 未操作。
+当前代码基线 `089fbdabdbe2a8f448305d78f55ee8241fab090d`，VERSION `42.24.592`，PR #18 Open Draft。最新 CI 状态为 `CI_PENDING`，不表示已通过；生产未部署，真实 A800/BM1688/新畅联/OSS 未操作。
 
 ## 当前版本重点
 

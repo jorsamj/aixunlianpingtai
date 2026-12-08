@@ -3,7 +3,19 @@
 > 分支 `feature/external-algorithm-publishing`，PR #18（Open Draft），VERSION `42.24.592`。
 > 本表只记录真实实现、真实定向测试与真实 CI 状态；未取得现场/UAT 证据的一律标注 `UAT_NOT_VERIFIED`。
 
-## 2026-12-08 · PROVENANCE-LAST-CHECK（当前权威增量）
+## 2026-12-08 · LAST-CONDITION-FIX（当前权威增量）
+
+> 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
+
+- **代码 SHA**：`089fbdabdbe2a8f448305d78f55ee8241fab090d`；VERSION `42.24.592` 不变。
+- **来源资格与摘要完整性独立**：`_conversion_source_qualified()` 要求正式归档证据或可证明的历史归档绑定；自带正确 SHA/大小但无归档证据的未知来源版本统一 `MODEL_SOURCE_UNPROVEN`，目录与正式创建同判；文件自身错误码、外部 PT 安全资格、合法历史兼容路径均保持。
+- **CI**：`089fbdab` 为 `CI_PENDING`。
+
+| 需求ID | 功能 | 实现状态 | 正式Owner | 测试证据 | CI状态 | 生产状态 | 剩余问题 |
+|---|---|---|---|---|---|---|---|
+| PROV-17 | 摘要正确但来源未证明不得取得转换资格 | IMPLEMENTED | `model_provenance`、`conversion_management_service` | 真实 HTTP 负向 1 + 单测 1 + 组合回归 | CI_PENDING | A800 待验 | 真实历史行 |
+
+## 2026-12-08 · PROVENANCE-LAST-CHECK（上一批次）
 
 > 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
 
