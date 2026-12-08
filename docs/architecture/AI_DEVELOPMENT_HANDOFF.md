@@ -2,7 +2,7 @@
 
 ## 2026-12-08 · P0-MODEL-PROVENANCE
 
-**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（Vue 来源/芯片 UI）、`1e884e0a`（正式归档证据、审计 CAS、复用 SHA、发布状态）、`92162f8a`（Legacy 转换来源事实）、`c98d082f`（归档 result 版本身份、审计产物 SHA/大小、完整来源证据 CAS）。本地 HEAD `c98d082f`；已推送远端。
+**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（Vue 来源/芯片 UI）、`1e884e0a`（正式归档证据、审计 CAS、复用 SHA、发布状态）、`92162f8a`（Legacy 转换来源事实）、`c98d082f`（归档 result 版本身份、审计产物 SHA/大小、完整来源证据 CAS）、`ec7caeb3`（本地转换归档 SHA/大小、发布状态、历史兼容证据、真实 SQLite CAS/HTTP 审计）。本地 HEAD `ec7caeb3`；已推送远端。
 
 - 新增 `model_provenance.py`：local_training 需正式训练任务 + Snapshot/血缘；external_import 仅在无更强本地证据时成立；pretrained_eligible 不等于来源。
 - 新畅联历史同步保留已证明的本地来源、训练状态、Snapshot、标签合同和产物证据；重复同步幂等。publication mapping 先解析本地版本。

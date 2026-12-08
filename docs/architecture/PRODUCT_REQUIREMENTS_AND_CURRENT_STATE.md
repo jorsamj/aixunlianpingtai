@@ -203,7 +203,7 @@
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`c98d082f16c5e28130fb80ac91616dbecc06e332`，已推送远端。
+- 代码 HEAD：`ec7caeb38202776533f54f24391a8cfd29010892`，已推送远端。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
 - CI：`92162f8a` 已触发但未完成；当前 `CI_PENDING`。
 - 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
@@ -278,3 +278,12 @@
 - 审计 `_task_evidence()` 核对成功任务 result 的 `version_id`、Snapshot、归档 artifact SHA/大小；若当前文件存在，再核对实际大小与流式 SHA。result/归档证据缺失或与版本不一致不得修复；同一任务绑定多个版本按冲突处理。
 - 修复写入完整 `model_origin_evidence`，CAS 期望 origin/snapshot/training task 字段；修复后转换与来源 Owner 可直接消费。
 - 文件丢失保留来源身份，文件使用资格单独阻断；未知/冲突来源不走本地转换资格。
+
+
+### 转换本地摘要及真实审计补修（2026-12-08）
+
+- 本地转换源消耗正式归档 SHA/大小（`model_origin_evidence`、`model_sha256`/size、`verified_models`）；解析和冻结均校验实际文件大小/流式 SHA，同大小换内容拒绝。
+- 显式 local_training 但缺归档身份的版本 fail-closed；无新来源字段的历史本地行保留历史路径但不标记已验证。
+- 发布状态先查 `ExternalPublicationRepository`，即便尚无 `external_version_id`，也能显示发布中/失败/已发布；外部导入无本平台记录显示未发布。
+- 旧版历史无 `model_origin_evidence` 时，审计只在 task/job、Snapshot、lineage、归档 SHA/大小全部一致时恢复；修复写完整来源证据。
+- CAS 只使用版本实际持久化字段（`job_id` 或 `training_job_id`），已用真实 SQLite Repository 验证；新增真实 HTTP/Repository 审计修复后转换目录消费测试。
