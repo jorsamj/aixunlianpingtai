@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from typing import Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from filelock import FileLock, Timeout
 from platform_core.task_runtime import TaskKind, TaskStatus, WorkerInstanceService, task_to_public
 from platform_core.task_runtime.repository import TERMINAL_STATUSES
@@ -16,6 +16,7 @@ def create_task_query_router(
     shared_task_artifacts: Callable,
     algorithms_file: Callable,
     _runtime_task_for_project: Callable,
+    actor_resolver: Callable | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -258,7 +259,8 @@ def create_task_query_router(
 
     @router.post("/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release")
     def release_training_create_identity(
-        project_id: str, task_id: str, algorithm_id: str = Query(..., min_length=1, max_length=160),
+        project_id: str, task_id: str, request: Request,
+        algorithm_id: str = Query(..., min_length=1, max_length=160),
     ):
         """Retire an uncreated planned identity under the same lock as POST.
 
@@ -269,6 +271,8 @@ def create_task_query_router(
         import re
 
         get_project(project_id)
+        if actor_resolver is not None:
+            actor_resolver(request, project_id)
         task_id = str(task_id or "").strip()
         algorithm_id = str(algorithm_id or "").strip()
         if not re.fullmatch(r"train_[A-Za-z0-9]+", task_id):

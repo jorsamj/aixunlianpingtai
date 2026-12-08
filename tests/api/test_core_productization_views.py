@@ -65,6 +65,7 @@ def test_task_query_registered_http_contract(tmp_path, monkeypatch):
     base = '/api/v62/projects/p/tasks'
     assert client.get(base).status_code == 401
     assert client.get(base + '/visible').json()['code'] == 'AUTH_REQUIRED'
+    assert client.post('/api/v62/projects/p/training-create-recovery/train_aaaaaaaaaaaaaaaaaaaa/release', params={'algorithm_id': 'alg'}).status_code == 401
     client.cookies.set(api.SESSION_COOKIE_NAME, api._CHANGLIAN_AUTH_SESSIONS.issue('isolated-task-query-user'))
     before = [(t.task_id, t.status, t.updated_at) for t in repo.list(project_id='p').items]
     for reader in ('false', 'true'):
@@ -101,6 +102,8 @@ def test_task_query_registered_http_contract(tmp_path, monkeypatch):
         '/api/v62/projects/{project_id}/tasks': {'GET'},
         '/api/v62/projects/{project_id}/tasks/summary': {'GET'},
         '/api/v62/projects/{project_id}/tasks/{task_id}': {'GET'},
+        '/api/v62/projects/{project_id}/training-create-recovery/{task_id}': {'GET'},
+        '/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release': {'POST'},
     }
 
 
