@@ -161,7 +161,7 @@ jobs:
       - name: Install focused Agent conversion dependencies
         run: >-
           python -m pip install --disable-pip-version-check
-          pytest requests psutil filelock fastapi pydantic
+          pytest requests psutil filelock fastapi pydantic tqdm
       - name: Compile Agent conversion chain
         run: >-
           python -m py_compile
@@ -218,7 +218,7 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check
           pytest fastapi uvicorn httpx2 python-multipart pillow pyyaml requests
-          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock tqdm
           boto3 oss2 cryptography pydantic
       - name: Compile conversion control plane
         run: >-
@@ -383,7 +383,7 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check
           'ultralytics==8.4.127' 'numpy==2.2.6' 'onnx==1.19.0' 'onnxruntime==1.22.1'
-          pytest fastapi uvicorn httpx python-multipart pillow pyyaml requests
+          pytest fastapi uvicorn httpx python-multipart pillow pyyaml requests tqdm
           opencv-python-headless psutil keyring filelock boto3 oss2 cryptography pydantic
       - name: Run a real imported-PT ONNX worker conversion
         run: >-
@@ -405,7 +405,7 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check
           fastapi uvicorn python-multipart pillow pyyaml requests
-          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock tqdm
           boto3 oss2 cryptography pydantic
       - name: Install frontend dependencies
         run: npm ci

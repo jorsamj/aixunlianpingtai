@@ -26,7 +26,7 @@
 
 - **CI 收口**：requirements 增加 `tqdm`，Sophon 预检区分工具可发现/编译器可运行/数值对照已验证，npz_tool 缺失或 unknown_cli 时关闭 reference-compare 能力；task query 路由合同更新 recovery GET/release POST，release 使用正式登录/项目授权；浏览器 recovery 夹具改为正式 GET/release；新增 Fire/Smoke→fire/smoke 的人工映射 HTTP→PREPARE 冻结算例。
 
-**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 4 passed；TrainReq 映射字段 1 passed；映射 HTTP→PREPARE 1 passed；前端 submit 68 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 4 passed；TrainReq 映射字段 1 passed；映射 HTTP→PREPARE 1 passed；前端 submit 68 passed；浏览器 lifecycle 35 passed；on-demand 17 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
 
 ## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
 

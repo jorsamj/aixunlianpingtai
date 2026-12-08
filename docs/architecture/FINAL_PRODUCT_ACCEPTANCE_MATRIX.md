@@ -234,4 +234,4 @@
 
 - **正式恢复接口**：`/api/v62/projects/{project_id}/training-create-recovery/{task_id}` 核对 task、tombstone、TRAINING_PREPARE、training_admission 和算法归属；created/deleted/not_created/in_progress/unknown，不以普通 404 直接放行。
 - **前端**：回执按 project+algorithm 作用域；POST/正文读取超时自动核验；已删除清回执并生成新 ID，未创建可重提；PREPARE 活跃/受理未释放保持锁定；创建后列表刷新失败不降级。
-- **验证**：真实 HTTP+Repository 恢复 4 passed；前端 submit 68 passed；未操作 A800，`UAT_NOT_VERIFIED`。
+- **验证**：真实 HTTP+Repository 恢复 4 passed；前端 submit 68；lifecycle 35；on-demand 17 passed；未操作 A800，`UAT_NOT_VERIFIED`。
