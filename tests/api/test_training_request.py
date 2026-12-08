@@ -4048,7 +4048,7 @@ def test_train_req_preserves_base_label_mapping_in_request_identity_and_frozen_p
     assert frozen["request_identity"]
 
 
-def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_prepare(client, seeded_project):
+def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_prepare(client, seeded_project, tmp_path):
     import hashlib
     import app as platform
     from platform_core import mother_model_assets
@@ -4121,6 +4121,67 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
     assert contract["base_model_class_relation"] == "explicit_mapping"
     assert [row["source_class_id"] for row in contract["base_model_label_mapping"]] == [0, 1]
     assert contract["effective_label_codes"] == ["fire", "smoke"]
+    assert [row.get("display_name") for row in frozen["label_schema"]] == ["明火", "烟雾"]
+    assert contract["base_model_label_mapping"][0]["target_name"] == "明火"
+    assert contract["base_model_label_mapping"][1]["target_name"] == "烟雾"
+    from platform_core.snapshots import build_snapshot
+    from platform_core.training_tasks import materialize_portable_dataset
+    from platform_core.training_splits import SplitManifest, SplitMode
+    split = frozen["split"]
+    material = platform.material_store(project_id)
+    ids = {
+        "train": tuple(split["train_image_ids"]),
+        "validation": tuple(split.get("validation_image_ids") or []),
+        "test": tuple(split.get("test_image_ids") or []),
+    }
+    all_ids = [*ids["train"], *ids["validation"], *ids["test"]]
+    rows = []
+    for image_id in all_ids:
+        meta = material.get(image_id)
+        rows.append({**meta, **platform.read_annotation(project_id, image_id), "id": image_id})
+    manifest = SplitManifest(
+        mode=SplitMode.INDEPENDENT_TEST_SET,
+        ids=ids,
+        counts={"train": len(ids["train"]), "validation": len(ids["validation"]),
+                "test": len(ids["test"]), "total": len(all_ids)},
+        requested={}, actual_ratios={key: len(value) / max(1, len(all_ids)) for key, value in ids.items()},
+        groups={image_id: image_id for image_id in all_ids},
+        content_hashes={row["id"]: row["content_sha256"] for row in rows},
+        test_seed=1, validation_seed=2,
+    )
+    snapshot = build_snapshot(rows, manifest, frozen["label_schema"])
+    def source(row):
+        return platform.project_dir(project_id) / "uploads" / row["stored_name"]
+    bundle = materialize_portable_dataset(tmp_path / "mapped-bundle", snapshot, rows,
+                                           source, safety_reserve_bytes=0)
+    import yaml
+    data_yaml = yaml.safe_load((bundle / "dataset" / "data.yaml").read_text(encoding="utf-8"))
+    assert data_yaml["names"] == {0: "fire", 1: "smoke"}
+    observed = set()
+    for image_id in split["train_image_ids"]:
+        label = bundle / "dataset" / "labels" / "train" / f"{image_id}.txt"
+        for line in label.read_text(encoding="utf-8").splitlines():
+            observed.add(int(line.split()[0]))
+    assert observed == {0, 1}
     assert client.get(f"/api/projects/{project_id}/annotations/{fire['id']}").json()["annotation"] == before_fire
     assert client.get(f"/api/projects/{project_id}/annotations/{smoke['id']}").json()["annotation"] == before_smoke
     assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
+    from uuid import uuid4
+    conflicting = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={
+            **payload,
+            "task_id": "train_" + uuid4().hex[:24],
+            "base_label_mapping": [
+                {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
+                {"source_class_id": 1, "source_name": "Smoke", "target_code": "fire"},
+            ],
+        },
+    )
+    assert conflicting.status_code == 202, conflicting.text
+    try:
+        _freeze_admitted_training(platform, conflicting.json()["task"]["task_id"])
+    except Exception as error:
+        assert "映射" in str(error) or "label" in str(error).lower()
+    else:
+        raise AssertionError("duplicate explicit mapping must fail before dataset materialization")
