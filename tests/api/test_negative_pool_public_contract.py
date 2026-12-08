@@ -7,6 +7,9 @@ provenance: it never excludes a public candidate and never blocks removal.
 """
 from __future__ import annotations
 
+import json
+import sqlite3
+
 import pytest
 
 from platform_core.annotation_repository import AnnotationRepository
@@ -63,6 +66,18 @@ def test_public_pool_add_needs_confirmation_then_clears_only_current_gt(tmp_path
     assert cleared["annotation_state"] == "confirmed_empty"
     assert cleared["annotation_scope"] == []
     assert cleared["version"] == before["version"] + 1
+
+    # The exact prior formal GT is append-only evidence, not silently destroyed.
+    with sqlite3.connect(annotations.path) as db:
+        evidence = db.execute(
+            "SELECT prior_version,prior_digest,prior_annotation_json FROM annotation_transfer_evidence "
+            "WHERE image_id='m0000'").fetchall()
+    assert len(evidence) == 1
+    assert evidence[0][0] == before["version"]
+    assert evidence[0][1] == before["content_digest"]
+    prior = json.loads(evidence[0][2])
+    assert prior["boxes"][0]["label"] == "smoke"
+    assert prior["annotation_state"] == "annotated"
 
     # The derived material projection no longer advertises target labels.
     material = repository.get("m0000")

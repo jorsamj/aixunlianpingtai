@@ -455,6 +455,11 @@ class PostgresNegativePool:
                 "boxes": len((records.get(identity) or {}).get("boxes") or []),
             } for identity in conflicts]
             try:
+                annotations.record_transfer_evidence(
+                    [{"image_id": identity, "annotation": records.get(identity) or {}}
+                     for identity in conflicts],
+                    operation_id=str((receipt or {}).get("operation_id") or ""),
+                )
                 persisted = annotations.upsert_many([{
                     "image_id": identity,
                     "boxes": [],

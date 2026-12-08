@@ -558,6 +558,11 @@ class NegativePool:
                         'annotation_scope': [],
                         'expected_version': int(record.get('version') or 0),
                     })
+                annotations.record_transfer_evidence(
+                    [{"image_id": image_id, "annotation": records.get(image_id) or {}}
+                     for image_id in conflicts],
+                    operation_id=str((receipt or {}).get('operation_id') or ''),
+                )
                 persisted = annotations.upsert_many(rows, return_rows=True)
                 versions = {str(row['image_id']): int(row['version']) for row in persisted}
             except Exception as error:

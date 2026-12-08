@@ -1521,6 +1521,54 @@ class AnnotationRepository:
                 ))):
             raise ValueError(f"invalid protected formal GT write for {image_id}")
 
+    def record_transfer_evidence(self, rows, *, operation_id: str = "", actor: str = "") -> int:
+        """Persist the exact prior formal GT before a negative-pool transfer clears it.
+
+        The current projection must stop carrying target labels, but the original
+        annotation is historical evidence and may not disappear without a trace.
+        This append-only table is deliberately small and operation-scoped: it is
+        written before the clearing revision, so a failed clear leaves the prior
+        GT both in place and in evidence. It is not a second annotation store and
+        is never used to rehydrate formal GT automatically.
+        """
+        entries = []
+        for row in rows or ():
+            image_id = self._id((row or {}).get("image_id"))
+            annotation = dict((row or {}).get("annotation") or {})
+            version = int(annotation.get("version") or 0)
+            digest = str(annotation.get("content_digest") or "")
+            payload = json.dumps(annotation, ensure_ascii=False, sort_keys=True, default=str)
+            entries.append((image_id, version, digest, payload, str(operation_id or ""),
+                            str(actor or ""), datetime.now(timezone.utc).isoformat()))
+        if not entries:
+            return 0
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS annotation_transfer_evidence (
+                        image_id TEXT NOT NULL,
+                        prior_version INTEGER NOT NULL,
+                        prior_digest TEXT NOT NULL,
+                        prior_annotation_json TEXT NOT NULL,
+                        operation_id TEXT NOT NULL DEFAULT '',
+                        actor TEXT NOT NULL DEFAULT '',
+                        recorded_at TEXT NOT NULL,
+                        PRIMARY KEY(image_id, prior_version, prior_digest)
+                    )"""
+                )
+                before = db.total_changes
+                db.executemany(
+                    "INSERT OR IGNORE INTO annotation_transfer_evidence VALUES (?,?,?,?,?,?,?)",
+                    entries,
+                )
+                inserted = db.total_changes - before
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return inserted
+
     def upsert_many(
         self, rows, *, project_material: bool = True, return_rows: bool = False,
     ):
