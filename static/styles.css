@@ -2024,3 +2024,8 @@ button[aria-busy="true"]:has(.tiny-spinner)::before{display:none}
 .train-advanced-label-preview{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:5px;font-size:11px;color:#475569}
 .train-advanced-label-preview span{color:#94a3b8}
 .train-advanced-label-preview b{font-weight:600;background:#eef2f7;border-radius:4px;padding:1px 5px}
+
+.convert428-source-facts{display:flex;flex-wrap:wrap;gap:4px 10px;margin:6px 0 0;font-size:12px;color:#64748b}
+.convert428-source-facts span{white-space:nowrap}
+.convert428-source-facts .ok{color:#15803d}
+.convert428-source-facts .warn{color:#b45309}
