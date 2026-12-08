@@ -174,7 +174,8 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
     result = dict(available=False, python_path=python_path, tools=tools, version="",
                   supported_chips=[], supported_precisions=[], error_code="TPU_MLIR_NOT_FOUND",
                   error="", solution=SOPHON_SOLUTION, execution_environment="configured-python",
-                  calibration_available=False, numeric_compare_verified=False)
+                  calibration_available=False, numeric_compare_verified=False,
+                  reference_supported=False, numeric_compare_status="UNSUPPORTED")
     missing = [key for key in ("model_transform", "model_deploy", "model_tool") if not tools[key]]
     if not python_path:
         missing.append("python_path（必须显式配置独立解释器）")
@@ -257,15 +258,24 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
             if npz_detail:
                 result["npz_tool_detail"] = npz_detail[-1000:]
         # Tool discovery, compiler executability and numeric comparison are
-        # separate states. A missing/unknown npz_tool must not advertise the
-        # reference-compare gate as fully verified.
-        numeric_verified = bool(result.get("offline_reference_available")) and result.get("npz_tool_probe") == "passed"
+        # separate states. Keep the SDK's declared reference support distinct
+        # from a failed probe so build_sophon can fail closed instead of silently
+        # skipping the original numeric gate.
+        reference_supported = bool(result.get("offline_reference_available"))
+        numeric_verified = reference_supported and result.get("npz_tool_probe") == "passed"
+        result["reference_supported"] = reference_supported
         result["numeric_compare_verified"] = numeric_verified
-        if not numeric_verified and result.get("offline_reference_available"):
+        if numeric_verified:
+            result["numeric_compare_status"] = "VERIFIED"
+        elif reference_supported:
+            result["numeric_compare_status"] = "SUPPORTED_PROBE_FAILED"
             result["offline_reference_available"] = False
             result["numeric_compare_reason"] = (
-                "npz_tool 未发现或最小数值对照未取得成功证据，不能宣称完整数值验证"
+                "SDK 声明支持数值对照，但 npz_tool 未发现或最小数值对照未取得成功证据；禁止静默跳过该质量门槛"
             )
+        else:
+            result["numeric_compare_status"] = "UNSUPPORTED"
+            result["numeric_compare_reason"] = "SDK 未声明同时支持 model_transform/model_deploy 参考数值对照参数"
         result.update(available=True, version=version.group(0), supported_chips=chips,
                       supported_precisions=sorted({p for c in capabilities.values() for p in c["precisions"]}),
                       chip_capabilities=capabilities, error_code="", error="", solution="")

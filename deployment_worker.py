@@ -665,7 +665,14 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     mlir.unlink(missing_ok=True)
     model.unlink(missing_ok=True)
     timeout = int(params.get("timeout") or 3600)
+    reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
+    if reference_supported and not (reference_available and environment.get("numeric_compare_verified") is True):
+        raise ConversionError(
+            "SOPHON_NUMERIC_PROBE_FAILED",
+            "该 SDK 声明支持官方数值对照，但预检未取得成功证据；拒绝跳过数值门槛继续编译",
+            solution="检查 SDK 的 npz_tool、tqdm/numpy 依赖及最小 NPZ 对照；不得以跳过数值比较的方式发布 BMODEL。",
+        )
     compare_all_requested = params.get("sophon_compare_all") is True
     if compare_all_requested and not (reference_available and environment.get("offline_compare_all_available") is True):
         raise ConversionError("SOPHON_COMPARE_ALL_UNAVAILABLE", "当前 SDK 不支持请求的全中间层数值诊断",
@@ -718,6 +725,11 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         # model_tool --info or ordinary successful compilation.
         "model_validation_status": "incomplete",
         "compiler_numeric_status": "passed_synthetic_reference" if reference_available else "unavailable",
+        "reference_supported": reference_supported,
+        "numeric_compare_verified": reference_available,
+        "numeric_compare_status": environment.get("numeric_compare_status") or (
+            "VERIFIED" if reference_available else "UNSUPPORTED"
+        ),
         "model_validation_reason": "官方 TPU-MLIR 用确定性合成张量完成编译数值对照；真实图片和中台部署前后处理仍须另验"
             if reference_available else "该 SDK 未同时提供 model_transform 和 model_deploy 参考数值对照参数；未执行官方数值比较",
         "offline_reference": {"protocol": "sophon_compiler_synthetic_v1", "input": file_record(reference_input),
