@@ -1069,3 +1069,44 @@ def test_all_sample_outcomes_and_formal_matching_evidence(tmp_path):
     assert raw == before
     legacy = evaluation.build_evaluation_truth({'status': 'succeeded'}, task_id='legacy')
     assert 'sample_outcomes' not in legacy and 'sample_evidence' not in legacy
+
+
+def test_trust_uses_only_frozen_video_near_duplicate_and_derivative_relations():
+    from platform_core.evaluation_analysis import analyze_evaluation_trust
+
+    def row(image_id, role, *, video="", near="", derived=""):
+        item = {"image_id": image_id, "role": role, "content_sha256": (role[0] * 64),
+                "annotation_hash": "a" * 64, "annotation_state": "annotated", "labels": ["fire"]}
+        if video:
+            item["video_task_id"] = video
+        if near:
+            item["near_duplicate_group_id"] = near
+        if derived:
+            item["derived_from_image_id"] = derived
+        return item
+
+    leaked = {"snapshot_id": "a" * 64, "dataset_revision_id": "d" * 64,
+              "label_schema": [{"class_id": 0, "code": "fire"}],
+              "ids": {"train": ["t"], "validation": ["v"], "test": ["s"]},
+              "images": [
+                  row("t", "train", video="video-1", near="near-1", derived="original-1"),
+                  row("v", "validation", video="video-1", near="near-1", derived="original-1"),
+                  row("s", "test", video="video-2"),
+              ]}
+    checks = {item["code"]: item for item in analyze_evaluation_trust({}, leaked, {})["checks"]}
+    assert checks["video_time"]["status"] == "risk"
+    assert checks["near_duplicate"]["status"] == "risk"
+    assert checks["derived_relation"]["status"] == "risk"
+    assert "3/3" in checks["video_time"]["explanation"]
+    assert all(item.get("member_count", 0) == 2 for item in checks["video_time"]["details"])
+
+    clean = {"snapshot_id": "b" * 64, "dataset_revision_id": "e" * 64,
+             "label_schema": [{"class_id": 0, "code": "fire"}],
+             "ids": {"train": ["t"], "validation": ["v"], "test": ["s"]},
+             "images": [row("t", "train", video="video-1"),
+                        row("v", "validation", video="video-2"),
+                        row("s", "test", video="video-3")]}
+    clean_checks = {item["code"]: item for item in analyze_evaluation_trust({}, clean, {})["checks"]}
+    assert clean_checks["video_time"]["status"] == "passed"
+    assert clean_checks["near_duplicate"]["status"] == "not_checked"
+    assert clean_checks["derived_relation"]["status"] == "insufficient_evidence"

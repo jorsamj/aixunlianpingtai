@@ -217,10 +217,73 @@ def analyze_evaluation_trust(evaluation: Mapping, snapshot: Mapping, version: Ma
                if len(set().union(*(memberships[str(row.get("image_id"))] for row in rows))) > 1]
     add("source_isolation", "同来源或事件跨划分", "risk" if sources else "insufficient_evidence", sources,
         "已有group/source关系只作风险线索；未记录摄像头、事件和时间不等于独立。")
-    add("near_duplicate", "不同 SHA 的视觉近重复", "not_checked", explanation=
-        "已有清洗dHash可复用，但历史Snapshot未冻结感知哈希；本请求不下载整集或借用当前哈希冒充历史检查。")
-    add("video_time", "视频连续帧及时间窗口", "insufficient_evidence", explanation=
-        "历史Snapshot缺少可信采集时间和摄像头窗口，无法确认。source/group交叉风险另列。")
+    # A frozen derivative relation is strong evidence, not a dHash guess.
+    derived_groups = defaultdict(list)
+    for row in records:
+        parent = str(row.get("derived_from_image_id") or "")
+        if parent:
+            derived_groups[parent].append(row)
+    derived_cross = []
+    for parent, rows in derived_groups.items():
+        roles = set().union(*(memberships[str(row.get("image_id"))] for row in rows))
+        if len(roles) > 1:
+            derived_cross.append({"derived_from_image_id": parent,
+                                  "members": [public(row) for row in rows[:50]],
+                                  "member_count": len(rows), "roles": sorted(roles)})
+    add("derived_relation", "原图/衍生图跨划分", "risk" if derived_cross else "insufficient_evidence",
+        derived_cross, "只使用 Snapshot 冻结的 derived_from_image_id；缺失时不能推断独立。")
+    # Confirmed near-duplicate groups only. dHash candidates are intentionally
+    # not re-run here: current hashes must not stand in for frozen evidence.
+    near_groups = defaultdict(list)
+    near_checked = 0
+    for row in records:
+        group = str(row.get("near_duplicate_group_id") or "")
+        if group:
+            near_checked += 1
+            near_groups[group].append(row)
+    near_cross = []
+    for group, rows in near_groups.items():
+        roles = set().union(*(memberships[str(row.get("image_id"))] for row in rows))
+        if len(roles) > 1:
+            near_cross.append({"near_duplicate_group_id": group,
+                               "members": [public(row) for row in rows[:50]],
+                               "member_count": len(rows), "roles": sorted(roles)})
+    if near_cross:
+        near_status = "risk"
+    elif near_checked and near_checked == len(records):
+        near_status = "passed"
+    elif near_checked:
+        near_status = "insufficient_evidence"
+    else:
+        near_status = "not_checked"
+    add("near_duplicate", "不同 SHA 的视觉近重复", near_status, near_cross, (
+        f"已读取冻结 near_duplicate_group_id：{near_checked}/{len(records)} 张有确认分组。"
+        "清洗 dHash 候选未被自动提升为正式关系，本请求不重算当前哈希冒充历史证据。"))
+    # Frozen video task identity groups consecutive frames; frame_time_seconds is
+    # only a display aid and is not used to claim event independence.
+    video_groups = defaultdict(list)
+    video_rows = 0
+    for row in records:
+        video_id = str(row.get("video_task_id") or "")
+        if video_id:
+            video_rows += 1
+            video_groups[video_id].append(row)
+    video_cross = []
+    for video_id, rows in video_groups.items():
+        roles = set().union(*(memberships[str(row.get("image_id"))] for row in rows))
+        if len(roles) > 1:
+            video_cross.append({"video_task_id": video_id,
+                                "members": [public(row) for row in rows[:50]],
+                                "member_count": len(rows), "roles": sorted(roles)})
+    if video_cross:
+        video_status = "risk"
+    elif video_rows and video_rows == len(records):
+        video_status = "passed"
+    else:
+        video_status = "insufficient_evidence"
+    add("video_time", "视频连续帧及时间窗口", video_status, video_cross, (
+        f"已读取冻结 video_task_id：{video_rows}/{len(records)} 张有抽帧来源。"
+        "帧时间未在历史 Snapshot 冻结时，不用于宣称独立场景。"))
 
     gt_issues = [public(row) | {"reason": "unreviewed_or_missing_ground_truth"} for row in records
                  if "test" in memberships[str(row.get("image_id"))]
