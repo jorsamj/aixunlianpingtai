@@ -602,13 +602,18 @@ class NegativePool:
         # revision. Existing training pool selections must not be invalidated.
         return self._mutate(write, initialize_pool=False)
 
-    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, page=1, page_size=50, ids_only=False):
+    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, uncategorized=False, page=1, page_size=50, ids_only=False):
         if page < 1 or not 1 <= page_size <= 1000:
             raise ValueError('invalid pagination')
+        if type(uncategorized) is not bool:
+            raise ValueError('uncategorized must be boolean')
         clauses, params = [_LIVE], []
         if query:
             clauses.append("(m.filename LIKE ? OR m.id LIKE ? OR COALESCE(json_extract(m.payload_json,'$.name'),'') LIKE ?)")
             params.extend(['%'+query+'%']*3)
+        if uncategorized:
+            # "未分类" is a real predicate (no link row), not a category entity.
+            clauses.append('NOT EXISTS (SELECT 1 FROM negative_pool_links l WHERE l.material_id=m.id)')
         for values, predicate in ((self._ids(category_ids), 'EXISTS (SELECT 1 FROM negative_pool_links l WHERE l.material_id=m.id AND l.category_id IN ({marks}))'), (self._ids(labels), 'EXISTS (SELECT 1 FROM material_labels ml WHERE ml.material_id=m.id AND ml.label_code IN ({marks}))')):
             if values:
                 clauses.append(predicate.format(marks=','.join('?' for _ in values)))

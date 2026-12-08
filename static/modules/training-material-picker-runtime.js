@@ -393,7 +393,7 @@ export function installTrainingMaterialPickerRuntime({
       // validated against the authoritative negative-pool contract too.
       const legacyPool=String(owner.filters?.negativePoolOnly||'');
       const poolSource=legacyPool
-        ?{negative_pool_only:true,negative_pool_scope:legacyPool==='project'?'project':'algorithm'}:{};
+        ?{negative_pool_only:true,negative_pool_scope:legacyPool==='algorithm'?'algorithm':'project'}:{};
       const summary=await withRequestDeadline(async signal=>readJson(await fetchImpl(`/api/v62/projects/${encodeURIComponent(pid)}/training-materials/selection-summary`,{
         method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({...taskPayload(),...poolSource,summary_only:true,validate_selection:!owner.reference,role:owner.role,
           ...(finalRef?{[owner.role==='test'?'test_selection_ref':'train_selection_ref']:finalRef.selection_ref}:{image_ids:[...owner.selected]})})}),'选择核验失败'),{signal:ownerSignal,label:'素材选择核验'});
@@ -1101,7 +1101,7 @@ export function installTrainingMaterialPickerRuntime({
       <div class="train-v3-workspace"><aside class="train-v3-filters"><button type="button" class="train-v3-mobile-toggle" aria-expanded="false" onclick="TrainingMaterialPickerRuntime.toggleFilterSidebar()">筛选与标签</button><div class="train-v3-sidebar-head"><strong>筛选条件</strong><button type="button" class="btn mini" onclick="TrainingMaterialPickerRuntime.clearFilters()">清空筛选</button></div>${role === 'train' && hasTaskLabels ? `<section class="train-v3-role-tools"><label for="trV3RoleFilter">按训练目标筛选</label><select id="trV3RoleFilter" class="select" aria-label="按训练目标筛选素材" onchange="TrainingMaterialPickerRuntime.setSampleRole(this.value)"><option value="">全部素材</option><option value="positive">含本次目标</option><option value="confirmed_negative">已确认不含本次目标</option><option value="pending_negative">候选背景素材</option><option value="pending_review">标注需核验</option></select></section>` : ''}
       <div class="train-v3-filter"><label>搜索素材<input id="trV3Q" class="input" placeholder="搜索图片名称" oninput="trainMaterialSearchV3(this.value)"></label><label>排序方式<select id="trV3Sort" class="select" aria-label="按加入时间排序" onchange="trainMaterialSortV3(this.value)"><option value="newest">最新加入优先</option><option value="oldest">最早加入优先</option></select></label><div class="train-v3-label-group"><span>标签筛选</span><input class="input" placeholder="检索标签名称或编码" aria-label="检索标签" oninput="TrainingMaterialPickerRuntime.searchLabels(this.value)"><select class="select" aria-label="标签组合" onchange="TrainingMaterialPickerRuntime.setLabelMode(this.value)"><option value="any">包含任意标签</option><option value="all">同时包含全部标签</option></select><div id="trV3Chips" class="data426-chips"><button class="data426-chip clear on" data-label="" onclick="clearTrainMaterialLabelsV3()">全部标签</button>${chips}</div></div></div>
       <div id="trV3ActiveFilters" class="data426-chips" aria-live="polite"></div>
-      ${role==='train'?`<label>素材范围<select class="select" data-filter-key="negativePoolOnly" aria-label="素材范围" onchange="TrainingMaterialPickerRuntime.setFilter('negativePoolOnly',this.value)"><option value="">普通素材</option><option value="project">项目公共负样本池</option><option value="algorithm">当前算法负样本池</option></select></label><label>负样本分类<select class="select" multiple data-filter-key="negativeCategoryIds" aria-label="负样本分类筛选" id="trV3NegativeCategories" onfocus="TrainingMaterialPickerRuntime.loadNegativeCategories()" onchange="TrainingMaterialPickerRuntime.setFilter('negativeCategoryIds',[...this.selectedOptions].map(o=>o.value).join(','))"><option disabled>点击后读取分类…</option></select></label>`:''}
+      ${role==='train'?`<label>素材来源<select class="select" data-filter-key="negativePoolOnly" aria-label="素材来源" onchange="TrainingMaterialPickerRuntime.setFilter('negativePoolOnly',this.value)"><option value="">普通素材</option><option value="project">公共负样本池</option></select></label><label>负样本分类<select class="select" multiple data-filter-key="negativeCategoryIds" aria-label="负样本分类筛选" id="trV3NegativeCategories" onfocus="TrainingMaterialPickerRuntime.loadNegativeCategories()" onchange="TrainingMaterialPickerRuntime.setFilter('negativeCategoryIds',[...this.selectedOptions].map(o=>o.value).join(','))"><option disabled>点击后读取分类…</option></select></label>`:''}
       <details class="train-v3-advanced"><summary>更多筛选</summary><div class="train-v3-advanced-panel"><label>存储来源<select class="select" multiple id="trV3StorageSources" aria-label="存储来源" onfocus="TrainingMaterialPickerRuntime.loadStorageSources()" onchange="TrainingMaterialPickerRuntime.setFilter('sourceIds',[...this.selectedOptions].map(o=>o.value).join(','))"><option disabled>点击读取存储来源…</option></select></label>
       <label>加入时间从<input type="date" class="input" data-filter-key="createdFrom" onchange="TrainingMaterialPickerRuntime.setFilter('createdFrom',this.value)"></label><label>至<input type="date" class="input" data-filter-key="createdTo" onchange="TrainingMaterialPickerRuntime.setFilter('createdTo',this.value)"></label>
       <label>正式标注<select class="select" data-filter-key="annotationState" onchange="TrainingMaterialPickerRuntime.setFilter('annotationState',this.value)"><option value="">全部状态</option><option value="annotated">已标注</option><option value="confirmed_empty">已确认无目标</option><option value="unannotated">未标注</option></select></label>
@@ -1242,7 +1242,7 @@ export function installTrainingMaterialPickerRuntime({
     if (!picker) return;
     const journals=picker.editKey?pickerSourceJournals(picker):[];
     if(journals.length>1){
-      const names={ordinary:'普通素材',project:'项目公共负样本池',algorithm:'当前算法负样本池'};
+      const names={ordinary:'普通素材',project:'公共负样本池',algorithm:'历史算法负样本池'};
       const rows=journals.map(entry=>({kind:entry.kind,count:entry.journal.parent.count-entry.journal.excluded.length,excluded:entry.journal.excluded.length}));
       const total=rows.reduce((sum,row)=>sum+row.count,0);
       const frozen=document.getElementById('trV3PickerCount');
@@ -1264,7 +1264,7 @@ export function installTrainingMaterialPickerRuntime({
       return;
     }
     const poolFilter=String(picker.filters.negativePoolOnly||'');
-    const poolSuffix=poolFilter?(poolFilter==='project'?' · 项目公共负样本池':' · 当前算法负样本池'):'';
+    const poolSuffix=poolFilter?(poolFilter==='algorithm'?' · 历史算法负样本池':' · 公共负样本池'):'';
     if (count) count.textContent = picker.total === null
       ? `本页 ${picker.items.length} 张 · 总数按需统计 · 已选 ${picker.selected.size} 张${poolSuffix}`
       : `筛选结果 ${picker.total} 张 · 已选 ${picker.selected.size} 张${poolSuffix}`;
@@ -1274,7 +1274,7 @@ export function installTrainingMaterialPickerRuntime({
     if (active) {
       const names={sourceIds:'来源',negativePoolOnly:'素材来源',negativeCategoryIds:'负样本分类',
         createdFrom:'起始日期',createdTo:'结束日期',annotationState:'标注',usageState:'历史状态',historyScope:'算法范围'};
-      const poolNames={project:'项目公共负样本池',algorithm:'当前算法负样本池',undefined:'当前算法负样本池'};
+      const poolNames={project:'公共负样本池',algorithm:'历史算法负样本池',undefined:'公共负样本池'};
       const entries=[...(picker.query?[['query',picker.query]]:[]),
         ...(picker.sampleRole?[['sampleRole',picker.sampleRole]]:[]),
         ...(picker.labels.size?[['labels',[...picker.labels].join('、')]]:[]),
@@ -1549,7 +1549,7 @@ export function installTrainingMaterialPickerRuntime({
     const f=picker?.filters || {};
     const negativePoolOnly=String(f.negativePoolOnly||'');
     return {label_mode:picker?.labelMode || 'any',role:picker?.role==='test'?'test':'train',storage_source_ids:uniqueIds(f.sourceIds),annotation_state:f.annotationState || '',created_from:f.createdFrom || '',created_to:f.createdTo || '',usage_state:f.usageState || '',history_scope:f.historyScope || '',negative_pool_only:Boolean(negativePoolOnly),negative_category_ids:uniqueIds(f.negativeCategoryIds),
-      ...(negativePoolOnly?{negative_pool_scope:negativePoolOnly==='project'?'project':'algorithm'}:{}),
+      ...(negativePoolOnly?{negative_pool_scope:negativePoolOnly==='algorithm'?'algorithm':'project'}:{}),
       ...(picker?.role==='robustness'?{image_ids:picker.scopeIds}:{} )};
   }
 
@@ -2028,7 +2028,7 @@ export function installTrainingMaterialPickerRuntime({
       if(!picker || picker.reviewPending || picker.bulkPending)return;
       const previousKey=picker.editKey;
       picker.filters[key]=['sourceIds','negativeCategoryIds'].includes(key)?uniqueIds(String(value).split(',')):key==='negativePoolOnly'?String(value||''):value;
-      if(key==='negativeCategoryIds'&&picker.filters[key].length)picker.filters.negativePoolOnly='algorithm';
+      if(key==='negativeCategoryIds'&&picker.filters[key].length&&!picker.filters.negativePoolOnly)picker.filters.negativePoolOnly='project';
       if(key==='negativePoolOnly' && picker.filters[key]) void loadNegativeCategories();
       // Each source owns its own frozen journal; switching the source restores
       // that journal instead of clearing the confirmed range.

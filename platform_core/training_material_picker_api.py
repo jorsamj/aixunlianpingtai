@@ -1923,9 +1923,19 @@ def training_material_picker_router(
                     "missing_label_codes": list(issue.get("missing_label_codes") or [])})
         if revisions != (repository.current_revision(), annotations.current_revision()):
             raise ValueError("素材或正式标注在样本检查期间发生变化，请重新检查")
+        pool_selected = set()
+        try:
+            from .negative_pool import open_negative_pool
+            pool_selected = open_negative_pool(repository).scoped_member_ids(ids, scope="project")
+        except Exception:
+            # Display-only split; creation/freeze still validates pool identity
+            # and negative qualification through the formal owners.
+            pool_selected = set()
         coverage = {"selected_count": len(rows), "eligible_count": len(rows) - counts["pending_review"],
             "full_coverage_count": full, "partial_coverage_count": partial,
             "zero_target_count": counts["confirmed_negative"] + counts["pending_negative"],
+            "pool_selected_count": len(pool_selected),
+            "ordinary_selected_count": len(rows) - len(pool_selected),
             "classes": [{"code": code, "image_count": class_images[code], "box_count": class_boxes[code]} for code in labels],
             "partial_preview": partial_preview, "problems": problems,
             "pending_negative_count": len(pending_negatives),

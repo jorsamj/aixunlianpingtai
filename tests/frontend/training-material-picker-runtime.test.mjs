@@ -42,11 +42,12 @@ test('legacy pool source declares the project or algorithm negative-pool scope',
   const project = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'project'}));
   assert.equal(project.get('negative_pool_only'), 'true');
   assert.equal(project.get('negative_pool_scope'), 'project');
-  const algorithm = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'algorithm'}));
-  assert.equal(algorithm.get('negative_pool_only'), 'true');
-  assert.equal(algorithm.get('negative_pool_scope'), 'algorithm');
+  const legacyAlgorithm = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'algorithm'}));
+  assert.equal(legacyAlgorithm.get('negative_pool_scope'), 'algorithm');
   assert.equal(new URLSearchParams(buildTrainingMaterialQuery({})).get('negative_pool_scope'), null);
-  assert.match(source, /negative_pool_scope:negativePoolOnly==='project'\?'project':'algorithm'/);
+  // New selections default to the public pool; only an already-frozen legacy
+  // algorithm reference keeps the algorithm scope.
+  assert.match(source, /negative_pool_scope:negativePoolOnly==='algorithm'\?'algorithm':'project'/);
   assert.match(source, /key==='negativePoolOnly'\?String\(value\|\|''\):value/);
 });
 

@@ -49,8 +49,8 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         except (ValueError, sqlite3.IntegrityError) as error:
             raise HTTPException(400, str(error)) from error
 
-    def filters(algorithm_id: str = '', query='', category_id: list[str] = Query(default=[]), label: list[str] = Query(default=[]), joined_days: int | None = None, joined_from: str | None = None, joined_to: str | None = None, review_status: str | None = None):
-        return dict(algorithm_id=algorithm_id,query=query,category_ids=category_id,labels=label,joined_days=joined_days,joined_from=joined_from,joined_to=joined_to,review_status=review_status)
+    def filters(algorithm_id: str = '', query='', category_id: list[str] = Query(default=[]), label: list[str] = Query(default=[]), joined_days: int | None = None, joined_from: str | None = None, joined_to: str | None = None, review_status: str | None = None, uncategorized: bool = False):
+        return dict(algorithm_id=algorithm_id,query=query,category_ids=category_id,labels=label,joined_days=joined_days,joined_from=joined_from,joined_to=joined_to,review_status=review_status,uncategorized=uncategorized)
 
     from fastapi import Depends
 
@@ -95,8 +95,9 @@ def create_negative_pool_router(material_store, get_project, public_material, us
             from .model_asset_views import fields
             def display(row):
                 source = row['negative_pool']
-                negative = fields(source, ('joined_at', 'review_status', 'training_usage', 'annotation_state',
-                    'has_target_boxes', 'target_box_count', 'requires_annotation_transfer'))
+                negative = fields(source, ('joined_at', 'review_status', 'algorithm_id', 'qualification',
+                    'training_usage', 'annotation_state', 'has_target_boxes', 'target_box_count',
+                    'requires_annotation_transfer'))
                 negative['categories'] = [fields(category, ('id', 'name', 'enabled')) for category in source.get('categories', [])]
                 usage = source.get('training_usage', 'unknown')
                 negative['training_usage'] = fields(usage, ('state', 'current_algorithm_trained', 'other_algorithm_trained')) if isinstance(usage, dict) else usage

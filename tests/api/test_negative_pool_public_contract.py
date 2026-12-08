@@ -106,3 +106,29 @@ def test_legacy_algorithm_links_do_not_exclude_or_block_public_management(tmp_pa
     # Repeating removal reports already_absent instead of inventing a deletion.
     assert pool.members(["m0001"], action="remove", report_counts=True) == {
         "affected": 1, "removed": 0, "already_absent": 1}
+
+
+def test_category_filter_is_or_semantics_without_duplicate_counts_and_uncategorized(tmp_path):
+    repository, annotations, pool = _fixture(tmp_path)
+    annotations.upsert_many([
+        {"image_id": "m0002", "annotation_state": "unannotated", "annotation_scope": [], "boxes": []},
+        {"image_id": "m0003", "annotation_state": "unannotated", "annotation_scope": [], "boxes": []},
+    ])
+    first = pool.category(name="蒸汽")["id"]
+    second = pool.category(name="反光")["id"]
+    pool.members(["m0000", "m0001"], category_ids=[first], clear_annotations=True)
+    pool.members(["m0000"], category_ids=[second])
+    pool.members(["m0002", "m0003"])
+
+    both = pool.query(category_ids=[first, second])
+    assert both["total"] == 2
+    assert {row["id"] for row in both["items"]} == {"m0000", "m0001"}
+    assert both["items"][0]["negative_pool"]["categories"]
+
+    uncategorized = pool.query(uncategorized=True)
+    assert {row["id"] for row in uncategorized["items"]} == {"m0002", "m0003"}
+
+    # Category changes never write GT or a detection class.
+    assert annotations.get("m0000")["boxes"] == []
+    assert repository.get("m0000")["labels"] == []
+
