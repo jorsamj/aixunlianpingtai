@@ -105,7 +105,8 @@ const resourceFacts=computed<[string,unknown][]>(()=>resource.value?[
   ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
 ]:[]);
 function sourceOptionLabel(row:ConversionSource){
-  return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id]
+  return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id,
+    row.model_source_label,row.publication_status,row.artifact_status]
     .filter((value,index,parts)=>value&&parts.indexOf(value)===index).join(' · ');
 }
 function resourceOptionDetail(row:DeployResource){
@@ -114,9 +115,17 @@ function resourceOptionDetail(row:DeployResource){
 function resourceOptionLabel(row:DeployResource){
   return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
 }
-function chipOptionLabel(row:{id:string;name:string;reason?:string}){
+function chipDisplayName(row:{id:string;name?:string;code?:string;sdk_code?:string;vendor_id?:string}){
+  const name=String(row.name||row.code||row.id||'');
+  if(/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(name)||/^[0-9a-f]{16,}$/i.test(name)){
+    const code=String(row.code||row.sdk_code||'').trim();
+    return code?`${code.toUpperCase()}`:name;
+  }
+  return name;
+}
+function chipOptionLabel(row:{id:string;name:string;code?:string;sdk_code?:string;vendor_id?:string;reason?:string}){
   const label=catalog.value?.chip_capabilities?.[row.id]?.status_label;
-  return [row.name,label,row.reason].filter(Boolean).join(' · ');
+  return [chipDisplayName(row),label,row.reason].filter(Boolean).join(' · ');
 }
 function fact(value:unknown):string{
   if(value===null||value===undefined||value==='')return '未提供';
@@ -326,6 +335,12 @@ watch(formSignature,scheduleResolve);
         {{ row.algorithm_name||row.algorithm_id }} / {{ row.version_name||row.version_id }}：{{ row.blocked_message }}<template v-if="row.blocked_action">（{{ row.blocked_action }}）</template>
        </p>
       </div>
+      <p v-if="source" class="conversion-source-facts">
+        <span>模型来源：{{ source.model_source_label || (source.source_origin === 'changlian_pretrained' ? '新畅联导入' : '本平台训练') }}</span>
+        <span>外部发布：{{ source.publication_status || '未发布' }}</span>
+        <span>完整性：{{ source.artifact_status || '待核验' }}</span>
+        <span :class="source.qualification_status === 'ready' ? 'ok' : 'warn'">转换资格：{{ source.qualification_status === 'ready' ? '可转换' : '待核验' }}</span>
+      </p>
       <p v-if="historicalSource" class="conversion-muted">使用新畅联历史 PT 权重及其类别与精度记录。</p>
      </section>
      <section aria-label="输出配置">

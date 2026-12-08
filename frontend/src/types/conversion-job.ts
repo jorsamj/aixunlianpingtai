@@ -135,6 +135,11 @@ export interface ConversionSource {
   version_name?: string;
   is_current_version?: boolean;
   source_origin?: string;
+  model_source?: string;
+  model_source_label?: string;
+  publication_status?: string;
+  artifact_status?: string;
+  qualification_status?: string;
   blocked_code?: string;
   blocked_message?: string;
   blocked_action?: string;

@@ -165,3 +165,8 @@ button, a { touch-action: manipulation; }
 .session-user .el-icon { flex:none; }
 .session-user > span,.workspace-project-picker .project-option-label { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 @media (max-width:650px) { .session-tools .el-select { max-width:100%; } }
+
+.conversion-source-facts{display:flex;flex-wrap:wrap;gap:4px 10px;margin:6px 0 0;font-size:12px;color:#64748b}
+.conversion-source-facts span{white-space:nowrap}
+.conversion-source-facts .ok{color:#15803d}
+.conversion-source-facts .warn{color:#b45309}
