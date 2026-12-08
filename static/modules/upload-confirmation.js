@@ -101,7 +101,8 @@ export function installUploadConfirmationRuntime({getState, api, getContainer, p
   }
   const sessionIdsOf = value => [...new Set([...(value?.batchIds || []),...(value?.requestIds || [])].map(String))];
   const sessionComplete = () => Boolean(session) && unconfirmedCount() === 0
-    && !confirmationRows(batches).some(row => row.decision === 'pending');
+    && !confirmationRows(batches).some(row => row.decision === 'pending' || row.decision === 'clean')
+    && !batches.some(batch => batch.clean_task_id);
   function forgetCompletedSession() {
     if (!session || !sessionComplete()) return false;
     try {

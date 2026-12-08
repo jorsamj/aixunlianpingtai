@@ -130,7 +130,11 @@ test('completed SUCCEEDED session clears the local recovery pointer instead of n
  const runtime=installUploadConfirmationRuntime({getState:()=>({project:{id:'p'}}),getContainer:()=>box,window:{},storage,api:async()=>done});
  assert.equal(await runtime.restoreForProject('p'),true);
  assert.equal(runtime.renderIfActive(),false);
- assert.equal(values.has('material-upload-session:p'),false);
+ // Confirmation state is removed, but the legacy upload-identity key may be
+ // owned by another tab and must not be deleted here.
+ assert.equal(values.has('material-upload-confirmation:v1:p:a'),false);
+ assert.equal(values.has('material-upload-confirmation:v1:p'),false);
+ assert.equal(values.has('material-upload-session:p'),true);
  assert.ok(removals.length>0);
  assert.doesNotMatch(String(root.html),/完成图片上传 · 0 张待处理/);
 });
