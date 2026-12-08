@@ -206,3 +206,13 @@ def test_advanced_config_allows_output_name_change_on_existing_version():
     assert [row["output_name"] for row in rows] == ["Fire", "Smoke"]
     assert [row["code"] for row in rows] == ["fire", "smoke"]
     assert meta["model_output_names"] == ["Fire", "Smoke"]
+
+def test_advanced_config_rejects_boolean_and_fractional_class_ids():
+    import pytest
+    rows = _schema("fire", "smoke")
+    for bad in (True, 1.5, "1.0"):
+        with pytest.raises(ValueError):
+            _apply_advanced_label_config(rows, [
+                {"code": "fire", "class_id": 0, "output_name": "Fire"},
+                {"code": "smoke", "class_id": bad, "output_name": "Smoke"},
+            ])

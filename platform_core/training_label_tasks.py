@@ -207,7 +207,13 @@ def _resolve_inherited_label_governance(
                 normalized.get("class_id", len(retained)),
             )
         )
+        inherited_output_name = str(
+            historical.get("output_name") or historical.get("model_output_name") or ""
+        ).strip()
         normalized["code"] = target_code
+        if inherited_output_name:
+            normalized["output_name"] = inherited_output_name
+            normalized["model_output_name"] = inherited_output_name
         normalized["canonical_project_class_id"] = canonical_project_class_id
         normalized["class_id"] = len(retained)
         normalized["source"] = (
@@ -408,7 +414,11 @@ def inherited_training_label_preview(
             or item.get("name")
             or code
         )
-        labels.append({"code": code, "display_name": display_name})
+        labels.append({
+            "code": code, "display_name": display_name,
+            "class_id": int(item.get("class_id", len(labels))),
+            "output_name": str(item.get("output_name") or code),
+        })
 
     return {
         "has_previous_version": True,
@@ -757,10 +767,13 @@ def validate_advanced_label_config_shape(raw_config: Any) -> None:
         code = str(raw.get("code") or "").strip()
         if not code or code in seen_codes:
             raise ValueError("高级标签配置必须包含唯一且非空的标签编码")
-        try:
-            class_id = int(raw.get("class_id"))
-        except (TypeError, ValueError):
-            raise ValueError(f"标签 {code} 的 class_id 必须是整数")
+        raw_class_id = raw.get("class_id")
+        if type(raw_class_id) is bool or not (
+            type(raw_class_id) is int
+            or (isinstance(raw_class_id, str) and raw_class_id.strip().isdigit())
+        ):
+            raise ValueError(f"标签 {code} 的 class_id 必须是严格整数")
+        class_id = int(raw_class_id)
         if class_id < 0 or class_id in seen_ids:
             raise ValueError("class_id 必须是非负且唯一的整数")
         output_name = str(raw.get("output_name") or "").strip()
@@ -779,6 +792,7 @@ def _apply_advanced_label_config(
     effective: list[dict[str, Any]], raw_config: Any, *,
     previous_schema: Sequence[Mapping[str, Any]] = (),
     mother_original_names: Sequence[str] = (),
+    mother_head_locked: bool | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Apply task-local model class IDs/order/output names without changing GT identity."""
     if raw_config in (None, [], ()):
@@ -798,10 +812,13 @@ def _apply_advanced_label_config(
             raise ValueError(f"高级标签配置包含本次训练之外的标签: {code or '空编码'}")
         if code in seen_codes:
             raise ValueError(f"高级标签配置重复包含标签: {code}")
-        try:
-            class_id = int(raw.get("class_id"))
-        except (TypeError, ValueError):
-            raise ValueError(f"标签 {code} 的 class_id 必须是整数")
+        raw_class_id = raw.get("class_id")
+        if type(raw_class_id) is bool or not (
+            type(raw_class_id) is int
+            or (isinstance(raw_class_id, str) and raw_class_id.strip().isdigit())
+        ):
+            raise ValueError(f"标签 {code} 的 class_id 必须是严格整数")
+        class_id = int(raw_class_id)
         if class_id < 0 or class_id >= len(effective):
             raise ValueError(f"标签 {code} 的 class_id 必须在 0..{len(effective)-1}")
         if class_id in seen_ids:
@@ -834,7 +851,9 @@ def _apply_advanced_label_config(
             raise ValueError(
                 "已有算法版本继续训练时，继承类别的 ID 与语义顺序默认锁定；高级配置只能追加新类别并调整模型输出名称。"
             )
-    if mother_original_names:
+    if mother_head_locked is None:
+        mother_head_locked = bool(mother_original_names)
+    if mother_head_locked:
         mother_order = [str(item["code"]) for item in effective]
         if advanced_codes != mother_order:
             raise ValueError(
@@ -1052,9 +1071,12 @@ def resolve_training_label_contract(
     if payload.get("advanced_label_config"):
         previous_schema = inherited if previous is not None else ()
         mother_names = mother_evidence.get("base_model_original_names") or ()
+        mother_relation = str(mother_evidence.get("base_model_class_relation") or "")
+        mother_locked = bool(mother_names) and mother_relation != "different_class_count"
         effective, advanced_meta = _apply_advanced_label_config(
             effective, payload.get("advanced_label_config"),
             previous_schema=previous_schema, mother_original_names=mother_names,
+            mother_head_locked=mother_locked,
         )
         if advanced_meta:
             schema_change_reasons.append("advanced_label_config")

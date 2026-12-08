@@ -1051,8 +1051,8 @@ def test_inherited_training_label_preview_returns_only_current_canonical_labels(
         json.dumps(meta, ensure_ascii=False), encoding="utf-8"
     )
     previous_schema = [
-        {"code": "fire", "class_id": 0},
-        {"code": "smoke", "class_id": 1},
+        {"code": "fire", "class_id": 0, "output_name": "Fire"},
+        {"code": "smoke", "class_id": 1, "output_name": "Smoke"},
     ]
     algorithm = {
         "id": "alg",
@@ -1075,7 +1075,7 @@ def test_inherited_training_label_preview_returns_only_current_canonical_labels(
         "has_previous_version": True,
         "base_version_id": "v1",
         "base_version_name": "20260910010101",
-        "labels": [{"code": "fire", "display_name": "明火"}],
+        "labels": [{"code": "fire", "display_name": "明火", "class_id": 0, "output_name": "Fire"}],
     }
     serialized = json.dumps(preview, ensure_ascii=False)
     assert "smoke" not in serialized

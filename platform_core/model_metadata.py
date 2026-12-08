@@ -49,11 +49,12 @@ def yolo_architecture(version: Mapping[str, Any], algorithm: Mapping[str, Any] |
     return ""
 
 
-def frozen_weight_labels(version: Mapping[str, Any]) -> list[str] | None:
-    """The model classes are frozen at training, not today's project catalog."""
+def frozen_label_identity(version: Mapping[str, Any]) -> dict[str, list[str]] | None:
+    """Return canonical project codes and independent model output names."""
     codes = version.get("label_codes")
     schema = version.get("label_schema")
-    frozen_codes: list[str] | None = None
+    canonical: list[str] | None = None
+    outputs: list[str] | None = None
     if isinstance(schema, list) and schema:
         if not all(isinstance(row, Mapping) and str(row.get("code") or "").strip() for row in schema):
             return None
@@ -67,8 +68,11 @@ def frozen_weight_labels(version: Mapping[str, Any]) -> list[str] | None:
             ordered = sorted(schema, key=lambda row: int(row["class_id"]))
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
-        frozen_codes = [str(row.get("output_name") or row["code"]).strip() for row in ordered]
-        if len(set(frozen_codes)) != len(frozen_codes):
+        canonical = [str(row["code"]).strip() for row in ordered]
+        outputs = [str(row.get("output_name") or row["code"]).strip() for row in ordered]
+        if len(set(canonical)) != len(canonical) or len(set(outputs)) != len(outputs):
+            return None
+        if any(not value for value in [*canonical, *outputs]):
             return None
     if isinstance(codes, list) and codes:
         if not all(isinstance(code, str) and code.strip() for code in codes):
@@ -76,10 +80,24 @@ def frozen_weight_labels(version: Mapping[str, Any]) -> list[str] | None:
         declared = [code.strip() for code in codes]
         if len(set(declared)) != len(declared):
             return None
-        if frozen_codes is not None and declared != frozen_codes:
-            return None
-        return frozen_codes if frozen_codes is not None else declared
-    return frozen_codes
+        if canonical is not None:
+            # Frozen versions persist canonical project codes in label_codes.
+            # Older advanced versions may have persisted model names; accept
+            # either only when it is a complete ordered match to one identity.
+            if declared not in (canonical, outputs):
+                return None
+        else:
+            canonical = declared
+            outputs = declared
+    if canonical is None:
+        return None
+    return {"canonical_codes": canonical, "output_names": outputs or canonical}
+
+
+def frozen_weight_labels(version: Mapping[str, Any]) -> list[str] | None:
+    """Model class names used by PT/conversion, independent from project GT codes."""
+    identity = frozen_label_identity(version)
+    return list(identity["output_names"]) if identity else None
 
 
 def snapshot_weight_labels(data_dir: Path, version: Mapping[str, Any]) -> list[str] | None:
@@ -184,6 +202,17 @@ def model_metadata(data_dir, version, conversion_params=None, *, algorithm=None)
     if labels:
         result["tags"] = list(labels)
         result["class_mapping"] = [{"class_id":i,"code":code} for i,code in enumerate(labels)]
+        identity = frozen_label_identity(version) or {}
+        canonical = list(identity.get("canonical_codes") or [])
+        if canonical:
+            result["canonical_label_codes"] = canonical
+            result["canonical_class_mapping"] = [
+                {"class_id": index, "code": code} for index, code in enumerate(canonical)
+            ]
+            result["class_identity"] = [
+                {"class_id": index, "code": code, "output_name": output}
+                for index, (code, output) in enumerate(zip(canonical, labels))
+            ]
     params = conversion_params if isinstance(conversion_params, Mapping) else None
     if params is not None:
         result["conversion_params"] = {key:params[key] for key in ("chip","soc_version","precision","input_width","input_height","input_size","batch","num_core","dynamic","opset","simplify","preprocessing","workspace_mb","target_environment","calibration_snapshot_id","model_output_contract","source_training_precision") if key in params}

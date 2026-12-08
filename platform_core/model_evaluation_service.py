@@ -317,15 +317,17 @@ class ModelEvaluationService:
         would score predictions against the wrong class, which is worse than no
         evaluation at all.
         """
-        from .model_metadata import frozen_weight_labels
+        from .model_metadata import frozen_label_identity
 
         labels_by_version: dict[str, list[dict[str, Any]]] = {}
         for version in versions:
             version_id = str(version.get("id") or "")
             try:
-                frozen = frozen_weight_labels(dict(version))
+                identity = frozen_label_identity(dict(version))
             except (OSError, ValueError, RuntimeError):
-                frozen = None
+                identity = None
+            frozen = list(identity.get("canonical_codes") or []) if identity else None
+            frozen_outputs = list(identity.get("output_names") or []) if identity else []
             inspected: list[dict[str, Any]] | None = None
             path = str(version.get("stored_path") or version.get("pretrained_model_path") or "").strip()
             if path:
@@ -345,7 +347,7 @@ class ModelEvaluationService:
             if frozen:
                 frozen_labels = [{"class_id": index, "code": str(code)}
                                  for index, code in enumerate(frozen)]
-                if inspected and [row["code"] for row in inspected] != [row["code"] for row in frozen_labels]:
+                if inspected and [row["code"] for row in inspected] != frozen_outputs:
                     raise _conflict(
                         "EVALUATION_CLASS_IDENTITY_CONFLICT", "冻结类别顺序与模型实际输出不一致",
                         version_id, "请核对该版本的冻结标签与模型文件后重试。",
@@ -424,7 +426,7 @@ class ModelEvaluationService:
                                   version_ids: Sequence[str]) -> list[dict[str, Any]]:
         """The authoritative identity of the selected versions, from the model owner."""
         from .model_identity import model_identity
-        from .model_metadata import frozen_weight_labels
+        from .model_metadata import frozen_label_identity
 
         algorithm = self.dependencies.read_algorithm(project_id, algorithm_id) or {}
         versions = {str(row.get("id") or ""): row for row in algorithm.get("versions") or []}

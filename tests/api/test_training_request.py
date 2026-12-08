@@ -1555,7 +1555,8 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
         "framework": "ultralytics",
         "stored_path": str(base_model),
         "label_schema": [
-            {"code": "fire", "class_id": 0, "canonical_project_class_id": 0}
+            {"code": "fire", "class_id": 0, "canonical_project_class_id": 0,
+             "output_name": "Fire"}
         ],
         "supplement_data_candidate_set": candidate_set,
     }]
@@ -1586,6 +1587,9 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
         json={
             **base_request,
             "supplement_candidate_set_id": candidate_set["candidate_set_id"],
+            "advanced_label_config": [
+                {"code": "fire", "class_id": 0, "output_name": "FireAdvanced"},
+            ],
         },
     )
     assert accepted.status_code == 202, accepted.text
@@ -1595,6 +1599,9 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
     assert payload["supplement_candidate_set"]["candidate_set_id"] == candidate_set["candidate_set_id"]
     frozen = app_module.shared_task_artifacts().read_json(task_id,_frozen_input_ref(app_module,task_id), default={},
     )
+    assert frozen["label_schema"][0]["code"] == "fire"
+    assert frozen["label_schema"][0]["output_name"] == "FireAdvanced"
+    assert frozen["label_contract"]["model_output_names"] == ["FireAdvanced"]
     frozen_candidate = next(
         row for row in frozen["images"]
         if row["id"] == candidate_image["id"]
@@ -4220,3 +4227,64 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
         assert "映射" in str(error) or "label" in str(error).lower()
     else:
         raise AssertionError("duplicate explicit mapping must fail before dataset materialization")
+
+
+def test_official_class_count_change_allows_three_class_advanced_order_through_http_prepare(client, seeded_project):
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    added = client.post(
+        f"/api/projects/{project_id}/labels",
+        json={"label": "water", "display_name": "水"},
+    )
+    assert added.status_code == 200, added.text
+    image_ids = [*payload.get("train_image_ids", []), *payload.get("test_image_ids", [])]
+    for image_id in image_ids:
+        current = client.get(f"/api/projects/{project_id}/annotations/{image_id}").json()
+        annotation = current["annotation"]
+        boxes = [*annotation.get("boxes", [])]
+        for code, class_id in (("smoke", 1), ("water", 2)):
+            boxes.append({"class_id": class_id, "label": code,
+                          "x1": 20, "y1": 20, "x2": 70, "y2": 70})
+        saved = client.post(
+            f"/api/projects/{project_id}/annotations/{image_id}",
+            json={"boxes": boxes, "expected_version": annotation["version"],
+                  "source_content_sha256": current["image"]["content_sha256"],
+                  "reviewed_label_codes": ["fire", "smoke", "water"]},
+        )
+        assert saved.status_code == 200, saved.text
+    model = platform.project_dir(project_id) / "official-80-class.pt"
+    model.write_bytes(b"official-80-class-mother" * 64)
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, model, digest, source="upload")
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": model.name, "path": str(model.resolve()),
+        "size_bytes": model.stat().st_size, "sha256": digest,
+        "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "", "public_mother_detail": "",
+        "names": [f"class-{index}" for index in range(80)], "nc": 80,
+        "task": "detect", "framework": "ultralytics",
+    })
+    request = {
+        **payload,
+        "model": f"asset:{asset['asset_id']}",
+        "train_labels": ["water", "fire", "smoke"],
+        "advanced_label_config": [
+            {"code": "water", "class_id": 0, "output_name": "Water"},
+            {"code": "fire", "class_id": 1, "output_name": "Fire"},
+            {"code": "smoke", "class_id": 2, "output_name": "Smoke"},
+        ],
+    }
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    assert started.status_code == 202, started.text
+    task_id = started.json()["task"]["task_id"]
+    frozen = _freeze_admitted_training(platform, task_id)
+    input_freeze = platform.shared_task_artifacts().read_json(
+        task_id, _frozen_input_ref(platform, task_id), default={},
+    )
+    assert [row["code"] for row in input_freeze["label_schema"]] == ["water", "fire", "smoke"]
+    assert [row["output_name"] for row in input_freeze["label_schema"]] == ["Water", "Fire", "Smoke"]
+    assert input_freeze["label_contract"]["base_model_class_relation"] == "different_class_count"
+    assert frozen["label_contract"]["model_class_order"] == ["water", "fire", "smoke"]
