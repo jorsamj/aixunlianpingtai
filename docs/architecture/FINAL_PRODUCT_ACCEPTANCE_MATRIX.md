@@ -27,6 +27,10 @@
 | ADV-06 | 默认不自动提交高级配置 | IMPLEMENTED | `static/app.js`、`training-draft.js` | browser + draft request test | CI_PENDING | PRODUCTION_PENDING | 普通训练回归 CI |
 | EVAL-01 | 独立评测 canonical/output 身份 | IMPLEMENTED | `model_evaluation_service.py`、`model_metadata.py` | `test_evaluation_selection_bridge.py` 54 + real browser 1 | CI_PENDING | PRODUCTION_PENDING | A800 真实评测 |
 | EXT-01 | 新畅联 stale 算法阻止训练 | IMPLEMENTED | `AlgorithmListRuntime`、external platform owner | stale browser repeat 3 | CI_PENDING | 真实新畅联待验 | 真实主数据 |
+| PROV-01 | 本地训练来源经同步保护 | IMPLEMENTED | `model_provenance.py`、external sync | sync unit 1 | CI_PENDING | 真实新畅联待验 | 生产历史 dry-run |
+| PROV-02 | 历史来源审计/修复 | IMPLEMENTED | `model_provenance_audit.py`、v63 API | provenance 3 | CI_PENDING | 生产未执行 | 先 dry-run |
+| PROV-03 | 转换来源/资格分离 | IMPLEMENTED | `conversion_management_service.py` | conversion 45 | CI_PENDING | A800 待验 | 真实转换 |
+| PROV-04 | 本地资产复用安全 | IMPLEMENTED | external platform reuse | external 170 | CI_PENDING | 真实新畅联待验 | 真实外部 PT |
 
 
 ## 最新候选状态（2026-12-07 · FINAL-HANDOVER）

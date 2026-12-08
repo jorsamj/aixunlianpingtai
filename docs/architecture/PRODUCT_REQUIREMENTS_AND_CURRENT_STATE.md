@@ -135,6 +135,31 @@
 不可变：原始 PT、项目 canonical code、正式 GT、历史版本。
 可变（任务局部）：本次模型 class_id、顺序、output_name。
 
+## 4A. 模型版本来源、发布关系与安全资格
+
+五个事实必须分开记录：
+
+1. 算法来源（项目算法是本地创建还是外部关联）。
+2. 模型版本实际生产来源：`local_training`、`external_import`、`unknown`。
+3. 新畅联发布映射及外部版本/权重关系。
+4. PT 安全与使用资格（VERIFIED/eligible/ready）。
+5. 文件内容完整性、存储状态与当前是否可用。
+
+正式 Owner：`platform_core/model_provenance.py`。`local_training` 需要正式训练任务成功、Snapshot/训练血缘或已验证的本地训练归档证据；文件名、本地路径、SHA 相似、已发布到新畅联、`pretrained_eligible` 单项都不能证明本地生产来源。物理执行节点是本地 Worker 还是远程 Agent 不改变生产来源。
+
+外部历史同步只能更新外部版本 ID、版本号映射、远端权重和同步状态；已证明的本地 `model_origin`、训练状态、血缘、Snapshot、标签合同及产物验证记录不得被覆盖。同步还通过正式 publication mapping 先解析本地版本，避免重复 attach/patch 覆盖。
+
+本地资产复用必须验证正式 publication mapping + ModelArtifact SHA/target/chip，并校验源文件存在及大小；文件复用、安全资格、外部发布状态不得互相代替。真正外部 PT 仍走完整 `external_pretrained_qualification()`，不得借本地复用绕过 VERIFIED/ready/来源绑定。
+
+转换、退役预检、母模型资格、训练基座、标签继承和新畅联展示统一调用该 Owner，不各自用字段组合猜来源。
+
+### 历史来源审计与恢复
+
+- `GET /api/v63/projects/{project_id}/algorithms/{algorithm_id}/model-origin-audit?limit=50&cursor=`：只读、分页审计。
+- `POST .../model-origin-audit/repair`：正式写权限；仅对“成功训练任务 + Snapshot/血缘 + 项目/算法一致”的唯一证据版本写 `model_origin=local_training`；记录 JSONL 审计，重复执行幂等。
+- 分类：`already_local`、`repairable`、`external`、`insufficient`、`conflict`。
+- 生产执行顺序：先 dry-run 保存审计结果，再由授权人员分批 repair；不直接 SQL 改库，不重传/重发布/删除 OSS。
+
 ## 5. 训练创建与恢复
 
 - 创建 POST 正式受理后先持久化 TRAINING 任务，再创建 TRAINING_PREPARE 子任务；创建成功不代表训练成功。
@@ -173,12 +198,14 @@
 | 新畅联/版本/OSS 一致性 | 防止发布错版本 | external publish owner | 发布合同测试（隔离） |
 | 数值验证不得静默降级 | 防止未验证 BMODEL | sophon_runtime/deployment_worker | Sophon 测试 |
 | SQLite 权威、PostgreSQL 投影 | 防止双写 | algorithm repository/store | SQL store 测试 |
+| 外部同步不得篡改已确认本地生产来源 | 防止来源污染影响转换/继承/发布 | `model_provenance`、external sync | sync 1 + external 170 |
+| 模型来源/发布关系/安全资格/文件可用性分离 | 防止复用或发布状态冒充安全资格 | `model_provenance`、conversion | provenance/conversion 45 |
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`，远端同名，工作区干净。
+- 代码 HEAD：`fea12b1de484d7d79ecc4fa8664da64bd1dd51c7`，远端尚未推送（PUSH_BLOCKED）。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
-- CI：`fa77325d` 已触发，当前 `CI_PENDING`（queued）；未取得通过结论。
+- CI：`fa77325d` 已触发但未完成；`fea12b1d` 尚未推送，故无新 CI。当前 `CI_PENDING`。
 - 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
 - 生产：未部署。A800、BM1688、真实新畅联、OSS/NAS、生产数据库未操作。
 - 代码/测试/生产状态必须分列；本文件不把隔离测试当生产验收。
@@ -222,3 +249,13 @@
 3. BM1688 真实转换/数值/板端验证。
 4. 新畅联/OSS 发布验收。
 5. 不重新开发已验收专项；新会话先读本文件、handoff、验收矩阵，再按需读专项。
+
+
+### 模型来源补充验收（2026-12-08）
+
+- `tests/unit/test_model_provenance.py`：来源证据、审计/修复幂等、污染来源下本地转换源可用。
+- `tests/unit/test_model_provenance_sync.py`：本地正式来源经新畅联历史同步及重复同步仍为 local_training。
+- `tests/unit/test_external_algorithm_platform.py`：170 passed（含本地发布资产复用）。
+- `tests/api/test_conversion_portable_contract.py` + `test_conversion_pretrained_source_api.py`：45 passed（含来源/资格/阻断）。
+- `npx vue-tsc --noEmit`：通过。
+- 生产 dry-run/repair、真实新畅联、A800、BM1688 未执行。

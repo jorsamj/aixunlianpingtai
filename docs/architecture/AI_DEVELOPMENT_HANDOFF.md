@@ -1,5 +1,18 @@
 # AI 开发接续入口
 
+## 2026-12-08 · P0-MODEL-PROVENANCE
+
+**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（转换来源/芯片 UI）。本地 HEAD `fea12b1d`；远端仍为 `fa77325d`，推送因网络 PUSH_BLOCKED。
+
+- 新增 `model_provenance.py`：local_training 需正式训练任务 + Snapshot/血缘；external_import 仅在无更强本地证据时成立；pretrained_eligible 不等于来源。
+- 新畅联历史同步保留已证明的本地来源、训练状态、Snapshot、标签合同和产物证据；重复同步幂等。publication mapping 先解析本地版本。
+- 转换、退役、母模型、训练基座、标签继承、新畅联展示统一使用来源 Owner。
+- 新增来源审计/修复 API：GET audit（只读分页）、POST repair（正式权限、证据唯一、JSONL 审计、幂等）。
+- 本地资产复用校验发布映射/ModelArtifact/文件存在与大小；不授予外部 PT 安全资格；正式外部 PT 仍完整安全合同。
+- 转换 UI 分开展示来源、发布、完整性、资格；芯片显示真实名称而非内部 UUID。
+
+**验证**：provenance 3、sync 1、external platform 170、conversion 45、frontend `vue-tsc` 通过。**CI_PENDING**；未操作 A800/生产库/真实新畅联/OSS。
+
 ## 2026-12-08 · P0-A-ADVANCED-FIX + 文档统一收口
 
 **基线**：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`（VERSION `42.24.592`，PR #18 Open Draft）。工作区干净；远端同名。CI 对 `fa77325d` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败是 `training-draft-direct-write.test.mjs` 的相邻字段静态断言，已在本轮修复。
