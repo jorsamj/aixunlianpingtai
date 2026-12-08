@@ -699,8 +699,24 @@ def _selected_archive_rows(version: dict) -> tuple[dict, dict]:
     return best, last
 
 
+def _strip_result_migration_fields(task_id: str) -> dict:
+    """Make the durable training result look like the pre-migration archive."""
+    artifacts = api.shared_task_artifacts()
+    result = artifacts.read_json(task_id, "result.json", default={})
+    stripped = {
+        key: value for key, value in result.items()
+        if key not in {"model_origin_evidence", "version_id"}
+    }
+    artifacts.atomic_write_json(task_id, "result.json", stripped)
+    return result
+
+
+def _restore_result(task_id: str, result: dict) -> None:
+    api.shared_task_artifacts().atomic_write_json(task_id, "result.json", result)
+
+
 def test_historical_origin_repair_uses_the_real_archived_artifact(client, monkeypatch, task_runtime):
-    """A polluted pre-migration version is repaired from its real archive, then converts."""
+    """A true pre-migration version is repaired from its real archive, then converts."""
     context = _new_local_archive(client)
     version = context.version
     best, last = _selected_archive_rows(version)
@@ -709,18 +725,49 @@ def test_historical_origin_repair_uses_the_real_archived_artifact(client, monkey
     assert best["sha256"] == archived_sha != last["sha256"]
     assert best["sha256"] != last["sha256"]
 
-    # Simulate the historical state: polluted origin plus removal of the fields
-    # this migration added, while the real formal archive evidence stays intact.
+    # Simulate a genuinely old version: the durable result has no migration
+    # fields (no model_origin_evidence, no version_id) and the version carries no
+    # origin evidence/digest. The old system's formal facts (verified_models,
+    # best_model_ref/last_model_ref, Snapshot, training_lineage and the canonical
+    # ModelArtifact row) stay intact.
+    artifacts_service = _model_artifact_service()
+    discovered = artifacts_service.discover_version_artifacts(
+        context.project_id, _algorithm(context.project_id, context.algorithm_id), version,
+    )
+    archived_row = next(item for item in discovered if str(item.get("sha256")) == archived_sha)
+    artifacts_service.repository.upsert(archived_row)
+    canonical = [
+        row for row in artifacts_service.repository.list(
+            project_id=context.project_id, algorithm_id=context.algorithm_id,
+            version_id=str(version["id"]), status="", limit=50, offset=0,
+        ) if str(row.get("sha256")) == archived_sha
+    ]
+    assert canonical, "the old system's ModelArtifact evidence must survive"
+    original_result = _strip_result_migration_fields(context.task_id)
+    stored_result = api.shared_task_artifacts().read_json(context.task_id, "result.json", default={})
+    # Precondition: the new archive really had written those fields, and the
+    # simulated old result no longer has them.
+    assert "model_origin_evidence" in original_result
+    assert "model_origin_evidence" not in stored_result
+    assert not stored_result.get("version_id")
+    assert stored_result["best_model_ref"] == best["ref"]
+    assert stored_result["last_model_ref"] == last["ref"]
+    assert stored_result["verified_models"]
+    # The version's own archive rows are reordered so a repair that trusts the
+    # first version row (or the version's own SHA claim) would pick last.pt.
+    reordered = [last, best]
     _repository(context.project_id).patch_version(
         context.algorithm_id, str(version["id"]),
         {"model_origin": "external_import", "model_origin_evidence": None,
-         "model_sha256": "", "model_size_bytes": 0},
+         "model_sha256": "", "model_size_bytes": 0, "verified_models": reordered},
         now="2026-12-08T00:00:00+00:00",
     )
     stored = _algorithm(context.project_id, context.algorithm_id)["versions"][0]
     assert stored["model_origin"] == "external_import"
     assert not stored.get("model_origin_evidence")
-    assert stored["verified_models"] and stored["snapshot_id"] == context.snapshot_id
+    assert not stored.get("model_sha256")
+    assert stored["verified_models"][0]["ref"] == last["ref"]
+    assert stored["snapshot_id"] == context.snapshot_id
 
     audit = client.get(
         f"/api/v63/projects/{context.project_id}/algorithms/{context.algorithm_id}/model-origin-audit"
@@ -728,8 +775,11 @@ def test_historical_origin_repair_uses_the_real_archived_artifact(client, monkey
     assert audit.status_code == 200, audit.text
     item = next(row for row in audit.json()["items"] if row["version_id"] == str(version["id"]))
     assert item["classification"] == "repairable"
-    # The repaired digest must be the selected original, not another archived output.
+    # The repaired identity comes from the formal training result and the
+    # selected original artifact, not from the version's first declared row.
     assert item["evidence"]["task"]["artifact_sha256"] == archived_sha
+    assert item["evidence"]["task"]["artifact_sha256"] != last["sha256"]
+    assert item["evidence"]["task"].get("artifact_ref") == best["ref"]
 
     _PublishClient.reset()
     assert _PublishClient.versions == []
@@ -746,6 +796,7 @@ def test_historical_origin_repair_uses_the_real_archived_artifact(client, monkey
     assert fixed["model_origin_evidence"]["artifact_size_bytes"] == archived_best.stat().st_size
     assert fixed["model_origin_evidence"]["task_id"] == context.task_id
     assert fixed["model_origin_evidence"]["snapshot_id"] == context.snapshot_id
+    assert fixed["model_origin_evidence"]["source"] == "formal_training_archive"
 
     # Repeated repair is idempotent and never rewrites the repaired evidence.
     before = json.dumps(fixed, ensure_ascii=False, sort_keys=True)
@@ -773,6 +824,68 @@ def test_historical_origin_repair_uses_the_real_archived_artifact(client, monkey
     job = response.json()["job"]
     assert job["source_trace"]["sha256"] == archived_sha
     assert Path(str(job["source_path"])).read_bytes() == archived_best.read_bytes()
+    _restore_result(context.task_id, original_result)
+
+
+def _polluted_legacy_context(client) -> SimpleNamespace:
+    context = _new_local_archive(client)
+    best, last = _selected_archive_rows(context.version)
+    _strip_result_migration_fields(context.task_id)
+    _repository(context.project_id).patch_version(
+        context.algorithm_id, str(context.version["id"]),
+        {"model_origin": "external_import", "model_origin_evidence": None,
+         "model_sha256": "", "model_size_bytes": 0},
+        now="2026-12-08T00:00:00+00:00",
+    )
+    return context
+
+
+def _audit_item(client, context) -> dict:
+    audit = client.get(
+        f"/api/v63/projects/{context.project_id}/algorithms/{context.algorithm_id}/model-origin-audit"
+    )
+    assert audit.status_code == 200, audit.text
+    return next(row for row in audit.json()["items"] if row["version_id"] == str(context.version["id"]))
+
+
+def test_legacy_repair_refuses_when_the_formal_result_has_no_archive_rows(client, task_runtime):
+    context = _polluted_legacy_context(client)
+    artifacts = api.shared_task_artifacts()
+    result = artifacts.read_json(context.task_id, "result.json", default={})
+    without_models = {key: value for key, value in result.items() if key != "verified_models"}
+    artifacts.atomic_write_json(context.task_id, "result.json", without_models)
+    try:
+        item = _audit_item(client, context)
+        assert item["classification"] == "insufficient"
+        repaired = _repair(client, context)
+        assert repaired["repaired_count"] == 0
+        assert _algorithm(context.project_id, context.algorithm_id)["versions"][0]["model_origin"] \
+            == "external_import"
+    finally:
+        artifacts.atomic_write_json(context.task_id, "result.json", result)
+
+
+def test_legacy_repair_refuses_when_the_formal_result_conflicts_with_the_selected_artifact(
+    client, task_runtime,
+):
+    context = _polluted_legacy_context(client)
+    artifacts = api.shared_task_artifacts()
+    result = artifacts.read_json(context.task_id, "result.json", default={})
+    best_ref = result["best_model_ref"]
+    tampered = json.loads(json.dumps(result))
+    for row in tampered["verified_models"]:
+        if row["ref"] == best_ref:
+            row["sha256"] = "f" * 64
+    artifacts.atomic_write_json(context.task_id, "result.json", tampered)
+    try:
+        item = _audit_item(client, context)
+        assert item["classification"] == "conflict"
+        repaired = _repair(client, context)
+        assert repaired["repaired_count"] == 0
+        assert _algorithm(context.project_id, context.algorithm_id)["versions"][0]["model_origin"] \
+            == "external_import"
+    finally:
+        artifacts.atomic_write_json(context.task_id, "result.json", result)
 
 
 # ---------------------------------------------------------------------------
@@ -863,7 +976,7 @@ def test_unknown_origin_cannot_claim_trusted_local_source(client, task_runtime):
     assert "MODEL_SOURCE_EVIDENCE_MISSING" in str(response.json()["detail"])
 
 
-def test_legacy_row_without_origin_fields_stays_consistent_between_catalog_and_create(client, task_runtime):
+def _legacy_row_fixture(client, *, with_formal_binding: bool) -> SimpleNamespace:
     project = client.post("/api/projects", json={"name": f"negative-legacy-{uuid.uuid4().hex[:8]}"}).json()
     project_id = project["id"]
     algorithm = _new_algorithm(client, project_id)
@@ -871,27 +984,75 @@ def test_legacy_row_without_origin_fields_stays_consistent_between_catalog_and_c
     project_dir = _project_dir(project_id)
     model = project_dir / "legacy-best.pt"
     model.write_bytes(b"historical-legacy-local-model")
-    _repository(project_id).attach_version(algorithm_id, {
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    version = {
         "id": "legacy-v1", "version_name": "legacy-v1", "version_no": "legacy-v1",
         "stored_path": str(model), "model_name": model.name,
-    }, make_current=True)
+    }
+    if with_formal_binding:
+        # The old system still recorded its formal archive facts, only without
+        # the newer origin fields or archive digest.
+        version.update({
+            "task_id": "legacy-task", "job_id": "legacy-task",
+            "snapshot_id": "legacy-snapshot", "artifact_verified": True,
+            "training_status": "SUCCEEDED",
+            "training_lineage": {"task_id": "legacy-task", "snapshot_id": "legacy-snapshot"},
+            "verified_models": [{
+                "ref": "outputs/00_best.pt", "sha256": digest, "size_bytes": model.stat().st_size,
+            }],
+        })
+    _repository(project_id).attach_version(algorithm_id, version, make_current=True)
+    return SimpleNamespace(
+        project_id=project_id, algorithm_id=algorithm_id, model=model,
+        version=_algorithm(project_id, algorithm_id)["versions"][0],
+    )
 
-    listed = client.get(f"/api/v39/projects/{project_id}/deploy/source-models")
+
+def _legacy_conversion_request(context, request_id: str) -> dict:
+    return {
+        "source_id": f"version::{context.algorithm_id}::{context.version['id']}",
+        "target": "onnx", "resource_id": "builtin_ultralytics",
+        "params": {"opset": 12}, "request_id": request_id,
+    }
+
+
+def test_legal_legacy_archive_row_stays_convertible_in_catalog_and_create(client, task_runtime):
+    """A pre-migration row with intact formal archive facts keeps the compatibility path."""
+    context = _legacy_row_fixture(client, with_formal_binding=True)
+    listed = client.get(f"/api/v39/projects/{context.project_id}/deploy/source-models")
     assert listed.status_code == 200, listed.text
     item = next(row for row in listed.json()["items"]
-                if row["id"] == f"version::{algorithm_id}::legacy-v1")
+                if row["id"] == f"version::{context.algorithm_id}::legacy-v1")
     assert item["model_source_label"] == "来源待核实"
-    response = client.post(f"/api/v39/projects/{project_id}/deploy/jobs", json={
-        "source_id": f"version::{algorithm_id}::legacy-v1", "target": "onnx",
-        "resource_id": "builtin_ultralytics", "params": {"opset": 12},
-        "request_id": f"negative-legacy-{uuid.uuid4().hex[:8]}",
-    })
+    response = client.post(
+        f"/api/v39/projects/{context.project_id}/deploy/jobs",
+        json=_legacy_conversion_request(context, f"legacy-qualified-{uuid.uuid4().hex[:8]}"),
+    )
     assert response.status_code == 200, response.text
     job = response.json()["job"]
-    assert hashlib.sha256(Path(str(job["source_path"])).read_bytes()).hexdigest() == \
-        hashlib.sha256(model.read_bytes()).hexdigest()
-    # The legacy compatibility path never becomes a verified local provenance.
-    assert _algorithm(project_id, algorithm_id)["versions"][0].get("model_origin_evidence") in (None, {})
+    assert Path(str(job["source_path"])).read_bytes() == context.model.read_bytes()
+    # The compatibility path never becomes a verified local provenance.
+    assert _algorithm(context.project_id, context.algorithm_id)["versions"][0] \
+        .get("model_origin_evidence") in (None, {})
+
+
+def test_file_only_row_cannot_buy_the_legacy_compatibility_branch(client, task_runtime):
+    """A file without formal archive facts is blocked identically in catalog and create."""
+    context = _legacy_row_fixture(client, with_formal_binding=False)
+    listed = client.get(f"/api/v39/projects/{context.project_id}/deploy/source-models")
+    assert listed.status_code == 200, listed.text
+    blocked = next(row for row in listed.json()["blocked"]
+                   if row["id"] == f"version::{context.algorithm_id}::legacy-v1")
+    assert blocked["blocked_code"] == "MODEL_SOURCE_EVIDENCE_MISSING"
+    response = client.post(
+        f"/api/v39/projects/{context.project_id}/deploy/jobs",
+        json=_legacy_conversion_request(context, f"legacy-unproven-{uuid.uuid4().hex[:8]}"),
+    )
+    assert response.status_code == 409, response.text
+    assert "MODEL_SOURCE_EVIDENCE_MISSING" in str(response.json()["detail"])
+    # No conversion job may be created for an unproven source.
+    jobs_root = api.deploy_root(context.project_id) / "jobs"
+    assert not jobs_root.exists() or not any(jobs_root.iterdir())
 
 
 def _polluted_version(context) -> None:

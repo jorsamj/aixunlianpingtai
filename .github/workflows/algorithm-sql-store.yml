@@ -26,6 +26,8 @@ on:
       - tests/api/test_formal_business_combined_regression.py
       - tests/api/test_model_origin_audit_api.py
       - tests/api/test_conversion_pretrained_source_api.py
+      - tests/unit/test_conversion_pretrained_source.py
+      - tests/unit/test_advanced_label_metadata.py
       - tests/unit/test_model_provenance.py
       - tests/unit/test_model_provenance_sync.py
       - tests/unit/test_model_asset_views.py
@@ -229,6 +231,7 @@ jobs:
           tests/api/test_formal_business_combined_regression.py
           tests/api/test_model_origin_audit_api.py
           tests/api/test_conversion_pretrained_source_api.py
+          tests/unit/test_conversion_pretrained_source.py
       - name: Install frontend dependencies
         run: npm ci
       - name: Real Chrome algorithm version lineage

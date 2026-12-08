@@ -170,13 +170,23 @@ def test_repair_cas_uses_only_persisted_version_fields(tmp_path, monkeypatch):
     class Artifacts:
         def read_json(self, task_id, ref, default=None):
             if ref == "result.json":
-                return {"version_id": "v1", "snapshot_id": "s1", "training_lineage": {"task_id": "t1", "snapshot_id": "s1"}}
+                # Pre-migration durable result: no model_origin_evidence/version_id,
+                # but the formal archive rows and the selected refs remain.
+                return {
+                    "snapshot_id": "s1", "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+                    "best_model_ref": "outputs/00_best.pt", "last_model_ref": "outputs/01_last.pt",
+                    "verified_models": [
+                        {"ref": "outputs/00_best.pt", "sha256": "c" * 64, "size_bytes": 55},
+                        {"ref": "outputs/01_last.pt", "sha256": "d" * 64, "size_bytes": 66},
+                    ],
+                }
             return {"algorithm_asset_id": "alg"}
     version = {
         "id": "v1", "model_origin": "external_import", "job_id": "t1",
-        "task_id": "t1", "snapshot_id": "s1",
+        "task_id": "t1", "snapshot_id": "s1", "artifact_verified": True,
+        "stored_path": str(tmp_path / "best.pt"),
         "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
-        "verified_models": [{"sha256": "c" * 64, "size_bytes": 55}],
+        "verified_models": [{"ref": "outputs/00_best.pt", "sha256": "c" * 64, "size_bytes": 55}],
     }
     repo = _Repo([version])
     repair_model_origins(
@@ -186,6 +196,120 @@ def test_repair_cas_uses_only_persisted_version_fields(tmp_path, monkeypatch):
     assert "training_job_id" not in repo.expected
     assert repo.expected["job_id"] == "t1"
     assert repo.expected["task_id"] == "t1"
+
+
+def test_legacy_repair_uses_result_artifact_identity_not_the_version_claim(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import platform_core.model_artifacts as artifacts_owner
+    monkeypatch.setattr(artifacts_owner, "model_delivery_version_fence", lambda *args, **kwargs: nullcontext())
+    best_bytes = b"selected-best-archive"
+    best = __import__("hashlib").sha256(best_bytes).hexdigest()
+    last = "1" * 64
+    class Artifacts:
+        def read_json(self, task_id, ref, default=None):
+            if ref == "result.json":
+                return {
+                    "snapshot_id": "s1", "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+                    "best_model_ref": "outputs/00_best.pt", "last_model_ref": "outputs/01_last.pt",
+                    "verified_models": [
+                        {"ref": "outputs/00_best.pt", "sha256": best, "size_bytes": len(best_bytes)},
+                        {"ref": "outputs/01_last.pt", "sha256": last, "size_bytes": 66},
+                    ],
+                }
+            return {"algorithm_asset_id": "alg"}
+    model = tmp_path / "best.pt"
+    model.write_bytes(best_bytes)
+    # The version row lists last.pt first and declares its digest: a repair that
+    # trusted the version would bind the wrong artifact.
+    version = {
+        "id": "v1", "model_origin": "external_import", "job_id": "t1", "task_id": "t1",
+        "snapshot_id": "s1", "artifact_verified": True, "stored_path": str(model),
+        "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+        "verified_models": [
+            {"ref": "outputs/01_last.pt", "sha256": last, "size_bytes": 66},
+            {"ref": "outputs/00_best.pt", "sha256": best, "size_bytes": len(best_bytes)},
+        ],
+    }
+    repo = _Repo([version])
+    repair_model_origins(
+        repository=repo, task_repository=_Tasks(_task()), artifacts=Artifacts(),
+        data_dir=tmp_path, project_id="p", algorithm_id="alg",
+    )
+    assert repo.patches[0][1]["model_origin_evidence"]["artifact_sha256"] == best
+    assert repo.patches[0][1]["model_origin_evidence"]["artifact_size_bytes"] == len(best_bytes)
+
+
+def test_legacy_repair_refuses_without_a_formal_result_row(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import platform_core.model_artifacts as artifacts_owner
+    monkeypatch.setattr(artifacts_owner, "model_delivery_version_fence", lambda *args, **kwargs: nullcontext())
+    class Artifacts:
+        def read_json(self, task_id, ref, default=None):
+            if ref == "result.json":
+                return {"snapshot_id": "s1", "training_lineage": {"task_id": "t1", "snapshot_id": "s1"}}
+            return {"algorithm_asset_id": "alg"}
+    version = {
+        "id": "v1", "model_origin": "external_import", "job_id": "t1", "task_id": "t1",
+        "snapshot_id": "s1", "artifact_verified": True, "stored_path": str(tmp_path / "best.pt"),
+        "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+        "verified_models": [{"ref": "outputs/00_best.pt", "sha256": "c" * 64, "size_bytes": 55}],
+    }
+    repo = _Repo([version])
+    result = repair_model_origins(
+        repository=repo, task_repository=_Tasks(_task()), artifacts=Artifacts(),
+        data_dir=tmp_path, project_id="p", algorithm_id="alg",
+    )
+    assert result["repaired_count"] == 0
+    assert repo.patches == []
+
+
+def test_legacy_repair_refuses_when_the_result_conflicts_with_the_version_digest(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import platform_core.model_artifacts as artifacts_owner
+    monkeypatch.setattr(artifacts_owner, "model_delivery_version_fence", lambda *args, **kwargs: nullcontext())
+    class Artifacts:
+        def read_json(self, task_id, ref, default=None):
+            if ref == "result.json":
+                return {
+                    "snapshot_id": "s1", "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+                    "best_model_ref": "outputs/00_best.pt",
+                    "verified_models": [{"ref": "outputs/00_best.pt", "sha256": "b" * 64, "size_bytes": 55}],
+                }
+            return {"algorithm_asset_id": "alg"}
+    version = {
+        "id": "v1", "model_origin": "external_import", "job_id": "t1", "task_id": "t1",
+        "snapshot_id": "s1", "artifact_verified": True, "stored_path": str(tmp_path / "best.pt"),
+        "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+        "verified_models": [{"ref": "outputs/00_best.pt", "sha256": "c" * 64, "size_bytes": 55}],
+    }
+    repo = _Repo([version])
+    result = repair_model_origins(
+        repository=repo, task_repository=_Tasks(_task()), artifacts=Artifacts(),
+        data_dir=tmp_path, project_id="p", algorithm_id="alg",
+    )
+    assert result["repaired_count"] == 0
+    assert repo.patches == []
+
+
+def test_legacy_compatibility_requires_formal_archive_binding():
+    from platform_core.model_provenance import has_formal_archive_binding
+    from platform_core.conversion_management_service import ConversionManagementService
+
+    bound = {
+        "stored_path": "/tmp/best.pt", "artifact_verified": True,
+        "task_id": "t1", "snapshot_id": "s1",
+        "training_lineage": {"task_id": "t1", "snapshot_id": "s1"},
+        "verified_models": [{"ref": "outputs/00_best.pt", "sha256": "c" * 64, "size_bytes": 55}],
+    }
+    assert has_formal_archive_binding(bound) is True
+    service = object.__new__(ConversionManagementService)
+    assert service._legacy_local_qualification(bound)["blocked_code"] == ""
+
+    for missing in ("verified_models", "artifact_verified", "snapshot_id", "training_lineage"):
+        broken = {key: value for key, value in bound.items() if key != missing}
+        assert has_formal_archive_binding(broken) is False
+        assert service._legacy_local_qualification(broken)["blocked_code"] == "MODEL_SOURCE_EVIDENCE_MISSING"
+    assert has_formal_archive_binding({"stored_path": "/tmp/only-file.pt"}) is False
 
 def test_real_sqlite_repository_cas_can_use_job_id_without_training_job_id(tmp_path):
     from platform_core.algorithms import save_algorithms

@@ -12,9 +12,59 @@ from .model_provenance import (
     LOCAL_TRAINING,
     UNKNOWN,
     archive_row_for_source,
+    has_formal_archive_binding,
     is_external_version,
     selected_source_path,
 )
+
+
+def _formal_result_artifact(
+    version: Mapping[str, Any], result: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Identity of the selected original artifact as the *formal training result* states it.
+
+    A pre-migration version's own digest is only a claim. The durable task result
+    carries ``verified_models`` plus ``best_model_ref``/``last_model_ref`` and is
+    the independent evidence a repair may rely on.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    for row in result.get("verified_models") or []:
+        if not isinstance(row, Mapping):
+            continue
+        ref = str(row.get("ref") or "").strip()
+        sha = str(row.get("sha256") or "").strip().lower()
+        try:
+            size = int(row.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if ref and len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
+            rows[ref] = {"ref": ref, "sha256": sha, "size_bytes": size}
+    if not rows:
+        return {"status": "insufficient", "reason": "legacy_result_archive_missing"}
+    selected = selected_source_path(version)
+    preferred: list[str] = []
+    selected_row = archive_row_for_source(version, selected)
+    if isinstance(selected_row, Mapping):
+        ref = str(selected_row.get("ref") or "").strip()
+        if ref in rows:
+            preferred.append(ref)
+    for key in ("best_model_ref", "last_model_ref"):
+        ref = str(result.get(key) or "").strip()
+        if ref and ref in rows and ref not in preferred:
+            preferred.append(ref)
+    if not preferred and selected:
+        from pathlib import Path
+
+        wanted = Path(selected).name.lower()
+        for ref in rows:
+            name = Path(ref).name.lower()
+            stripped = name.split("_", 1)[1] if "_" in name else ""
+            if name == wanted or (stripped and stripped == wanted):
+                preferred.append(ref)
+                break
+    if not preferred:
+        return {"status": "conflict", "reason": "legacy_result_artifact_ambiguous"}
+    return {"status": "verified", **rows[preferred[0]]}
 
 
 def _archived_artifact_identity(version: Mapping[str, Any]) -> tuple[str, int]:
@@ -109,12 +159,22 @@ def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: st
                 or str(lineage.get("task_id") or "") != job_id
                 or str(lineage.get("snapshot_id") or "") != str(version.get("snapshot_id") or "")):
             return {"status": "insufficient", "reason": "formal_archive_evidence_missing", "task_id": job_id}
-        legacy_sha, legacy_size = _archived_artifact_identity(version)
-        if not legacy_sha:
-            return {"status": "insufficient", "reason": "legacy_archive_artifact_missing", "task_id": job_id}
+        if not has_formal_archive_binding(version):
+            return {"status": "insufficient", "reason": "legacy_formal_archive_binding_missing", "task_id": job_id}
+        # Prove the selected original artifact from the independent formal
+        # training result, then reject a version whose own digest disagrees.
+        formal = _formal_result_artifact(version, result)
+        if formal["status"] != "verified":
+            return {"status": formal["status"], "reason": formal["reason"], "task_id": job_id}
+        declared_sha, declared_size = _archived_artifact_identity(version)
+        if declared_sha and (
+            declared_sha != formal["sha256"] or declared_size != formal["size_bytes"]
+        ):
+            return {"status": "conflict", "reason": "legacy_archive_artifact_conflict", "task_id": job_id}
         evidence = {
             "task_id": job_id, "snapshot_id": str(version.get("snapshot_id") or ""),
-            "artifact_sha256": legacy_sha, "artifact_size_bytes": legacy_size,
+            "artifact_sha256": formal["sha256"], "artifact_size_bytes": formal["size_bytes"],
+            "artifact_ref": formal["ref"],
             "source": "legacy_formal_training_archive",
         }
     if str(evidence.get("task_id") or "") != job_id:
@@ -151,6 +211,8 @@ def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: st
         "task_id": job_id, "result_version_id": result_version,
         "snapshot_id": result_snapshot, "artifact_sha256": artifact_sha,
         "artifact_size_bytes": artifact_size, "file_state": file_state,
+        # Legacy recovery names the archived output the identity was proven from.
+        "artifact_ref": str(evidence.get("artifact_ref") or ""),
     }
 
 

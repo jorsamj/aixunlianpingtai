@@ -301,7 +301,14 @@ def test_version_resolve_reads_only_selected_sql_algorithm_not_project_history(t
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(), expected_revision=0)
     source = tmp_path / 'model.pt'; source.write_bytes(b'isolated model')
     version = {'id':'v2','version_name':'second','stored_path':str(source),
-               'model_name':'model.pt','report':{'framework':'ultralytics'}}
+               'model_name':'model.pt','report':{'framework':'ultralytics'},
+               # A trained version carries its formal archive binding.
+               'task_id':'train-v2','job_id':'train-v2','training_job_id':'train-v2',
+               'snapshot_id':'snapshot-v2','artifact_verified':True,
+               'training_lineage':{'task_id':'train-v2','snapshot_id':'snapshot-v2'},
+               'verified_models':[{'ref':'outputs/00_model.pt',
+                   'sha256':__import__('hashlib').sha256(source.read_bytes()).hexdigest(),
+                   'size_bytes':source.stat().st_size}]}
     calls = []
     def one(self, algorithm_id):
         calls.append(algorithm_id)

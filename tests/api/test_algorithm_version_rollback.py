@@ -23,6 +23,9 @@ def _version(project_id: str, algorithm_id: str, version_id: str, finished_at: s
     folder.mkdir(parents=True, exist_ok=True)
     model = folder / f"{version_id}.pt"
     model.write_bytes(version_id.encode("utf-8"))
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    task_id = f"train-{algorithm_id}-{version_id}"
+    snapshot_id = f"snapshot-{algorithm_id}-{version_id}"
     return {
         "id": version_id,
         "version_name": version_id.upper(),
@@ -35,6 +38,18 @@ def _version(project_id: str, algorithm_id: str, version_id: str, finished_at: s
         "training_status": "SUCCEEDED",
         "trainable": True,
         "framework": "ultralytics",
+        # A trained version always came from a formal archive; keep the durable
+        # archive binding so the conversion source stays qualified.
+        "task_id": task_id,
+        "job_id": task_id,
+        "training_job_id": task_id,
+        "snapshot_id": snapshot_id,
+        "training_lineage": {"task_id": task_id, "snapshot_id": snapshot_id},
+        "verified_models": [{
+            "ref": f"outputs/00_{model.name}",
+            "sha256": digest,
+            "size_bytes": model.stat().st_size,
+        }],
     }
 
 

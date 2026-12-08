@@ -467,6 +467,34 @@ class ConversionManagementService:
         return "", 0, "", "missing"
 
     @classmethod
+    def _legacy_local_qualification(cls, version: Mapping[str, Any]) -> Dict[str, str]:
+        """Qualify a pre-migration local row that has no archive digest.
+
+        Missing ``model_origin`` alone must never buy the compatibility branch: a
+        bare file path cannot prove that the file is a formal training archive
+        output. The version must still bind a successful archive task, its frozen
+        snapshot, the agreed lineage and an archived output row for the selected
+        file. External PT qualification is owned by a different branch.
+        """
+        from .model_provenance import (
+            archive_row_for_source, has_formal_archive_binding, selected_source_path,
+        )
+
+        if not has_formal_archive_binding(version):
+            return cls._blocked_source(
+                "MODEL_SOURCE_EVIDENCE_MISSING",
+                "该版本只有模型文件，正式训练归档来源无法证明，不能进入兼容转换",
+                "请从正式训练归档选择有效本地版本，或先恢复该版本的正式产物身份。",
+            )
+        if archive_row_for_source(version, selected_source_path(version)) is None:
+            return cls._blocked_source(
+                "MODEL_SOURCE_EVIDENCE_CONFLICT",
+                "该版本记录的训练归档产物与所选模型文件无法对应，不能进入兼容转换",
+                "请重新核对该版本的正式训练归档产物，修复来源证据后再重试转换。",
+            )
+        return cls._blocked_source("", "", "")
+
+    @classmethod
     def _resolve_version_source(
         cls, version: Mapping[str, Any], *, verify_sha: bool = False,
     ) -> Dict[str, Any]:
@@ -478,6 +506,7 @@ class ConversionManagementService:
         preflight and the formal create share the same SHA256 contract.
         """
         external = cls._is_external_version(version)
+        legacy_qualification = False
         if external:
             from .version_retirement_preflight import external_pretrained_qualification
 
@@ -510,9 +539,12 @@ class ConversionManagementService:
                         "本地模型缺少正式训练归档的产物 SHA256/大小，不能进入可验证转换",
                         "请从正式训练归档选择有效本地版本，或先恢复该版本的正式产物身份。",
                     )
-                # Pre-existing legacy rows without the newer origin fields keep
-                # the historical local file path; they are never marked verified.
-                expected_sha, expected_size, identity_source = "", 0, "legacy_unversioned"
+                # Pre-existing legacy rows without the newer origin fields may
+                # only keep the historical local file path while their formal
+                # archive binding is still provable; the qualification runs after
+                # the file checks so path problems keep their own error code.
+                legacy_qualification = True
+                expected_sha, expected_size, identity_source = "", 0, "legacy_formal_archive"
             if source_origin(version) == "external_import":
                 return cls._blocked_source(
                     "MODEL_SOURCE_CONFLICT",
@@ -572,6 +604,10 @@ class ConversionManagementService:
                 f"不支持的转换源格式：{path.suffix or '无后缀'}",
                 "请选择受支持的 PT/ONNX/Paddle/引擎/BModel/OM 文件。",
             )
+        if legacy_qualification:
+            legacy = cls._legacy_local_qualification(version)
+            if legacy["blocked_code"]:
+                return legacy
         if external:
             if int(info.st_size) != expected_size:
                 return cls._blocked_source(
@@ -1461,7 +1497,7 @@ class ConversionManagementService:
                         status_code=409,
                         detail="EXTERNAL_PT_SHA256_CHANGED：转换源 SHA256 与安全校验记录不一致；请重新下载并校验该权重后重试。",
                     )
-            elif isinstance(resolved_version, Mapping):
+            elif isinstance(resolved_version, Mapping) and resolved_version:
                 expected_sha, expected_size, _, identity_conflict = self._local_archive_identity(resolved_version)
                 if identity_conflict == "conflict":
                     raise HTTPException(status_code=409, detail="MODEL_SOURCE_EVIDENCE_CONFLICT：该版本记录的产物摘要与正式训练归档选中的原始产物不一致，不能制作可验证转换源。")
@@ -1472,6 +1508,16 @@ class ConversionManagementService:
                         raise HTTPException(status_code=409, detail="MODEL_LOCAL_SHA256_CHANGED：本地训练模型 SHA256 与正式训练归档不一致；请重新核验并归档该版本产物后重试。")
                 elif str(resolved_version.get("model_origin") or "").strip() or resolved_version.get("model_origin_evidence"):
                     raise HTTPException(status_code=409, detail="MODEL_SOURCE_EVIDENCE_MISSING：本地训练模型缺少正式归档产物 SHA/大小，不能制作可验证转换源。")
+                else:
+                    # Same qualification as the catalog/preflight: a bare file
+                    # path never enters the legacy compatibility branch.
+                    legacy = self._legacy_local_qualification(resolved_version)
+                    if legacy["blocked_code"]:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=(f"{legacy['blocked_code']}：{legacy['blocked_message']}；"
+                                    f"{legacy['blocked_action']}"),
+                        )
         except HTTPException:
             if not (jd/"job.json").exists():
                 shutil.rmtree(jd, ignore_errors=True)

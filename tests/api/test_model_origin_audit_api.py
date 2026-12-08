@@ -23,9 +23,16 @@ def test_model_origin_audit_repairs_real_repository_version(client, seeded_proje
     repository.create(task)
     artifacts = platform.shared_task_artifacts()
     artifacts.atomic_write_json(task_id, "payload.json", {"algorithm_asset_id": algorithm_id})
+    # Pre-migration durable result: the formal archive rows and the selected ref
+    # stay, but there is no model_origin_evidence/version_id yet.
     artifacts.atomic_write_json(task_id, "result.json", {
-        "version_id": version_id, "snapshot_id": "audit-snapshot",
+        "snapshot_id": "audit-snapshot",
         "training_lineage": {"task_id": task_id, "snapshot_id": "audit-snapshot"},
+        "best_model_ref": "outputs/00_audit-best.pt",
+        "verified_models": [{
+            "ref": "outputs/00_audit-best.pt",
+            "sha256": digest, "size_bytes": model.stat().st_size,
+        }],
     })
     save_algorithms(platform.algorithms_file(project_id), [{
         "id": algorithm_id, "name": "Audit Algorithm", "current_version_id": version_id,
@@ -36,6 +43,10 @@ def test_model_origin_audit_repairs_real_repository_version(client, seeded_proje
             "model_origin": "external_import", "stored_path": str(model),
             "model_sha256": digest, "model_size_bytes": model.stat().st_size,
             "training_status": "SUCCEEDED", "artifact_verified": True,
+            "verified_models": [{
+                "ref": "outputs/00_audit-best.pt",
+                "sha256": digest, "size_bytes": model.stat().st_size,
+            }],
         }],
     }])
     audit = client.get(f"/api/v63/projects/{project_id}/algorithms/{algorithm_id}/model-origin-audit")

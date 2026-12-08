@@ -64,15 +64,36 @@ def has_local_training_evidence(version: Mapping[str, Any]) -> bool:
         )
     if _text(version.get("model_origin")).lower() != LOCAL_TRAINING:
         return False
-    job_id = _text(version.get("training_job_id") or version.get("job_id"))
-    snapshot = _text(version.get("snapshot_id"))
-    lineage = version.get("training_lineage")
-    has_lineage = isinstance(lineage, Mapping) and bool(lineage)
-    return bool(
-        job_id and snapshot and has_lineage
-        and version.get("artifact_verified") is True
-        and _text(version.get("stored_path"))
+    return has_formal_archive_binding(version)
+
+
+def has_formal_archive_binding(version: Mapping[str, Any]) -> bool:
+    """A pre-migration local row must still prove it came from a formal training archive.
+
+    Legacy rows have no archive digest, so the compatibility path may only accept
+    a version whose producing task, frozen snapshot and archived outputs are all
+    recorded and agree with its lineage. A bare file path, an origin label or a
+    filename is not evidence and must never enter the compatibility branch.
+    """
+    task_id = _text(
+        version.get("training_job_id")
+        or version.get("task_id")
+        or version.get("job_id")
     )
+    snapshot_id = _text(version.get("snapshot_id"))
+    lineage = version.get("training_lineage")
+    lineage = lineage if isinstance(lineage, Mapping) else {}
+    rows = [
+        row for row in (version.get("verified_models") or [])
+        if isinstance(row, Mapping) and row.get("verified") is not False
+    ]
+    if not (task_id and snapshot_id and rows and version.get("artifact_verified") is True):
+        return False
+    if _text(lineage.get("task_id")) != task_id:
+        return False
+    if _text(lineage.get("snapshot_id")) != snapshot_id:
+        return False
+    return bool(selected_source_path(version))
 
 
 def is_external_version(version: Mapping[str, Any]) -> bool:
