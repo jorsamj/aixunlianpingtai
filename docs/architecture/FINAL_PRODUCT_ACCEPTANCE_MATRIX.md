@@ -7,9 +7,9 @@
 
 > 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
 
-- **代码 HEAD**：`97befd27c92dcf444140d6e71d979fbe42dae1b2`；远端同名；工作区干净。
+- **代码 HEAD**：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`；远端同名；工作区干净。
 - **VERSION / PR**：`42.24.592`；PR #18 Open Draft；未合并、未部署。
-- **CI**：`97befd27` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败已由 `97befd27` 修复。不得把 `bae8f813` 的失败/成功外推到新 SHA。
+- **CI**：`fa77325d` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败已由 `97befd27` 修复；评测 NameError 由 `fa77325d` 修复。不得把旧 SHA 结果外推到新 SHA。
 - **高级标签配置**：代码 IMPLEMENTED；定向证据 13 后端合同、3 HTTP→PREPARE、5 metadata/eval/conversion、4 Legacy browser、93 frontend；CI_PENDING；生产 A800_PENDING。
 - **canonical code / output_name**：项目 GT/评测语义用 canonical code；PT names/转换标签用 output_name；评测按 model class_id 映射回 canonical GT；转换 source manifest 两者分开。
 - **继承与母模型**：上一版本 output_name 默认继承；继承 class_id/语义顺序锁定；官方 80→3 `different_class_count` 允许三类自由排序；同类别检测头未验证重排仍拒绝。
@@ -25,6 +25,8 @@
 | ADV-04 | 上一版本继承与 output_name 继承 | IMPLEMENTED | `training_label_tasks.py`、inherited preview | HTTP/PREPARE + unit | CI_PENDING | A800_PENDING | 完整版本链现场 |
 | ADV-05 | 官方 80→3 自由排序 / 同类别锁定 | IMPLEMENTED | `training_label_tasks.py`、`app.py` | HTTP→PREPARE 1 + unit | CI_PENDING | A800_PENDING | 真实母模型 |
 | ADV-06 | 默认不自动提交高级配置 | IMPLEMENTED | `static/app.js`、`training-draft.js` | browser + draft request test | CI_PENDING | PRODUCTION_PENDING | 普通训练回归 CI |
+| EVAL-01 | 独立评测 canonical/output 身份 | IMPLEMENTED | `model_evaluation_service.py`、`model_metadata.py` | `test_evaluation_selection_bridge.py` 54 + real browser 1 | CI_PENDING | PRODUCTION_PENDING | A800 真实评测 |
+| EXT-01 | 新畅联 stale 算法阻止训练 | IMPLEMENTED | `AlgorithmListRuntime`、external platform owner | stale browser repeat 3 | CI_PENDING | 真实新畅联待验 | 真实主数据 |
 
 
 ## 最新候选状态（2026-12-07 · FINAL-HANDOVER）

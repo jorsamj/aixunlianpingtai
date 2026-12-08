@@ -1,7 +1,7 @@
 # 畅联云算法训练平台：产品需求、正式 Owner 与当前状态
 
 > 权威范围：本文件是**完整产品需求与当前状态总览**的正式入口；具体历史专项证据仍以对应专项文档为准。
-> 当前代码基线：`97befd27c92dcf444140d6e71d979fbe42dae1b2`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
+> 当前代码基线：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
 > 状态口径：代码实现、定向测试、GitHub CI、生产/硬件验收分开记录，不互相替代。最新 CI 为 `CI_PENDING`，不表示通过。
 
 ## 1. 系统定位与业务场景
@@ -176,10 +176,10 @@
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`97befd27c92dcf444140d6e71d979fbe42dae1b2`，远端同名，工作区干净。
+- 代码 HEAD：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`，远端同名，工作区干净。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
-- CI：`97befd27` 已触发，当前 `CI_PENDING`（queued/in_progress）；未取得通过结论。
-- 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已在本轮 `97befd27` 修复。
+- CI：`fa77325d` 已触发，当前 `CI_PENDING`（queued）；未取得通过结论。
+- 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
 - 生产：未部署。A800、BM1688、真实新畅联、OSS/NAS、生产数据库未操作。
 - 代码/测试/生产状态必须分列；本文件不把隔离测试当生产验收。
 

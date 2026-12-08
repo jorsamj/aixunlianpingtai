@@ -2,7 +2,7 @@
 
 ## 2026-12-08 · P0-A-ADVANCED-FIX + 文档统一收口
 
-**基线**：`97befd27c92dcf444140d6e71d979fbe42dae1b2`（VERSION `42.24.592`，PR #18 Open Draft）。工作区干净；远端同名。CI 对 `97befd27` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败是 `training-draft-direct-write.test.mjs` 的相邻字段静态断言，已在本轮修复。
+**基线**：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`（VERSION `42.24.592`，PR #18 Open Draft）。工作区干净；远端同名。CI 对 `fa77325d` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败是 `training-draft-direct-write.test.mjs` 的相邻字段静态断言，已在本轮修复。
 
 本轮完成六项高级标签配置补修：
 
@@ -11,7 +11,7 @@
 - `04bc5694`：canonical code 与 output_name 分离；评测 class_id 映射；上一版本 output_name 继承；80→3 母模型自由排序；严格整数 class_id；conversion source manifest 身份。
 - `97befd27`：高级配置默认不自动提交；继承标签/跟随上一版本；跟随母模型；本地/继承顺序兼容性状态；真实浏览器覆盖。
 
-**验证边界**：定向测试 93 frontend、13 后端合同、3 HTTP→PREPARE、5 metadata/eval/conversion、8 recovery HTTP、4 Legacy browser、63 Sophon（2 skipped）、6 browser workspace/advanced。CI 未完成；A800/BM1688/新畅联/OSS/生产数据库未操作，生产未部署。
+**验证边界**：定向测试 93 frontend、13 后端合同、3 HTTP→PREPARE、5 metadata/eval/conversion、8 recovery HTTP、4 Legacy browser、63 Sophon（2 skipped）、6 browser workspace/advanced。独立评测回归修复后 `test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例重复 3 passed。CI 对 `fa77325d` 为 `CI_PENDING`；A800/BM1688/新畅联/OSS/生产数据库未操作，生产未部署。
 
 **正式文档**：完整需求与当前状态以 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md` 为总入口；本文件只维护接续信息；验收状态以 `FINAL_PRODUCT_ACCEPTANCE_MATRIX.md` 为准。新会话顺序：README → PRODUCT_REQUIREMENTS_AND_CURRENT_STATE → 本文件 → 验收矩阵 → 相关专项。
 
