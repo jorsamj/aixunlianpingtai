@@ -35,6 +35,7 @@ from .version_retirement_asset_evidence import (
     classify_object,
 )
 from .version_retirement_store import _delivery_effect_log, _parse_ts
+from .model_provenance import is_external_version
 
 EXECUTION_DISABLED = False
 HTTP_409_PROTECTION_ACTIVE = True
@@ -284,11 +285,7 @@ def _model_available(
     version: Mapping[str, Any], *, file_exists: Callable[[str], bool] = os.path.isfile,
 ) -> tuple[bool, str]:
     """Rollback target must really be usable, not merely marked trainable."""
-    external = (
-        str(version.get("model_origin") or "") == "external_import"
-        or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
-    )
-    if external:
+    if is_external_version(version):
         # Same authoritative evidence contract as conversion and PT training.
         return external_pretrained_qualification(
             version, file_exists=file_exists, verify_digest=True,

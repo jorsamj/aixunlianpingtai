@@ -344,11 +344,8 @@ class ConversionManagementService:
 
     @staticmethod
     def _is_external_version(version: Mapping[str, Any]) -> bool:
-        return bool(
-            version.get("pretrained_eligible")
-            or str(version.get("model_origin") or "") == "external_import"
-            or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
-        )
+        from .model_provenance import is_external_version
+        return is_external_version(version)
 
     @staticmethod
     def _blocked_source(code: str, message: str, action: str) -> Dict[str, str]:
@@ -586,6 +583,14 @@ class ConversionManagementService:
                 resolved = self._resolve_version_source(v, verify_sha=False)
                 is_current = str(v.get("id") or "") == current_version_id
                 identity = f"version::{a.get('id')}::{v.get('id')}"
+                from .model_provenance import source_label, source_origin
+                model_source = source_origin(v)
+                source_facts = {
+                    "model_source": model_source,
+                    "model_source_label": source_label(v),
+                    "publication_status": "已发布" if str(v.get("external_version_id") or "").strip() else "未发布",
+                    "artifact_status": "已验证" if v.get("artifact_verified") is True else "待核验",
+                }
                 if resolved["blocked_code"]:
                     blocked.append({
                         "id": identity, "kind": "algorithm_version",
@@ -596,6 +601,8 @@ class ConversionManagementService:
                         "source_origin": (
                             "changlian_pretrained" if resolved.get("external") else "local_training"
                         ),
+                        "qualification_status": "blocked",
+                        **source_facts,
                         "label": f"{a.get('name')} / {v.get('version_name')}",
                         **resolved,
                     })
@@ -617,6 +624,8 @@ class ConversionManagementService:
                     "version_id": v.get("id"), "version_name": v.get("version_name"),
                     "is_current_version": is_current,
                     "source_origin": "changlian_pretrained" if is_external else "local_training",
+                    "qualification_status": "ready",
+                    **source_facts,
                     "label": (
                         f"{a.get('name')} / {v.get('version_name')}{current_suffix} / "
                         f"{p.name}{' · 新畅联历史PT' if historical_pt else ''}"

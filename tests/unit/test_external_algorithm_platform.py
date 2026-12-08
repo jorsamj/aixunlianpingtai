@@ -3901,6 +3901,7 @@ def test_published_local_model_is_reused_without_downloading(tmp_path):
                 ("local-alg", "local-v5", "9001", "CHANG_LIAN", "p"),
             )
             connection.commit()
+        (tmp_path / "own.pt").write_bytes(payload)
         service = ExternalAlgorithmPlatformService(data_dir=data, secret_store_factory=lambda: MemorySecretStore())
         fake = _FakeModelService(upload_ok=True)
         fake.repository.rows["art-own"] = {

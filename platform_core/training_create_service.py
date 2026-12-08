@@ -433,10 +433,8 @@ def build_training_create_payload(
     chosen = next((row for row in asset_algorithm.get("versions") or []
                    if chosen_id and str(row.get("id") or "") == chosen_id), {})
     external_base = {}
-    if chosen.get("pretrained_ready") is True and (
-        str(chosen.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
-        or str(chosen.get("model_origin") or "").lower() == "external_import"
-    ):
+    from .model_provenance import is_external_version
+    if chosen.get("pretrained_ready") is True and is_external_version(chosen):
         external_base = {
             "external_version_id": str(chosen.get("external_version_id") or ""),
             "external_weight_id": str(chosen.get("pretrained_source_weight_id") or ""),

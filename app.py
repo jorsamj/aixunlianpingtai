@@ -6853,6 +6853,46 @@ def _training_compatibility_request(
     return resolved
 
 
+@app.get("/api/v63/projects/{project_id}/algorithms/{algorithm_id}/model-origin-audit")
+def audit_model_origin_history(
+    project_id: str, algorithm_id: str, limit: int = 50, cursor: str = "",
+):
+    """Read-only audit of versions whose production origin may have been polluted."""
+    get_project(project_id)
+    from platform_core.model_provenance_audit import audit_model_origins
+    try:
+        return audit_model_origins(
+            repository=algorithm_repository(project_id),
+            task_repository=shared_task_repository(),
+            artifacts=shared_task_artifacts(),
+            project_id=project_id, algorithm_id=algorithm_id,
+            limit=limit, cursor=cursor,
+        )
+    except ValueError as error:
+        raise HTTPException(404, detail=str(error)) from error
+
+
+@app.post("/api/v63/projects/{project_id}/algorithms/{algorithm_id}/model-origin-audit/repair")
+def repair_model_origin_history(
+    project_id: str, algorithm_id: str, request: Request,
+    limit: int = 50, cursor: str = "",
+):
+    """Repair only uniquely proven local-training versions through the formal repository."""
+    get_project(project_id)
+    _material_governance_actor(request, project_id)
+    from platform_core.model_provenance_audit import repair_model_origins
+    try:
+        return repair_model_origins(
+            repository=algorithm_repository(project_id),
+            task_repository=shared_task_repository(),
+            artifacts=shared_task_artifacts(),
+            data_dir=DATA_DIR, project_id=project_id, algorithm_id=algorithm_id,
+            limit=limit, cursor=cursor,
+        )
+    except ValueError as error:
+        raise HTTPException(404, detail=str(error)) from error
+
+
 @app.get("/api/v12/projects/{project_id}/algorithms/{algorithm_id}/benchmark-reuse")
 def training_benchmark_reuse(project_id: str, algorithm_id: str):
     get_project(project_id)

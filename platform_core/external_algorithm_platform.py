@@ -2016,6 +2016,12 @@ def sync_external_history(
             }
             try:
                 current = existing.get(external_version_id)
+                if current is None:
+                    published_local = str(published.get(external_version_id) or "")
+                    published_algorithm, _, published_version = published_local.partition("::")
+                    if published_algorithm == algorithm_id and published_version in local_versions:
+                        current = local_versions[published_version]
+                        existing[external_version_id] = current
                 if current:
                     from contextlib import nullcontext
                     from .model_artifacts import model_delivery_version_fence
@@ -2038,6 +2044,7 @@ def sync_external_history(
                             if key not in {
                                 "training_status", "artifact_verified", "training_eligible",
                                 "external_weights", "external_weight_count",
+                                "model_origin",
                             }
                         }
                         if str(current.get("source_type") or "").upper() not in {
@@ -2045,6 +2052,13 @@ def sync_external_history(
                         }:
                             for key in ("source_type", "name", "version_name", "version_no"):
                                 remote_only.pop(key, None)
+                        # External history may update the remote relationship and
+                        # weights, but it must never rewrite a proven local
+                        # training identity into external_import.
+                        from .model_provenance import has_local_training_evidence
+                        if has_local_training_evidence(current):
+                            remote_only["model_origin"] = "local_training"
+                            remote_only.pop("source_type", None)
                         if not weights_failed:
                             merged_weights = _merge_remote_weight_state(
                                 weights, current.get("external_weights") or [],
@@ -2308,9 +2322,8 @@ def resolve_base_from_versions(versions_source: Iterable[Mapping[str, Any]]) -> 
     def base_readiness(row):
         if is_trainable_version(row, "ultralytics"):
             return True, ""
-        origin = str(row.get("model_origin") or "").upper()
-        source = str(row.get("source_type") or "").upper()
-        if origin == "EXTERNAL_IMPORT" or source in {"EXTERNAL_IMPORT", "EXTERNAL"}:
+        from .model_provenance import is_external_version
+        if is_external_version(row):
             weights = [weight for weight in row.get("external_weights") or []
                        if isinstance(weight, Mapping)]
             if len(_visible_pt_weight_ids(weights)) > 1 or row.get("pretrained_source_conflict"):
@@ -4650,10 +4663,8 @@ class ExternalAlgorithmPlatformService:
                 )
             except (TypeError, ValueError):
                 size_bytes = 0
-            row_external = bool(
-                str(row.get("model_origin") or "") == "external_import"
-                or str(row.get("source_type") or "").upper() in {"EXTERNAL", "EXTERNAL_IMPORT"}
-            )
+            from .model_provenance import is_external_version
+            row_external = is_external_version(row)
             return {
                 "version_id": str(row.get("id") or ""),
                 "version_name": str(row.get("version_name") or row.get("version_no") or ""),
@@ -4890,6 +4901,23 @@ class ExternalAlgorithmPlatformService:
                     local_size, local_mtime_ns = int(info.st_size), int(info.st_mtime_ns)
                 except OSError:
                     local_size = local_mtime_ns = 0
+            if not source_path:
+                raise PlatformError(
+                    "EXTERNAL_WEIGHT_LOCAL_ARTIFACT_MISSING", "本地复用产物缺少文件路径",
+                    str(weight_id), "请重新归档该本地模型产物后重试。", 409,
+                )
+            try:
+                source_size = int(Path(source_path).stat().st_size)
+            except OSError as error:
+                raise PlatformError(
+                    "EXTERNAL_WEIGHT_LOCAL_ARTIFACT_MISSING", "本地复用产物文件不存在",
+                    f"{weight_id}:{error}", "请重新归档该本地模型产物后重试。", 409,
+                ) from error
+            if source_size != int(artifact.get("size_bytes") or 0):
+                raise PlatformError(
+                    "EXTERNAL_WEIGHT_LOCAL_ARTIFACT_CHANGED", "本地复用产物大小与正式记录不一致",
+                    str(weight_id), "请重新核验并归档该本地模型产物。", 409,
+                )
             patched = self._patch_weight_record(
                 project_id=project_id, algorithm_id=algorithm_id,
                 version_id=version_id, weight_id=weight_id,
@@ -4911,6 +4939,8 @@ class ExternalAlgorithmPlatformService:
                     "artifact_target": classification["target"],
                     "asset_status": "REUSED_LOCAL_ASSET",
                     "asset_status_reason": "",
+                    "source_origin": "local_training",
+                    "reuse_evidence": "local_publication_mapping_and_model_artifact",
                     "reused_from_algorithm_id": reused["algorithm_id"],
                     "reused_from_version_id": reused["version_id"],
                     "reused_artifact_id": str(artifact.get("artifact_id") or ""),

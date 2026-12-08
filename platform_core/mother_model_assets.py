@@ -1121,11 +1121,8 @@ def public_mother_model_eligibility(
                 continue
             artifact_different = True
 
-        external = bool(
-            version.get("pretrained_eligible")
-            or str(version.get("model_origin") or "") == "external_import"
-            or str(version.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
-        )
+        from .model_provenance import is_external_version
+        external = is_external_version(version)
         if external:
             external_unknown = False
             unknown_weight_id = ""
@@ -1300,12 +1297,8 @@ def backfill_version_artifact_digest(
                         if str(row.get("id") or "") == version_id), None)
         if not isinstance(version, Mapping):
             raise MotherModelDiscoveryError(404, "算法版本不存在")
-        source_type = str(version.get("source_type") or "").upper()
-        external = bool(
-            version.get("pretrained_eligible")
-            or str(version.get("model_origin") or "") == "external_import"
-            or source_type in {"EXTERNAL_IMPORT", "EXTERNAL"}
-        )
+        from .model_provenance import is_external_version
+        external = is_external_version(version)
         if external:
             weights = [dict(weight) for weight in (version.get("external_weights") or [])
                        if isinstance(weight, Mapping)]

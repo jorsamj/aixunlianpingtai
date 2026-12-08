@@ -503,11 +503,8 @@ def _iteration_base(
         }
     # P0-B: a newer external PT that is not ready must block the plain iteration
     # instead of silently training from an older local version.
-    external_rows = [
-        row for row in versions
-        if str(row.get("model_origin") or "") == "external_import"
-        or str(row.get("source_type") or "").upper() in {"EXTERNAL_IMPORT", "EXTERNAL"}
-    ]
+    from .model_provenance import is_external_version
+    external_rows = [row for row in versions if is_external_version(row)]
     if external_rows and not requested:
         from .algorithms import _version_sort_key
 

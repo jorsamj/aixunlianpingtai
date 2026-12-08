@@ -58,6 +58,8 @@ def test_conversion_source_api_reports_blocked_reason_and_real_size(client):
     item = next(row for row in payload["items"] if row["id"] == "version::a1::v1")
     assert item["size_mb"] == round(checkpoint.stat().st_size / (1024 * 1024), 2)
     assert item["source_origin"] == "changlian_pretrained"
+    assert item["model_source_label"] == "新畅联导入"
+    assert item["qualification_status"] == "ready"
     assert payload["blocked"] == []
 
     _save_source_version(project["id"], {
@@ -70,6 +72,8 @@ def test_conversion_source_api_reports_blocked_reason_and_real_size(client):
     assert blocked_payload["items"] == []
     blocked = next(row for row in blocked_payload["blocked"] if row["id"] == "version::a1::v1")
     assert blocked["blocked_code"] == "EXTERNAL_PT_NOT_READY"
+    assert blocked["qualification_status"] == "blocked"
+    assert blocked["model_source_label"] == "新畅联导入"
     assert "下载" in blocked["blocked_action"]
 
     with pytest.raises(HTTPException) as raised:
