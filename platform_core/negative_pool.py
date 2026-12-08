@@ -530,7 +530,9 @@ class NegativePool:
         from .annotation_repository import AnnotationRepository
         with material_annotation_lifecycle_fence(self.materials.project_path):
             annotations = AnnotationRepository(self.materials.project_path)
-            records = annotations.get_many(ids)
+            records = {}
+            for offset in range(0, len(ids), 500):
+                records.update(annotations.get_many(ids[offset:offset + 500]))
             conflicts = [image_id for image_id in ids
                          if self._keeps_current_target(records.get(image_id))]
             if conflicts and not clear_annotations:

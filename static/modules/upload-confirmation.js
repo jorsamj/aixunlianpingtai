@@ -111,9 +111,8 @@ export function installUploadConfirmationRuntime({getState, api, getContainer, p
       if (!sessionId || String(pointer?.sessionId || '') === sessionId) {
         storage?.removeItem?.(confirmationSessionKey(session.projectId));
       }
-      // The legacy upload identity key is only a recovery aid; server receipts
-      // remain the authoritative evidence for the completed batch.
-      storage?.removeItem?.(uploadSessionKey(session.projectId));
+      // Never delete the legacy upload-identity key: another tab's request may
+      // still own it. Server receipts remain the completion evidence.
     } catch { /* unreadable local state must never resurrect a finished banner */ }
     return true;
   }

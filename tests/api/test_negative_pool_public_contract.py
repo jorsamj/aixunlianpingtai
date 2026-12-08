@@ -132,3 +132,15 @@ def test_category_filter_is_or_semantics_without_duplicate_counts_and_uncategori
     assert annotations.get("m0000")["boxes"] == []
     assert repository.get("m0000")["labels"] == []
 
+
+
+def test_large_unannotated_batch_add_stays_bounded_and_transfer_needs_chunks(tmp_path):
+    repository = MaterialRepository(tmp_path)
+    repository.upsert_many([_material(index) for index in range(520)])
+    pool = NegativePool(repository)
+    assert pool.members([f"m{index:04d}" for index in range(520)]) == {"affected": 520}
+    assert pool.query(page_size=1)["total"] == 520
+    # Explicit clearing remains a bounded 200-image confirmation; clients keep
+    # chunking and never ask one request to rewrite thousands of GT records.
+    with pytest.raises(ValueError, match="at most 200"):
+        pool.members([f"m{index:04d}" for index in range(201)], clear_annotations=True)
