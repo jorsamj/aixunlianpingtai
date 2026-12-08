@@ -3925,6 +3925,13 @@ def test_published_local_model_is_reused_without_downloading(tmp_path):
     assert stored["artifact_id"] == "art-own"
     assert stored["asset_status"] == "REUSED_LOCAL_ASSET"
     assert fake.ensure_calls == []
+    (tmp_path / "own.pt").write_bytes(b"X" * len(payload))
+    with pytest.raises(PlatformError) as changed:
+        service.download_weight(
+            project_id="p", algorithm_id=algorithm_id, version_id="v1",
+            weight_id="w-pub", allow_private=True,
+        )
+    assert changed.value.code == "EXTERNAL_WEIGHT_LOCAL_ARTIFACT_CHANGED"
 
 
 def test_remote_identity_change_during_download_is_not_overwritten(tmp_path):

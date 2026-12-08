@@ -59,6 +59,7 @@ def test_conversion_source_api_reports_blocked_reason_and_real_size(client):
     assert item["size_mb"] == round(checkpoint.stat().st_size / (1024 * 1024), 2)
     assert item["source_origin"] == "changlian_pretrained"
     assert item["model_source_label"] == "新畅联导入"
+    assert item["publication_status"] == "未发布"
     assert item["qualification_status"] == "ready"
     assert payload["blocked"] == []
 

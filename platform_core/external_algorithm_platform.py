@@ -2082,7 +2082,35 @@ def sync_external_history(
                     except PlatformError as error:
                         if error.code != "ALGORITHM_VERSION_ID_DUPLICATED":
                             raise
-                        repository.patch_version(algorithm_id, payload["id"], payload, now=synced_at)
+                        live = repository.read_one(algorithm_id) or {}
+                        duplicate = next(
+                            (row for row in live.get("versions") or []
+                             if str(row.get("id") or "") == str(payload["id"])),
+                            None,
+                        )
+                        if isinstance(duplicate, Mapping):
+                            from .model_provenance import has_local_training_evidence
+                            if has_local_training_evidence(duplicate):
+                                protected = {
+                                    "model_origin", "source_type", "training_status",
+                                    "artifact_verified", "training_eligible", "label_schema",
+                                    "label_codes", "training_lineage", "snapshot_id",
+                                }
+                                payload = {key: value for key, value in payload.items()
+                                           if key not in protected}
+                                payload["model_origin"] = "local_training"
+                        from .model_artifacts import model_delivery_version_fence
+                        from contextlib import nullcontext
+                        fence = (
+                            model_delivery_version_fence(
+                                data_dir, project_id, algorithm_id, payload["id"],
+                            )
+                            if data_dir is not None and project_id else nullcontext()
+                        )
+                        with fence:
+                            repository.patch_version(
+                                algorithm_id, payload["id"], payload, now=synced_at,
+                            )
                     existing[external_version_id] = {"id": payload["id"]}
             except PlatformError as error:
                 if error.code not in {"ALGORITHM_VERSION_RETIRED", "RETIREMENT_IN_PROGRESS"}:
@@ -4916,6 +4944,15 @@ class ExternalAlgorithmPlatformService:
             if source_size != int(artifact.get("size_bytes") or 0):
                 raise PlatformError(
                     "EXTERNAL_WEIGHT_LOCAL_ARTIFACT_CHANGED", "本地复用产物大小与正式记录不一致",
+                    str(weight_id), "请重新核验并归档该本地模型产物。", 409,
+                )
+            digest = hashlib.sha256()
+            with Path(source_path).open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != str(artifact.get("sha256") or "").strip().lower():
+                raise PlatformError(
+                    "EXTERNAL_WEIGHT_LOCAL_ARTIFACT_CHANGED", "本地复用产物内容 SHA256 与正式记录不一致",
                     str(weight_id), "请重新核验并归档该本地模型产物。", 409,
                 )
             patched = self._patch_weight_record(

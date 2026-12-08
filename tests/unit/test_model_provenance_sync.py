@@ -14,6 +14,10 @@ def test_external_history_sync_never_overwrites_proven_local_origin(tmp_path):
         "training_job_id": "train_local", "training_status": "SUCCEEDED",
         "snapshot_id": "snapshot-1", "training_lineage": {"task_id": "train_local"},
         "external_version_id": "9001", "stored_path": str(tmp_path / "best.pt"),
+        "model_origin_evidence": {
+            "source": "formal_training_archive", "task_id": "train_local",
+            "snapshot_id": "snapshot-1", "artifact_sha256": "a" * 64,
+        },
         "label_schema": [{"code": "fire", "class_id": 0, "output_name": "Fire"}],
     }
     path = tmp_path / "algorithms.json"
@@ -59,3 +63,12 @@ def test_external_history_sync_never_overwrites_proven_local_origin(tmp_path):
             (algorithm_id, "local-v1", "9001", PROVIDER_CHANGLIAN, "p"),
         )
         connection.commit()
+
+    from platform_core.conversion_management_service import ConversionManagementService
+    source_file = tmp_path / "best.pt"
+    source_file.write_bytes(b"local training artifact")
+    stored["stored_path"] = str(source_file)
+    resolved = object.__new__(ConversionManagementService)._resolve_version_source(stored)
+    assert resolved["blocked_code"] == ""
+    assert resolved["external"] is False
+    assert resolved["path"] == source_file.resolve()

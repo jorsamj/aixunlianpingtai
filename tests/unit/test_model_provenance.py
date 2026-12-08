@@ -2,20 +2,23 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from platform_core.model_provenance import (
-    EXTERNAL_IMPORT, LOCAL_TRAINING, is_external_version, source_origin,
+    EXTERNAL_IMPORT, LOCAL_TRAINING, UNKNOWN, is_external_version, source_origin,
 )
 from platform_core.model_provenance_audit import audit_model_origins, repair_model_origins
 from platform_core.task_runtime import TaskKind, TaskStatus
 
 
 def test_source_origin_requires_local_training_evidence():
-    assert source_origin({"model_origin": "local_training"}) == LOCAL_TRAINING
+    assert source_origin({"model_origin": "local_training"}) == UNKNOWN
+    evidence = {"source": "formal_training_archive", "task_id": "t1",
+                "snapshot_id": "s1", "artifact_sha256": "a" * 64}
+    assert source_origin({"model_origin": "local_training", "model_origin_evidence": evidence}) == LOCAL_TRAINING
     assert source_origin({"model_origin": "external_import"}) == EXTERNAL_IMPORT
     assert source_origin({"source_type": "EXTERNAL_IMPORT"}) == EXTERNAL_IMPORT
     assert source_origin({
         "model_origin": "external_import", "training_job_id": "t1",
         "training_status": "SUCCEEDED", "snapshot_id": "s1",
-    }) == LOCAL_TRAINING
+    }) == EXTERNAL_IMPORT
     assert is_external_version({"pretrained_eligible": True}) is False
     assert is_external_version({
         "pretrained_eligible": True, "pretrained_model_path": "/tmp/a.pt",
@@ -101,6 +104,9 @@ def test_polluted_origin_with_local_training_evidence_is_a_local_conversion_sour
         "training_job_id": "train_local", "training_status": "SUCCEEDED",
         "snapshot_id": "snapshot-1", "training_lineage": {"task_id": "train_local"},
         "stored_path": str(source),
+        "artifact_verified": True,
+        "model_origin_evidence": {"source": "formal_training_archive", "task_id": "train_local",
+                                  "snapshot_id": "snapshot-1", "artifact_sha256": "a" * 64},
     })
     assert resolved["blocked_code"] == ""
     assert resolved["external"] is False

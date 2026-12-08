@@ -6879,7 +6879,7 @@ def repair_model_origin_history(
 ):
     """Repair only uniquely proven local-training versions through the formal repository."""
     get_project(project_id)
-    _material_governance_actor(request, project_id)
+    actor = _material_governance_actor(request, project_id)
     from platform_core.model_provenance_audit import repair_model_origins
     try:
         return repair_model_origins(
@@ -6887,7 +6887,7 @@ def repair_model_origin_history(
             task_repository=shared_task_repository(),
             artifacts=shared_task_artifacts(),
             data_dir=DATA_DIR, project_id=project_id, algorithm_id=algorithm_id,
-            limit=limit, cursor=cursor,
+            limit=limit, cursor=cursor, actor_id=str(actor.get("actor_id") or ""),
         )
     except ValueError as error:
         raise HTTPException(404, detail=str(error)) from error

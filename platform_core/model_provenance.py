@@ -21,18 +21,36 @@ def _text(value: Any) -> str:
 
 
 def has_local_training_evidence(version: Mapping[str, Any]) -> bool:
-    """A local origin needs a formal training archive, not a filename or path."""
-    origin = _text(version.get("model_origin")).lower()
-    if origin == LOCAL_TRAINING:
-        return True
+    """Trusted local evidence, not a filename, path or a bare origin label.
+
+    New archives carry ``model_origin_evidence`` bound to the task, snapshot and
+    artifact digest. Historical versions are accepted only when all formal
+    legacy fields agree; task/snapshot verification remains the audit owner's
+    responsibility before a repair.
+    """
+    evidence = version.get("model_origin_evidence")
+    if isinstance(evidence, Mapping):
+        task_id = _text(evidence.get("task_id"))
+        snapshot_id = _text(evidence.get("snapshot_id"))
+        artifact_sha = _text(evidence.get("artifact_sha256")).lower()
+        return bool(
+            _text(evidence.get("source")) == "formal_training_archive"
+            and task_id
+            and snapshot_id
+            and len(artifact_sha) == 64
+            and all(ch in "0123456789abcdef" for ch in artifact_sha)
+        )
+    if _text(version.get("model_origin")).lower() != LOCAL_TRAINING:
+        return False
     job_id = _text(version.get("training_job_id") or version.get("job_id"))
-    status = _text(version.get("training_status")).upper()
     snapshot = _text(version.get("snapshot_id"))
     lineage = version.get("training_lineage")
     has_lineage = isinstance(lineage, Mapping) and bool(lineage)
-    if job_id and status in _LOCAL_STATUSES and (snapshot or has_lineage):
-        return True
-    return False
+    return bool(
+        job_id and snapshot and has_lineage
+        and version.get("artifact_verified") is True
+        and _text(version.get("stored_path"))
+    )
 
 
 def is_external_version(version: Mapping[str, Any]) -> bool:

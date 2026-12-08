@@ -347,6 +347,36 @@ class ConversionManagementService:
         from .model_provenance import is_external_version
         return is_external_version(version)
 
+    def _publication_facts(self, project_id: str, algorithm_id: str, version: Mapping[str, Any]) -> Dict[str, str]:
+        """Publication state comes from the formal publication repository, not external_version_id."""
+        external_id = str(version.get("external_version_id") or "").strip()
+        if not external_id:
+            return {"publication_status": "未发布", "publication_status_code": "NOT_PUBLISHED"}
+        try:
+            from .external_algorithm_publish import ExternalPublicationRepository
+            repository = ExternalPublicationRepository(Path(self.dependencies.DATA_DIR()), read_only=True)
+            publication = repository.publication(
+                str(project_id), str(algorithm_id), str(version.get("id") or ""),
+            )
+        except Exception:
+            return {"publication_status": "状态待核验", "publication_status_code": "UNKNOWN"}
+        if not publication:
+            from .model_provenance import is_external_version
+            return {
+                "publication_status": "未发布" if is_external_version(version) else "发布状态待核验",
+                "publication_status_code": "NOT_PUBLISHED" if is_external_version(version) else "UNKNOWN",
+            }
+        status = str(publication.get("status") or "PENDING").upper()
+        labels = {
+            "PUBLISHED": "已发布", "PENDING": "发布中", "PUBLISHING": "发布中",
+            "PARTIAL": "部分发布", "FAILED": "发布失败", "UNKNOWN": "状态待核验",
+            "BLOCKED_CONFIG": "发布配置阻断",
+        }
+        return {
+            "publication_status": labels.get(status, "状态待核验"),
+            "publication_status_code": status,
+        }
+
     @staticmethod
     def _blocked_source(code: str, message: str, action: str) -> Dict[str, str]:
         return {"blocked_code": code, "blocked_message": message, "blocked_action": action}
@@ -588,8 +618,8 @@ class ConversionManagementService:
                 source_facts = {
                     "model_source": model_source,
                     "model_source_label": source_label(v),
-                    "publication_status": "已发布" if str(v.get("external_version_id") or "").strip() else "未发布",
                     "artifact_status": "已验证" if v.get("artifact_verified") is True else "待核验",
+                    **self._publication_facts(project_id, str(a.get("id") or ""), v),
                 }
                 if resolved["blocked_code"]:
                     blocked.append({
