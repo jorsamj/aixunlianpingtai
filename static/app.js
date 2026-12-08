@@ -5710,12 +5710,14 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(hint)hint.textContent=pending.length?`有 ${pending.length} 个已上传模型暂不可用：${motherModelReason429(pending[0],target)}。请到「训练资源 → 母模型管理」处理。`:models.length?'已通过校验的公共母模型可以自由用于首次训练。':'先到「训练资源」上传并校验 .pt 母模型。';
     if(models.length&&!models.some(m=>String(m.value)===String(config.model))){
       const first=String(models[0].value),nextConfig={...config,model:first};
-      delete nextConfig.base_label_mapping;
+      // Draft config is merged shallowly by TrainingDraftRuntime.update, so a
+      // key can only be cleared by an explicit null, never by delete.
+      nextConfig.base_label_mapping=null;
       select.value=first;
       window.TrainingDraftRuntime?.update?.({config:nextConfig,advancedLabelConfig:[]});
     }else if(!models.length&&String(config.model||'')){
       const nextConfig={...config,model:''};
-      delete nextConfig.base_label_mapping;
+      nextConfig.base_label_mapping=null;
       window.TrainingDraftRuntime?.update?.({config:nextConfig,advancedLabelConfig:[]});
     }
     window.renderBaseLabelMapping429?.();
@@ -5735,7 +5737,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     });
     return Object.keys(mapping).length===names.length&&used.size===codes.length?mapping:null;
   }
-  window.renderBaseLabelMapping429=function(){
+  window.renderBaseLabelMapping429=function(force){
     const box=document.getElementById('tr429BaseLabelMapping');
     if(!box)return;
     const draft=state.trainingDraft||{},config=draft.config||{},target=selectedTarget429();
@@ -5744,20 +5746,24 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       ||(target?.base_models||[]).find(item=>String(item?.value||'')===String(config.model||''));
     const names=baseMotherClassNames429(row);
     const codes=(draft.newLabelCodes||[]).map(code=>String(code||'')).filter(Boolean);
-    if(!names.length||draft.baseVersionId){box.hidden=true;box.innerHTML='';return;}
+    if(!names.length||draft.baseVersionId){box.hidden=true;box.__baseLabelMap429='';box.innerHTML='';return;}
     box.hidden=false;
-    could_have_mapping: {
-      if(names.length!==codes.length){
-        box.innerHTML=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill warn">类别数量不同</span></div><div class="base-label-map-error">母模型有 ${names.length} 个原始类别，本次训练选择了 ${codes.length} 个标签；类别数量不一致时不能保留原检测头。</div>`;
-        break could_have_mapping;
-      }
+    let html='';
+    base_label_mapping: {
       if(!codes.length){
-        box.innerHTML=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill warn">待选择训练标签</span></div><div class="base-label-map-source">${names.map((name,index)=>`<span>#${index} ${esc(name||'未命名')}</span>`).join('')}</div><small>先选择本次训练标签，再确认母模型原始类别映射。</small>`;
-        break could_have_mapping;
+        // No training label yet is a neutral starting state, never a conflict.
+        html=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill">待选择训练标签</span></div><div class="base-label-map-source">${names.map((name,index)=>`<span>#${index} ${esc(name||'未命名')}</span>`).join('')}</div><small>当前母模型包含 ${names.length} 个原始类别，请先从本次训练素材中选择训练标签，再确认类别映射。</small>`;
+        break base_label_mapping;
+      }
+      if(names.length!==codes.length){
+        html=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill warn">类别数量不同</span></div><div class="base-label-map-error">母模型有 ${names.length} 个原始类别，本次训练选择了 ${codes.length} 个标签；类别数量不一致时不能保留原检测头。</div>`;
+        break base_label_mapping;
       }
       const saved=Array.isArray(config.base_label_mapping)?config.base_label_mapping:[];
       const savedBySource={};
-      saved.forEach(entry=>{const id=Number(entry?.source_class_id);if(Number.isInteger(id)&&id>=0&&id<names.length&&entry?.target_code)savedBySource[id]=String(entry.target_code);});
+      // A stale mapping may reference a label that is no longer selected; it can
+      // neither drive a select nor make the mapping look complete.
+      saved.forEach(entry=>{const id=Number(entry?.source_class_id);if(Number.isInteger(id)&&id>=0&&id<names.length&&entry?.target_code&&codes.includes(String(entry.target_code)))savedBySource[id]=String(entry.target_code);});
       const auto=baseLabelMappingDefault429(names,codes);
       const selected={};
       names.forEach((_,index)=>selected[index]=savedBySource[index]||auto?.[index]||'');
@@ -5765,7 +5771,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       const complete=names.every((_,index)=>Boolean(selected[index]));
       const duplicate=targets.size!==Object.values(selected).filter(Boolean).length;
       const status=complete&&!duplicate?'<span class="pill ok">映射通过</span>':'<span class="pill warn">待确认</span>';
-      box.innerHTML=`<div class="base-label-map-head"><b>母模型类别映射</b>${status}</div><div class="base-label-map-note">按母模型原始 class_id 建立本次训练顺序，避免检测头类别错位；原始 PT 与项目全局标签不会被修改。</div>
+      html=`<div class="base-label-map-head"><b>母模型类别映射</b>${status}</div><div class="base-label-map-note">按母模型原始 class_id 建立本次训练顺序，避免检测头类别错位；原始 PT 与项目全局标签不会被修改。</div>
         <div class="base-label-map-list">${names.map((name,index)=>{
           const value=selected[index];
           const options=['<option value="">请选择</option>',...codes.map(code=>`<option value="${esc(code)}" ${String(code)===String(value)?'selected':''}>${esc(code)}</option>`)].join('');
@@ -5773,6 +5779,8 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
           return `<div class="base-label-map-row"><span class="base-label-map-source"><b>#${index}</b> ${esc(name||'未命名')}</span><span class="base-label-map-arrow">→</span><select class="select" data-base-label-source="${index}" onchange="selectBaseLabelMapping429()">${options}</select><small>${stateText}</small></div>`;
         }).join('')}</div>${duplicate?'<div class="base-label-map-error">多个原始类别不能映射到同一个训练标签。</div>':complete?'':'<div class="base-label-map-error">请为每个原始类别选择唯一目标标签。</div>'}`;
     }
+    // Identical state keeps the live selects (focus, open dropdown, selection).
+    if(force===true||box.__baseLabelMap429!==html){box.innerHTML=html;box.__baseLabelMap429=html;}
   };
   window.selectBaseLabelMapping429=function(){
     const box=document.getElementById('tr429BaseLabelMapping');
@@ -5786,6 +5794,12 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       source_class_id:index,source_name:name,
       target_code:String(box.querySelector(`[data-base-label-source="${index}"]`)?.value||''),
     })).filter(entry=>entry.target_code);
+    const targets=mapping.map(entry=>entry.target_code);
+    if(new Set(targets).size!==targets.length){
+      toast('同一个训练标签不能映射到多个原始类别');
+      window.renderBaseLabelMapping429(true);
+      return;
+    }
     window.TrainingDraftRuntime?.update?.({config:{...config,base_label_mapping:mapping}});
     window.renderBaseLabelMapping429();
   };
@@ -5801,7 +5815,9 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(!selected)return toast('母模型未就绪，请先到训练资源上传 .pt');
     const changed=String(cfg429().model||'')!==String(selected.value);
     const config={...cfg429(),model:selected.value};
-    if(changed)delete config.base_label_mapping;
+    // The draft merges config shallowly; null is the only way to drop the old
+    // model's class mapping so it cannot pollute the newly selected mother.
+    if(changed)config.base_label_mapping=null;
     window.TrainingDraftRuntime?.update?.({config, ...(changed?{advancedLabelConfig:[]}:{})});
     refreshTrain429();
   };
@@ -8525,7 +8541,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     const search=root.querySelector('#trainUiLabelSearch');if(search&&!search.dataset.trainingUiBound){search.dataset.trainingUiBound='true';search.addEventListener('input',()=>filterTrainingLabelsUi(root))}
     if(!root.dataset.trainingUiBound){root.dataset.trainingUiBound='true';const refresh=()=>queueMicrotask(()=>refreshTrainingCreateUi());root.addEventListener('input',refresh);root.addEventListener('change',refresh)}
-    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);window.renderAdvancedLabels429?.();return true;
+    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);window.renderAdvancedLabels429?.();window.renderBaseLabelMapping429?.();return true;
   }
   window.refreshTrainingCreateUi=refreshTrainingCreateUi;
   window.setTrainingWorkbenchStep=function(step){

@@ -67,6 +67,7 @@ jobs:
           node --check static/modules/training-task-visibility-runtime.js &&
           node --check static/modules/training-progress-stream.js &&
           node --check tests/browser/navigation-stability.spec.mjs &&
+          node --check tests/browser/training-base-mapping.spec.mjs &&
           node --check tests/browser/prison-night-isolation.spec.mjs &&
           node --check static/modules/prison-night-inspection-entry.mjs &&
           node --check tests/browser/material-pagination-performance.spec.mjs &&
@@ -673,6 +674,7 @@ jobs:
           tests/browser/navigation-readiness.spec.mjs
           tests/browser/frontend-lifecycle-races.spec.mjs
           tests/browser/training-label-selector.spec.mjs
+          tests/browser/training-base-mapping.spec.mjs
           tests/browser/training-create-scroll.spec.mjs
           tests/browser/algorithm-report-scope.spec.mjs
           tests/browser/loading-recovery-supplement.spec.mjs
