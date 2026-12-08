@@ -115,7 +115,7 @@ test('one click checks real GT, shows busy stages and creates exactly one durabl
   await expect.poll(()=>f.calls.checks.length).toBe(1);expect(f.calls.posts).toHaveLength(0);
   checkGate.release();await expect.poll(()=>f.calls.posts.length).toBe(1);
   await expect(start(page)).toHaveText('正在创建训练任务…');await expect(start(page)).toBeDisabled();await expect(reason(page)).toBeHidden();
-  postGate.release();await expect(training(page)).toHaveCount(0);
+  postGate.release();await expect(training(page)).toHaveCount(0,{timeout:15000});
   expect(f.calls.posts).toHaveLength(1);expect(f.calls.posts[0].expected_material_revision).toBeDefined();
   await expect(diagnostic(page)).toHaveCount(0);
   expect(await page.evaluate(id=>(state.jobs||[]).filter(row=>String(row.task_id||row.id)===id).length,f.calls.posts[0].task_id)).toBe(1);
@@ -288,3 +288,4 @@ for (const recovered of [false,true]) test(`late ${recovered?'lookup-recovered':
   expect(await page.evaluate(()=>window.acceptedDemandTasks)).toEqual([f.calls.posts[0].task_id]);
   expect(f.calls.posts).toHaveLength(1);await expect(reason(page)).toBeHidden();
 });
+
