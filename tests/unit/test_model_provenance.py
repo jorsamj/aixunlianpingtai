@@ -12,7 +12,8 @@ from platform_core.task_runtime import TaskKind, TaskStatus
 def test_source_origin_requires_local_training_evidence():
     assert source_origin({"model_origin": "local_training"}) == UNKNOWN
     evidence = {"source": "formal_training_archive", "task_id": "t1",
-                "snapshot_id": "s1", "artifact_sha256": "a" * 64}
+                "snapshot_id": "s1", "artifact_sha256": "a" * 64,
+                "artifact_size_bytes": 10}
     assert source_origin({"model_origin": "local_training", "model_origin_evidence": evidence}) == LOCAL_TRAINING
     assert source_origin({"model_origin": "external_import"}) == EXTERNAL_IMPORT
     assert source_origin({"source_type": "EXTERNAL_IMPORT"}) == EXTERNAL_IMPORT

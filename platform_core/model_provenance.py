@@ -33,10 +33,28 @@ def has_local_training_evidence(version: Mapping[str, Any]) -> bool:
         task_id = _text(evidence.get("task_id"))
         snapshot_id = _text(evidence.get("snapshot_id"))
         artifact_sha = _text(evidence.get("artifact_sha256")).lower()
+        try:
+            artifact_size = int(evidence.get("artifact_size_bytes") or 0)
+        except (TypeError, ValueError):
+            artifact_size = 0
+        version_task = _text(version.get("task_id") or version.get("job_id"))
+        if version_task and version_task != task_id:
+            return False
+        if _text(version.get("snapshot_id")) and _text(version.get("snapshot_id")) != snapshot_id:
+            return False
+        if _text(version.get("model_sha256")) and _text(version.get("model_sha256")).lower() != artifact_sha:
+            return False
+        try:
+            version_size = int(version.get("model_size_bytes") or version.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            version_size = 0
+        if version_size and version_size != artifact_size:
+            return False
         return bool(
             _text(evidence.get("source")) == "formal_training_archive"
             and task_id
             and snapshot_id
+            and artifact_size > 0
             and len(artifact_sha) == 64
             and all(ch in "0123456789abcdef" for ch in artifact_sha)
         )
