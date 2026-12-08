@@ -3,7 +3,28 @@
 > 分支 `feature/external-algorithm-publishing`，PR #18（Open Draft），VERSION `42.24.592`。
 > 本表只记录真实实现、真实定向测试与真实 CI 状态；未取得现场/UAT 证据的一律标注 `UAT_NOT_VERIFIED`。
 
-## 2026-12-08 · P0-A-ADVANCED-FIX 状态（当前权威增量）
+## 2026-12-08 · 正式组合回归与剩余边界收口（当前权威增量）
+
+> 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
+
+- **代码 SHA**：`190ae4081471cc10fd09ca7184399a2191700adc`；VERSION `42.24.592` 不变；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+- **单一正式组合回归**：`tests/api/test_formal_business_combined_regression.py::test_formal_combined_business_regression`。同一 Project/算法/版本由正式训练归档 Owner（`TrainingHandler.recover()`，只模拟 GPU 计算）产生，随后依次经过正式 ModelArtifact 归档、正式发布 Owner（仅模拟新畅联 HTTP）与正式 Publication Repository、两次正式新畅联历史同步、正式转换 HTTP 创建，并核对冻结转换源 SHA/大小等于所选原始训练归档产物。
+- **本轮真实缺陷修复**：`_local_archive_identity` 按实际选中的原始产物（best/last 摘要不同）绑定身份并报告冲突；来源目录与正式创建对无摘要历史行使用同一判断；本地来源证据必须证明版本自身的任务/Snapshot 身份；审计历史摘要取所选产物、任务键覆盖 `task_id`，并在投递锁内复核同一任务唯一版本归属；转换 label_binding 区分 canonical code 与 model output name，不再把已验高级标签合同降级为 conflict；发布状态在“存储可读但无记录”时区分外部导入与未发布。
+- **负向证据**：同大小不同内容本地 PT 拒绝、真正外部 PT 未取得安全资格仍阻断、未知来源不能伪装可信本地来源、任务/版本不匹配不修复、同一任务两个版本不误修、锁内证据变化不写入、重复修复幂等、跨项目/跨算法隔离。SQLite 使用真实 Repository；PostgreSQL 由现有 `test_algorithm_shadow_postgres` 等正式集成路径在 GitHub-hosted CI 执行，未在本机搭建数据库。
+- **CI**：`190ae408` 为 `CI_PENDING`。新测试已接入既有 `algorithm-sql-store.yml`（不新增 Workflow）。
+- **未验证**：真实 A800、BM1688、真实新畅联/OSS、生产历史来源修复与生产数据；全部保持 `PRODUCTION_PENDING` / `UAT_NOT_VERIFIED`。
+
+### 本轮验收增量
+
+| 需求ID | 功能 | 实现状态 | 正式Owner | 测试证据 | CI状态 | 生产状态 | 剩余问题 |
+|---|---|---|---|---|---|---|---|
+| PROV-08 | 单条完整训练归档→发布→同步→转换组合回归 | IMPLEMENTED | `TrainingHandler`、`ExternalAlgorithmPublishService`、`sync_external_history`、`ConversionManagementService` | 组合回归 1（同一真实版本） | CI_PENDING | PRODUCTION_PENDING | A800/真实新畅联现场 |
+| PROV-11 | 选中原始产物摘要绑定（best/last 不同） | IMPLEMENTED | `model_provenance.select_archive_path`、`conversion_management_service` | 组合回归 + 历史修复 + 同大小拒绝 | CI_PENDING | A800 待验 | 真实多产物归档 |
+| PROV-12 | 历史来源证据修复复用真实归档 | IMPLEMENTED | `model_provenance_audit.py`、v63 audit/repair | 历史修复 HTTP 1（真实归档版本） | CI_PENDING | 生产未执行 | 生产先 dry-run |
+| PROV-13 | 高级标签合同在转换冻结中保持 | IMPLEMENTED | `conversion_management_service.py` | 组合回归 label_binding verified | CI_PENDING | A800 待验 | 真实转换产物 |
+| PROV-14 | 发布状态无记录时的外部导入/未发布判定 | IMPLEMENTED | `conversion_management_service._publication_facts` | source API 1 + 组合回归 | CI_PENDING | 真实新畅联待验 | 生产只读核对 |
+
+## 2026-12-08 · P0-A-ADVANCED-FIX 状态（历史批次）
 
 > 完整需求、Owner 和模块状态见 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md`；本节只记录本轮增量。
 
@@ -34,7 +55,7 @@
 | PROV-05 | 正式归档写入本地来源 | IMPLEMENTED | `training_tasks.py` | archive/provenance tests | CI_PENDING | A800 待验 | 真实训练归档 |
 | PROV-06 | Legacy 转换来源/芯片事实 | IMPLEMENTED | `static/app.js`、conversion catalog | Legacy browser 1 + vue-tsc | CI_PENDING | PRODUCTION_PENDING | 真实 Legacy 页面 |
 | PROV-07 | 归档 result 版本/产物绑定 | IMPLEMENTED | `training_tasks.py`、`model_provenance_audit.py` | audit 4 + archive evidence | CI_PENDING | A800 待验 | 真实训练归档 |
-| PROV-08 | 无单条完整发布→同步→转换组合回归 | PARTIAL | sync/conversion suites | sync 1 + conversion 45 + audit HTTP 1 | CI_PENDING | PRODUCTION_PENDING | 需补单一组合测试 |
+| PROV-08 | 无单条完整发布→同步→转换组合回归 | IMPLEMENTED（`190ae408` 补齐） | sync/conversion suites | sync 1 + conversion 45 + audit HTTP 1 + 组合回归 1 | CI_PENDING | PRODUCTION_PENDING | A800/真实新畅联现场 |
 | PROV-09 | 本地转换归档摘要/发布状态 | IMPLEMENTED | `conversion_management_service.py` | conversion/source 13 + 36 | CI_PENDING | A800 待验 | 真实转换 |
 | PROV-10 | 真实 SQLite CAS/审计 HTTP | IMPLEMENTED | `model_provenance_audit.py`、v63 API | real audit HTTP 1 + SQLite CAS 1 | CI_PENDING | 生产 dry-run | 生产不执行 |
 

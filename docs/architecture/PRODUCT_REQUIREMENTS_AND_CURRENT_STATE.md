@@ -1,7 +1,7 @@
 # 畅联云算法训练平台：产品需求、正式 Owner 与当前状态
 
 > 权威范围：本文件是**完整产品需求与当前状态总览**的正式入口；具体历史专项证据仍以对应专项文档为准。
-> 当前代码基线：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
+> 当前代码基线：`190ae4081471cc10fd09ca7184399a2191700adc`；分支 `feature/external-algorithm-publishing`；PR #18 Open Draft；VERSION `42.24.592`。
 > 状态口径：代码实现、定向测试、GitHub CI、生产/硬件验收分开记录，不互相替代。最新 CI 为 `CI_PENDING`，不表示通过。
 
 ## 1. 系统定位与业务场景
@@ -294,3 +294,15 @@
 - `has_local_training_evidence()` 现在核对 evidence.task_id、version.task_id/job_id、evidence.snapshot_id、version.snapshot_id、evidence.artifact_sha256 与 version.model_sha256、evidence.artifact_size_bytes 与 version.model_size_bytes/size_bytes。
 - 仅 source 字符串/格式正确但内嵌身份与版本不一致时不认定可信本地来源。
 - 最终代码 SHA `f2d6bc17`；组合回归仍未完成，见验收矩阵 PROV-08。
+
+
+### 正式业务组合回归（2026-12-08，`190ae408`）
+
+- **单一正式组合测试**：`tests/api/test_formal_business_combined_regression.py::test_formal_combined_business_regression`。同一 Project/算法/版本：正式训练任务与结果（只模拟 GPU 计算）→ `TrainingHandler.recover()` 正式归档 → 算法 Repository 版本提交（`model_origin_evidence`）→ 正式 ModelArtifact 归档 → 模拟新畅联发布（仅模拟外部 HTTP）→ 正式 Publication Repository → 两次正式历史同步 → 本地来源与高级标签合同保持 → 正式转换 HTTP 创建 → 冻结转换源 SHA/大小等于所选原始训练归档产物（且不等于 last.pt 摘要）。
+- **原始产物身份**：`ConversionManagementService._local_archive_identity()` 通过 `model_provenance.selected_source_path()` / `archive_row_for_source()` 按实际选中的原始产物（stored_path→best_path→last_path）绑定 SHA/大小；`verified_models` 中 best/last 摘要不同也不再取首行；证据摘要与所选产物不一致返回 `MODEL_SOURCE_EVIDENCE_CONFLICT`。
+- **历史一致性**：无任何归档摘要的历史本地行在来源目录与正式创建使用同一判断（不再出现目录可转换、创建时与空字符串比较失败）；显式 `local_training` 但缺归档身份仍 fail-closed。
+- **历史修复**：审计历史分支取所选产物摘要；任务键覆盖 `training_job_id/task_id/job_id`；修复在投递锁内复核同一任务的唯一版本归属与证据未变化；证据缺失/冲突/变化一律不写入；重复修复幂等。
+- **标签合同**：转换 `label_binding` 以 canonical `label_schema[].code` 对 canonical code、以 model output name 对 `label_codes` 校验，已验高级标签合同不再被误判 conflict。
+- **发布状态**：Publication Repository 读取成功但无记录时，真正外部导入显示“外部导入”，本平台训练显示“未发布”，读取失败才“状态待核验”；发布中/部分/失败/已发布判断不变。
+- **负向证据**：同大小换内容拒绝、外部 PT 未取得安全资格阻断、未知来源不能伪装可信本地来源、任务/版本不匹配不修复、同任务多版本不误修、锁内证据变化不写入、重复修复幂等、跨项目/跨算法隔离。SQLite 使用真实 Repository；PostgreSQL 走现有正式集成测试路径（GitHub-hosted CI）。
+- **验证边界**：以上为 `LOCALLY_VERIFIED`；`190ae408` 为 `CI_PENDING`。真实 A800、BM1688、真实新畅联/OSS、生产历史来源修复均未执行（`UAT_NOT_VERIFIED` / `PRODUCTION_PENDING`）。

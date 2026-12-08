@@ -1,6 +1,22 @@
 # AI 开发接续入口
 
-## 2026-12-08 · P0-MODEL-PROVENANCE
+## 2026-12-08 · FORMAL-COMBINED-REGRESSION（当前接续点）
+
+**代码**：`190ae4081471cc10fd09ca7184399a2191700adc`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+
+- 新增单一正式组合回归 `tests/api/test_formal_business_combined_regression.py::test_formal_combined_business_regression`：同一 Project/算法/版本，正式训练任务与结果（只模拟 GPU 计算）→ `TrainingHandler.recover()` 正式归档 → 算法 Repository 版本提交 → 正式 ModelArtifact 归档 → 模拟新畅联发布（仅模拟外部 HTTP）→ 正式 Publication Repository → 两次正式历史同步 → 本地训练来源与高级标签合同保持 → 正式转换 HTTP 创建 → 冻结转换源 SHA/大小等于所选原始训练归档产物（且不等于 last.pt）。
+- `_local_archive_identity()` 改为按实际选中的原始产物（`stored_path`→`best_path`→`last_path`）绑定 SHA/大小，best/last 摘要不同不再取首行；证据与所选产物冲突返回 `MODEL_SOURCE_EVIDENCE_CONFLICT`；无摘要历史行在来源目录与正式创建使用同一判断（不再出现目录可转换、创建时与空字符串比较失败）。
+- `has_local_training_evidence()` 要求证据与版本自身的任务/Snapshot 身份一致；审计历史摘要取所选产物，任务键覆盖 `task_id`，修复在投递锁内复核同一任务唯一版本归属与证据未变化，缺失/冲突/变化一律不写入，重复修复幂等。
+- 转换 `label_binding` 区分 canonical code 与 model output name，已验高级标签合同不再被误判 conflict。
+- 发布状态：Publication Repository 读取成功但无记录时，真正外部导入=“外部导入”，本平台训练=“未发布”，读取失败才“状态待核验”。
+- 负向证据：同大小换内容拒绝、外部 PT 未取得安全资格阻断、未知来源不能伪装可信本地来源、任务/版本不匹配不修复、同一任务两个版本不误修、锁内证据变化不写入、重复修复幂等、跨项目/跨算法隔离；SQLite 真实 Repository，PostgreSQL 走现有正式集成路径由 GitHub-hosted CI 执行。
+- CI：新测试与 provenance 单测已接入既有 `algorithm-sql-store.yml`（新增路径过滤与两个 step，不新增 Workflow）。
+
+**验证（LOCALLY_VERIFIED）**：新组合模块 10 passed；`test_model_provenance*`/标签 18；既有 audit/source API 7；portable contract 36；conversion API/unit 40；external publish 211。**CI_PENDING**。真实 A800/BM1688/新畅联/OSS、生产历史来源修复均未执行（`UAT_NOT_VERIFIED` / `PRODUCTION_PENDING`）。
+
+**接续**：只按 `190ae408` 的真实 CI 失败项修复；CI 通过后再安排 A800 现场与真实新畅联验收；不重开模型来源专项、不重设计架构、不重复已完成功能。
+
+## 2026-12-08 · P0-MODEL-PROVENANCE（历史批次）
 
 **代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（Vue 来源/芯片 UI）、`1e884e0a`（正式归档证据、审计 CAS、复用 SHA、发布状态）、`92162f8a`（Legacy 转换来源事实）、`c98d082f`（归档 result 版本身份、审计产物 SHA/大小、完整来源证据 CAS）、`ec7caeb3`（本地转换归档 SHA/大小、发布状态、历史兼容证据、真实 SQLite CAS/HTTP 审计）。本地 HEAD `ec7caeb3`；已推送远端。
 
