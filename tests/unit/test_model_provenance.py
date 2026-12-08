@@ -14,7 +14,21 @@ def test_source_origin_requires_local_training_evidence():
     evidence = {"source": "formal_training_archive", "task_id": "t1",
                 "snapshot_id": "s1", "artifact_sha256": "a" * 64,
                 "artifact_size_bytes": 10}
-    assert source_origin({"model_origin": "local_training", "model_origin_evidence": evidence}) == LOCAL_TRAINING
+    # Evidence alone is not proof: the version must carry the same producing
+    # task and frozen snapshot the archive recorded.
+    assert source_origin({"model_origin": "local_training", "model_origin_evidence": evidence}) == UNKNOWN
+    assert source_origin({
+        "model_origin": "local_training", "model_origin_evidence": evidence,
+        "task_id": "t1", "snapshot_id": "s1",
+    }) == LOCAL_TRAINING
+    assert source_origin({
+        "model_origin": "local_training", "model_origin_evidence": evidence,
+        "task_id": "other-task", "snapshot_id": "s1",
+    }) == UNKNOWN
+    assert source_origin({
+        "model_origin": "local_training", "model_origin_evidence": evidence,
+        "task_id": "t1", "snapshot_id": "other-snapshot",
+    }) == UNKNOWN
     assert source_origin({"model_origin": "external_import"}) == EXTERNAL_IMPORT
     assert source_origin({"source_type": "EXTERNAL_IMPORT"}) == EXTERNAL_IMPORT
     assert source_origin({

@@ -360,10 +360,13 @@ class ConversionManagementService:
             return {"publication_status": "状态待核验", "publication_status_code": "UNKNOWN"}
         if not publication:
             from .model_provenance import is_external_version
-            return {
-                "publication_status": "未发布" if is_external_version(version) else "发布状态待核验",
-                "publication_status_code": "NOT_PUBLISHED" if is_external_version(version) else "UNKNOWN",
-            }
+            if is_external_version(version):
+                # A genuine 新畅联 import owns its remote identity already; it was
+                # never a local version waiting for its first publication.
+                return {"publication_status": "外部导入", "publication_status_code": "EXTERNAL_IMPORT"}
+            # Local training with a readable publication store and no record is
+            # simply not published yet (never "状态待核验").
+            return {"publication_status": "未发布", "publication_status_code": "NOT_PUBLISHED"}
         status = str(publication.get("status") or "PENDING").upper()
         labels = {
             "PUBLISHED": "已发布", "PENDING": "发布中", "PUBLISHING": "发布中",
@@ -421,9 +424,24 @@ class ConversionManagementService:
         )
         return cls._blocked_source(blocked_code, message, action)
 
-    @staticmethod
-    def _local_archive_identity(version: Mapping[str, Any]) -> tuple[str, int, str]:
-        """Return archived SHA/size/evidence source, never a freshly computed file hash."""
+    @classmethod
+    def _local_archive_identity(cls, version: Mapping[str, Any]) -> tuple[str, int, str, str]:
+        """Return the archived SHA/size of the *selected* artifact.
+
+        Never returns a freshly computed file hash. The fourth element is a
+        conflict code: ``""`` when the identity is usable, ``"conflict"`` when the
+        version records disagree about the selected artifact, ``"missing"`` when
+        no trustworthy archive identity exists.
+        """
+        from .model_provenance import archive_row_for_source, selected_source_path
+
+        selected = selected_source_path(version)
+        matched = archive_row_for_source(version, selected)
+        matched_sha = str((matched or {}).get("sha256") or "").strip().lower()
+        try:
+            matched_size = int((matched or {}).get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            matched_size = 0
         evidence = version.get("model_origin_evidence")
         if isinstance(evidence, Mapping):
             sha = str(evidence.get("artifact_sha256") or "").strip().lower()
@@ -432,26 +450,21 @@ class ConversionManagementService:
             except (TypeError, ValueError):
                 size = 0
             if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
-                return sha, size, "model_origin_evidence"
+                if matched and matched_sha and sha != matched_sha:
+                    return "", 0, "", "conflict"
+                return sha, size, "model_origin_evidence", ""
         sha = str(version.get("model_sha256") or "").strip().lower()
         try:
             size = int(version.get("model_size_bytes") or version.get("size_bytes") or 0)
         except (TypeError, ValueError):
             size = 0
         if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
-            return sha, size, "version_model_digest"
-        verified = version.get("verified_models")
-        for row in (verified if isinstance(verified, list) else []):
-            if not isinstance(row, Mapping) or row.get("verified") is False:
-                continue
-            sha = str(row.get("sha256") or "").strip().lower()
-            try:
-                size = int(row.get("size_bytes") or 0)
-            except (TypeError, ValueError):
-                size = 0
-            if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
-                return sha, size, "verified_models"
-        return "", 0, ""
+            if matched and matched_sha and sha != matched_sha:
+                return "", 0, "", "conflict"
+            return sha, size, "version_model_digest", ""
+        if matched and matched_sha and matched_size > 0:
+            return matched_sha, matched_size, "verified_models", ""
+        return "", 0, "", "missing"
 
     @classmethod
     def _resolve_version_source(
@@ -480,8 +493,16 @@ class ConversionManagementService:
                 expected_size = 0
         else:
             from .model_provenance import source_origin
-            expected_sha, expected_size, identity_source = cls._local_archive_identity(version)
+            expected_sha, expected_size, identity_source, identity_conflict = (
+                cls._local_archive_identity(version)
+            )
             explicit_origin = str(version.get("model_origin") or "").strip().lower()
+            if identity_conflict == "conflict":
+                return cls._blocked_source(
+                    "MODEL_SOURCE_EVIDENCE_CONFLICT",
+                    "该版本记录的产物摘要与正式训练归档选中的原始产物不一致，不能进入可验证转换",
+                    "请重新核对该版本的正式训练归档产物，修复来源证据后再重试转换。",
+                )
             if not expected_sha or expected_size <= 0:
                 if explicit_origin or version.get("model_origin_evidence"):
                     return cls._blocked_source(
@@ -579,7 +600,7 @@ class ConversionManagementService:
                     "本地训练模型大小与正式训练归档不一致",
                     "请重新核验并归档该版本产物后重试。",
                 )
-            if verify_sha:
+            if verify_sha and expected_sha:
                 try:
                     actual_sha = sha256_file(path)
                 except OSError:
@@ -1441,7 +1462,9 @@ class ConversionManagementService:
                         detail="EXTERNAL_PT_SHA256_CHANGED：转换源 SHA256 与安全校验记录不一致；请重新下载并校验该权重后重试。",
                     )
             elif isinstance(resolved_version, Mapping):
-                expected_sha, expected_size, _ = self._local_archive_identity(resolved_version)
+                expected_sha, expected_size, _, identity_conflict = self._local_archive_identity(resolved_version)
+                if identity_conflict == "conflict":
+                    raise HTTPException(status_code=409, detail="MODEL_SOURCE_EVIDENCE_CONFLICT：该版本记录的产物摘要与正式训练归档选中的原始产物不一致，不能制作可验证转换源。")
                 if expected_sha and expected_size > 0:
                     if int(local_src.stat().st_size) != expected_size:
                         raise HTTPException(status_code=409, detail="MODEL_LOCAL_SIZE_CHANGED：本地训练模型大小与正式训练归档不一致。")
@@ -1542,9 +1565,30 @@ class ConversionManagementService:
             }
             if status == "verified":
                 class_ids = [row.get("class_id") for row in schema_rows] if schema_rows else list(range(len(codes)))
-                if (class_ids != list(range(len(codes)))
-                        or len(codes) == 0
-                        or (schema_rows and [str(row.get("code") or "").strip() for row in schema_rows] != codes)):
+                # ``codes`` are the frozen *model output names*; canonical project
+                # codes live in ``label_schema[].code``. Both must describe the
+                # same ordered class identity before a conversion may claim it.
+                canonical_codes = [
+                    str(value).strip()
+                    for value in (frozen_labels.get("canonical_label_codes") or [])
+                ]
+                schema_codes = [str(row.get("code") or "").strip() for row in schema_rows]
+                schema_outputs = [
+                    str(row.get("output_name") or row.get("code") or "").strip()
+                    for row in schema_rows
+                ]
+                consistent = bool(
+                    class_ids == list(range(len(codes)))
+                    and len(codes) > 0
+                    and (
+                        not schema_rows
+                        or (
+                            schema_outputs == codes
+                            and (not canonical_codes or schema_codes == canonical_codes)
+                        )
+                    )
+                )
+                if not consistent:
                     source_trace["label_binding"].update(
                         status="conflict", class_count=None, class_ids=[],
                         mapping_sha256="", reason="class_id/order/code 与冻结类别映射不一致",

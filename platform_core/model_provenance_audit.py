@@ -11,12 +11,60 @@ from .model_provenance import (
     EXTERNAL_IMPORT,
     LOCAL_TRAINING,
     UNKNOWN,
+    archive_row_for_source,
     is_external_version,
+    selected_source_path,
 )
 
 
+def _archived_artifact_identity(version: Mapping[str, Any]) -> tuple[str, int]:
+    """Digest of the *selected* original artifact, never a guessed first row.
+
+    ``verified_models`` holds one row per archived training output and best/last
+    digests normally differ. The recorded selection (``stored_path``/``best_path``
+    /``last_path`` order, the same order conversion resolves) decides which row
+    is this version's formal original artifact. A version-level digest is only
+    used when no archived row describes the selected file unambiguously.
+    """
+    selected = selected_source_path(version)
+    matched = archive_row_for_source(version, selected)
+    sha = str((matched or {}).get("sha256") or "").strip().lower()
+    try:
+        size = int((matched or {}).get("size_bytes") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
+        return sha, size
+    rows = [
+        row for row in (version.get("verified_models") or [])
+        if isinstance(row, Mapping) and row.get("verified") is not False
+    ]
+    if len(rows) > 1:
+        # Several archived outputs and no provable correspondence: refuse to
+        # guess rather than bind the wrong digest to the selected artifact.
+        return "", 0
+    sha = str(version.get("model_sha256") or "").strip().lower()
+    try:
+        size = int(version.get("model_size_bytes") or version.get("size_bytes") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0:
+        return sha, size
+    return "", 0
+
+
+def _version_task_key(version: Mapping[str, Any]) -> str:
+    """The training task a version belongs to, using the same identity order as the audit."""
+    return str(
+        version.get("training_job_id")
+        or version.get("task_id")
+        or version.get("job_id")
+        or ""
+    ).strip()
+
+
 def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: str, version: Mapping[str, Any]) -> dict[str, Any]:
-    job_id = str(version.get("training_job_id") or version.get("job_id") or "").strip()
+    job_id = _version_task_key(version)
     if not job_id:
         return {"status": "missing", "reason": "training_job_id_missing"}
     task = task_repository.get(job_id)
@@ -61,25 +109,8 @@ def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: st
                 or str(lineage.get("task_id") or "") != job_id
                 or str(lineage.get("snapshot_id") or "") != str(version.get("snapshot_id") or "")):
             return {"status": "insufficient", "reason": "formal_archive_evidence_missing", "task_id": job_id}
-        legacy_sha, legacy_size = "", 0
-        for row in version.get("verified_models") or []:
-            if not isinstance(row, Mapping):
-                continue
-            sha = str(row.get("sha256") or "").strip().lower()
-            try:
-                size = int(row.get("size_bytes") or 0)
-            except (TypeError, ValueError):
-                size = 0
-            if len(sha) == 64 and size > 0:
-                legacy_sha, legacy_size = sha, size
-                break
+        legacy_sha, legacy_size = _archived_artifact_identity(version)
         if not legacy_sha:
-            legacy_sha = str(version.get("model_sha256") or "").strip().lower()
-            try:
-                legacy_size = int(version.get("model_size_bytes") or version.get("size_bytes") or 0)
-            except (TypeError, ValueError):
-                legacy_size = 0
-        if len(legacy_sha) != 64 or legacy_size <= 0:
             return {"status": "insufficient", "reason": "legacy_archive_artifact_missing", "task_id": job_id}
         evidence = {
             "task_id": job_id, "snapshot_id": str(version.get("snapshot_id") or ""),
@@ -88,7 +119,8 @@ def _task_evidence(task_repository, artifacts, project_id: str, algorithm_id: st
         }
     if str(evidence.get("task_id") or "") != job_id:
         return {"status": "conflict", "reason": "archive_task_mismatch", "task_id": job_id}
-    if str(evidence.get("snapshot_id") or "") != str(version.get("snapshot_id") or ""):
+    evidence_snapshot = str(evidence.get("snapshot_id") or "").strip()
+    if not evidence_snapshot or evidence_snapshot != str(version.get("snapshot_id") or ""):
         return {"status": "conflict", "reason": "archive_snapshot_mismatch", "task_id": job_id}
     artifact_sha = str(evidence.get("artifact_sha256") or "").strip().lower()
     try:
@@ -135,7 +167,7 @@ def audit_model_origins(
     )
     task_owners: dict[str, list[str]] = {}
     for version in versions:
-        task_key = str(version.get("training_job_id") or version.get("job_id") or "").strip()
+        task_key = _version_task_key(version)
         if task_key:
             task_owners.setdefault(task_key, []).append(str(version.get("id") or ""))
     items = []
@@ -147,11 +179,11 @@ def audit_model_origins(
             break
         current = str(version.get("model_origin") or "") or UNKNOWN
         evidence = _task_evidence(task_repository, artifacts, project_id, algorithm_id, version)
+        task_key = _version_task_key(version)
         candidate = bool(
-            str(version.get("training_job_id") or version.get("job_id") or "").strip()
+            task_key
             and (str(version.get("snapshot_id") or "").strip() or version.get("training_lineage"))
         )
-        task_key = str(version.get("training_job_id") or version.get("job_id") or "").strip()
         if evidence["status"] == "conflict":
             classification = "conflict"
         elif task_key and len(task_owners.get(task_key) or []) > 1:
@@ -160,7 +192,7 @@ def audit_model_origins(
             classification = "already_local"
         elif evidence["status"] == "verified" and candidate:
             classification = "repairable"
-        elif str(version.get("training_job_id") or version.get("job_id") or "").strip() or str(version.get("training_status") or "").strip():
+        elif task_key or str(version.get("training_status") or "").strip():
             classification = "insufficient"
         elif is_external_version(version):
             classification = "external"
@@ -216,9 +248,26 @@ def repair_model_origins(
                 continue
             if str(current.get("model_origin") or "") == LOCAL_TRAINING:
                 continue
+            # Re-read task ownership from the live catalog inside the fence. A
+            # version that no longer is the single owner of its training task
+            # must never be silently repaired.
+            live_task_key = _version_task_key(current)
+            audited_task_key = str(
+                ((item.get("evidence") or {}).get("task") or {}).get("task_id") or ""
+            ).strip()
+            if not live_task_key or live_task_key != audited_task_key:
+                continue
+            live_owners = [
+                str(row.get("id") or "")
+                for row in live.get("versions") or []
+                if isinstance(row, Mapping)
+                and _version_task_key(row) == live_task_key
+            ]
+            if live_owners != [version_id]:
+                continue
             recheck = _task_evidence(task_repository, artifacts, project_id, algorithm_id, current)
             candidate = bool(
-                str(current.get("training_job_id") or current.get("job_id") or "").strip()
+                live_task_key
                 and (str(current.get("snapshot_id") or "").strip() or current.get("training_lineage"))
             )
             if recheck["status"] != "verified" or not candidate:

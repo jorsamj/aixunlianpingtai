@@ -19,6 +19,15 @@ on:
       - platform_core/algorithm_catalog_contracts.py
       - platform_core/algorithm_catalog_service.py
       - platform_core/model_asset_views.py
+      - platform_core/model_provenance.py
+      - platform_core/model_provenance_audit.py
+      - platform_core/conversion_management_service.py
+      - platform_core/conversion_management_contracts.py
+      - tests/api/test_formal_business_combined_regression.py
+      - tests/api/test_model_origin_audit_api.py
+      - tests/api/test_conversion_pretrained_source_api.py
+      - tests/unit/test_model_provenance.py
+      - tests/unit/test_model_provenance_sync.py
       - tests/unit/test_model_asset_views.py
       - tests/api/test_model_asset_views.py
       - tests/api/test_core_productization_views.py
@@ -128,6 +137,8 @@ jobs:
         run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_external_algorithm_platform.py
       - name: External publish contracts
         run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_external_algorithm_publish.py
+      - name: Model provenance owner contracts
+        run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_model_provenance.py tests/unit/test_model_provenance_sync.py tests/unit/test_advanced_label_metadata.py
       - name: Frontend contracts
         run: |
           node --test tests/frontend/external-algorithm-platform.test.mjs
@@ -212,6 +223,12 @@ jobs:
           boto3 oss2 cryptography pydantic
       - name: Read-only model HTTP projection contracts
         run: PYTHONPATH=. pytest -q tests/api/test_model_asset_views.py tests/api/test_core_productization_views.py tests/api/test_material_reader_views.py tests/api/test_annotation_reader_views.py tests/api/test_evaluation_reader_views.py tests/api/test_algorithm_version_rollback.py tests/api/test_material_response_performance.py tests/api/test_material_status_summary_api.py tests/api/test_material_library_filters_api.py tests/api/test_material_content.py tests/api/test_pending_models_api.py
+      - name: Formal combined business regression (training archive -> publication -> sync -> conversion)
+        run: >-
+          PYTHONPATH=. pytest -q
+          tests/api/test_formal_business_combined_regression.py
+          tests/api/test_model_origin_audit_api.py
+          tests/api/test_conversion_pretrained_source_api.py
       - name: Install frontend dependencies
         run: npm ci
       - name: Real Chrome algorithm version lineage

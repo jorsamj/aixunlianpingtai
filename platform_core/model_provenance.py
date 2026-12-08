@@ -37,10 +37,14 @@ def has_local_training_evidence(version: Mapping[str, Any]) -> bool:
             artifact_size = int(evidence.get("artifact_size_bytes") or 0)
         except (TypeError, ValueError):
             artifact_size = 0
-        version_task = _text(version.get("task_id") or version.get("job_id"))
-        if version_task and version_task != task_id:
+        # The evidence must prove the identity of *this* version, not merely be
+        # present. A local-training archive always records both the producing
+        # task and the frozen snapshot on the version row.
+        version_task = _text(version.get("task_id") or version.get("job_id") or version.get("training_job_id"))
+        if not version_task or version_task != task_id:
             return False
-        if _text(version.get("snapshot_id")) and _text(version.get("snapshot_id")) != snapshot_id:
+        version_snapshot = _text(version.get("snapshot_id"))
+        if not version_snapshot or version_snapshot != snapshot_id:
             return False
         if _text(version.get("model_sha256")) and _text(version.get("model_sha256")).lower() != artifact_sha:
             return False
@@ -112,3 +116,70 @@ def is_published_local_version(version: Mapping[str, Any], publication: Mapping[
     if not publication or not _text(publication.get("external_algo_version_id")):
         return False
     return has_local_training_evidence(version)
+
+
+#: Path fields, in resolution order, that can be the formal local conversion source.
+LOCAL_SOURCE_PATH_FIELDS = ("stored_path", "best_path", "last_path", "pretrained_model_path")
+
+
+def selected_source_path(version: Mapping[str, Any]) -> str:
+    for field in LOCAL_SOURCE_PATH_FIELDS:
+        value = _text(version.get(field))
+        if value:
+            return value
+    return ""
+
+
+def valid_archive_digest(row: Mapping[str, Any]) -> bool:
+    sha = _text(row.get("sha256")).lower()
+    try:
+        size = int(row.get("size_bytes") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    return bool(
+        len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha) and size > 0
+    )
+
+
+def archive_row_for_source(version: Mapping[str, Any], selected: str) -> Mapping[str, Any] | None:
+    """Return the verified archive row that describes the *selected* artifact.
+
+    A training archive keeps one row per copied output (``outputs/00_best.pt``,
+    ``outputs/01_last.pt``) and those digests may differ. Taking the first row
+    would bind a different file than the one that will be converted.
+    """
+    from pathlib import Path
+
+    rows = [
+        row for row in (version.get("verified_models") or [])
+        if isinstance(row, Mapping)
+        and row.get("verified") is not False
+        and valid_archive_digest(row)
+    ]
+    if not rows:
+        return None
+    if not selected:
+        return rows[0] if len(rows) == 1 else None
+    wanted = Path(selected).name.lower()
+    candidates: list[tuple[int, Mapping[str, Any]]] = []
+    for row in rows:
+        ref = _text(row.get("ref") or row.get("file_name") or row.get("path"))
+        if not ref:
+            continue
+        name = Path(ref).name.lower()
+        if name == wanted:
+            candidates.append((0, row))
+            continue
+        # Archived refs carry an ordering prefix (``00_best.pt``) while a
+        # historical ``stored_path`` may keep the bare source name.
+        stripped = name.split("_", 1)[1] if "_" in name else ""
+        if stripped and (stripped == wanted or wanted.endswith(stripped)):
+            candidates.append((1, row))
+        elif name.endswith(wanted) or wanted.endswith(name):
+            candidates.append((2, row))
+    if not candidates:
+        return rows[0] if len(rows) == 1 else None
+    candidates.sort(key=lambda item: item[0])
+    if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+        return None
+    return candidates[0][1]
