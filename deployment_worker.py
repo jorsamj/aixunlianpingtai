@@ -1,6 +1,8 @@
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,13 +16,16 @@ from platform_core.rknn_runtime import (
     probe_rknn_toolkit,
 )
 
-from platform_core.sophon_runtime import (find_sophon_tools, require_sophon_toolchain, tool_argv)
+from platform_core.sophon_runtime import (find_sophon_tools, require_sophon_toolchain, sophon_subprocess_env, tool_argv)
 
 from platform_core.conversion import (
     ConversionError,
+    SOURCE_MANIFEST_SCHEMA_VERSION,
     build_manifest,
+    build_source_manifest,
     file_record,
     sha256_file,
+    source_manifest_digest,
     validate_target,
     conversion_input_shape,
 )
@@ -42,6 +47,17 @@ def write_json(path: Path, data: Any):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
+def write_json_atomic(path: Path, data: Any):
+    """Persist the immutable manifest as a whole; readers never see half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def append_log(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8', errors='ignore') as f:
@@ -50,10 +66,19 @@ def append_log(path: Path, text: str):
 
 
 def update(job_file: Path, **kwargs):
-    job = read_json(job_file, {})
-    job.update(kwargs)
-    job['updated_at'] = now()
-    write_json(job_file, job)
+    """Update the conversion record under the shared job.json contract.
+
+    The numeric-evidence publisher uses ``<job.json>.lock`` plus whole-file
+    atomic replacement; the worker uses the same lock identity and replacement
+    so progress/finalization can never write a torn record or silently lose a
+    concurrent numeric-evidence projection.
+    """
+    from filelock import FileLock
+    with FileLock(str(job_file) + '.lock', timeout=60):
+        job = read_json(job_file, {})
+        job.update(kwargs)
+        job['updated_at'] = now()
+        write_json_atomic(job_file, job)
     return job
 
 
@@ -70,26 +95,99 @@ def which(candidates: List[str]) -> Optional[str]:
     return None
 
 
-def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None):
-    pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
-    append_log(log_file, '执行命令：' + pretty)
-    cp = subprocess.run(
-        [str(x) for x in cmd],
-        cwd=str(cwd),
-        env=env or os.environ.copy(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding='utf-8',
-        errors='ignore',
-        timeout=timeout,
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PROGRESS_RE = re.compile(r"(?:\b\d{1,3}%\||\d+(?:\.\d+)?\s*(?:it/s|s/it|B/s))", re.I)
+
+
+def clean_conversion_log(text: str) -> str:
+    """Filter ANSI/backspace/progress noise for display; raw log stays intact."""
+    value = _ANSI_RE.sub("", str(text or ""))
+    chars: list[str] = []
+    for char in value:
+        if char == "\b":
+            if chars:
+                chars.pop()
+        elif char == "\r":
+            chars.append("\n")
+        else:
+            chars.append(char)
+    lines = []
+    for line in "".join(chars).splitlines():
+        line = line.rstrip()
+        if not line.strip():
+            continue
+        if _PROGRESS_RE.search(line) and not re.search(r"(?i)traceback|error|exception|failed|compare", line):
+            continue
+        lines.append(line[:4000])
+    return "\n".join(lines)
+
+
+def conversion_failure_excerpt(text: str, limit: int = 10000) -> str:
+    lines = clean_conversion_log(text).splitlines()
+    if not lines:
+        return ""
+    priority = re.compile(
+        r"(?i)traceback|modulenotfounderror|importerror|error|exception|failed|failure|"
+        r"assertion|compare|mismatch|not pass|abort|segmentation|killed|out of memory|"
+        r"permission denied|no such file|cannot|fatal"
     )
+    selected: set[int] = set()
+    for index, line in enumerate(lines):
+        if not priority.search(line):
+            continue
+        selected.update(range(max(0, index - 2), min(len(lines), index + 4)))
+    if not selected:
+        selected.update(range(max(0, len(lines) - 80), len(lines)))
+    excerpt = "\n".join(lines[index] for index in sorted(selected))
+    return excerpt[-limit:]
+
+
+def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None, stage: str = '子进程命令'):
+    pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
+    command_values = [str(x) for x in cmd]
+    if "-c" in command_values and len(command_values[command_values.index("-c") + 1]) > 200:
+        index = command_values.index("-c")
+        head = subprocess.list2cmdline(command_values[:index + 1]) if os.name == "nt" else " ".join(
+            shlex_quote(value) for value in command_values[:index + 1]
+        )
+        tail = command_values[index + 1] if index + 1 < len(command_values) else ""
+        pretty = f"{head} <script {len(tail)} chars>"
+    elif len(pretty) > 2000:
+        pretty = pretty[:2000] + " …"
+    append_log(log_file, f'[{stage}] 执行命令：' + pretty)
+    try:
+        cp = subprocess.run(
+            [str(x) for x in cmd],
+            cwd=str(cwd),
+            env=env or os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding='utf-8',
+            errors='ignore',
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raw = error.stdout or ""
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        append_log(log_file, f'命令超时（{timeout}s）')
+        if raw:
+            for line in str(raw).splitlines():
+                append_log(log_file, line)
+        raise RuntimeError(
+            f'命令执行超时（{timeout}s），阶段：{stage}\n{pretty}\n'
+            f'{conversion_failure_excerpt(str(raw))}\n完整日志：{log_file}'
+        ) from error
     if cp.stdout:
         for line in cp.stdout.splitlines():
             append_log(log_file, line)
     if cp.returncode != 0:
-        tail = (cp.stdout or '')[-5000:]
-        raise RuntimeError(f'命令执行失败，退出码 {cp.returncode}\n{tail}')
+        raw = cp.stdout or ''
+        raise RuntimeError(
+            f'命令执行失败，退出码 {cp.returncode}，阶段：{stage}\n{pretty}\n'
+            f'{conversion_failure_excerpt(raw)}\n完整日志：{log_file}'
+        )
     return cp.stdout or ''
 
 
@@ -199,13 +297,37 @@ def export_pt_to_onnx(source: Path, out_dir: Path, resource: Dict[str, Any], par
         candidate.resolve(): (candidate.stat().st_mtime_ns, candidate.stat().st_size)
         for candidate in source.parent.glob(source.stem + '*.onnx') if candidate.is_file()
     }
-    script = (
-        "import sys,json; from pathlib import Path; from ultralytics import YOLO; "
-        "p=Path(sys.argv[1]).resolve(strict=True); m=YOLO(str(p)); "
-        "print('__CONVERSION_PT_NAMES__='+json.dumps(m.names,ensure_ascii=False)); "
-        f"print('__CONVERSION_ONNX_PATH__='+str(Path(m.export(format='onnx', imgsz={imgsz}, batch={batch}, opset={opset}, dynamic={dynamic}, simplify={simplify}, half={half})).resolve()))"
-    )
+    script = "\n".join([
+        "import sys, json, importlib",
+        "from pathlib import Path",
+        "from ultralytics import YOLO",
+        "versions = {}",
+        "for name in ('torch','ultralytics','onnx','onnxruntime','numpy','cv2','onnxsim'):",
+        "    try:",
+        "        versions[name] = getattr(importlib.import_module(name), '__version__', None)",
+        "    except Exception as error:",
+        "        versions[name] = {'error': type(error).__name__ + ': ' + str(error)[:200]}",
+        "p = Path(sys.argv[1]).resolve(strict=True)",
+        "m = YOLO(str(p))",
+        "print('__CONVERSION_PT_NAMES__=' + json.dumps(m.names, ensure_ascii=False))",
+        "print('__CONVERSION_TOOLCHAIN__=' + json.dumps(versions, ensure_ascii=False, sort_keys=True))",
+        f"print('__CONVERSION_ONNX_PATH__=' + str(Path(m.export(format='onnx', imgsz={imgsz}, batch={batch}, opset={opset}, dynamic={dynamic}, simplify={simplify}, half={half})).resolve()))",
+    ])
     stdout = run_cmd([py, '-c', script, str(source.resolve())], source.parent, log_file)
+    toolchain_lines = [line.split('__CONVERSION_TOOLCHAIN__=', 1)[1].strip()
+                       for line in (stdout or '').splitlines() if '__CONVERSION_TOOLCHAIN__=' in line]
+    if toolchain_lines:
+        try:
+            versions = json.loads(toolchain_lines[-1])
+            if not isinstance(versions, dict):
+                raise ValueError('invalid toolchain payload')
+            write_json(out_dir / 'pt_export_toolchain.json', versions)
+        except (ValueError, TypeError) as error:
+            write_json(out_dir / 'pt_export_toolchain.json', {
+                'status': 'unavailable', 'reason': f'导出器依赖版本证据无法解析：{error}'})
+    else:
+        write_json(out_dir / 'pt_export_toolchain.json', {
+            'status': 'unavailable', 'reason': '导出器未回报运行时依赖版本'})
     name_lines = [line.split('__CONVERSION_PT_NAMES__=', 1)[1].strip()
                   for line in (stdout or '').splitlines() if '__CONVERSION_PT_NAMES__=' in line]
     if name_lines:
@@ -419,6 +541,12 @@ def validate_onnx_runtime(onnx_path: Path, params: Dict[str, Any], log_file: Pat
             'input_shapes': actual_shapes,
             'output_names': [item.name for item in session.get_outputs()],
             'output_count': len(outputs),
+            # Declared graph metadata plus the shapes/dtypes actually observed by
+            # the same ORT probe. This is evidence, not a synthetic re-inference.
+            'output_shapes': [list(item.shape) for item in session.get_outputs()],
+            'output_types': [item.type for item in session.get_outputs()],
+            'output_inferred_shapes': [list(np.asarray(value).shape) for value in outputs],
+            'output_dtypes': [str(np.asarray(value).dtype) for value in outputs],
             'input_types': [item.type for item in session.get_inputs()],
             'floating_tensor_types': sorted({onnx.TensorProto.DataType.Name(t.data_type) for t in model.graph.initializer if t.data_type in (onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16, onnx.TensorProto.DOUBLE, onnx.TensorProto.BFLOAT16)}),
             'opset_imports': {item.domain: item.version for item in model.opset_import},
@@ -526,6 +654,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
+    sdk_env = environment.get("subprocess_env") or sophon_subprocess_env(resource, python_path=py)
     height, width = conversion_input_shape(params)
     # Caller supplies normalized NCHW in the selected input_color_order. Do not fuse
     # mean/scale/letterbox again. The exact caller contract travels in manifest.
@@ -536,7 +665,14 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     mlir.unlink(missing_ok=True)
     model.unlink(missing_ok=True)
     timeout = int(params.get("timeout") or 3600)
+    reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
+    if reference_supported and not (reference_available and environment.get("numeric_compare_verified") is True):
+        raise ConversionError(
+            "SOPHON_NUMERIC_PROBE_FAILED",
+            "该 SDK 声明支持官方数值对照，但预检未取得成功证据；拒绝跳过数值门槛继续编译",
+            solution="检查 SDK 的 npz_tool、tqdm/numpy 依赖及最小 NPZ 对照；不得以跳过数值比较的方式发布 BMODEL。",
+        )
     compare_all_requested = params.get("sophon_compare_all") is True
     if compare_all_requested and not (reference_available and environment.get("offline_compare_all_available") is True):
         raise ConversionError("SOPHON_COMPARE_ALL_UNAVAILABLE", "当前 SDK 不支持请求的全中间层数值诊断",
@@ -550,7 +686,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         reference_output = out_dir / "sophon_mlir_reference_v1.npz"
         reference_output.unlink(missing_ok=True)
         transform_args.extend(["--test_input", str(reference_input), "--test_result", str(reference_output)])
-    run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, timeout=timeout)
+    run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_transform")
     file_record(mlir)
     if reference_available:
         file_record(reference_output)
@@ -568,12 +704,12 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         if compare_all_requested:
             deploy_args.append("--compare_all")
     try:
-        run_cmd(tool_argv(py, "model_deploy", tools["model_deploy"], *deploy_args), out_dir, log_file, timeout=timeout)
+        run_cmd(tool_argv(py, "model_deploy", tools["model_deploy"], *deploy_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_deploy")
     except Exception as error:
         raise classify_sophon_deploy_failure(error, reference_available=reference_available) from error
     file_record(model)
     info = run_cmd(tool_argv(py, "model_tool", tools["model_tool"], "--info", str(model)),
-                   out_dir, log_file, timeout=min(timeout, 30))
+                   out_dir, log_file, env=sdk_env, timeout=min(timeout, 30), stage="Sophon model_tool --info")
     import re
     observed_chips = set(re.findall(r"\b(?:bm|cv)\d+[a-z]*\b", info.lower()))
     if observed_chips != {params["chip"]}:
@@ -589,6 +725,11 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         # model_tool --info or ordinary successful compilation.
         "model_validation_status": "incomplete",
         "compiler_numeric_status": "passed_synthetic_reference" if reference_available else "unavailable",
+        "reference_supported": reference_supported,
+        "numeric_compare_verified": reference_available,
+        "numeric_compare_status": environment.get("numeric_compare_status") or (
+            "VERIFIED" if reference_available else "UNSUPPORTED"
+        ),
         "model_validation_reason": "官方 TPU-MLIR 用确定性合成张量完成编译数值对照；真实图片和中台部署前后处理仍须另验"
             if reference_available else "该 SDK 未同时提供 model_transform 和 model_deploy 参考数值对照参数；未执行官方数值比较",
         "offline_reference": {"protocol": "sophon_compiler_synthetic_v1", "input": file_record(reference_input),
@@ -692,6 +833,136 @@ def copy_artifact(src: Path, artifacts: Path):
     return dst
 
 
+def frozen_export_images(params: Dict[str, Any], onnx_validation: Dict[str, Any]) -> Optional[List[int]]:
+    """Read the frozen export size from the real ONNX input, never a silent 640."""
+    shapes = onnx_validation.get('input_shapes') or []
+    if len(shapes) == 1 and len(shapes[0]) == 4 and all(type(dim) is int and dim > 0 for dim in shapes[0]):
+        return [int(shapes[0][2]), int(shapes[0][3])]
+    if any(key in params for key in ('input_size', 'input_height', 'input_width')):
+        try:
+            return list(conversion_input_shape(params))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def manifest_tool_dependencies(python_path: str, toolchain_file: Path, *, source_suffix: str,
+                               target: str) -> Dict[str, Any]:
+    """Record the export interpreter's real dependency evidence, never invented values."""
+    if source_suffix in {'.onnx'}:
+        return {'status': 'not_probed', 'reason': '源模型已是 ONNX，本次未执行导出器，无依赖版本证据'}
+    if source_suffix in {'.pdparams', '.pdmodel', '.pdiparams'} or target == 'paddle_inference':
+        return {'status': 'not_probed', 'reason': 'Paddle 导出由外部命令执行，未回报依赖版本'}
+    versions = read_json(toolchain_file, None)
+    if isinstance(versions, dict) and 'status' not in versions:
+        return {str(name): value for name, value in versions.items()}
+    if isinstance(versions, dict) and versions.get('status') == 'unavailable':
+        return {'status': 'unavailable', 'reason': str(versions.get('reason') or '')[:512]}
+    return {'status': 'unavailable', 'reason': '导出器依赖版本证据缺失'}
+
+
+def build_conversion_source_manifest(*, source: Path, source_trace: Dict[str, Any],
+                                     source_meta: Dict[str, Any], params: Dict[str, Any],
+                                     target: str, tool_name: str, tool_version: str,
+                                     tool_python: str, toolchain_file: Path,
+                                     onnx_record: Optional[Dict[str, Any]],
+                                     onnx_validation: Dict[str, Any],
+                                     output_records: List[Dict[str, Any]],
+                                     source_sha_recheck: Dict[str, Any]) -> Dict[str, Any]:
+    """One conversion task's immutable identity; shared by every target."""
+    dependencies = manifest_tool_dependencies(tool_python, toolchain_file,
+                                              source_suffix=source.suffix.lower(), target=target)
+    ultralytics_version = dependencies.get('ultralytics') if isinstance(dependencies, dict) else None
+    if isinstance(ultralytics_version, str) and ultralytics_version:
+        tool_version = ultralytics_version
+    export_meta = {
+        'opset': params.get('opset'),
+        'dynamic': bool(params.get('dynamic', False)),
+        'simplify': bool(params.get('simplify', False)),
+        'batch': int(params.get('batch') or 1),
+        'imgsz': frozen_export_images(params, onnx_validation),
+        'precision': params.get('precision'),
+        'half': bool(params.get('kind') == 'onnx' and params.get('precision') == 'fp16'),
+        'reused_existing_onnx': source.suffix.lower() == '.onnx',
+    }
+    source_block = {
+        'sha256': source_sha_recheck.get('computed_sha256') or '',
+        'size_bytes': source.stat().st_size,
+        'file_name': source.name,
+        'algorithm_id': str(source_trace.get('algorithm_id') or source_meta.get('algorithm_id') or ''),
+        'version_id': str(source_trace.get('version_id') or source_meta.get('version_id') or ''),
+        'artifact_id': str(source_trace.get('artifact_id') or ''),
+        'label_codes': source_trace.get('label_codes'),
+        'label_schema': source_trace.get('label_schema'),
+        'label_binding': source_trace.get('label_binding'),
+        'preprocessing_contract': source_trace.get('preprocessing_contract'),
+        'output_contract': source_trace.get('output_contract'),
+        'training_lineage': source_trace.get('training_lineage'),
+        'sha256_recheck': source_sha_recheck,
+    }
+    binding = source_trace.get('label_binding') if isinstance(source_trace.get('label_binding'), dict) else {}
+    if binding.get('status') == 'verified':
+        codes = source_block.get('label_codes') if isinstance(source_block.get('label_codes'), list) else []
+        schema = source_block.get('label_schema') if isinstance(source_block.get('label_schema'), list) else []
+        class_ids = binding.get('class_ids') if isinstance(binding.get('class_ids'), list) else []
+        if (not codes or binding.get('class_count') != len(codes)
+                or class_ids != list(range(len(codes)))
+                or str(binding.get('source_sha256') or '') != str(source_block['sha256'])
+                or str(binding.get('algorithm_id') or '') != source_block['algorithm_id']
+                or str(binding.get('version_id') or '') != source_block['version_id']):
+            raise ConversionError(
+                'LABEL_BINDING_MISMATCH',
+                '冻结类别绑定与源模型 SHA/算法/版本/class_id 顺序不一致',
+                solution='请重新冻结源模型类别合同，不能把未核验的 label_binding 写入 manifest。',
+            )
+        try:
+            normalized_schema = sorted(
+                [dict(row, class_id=int(row.get('class_id'))) for row in schema],
+                key=lambda row: int(row.get('class_id')),
+            )
+        except (TypeError, ValueError):
+            normalized_schema = []
+        mapping_sha256 = hashlib.sha256(json.dumps(
+            codes, ensure_ascii=False, separators=(',', ':')
+        ).encode('utf-8')).hexdigest()
+        schema_sha256 = hashlib.sha256(json.dumps(
+            normalized_schema, ensure_ascii=False, sort_keys=True, separators=(',', ':')
+        ).encode('utf-8')).hexdigest() if normalized_schema else ''
+        if (str(binding.get('mapping_sha256') or '') != mapping_sha256
+                or str(binding.get('schema_sha256') or '') != schema_sha256):
+            raise ConversionError(
+                'LABEL_BINDING_MISMATCH',
+                '冻结类别 mapping/schema 摘要与真实规范化类别不一致',
+                solution='请重新计算并冻结类别摘要，不能只保存字段而不核验内容。',
+            )
+    elif binding:
+        # A historical declaration is not a verified contract. Keep it for audit
+        # but never expose it as label_codes to verification.
+        source_block['label_codes'] = None
+    onnx_block = None
+    if onnx_record:
+        onnx_block = {
+            **onnx_record,
+            'opset_imports': onnx_validation.get('opset_imports'),
+            'input_shapes': onnx_validation.get('input_shapes'),
+            'input_types': onnx_validation.get('input_types'),
+            'input_names': onnx_validation.get('input_names'),
+            'output_shapes': onnx_validation.get('output_shapes'),
+            'output_types': onnx_validation.get('output_types'),
+            'output_names': onnx_validation.get('output_names'),
+            'output_inferred_shapes': onnx_validation.get('output_inferred_shapes'),
+            'output_dtypes': onnx_validation.get('output_dtypes'),
+            'floating_tensor_types': onnx_validation.get('floating_tensor_types'),
+        }
+    return build_source_manifest(
+        source=source_block, export=export_meta,
+        tool={'name': tool_name, 'version': tool_version,
+              'python_path': tool_python, 'dependencies': dependencies},
+        onnx=onnx_block, outputs=output_records,
+    )
+
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--job-dir', required=True)
@@ -714,9 +985,28 @@ def main():
         append_log(log_file, f"转换目标：{job.get('target')} / 资源：{resource.get('name','')}")
         if not source.exists(): raise RuntimeError(f'源模型不存在：{source}')
         target = str(job.get('target') or '').lower()
-        recorded_source_sha = str((job.get('source_trace') or {}).get('sha256') or '')
-        if target == 'sophon' and recorded_source_sha and recorded_source_sha != sha256_file(source):
-            raise ConversionError('SOURCE_IDENTITY_MISMATCH', '源模型SHA256与选定版本不一致', solution='请重新选择已验证算法版本并创建转换任务。')
+        source_trace = job.get('source_trace') or {}
+        source_meta = job.get('source_meta') or {}
+        computed_source_sha = sha256_file(source)
+        recorded_source_sha = str(source_trace.get('sha256') or '').strip().lower()
+        # Every target must prove the same source bytes; a task without a usable
+        # recorded digest stays explicitly un-rechecked instead of silently skipped.
+        if re.fullmatch(r'[0-9a-f]{64}', recorded_source_sha):
+            if recorded_source_sha != computed_source_sha:
+                raise ConversionError('SOURCE_IDENTITY_MISMATCH', '源模型SHA256与选定版本不一致',
+                                      solution='请重新选择已验证算法版本并创建转换任务。')
+            source_sha_recheck = {'status': 'matched', 'recorded_sha256': recorded_source_sha,
+                                  'computed_sha256': computed_source_sha, 'reason': ''}
+        elif recorded_source_sha:
+            source_sha_recheck = {'status': 'unavailable', 'recorded_sha256': recorded_source_sha,
+                                  'computed_sha256': computed_source_sha,
+                                  'reason': '转换任务记录的源 SHA256 不是合法摘要，无法复核'}
+        else:
+            source_sha_recheck = {'status': 'unavailable', 'recorded_sha256': '',
+                                  'computed_sha256': computed_source_sha,
+                                  'reason': '转换任务未记录源 SHA256，无法复核'}
+        if source_sha_recheck['status'] != 'matched':
+            append_log(log_file, '源模型SHA复核不可用：' + source_sha_recheck['reason'])
         target_contract = validate_target(target, params)
         params = target_contract
         toolchain = preflight_vendor_tool(target, resource, params) or {}
@@ -784,10 +1074,10 @@ def main():
         if onnx_validation and params.get('onnx_topology_evidence'):
             params['onnx_topology_evidence']['runtime'] = 'passed'
         manifest = build_manifest(
-            source=job.get('source_trace') or {
+            source=source_trace or {
                 'source_id': job.get('source_id'),
-                'version_id': (job.get('source_meta') or {}).get('version_id') or '',
-                'sha256': sha256_file(source),
+                'version_id': source_meta.get('version_id') or '',
+                'sha256': computed_source_sha,
             },
             onnx={**(file_record(onnx_output, relative_to=artifacts) if onnx_output else {}), **onnx_validation},
             target=target_contract,
@@ -808,6 +1098,30 @@ def main():
             manifest['sophon_validation'] = sophon_facts
             manifest['tool'].update(version=sophon_facts.get('toolchain', {}).get('version', ''),
                                     python_path=sophon_facts.get('toolchain', {}).get('python_path', ''))
+        # Every target freezes the same immutable source identity. The digest is
+        # computed before mutable delivery state (status/board/hardware fields)
+        # is added, so later writebacks can never change model identity.
+        export_python = ''
+        if source.suffix.lower() in {'.pt', '.pth'}:
+            export_python = find_ultra_python(resource)
+        elif source.suffix.lower() in {'.pdparams', '.pdmodel', '.pdiparams'}:
+            export_python = str(resource.get('paddle_python') or resource.get('python_path') or '')
+        source_manifest = build_conversion_source_manifest(
+            source=source, source_trace=source_trace, source_meta=source_meta, params=params,
+            target=target, tool_name=tool_names.get(target, target),
+            tool_version=str(toolchain.get('version') or resource.get('version') or ''),
+            tool_python=export_python,
+            toolchain_file=work/'pt_export_toolchain.json',
+            onnx_record=file_record(onnx_output, relative_to=artifacts) if onnx_output else None,
+            onnx_validation=onnx_validation, output_records=output_records,
+            source_sha_recheck=source_sha_recheck)
+        manifest['source_manifest'] = source_manifest
+        manifest['manifest_digest'] = source_manifest_digest(manifest)
+        manifest['manifest_integrity'] = {
+            'status': 'digest_recorded',
+            'manifest_digest': manifest['manifest_digest'],
+            'schema_version': SOURCE_MANIFEST_SCHEMA_VERSION,
+        }
         if target == 'onnx':
             manifest['status'] = 'runtime_verified'
             manifest['runtime_verified'] = True
@@ -836,6 +1150,13 @@ def main():
             'onnx_input_types': onnx_validation.get('input_types') or [],
             'onnx_floating_tensor_types': onnx_validation.get('floating_tensor_types') or [],
             'onnx_opset_imports': onnx_validation.get('opset_imports') or {},
+            # Actual ONNX Runtime probe evidence, reused (no second load).
+            'onnx_output_shapes': onnx_validation.get('output_shapes') or [],
+            'onnx_output_types': onnx_validation.get('output_types') or [],
+            'onnx_output_dtypes': onnx_validation.get('output_dtypes') or [],
+            'onnx_output_inferred_shapes': onnx_validation.get('output_inferred_shapes') or [],
+            'manifest_digest': manifest['manifest_digest'],
+            'source_sha256_recheck': source_sha_recheck,
         }
         if target == 'sophon':
             evidence['compiler_numeric_status'] = (manifest.get('sophon_validation') or {}).get('compiler_numeric_status', 'unavailable')
@@ -870,13 +1191,13 @@ def main():
             evidence['compiler_numeric_status'] = 'unavailable'
             evidence['compiler_numeric_scope'] = 'unverified'
         manifest['execution_evidence'] = evidence
-        write_json(artifacts/'manifest.json', manifest)
+        write_json_atomic(artifacts/'manifest.json', manifest)
         output_rows=[]
         for p in artifacts.rglob('*'):
             if p.is_file() and p.suffix.lower() not in {'.py','.md'}:
                 output_rows.append({'name':p.name,'path':str(p),'rel':str(p.relative_to(job_dir)),'size_mb':round(p.stat().st_size/1024/1024,3)})
         runtime_verified = target == 'onnx'
-        update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=now(), outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'))
+        update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=now(), outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'), manifest_digest=manifest['manifest_digest'], manifest_integrity=manifest['manifest_integrity'], source_sha256_recheck=source_sha_recheck)
         append_log(log_file, '转换完成。')
     except Exception as e:
         append_log(log_file, '转换失败：' + str(e))

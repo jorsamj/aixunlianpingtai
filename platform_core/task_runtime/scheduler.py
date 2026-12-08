@@ -110,7 +110,10 @@ class Scheduler:
         reaper = getattr(self.repository, "reap_expired_processes", None)
         if callable(reaper):
             reaper()
-        self.repository.release_expired()
+        # Empty kind sets return before claim recovery; legacy repositories may
+        # not recover on claim at all. Keep their explicit maintenance path.
+        if not self.handlers or getattr(self.repository, "claim_recovers_expired", False) is not True:
+            self.repository.release_expired()
 
     @staticmethod
     def _finish_if_owned(
@@ -135,6 +138,10 @@ class Scheduler:
             observed = current or context.assert_current_execution()
         except ExecutionFencedError:
             context.terminate_bound_process()
+            return False
+        if context.task.kind is TaskKind.ANNOTATION_FORMAL_BULK:
+            # The next lease reconciles persisted evidence, including after a
+            # process exit. Generic finish cannot certify this task's GT journal.
             return False
         if observed is None or observed.status is not TaskStatus.CANCEL_REQUESTED:
             return False
@@ -162,6 +169,8 @@ class Scheduler:
             and bool(str(observed.process_command_hash or "").strip())
         )
 
+    _cancel_wait_started: dict[str, float] = {}
+
     @classmethod
     def _cleanup_bound_process_if_needed(
         cls,
@@ -175,14 +184,38 @@ class Scheduler:
             # Keep status, lease and GPU reservation intact. Lease recovery will
             # continue exact process cleanup; publishing any terminal state here
             # could admit the next GPU task while the previous process is alive.
+            task_id = str(getattr(context.task, "task_id", "") or "")
+            cancel_grace = 60.0
+            unverified_stage, verifying_stage = "cancelling_unverified", "cancelling"
+            try:
+                from platform_core.training_tasks import (
+                    CANCEL_STAGE_UNVERIFIED,
+                    CANCEL_STAGE_VERIFYING,
+                    training_cancel_verification_grace_seconds,
+                )
+                cancel_grace = training_cancel_verification_grace_seconds()
+                unverified_stage = CANCEL_STAGE_UNVERIFIED
+                verifying_stage = CANCEL_STAGE_VERIFYING
+            except Exception:
+                pass
+            started = cls._cancel_wait_started.setdefault(task_id, time.monotonic())
+            elapsed = time.monotonic() - started
             try:
                 context.heartbeat(
-                    stage=stage,
-                    current_item=current_item,
+                    stage=unverified_stage if elapsed > cancel_grace else verifying_stage,
+                    current_item=(
+                        "cancel requested; process stop is not verified, "
+                        "task lease and GPU are kept for safety"
+                        if elapsed > cancel_grace
+                        else current_item
+                    ),
                 )
             except ExecutionFencedError:
                 pass
             return False
+        task_id = str(getattr(context.task, "task_id", "") or "")
+        if task_id:
+            cls._cancel_wait_started.pop(task_id, None)
         return True
 
     @staticmethod
@@ -225,6 +258,10 @@ class Scheduler:
             current = context.assert_current_execution()
         except ExecutionFencedError:
             context.terminate_bound_process()
+            return
+        if context.task.kind is TaskKind.ANNOTATION_FORMAL_BULK:
+            logger.warning("Formal bulk task %s stopped before reconciliation: %s",
+                           context.task.task_id, error, exc_info=True)
             return
         if current is not None and current.status is TaskStatus.CANCEL_REQUESTED:
             cls._finish_cancel_if_safe(context, current)
@@ -273,6 +310,7 @@ class Scheduler:
             self._active_context = None
             return False
         handler = self.handlers[lease.task.kind]
+        formal_bulk = lease.task.kind is TaskKind.ANNOTATION_FORMAL_BULK
         stop_renewal = threading.Event()
         renewal = threading.Thread(
             target=self._renew_lease,
@@ -282,11 +320,21 @@ class Scheduler:
         )
         renewal.start()
         try:
+            if formal_bulk:
+                from ..annotation_bulk_commit import reconcile_worker_bulk_formal_cancel
+
+                if reconcile_worker_bulk_formal_cancel(context, self.artifacts):
+                    return True
             if lease.task.kind is TaskKind.TRAINING and not lease.task.resource_key.startswith("training:remote:"):
                 assignment = self.gpu_resources.assignment(lease)
                 context.artifacts.atomic_write_json(lease.task.task_id, "assignment.json", assignment)
             recovered = lease.task.attempt > 1 or bool(context.load_checkpoint())
             outcome = handler.recover(context) if recovered else handler.run(context)
+            if formal_bulk:
+                # The dedicated ANNOTATION_FORMAL_BULK handler verifies the GT
+                # receipts/journal and publishes its own terminal state. Generic
+                # finish() must never certify this task's formal GT journal.
+                return True
             # Most handlers return (status, result_ref). A handler that has a
             # durable, sanitized failure reason may also return a third value.
             # Preserve it instead of publishing a terminal FAILED task with

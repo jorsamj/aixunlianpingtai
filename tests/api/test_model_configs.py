@@ -42,6 +42,19 @@ def test_model_api_key_is_kept_out_of_json_and_responses(client, monkeypatch):
     assert config["secret_ref"].startswith("xjalgo:model-config:")
     assert store.get(config["secret_ref"]) == secret
 
+    path = "/api/v35/model-configs/" + config["id"]
+    attempted = client.put(path, json={
+        "name": "火山方舟视觉", "provider_type": "volcengine_ark", "model_kind": "vlm",
+        "detect_url": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+        "model_name": "vision-endpoint", "api_key": "replacement-fixture",
+    })
+    assert attempted.status_code == 409, attempted.text
+    assert "AI_MODEL_CREDENTIAL_REFERENCES_UNVERIFIED" in attempted.text
+    deletion = client.delete(path)
+    assert deletion.status_code == 409, deletion.text
+    assert app_module.MODEL_CONFIGS_FILE.read_text(encoding="utf-8") == persisted
+    assert store.get(config["secret_ref"]) == secret
+
     listed = client.get("/api/v35/model-configs")
     assert secret not in listed.text
 
@@ -344,17 +357,24 @@ def test_real_sample_coordinate_contract_and_evidence(client, monkeypatch):
     import base64
     from io import BytesIO
     from PIL import Image
+    secret = "sk-sample-test-only"
     class Provider:
         def annotate(self, **kwargs):
             assert "normalized_1000" in kwargs["prompt"]
-            return {"text": '{"boxes":[{"label":"person","confidence":0.9,"x1":100,"y1":200,"x2":500,"y2":800}]}'}
-    monkeypatch.setattr(app_module.auto_label_core, "provider_factory", lambda cfg: Provider())
-    payload = {"name":"fixture", "base_url":"http://fixture.invalid", "model_name":"fixture", "coordinate_space":"normalized_1000", "coordinate_order":"yxyx"}
+            return {"model": f"fixture {secret}", "request_id": f"request-{secret}",
+                    "text": '{"boxes":[{"label":"person","confidence":0.9,"x1":100,"y1":200,"x2":500,"y2":800}]}'}
+    def provider_factory(config):
+        assert config["_api_key"] == secret
+        return Provider()
+    monkeypatch.setattr(app_module.auto_label_core, "provider_factory", provider_factory)
+    payload = {"name":"fixture", "base_url":"http://fixture.invalid", "model_name":"fixture", "coordinate_space":"normalized_1000", "coordinate_order":"yxyx", "api_key":secret}
     saved = client.post("/api/v35/model-configs", json=payload).json()
     b = BytesIO(); Image.new("RGB", (1920,1080)).save(b, format="PNG")
     response = client.post(f"/api/v35/model-configs/{saved['id']}/verify-coordinates", json={"image_base64":base64.b64encode(b.getvalue()).decode(), "labels":["person"]})
     assert response.status_code == 200, response.text
     result = response.json()
+    assert secret not in response.text
+    assert result["model"] == "fixture [已隐藏凭据]"
     assert result["parsed_boxes"][0]["x1"] == 384
     assert result["parsed_boxes"][0]["y1"] == 108
     assert result["coordinate_validation"]["status"] == "unverified"
@@ -468,3 +488,183 @@ def test_legacy_secret_reference_and_new_configs_share_real_account_domain(clien
     assert legacy["inference_capacity"]["domain"] != different.json()["inference_capacity"]["domain"]
     assert "same-account-key" not in listed.text
     assert "inference_account_identity" not in listed.text
+
+
+def test_mother_scan_http_freezes_only_authorized_import_scope(client, tmp_path, monkeypatch):
+    import app as platform
+    from platform_core.resource_discovery.tasks import ResourceDiscoveryHandler
+    from platform_core.task_runtime import Scheduler, TaskKind, TaskStatus
+
+    import_root = tmp_path / "configured"
+    import_root.mkdir()
+    for name in ("accepted.pt", "changed.pt", "excluded.pt"):
+        (import_root / name).write_bytes(bytes(name[0], "ascii") * 2048)
+    data_dir = platform.DATA_DIR
+    repository = platform.shared_task_repository()
+    artifacts = platform.shared_task_artifacts()
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(import_root))
+    url = "/api/v63/base-models/discovered/scan"
+    assert client.post(url, json={"roots": [str(tmp_path)]}).status_code == 422
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(platform.DATA_DIR))
+    assert client.post(url, json={"roots": [str(platform.DATA_DIR / "task_runtime")]}).status_code == 422
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(import_root))
+    response = client.post(url, json={"roots": [str(import_root / "missing"), str(import_root)]})
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task_id"]
+    task = platform.shared_task_repository().get(task_id)
+    assert task.kind is TaskKind.RESOURCE_DISCOVERY
+    assert task.project_id == "__system__"
+    request = platform.shared_task_artifacts().read_json(task_id, task.payload_ref)
+    assert request["roots"] == [str(import_root / "missing"), str(import_root)]
+    assert request["discovery_type"] == "mother_models"
+    restored = client.get(f"/api/resource-discovery/tasks/{task_id}")
+    assert restored.status_code == 200 and restored.json()["task_id"] == task_id
+    assert client.get(f"/api/v63/base-models/discovered/scans/{task_id}/items").json() == {
+        "items": [], "total": 0, "has_next": False,
+    }
+    worker = Scheduler(repository, artifacts, "mother-model-test-worker",
+                       {TaskKind.RESOURCE_DISCOVERY: ResourceDiscoveryHandler(data_dir)}, {"resource.discovery"})
+    assert worker.run_once()
+    assert repository.get(task_id).status is TaskStatus.PARTIAL_SUCCESS
+    endpoint = f"/api/v63/base-models/discovered/scans/{task_id}"
+    first = client.get(endpoint + "/items?limit=1").json()
+    assert first["total"] == 3 and first["has_next"] is True
+    assert first["items"][0]["ownership"] == "UNKNOWN"
+    assert first["items"][0]["digest_status"] == "NOT_COMPUTED"
+    assert first["items"][0]["trainable"] is False
+    excluded_id = client.get(endpoint + "/items?page=3&limit=1").json()["items"][0]["candidate_id"]
+    (import_root / "changed.pt").write_bytes(b"different".ljust(2048, b" "))
+    payload = {"idempotency_key": "mother-test-registration", "selection": "filtered", "excluded_ids": [excluded_id]}
+    assert client.post(endpoint + "/register", json=payload).status_code == 422
+    payload["ownership"] = "mother_model"
+    accepted = client.post(endpoint + "/register", json=payload)
+    assert accepted.status_code == 202, accepted.text
+    operation_id = accepted.json()["task_id"]
+    assert client.post(endpoint + "/register", json=payload).json()["task_id"] == operation_id
+    assert client.post(endpoint + "/register", json={**payload, "excluded_ids": []}).status_code == 409
+    assert worker.run_once()
+    operation = client.get(f"/api/resource-discovery/tasks/{operation_id}").json()
+    assert operation["status"] == "PARTIAL_SUCCESS"
+    assert operation["result"]["succeeded"] == operation["result"]["failed"] == 1
+    outcomes = {row["name"]: row for row in operation["result"]["items"]}
+    assert outcomes["accepted.pt"]["validation_status"] == "UNVERIFIED"
+    assert "已变化" in outcomes["changed.pt"]["reason"]
+    assert [row["name"] for row in client.get(endpoint + "/items").json()["items"]] == ["changed.pt", "excluded.pt"]
+    pending_api = "/api/v63/base-models/pending-assets"
+    pending = client.get(pending_api, params={"q": "accepted.pt", "status": "UNVERIFIED"}).json()
+    assert pending["total"] == 1
+    asset_id = outcomes["accepted.pt"]["asset_id"]
+    assert pending["items"][0]["asset_id"] == asset_id
+    verification = {"idempotency_key": "verify-actual-mother-model", "selection": "explicit", "asset_ids": [asset_id]}
+    receipt = client.post(pending_api + "/verify", json=verification)
+    assert receipt.status_code == 202, receipt.text
+    verify_id = receipt.json()["task_id"]
+    assert worker.run_once()
+    failed = client.get(f"/api/resource-discovery/tasks/{verify_id}").json()
+    assert failed["result"]["failed"] == 1
+    assert failed["result"]["items"][0]["reason"] == "PT_ARCHIVE_UNSUPPORTED"
+    assert client.get(pending_api, params={"q": "accepted.pt", "status": "INVALID"}).json()["total"] == 1
+    assert client.post(pending_api + "/verify", json=verification).json()["task_id"] == verify_id
+    verification["idempotency_key"] = "retry-invalid-mother-model"
+    retry = client.post(pending_api + "/verify", json=verification)
+    assert retry.status_code == 202 and retry.json()["task_id"] != verify_id
+    assert worker.run_once()
+    chained = client.post(endpoint + "/register", json={
+        "idempotency_key": "register-and-verify-final", "selection": "explicit", "ownership": "mother_model",
+        "action": "register_and_verify", "candidate_ids": [excluded_id],
+    })
+    assert chained.status_code == 202, chained.text
+    assert worker.run_once()
+    chained_result = client.get(f"/api/resource-discovery/tasks/{chained.json()['task_id']}").json()["result"]["items"][0]
+    assert chained_result["status"] == "FAILED" and chained_result["validation_status"] == "INVALID"
+    assert chained_result["asset_id"]
+    assert client.get(pending_api, params={"q": "excluded.pt", "status": "INVALID"}).json()["total"] == 1
+
+
+def test_remaining_project_management_effective_http_contract():
+    import re
+    import app as application
+    from types import SimpleNamespace
+    try:
+        from fastapi.routing import iter_route_contexts
+        contexts = list(iter_route_contexts(application.app.routes))
+    except ImportError:
+        contexts = [SimpleNamespace(path=r.path, original_route=r) for r in application.app.routes if hasattr(r, "path")]
+    expected = [
+        ('get', '/api/system/version', 'system_version', None, 'runtime_catalog'),
+        ('get', '/api/v62/workers', 'list_worker_runtime', None, 'runtime_catalog'),
+        ('get', '/api/v62/gpu-runtime', 'gpu_runtime_truth', None, 'runtime_catalog'),
+        ('get', '/api/v61/storage-sources', 'list_storage_sources', None, 'storage_configuration'),
+        ('post', '/api/v61/storage-sources', 'create_storage_source', 'StorageSourceCreateReq', 'storage_configuration'),
+        ('patch', '/api/v61/storage-sources/{source_id}', 'update_storage_source', 'StorageSourceUpdateReq', 'storage_configuration'),
+        ('post', '/api/v61/storage-sources/{source_id}/default', 'set_default_storage_source', None, 'storage_configuration'),
+        ('post', '/api/v61/storage-sources/{source_id}/test', 'test_storage_source', None, 'storage_configuration'),
+        ('delete', '/api/v61/storage-sources/{source_id}', 'delete_storage_source', None, 'storage_configuration'),
+        ('get', '/api/projects', 'list_projects', None, 'project_management'),
+        ('put', '/api/projects/{project_id}', 'update_project', 'ProjectUpdate', 'project_management'),
+        ('delete', '/api/projects/{project_id}', 'delete_project', None, 'project_management'),
+        ('get', '/api/v62/training/robustness-policy', 'training_robustness_policy', None, 'runtime_catalog'),
+        ('put', '/api/v62/training/robustness-policy', 'save_training_robustness_policy', 'TrainingRobustnessPolicyReq', 'runtime_catalog'),
+        ('get', '/api/system/recommendation', 'system_recommendation', None, 'runtime_catalog'),
+        ('post', '/api/projects', 'create_project', 'ProjectCreate', 'project_management'),
+        ('get', '/api/projects/{project_id}', 'read_project', None, 'project_management'),
+        ('get', '/api/prelabel_services', 'list_prelabel_services', None, 'ai_configuration'),
+        ('post', '/api/prelabel_services', 'save_prelabel_service', 'PrelabelServiceReq', 'ai_configuration'),
+        ('delete', '/api/prelabel_services/{service_id}', 'delete_prelabel_service', None, 'ai_configuration'),
+        ('post', '/api/prelabel_services/test', 'test_prelabel_service', 'PrelabelServiceReq', 'ai_configuration'),
+        ('get', '/api/local_models', 'list_local_models', None, 'runtime_catalog'),
+        ('post', '/api/local_models/scan', 'scan_local_models', 'LocalModelScanReq', 'runtime_catalog'),
+        ('get', '/api/ultralytics_env', 'get_ultralytics_env', None, 'runtime_catalog'),
+        ('post', '/api/ultralytics_env/detect', 'detect_ultralytics_env', 'UltralyticsEnvDetectReq', 'runtime_catalog'),
+        ('get', '/api/resource-discovery/tasks/{task_id}', 'get_resource_discovery_task', None, 'runtime_catalog'),
+        ('post', '/api/resource-discovery/tasks/{task_id}/cancel', 'cancel_resource_discovery_task', None, 'runtime_catalog'),
+        ('get', '/api/training_catalog', 'training_catalog', None, 'runtime_catalog'),
+        ('post', '/api/v63/base-models/upload', 'upload_preinstalled_base_model', None, 'runtime_catalog'),
+        ('get', '/api/v63/base-models/assets', 'list_mother_model_assets', None, 'runtime_catalog'),
+        ('get', '/api/v63/base-models/node-inventory', 'list_mother_model_node_inventory', None, 'runtime_catalog'),
+        ('post', '/api/v63/base-models/assets/{asset_id}/install', 'install_mother_model_to_node', None, 'runtime_catalog'),
+        ('get', '/api/v63/base-models/installations', 'list_mother_model_installations', None, 'runtime_catalog'),
+        ('post', '/api/v63/base-models/installations/{task_id}/cancel', 'cancel_mother_model_installation', None, 'runtime_catalog'),
+        ('post', '/api/v63/base-models/discovered/register', 'register_discovered_mother_model', None, 'runtime_catalog'),
+        ('post', '/api/v63/base-models/assets/{asset_id}/verify', 'verify_mother_model_asset', None, 'runtime_catalog'),
+        ('get', '/api/base_models', 'list_base_models', None, 'runtime_catalog'),
+        ('get', '/api/paddle_env', 'get_paddle_env', None, 'runtime_catalog'),
+        ('post', '/api/paddle_env/select', 'select_paddle_env', 'PaddleEnvReq', 'runtime_catalog'),
+        ('post', '/api/paddle_env/test', 'test_paddle_env', 'PaddleEnvReq', 'runtime_catalog'),
+        ('get', '/api/paddle_env/algorithms', 'list_paddle_env_algorithms', None, 'runtime_catalog'),
+        ('post', '/api/paddle_env/algorithms/scan', 'scan_paddle_env_algorithms', 'PaddleEnvReq', 'runtime_catalog'),
+        ('post', '/api/paddle_env/detect', 'detect_paddle_env', 'PaddleDetectReq', 'runtime_catalog'),
+        ('get', '/api/train_servers', 'list_train_servers', None, 'runtime_catalog'),
+        ('post', '/api/train_servers', 'save_train_server', 'TrainServerReq', 'runtime_catalog'),
+        ('delete', '/api/train_servers/{server_id}', 'delete_train_server', None, 'runtime_catalog'),
+        ('post', '/api/train_servers/test', 'test_train_server', 'TrainServerReq', 'runtime_catalog'),
+        ('post', '/api/train_servers/{server_id}/test', 'test_saved_train_server', None, 'runtime_catalog'),
+        ('get', '/api/v62/training-devices', 'training_devices', None, 'runtime_catalog'),
+        ('get', '/api/v62/gpu-resources', 'gpu_resources', None, 'runtime_catalog'),
+        ('get', '/api/v12/app_info', 'v12_app_info', None, 'runtime_catalog'),
+        ('get', '/api/v16/inference_envs', 'v16_inference_envs', None, 'runtime_catalog'),
+        ('get', '/api/v35/model-configs', 'v35_list_model_configs', None, 'ai_configuration'),
+        ('post', '/api/v35/model-configs', 'v35_save_model_config', 'V35ModelConfigReq', 'ai_configuration'),
+        ('put', '/api/v35/model-configs/{config_id}', 'v35_update_model_config', 'V35ModelConfigReq', 'ai_configuration'),
+        ('post', '/api/v35/model-configs/{config_id}/capacity-check', 'v35_check_model_capacity', None, 'ai_configuration'),
+        ('delete', '/api/v35/model-configs/{config_id}', 'v35_delete_model_config', None, 'ai_configuration'),
+        ('patch', '/api/v35/model-configs/{config_id}/availability', 'v35_set_model_availability', 'V35ModelAvailabilityReq', 'ai_configuration'),
+        ('post', '/api/v35/model-configs/test', 'v35_test_model_config', 'V35ModelConfigReq', 'ai_configuration'),
+        ('post', '/api/v35/model-configs/{config_id}/test-annotation', 'v35_test_saved_model_annotation', None, 'ai_configuration'),
+        ('post', '/api/v35/model-configs/{config_id}/verify-coordinates', 'v35_verify_model_coordinates', 'V35CoordinateSampleReq', 'ai_configuration'),
+        ('post', '/api/v35/model-configs/{config_id}/confirm-coordinates', 'v35_confirm_model_coordinates', 'V35CoordinateConfirmationReq', 'ai_configuration'),
+        ('get', '/api/v35/prompt-templates', 'v35_list_prompt_templates', None, 'ai_configuration'),
+        ('post', '/api/v35/prompt-templates', 'v35_save_prompt_template', 'V35PromptTemplateReq', 'ai_configuration'),
+        ('put', '/api/v35/prompt-templates/{template_id}', 'v35_update_prompt_template', 'V35PromptTemplateReq', 'ai_configuration'),
+        ('delete', '/api/v35/prompt-templates/{template_id}', 'v35_delete_prompt_template', None, 'ai_configuration'),
+        ('post', '/api/v35/prompt-templates/preview', 'v35_preview_prompt_template', 'V35PromptPreviewReq', 'ai_configuration'),
+    ]
+    schema = application.app.openapi()
+    for method, path, name, payload, owner in expected:
+        operation = schema["paths"][path][method]
+        assert operation["operationId"] == re.sub(r"\W", "_", name + path) + "_" + method
+        matches = [c.original_route for c in contexts if c.path == path and method.upper() in getattr(c.original_route, "methods", set())]
+        assert len(matches) == 1
+        assert matches[0].endpoint.__module__ == "platform_core." + owner + "_api"
+        if payload:
+            assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/" + payload

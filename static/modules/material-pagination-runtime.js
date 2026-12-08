@@ -434,6 +434,19 @@ export function installMaterialPaginationRuntime() {
     if (tabs[1]?.querySelector('b')) tabs[1].querySelector('b').textContent = info.statusCountsAvailable === false ? '—' : String(info.processedTotal || 0);
     const count = document.getElementById('data412Count');
     if (count) count.textContent = `${info.total || 0} 张`;
+    if (count?.parentElement) {
+      let annotation = count.parentElement.querySelector('[data-material-annotation-counts]');
+      if (!annotation) {
+        annotation = document.createElement('span');
+        annotation.dataset.materialAnnotationCounts = '';
+        annotation.setAttribute('role', 'status');
+        count.insertAdjacentElement('afterend', annotation);
+      }
+      const status = info.annotationCounts;
+      annotation.textContent = status?.error ? '标注状态统计读取失败' : status
+        ? `已标注 ${status.annotated} · 未标注 ${status.unannotated} · 已确认无目标 ${status.confirmed_empty} · 未知 ${status.unknown}`
+        : '正在读取标注状态统计';
+    }
     const filterCount = document.getElementById('materialFilterCount');
     if (filterCount) {
       const selectedLabels = state.data412Labels?.size || 0;
@@ -534,6 +547,22 @@ export function installMaterialPaginationRuntime() {
       const expectedPage = state.page;
       try {
         const totalsPromise = fetchStatusCounts61().catch(error => ({error}));
+        info.annotationCounts = null;
+        const query = buildMaterialQuery({...filters61(), page: 1});
+        query.delete('page');
+        query.delete('page_size');
+        void materialFetch(`/api/v61/projects/${encodeURIComponent(projectId())}/materials/annotation-counts?${query}`, {
+          credentials: 'same-origin', signal: controller.signal,
+        }).then(responseJson).then(counts => {
+          if (!['total', 'annotated', 'unannotated', 'confirmed_empty', 'unknown'].every(key => Number.isSafeInteger(counts?.[key])))
+            throw new Error('素材标注统计响应无效');
+          return counts;
+        }).catch(() => ({error: true})).then(counts => {
+          if (controller.signal.aborted || serial !== requestSerial || state.page !== expectedPage
+              || !isPagedDataset() || selectionScope !== filterSignature61()) return;
+          info.annotationCounts = counts;
+          decorateDataset61();
+        });
         const materialPage = await fetchMaterialPage61(requestedPage, controller.signal);
         if (controller.signal.aborted || serial !== requestSerial || state.page !== expectedPage || !isPagedDataset()) return {stale: true};
         state.images = Array.isArray(materialPage.items) ? materialPage.items : [];
@@ -545,25 +574,32 @@ export function installMaterialPaginationRuntime() {
         rememberDatasetPage61();
         const mode = renderPagedDataset61();
     window.NegativePoolRuntime?.decorateOriginal('materials');
-        const counts = await totalsPromise;
-        if (serial !== requestSerial || state.page !== expectedPage || !isPagedDataset()) return {stale: true};
-        if (counts.error?.code === 'MATERIAL_STATUS_COUNTS_RETIRED') return {stale: true};
-        if (counts.error) {
-          info.statusCountsAvailable = false;
-          window.toast?.(`素材状态数量读取失败，可刷新重试：${counts.error.message || counts.error}`);
-        } else {
-          info.unprocessedTotal = Number(counts.unprocessed || 0);
-          info.processedTotal = Number(counts.processed || 0);
-          info.statusCountsAvailable = true;
-          info.statusCountsScope = countsScope;
-          state.materialSummary61 = {
-            total: Number(counts.total || 0),
-            annotated: Number(counts.annotated || 0),
-          };
-          decorateSummary61();
-        }
-        rememberDatasetPage61();
-        decorateDataset61();
+        // The page is ready when its records paint. Slow, revision-keyed
+        // status badges must not hold navigation, search, or refresh open.
+        // A later request owns the summary; retired page callbacks cannot
+        // overwrite newer cards or counters.
+        void totalsPromise.then(counts => {
+          if (controller.signal.aborted || serial !== requestSerial
+              || state.page !== expectedPage || !isPagedDataset()
+              || countsScope !== JSON.stringify([projectId(), String(state.materialSourceFilter61 || 'all')])) return;
+          if (counts.error?.code === 'MATERIAL_STATUS_COUNTS_RETIRED') return;
+          if (counts.error) {
+            info.statusCountsAvailable = false;
+            window.toast?.(`素材状态数量读取失败，可刷新重试：${counts.error.message || counts.error}`);
+          } else {
+            info.unprocessedTotal = Number(counts.unprocessed || 0);
+            info.processedTotal = Number(counts.processed || 0);
+            info.statusCountsAvailable = true;
+            info.statusCountsScope = countsScope;
+            state.materialSummary61 = {
+              total: Number(counts.total || 0),
+              annotated: Number(counts.annotated || 0),
+            };
+            decorateSummary61();
+          }
+          rememberDatasetPage61();
+          decorateDataset61();
+        });
         return {stale: false, mode, items: state.images, total: info.total};
       } catch (error) {
         if (controller.signal.aborted || serial !== requestSerial) return {stale: true};
@@ -588,10 +624,11 @@ export function installMaterialPaginationRuntime() {
   async function focusedRefresh61() {
     if (!isPagedDataset()) return false;
     const info = state.materialPage61;
-    await Promise.all([
-      loadMaterialPage61({page: info.page || 1}),
-      refreshSummary61(),
-    ]);
+    // Refresh completion belongs to the visible page. Summary counters may
+    // take longer across a large repository, but must not hold the button.
+    const pageRead = loadMaterialPage61({page: info.page || 1});
+    void refreshSummary61();
+    await pageRead;
     return true;
   }
 

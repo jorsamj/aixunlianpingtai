@@ -10,11 +10,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .material_repository import (
     DATASET_DELETE_CLAIM_FIELD,
     MATERIAL_BATCH_DELETE_CLAIM_FIELD,
     MaterialRepository,
+    open_material_repository,
 )
 from .training_label_tasks import (
     resolve_training_label_contract,
@@ -69,6 +70,8 @@ def _split_request(payload: Mapping[str, Any]) -> SplitRequest:
     mode = SplitMode(str(
         payload.get("split_mode") or SplitMode.RANDOM_TEST_FROM_TRAINING_POOL.value
     ))
+    if mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+        return SplitRequest.from_payload(payload)
     return SplitRequest(
         mode=mode,
         train_image_ids=tuple(str(value) for value in train_ids if str(value)),
@@ -206,8 +209,8 @@ def evaluate_training_compatibility(
 
 def validate_duplicate_review(project: Path, payload: Mapping[str, Any], split: SplitRequest):
     """Validate an explicit adjustment of new input; never change canonical GT/history."""
-    material_revision = MaterialRepository(project).current_revision()
-    annotation_revision = AnnotationRepository(project).current_revision()
+    material_revision = open_material_repository(project).current_revision()
+    annotation_revision = open_annotation_repository(project).current_revision()
     expected_material = payload.get("expected_material_revision")
     expected_annotation = payload.get("expected_annotation_revision")
     if expected_material is not None or expected_annotation is not None:
@@ -234,7 +237,7 @@ def validate_duplicate_review(project: Path, payload: Mapping[str, Any], split: 
     excluded = normalized_ids["excluded_image_ids"]
     if not original_train or set(original_train) & set(original_test):
         raise ValueError("duplicate review original selection has invalid roles")
-    rows = _selected_project_images(MaterialRepository(project), project, (*original_train, *original_test))
+    rows = _selected_project_images(open_material_repository(project), project, (*original_train, *original_test))
     review_kind = raw.get("review_kind")
     if review_kind not in (None, "EXPLICIT_SELECTION_ADJUSTMENT"):
         raise ValueError("duplicate review kind is unsupported")
@@ -274,7 +277,7 @@ def normalize_benchmark_duplicate_review(
     if requested.test_image_ids or review["original_test_image_ids"]:
         raise ValueError("duplicate review cannot supply Test roles when reusing a fixed Benchmark")
     original_train = tuple(review["original_train_image_ids"])
-    rows = _selected_project_images(MaterialRepository(project), project,
+    rows = _selected_project_images(open_material_repository(project), project,
         (*original_train, *resolved_split.test_image_ids))
     original_train, reserved = exclude_reserved_test_components(
         rows, original_train, resolved_split.test_image_ids,
@@ -297,8 +300,8 @@ def diagnose_training_duplicates(project: Path, payload: Mapping[str, Any], *, c
         request.update(stored_split)
         request["split_mode"] = stored_split.get("mode") or stored_split.get("split_mode") or request.get("split_mode")
     split = _split_request(request)
-    materials = MaterialRepository(project)
-    ids = (*split.train_image_ids, *split.test_image_ids)
+    materials = open_material_repository(project)
+    ids = split.image_ids
     missing_count = 0
     if current_only:
         # History remains immutable. Its current-data view may omit indices
@@ -308,9 +311,9 @@ def diagnose_training_duplicates(project: Path, payload: Mapping[str, Any], *, c
         missing_count = len(set(ids)-current_ids)
         ids = tuple(image_id for image_id in ids if image_id in current_ids)
     rows = _selected_project_images(materials, project, ids) if ids else []
-    issues = _duplicate_issues(rows, split.train_image_ids, split.test_image_ids, _dataset_names(project))
-    return TrainingCompatibilityResult({}, tuple(issues), MaterialRepository(project).current_revision(),
-        AnnotationRepository(project).current_revision(), {"selected_train_count": len(split.train_image_ids),
+    issues = _duplicate_issues(rows, (*split.train_image_ids, *split.validation_image_ids), split.test_image_ids, _dataset_names(project))
+    return TrainingCompatibilityResult({}, tuple(issues), open_material_repository(project).current_revision(),
+        open_annotation_repository(project).current_revision(), {"selected_train_count": len(split.train_image_ids),
             "test_count": len(split.test_image_ids), "missing_current_image_count": missing_count})
 
 
@@ -386,8 +389,8 @@ def evaluate_training_compatibility_projection(
         for key, value in dict(payload).items()
         if str(key) not in _COMPATIBILITY_PAGE_FIELDS
     }
-    materials = MaterialRepository(project_path)
-    annotations = AnnotationRepository(project_path)
+    materials = open_material_repository(project_path)
+    annotations = open_annotation_repository(project_path)
     return _evaluate_training_compatibility_projection_cached(
         str(Path(data_dir).resolve()),
         str(project_path),
@@ -415,8 +418,8 @@ def evaluate_selection_compatibility(
         for row in selection.effective_images
     }
     pending_ids = list(selection.pending_annotation_image_ids)
-    materials = MaterialRepository(project_path)
-    annotations = AnnotationRepository(project_path)
+    materials = open_material_repository(project_path)
+    annotations = open_annotation_repository(project_path)
     for offset in range(0, len(pending_ids), 500):
         chunk = pending_ids[offset:offset + 500]
         material_rows = {
@@ -437,11 +440,11 @@ def evaluate_selection_compatibility(
             by_id[image_id] = row
 
     duplicate_issues = _duplicate_issues(
-        list(by_id.values()), selection.selected_train_image_ids, effective.test_image_ids, names,
+        list(by_id.values()), (*selection.selected_train_image_ids, *effective.validation_image_ids), effective.test_image_ids, names,
     )
     issues = tuple(duplicate_issues) + tuple(
         issue
-        for image_id in (*selection.selected_train_image_ids, *effective.test_image_ids)
+        for image_id in (*selection.selected_train_image_ids, *effective.validation_image_ids, *effective.test_image_ids)
         if (issue := _issue_for_row(by_id[image_id], contract, names)) is not None
     )
     return TrainingCompatibilityResult(

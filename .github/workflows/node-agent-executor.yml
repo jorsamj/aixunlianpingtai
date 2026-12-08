@@ -1,4 +1,4 @@
-name: Node Agent Executor
+﻿name: Node Agent Executor
 
 on:
   workflow_dispatch:
@@ -9,8 +9,68 @@ on:
       - 'platform_core/agent_execution.py'
       - 'platform_core/remote_execution_transport.py'
       - 'platform_core/node_agent_executor_runtime.py'
+      - 'platform_core/node_agent_supervisor_gate.py'
+      - 'platform_core/os_supervisor_protocol.py'
+      - 'platform_core/os_supervisor_service.py'
+      - 'platform_core/os_supervisor_authorization.py'
+      - 'platform_core/os_supervisor_central_grants.py'
+      - 'platform_core/os_supervisor_central_api.py'
+      - 'platform_core/os_supervisor_cpu_network_pilot.py'
+      - 'platform_core/os_supervisor_conversion_adapter.py'
+      - 'platform_core/os_supervisor_conversion_lease_guard.py'
+      - 'platform_core/os_supervisor_onnx_cpu_evidence.py'
+      - 'platform_core/os_supervisor_cpu_pt_export_admission.py'
+      - 'platform_core/os_supervisor_pt_export_grant.py'
+      - 'platform_core/os_supervisor_pt_export_launch.py'
+      - 'platform_core/os_supervisor_pt_export_rechecked_bridge.py'
+      - 'platform_core/os_supervisor_pt_official_source.py'
+      - 'platform_core/os_supervisor_pt_export_cpu_systemd_pilot.py'
+      - 'platform_core/os_supervisor_trust.py'
+      - 'platform_core/os_supervisor_journal.py'
+      - 'platform_core/os_supervisor_cpu_systemd.py'
+      - 'platform_core/os_supervisor_onnx_cpu_pilot.py'
+      - 'platform_core/os_supervisor_onnx_cpu_systemd_pilot.py'
+      - 'platform_core/os_supervisor_onnx_cpu_ort_systemd_pilot.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_ort_systemd_pilot.py'
+      - 'tests/integration/test_os_supervisor_onnx_cpu_ort_systemd_pilot_live.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py'
+      - 'tests/integration/test_os_supervisor_onnx_cpu_systemd_pilot_live.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_pilot.py'
+      - 'tests/integration/test_os_supervisor_onnx_cpu_pilot_live.py'
+      - 'tests/unit/test_os_supervisor_phase1.py'
+      - 'tests/unit/test_os_supervisor_phase1b.py'
+      - 'tests/unit/test_os_supervisor_central_grants.py'
+      - 'tests/unit/test_os_supervisor_cpu_network_pilot.py'
+      - 'tests/unit/test_os_supervisor_conversion_adapter.py'
+      - 'tests/unit/test_os_supervisor_conversion_lease_guard.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_evidence.py'
+      - 'tests/unit/test_os_supervisor_cpu_pt_export_admission.py'
+      - 'tests/unit/test_os_supervisor_pt_export_grant.py'
+      - 'tests/unit/test_os_supervisor_pt_export_launch.py'
+      - 'tests/unit/test_os_supervisor_pt_export_rechecked_bridge.py'
+      - 'tests/unit/test_os_supervisor_pt_official_source.py'
+      - 'tests/unit/test_os_supervisor_pt_export_cpu_systemd_pilot.py'
+      - 'tests/unit/test_os_supervisor_phase1b_ipc.py'
+      - 'tests/unit/test_os_supervisor_cpu_systemd.py'
+      - 'tests/unit/test_os_supervisor_cpu_journal.py'
+      - 'tests/integration/test_os_supervisor_cpu_systemd_live.py'
+      - 'tests/integration/test_os_supervisor_cpu_network_systemd_live.py'
+      - 'tests/unit/test_node_agent_supervisor_gate.py'
       - 'platform_core/node_agent_deployment_runtime.py'
       - 'platform_core/node_agent_training_runtime.py'
+      - 'platform_core/node_agent_recovery.py'
+      - 'platform_core/node_agent_conversion_runtime.py'
+      - 'node_agent.py'
+      - 'tests/unit/test_node_agent_recovery.py'
+      - 'platform_core/node_agent_execution_slots.py'
+      - 'tests/unit/test_node_agent_execution_slots.py'
+      - 'tests/integration/test_agent_dual_slot_http_e2e.py'
+      - 'tests/integration/test_formal_training_runner_http_e2e.py'
+      - 'tests/integration/test_agent_sigkill_recovery.py'
+      - 'tests/integration/test_real_node_agent_sigkill_recovery.py'
+      - 'tests/integration/test_real_node_agent_restart_fail_closed.py'
+      - 'tests/integration/_real_agent_crash_recovery_support.py'
+      - 'tests/unit/task_runtime/test_process_control.py'
       - 'platform_core/node_agent_model_install_runtime.py'
       - 'platform_core/node_agent_conversion_runtime.py'
       - 'platform_core/node_agent_material_runtime.py'
@@ -30,8 +90,14 @@ on:
       - 'tests/unit/test_agent_result_upload.py'
       - 'tests/unit/test_remote_execution_transport.py'
       - 'tests/unit/test_node_agent_executor_runtime.py'
+      - 'tests/integration/test_agent_launch_sigkill.py'
+      - 'tests/unit/test_linux_cgroup_poc_contract.py'
+      - 'tools/poc/linux_cgroup_probe.py'
+      - 'tools/poc/linux_cgroup_poc.py'
       - 'tests/unit/test_node_agent_deployment_runtime.py'
       - 'tests/unit/test_node_agent_training_runtime.py'
+      - 'tests/unit/test_training_history_gate.py'
+      - 'platform_core/training_history_gate.py'
       - 'tests/unit/test_agent_model_install_runtime.py'
       - 'tests/unit/test_node_agent_conversion_runtime.py'
       - 'tests/unit/test_node_agent_material_runtime.py'
@@ -54,8 +120,68 @@ on:
       - 'platform_core/agent_execution.py'
       - 'platform_core/remote_execution_transport.py'
       - 'platform_core/node_agent_executor_runtime.py'
+      - 'platform_core/node_agent_supervisor_gate.py'
+      - 'platform_core/os_supervisor_protocol.py'
+      - 'platform_core/os_supervisor_service.py'
+      - 'platform_core/os_supervisor_authorization.py'
+      - 'platform_core/os_supervisor_central_grants.py'
+      - 'platform_core/os_supervisor_central_api.py'
+      - 'platform_core/os_supervisor_cpu_network_pilot.py'
+      - 'platform_core/os_supervisor_conversion_adapter.py'
+      - 'platform_core/os_supervisor_conversion_lease_guard.py'
+      - 'platform_core/os_supervisor_onnx_cpu_evidence.py'
+      - 'platform_core/os_supervisor_cpu_pt_export_admission.py'
+      - 'platform_core/os_supervisor_pt_export_grant.py'
+      - 'platform_core/os_supervisor_pt_export_launch.py'
+      - 'platform_core/os_supervisor_pt_export_rechecked_bridge.py'
+      - 'platform_core/os_supervisor_pt_official_source.py'
+      - 'platform_core/os_supervisor_pt_export_cpu_systemd_pilot.py'
+      - 'platform_core/os_supervisor_trust.py'
+      - 'platform_core/os_supervisor_journal.py'
+      - 'platform_core/os_supervisor_cpu_systemd.py'
+      - 'platform_core/os_supervisor_onnx_cpu_pilot.py'
+      - 'platform_core/os_supervisor_onnx_cpu_systemd_pilot.py'
+      - 'platform_core/os_supervisor_onnx_cpu_ort_systemd_pilot.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_ort_systemd_pilot.py'
+      - 'tests/integration/test_os_supervisor_onnx_cpu_ort_systemd_pilot_live.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py'
+      - 'tests/integration/test_os_supervisor_onnx_cpu_systemd_pilot_live.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_pilot.py'
+      - 'tests/integration/test_os_supervisor_onnx_cpu_pilot_live.py'
+      - 'tests/unit/test_os_supervisor_phase1.py'
+      - 'tests/unit/test_os_supervisor_phase1b.py'
+      - 'tests/unit/test_os_supervisor_central_grants.py'
+      - 'tests/unit/test_os_supervisor_cpu_network_pilot.py'
+      - 'tests/unit/test_os_supervisor_conversion_adapter.py'
+      - 'tests/unit/test_os_supervisor_conversion_lease_guard.py'
+      - 'tests/unit/test_os_supervisor_onnx_cpu_evidence.py'
+      - 'tests/unit/test_os_supervisor_cpu_pt_export_admission.py'
+      - 'tests/unit/test_os_supervisor_pt_export_grant.py'
+      - 'tests/unit/test_os_supervisor_pt_export_launch.py'
+      - 'tests/unit/test_os_supervisor_pt_export_rechecked_bridge.py'
+      - 'tests/unit/test_os_supervisor_pt_official_source.py'
+      - 'tests/unit/test_os_supervisor_pt_export_cpu_systemd_pilot.py'
+      - 'tests/unit/test_os_supervisor_phase1b_ipc.py'
+      - 'tests/unit/test_os_supervisor_cpu_systemd.py'
+      - 'tests/unit/test_os_supervisor_cpu_journal.py'
+      - 'tests/integration/test_os_supervisor_cpu_systemd_live.py'
+      - 'tests/integration/test_os_supervisor_cpu_network_systemd_live.py'
+      - 'tests/unit/test_node_agent_supervisor_gate.py'
       - 'platform_core/node_agent_deployment_runtime.py'
       - 'platform_core/node_agent_training_runtime.py'
+      - 'platform_core/node_agent_recovery.py'
+      - 'platform_core/node_agent_conversion_runtime.py'
+      - 'node_agent.py'
+      - 'tests/unit/test_node_agent_recovery.py'
+      - 'platform_core/node_agent_execution_slots.py'
+      - 'tests/unit/test_node_agent_execution_slots.py'
+      - 'tests/integration/test_agent_dual_slot_http_e2e.py'
+      - 'tests/integration/test_formal_training_runner_http_e2e.py'
+      - 'tests/integration/test_agent_sigkill_recovery.py'
+      - 'tests/integration/test_real_node_agent_sigkill_recovery.py'
+      - 'tests/integration/test_real_node_agent_restart_fail_closed.py'
+      - 'tests/integration/_real_agent_crash_recovery_support.py'
+      - 'tests/unit/task_runtime/test_process_control.py'
       - 'platform_core/node_agent_model_install_runtime.py'
       - 'platform_core/node_agent_conversion_runtime.py'
       - 'platform_core/node_agent_material_runtime.py'
@@ -75,8 +201,14 @@ on:
       - 'tests/unit/test_agent_result_upload.py'
       - 'tests/unit/test_remote_execution_transport.py'
       - 'tests/unit/test_node_agent_executor_runtime.py'
+      - 'tests/integration/test_agent_launch_sigkill.py'
+      - 'tests/unit/test_linux_cgroup_poc_contract.py'
+      - 'tools/poc/linux_cgroup_probe.py'
+      - 'tools/poc/linux_cgroup_poc.py'
       - 'tests/unit/test_node_agent_deployment_runtime.py'
       - 'tests/unit/test_node_agent_training_runtime.py'
+      - 'tests/unit/test_training_history_gate.py'
+      - 'platform_core/training_history_gate.py'
       - 'tests/unit/test_agent_model_install_runtime.py'
       - 'tests/unit/test_node_agent_conversion_runtime.py'
       - 'tests/unit/test_node_agent_material_runtime.py'
@@ -106,13 +238,62 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install focused dependencies
-        run: python -m pip install --disable-pip-version-check pytest psutil requests fastapi httpx filelock pillow pyyaml keyring cryptography pydantic
+        run: python -m pip install --disable-pip-version-check pytest psutil requests fastapi httpx filelock pillow pyyaml keyring cryptography pydantic uvicorn 'onnx>=1.21,<2'
       - name: Python syntax check
         run: >-
           python -m py_compile
           platform_core/agent_execution.py
           platform_core/remote_execution_transport.py
           platform_core/node_agent_executor_runtime.py
+          platform_core/node_agent_supervisor_gate.py
+          platform_core/os_supervisor_protocol.py
+          platform_core/os_supervisor_service.py
+          platform_core/os_supervisor_authorization.py
+          platform_core/os_supervisor_central_grants.py
+          platform_core/os_supervisor_central_api.py
+          platform_core/os_supervisor_cpu_network_pilot.py
+          platform_core/os_supervisor_conversion_adapter.py
+          platform_core/os_supervisor_conversion_lease_guard.py
+          platform_core/os_supervisor_onnx_cpu_evidence.py
+          platform_core/os_supervisor_cpu_pt_export_admission.py
+          platform_core/os_supervisor_pt_export_grant.py
+          platform_core/os_supervisor_pt_export_launch.py
+          platform_core/os_supervisor_pt_export_rechecked_bridge.py
+          platform_core/os_supervisor_pt_official_source.py
+          platform_core/os_supervisor_pt_export_cpu_systemd_pilot.py
+          platform_core/os_supervisor_trust.py
+          platform_core/os_supervisor_journal.py
+          platform_core/os_supervisor_cpu_systemd.py
+          platform_core/os_supervisor_onnx_cpu_pilot.py
+          platform_core/os_supervisor_onnx_cpu_systemd_pilot.py
+          platform_core/os_supervisor_onnx_cpu_ort_systemd_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_ort_systemd_pilot.py
+          tests/integration/test_os_supervisor_onnx_cpu_ort_systemd_pilot_live.py
+          tests/integration/test_os_supervisor_onnx_cpu_systemd_pilot_live.py
+          tests/unit/test_os_supervisor_onnx_cpu_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py
+          tests/integration/test_os_supervisor_onnx_cpu_pilot_live.py
+          tests/unit/test_os_supervisor_phase1.py
+          tests/unit/test_os_supervisor_phase1b.py
+          tests/unit/test_os_supervisor_central_grants.py
+          tests/unit/test_os_supervisor_cpu_network_pilot.py
+          tests/unit/test_os_supervisor_conversion_adapter.py
+          tests/unit/test_os_supervisor_conversion_lease_guard.py
+          tests/unit/test_os_supervisor_onnx_cpu_evidence.py
+          tests/unit/test_os_supervisor_cpu_pt_export_admission.py
+          tests/unit/test_os_supervisor_pt_export_grant.py
+          tests/unit/test_os_supervisor_pt_export_launch.py
+          tests/unit/test_os_supervisor_pt_export_rechecked_bridge.py
+          tests/unit/test_os_supervisor_pt_official_source.py
+          tests/unit/test_os_supervisor_pt_export_cpu_systemd_pilot.py
+          tests/unit/test_os_supervisor_phase1b_ipc.py
+          tests/unit/test_os_supervisor_cpu_systemd.py
+          tests/unit/test_os_supervisor_cpu_journal.py
+          tests/unit/test_os_supervisor_onnx_cpu_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py
+          tests/integration/test_os_supervisor_cpu_systemd_live.py
+          tests/integration/test_os_supervisor_cpu_network_systemd_live.py
           platform_core/node_agent_deployment_runtime.py
           platform_core/node_agent_training_runtime.py
           platform_core/node_agent_model_install_runtime.py
@@ -134,8 +315,29 @@ jobs:
           tests/unit/test_agent_result_upload.py
           tests/unit/test_remote_execution_transport.py
           tests/unit/test_node_agent_executor_runtime.py
+          tests/unit/test_node_agent_supervisor_gate.py
+          tests/unit/test_os_supervisor_phase1.py
+          tests/unit/test_os_supervisor_phase1b.py
+          tests/unit/test_os_supervisor_central_grants.py
+          tests/unit/test_os_supervisor_cpu_network_pilot.py
+          tests/unit/test_os_supervisor_conversion_adapter.py
+          tests/unit/test_os_supervisor_conversion_lease_guard.py
+          tests/unit/test_os_supervisor_onnx_cpu_evidence.py
+          tests/unit/test_os_supervisor_cpu_pt_export_admission.py
+          tests/unit/test_os_supervisor_pt_export_grant.py
+          tests/unit/test_os_supervisor_pt_export_launch.py
+          tests/unit/test_os_supervisor_pt_export_rechecked_bridge.py
+          tests/unit/test_os_supervisor_pt_official_source.py
+          tests/unit/test_os_supervisor_pt_export_cpu_systemd_pilot.py
+          tests/unit/test_os_supervisor_phase1b_ipc.py
+          tests/unit/test_os_supervisor_cpu_systemd.py
+          tests/unit/test_os_supervisor_cpu_journal.py
+          tests/unit/test_os_supervisor_onnx_cpu_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_ort_systemd_pilot.py
           tests/unit/test_node_agent_deployment_runtime.py
           tests/unit/test_node_agent_training_runtime.py
+          tests/unit/test_training_history_gate.py
           tests/unit/test_agent_model_install_runtime.py
           tests/unit/test_node_agent_conversion_runtime.py
           tests/unit/test_node_agent_material_runtime.py
@@ -146,6 +348,12 @@ jobs:
           tests/unit/test_model_artifacts.py
           tests/unit/test_node_agent_executor_loop.py
           tests/unit/test_node_agent_entrypoint.py
+          tests/unit/test_node_agent_recovery.py
+          tests/unit/test_node_agent_execution_slots.py
+          tests/integration/test_agent_dual_slot_http_e2e.py
+          tests/integration/test_formal_training_runner_http_e2e.py
+          tests/integration/test_agent_sigkill_recovery.py
+          tests/unit/task_runtime/test_process_control.py
       - name: Agent execution contracts
         run: >-
           python -m pytest -q --confcutdir=tests/unit
@@ -153,6 +361,25 @@ jobs:
           tests/unit/test_agent_result_upload.py
           tests/unit/test_remote_execution_transport.py
           tests/unit/test_node_agent_executor_runtime.py
+          tests/unit/test_node_agent_supervisor_gate.py
+          tests/unit/test_os_supervisor_phase1.py
+          tests/unit/test_os_supervisor_phase1b.py
+          tests/unit/test_os_supervisor_central_grants.py
+          tests/unit/test_os_supervisor_cpu_network_pilot.py
+          tests/unit/test_os_supervisor_conversion_adapter.py
+          tests/unit/test_os_supervisor_conversion_lease_guard.py
+          tests/unit/test_os_supervisor_onnx_cpu_evidence.py
+          tests/unit/test_os_supervisor_cpu_pt_export_admission.py
+          tests/unit/test_os_supervisor_pt_export_grant.py
+          tests/unit/test_os_supervisor_pt_export_launch.py
+          tests/unit/test_os_supervisor_pt_export_rechecked_bridge.py
+          tests/unit/test_os_supervisor_pt_official_source.py
+          tests/unit/test_os_supervisor_pt_export_cpu_systemd_pilot.py
+          tests/unit/test_os_supervisor_phase1b_ipc.py
+          tests/unit/test_os_supervisor_cpu_systemd.py
+          tests/unit/test_os_supervisor_cpu_journal.py
+          tests/unit/test_os_supervisor_onnx_cpu_pilot.py
+          tests/unit/test_os_supervisor_onnx_cpu_systemd_pilot.py
           tests/unit/test_node_agent_deployment_runtime.py
           tests/unit/test_node_agent_training_runtime.py
           tests/unit/test_agent_model_install_runtime.py
@@ -165,8 +392,82 @@ jobs:
           tests/unit/test_model_artifacts.py
           tests/unit/test_node_agent_executor_loop.py
           tests/unit/test_node_agent_entrypoint.py
+          tests/unit/test_node_agent_recovery.py
+          tests/unit/test_node_agent_execution_slots.py
+          tests/integration/test_agent_dual_slot_http_e2e.py
+          tests/integration/test_formal_training_runner_http_e2e.py
+          tests/integration/test_agent_sigkill_recovery.py
+          tests/integration/test_real_node_agent_restart_fail_closed.py
+          tests/unit/task_runtime/test_process_control.py
           tests/unit/test_service_nodes.py
           tests/unit/test_task_node_assignments.py
+          tests/unit/test_w7a_hard_admission.py
+      - name: Actual existing-ONNX CPU Runtime pilot (NO Supervisor launch)
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check 'onnx>=1.16,<2' 'onnxruntime>=1.18,<2' 'numpy<3'
+          python -m pytest -q --maxfail=1 --confcutdir=tests/integration tests/integration/test_os_supervisor_onnx_cpu_pilot_live.py
+      - name: POSIX Agent crash-window SIGKILL isolation (no GPU)
+        if: runner.os == 'Linux'
+        run: >-
+          python -m pytest -q --confcutdir=tests/integration
+          tests/integration/test_agent_launch_sigkill.py
+      - name: Real Node Agent OS SIGKILL recovery E2E (Linux, no GPU)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: >-
+          python -m pytest -q --maxfail=1 --confcutdir=tests/integration
+          tests/integration/test_real_node_agent_sigkill_recovery.py
+
+      - name: P0-01C-2 portable cgroup PoC contracts (NO kernel stop proof)
+        run: >-
+          python -m pytest -q --confcutdir=tests/unit
+          tests/unit/test_linux_cgroup_poc_contract.py
+      - name: P0-01C 2D-2B1 root-owned ONNX inside true systemd CPU unit (isolated Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: >-
+          sudo -n "$(command -v python)" -m pytest -q --maxfail=1
+          --confcutdir=tests/integration
+          tests/integration/test_os_supervisor_onnx_cpu_systemd_pilot_live.py
+      - name: P0-01C 2D-2B2 real protected ONNX Runtime CPU (CI ONLY)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          # /run may be noexec; do not load native ORT .so from that mount.
+          sudo -n install -d -o root -g root -m 0755 /var/lib/changlian-onnxruntime-cpu-pilot
+          mount_opts="$(findmnt -T /var/lib/changlian-onnxruntime-cpu-pilot -no OPTIONS)"
+          case ",${mount_opts}," in
+            *,noexec,*) echo "CI ORT executable filesystem unavailable"; exit 1;;
+          esac
+          sudo -n /usr/bin/python3 -m venv --without-pip /var/lib/changlian-onnxruntime-cpu-pilot/venv
+          python -m pip install --disable-pip-version-check --target /tmp/changlian-ort-pilot-packages 'onnxruntime==1.22.1' 'numpy==2.2.6'
+          sudo -n cp -a /tmp/changlian-ort-pilot-packages/. /var/lib/changlian-onnxruntime-cpu-pilot/venv/lib/python3.12/site-packages/
+          sudo -n chown -R root:root /var/lib/changlian-onnxruntime-cpu-pilot
+          sudo -n chmod -R go-w /var/lib/changlian-onnxruntime-cpu-pilot
+          sudo -n /var/lib/changlian-onnxruntime-cpu-pilot/venv/bin/python3 -I -c 'import numpy,onnxruntime; assert numpy.__version__=="2.2.6"; assert onnxruntime.__version__=="1.22.1"'
+          sudo -n "$(command -v python)" -m pytest -q --maxfail=1 --confcutdir=tests/integration tests/integration/test_os_supervisor_onnx_cpu_ort_systemd_pilot_live.py
+      - name: P0-01C Stage-2A real fixed CPU systemd lifecycle (isolated Ubuntu ONLY)
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: >-
+          sudo -n "$(command -v python)" -m pytest -q --maxfail=1
+          --confcutdir=tests/integration
+          tests/integration/test_os_supervisor_cpu_systemd_live.py
+      - name: P0-01C 2D-2C3 protected nonroot Agent HTTP Unix systemd E2E (CI ONLY)
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: >-
+          sudo -n "$(command -v python)" -m pytest -q --maxfail=1
+          --confcutdir=tests/integration
+          tests/integration/test_os_supervisor_cpu_network_systemd_live.py
 
   api:
     runs-on: ubuntu-24.04
@@ -177,7 +478,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install focused API dependencies
-        run: python -m pip install --disable-pip-version-check pytest psutil requests fastapi httpx filelock pillow pyyaml keyring cryptography pydantic
+        run: python -m pip install --disable-pip-version-check pytest psutil requests fastapi httpx filelock pillow pyyaml keyring cryptography pydantic uvicorn 'onnx>=1.21,<2'
       - name: Agent executor API contract
         run: >-
           python -m pytest -q --confcutdir=tests/api
@@ -251,10 +552,17 @@ jobs:
           grep -Fq '"MATERIAL_BATCH": "cleaning"' platform_core/node_agent_executor_loop.py
           grep -Fq '"MATERIAL_IMPORT": "material-import"' platform_core/node_agent_executor_loop.py
           grep -Fq 'NodeAgentExecutorLoop' node_agent.py
-          grep -Fq 'reported_capabilities = executable_agent_capabilities(requested_capabilities)' node_agent.py
+          grep -Fq 'allowed_remote_capabilities' node_agent.py
+          grep -Fq 'assert_direct_remote_launch_permitted()' platform_core/node_agent_training_runtime.py
+          grep -Fq 'assert_direct_remote_launch_permitted()' platform_core/node_agent_conversion_runtime.py
+          grep -Fq 'SO_PEERCRED' platform_core/os_supervisor_service.py
+          grep -Fq 'PROTECTED_LAUNCH_NOT_IMPLEMENTED_HOLD' platform_core/os_supervisor_service.py
+          grep -Fq 'reported_capabilities = allowed_remote_capabilities(' node_agent.py
           grep -Fq 'executor.start()' node_agent.py
           grep -Fq 'executor.stop(timeout=10.0)' node_agent.py
           ! grep -Fq 'sqlite3' platform_core/node_agent_executor_loop.py
           ! grep -Fq 'TaskRepository' platform_core/node_agent_executor_loop.py
           python -m platform_core.build_identity --check-version-file VERSION.txt
           git diff --check
+
+

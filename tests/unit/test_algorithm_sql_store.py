@@ -280,7 +280,7 @@ def test_schema_v1_store_upgrades_indexes_without_rewriting_data(tmp_path: Path)
             ).fetchall()
         }
 
-    assert schema_version == "4"
+    assert schema_version == str(algorithm_sql_store_module.SCHEMA_VERSION)
     assert "idx_algorithms_project_sort" in indexes
     assert "idx_analyses_algorithm_sort" in indexes
     assert reopened.read_one("algorithm-preserved")["name"] == "保留算法"
@@ -342,7 +342,7 @@ def test_schema_v2_backfills_only_durable_timestamp_training_version_numbers(tmp
         schema_version = connection.execute(
             "SELECT value FROM algorithm_store_meta WHERE key='schema_version'"
         ).fetchone()[0]
-    assert schema_version == "4"
+    assert schema_version == str(algorithm_sql_store_module.SCHEMA_VERSION)
 
 
 def test_concurrent_attach_version_keeps_both_versions_after_store_initialization(tmp_path: Path):
@@ -510,7 +510,12 @@ def test_atomic_training_attach_retry_is_idempotent_before_base_conflict(tmp_pat
     assert [row["task_id"] for row in persisted["versions"]].count("train-retry") == 1
 
 
-def test_atomic_first_training_attach_rejects_existing_legacy_version(tmp_path: Path):
+def test_atomic_first_training_attach_allows_a_null_pointer_even_with_history(tmp_path: Path):
+    """expected=NULL and current=NULL is a valid CAS even when old rows exist.
+
+    The pointer, not the number of historical rows, is the CAS subject: a first
+    training may legitimately have older rows imported without a current pointer.
+    """
     project = tmp_path / "projects" / "p-training-first-cas"
     project.mkdir(parents=True)
     json_path = project / "algorithms.json"
@@ -529,26 +534,65 @@ def test_atomic_first_training_attach_rejects_existing_legacy_version(tmp_path: 
         encoding="utf-8",
     )
     store = AlgorithmSqlStore(json_path)
+    attached = store.attach_version_if_current(
+        "algorithm-first",
+        {
+            "id": "new-first",
+            "task_id": "new-first-task",
+            "training_status": "SUCCEEDED",
+            "artifact_verified": True,
+            "trainable": True,
+            "framework": "ultralytics",
+        },
+        expected_current_version_id=None,
+    )
+    assert attached["id"] == "new-first"
+    assert store.read_one("algorithm-first")["current_version_id"] == "new-first"
 
+
+def test_cas_compares_only_the_current_pointer(tmp_path: Path):
+    project = tmp_path / "projects" / "p-cas-matrix"
+    project.mkdir(parents=True)
+    json_path = project / "algorithms.json"
+    json_path.write_text(
+        json.dumps([{
+            "id": "a",
+            "name": "CAS",
+            "current_version_id": None,
+            "versions": [
+                {"id": "v3", "training_status": "SUCCEEDED", "artifact_verified": True,
+                 "trainable": True, "framework": "ultralytics"},
+                {"id": "v5", "training_status": "SUCCEEDED", "artifact_verified": True,
+                 "trainable": True, "framework": "ultralytics"},
+            ],
+        }]),
+        encoding="utf-8",
+    )
+    store = AlgorithmSqlStore(json_path)
+    version = {"training_status": "SUCCEEDED", "artifact_verified": True,
+               "trainable": True, "framework": "ultralytics"}
+
+    # expected=v3 while the pointer is null: not a CAS match, even though v3 exists.
     with pytest.raises(PlatformError) as captured:
-        store.attach_version_if_current(
-            "algorithm-first",
-            {
-                "id": "new-first",
-                "task_id": "new-first-task",
-                "training_status": "SUCCEEDED",
-                "artifact_verified": True,
-                "trainable": True,
-                "framework": "ultralytics",
-            },
-            expected_current_version_id=None,
-        )
-
+        store.attach_version_if_current("a", {"id": "n1", "task_id": "t1", **version},
+                                        expected_current_version_id="v3")
     assert captured.value.code == "ALGORITHM_VERSION_CONFLICT"
-    persisted = store.read_one("algorithm-first")
-    assert {row["id"] for row in persisted["versions"]} == {"legacy-v1"}
 
+    # expected=null while the pointer is v5: not a match.
+    store.patch_algorithm("a", {"current_version_id": "v5"})
+    with pytest.raises(PlatformError):
+        store.attach_version_if_current("a", {"id": "n2", "task_id": "t2", **version},
+                                        expected_current_version_id=None)
 
+    # expected=v3, pointer moved to v5: blocked.
+    with pytest.raises(PlatformError):
+        store.attach_version_if_current("a", {"id": "n3", "task_id": "t3", **version},
+                                        expected_current_version_id="v3")
+
+    # expected=v5, pointer v5: allowed.
+    store.attach_version_if_current("a", {"id": "n4", "task_id": "t4", **version},
+                                    expected_current_version_id="v5")
+    assert store.read_one("a")["current_version_id"] == "n4"
 def test_legacy_json_is_migrated_losslessly_and_sql_becomes_source_of_truth(tmp_path: Path):
     project = tmp_path / "projects" / "p1"
     project.mkdir(parents=True)

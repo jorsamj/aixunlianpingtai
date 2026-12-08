@@ -38,3 +38,78 @@
 - `tests/frontend/mother-model-preinstall.test.mjs` 检查同一管理页新增中文环境/错误状态，不创建新弹窗。
 - 当前容器不具备 `filelock`/Ultralytics/bwrap，因此只能运行有界命令的模拟安全合同和相关前端/语法检查；**未实际使用不可信 PT，也未运行 4070 的 bwrap 实机测试**。
 - 本版 GitHub Actions 结果、目标机隔离工具、现有 Python 依赖、`venv/bin/python` 在 bwrap 内实际导入、并发 Web/掉电/大模型 CPU 真实加载仍待现场验证。不得声称母模型实际可训练或部署已完成。
+
+## 2026-12-07｜PT-SANDBOX-FIX 挂载目标兼容性与诊断细化
+
+### 现场事实与根因
+
+A800（Ubuntu 22.04、Linux 6.2.0-37-generic、Bubblewrap 0.6.1、服务用户 `vipuser`、Python `/opt/changlian-a800-env/mc-platform/bin/python`）的普通用户命名空间与基础 bwrap 隔离均已通过，但完整校验启动失败：
+
+```
+bwrap: Can't mkdir /workspace: Read-only file system
+```
+
+原因：旧命令先 `--ro-bind / /` 再对固定 8 个敏感根逐个 `--tmpfs`。bwrap 需要在目标路径 `mkdir` 挂载点；当 `/workspace`（或 `/data`、`/mnt`）在宿主不存在时，`mkdir` 落在只读根上，返回 `EROFS`，整个校验中止。现场“root 创建空 `/workspace`”只是环境绕过，不是产品修复。
+
+### 实际修复（统一 Owner：`verify_checkpoint_in_sandbox`）
+
+母模型与外部新畅联 PT 共用该 Owner，修复同时覆盖两条路径：
+
+1. **挂载计划按真实路径状态生成**（`_sandbox_mount_plan`）：
+   - 确认不存在（`lstat` 返回 ENOENT）→ 不生成该 `--tmpfs`。`--ro-bind / /` 无法泄露不存在的路径，且不再需要只读根上 `mkdir`。
+   - 已存在的目录 → 继续 `--tmpfs` 空挂载，隔离强度不变。
+   - 符号链接 → **绝不跳过**：保留链接路径的挂载，并把 `resolve(strict=True)` 的真实目标目录一并屏蔽（已被其它屏蔽根覆盖时除外），避免通过真实路径读取。
+   - 悬空链接 → 直接失败 `PT_SANDBOX_MOUNT_TARGET_MISSING`；目标不是目录 → `PT_SANDBOX_MOUNT_TARGET_UNSAFE`。
+   - 非目录文件 → `PT_SANDBOX_MOUNT_TARGET_UNSAFE`；`lstat` 权限/IO 异常 → `PT_SANDBOX_MOUNT_INSPECT_FAILED`。都不当作“缺失可跳过”。
+   - `/tmp` 是必需项（guest 暂存目录、模型只读 bind 的目的地），缺失/非普通目录 → fail-closed；其余 7 个根允许缺失。
+2. **检查与启动一致性**：构造命令前做一次计划，`Popen` 前立即再做一次并比较签名；若路径出现、消失或类型变化，返回 `PT_SANDBOX_MOUNT_STATE_CHANGED` 并拒绝启动。残留竞态仅限“两次 `lstat` 与 `exec` 之间由 root 创建顶层目录”，不以任何方式放宽隔离。
+3. **不改变隔离边界**：仍 `--unshare-all`、无网络、`--ro-bind / /`、`--uid/--gid 65534`、`--clearenv`、`-I`、只读模型 bind、CPU/内存/输出/超时限制；不自动以 root 建目录、不把宿主根改可写、不使用特权容器或 Web 进程内反序列化；venv/Conda 的解释器原路径与 `verifier_environment_status` 的“屏蔽目录不可隔离”保护保持不变。
+
+### 错误分类（先具体、后通用）
+
+| 场景 | 状态 | 错误码 |
+| --- | --- | --- |
+| bwrap 未安装 | `UNAVAILABLE` | `PT_SANDBOX_NOT_CONFIGURED`（原有） |
+| Python 路径不存在/不可执行 | `UNAVAILABLE` | `PT_VERIFY_PYTHON_NOT_CONFIGURED`（原有） |
+| Python 位于屏蔽目录 | `UNAVAILABLE` | `PT_PYTHON_RUNTIME_NOT_ISOLATABLE`（原有） |
+| 用户命名空间/权限不足 | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_NOT_EXECUTABLE`（原有语义保留） |
+| 挂载点无法创建、只读文件系统 | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE`（新增） |
+| 挂载目标不存在（如悬空链接） | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_MOUNT_TARGET_MISSING`（新增） |
+| 挂载目标非普通目录 | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_MOUNT_TARGET_UNSAFE`（新增） |
+| 无法确认挂载目标状态 | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_MOUNT_INSPECT_FAILED`（新增） |
+| 其他挂载错误 | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_MOUNT_FAILED`（新增） |
+| 启动期间挂载状态变化 | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_MOUNT_STATE_CHANGED`（新增） |
+| 校验 Python 无法 exec | `SANDBOX_UNAVAILABLE` | `PT_SANDBOX_PYTHON_NOT_EXECUTABLE`（新增） |
+| Torch/Ultralytics 缺失 | `SANDBOX_UNAVAILABLE` | `PT_VERIFY_DEPENDENCY_MISSING`（原有） |
+| 模型加载失败（无 bwrap 诊断） | `INVALID` | `PT_MODEL_LOAD_FAILED`（原有） |
+| 超时 / 输出超限 | `FAILED` | `PT_VERIFY_TIMEOUT` / `PT_VERIFY_OUTPUT_LIMIT`（原有） |
+
+以上除模型/超时外全部 `trainable=false`；环境失败绝不认定为模型文件损坏，也不伪造 `VERIFIED`。母模型页、训练环境页、训练创建基座原因和外部 PT 权重状态均映射为可操作中文，未知码仅在次要位置保留。
+
+### 部署前置条件（五级，逐级确认）
+
+1. `bwrap` 已安装且可执行。
+2. 普通服务用户可创建用户命名空间（`unshare`/uid map 不被策略阻断）。
+3. 完整挂载方案可运行：`/tmp` 为普通目录；其余 `/root`、`/home`、`/data`、`/workspace`、`/var`、`/mnt`、`/run` 存在则会被空 `tmpfs` 屏蔽，缺失则安全跳过，无需为它们预先建目录。
+4. 隔离内 Python 可执行且能加载 PyTorch/Ultralytics（`MC_MOTHER_MODEL_VERIFY_PYTHON` 指向受控 venv/Conda 原路径，不能位于被屏蔽目录）。
+5. 用真实 PT 显式执行一次安全校验并取得 `VERIFIED`。
+
+前 4 级成功都不等于第 5 级通过；`verification_environment_status` 仍是轻量配置检查（新增挂载计数），`CONFIGURED` 不代表沙箱已真实运行成功，也不在普通 GET 中加载 Torch。
+
+安全处理：如需固定目录结构，可由 root 预建**空目录**并保持属主/权限最小化；这不是代码要求，也不得通过 `chmod 777 /`、关闭 AppArmor/内核参数、root 运行 bwrap 或把根文件系统改可写来“兼容”。
+
+### 验证边界
+
+- 新增/加强 `tests/api/test_mother_model_registry_isolated.py`：缺失/存在/符号链接/悬空链接/非目录/不可读计划、真实错误串分类、`read-only` 失败不可训练、启动期状态变化、外部 PT 共用同一 Owner、同一资产环境恢复后重新校验。
+- 新增真实 bwrap 启动用例（本机/CI 无可用命名空间时 **skip**，不伪造成功），校验非 root、敏感根为空、模型只读 bind 与网络隔离；真实 A800 完整启动及真实 PT 加载仍待现场。
+
+### 2026-12-07 RC 收口（真实 CI 回归修复）
+
+上一提交 `f1965b4c` 的 75 项 CI 中 3 项失败，均在本 RC 修复：
+
+- **RC-01 符号链接目标坐标系**：`_sandbox_mount_plan(root)` 的 `lstat`、`resolve`、覆盖判断现在全部以 `root` 为基准（生产 `/`，测试模拟根），不再用宿主绝对 `_VERIFY_HIDDEN_ROOTS` 判断模拟根内的目标。模拟根测试不再被宿主 `/tmp` 误判。
+- **覆盖关系基于最终有效挂载集合**：每个根的目录/符号链接路径与真实目标构成覆盖集合；若别名目标已被其他计划挂载覆盖（被遮蔽的父目录、其他屏蔽根、其他链接的真实目标），不重复挂载该别名，避免覆盖挂载后目标不存在导致启动失败；未覆盖时同时挂载链接路径和真实目标。悬空、非目录、不可读仍 fail-closed。
+- **RC-02 二次检查签名**：每个根记录 kind、`st_dev/st_ino/文件类型`，符号链接额外记录真实目标路径及其身份，并记录最终挂载集合。缺失→存在、目录↔链接、链接目标变化、挂载集合变化都会触发 `PT_SANDBOX_MOUNT_STATE_CHANGED` 并拒绝启动。该二次检查缩小但不消除 TOCTOU：顶层敏感路径只能由 root 创建或改链，最终 `exec` 仍是边界。
+- **RC-04 错误分类顺序**：改为“具体操作优先”——Python exec → 目录创建/只读文件系统 → bind/tmpfs 挂载（带 `operation not permitted` 的挂载失败不再误报用户命名空间）→ 命名空间/uid map → 通用 bwrap。所有环境失败仍 `SANDBOX_UNAVAILABLE` 且 `trainable=false`。
+- **RC-03 前端回归**：`frontend/tests/native-training.spec.ts` 的 union-retry 断言更新为中文原因（“历史 PT 甲（安全校验失败）”“以下新畅联 PT 不能用于训练”），并保留“不可选择基座、不自动降级、不切换母模型、既有 union/retry”约束；实测该 spec 通过。
+- **真实 bwrap 证据**：本机为 Windows，无 bwrap；CI 该 job 位于 Ubuntu 24.04，工作流未安装 bubblewrap，也未调整用户命名空间策略，因此真实启动用例只能 skip（已在 workflow 的 pytest 命令加 `-rs` 输出具体跳过原因）。真实 A800/bwrap 0.6.1 仍为现场 UAT，不得以 API 测试绿色声称真实沙箱已启动。

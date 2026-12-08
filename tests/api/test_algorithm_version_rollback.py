@@ -23,9 +23,14 @@ def _version(project_id: str, algorithm_id: str, version_id: str, finished_at: s
     folder.mkdir(parents=True, exist_ok=True)
     model = folder / f"{version_id}.pt"
     model.write_bytes(version_id.encode("utf-8"))
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    task_id = f"train-{algorithm_id}-{version_id}"
+    snapshot_id = f"snapshot-{algorithm_id}-{version_id}"
     return {
         "id": version_id,
         "version_name": version_id.upper(),
+        # The adjacent-only rollback rule orders versions by business number.
+        "version_no": f"{version_id.lstrip('v')}.0.0",
         "finished_at": finished_at,
         "stored_path": str(model),
         "model_name": model.name,
@@ -33,6 +38,18 @@ def _version(project_id: str, algorithm_id: str, version_id: str, finished_at: s
         "training_status": "SUCCEEDED",
         "trainable": True,
         "framework": "ultralytics",
+        # A trained version always came from a formal archive; keep the durable
+        # archive binding so the conversion source stays qualified.
+        "task_id": task_id,
+        "job_id": task_id,
+        "training_job_id": task_id,
+        "snapshot_id": snapshot_id,
+        "training_lineage": {"task_id": task_id, "snapshot_id": snapshot_id},
+        "verified_models": [{
+            "ref": f"outputs/00_{model.name}",
+            "sha256": digest,
+            "size_bytes": model.stat().st_size,
+        }],
     }
 
 
@@ -86,6 +103,249 @@ def test_version_reference_fence_rechecks_live_version_and_current_truth(
         ):
             pass
     assert retired.value.code == "ALGORITHM_VERSION_REFERENCE_RETIRED"
+
+
+def test_formal_preflight_distinguishes_project_model_unknown_training_and_hardware_parent(client, seeded_project):
+    from tests.api.test_online_feedback import _prediction, _stage
+    from platform_core.task_runtime import TaskKind, TaskRecord
+    from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
+    from platform_core.version_retirement_service import prepare_from_confirmed_preflight
+
+    project_id, _ = seeded_project
+    algorithm = _create_algorithm(client, project_id)
+    algorithm_id = algorithm["id"]
+    _seed_versions(project_id, algorithm_id)
+    tasks, artifacts = app_module.shared_task_repository(), app_module.shared_task_artifacts()
+
+    def put(task_id, kind, body):
+        artifacts.atomic_write_json(task_id, "request.json", body)
+        tasks.create(TaskRecord.new(task_id, project_id, kind, "request.json", "fixture"))
+
+    put("known-unbound-conversion", TaskKind.MODEL_CONVERSION, {"source_id": "model::standalone.pt"})
+    put("unknown-active-training", TaskKind.TRAINING, {})
+    put("unknown-active-conversion", TaskKind.MODEL_CONVERSION, {})
+    put("isolated-board-parent", TaskKind.DEPLOYMENT_TEST, {"hardware_request": {"algorithm_id": algorithm_id, "version_id": "v5"}})
+    tasks.request_cancel("isolated-board-parent")
+    put("isolated-board-prepare", TaskKind.DEPLOYMENT_PREPARE, {"parent_task_id": "isolated-board-parent"})
+    identity = PayloadPublicationIdentity(
+        task_id="frozen-reference", project_id=project_id, kind="TRAINING", phase="create", expected_ref="",
+        expected_parent_attempt=0, intent={"fixture":"retirement-reference"},
+    )
+    frozen = artifacts.prepare_payload_publication(identity, {"algorithm_asset_id":algorithm_id, "base_version_id":"v5"})
+    tasks.create(TaskRecord.new("frozen-reference", project_id, TaskKind.TRAINING, frozen.version.payload_ref, "fixture"),
+                 artifacts=artifacts)
+
+    feedback_db = app_module.project_dir(project_id) / "online_feedback.sqlite3"
+    assert not feedback_db.exists()
+    service = app_module._algorithm_catalog_service()
+    result = service.version_retirement_preflight(project_id, algorithm_id, action="rollback",
+                                                 expected_current_version_id="v5", target_version_id="v3")
+    references = {row["id"]: row["kind"] for row in result["active_references"]}
+    assert references == {"unknown-active-training": "REFERENCE_IDENTITY_UNKNOWN",
+                          "unknown-active-conversion": "REFERENCE_IDENTITY_UNKNOWN",
+                          "frozen-reference": "TRAINING",
+                          "isolated-board-prepare": "DEPLOYMENT_TEST"}
+    assert {row["code"] for row in result["blockers"]} >= {"VERSION_IN_USE", "REFERENCE_IDENTITY_UNKNOWN", "CACHE_EVIDENCE_UNAVAILABLE"}
+    assert not result["preflight_passed"] and not result["evidence_complete"]
+    with pytest.raises(app_module.PlatformError):
+        prepare_from_confirmed_preflight(service.dependencies.repository(project_id).store,
+                                         preflight=result, operator="fixture", lease_owner="fixture")
+    url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement"
+    selection = {"action":"rollback", "mode":"confirmed", "expected_current_version_id":"v5", "target_version_id":"v3"}
+    response = client.get(url + "/preflight", params=selection)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["http_409_protection"] is True and payload["execution_enabled"] is False
+    assert payload["checked_at"].endswith("+00:00")
+    assert payload["authoritative_previous_version_id"] == "v3"
+    assert payload["frozen_task_references"] == [{"id":"frozen-reference", "kind":"FROZEN_TRAINING"}]
+    # RET-01: the production wiring now supplies deployment evidence, so the
+    # blocker is the honest "external deployment scope cannot be proven" code
+    # instead of "no adapter at all".
+    assert {row["code"] for row in payload["blockers"]} >= {
+        "FROZEN_REFERENCE_UNAVAILABLE", "DEPLOYMENT_REFERENCE_PRODUCTION_BLOCKED",
+    }
+    assert payload["evidence_scope"]["deployment_references"] == "PRODUCTION_BLOCKED"
+    assert payload["production_blocked_references"][0]["scope"] == "EDGE_BOARD_DEPLOYMENTS"
+    assert not feedback_db.exists(), "retirement preflight must not initialize the feedback catalog"
+    version = next(row for row in service.dependencies.repository(project_id).read_one(algorithm_id)["versions"] if row["id"] == "v5")
+    prediction_id, _ = _prediction(project_id, algorithm_id, version, detections=[])
+    feedback = _stage(client, project_id, prediction_id, "correct")
+    with_feedback = client.get(url + "/preflight", params=selection)
+    assert with_feedback.status_code == 200, with_feedback.text
+    assert any(row["id"] == feedback["id"] and row["kind"] == "ONLINE_FEEDBACK"
+               for row in with_feedback.json()["active_references"])
+    assert "DEPLOYMENT_REFERENCE_PRODUCTION_BLOCKED" in {row["code"] for row in with_feedback.json()["blockers"]}
+    status = client.get(url + "/status")
+    assert status.status_code == 200 and status.json()["operation"] is None
+    assert client.get(url + "/status", params={"operation_id":"nonexistent"}).status_code == 404
+
+
+def test_external_version_retirement_read_only_http_keeps_rollback_and_delete_blocked(client, seeded_project, monkeypatch):
+    from contextlib import closing
+    from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
+    from platform_core.external_algorithm_publish import ExternalPublicationRepository
+    from platform_core.external_weight_download import cache_root, content_identity
+    from platform_core.model_artifacts import ModelArtifactRepository
+    from platform_core.task_runtime import TaskKind, TaskRecord
+
+    project_id, _ = seeded_project
+    algorithm_id = _create_algorithm(client, project_id)["id"]
+    _seed_versions(project_id, algorithm_id)
+    path = app_module.algorithms_file(project_id)
+    rows = app_module.list_algorithm_assets(path)
+    algorithm = next(row for row in rows if row["id"] == algorithm_id)
+    algorithm.update(source_type="EXTERNAL", provider_type="CHANG_LIAN")
+    cache_bytes = b"cache-fixture"
+    digest = hashlib.sha256(cache_bytes).hexdigest()
+    content_key = content_identity(remote_sha256=digest, expected_size=len(cache_bytes))
+    directory = cache_root(data_dir=app_module.DATA_DIR, cache_scope="fixture-connection",
+                           weight_id="cache-weight", content_key=content_key)
+    directory.mkdir(parents=True)
+    cache_file = directory / "weight.onnx"
+    cache_file.write_bytes(cache_bytes)
+    lock = directory / "download.lock"
+    lock.write_text("fixture-held-lock", encoding="utf-8")
+    for version in algorithm["versions"]:
+        if version["id"] == "v3":
+            version["external_weights"] = [{"weight_id":"cache-weight", "local_path":str(cache_file),
+                                            "cache_scope":"fixture-connection", "content_key":content_key}]
+        if version["id"] == "v5":
+            version["external_weights"] = [{"weight_id":"same-project-weight", "local_path":str(cache_file)}]
+    save_algorithms(path, rows)
+    artifacts = ModelArtifactRepository(app_module.DATA_DIR)
+    sources = app_module.storage_source_repository()
+    for sid, bucket, prefix in (
+        ("source-fixture", "fixture-bucket", "models"),
+        ("same-bucket-alias", "fixture-bucket", ""),
+        ("different-bucket", "different-bucket", ""),
+    ):
+        sources.create({"id":sid, "name":sid, "type":"oss",
+                        "config":{"endpoint":"https://fixture.invalid", "bucket":bucket, "prefix":prefix}})
+    for version_id in ("v5", "v3"):
+        artifacts.upsert({
+            "artifact_id":f"artifact-{version_id}", "project_id":project_id, "algorithm_id":algorithm_id,
+            "version_id":version_id, "artifact_kind":"original", "target":"original", "file_name":"cache.bin",
+            "source_path":str(cache_file), "sha256":hashlib.sha256(cache_file.read_bytes()).hexdigest(),
+            "size_bytes":cache_file.stat().st_size,
+        })
+        artifacts.patch(f"artifact-{version_id}", storage_source_id="source-fixture", object_key="shared-key")
+    other_project = "independent-" + uuid.uuid4().hex[:8]
+    other_catalog = open_algorithm_repository(app_module.algorithms_file(other_project))
+    other_catalog.create_algorithm({"id":"other-algorithm", "name":"Other project"})
+    other_catalog.attach_version("other-algorithm", {"id":"other-version", "version_no":"1", "external_weights":[
+        {"weight_id":"foreign-matching-weight", "local_path":cache_file.relative_to(app_module.DATA_DIR).as_posix()},
+        {"weight_id":"foreign-unrelated-weight", "local_path":str(cache_file.with_name("another.onnx"))},
+    ]})
+    app_module.save_project({"id":other_project, "name":"Independent cache reference"})
+    artifacts.upsert({
+        "artifact_id":"other-cache-artifact", "project_id":other_project, "algorithm_id":"other-algorithm",
+        "version_id":"other-version", "artifact_kind":"original", "target":"original", "file_name":"weight.onnx",
+        "source_path":cache_file.relative_to(app_module.DATA_DIR).as_posix(), "sha256":digest, "size_bytes":len(cache_bytes),
+    })
+    artifacts.patch("other-cache-artifact", storage_source_id="same-bucket-alias", object_key="models/shared-key")
+    artifacts.upsert({
+        "artifact_id":"other-bucket-artifact", "project_id":other_project, "algorithm_id":"other-algorithm",
+        "version_id":"other-version", "artifact_kind":"original", "target":"last", "file_name":"other.onnx",
+        "source_path":"independent-storage-byte", "sha256":digest, "size_bytes":len(cache_bytes),
+    })
+    artifacts.patch("other-bucket-artifact", storage_source_id="different-bucket", object_key="models/shared-key")
+    publications = ExternalPublicationRepository(app_module.DATA_DIR)
+    legacy = publications.ensure_publication(project_id=project_id, algorithm=algorithm,
+                                            version=next(row for row in algorithm["versions"] if row["id"] == "v5"))
+    with closing(publications._connect()) as database:
+        database.execute(
+            """INSERT INTO external_model_artifacts(
+                   artifact_id, publication_key, project_id, algorithm_id, version_id, target, file_name,
+                   source_path, source_sha256, size_bytes, storage_source_id, object_key, created_at, updated_at
+               ) VALUES ('historical-delivery-record', ?, ?, ?, 'v5', 'original', 'weight.onnx',
+                   ?, ?, ?, 'source-fixture', 'shared-key', ?, ?)""",
+            (legacy["publication_key"], project_id, algorithm_id, str(cache_file), digest, len(cache_bytes),
+             app_module.now_iso(), app_module.now_iso()),
+        )
+        database.execute(
+            """INSERT INTO external_model_artifacts(
+                   artifact_id, publication_key, project_id, algorithm_id, version_id, target, file_name,
+                   source_path, source_sha256, size_bytes, storage_source_id, object_key, created_at, updated_at
+               ) SELECT 'historical-aliased-delivery', publication_key, project_id, algorithm_id, version_id, 'last',
+                    'alias.onnx', source_path, source_sha256, size_bytes, 'same-bucket-alias',
+                    'models/shared-key', created_at, updated_at
+                   FROM external_model_artifacts WHERE artifact_id='historical-delivery-record'"""
+        )
+        database.commit()
+    task_artifacts = app_module.shared_task_artifacts()
+    task_artifacts.atomic_write_json("unfrozen-cache-reference", "request.json", {
+        "algorithm_asset_id":algorithm_id, "base_model_reference":str(cache_file),
+        "base_model_sha256":digest, "base_model_size_bytes":len(cache_bytes),
+    })
+    app_module.shared_task_repository().create(
+        TaskRecord.new("unfrozen-cache-reference", project_id, TaskKind.TRAINING, "request.json", "fixture"),
+        artifacts=task_artifacts,
+    )
+
+    base = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}"
+    selection = {"action":"delete_version", "mode":"confirmed", "retirement_version_id":"v3",
+                 "expected_current_version_id":"v5"}
+    preflight = client.get(base + "/version-retirement/preflight", params=selection)
+    assert preflight.status_code == 200, preflight.text
+    report = preflight.json()
+    assert report["retirement_version_id"] == "v3" and report["execution_enabled"] is False
+    assert report["artifact_ids"] == ["artifact-v3"]
+    assert report["unknown_object_evidence"][0]["catalog_candidates"] == 1
+    assert report["unknown_object_evidence"][0]["legacy_publication_candidates"] == 1
+    assert report["unknown_object_evidence"][0]["aliased_catalog_candidates"] == 1
+    assert report["unknown_object_evidence"][0]["aliased_publication_candidates"] == 1
+    assert "same-bucket-alias" not in preflight.text and "fixture.invalid" not in preflight.text
+    assert "historical-delivery-record" not in preflight.text
+    assert report["cache_reference_state"] == "UNKNOWN"
+    references = report["cache_references"]
+    assert {row["version_id"] for row in references if "version_id" in row} == {"v3","v5"}
+    assert {"kind":"CROSS_PROJECT_ARTIFACT", "count":1} in references
+    assert {"kind":"VERSION_WEIGHT_CACHE", "count":1} in references
+    assert {"kind":"CROSS_PROJECT_WEIGHT_CACHE", "count":1} in references
+    assert {"kind":"DOWNLOAD_LOCK_PRESENT", "count":1} in references
+    assert not any(row.get("kind") in {"WEIGHT_DOWNLOAD_AUTHORIZED", "WEIGHT_DOWNLOAD_UNRESOLVED"} for row in references)
+    assert not any(row.get("kind") == "FROZEN_TRAINING_CACHE" for row in references)
+    assert all(identity not in preflight.text for identity in (
+        other_project, "other-cache-artifact", "other-version", "foreign-matching-weight",
+    ))
+    open_catalog = app_module.algorithm_repository
+
+    def unavailable_catalog(pid):
+        if pid == other_project:
+            raise OSError(f"Cannot read catalog {other_project}")
+        return open_catalog(pid)
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(app_module, "algorithm_repository", unavailable_catalog)
+        partial = client.get(base + "/version-retirement/preflight", params=selection)
+    assert partial.status_code == 200 and other_project not in partial.text
+    partial_report = partial.json()
+    assert partial_report["cache_reference_state"] == "UNKNOWN"
+    assert {"kind":"VERSION_WEIGHT_CACHE", "count":1} in partial_report["cache_references"]
+    assert not any(row.get("kind") == "CROSS_PROJECT_WEIGHT_CACHE" for row in partial_report["cache_references"])
+    assert any(item["code"] == "CACHE_EVIDENCE_UNAVAILABLE" and "目录无法核对" in item["detail"]
+               for item in partial_report["blockers"])
+    assert cache_file.read_bytes() == cache_bytes and lock.read_text(encoding="utf-8") == "fixture-held-lock"
+    assert client.delete(base + "/versions/v3").status_code == 409
+    assert client.post(base + "/versions/v3/rollback", json={"delete_current_version":True,
+                                                             "expected_current_version_id":"v5"}).status_code == 409
+    store, scope = open_retirement_mutation_store(path)
+    pending = store.request_operation(
+        **scope, algorithm_id=algorithm_id, action="delete_version", retirement_version_id="v3",
+        expected_current_version_id="v5", request_fingerprint="isolated-operation", operation_id="retirement-fixture",
+    )
+    status = client.get(base + "/version-retirement/status").json()
+    assert status["operation"]["operation_id"] == pending["operation_id"]
+    assert status["operation"]["stage"] == "REQUESTED"
+    assert "fence_token" not in status["operation"] and "lease_owner" not in status["operation"]
+    another = _create_algorithm(client, project_id)["id"]
+    foreign = client.get(f"/api/v12/projects/{project_id}/algorithms/{another}/version-retirement/status",
+                         params={"operation_id":pending["operation_id"]})
+    assert foreign.status_code == 404
+    unchanged = app_module._algorithm_catalog_service().dependencies.repository(project_id).read_one(algorithm_id)
+    assert unchanged["current_version_id"] == "v5"
+    assert {row["id"] for row in unchanged["versions"]} == {"v5", "v3"}
 
 
 def test_algorithm_list_projects_legacy_current_version_without_persisting_it(client, seeded_project):
@@ -522,12 +782,22 @@ def test_rollback_cleanup_failure_can_retry_without_recreating_deleted_version(
     assert operation["cleanup_version"]["id"] == "v5"
     operation_id = operation["id"]
 
+    history_path = f"/api/v12/projects/{project_id}/algorithms/{algorithm['id']}/version-operations"
+    history = client.get(history_path, params={"limit": 1})
+    assert history.status_code == 200, history.text
+    history_row, = history.json()["items"]
+    assert history_row["id"] == operation_id
+    assert history_row["deleted_version_id"] == "v5"
+    assert history_row["cleanup_status"] == "cleanup_failed"
+    assert "cleanup_version" not in history_row
+
     retried = client.post(
         f"/api/v12/projects/{project_id}/algorithms/{algorithm['id']}/version-operations/{operation_id}/retry-cleanup"
     )
     assert retried.status_code == 200, retried.text
     assert retried.json()["cleanup_status"] == "cleanup_completed"
     assert retried.json()["already_completed"] is False
+    assert client.get(history_path).json()["items"][0]["cleanup_status"] == "cleanup_completed"
     assert calls == {"artifacts": 2, "publications": 1}
 
     repeated = client.post(

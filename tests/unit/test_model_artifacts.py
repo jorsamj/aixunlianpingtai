@@ -1,4 +1,5 @@
 import hashlib
+import os
 import sqlite3
 import json
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
@@ -23,9 +24,20 @@ from platform_core.storage.models import ObjectMetadata, StorageHealth
 from platform_core.storage.source_repository import StorageSourceRepository
 
 
+from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+
 def _project_dir(root: Path, project_id: str) -> Path:
     path = root / "projects" / project_id
     path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _stored_path(root: Path, object_key: str) -> Path:
+    path = _project_dir(root, "p1") / object_key
+    text = str(path)
+    if os.name == "nt" and len(text) >= 240 and not text.startswith("\\\\?\\"):
+        return Path("\\\\?\\" + text)
     return path
 
 
@@ -61,6 +73,7 @@ def _service(root: Path):
 
 
 def test_purge_algorithm_deletes_remote_objects_and_canonical_rows(tmp_path: Path, monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service = _service(tmp_path)
     source = tmp_path / "projects" / "p1" / "algorithm_versions" / "a1" / "v1" / "best.pt"
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +125,7 @@ def test_purge_algorithm_deletes_remote_objects_and_canonical_rows(tmp_path: Pat
 def test_purge_version_deletes_only_target_version_objects_and_rows(
     tmp_path: Path, monkeypatch,
 ):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1", "v2")
     service = _service(tmp_path)
 
     def add(artifact_id: str, version_id: str, object_key: str):
@@ -171,6 +185,7 @@ def test_purge_version_deletes_only_target_version_objects_and_rows(
 def test_purge_version_keeps_canonical_rows_when_remote_delete_fails(
     tmp_path: Path, monkeypatch,
 ):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service = _service(tmp_path)
     source = (
         tmp_path / "projects" / "p1" / "algorithm_versions"
@@ -574,6 +589,11 @@ def test_conversion_validation_promotes_on_same_canonical_artifact_identity(tmp_
     assert len(refreshed) == 1
     promoted = refreshed[0]
     assert promoted["artifact_id"] == first_row["artifact_id"]
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    store, scope = open_retirement_mutation_store(_algorithms_file(tmp_path, "p1"))
+    archives = [row for row in store.reservation_list(**scope, algorithm_id="local-a1") if row["kind"] == "conversion_archive"]
+    assert len(archives) == 1 and archives[0]["state"] == "RELEASED"
+    assert archives[0]["evidence_json"]["artifacts"]["artifact_ids"] == [promoted["artifact_id"]]
     assert promoted["sha256"] == first_row["sha256"]
     assert promoted["storage_status"] == "UPLOADED"
     assert promoted["object_key"] == "immutable/rknn/model.rknn"
@@ -686,8 +706,13 @@ def test_public_url_joins_storage_source_base_with_final_object_key_exactly_once
 
 
 def test_auto_upload_uses_transport_safe_metadata_header_names(tmp_path: Path, monkeypatch):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.version_retirement_store import RetirementStore
+
     _seed(tmp_path)
     service = _service(tmp_path)
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    retirement = RetirementStore(catalog.db_path)
 
     class CaptureProvider:
         def __init__(self):
@@ -697,6 +722,8 @@ def test_auto_upload_uses_transport_safe_metadata_header_names(tmp_path: Path, m
             return False
 
         def upload(self, key, source, *, content_type="application/octet-stream", metadata=None):
+            reservations = retirement.reservation_list(project_id="p1", algorithm_id="local-a1")
+            assert len([item for item in reservations if item["state"] == "ACTIVE"]) == 1
             payload = Path(source).read_bytes()
             meta = dict(metadata or {})
             self.calls.append((key, meta))
@@ -713,6 +740,9 @@ def test_auto_upload_uses_transport_safe_metadata_header_names(tmp_path: Path, m
     result = service.run_auto_upload_once()
 
     assert result["uploaded"] == 2
+    assert [row["state"] for row in retirement.reservation_list(project_id="p1", algorithm_id="local-a1")] == [
+        "RELEASED", "RELEASED",
+    ]
     original = next(meta for key, meta in provider.calls if "/training/" in key)
     rockchip = next(meta for key, meta in provider.calls if "/rknn/rk3568/" in key)
     assert "chip_code" not in original
@@ -726,7 +756,6 @@ def test_auto_upload_archives_original_and_conversion_for_local_algorithm(tmp_pa
     service = _service(tmp_path)
 
     result = service.run_auto_upload_once()
-
     assert result["versions"] == 1
     assert result["discovered"] == 2
     assert result["uploaded"] == 2
@@ -735,7 +764,7 @@ def test_auto_upload_archives_original_and_conversion_for_local_algorithm(tmp_pa
     assert {row["target"] for row in rows} == {"original", "rockchip"}
     assert all(row["storage_status"] == "UPLOADED" for row in rows)
     for row in rows:
-        stored = _project_dir(tmp_path, "p1") / row["object_key"]
+        stored = _stored_path(tmp_path, row["object_key"])
         assert stored.is_file()
         expected = model.read_bytes() if row["target"] == "original" else output.read_bytes()
         assert stored.read_bytes() == expected
@@ -789,6 +818,7 @@ def test_same_sha_rockchip_artifacts_remain_distinct_by_chip(tmp_path: Path):
 
 
 def test_repository_migrates_legacy_identity_index_to_chip_scope(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     root = tmp_path / "model_artifacts"
     root.mkdir(parents=True, exist_ok=True)
     database_path = root / "artifacts.sqlite3"
@@ -892,6 +922,7 @@ def test_missing_storage_config_keeps_artifact_pending_instead_of_failing_traini
 
 
 def test_register_verified_remote_artifact_restats_object_before_marking_uploaded(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "p1", "local-a1", "remote-v1")
     service = _service(tmp_path)
     project = _project_dir(tmp_path, "p1")
     object_key = "models-central/p1/local-a1/remote-v1/best/best.pt"
@@ -1589,6 +1620,7 @@ def _metadata_model(tmp_path):
 @pytest.mark.parametrize("execution", [{"compiler_precision":"F32","artifact_precision":None}, "bad optional evidence"], ids=["valid_optional","invalid_optional"])
 @pytest.mark.parametrize("manifest_matches",[True,False])
 def test_model_artifact_persists_only_manifest_io_bound_to_actual_output(tmp_path,monkeypatch,manifest_matches,execution):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     path=tmp_path/"model_bm1684_fp32.bmodel";path.write_bytes(b"compiled-fixture")
     manifest=tmp_path/"manifest.json"
@@ -1621,6 +1653,7 @@ def test_model_artifact_persists_only_manifest_io_bound_to_actual_output(tmp_pat
 
 
 def test_sophon_two_chip_assets_keep_frozen_template_and_local_identity(tmp_path,monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     original_sha=hashlib.sha256(Path(version["stored_path"]).read_bytes()).hexdigest()
     jobs=[]
@@ -1655,16 +1688,21 @@ def test_sophon_two_chip_assets_keep_frozen_template_and_local_identity(tmp_path
 @pytest.mark.parametrize("target,suffix,chip", [("original",".pt",""),("onnx",".onnx",""),("rockchip",".rknn","rk3568"),("sophon",".bmodel","bm1684x")])
 def test_local_model_metadata_persists_without_external_or_storage_config(tmp_path, monkeypatch, target, suffix, chip):
     from platform_core.model_artifacts import ModelArtifactRepository
+    from platform_core.algorithm_repository import open_algorithm_repository
     service = _service(tmp_path)
     service.repository.config_path.write_text('{}',encoding='utf-8')
     version = _metadata_model(tmp_path)
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    catalog.create_algorithm({"id": "a1", "name": "Local model"})
+    catalog.attach_version("a1", version)
     converted=tmp_path/("converted"+suffix);converted.write_bytes(b"target-model")
     jobs=[] if target=="original" else [{"id":"c1","status":"done","target":target,
         "params":{"chip":chip,"precision":"fp16","input_width":640,"input_height":384},
         "source_trace":{"sha256":hashlib.sha256(Path(version["stored_path"]).read_bytes()).hexdigest()},
         "outputs":[{"path":str(converted)}],"validation_status":"converted_unverified"}]
     monkeypatch.setattr(service,"_conversion_jobs",lambda *a:jobs)
-    algorithm={"id":"a1","versions":[version]}
+    algorithm = catalog.read_one("a1")
+    version = algorithm["versions"][0]
     for discovered in service.discover_version_artifacts("p1",algorithm,version):
         service.ensure_uploaded(discovered)
     rows=ModelArtifactRepository(tmp_path).list(project_id="p1")
@@ -1681,6 +1719,7 @@ def test_local_model_metadata_persists_without_external_or_storage_config(tmp_pa
 
 
 def test_model_artifact_upsert_does_not_erase_verified_metadata_and_reports_conflict(tmp_path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     item=service.discover_version_artifacts("p1",{"id":"a1"},version)[0]
     item["metadata"].update(tags=["smoke","fire"],label_validation_status="VERIFIED",label_source="version_frozen")
@@ -1805,6 +1844,7 @@ def test_reused_onnx_metadata_uses_verified_graph_shape_without_export_defaults(
 
 
 def test_same_file_cannot_overwrite_stable_local_business_identity(tmp_path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     service=_service(tmp_path);version=_metadata_model(tmp_path)
     item=service.discover_version_artifacts("p1",{"id":"a1"},version)[0]
     item['metadata'].update(local_vendor_id='vendor-a',local_chip_id='chip-a')
@@ -1900,3 +1940,471 @@ def test_remote_utc_receipt_and_self_hash_without_manifest_cannot_prove_conversi
     assert item["metadata"]["finished_at"] == "2026-11-12T06:15:49+00:00"
     assert item["metadata"]["remote_job_id"] == "remote-received"
     assert item["metadata"]["conversion_identity_verified"] is False
+
+
+def _digest_bound_manifest(path, source_sha, *, tamper=False, legacy=False):
+    import hashlib as _hashlib
+    from platform_core.conversion import source_manifest_digest
+    digest = _hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest = {
+        "job_id": "c1", "created_at": "2026-10-20T02:00:00Z", "status": "runtime_verified",
+        "source": {"sha256": source_sha},
+        "onnx": {"input_shapes": [[1, 3, 384, 640]], "sha256": digest,
+                 "output_names": ["output0"], "output_count": 1},
+        "tool": {"name": "ultralytics-export", "version": "8.4.127"},
+        "outputs": [{"name": path.name, "sha256": digest, "size_bytes": path.stat().st_size}],
+        "source_manifest": {
+            "schema_version": 1,
+            "source": {"sha256": source_sha, "size_bytes": 1, "file_name": "best.pt"},
+            "onnx": {"sha256": digest},
+            "outputs": [{"name": path.name, "sha256": digest, "size_bytes": path.stat().st_size}],
+        },
+    }
+    if not legacy:
+        manifest["manifest_digest"] = source_manifest_digest(manifest)
+        if tamper:
+            manifest["manifest_digest"] = "0" * 64
+    else:
+        manifest.pop("source_manifest")
+    return manifest, digest
+
+
+def test_artifact_metadata_recomputes_source_manifest_digest_and_projects_status(tmp_path, monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
+    import hashlib as _hashlib
+    service = _service(tmp_path)
+    version = _metadata_model(tmp_path)
+    path = tmp_path / "converted.onnx"
+    path.write_bytes(b"real-onnx-bytes-for-digest")
+    source_sha = _hashlib.sha256(Path(version["stored_path"]).read_bytes()).hexdigest()
+    manifest_path = tmp_path / "manifest.json"
+    manifest, output_sha = _digest_bound_manifest(path, source_sha)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    job = {"id": "c1", "status": "done", "target": "onnx",
+           "source_trace": {"sha256": source_sha}, "manifest_path": str(manifest_path),
+           "outputs": [{"path": str(path)}],
+           "numeric_status": "consistent",
+           "publication_status": "numeric_consistent_delivery_evidence_incomplete",
+           "numeric_validation": {"verification_id": "nv_1", "verdict": "consistent",
+                                  "hardware_verified": False, "ground_truth_used": False,
+                                  "sample_count": 2, "internal_field": "ignored"}}
+    monkeypatch.setattr(service, "_conversion_jobs", lambda *args: [job])
+    row = next(r for r in service.discover_version_artifacts("p1", {"id": "a1"}, version)
+               if r["target"] == "onnx")
+    metadata = row["metadata"]
+    assert metadata["conversion_identity_verified"] is True
+    assert metadata["manifest_integrity_status"] == "digest_verified"
+    assert metadata["manifest_legacy"] is False
+    assert metadata["manifest_digest"] == manifest["manifest_digest"]
+    assert metadata["source_manifest"]["source"]["sha256"] == source_sha
+    assert metadata["source_manifest"]["onnx"]["sha256"] == output_sha
+    assert metadata["source_manifest"]["manifest_digest"] == manifest["manifest_digest"]
+    assert metadata["numeric_status"] == "consistent"
+    assert metadata["publication_status"] == "numeric_consistent_delivery_evidence_incomplete"
+    assert metadata["numeric_validation"]["verdict"] == "consistent"
+    assert "internal_field" not in metadata["numeric_validation"]
+    # A legacy published summary carries no identity binding: it is copied as
+    # before but explicitly reported as unverifiable.
+    assert metadata["numeric_validation_binding_status"] == "unavailable"
+    saved = service.repository.upsert(row)
+    assert saved["metadata"]["manifest_digest"] == manifest["manifest_digest"]
+    # A sparse metadata refresh must not erase the frozen manifest identity.
+    replay = service.repository.upsert({**row, "metadata": {"version_field": "stored_path"}})
+    assert replay["metadata"]["manifest_digest"] == manifest["manifest_digest"]
+    assert replay["metadata"]["source_manifest"]["source"]["sha256"] == source_sha
+
+    # A legacy manifest keeps the existing identity check but says "unverified".
+    legacy, _ = _digest_bound_manifest(path, source_sha, legacy=True)
+    manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
+    row = next(r for r in service.discover_version_artifacts("p1", {"id": "a1"}, version)
+               if r["target"] == "onnx")
+    assert row["metadata"]["manifest_metadata_error"] == ""
+    assert row["metadata"]["manifest_integrity_status"] == "legacy_unverified_digest"
+    assert row["metadata"]["manifest_legacy"] is True
+    assert row["metadata"]["manifest_digest"] == ""
+
+    # A recorded digest that does not recompute means tampering: never trust its IO.
+    tampered, _ = _digest_bound_manifest(path, source_sha, tamper=True)
+    manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+    row = next(r for r in service.discover_version_artifacts("p1", {"id": "a1"}, version)
+               if r["target"] == "onnx")
+    assert row["metadata"]["conversion_identity_verified"] is False
+    assert row["metadata"]["manifest_integrity_status"] == "digest_mismatch"
+    assert "不匹配" in row["metadata"]["manifest_metadata_error"]
+    saved = service.repository.upsert(row)
+    assert saved["metadata"]["conversion_identity_verified"] is False
+
+
+def _numeric_bound_job(tmp_path, version, *, identity_overrides=None):
+    """Conversion job whose published numeric evidence is bound to its identity."""
+    path = tmp_path / "numeric-bound.onnx"
+    path.write_bytes(b"numeric-evidence-bound-onnx")
+    source_sha = hashlib.sha256(Path(version["stored_path"]).read_bytes()).hexdigest()
+    manifest_path = tmp_path / "numeric-manifest.json"
+    manifest, output_sha = _digest_bound_manifest(path, source_sha)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    identity = {
+        "project_id": "p1", "algorithm_id": "a1", "version_id": "v1",
+        "conversion_job_id": "c1", "source_pt_sha256": source_sha,
+        "onnx_sha256": output_sha, "target_artifact_sha256": output_sha,
+        "manifest_digest": manifest["manifest_digest"],
+        "status": "verified", "identity_digest": "a" * 64,
+    }
+    identity.update(identity_overrides or {})
+    job = {
+        "id": "c1", "status": "done", "target": "onnx",
+        "source_trace": {"sha256": source_sha, "algorithm_id": "a1", "version_id": "v1"},
+        "manifest_path": str(manifest_path),
+        "outputs": [{"path": str(path)}],
+        "numeric_status": "consistent",
+        "publication_status": "numeric_consistent_delivery_evidence_incomplete",
+        "numeric_validation": {
+            "verification_id": "nv_" + "1" * 32, "status": "completed",
+            "verdict": "consistent", "raw_verdict": "consistent",
+            "detection_status": "consistent", "sample_count": 2,
+            "protocol": "pt-onnx-raw-and-detection-v4", "precision": "fp32",
+            "hardware_verified": False, "ground_truth_used": False,
+            "completed_at": "2026-11-24T00:00:00+00:00",
+            "result_ref": "numeric-validations/nv_x/result.json",
+            "evidence_ref": "numeric-validations/nv_x/evidence/nv_x.json",
+            "identity": identity, "identity_digest": "a" * 64,
+            "content_digest": "b" * 64,
+        },
+    }
+    return job, path, manifest
+
+
+def test_artifact_metadata_promotes_numeric_evidence_bound_to_current_artifact(tmp_path, monkeypatch):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
+    service = _service(tmp_path)
+    version = _metadata_model(tmp_path)
+    job, _, manifest = _numeric_bound_job(tmp_path, version)
+    monkeypatch.setattr(service, "_conversion_jobs", lambda *args: [job])
+    row = next(r for r in service.discover_version_artifacts("p1", {"id": "a1"}, version)
+               if r["target"] == "onnx")
+    metadata = row["metadata"]
+    assert metadata["conversion_identity_verified"] is True
+    assert metadata["numeric_validation_binding_status"] == "verified"
+    assert metadata["numeric_status"] == "consistent"
+    assert metadata["publication_status"] == "numeric_consistent_delivery_evidence_incomplete"
+    assert metadata["numeric_validation"]["binding_status"] == "verified"
+    assert metadata["numeric_validation"]["evidence_ref"].endswith(".json")
+    assert metadata["numeric_validation"]["identity_digest"] == "a" * 64
+    assert metadata["manifest_digest"] == manifest["manifest_digest"]
+    saved = service.repository.upsert(row)
+    assert saved["metadata"]["numeric_validation_binding_status"] == "verified"
+    replay = service.repository.upsert({**row, "metadata": {"version_field": "stored_path"}})
+    assert replay["metadata"]["numeric_validation_binding_status"] == "verified"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"onnx_sha256": "0" * 64},
+    {"manifest_digest": "0" * 64},
+    {"algorithm_id": "another-algorithm"},
+], ids=["changed_onnx", "changed_manifest", "changed_algorithm"])
+def test_artifact_metadata_downgrades_numeric_evidence_of_another_identity(tmp_path, monkeypatch, overrides):
+    service = _service(tmp_path)
+    version = _metadata_model(tmp_path)
+    job, _, _ = _numeric_bound_job(tmp_path, version, identity_overrides=overrides)
+    monkeypatch.setattr(service, "_conversion_jobs", lambda *args: [job])
+    row = next(r for r in service.discover_version_artifacts("p1", {"id": "a1"}, version)
+               if r["target"] == "onnx")
+    metadata = row["metadata"]
+    assert metadata["numeric_validation_binding_status"] == "stale"
+    # Stale evidence is never presented as the current artifact's quality proof.
+    assert metadata["numeric_status"] == "unavailable"
+    assert metadata["publication_status"] == "blocked_numeric_stale"
+    assert metadata["numeric_validation"]["status"] == "stale"
+    assert metadata["numeric_validation"]["binding_status"] == "stale"
+    assert metadata["numeric_validation"]["evidence_ref"].endswith(".json")
+
+
+# ---------------------------------------------------------------------------
+# N5.3: delivery quality preflight consuming model SHA / manifest digest /
+# numeric evidence / runtime / hardware status. Unverified attachments stay
+# deliverable but are never presented as formal activation or hardware pass.
+# ---------------------------------------------------------------------------
+def _seed_two_versions(root: Path):
+    project = _project_dir(root, "p1")
+    models = {}
+    for version_id in ("v1", "v2"):
+        model = project / "algorithm_versions" / "local-a1" / version_id / "best.pt"
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_bytes(f"best-model-{version_id}".encode())
+        models[version_id] = model
+    save_algorithms(_algorithms_file(root, "p1"), [{
+        "id": "local-a1", "name": "本平台自建算法",
+        "current_version_id": "v1",
+        "versions": [
+            {"id": version_id, "version_name": f"2026010{index}000000",
+             "training_status": "SUCCEEDED", "artifact_verified": True,
+             "stored_path": str(models[version_id]), "best_path": str(models[version_id]),
+             "model_name": "best.pt"}
+            for index, version_id in enumerate(("v1", "v2"), start=1)
+        ],
+        "version_operations": [],
+    }])
+    conversion = project / "deployment" / "jobs" / "convert-v2"
+    output = conversion / "artifacts" / "model.onnx"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"onnx-v2-bytes")
+    source_sha = hashlib.sha256(models["v2"].read_bytes()).hexdigest()
+    (conversion / "job.json").write_text(json.dumps({
+        "id": "convert-v2", "status": "done", "target": "onnx", "project_id": "p1",
+        "source_id": "version::local-a1::v2",
+        "source_meta": {"algorithm_id": "local-a1", "version_id": "v2"},
+        "source_trace": {"algorithm_id": "local-a1", "version_id": "v2",
+                         "sha256": source_sha},
+        "params": {"precision": "fp32"},
+        "outputs": [{"path": str(output), "available": True,
+                     "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+                     "size_bytes": output.stat().st_size}],
+    }), encoding="utf-8")
+    return models, output
+
+
+def test_delivery_quality_preflight_unverified_conversion_is_attachment_only(tmp_path):
+    from platform_core.model_artifacts import delivery_artifact_quality_preflight
+
+    models, _ = _seed_two_versions(tmp_path)
+    service = _service(tmp_path)
+    algorithm = list_algorithms(_algorithms_file(tmp_path, "p1"))[0]
+    version = next(row for row in algorithm["versions"] if row["id"] == "v2")
+    discovered = service.discover_version_artifacts("p1", algorithm, version)
+    conversion = next(row for row in discovered if row["target"] == "onnx")
+    preflight = delivery_artifact_quality_preflight(tmp_path, conversion)
+    assert preflight["schema"] == "delivery-quality-preflight-v1"
+    assert preflight["formal_activation_eligible"] is False
+    assert preflight["present_as_formal_activation"] is False
+    assert preflight["delivery_presentation"] == "UNVERIFIED_ATTACHMENT"
+    assert preflight["attachment_delivery_allowed"] is True
+    assert preflight["present_as_hardware_accepted"] is False
+    assert preflight["hardware_acceptance"] == "NOT_VERIFIED"
+    assert preflight["numeric_status_alone_is_sufficient"] is False
+    assert preflight["model_sha_matches"] is True
+    assert preflight["model_sha256"] == conversion["sha256"]
+    # No bound manifest: its digest cannot be trusted even though the raw output
+    # bytes are self-consistent; numeric evidence is absent.
+    assert "MANIFEST_DIGEST_UNVERIFIED" in preflight["reasons"]
+    assert "NUMERIC_EVIDENCE_MISSING" in preflight["reasons"]
+    assert "RUNTIME_VERIFICATION_UNAVAILABLE" in preflight["reasons"]
+    original = next(row for row in discovered if row["target"] == "original")
+    original_preflight = delivery_artifact_quality_preflight(tmp_path, original)
+    assert original_preflight["formal_activation_eligible"] is True
+    assert original_preflight["delivery_presentation"] == "FORMAL_ACTIVATION"
+    assert original_preflight["hardware_acceptance"] == "NOT_VERIFIED"
+
+
+def test_delivery_quality_preflight_never_trusts_numeric_status_alone(tmp_path):
+    from platform_core.model_artifacts import delivery_artifact_quality_preflight
+
+    model = tmp_path / "artifact.onnx"
+    model.write_bytes(b"artifact-bytes")
+    sha = hashlib.sha256(model.read_bytes()).hexdigest()
+    metadata = {
+        "manifest_digest": "a" * 64, "manifest_integrity_status": "digest_verified",
+        "conversion_identity_verified": True, "runtime_verified": True,
+        "hardware_verified": False, "numeric_status": "consistent",
+        "numeric_validation": {},
+    }
+    artifact = {"artifact_id": "a1", "target": "onnx", "file_name": model.name,
+                "source_path": str(model), "sha256": sha, "metadata": metadata}
+    preflight = delivery_artifact_quality_preflight(tmp_path, artifact)
+    assert preflight["formal_activation_eligible"] is False
+    assert preflight["delivery_presentation"] == "UNVERIFIED_ATTACHMENT"
+    assert preflight["attachment_delivery_allowed"] is True
+    assert "NUMERIC_EVIDENCE_MISSING" in preflight["reasons"]
+    assert "NUMERIC_STATUS_WITHOUT_EVIDENCE" in preflight["reasons"]
+    # A published evidence reference that is missing on disk is fail-closed even
+    # though the mutable record claims a verified binding.
+    projected = {
+        **artifact,
+        "metadata": {**metadata, "numeric_validation": {
+            "verification_id": "nv_" + "1" * 32, "content_digest": "b" * 64,
+            "evidence_ref": "numeric-validations/nv_x/evidence/nv_x.json",
+        }},
+    }
+    missing = delivery_artifact_quality_preflight(tmp_path, projected)
+    assert missing["formal_activation_eligible"] is False
+    assert missing["numeric_evidence"]["code"] in {
+        "EVIDENCE_REQUEST_UNREADABLE", "EVIDENCE_REF_UNREADABLE",
+        "EVIDENCE_RESULT_UNAVAILABLE", "EVIDENCE_BINDING_MISSING",
+    }
+    # Artifact bytes changing after discovery invalidates the model SHA identity.
+    tampered = {**artifact, "sha256": "0" * 64}
+    changed = delivery_artifact_quality_preflight(tmp_path, tampered)
+    assert changed["formal_activation_eligible"] is False
+    assert changed["model_sha_matches"] is False
+    assert "MODEL_SHA_MISMATCH" in changed["reasons"]
+
+
+# ---------------------------------------------------------------------------
+# N5.4: read-only deployment activation / rollback dry-runs. Tests assert no
+# state change and cover operation_id, duplicates, lost response, late requests
+# and concurrency conflicts without touching a device or external platform.
+# ---------------------------------------------------------------------------
+def _version_operations(tmp_path: Path, operations: list[dict]):
+    algorithms = list_algorithms(_algorithms_file(tmp_path, "p1"))
+    algorithms[0]["version_operations"] = operations
+    save_algorithms(_algorithms_file(tmp_path, "p1"), algorithms)
+
+
+def _dry_run_snapshot(tmp_path: Path, service) -> dict:
+    from platform_core.algorithms import algorithm_store_revision
+
+    algorithms = list_algorithms(_algorithms_file(tmp_path, "p1"))
+    return {
+        "revision": algorithm_store_revision(_algorithms_file(tmp_path, "p1")),
+        "current_version_id": algorithms[0]["current_version_id"],
+        "version_ids": sorted(row["id"] for row in algorithms[0]["versions"]),
+        "version_operations": json.loads(json.dumps(
+            algorithms[0].get("version_operations") or [])),
+        "artifact_rows": len(service.repository.list(project_id="p1", limit=500)),
+    }
+
+
+def test_deployment_activation_dry_run_is_read_only_and_guards_operations(tmp_path):
+    _seed_two_versions(tmp_path)
+    service = _service(tmp_path)
+    before = _dry_run_snapshot(tmp_path, service)
+    plan = service.deployment_activation_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-activate-1", expected_current_version_id="v1",
+    )
+    assert plan["schema"] == "deployment-activation-dry-run-v1"
+    assert plan["dry_run"] is True and plan["state_unchanged"] is True
+    assert plan["device_calls"] is False and plan["external_platform_calls"] is False
+    assert plan["project_id"] == "p1" and plan["algorithm_id"] == "local-a1"
+    assert plan["version_id"] == "v2" and plan["current_version_id"] == "v1"
+    assert plan["expected_current_version_id"] == "v1"
+    assert plan["already_current"] is False
+    assert plan["activation_eligible"] is True, plan
+    assert plan["would_change_state"] is True
+    assert plan["hardware_acceptance"] == "NOT_VERIFIED"
+    assert plan["dependency_check"] == "NOT_EVALUATED"
+    presentations = {row["target"]: row["delivery_presentation"] for row in plan["artifacts"]}
+    assert presentations["original"] == "FORMAL_ACTIVATION"
+    assert presentations["onnx"] == "UNVERIFIED_ATTACHMENT"
+    assert plan["unverified_attachment_artifacts"]
+    assert plan["side_effects"] == []
+    assert _dry_run_snapshot(tmp_path, service) == before
+    # Replayed dry-run is deterministic and still changes nothing (lost response).
+    replay = service.deployment_activation_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-activate-1", expected_current_version_id="v1",
+    )
+    assert replay == plan
+    assert _dry_run_snapshot(tmp_path, service) == before
+    # Late request built on an obsolete current pointer is refused, not replanned.
+    stale = service.deployment_activation_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-activate-2", expected_current_version_id="v0",
+    )
+    assert stale["stale_request"] is True
+    assert stale["code"] == "ALGORITHM_VERSION_CONFLICT"
+    assert stale["would_change_state"] is False
+    assert _dry_run_snapshot(tmp_path, service) == before
+    # Duplicate operation id / lost response converges without another plan.
+    _version_operations(tmp_path, [
+        {"id": "op-activate-1", "action": "activate", "to_version_id": "v2"},
+    ])
+    applied = service.deployment_activation_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-activate-1", expected_current_version_id="v1",
+    )
+    assert applied["already_applied"] is True and applied["idempotent"] is True
+    assert applied["would_change_state"] is False
+    assert applied["code"] == "OPERATION_ALREADY_APPLIED"
+    # Reusing the same operation id for another target is a conflict.
+    reused = service.deployment_activation_dry_run(
+        "p1", "local-a1", "v1",
+        operation_id="op-activate-1", expected_current_version_id="v1",
+    )
+    assert reused["operation_conflict"] is True
+    assert reused["code"] == "OPERATION_ID_CONFLICT"
+    # Concurrency: a pointer moved by another request makes this plan stale.
+    algorithms = list_algorithms(_algorithms_file(tmp_path, "p1"))
+    algorithms[0]["current_version_id"] = "v2"
+    save_algorithms(_algorithms_file(tmp_path, "p1"), algorithms)
+    moved = service.deployment_activation_dry_run(
+        "p1", "local-a1", "v1",
+        operation_id="op-activate-3", expected_current_version_id="v1",
+    )
+    assert moved["stale_request"] is True
+    assert moved["code"] == "ALGORITHM_VERSION_CONFLICT"
+    after = _dry_run_snapshot(tmp_path, service)
+    assert after["current_version_id"] == "v2"
+
+
+def test_rollback_dry_run_is_read_only_and_guards_operations(tmp_path):
+    _seed_two_versions(tmp_path)
+    service = _service(tmp_path)
+    before = _dry_run_snapshot(tmp_path, service)
+    plan = service.rollback_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-rollback-1", expected_current_version_id="v1",
+    )
+    assert plan["schema"] == "deployment-rollback-dry-run-v1"
+    assert plan["dry_run"] is True and plan["state_unchanged"] is True
+    assert plan["device_calls"] is False and plan["external_platform_calls"] is False
+    assert plan["current_version_id"] == "v1"
+    assert plan["target_version_id"] == "v2"
+    assert plan["deleted_version_id"] == "v1"
+    assert plan["would_change_state"] is True
+    assert plan["remote_delete"] == "DRY_RUN_NOT_PERFORMED"
+    assert plan["cleanup"] == "DRY_RUN_NOT_PERFORMED"
+    assert plan["hardware_acceptance"] == "NOT_VERIFIED"
+    assert plan["deletion_artifacts"]
+    assert all(row["delivery_presentation"] for row in plan["deletion_artifacts"])
+    assert plan["side_effects"] == []
+    assert _dry_run_snapshot(tmp_path, service) == before
+    # Lost response: the same request is replanned identically, state untouched.
+    assert service.rollback_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-rollback-1", expected_current_version_id="v1",
+    ) == plan
+    assert _dry_run_snapshot(tmp_path, service) == before
+    # Late request on an obsolete pointer.
+    stale = service.rollback_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-rollback-2", expected_current_version_id="v0",
+    )
+    assert stale["stale_request"] is True
+    assert stale["code"] == "ALGORITHM_VERSION_CONFLICT"
+    assert stale["would_change_state"] is False
+    # Target already current: idempotent, no state change.
+    current = service.rollback_dry_run(
+        "p1", "local-a1", "v1",
+        operation_id="op-rollback-3", expected_current_version_id="v1",
+    )
+    assert current["code"] == "ALGORITHM_VERSION_ALREADY_CURRENT"
+    assert current["idempotent"] is True
+    assert current["would_change_state"] is False
+    # Missing target version never guesses.
+    missing = service.rollback_dry_run(
+        "p1", "local-a1", "v9",
+        operation_id="op-rollback-4", expected_current_version_id="v1",
+    )
+    assert missing["code"] == "ALGORITHM_VERSION_NOT_FOUND"
+    assert missing["would_change_state"] is False
+    # Duplicate operation id (already applied) converges without a second write.
+    _version_operations(tmp_path, [
+        {"id": "op-rollback-1", "action": "rollback_and_delete", "to_version_id": "v2"},
+    ])
+    applied = service.rollback_dry_run(
+        "p1", "local-a1", "v2",
+        operation_id="op-rollback-1", expected_current_version_id="v1",
+    )
+    assert applied["already_applied"] is True and applied["idempotent"] is True
+    assert applied["would_change_state"] is False
+    assert applied["code"] == "OPERATION_ALREADY_APPLIED"
+    # Same operation id aimed at another target is a conflict, not a retry.
+    conflict = service.rollback_dry_run(
+        "p1", "local-a1", "v1",
+        operation_id="op-rollback-1", expected_current_version_id="v1",
+    )
+    assert conflict["operation_conflict"] is True
+    assert conflict["code"] == "OPERATION_ID_CONFLICT"
+    after = _dry_run_snapshot(tmp_path, service)
+    assert after["current_version_id"] == "v1"
+    assert after["version_ids"] == ["v1", "v2"]

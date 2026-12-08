@@ -350,6 +350,36 @@ def test_discovered_training_device_recommends_scheduler_auto(monkeypatch):
     assert result["options"][-1]["id"] == "auto"
 
 
+def test_discovered_training_device_reports_probed_directories(monkeypatch):
+    monkeypatch.setattr(
+        training_devices,
+        "probe_training_devices",
+        lambda _python: {
+            "python_executable": "/python",
+            "torch_version": "2.12.1",
+            "cuda_version": None,
+            "cuda_available": False,
+            "device_count": 0,
+            "gpus": [],
+            "cpu_name": "CPU",
+            "error": None,
+            "ultralytics_version": "8.4.127",
+            "weights_dir": "/srv/weights",
+            "datasets_dir": "/srv/datasets",
+            "work_dir": "/srv/train",
+            "conda_env": "/opt/conda/envs/train",
+        },
+    )
+    result = training_devices.discover_training_devices("/python")
+    assert result["ultralytics_version"] == "8.4.127"
+    assert result["weights_dir"] == "/srv/weights"
+    assert result["datasets_dir"] == "/srv/datasets"
+    assert result["work_dir"] == "/srv/train"
+    assert result["conda_env"] == "/opt/conda/envs/train"
+    # The timestamp states when this observation was made, not a monitoring promise.
+    assert result["probed_at"].endswith("+00:00")
+
+
 def test_gpu_policy_is_preserved_and_shared_fails_closed(monkeypatch):
     _patch_host(monkeypatch)
     result = training_metrics.resolve_resources(
@@ -751,3 +781,35 @@ def test_linux_cgroup_v2_snapshot_matches_runtime_memory_files():
             else "host"
         )
         assert snapshot["memory_source"] == expected_source
+
+
+@pytest.mark.parametrize("total,available,cgroup,expected", [
+    (64 * GIB, 1 * GIB, None, "TEMPORARILY_UNAVAILABLE"),
+    (2 * GIB, 1 * GIB, None, "INCOMPATIBLE"),
+    (None, 1 * GIB, None, "UNKNOWN"),
+    (64 * GIB, None, None, "UNKNOWN"),
+    (64 * GIB, 1 * GIB, 2 * GIB, "INCOMPATIBLE"),
+])
+def test_host_shortage_distinguishes_capacity_from_current_headroom(total, available, cgroup, expected):
+    request = _request(batch=1, workers=0)
+    original = dict(request)
+    with pytest.raises(RuntimeError) as failure:
+        training_metrics.plan_host_training_resources(
+            request, _context(), profile="balanced", batch=1, workers=0, cache=False,
+            snapshot={"effective_available_bytes": available, "host_total_bytes": total, "cgroup_limit_bytes": cgroup},
+        )
+    assert failure.value.resource_admission["classification"] == expected
+    assert failure.value.resource_admission["required_bytes"] > 0
+    assert request == original
+
+
+def test_manual_host_shortage_never_reduces_requested_parameters():
+    request = _request(resource_strategy="manual", batch=128, workers=8)
+    original = dict(request)
+    with pytest.raises(ValueError, match="RESOURCE_MANUAL_INVALID") as failure:
+        training_metrics.plan_host_training_resources(
+            request, _context(), profile="balanced", batch=128, workers=8, cache=False,
+            snapshot={"effective_available_bytes": 8 * GIB, "host_total_bytes": 256 * GIB},
+        )
+    assert failure.value.resource_admission["classification"] == "TEMPORARILY_UNAVAILABLE"
+    assert request == original

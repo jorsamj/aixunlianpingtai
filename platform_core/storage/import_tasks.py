@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -175,23 +176,49 @@ class StorageImportHandler:
         if Path(key).suffix.lower() not in IMAGE_EXTENSIONS:
             return base
         try:
+            # One read per object: the previous implementation decoded the image
+            # and then reopened the same object to hash it, doubling local I/O and
+            # remote round-trips for every scanned image. The exact bytes read here
+            # are the identity source, so the digest cannot change.
+            chunks: list[bytes] = []
+            digest = hashlib.sha256()
             with closing(provider.open_reader(key)) as stream:
-                with Image.open(stream) as image:
-                    width, height = image.size
-                    image.verify()
-            # A remote image read/decode may take seconds. Re-check before any
-            # follow-up reader (for example SHA calculation) so Stop does not
-            # start more remote I/O after cancellation became durable.
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    # A remote read may take seconds per chunk; Stop must not start
+                    # more remote I/O after cancellation became durable.
+                    ensure_active()
+                    chunks.append(chunk)
+                    digest.update(chunk)
+            payload = b"".join(chunks)
             ensure_active()
-            content_sha256 = str(item.sha256 or "").strip().lower()
-            if len(content_sha256) != 64 or any(
-                character not in "0123456789abcdef" for character in content_sha256
-            ):
-                with closing(provider.open_reader(key)) as stream:
-                    content_sha256 = _sha256_stream(stream, cancelled=cancelled)
-            ensure_active()
-            if int(item.size_bytes or 0) <= 0:
+            actual_sha256 = digest.hexdigest()
+            declared_sha256 = str(item.sha256 or "").strip().lower()
+            if declared_sha256 and declared_sha256 != actual_sha256:
+                # A provider-supplied digest is evidence about some object, not
+                # proof about the bytes just read. Disagreeing content must never
+                # enter the library carrying the wrong identity (dedupe and the
+                # Train-only identity rule both depend on this digest).
+                base.update({
+                    "status": "FAILED",
+                    "error": "SHA256_MISMATCH: 读取内容与来源摘要不一致，已拒绝入库",
+                })
+                return base
+            declared_size = int(item.size_bytes or 0)
+            if declared_size <= 0:
                 raise ValueError("image object is empty")
+            if declared_size != len(payload):
+                # The object changed size between listing and read; do not record
+                # evidence for bytes the listing never described.
+                raise ValueError("object size changed during scan")
+            content_sha256 = actual_sha256
+            ensure_active()
+            with Image.open(io.BytesIO(payload)) as image:
+                width, height = image.size
+                image.verify()
+            ensure_active()
             base.update({
                 "content_sha256": content_sha256,
                 "width": int(width),
@@ -253,9 +280,7 @@ class StorageImportHandler:
             "current_object": current_key,
         }
         context.save_checkpoint(checkpoint)
-        context.repository.heartbeat(
-            context.task.task_id,
-            context.lease.lease_token,
+        context.heartbeat(
             stage="SCANNING",
             current_item=(
                 f"已扫描 {scanned} 个对象 · 可导入 {counts.get('IMPORTABLE', 0)} 张 · "
@@ -291,8 +316,7 @@ class StorageImportHandler:
         def yolo_progress(key):
             nonlocal last_heartbeat
             if time.monotonic() - last_heartbeat >= 5:
-                context.repository.heartbeat(
-                    context.task.task_id, context.lease.lease_token,
+                context.heartbeat(
                     stage="SCANNING", current_item=f"YOLO 数据集分析：{key}",
                 )
                 last_heartbeat = time.monotonic()
@@ -372,9 +396,7 @@ class StorageImportHandler:
             labels = [{**(meta.get('label_meta', [])[i] if i < len(meta.get('label_meta', [])) else {}), 'code': code}
                       for i, code in enumerate(meta.get('labels') or [])]
             result['external_classes'] = external_label_facts(store.external_classes())
-        context.repository.heartbeat(
-            context.task.task_id,
-            context.lease.lease_token,
+        context.heartbeat(
             progress=50,
             stage="FINALIZING",
             current_item=(
@@ -456,10 +478,41 @@ class StorageImportHandler:
 
     def _server_zip(self, context, request):
         live_state: dict[str, Any] = {}
+        # Stage timings make a slow ZIP import diagnosable without guessing. This
+        # artifact is best-effort diagnostics: it never changes the task result.
+        timings: dict[str, float] = {}
+        started = time.perf_counter()
+
+        def mark(stage: str) -> None:
+            timings[stage] = round((time.perf_counter() - started) * 1000, 2)
+
+        def flush() -> None:
+            mark("total_ms")
+            # The historical keys are cumulative checkpoints (milliseconds since
+            # this run started), which read like per-stage durations but are not.
+            # Add explicit per-stage durations derived from the checkpoint order,
+            # so a slow phase is identifiable without doing the subtraction by hand.
+            order = ("resolve_ms", "extract_ms", "publish_ms", "scan_ms")
+            marks = sorted((value, name) for name, value in timings.items() if name in order)
+            previous = 0.0
+            for value, name in marks:
+                timings[name.replace("_ms", "_duration_ms")] = round(max(0.0, value - previous), 2)
+                previous = max(previous, float(value))
+            if marks:
+                timings["phase_total_ms"] = round(previous, 2)
+            try:
+                context.artifacts.atomic_write_json(
+                    context.task.task_id, "import-timings.json",
+                    {"schema_version": 2, "kind": "server_zip", "stages": dict(timings)},
+                )
+            except Exception:
+                pass
+
         try:
             _source, _provider, root, target_prefix, zip_path, archive = (
                 self._server_zip_source(context, request)
             )
+            mark("resolve_ms")
             checkpoint = context.load_checkpoint()
             saved = checkpoint.get("zip_import")
             saved = dict(saved) if isinstance(saved, dict) else {}
@@ -476,11 +529,21 @@ class StorageImportHandler:
                 finalize_server_zip_publication(
                     root, target_prefix, task_id=context.task.task_id,
                 )
+                mark("publish_ms")
             else:
                 completed = saved.get("completed_members")
                 completed = completed if isinstance(completed, dict) else {}
+                # A checkpoint serializes every completed member. Writing it once
+                # per member is quadratic on a 10k-file archive, so persist in
+                # bounded batches: a crash re-extracts at most the last batch and
+                # extraction stays idempotent, while the final published checkpoint
+                # still records the complete member set.
+                persist_every = 200
+                persisted_count = 0
+                last_persist = time.monotonic()
 
                 def on_extract(progress):
+                    nonlocal persisted_count, last_persist
                     if progress.completed_member is not None:
                         completed[progress.completed_member.name] = asdict(
                             progress.completed_member
@@ -498,17 +561,23 @@ class StorageImportHandler:
                     }
                     live_state.clear()
                     live_state.update(state)
-                    # Persist only completed members. Chunk heartbeats remain live
-                    # without rewriting an ever-growing checkpoint every MiB.
                     if progress.completed_member is not None:
-                        context.save_checkpoint({"stage": "extracting", "zip_import": state})
+                        now = time.monotonic()
+                        final_member = progress.extracted_files >= progress.declared_files
+                        if (final_member
+                                or len(completed) - persisted_count >= persist_every
+                                or now - last_persist >= 5.0):
+                            # The last member is persisted even inside a batch so a
+                            # crash after publication can still verify every member
+                            # through the published-marker recovery path.
+                            context.save_checkpoint({"stage": "extracting", "zip_import": state})
+                            persisted_count = len(completed)
+                            last_persist = now
                     percent = (
                         min(45.0, 45.0 * progress.extracted_bytes / progress.declared_bytes)
                         if progress.declared_bytes else 0.0
                     )
-                    context.repository.heartbeat(
-                        context.task.task_id,
-                        context.lease.lease_token,
+                    context.heartbeat(
                         progress=percent,
                         stage="extracting",
                         current_item=(
@@ -528,6 +597,7 @@ class StorageImportHandler:
                     completed=completed,
                     on_progress=on_extract,
                 )
+                mark("extract_ms")
                 state = {
                     "zip_path": zip_path,
                     "target_prefix": target_prefix,
@@ -547,15 +617,20 @@ class StorageImportHandler:
                 finalize_server_zip_publication(
                     root, target_prefix, task_id=context.task.task_id,
                 )
+                mark("publish_ms")
 
             scan_request = dict(request)
             scan_request["prefix"] = target_prefix
             scan_request["recursive"] = bool(request.get("recursive", True))
-            return self._scan(context, scan_request)
+            status, result_ref = self._scan(context, scan_request)
+            mark("scan_ms")
+            return status, result_ref
         except ExtractionCancelled as error:
             return TaskStatus.CANCELLED, self._zip_error(context, error, live_state)
         except ServerZipImportError as error:
             return TaskStatus.FAILED, self._zip_error(context, error, live_state)
+        finally:
+            flush()
 
     @staticmethod
     def _material_record(row: dict[str, Any], project_id: str) -> dict[str, Any]:
@@ -827,8 +902,7 @@ class StorageImportHandler:
                 break
             batch_start = indexed_at_least + 1
             batch_end = min(selected_count, indexed_at_least + len(batch))
-            context.repository.heartbeat(
-                context.task.task_id, context.lease.lease_token,
+            context.heartbeat(
                 progress=(50.0 if selected_count <= 0 else min(98.0, 50.0 + 49.0 * indexed_at_least / selected_count)),
                 stage="mapping_labels",
                 current_item=f"正在转换标签：{batch_start} - {batch_end} / {selected_count}",
@@ -948,8 +1022,7 @@ class StorageImportHandler:
             # durable pair is fenced so cancellation/label mutation cannot split it.
             if context.cancel_requested():
                 return TaskStatus.CANCELLED, None
-            context.repository.heartbeat(
-                context.task.task_id, context.lease.lease_token,
+            context.heartbeat(
                 progress=(50.0 if selected_count <= 0 else min(98.5, 50.0 + 49.0 * (indexed_at_least + len(batch) * 0.55) / selected_count)),
                 stage="writing_annotations",
                 current_item=f"正在写入标签与标注：{batch_start} - {batch_end} / {selected_count}",
@@ -1004,9 +1077,7 @@ class StorageImportHandler:
                 if selected_count <= 0
                 else min(99.0, 50.0 + 49.0 * indexed_at_least / selected_count)
             )
-            context.repository.heartbeat(
-                context.task.task_id,
-                context.lease.lease_token,
+            context.heartbeat(
                 progress=indexing_progress,
                 stage="indexing",
                 current_item=f"正在建立素材索引：已处理 {checkpoint['indexed_at_least']} / {selected_count}",

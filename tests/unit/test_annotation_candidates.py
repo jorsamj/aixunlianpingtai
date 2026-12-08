@@ -166,6 +166,13 @@ def test_automatic_ambiguity_draft_cannot_be_bulk_accepted_as_human_review(tmp_p
     assert store.get("auto")["draft"]["auto_resolution"] is True
     assert store.get("manual")["accepted"] is True
     assert store.review_counts()["unreviewed_reviewable"] == 1
+    revision = store.review_revision()
+    with pytest.raises(ValueError, match="人工消歧"):
+        store.apply_decisions([CandidateDecision("auto", True)])
+    assert store.get("auto")["accepted"] is None
+    assert store.review_revision() == revision
+    store.save_draft("auto", [a], expected_revision=1, actor="reviewer",
+                     request_id="verified-human-request")
     store.apply_decisions([CandidateDecision("auto", True)])
     assert store.get("auto")["accepted"] is True
     assert store.statistics()["gt_committed"] == 0
@@ -187,7 +194,7 @@ def test_review_filters_separate_clean_boxes_from_ambiguous_candidates(tmp_path)
     assert [row["image_id"] for row in store.read_page(cursor=None, filter="ambiguous").items] == ["conflict"]
     counts = store.review_counts()
     assert counts["with_boxes"] == 2 and counts["clean_boxes"] == 1 and counts["ambiguous"] == 1 and counts["zero"] == 1
-    assert list(store.iter_selected_ids(filter="ambiguous")) == ["conflict"]
+    assert list(store.iter_selected_ids(filter="ambiguous", purpose="ambiguity")) == ["conflict"]
     # A saved draft remains in the ambiguity review queue until a verified GT commit.
     store.save_draft("conflict", [a], expected_revision=0, actor="reviewer", request_id="filter-draft")
     assert store.review_counts()["ambiguous"] == 1
@@ -700,7 +707,9 @@ def test_transfer_cannot_be_accepted_by_explicit_or_implicit_decision(tmp_path):
         store.apply_decisions([CandidateDecision('a',True)])
     assert store.review_counts()['remaining_reviewable']==1
     assert store.read_page(cursor=None,filter='transferred').items[0]['image_id']=='a'
-    assert list(store.iter_selected_ids(filter='zero'))==['b','c']
+    assert list(store.iter_selected_ids(filter='zero'))==['c']
+    assert list(store.iter_selected_ids(filter='zero', purpose='transfer'))==['b','c']
+    assert store.selection_counts('zero', 'gt') == {'total': 2, 'eligible': 1, 'excluded': 1, 'reasons': {'rejected': 1}}
 
 def test_draft_retry_and_pending_transfer_preserve_human_work(tmp_path):
     store=CandidateStore(ArtifactStore(tmp_path),task_id='retry-safe')

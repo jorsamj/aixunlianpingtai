@@ -235,6 +235,8 @@ def _trainable_version(tmp_path: Path, version_id: str, finished_at: str) -> dic
     return {
         "id": version_id,
         "version_name": version_id.upper(),
+        # The adjacent-only rollback rule orders versions by business number.
+        "version_no": f"{version_id.lstrip('v')}.0.0",
         "finished_at": finished_at,
         "stored_path": str(model),
         "artifact_verified": True,
@@ -259,7 +261,11 @@ def test_rollback_always_deletes_current_version_and_records_audit(tmp_path: Pat
         _trainable_version(tmp_path, "v5", "2026-09-15T00:00:00+00:00"),
         _trainable_version(tmp_path, "v3", "2026-09-13T00:00:00+00:00"),
     ]
-    path.write_text(json.dumps([{"id": "algorithm-one", "name": "fire", "versions": versions}]), encoding="utf-8")
+    # The CAS identity must be the stored pointer, so the fixture stores it.
+    path.write_text(json.dumps([{
+        "id": "algorithm-one", "name": "fire",
+        "current_version_id": "v5", "versions": versions,
+    }]), encoding="utf-8")
 
     result = rollback_algorithm_version(
         path,
@@ -655,3 +661,113 @@ def test_direct_delete_reports_divergence_when_remote_delete_succeeds_but_local_
     stored = algorithms_module.list_algorithms(path)[0]
     assert stored["current_version_id"] == "v5"
     assert {row["id"] for row in stored["versions"]} == {"v3", "v5"}
+
+
+def test_current_version_uses_numeric_version_order():
+    algorithm = {
+        "id": "a",
+        "versions": [
+            {"id": "v9", "version_no": "1.0.9", "training_status": "SUCCEEDED", "artifact_verified": True, "framework": "ultralytics"},
+            {"id": "v10", "version_no": "1.0.10", "training_status": "SUCCEEDED", "artifact_verified": True, "framework": "ultralytics"},
+        ],
+    }
+    assert resolve_current_version_id(algorithm, framework="ultralytics") == "v10"
+
+def test_catalog_index_version_no_never_orders_legacy_versions(tmp_path):
+    """A display-only list position must not become a business version number."""
+    v5_model = tmp_path / "v5.pt"
+    v3_model = tmp_path / "v3.pt"
+    v5_model.write_bytes(b"v5")
+    v3_model.write_bytes(b"v3")
+    versions = [
+        {
+            "id": "v5", "version_name": "V5", "version_no": 1,
+            "version_no_source": "index", "finished_at": "2026-09-15T00:00:00+00:00",
+            "stored_path": str(v5_model), "artifact_verified": True,
+            "training_status": "SUCCEEDED", "trainable": True, "framework": "ultralytics",
+        },
+        {
+            "id": "v3", "version_name": "V3", "version_no": 2,
+            "version_no_source": "index", "finished_at": "2026-09-13T00:00:00+00:00",
+            "stored_path": str(v3_model), "artifact_verified": True,
+            "training_status": "SUCCEEDED", "trainable": True, "framework": "ultralytics",
+        },
+    ]
+    assert algorithms_module._version_sort_key(versions[0]) > algorithms_module._version_sort_key(versions[1])
+    projected = algorithms_module.project_current_version({"versions": versions})
+    assert projected["current_version_id"] == "v5"
+    assert projected["current_version_inferred"] is True
+
+
+def test_persisted_pointer_never_infers_from_history():
+    from platform_core.algorithms import persisted_current_version_id, resolve_current_version_id
+    algorithm = {"current_version_id": None, "versions": [
+        {"id": "v4", "version_no": "4.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True, "framework": "ultralytics"},
+    ]}
+    # The projection may infer v4; the CAS identity must stay "no pointer".
+    assert resolve_current_version_id(algorithm) == "v4"
+    assert persisted_current_version_id(algorithm) == ""
+
+
+def test_legacy_task_without_reference_fails_closed_before_archiving():
+    from platform_core.training_tasks import _training_finalization_existing_version
+    algorithm = {"current_version_id": None, "versions": [
+        {"id": "v4", "training_status": "SUCCEEDED", "artifact_verified": True,
+         "trainable": True, "framework": "ultralytics"},
+    ]}
+    import pytest
+    with pytest.raises(RuntimeError, match="TRAINING_CAS_EVIDENCE_MISSING"):
+        _training_finalization_existing_version(
+            algorithm, task_id="new-task", expected_base_version_id="v4",
+            framework="ultralytics", cas_evidence="absent",
+        )
+
+
+def test_rollback_refuses_a_missing_persisted_pointer_before_any_side_effect(tmp_path: Path):
+    path = tmp_path / "algorithms.json"
+    versions = [
+        _trainable_version(tmp_path, "v5", "2026-09-15T00:00:00+00:00"),
+        _trainable_version(tmp_path, "v3", "2026-09-13T00:00:00+00:00"),
+    ]
+    original = [{"id": "algorithm-one", "name": "fire", "versions": versions}]
+    path.write_text(json.dumps(original), encoding="utf-8")
+    before = path.read_bytes()
+
+    remote_calls: list[str] = []
+    with pytest.raises(PlatformError) as captured:
+        rollback_algorithm_version(
+            path,
+            "algorithm-one",
+            "v3",
+            now="2026-09-15T01:02:03+00:00",
+            operator="local_user",
+            expected_current_version_id="v5",
+            remote_delete=lambda *_args: remote_calls.append("remote") or {},
+        )
+    # An inferred "v5" (from history) must not authorize the rollback.
+    assert captured.value.code == "ALGORITHM_CURRENT_VERSION_MISSING"
+    assert remote_calls == []
+    assert path.read_bytes() == before
+    stored = algorithms_module.list_algorithms(path)[0]
+    assert {row["id"] for row in stored["versions"]} == {"v5", "v3"}
+    assert stored.get("version_operations") in (None, [])
+
+def test_rollback_target_is_the_adjacent_surviving_version():
+    from platform_core.algorithm_catalog_service import rollback_target_version_id
+
+    def algorithm(current, versions):
+        return {"current_version_id": current, "versions": versions}
+
+    rows = [{"id": "v1", "version_no": "1.0.0"}, {"id": "v2", "version_no": "2.0.0"},
+            {"id": "v3", "version_no": "3.0.0"}]
+    assert rollback_target_version_id(algorithm("v3", rows)) == "v2"
+    assert rollback_target_version_id(algorithm("v2", rows)) == "v1"
+    assert rollback_target_version_id(algorithm("v1", rows)) == ""
+    # A gap is legal: the adjacent surviving version is the nearest lower number.
+    gap = [{"id": "v1", "version_no": "1.0.0"}, {"id": "v3", "version_no": "3.0.0"}]
+    assert rollback_target_version_id(algorithm("v3", gap)) == "v1"
+    # Missing or unnumbered identities never guess a target.
+    assert rollback_target_version_id(algorithm("v9", rows)) == ""
+    assert rollback_target_version_id(algorithm("v2", [{"id": "v1"}])) == ""
+    assert rollback_target_version_id({"current_version_id": "", "versions": rows}) == ""

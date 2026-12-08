@@ -6,19 +6,23 @@ import json
 import mimetypes
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
-from .algorithms import choose_algorithm_iteration_base, list_algorithms, resolve_current_version_id
+from .task_runtime.preparation_publication import ensure_preparation_input, publish_training, publication
+from .task_runtime.payload_publications import VERSION_REF, PayloadPublicationError
+
+from .algorithms import choose_algorithm_iteration_base, list_algorithms, persisted_current_version_id, resolve_current_version_id
 from .annotations import atomic_write_json
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .external_algorithm_platform import (
     ExternalAlgorithmPlatformService,
     assert_external_algorithm_master_data_current,
     resolve_external_training_analysis,
 )
 from .errors import PlatformError
-from .material_repository import MaterialRepository, material_annotation_lifecycle_fence
+from .material_repository import MaterialRepository, open_material_repository, material_annotation_lifecycle_fence
 from .model_artifacts import ModelArtifactService
 from .remote_training_transport import (
     create_training_bundle_archive,
@@ -27,7 +31,9 @@ from .remote_training_transport import (
 from .resource_discovery import OFFICIAL_DOWNLOADABLE_MODELS
 from .secrets import KeyringSecretStore, SecretCredentialStore
 from .storage import StorageManager, StorageProviderFactory, StorageType
-from .storage.source_repository import StorageSourceRepository
+from .storage.source_repository import (
+    StorageSourceRepository, open_default_storage_source_repository,
+)
 from .task_runtime import ExecutionFencedError, TaskKind, TaskStatus
 from .training_bundle_cache import TrainingBundleCache
 from .training_label_tasks import (
@@ -50,11 +56,13 @@ from .training_splits import (
     exclude_reserved_test_components,
 )
 from .training_tasks import (
+    TrainingAdmissionError,
     _indexed_content_identity_ready,
     _label_schema,
     _selected_project_images,
     freeze_training_inputs,
     materialize_portable_dataset,
+    read_training_input_freeze,
     resolve_remote_training_bundle,
     resolve_frozen_training_base,
     resolve_training_selection,
@@ -65,6 +73,7 @@ from .snapshots import (
     build_snapshot,
     dataset_revision_document,
     persist_dataset_revision,
+    persist_snapshot,
 )
 
 
@@ -79,6 +88,36 @@ class RemoteTrainingPreparationError(RuntimeError):
         self.code = str(code)
         self.target_status = target_status
         super().__init__(str(message))
+
+
+def _freeze_training_inputs(project, split, **kwargs):
+    """Keep typed training admission codes on the existing failure path."""
+    try:
+        return freeze_training_inputs(project, split, **kwargs)
+    except TrainingAdmissionError as error:
+        raise RemoteTrainingPreparationError(
+            error.code,
+            str(error),
+            target_status=TaskStatus.FAILED,
+        ) from error
+
+
+def _admission_checked_label_contract(*args, **kwargs):
+    """Resolve the label contract and keep typed admission refusals coded.
+
+    ``resolve_training_label_contract`` is the earliest real gate for a
+    first-training pure-negative request. A typed ``TrainingAdmissionError``
+    raised there must reach the prepare failure evidence as its own code instead
+    of being flattened into the generic preparation failure.
+    """
+    try:
+        return resolve_training_label_contract(*args, **kwargs)
+    except TrainingAdmissionError as error:
+        raise RemoteTrainingPreparationError(
+            error.code,
+            str(error),
+            target_status=TaskStatus.FAILED,
+        ) from error
 
 
 def _sha256(path: Path) -> str:
@@ -132,9 +171,7 @@ class TrainingPrepareHandler:
         model_artifacts=None,
     ):
         self.data_dir = Path(data_dir).resolve()
-        self.sources = sources or StorageSourceRepository(
-            self.data_dir / "storage" / "storage_sources.sqlite3"
-        )
+        self.sources = sources or open_default_storage_source_repository(self.data_dir)
         self.credentials = credentials or SecretCredentialStore(KeyringSecretStore())
         self.provider_factory = provider_factory
         self.model_artifacts = model_artifacts or ModelArtifactService(
@@ -261,6 +298,8 @@ class TrainingPrepareHandler:
         current = context.repository.get(training_task_id)
         if current is None or current.status is not TaskStatus.QUEUED:
             return
+        if VERSION_REF.fullmatch(current.payload_ref) and 'training.input.ready' not in current.required_capabilities:
+            return
         try:
             context.repository.fail_queued_precondition(
                 training_task_id,
@@ -281,13 +320,51 @@ class TrainingPrepareHandler:
                     "schema_version": 1, "task_id": training_task_id,
                     "project_id": current.project_id, "code": code,
                     "stage": "training_input_preparation_failed",
-                    "input_freeze_created": context.artifacts.artifact_path(
-                        training_task_id, "input-freeze.json").is_file(),
+                    "input_freeze_created": self._freeze_evidence_created(
+                        context.artifacts, current,
+                    ),
                     "preparation_task_id": context.task.task_id,
                 })
         except PermissionError as fenced:
             context.mark_lease_lost()
             raise ExecutionFencedError("training preparation lost parent failure ownership") from fenced
+
+    @staticmethod
+    def _freeze_evidence_created(artifacts, target) -> bool:
+        """Report frozen evidence presence for both publication formats.
+
+        Historical tasks wrote ``input-freeze.json``; current tasks bind an
+        immutable content-addressed ``input_freeze_ref``. A crash can also leave
+        a committed ``training.freeze`` publication receipt before the Task
+        pointer is published, so that fixed identity is checked as well. Failure
+        diagnostics must not claim "no freeze" merely because the legacy mirror
+        is absent.
+        """
+        try:
+            payload = artifacts.read_json(target.task_id, target.payload_ref, default={})
+        except (OSError, ValueError):
+            payload = {}
+        try:
+            frozen = read_training_input_freeze(
+                artifacts, target.task_id, payload, default=None)
+        except (OSError, ValueError):
+            frozen = None
+        if isinstance(frozen, Mapping) and str(frozen.get("input_freeze_id") or "").strip():
+            return True
+        from .task_runtime.payload_publications import PayloadPublicationIdentity
+        identity = PayloadPublicationIdentity(
+            task_id=target.task_id, project_id=target.project_id, kind='TRAINING',
+            phase='training.freeze', expected_ref=target.payload_ref,
+            expected_parent_attempt=target.attempt,
+            intent={'source_ref': target.payload_ref},
+        )
+        try:
+            artifacts.payload_reader.read_payload_publication_receipt(
+                target.task_id, identity.operation_id, identity=identity)
+            return True
+        except (PayloadPublicationError, OSError, ValueError):
+            pass
+        return False
 
     def _refresh_external_algorithm(self, project_id: str, algorithm: Mapping[str, Any]):
         if (
@@ -405,14 +482,14 @@ class TrainingPrepareHandler:
                 "评测基准试验素材清单不完整",
                 target_status=TaskStatus.FAILED,
             )
-        materials = MaterialRepository(project)
+        materials = open_material_repository(project)
         material_rows = materials.get_many(test_ids)
         rows_by_id = {str(row.get("id") or ""): row for row in material_rows}
         frozen_by_id = {
             str(row.get("image_id") or ""): row
             for row in (snapshot.get("images") or []) if isinstance(row, Mapping)
         }
-        annotations = AnnotationRepository(project).get_many(test_ids)
+        annotations = open_annotation_repository(project).get_many(test_ids)
         for image_id in test_ids:
             material = rows_by_id.get(image_id)
             frozen = frozen_by_id.get(image_id)
@@ -501,9 +578,9 @@ class TrainingPrepareHandler:
                 "训练请求缺少或使用了过期的 Candidate Set",
                 target_status=TaskStatus.FAILED,
             )
-        materials = MaterialRepository(project)
+        materials = open_material_repository(project)
         by_id = {str(row.get("id") or ""): row for row in materials.get_many(adopted_ids)}
-        annotations = AnnotationRepository(project).get_many(adopted_ids)
+        annotations = open_annotation_repository(project).get_many(adopted_ids)
         truth_rows = []
         for image_id in adopted_ids:
             material = by_id.get(image_id)
@@ -520,11 +597,36 @@ class TrainingPrepareHandler:
                 "annotation_hash": str(annotation.get("content_digest") or material.get("annotation_hash") or ""),
                 "annotation_state": str(annotation.get("annotation_state") or material.get("annotation_state") or "unannotated"),
             })
+        from .hard_sample_mining import HardSampleSafetyError, assert_not_frozen_test
         from .online_feedback import build_supplement_training_provenance
+        try:
+            assert_not_frozen_test(project, adopted_ids, {row["id"]: row["content_sha256"] for row in truth_rows})
+        except HardSampleSafetyError as error:
+            raise RemoteTrainingPreparationError(str(error), "补数据与已冻结评测集冲突或无法核验",
+                target_status=TaskStatus.FAILED) from error
         build_supplement_training_provenance(candidate, selected_ids, truth_rows)
         return dict(candidate)
 
     def _freeze_request_contract(self, context, target, payload: Mapping[str, Any]):
+        from .task_runtime.payload_publications import PayloadPublicationIdentity
+        intent = {'source_ref':target.payload_ref}
+        identity=PayloadPublicationIdentity(task_id=target.task_id,project_id=target.project_id,kind='TRAINING',
+            phase='training.freeze',expected_ref=target.payload_ref,expected_parent_attempt=target.attempt,intent=intent)
+        try:
+            return context.artifacts.payload_reader.read_payload_publication_receipt(target.task_id,identity.operation_id,identity=identity).version.data
+        except PayloadPublicationError as missing:
+            if missing.code != 'PUBLICATION_RECEIPT_MISSING':
+                raise
+        if "mother_model_asset" in payload:
+            from .mother_model_assets import asset_selection
+
+            identity = payload["mother_model_asset"] or {}
+            asset = asset_selection(self.data_dir, str(identity.get("asset_id") or ""))
+            if not asset or asset["sha256"] != identity.get("sha256") or asset["path"] != payload.get("model"):
+                raise RemoteTrainingPreparationError(
+                    "TRAINING_MOTHER_MODEL_NOT_VERIFIED", "母模型文件或安全资格在训练准备前已变化",
+                    target_status=TaskStatus.FAILED,
+                )
         project = self.data_dir / "projects" / target.project_id
         algorithms = list_algorithms(project / "algorithms.json")
         algorithm = next(
@@ -542,28 +644,45 @@ class TrainingPrepareHandler:
         external_analysis_id = resolve_external_training_analysis(
             algorithm, payload.get("external_analysis_id"),
         )
-        split = SplitRequest(
-            mode=SplitMode(str(payload.get("split_mode"))),
-            train_image_ids=tuple(payload.get("train_image_ids") or ()),
-            test_image_ids=tuple(payload.get("test_image_ids") or ()),
-            experiment_percent=payload.get("experiment_percent"),
-            validation_percent=float(payload.get("validation_percent") or 20),
-        )
+        split = SplitRequest.from_payload(payload)
+        fixed = split.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST
+        if fixed and any(payload.get(field) for field in ('benchmark_source_version_id', 'benchmark_scope_id',
+                'supplement_candidate_set_id', 'supplement_count', 'auto_supplement', 'train_max_samples', 'val_max_samples', 'duplicate_review')):
+            raise ValueError('固定 ZIP 划分不可替换或减少冻结素材')
         # Keep network-backed refresh outside the project GT fence, but validate
         # Benchmark, expected revisions, selection and publication atomically.
         with material_annotation_lifecycle_fence(project):
-            if context.artifacts.artifact_path(target.task_id, "input-freeze.json").exists():
+            # A legacy half-commit wrote input-freeze.json before the frozen
+            # contract was bound to the Task. Current durable tasks never write
+            # that mirror: they keep content-addressed evidence plus the durable
+            # request-selection identity, so a retry can recompute/replay under
+            # the fixed publication identity. Legacy evidence has no such
+            # identity and cannot be proven identical to a recomputation, so it
+            # is preserved untouched and the task must be recreated.
+            legacy_freeze = context.artifacts.artifact_path(target.task_id, "input-freeze.json")
+            legacy_freeze_present = legacy_freeze.exists()
+            existing_request_selection = context.artifacts.read_json(
+                target.task_id, "input-request-selection.json", default=None)
+            if legacy_freeze_present and not isinstance(existing_request_selection, Mapping):
                 raise RemoteTrainingPreparationError("TRAINING_FREEZE_PUBLICATION_INCOMPLETE",
-                    "冻结证据已存在但任务尚未绑定，已保留原证据；请核验后重新创建任务",
+                    "旧格式冻结证据已存在但任务尚未绑定且无法重放，已保留原证据；请重新创建任务",
                     target_status=TaskStatus.FAILED)
+            if fixed:
+                from .training_selection_reference import validate_payload_references
+                from .zip_fixed_training import current_source_proof
+                validate_payload_references(self.data_dir, target.project_id, payload)
+                proof = current_source_proof(open_material_repository(project), split)
+                if proof['source_digest'] != payload.get('zip_selection_digest'):
+                    raise ValueError('固定 ZIP 来源证据在排队后发生变化')
             request_selection = {
+                **({'validation_image_ids': list(split.validation_image_ids), 'zip_source_proof': proof} if fixed else {}),
                 "schema_version": 1, "task_id": target.task_id, "project_id": target.project_id,
                 "train_image_ids": list(split.train_image_ids), "test_image_ids": list(split.test_image_ids),
                 "expected_material_revision": payload.get("expected_material_revision"),
                 "expected_annotation_revision": payload.get("expected_annotation_revision"),
                 "duplicate_review": payload.get("duplicate_review"),
             }
-            artifacts_request = context.artifacts.read_json(target.task_id, "input-request-selection.json", default=None)
+            artifacts_request = existing_request_selection
             if artifacts_request is None:
                 context.artifacts.atomic_write_json(target.task_id, "input-request-selection.json", request_selection)
             elif artifacts_request != request_selection:
@@ -571,7 +690,7 @@ class TrainingPrepareHandler:
                     "原始训练选择证据不一致，请核验任务后重新创建", target_status=TaskStatus.FAILED)
             split, benchmark_reuse = self._resolve_benchmark_reuse(project, algorithm, payload, split)
             try:
-                split, selection_recheck = revalidate_queued_training_selection(MaterialRepository(project), split)
+                split, selection_recheck = revalidate_queued_training_selection(open_material_repository(project), split)
             except ValueError as error:
                 raise RemoteTrainingPreparationError(str(error).split(":", 1)[0], str(error),
                     target_status=TaskStatus.FAILED) from error
@@ -581,8 +700,8 @@ class TrainingPrepareHandler:
                 # Old human review evidence remains in the original request audit;
                 # it never grants admission to a changed selection or GT revision.
                 payload = {**payload,
-                    "expected_material_revision": MaterialRepository(project).current_revision(),
-                    "expected_annotation_revision": AnnotationRepository(project).current_revision(),
+                    "expected_material_revision": open_material_repository(project).current_revision(),
+                    "expected_annotation_revision": open_annotation_repository(project).current_revision(),
                     "duplicate_review": None}
             duplicate_review = (
                 normalize_benchmark_duplicate_review(project, payload, split)
@@ -590,6 +709,7 @@ class TrainingPrepareHandler:
             )
             compatibility = diagnose_training_duplicates(project, {
                 "split_mode": split.mode.value, "train_image_ids": list(split.train_image_ids),
+                **({"validation_image_ids": list(split.validation_image_ids)} if fixed else {}),
                 "test_image_ids": list(split.test_image_ids), "experiment_percent": split.experiment_percent,
                 "validation_percent": split.validation_percent,
             })
@@ -604,13 +724,14 @@ class TrainingPrepareHandler:
                 )
                 compatibility = diagnose_training_duplicates(project, {
                     "split_mode": split.mode.value, "train_image_ids": list(split.train_image_ids),
+                **({"validation_image_ids": list(split.validation_image_ids)} if fixed else {}),
                     "test_image_ids": list(split.test_image_ids), "experiment_percent": split.experiment_percent,
                     "validation_percent": split.validation_percent,
                 })
             if not compatibility.issues:
                 # Project only target roles here; the final label_contract
                 # below is the single authoritative checkpoint hash freeze.
-                intent_contract = resolve_training_label_contract(
+                intent_contract = _admission_checked_label_contract(
                     self.data_dir, project, payload, algorithm,
                     require_positive_evidence=False, include_base_weight_digest=False,
                 )
@@ -632,24 +753,49 @@ class TrainingPrepareHandler:
                     if confirmed_count:
                         # The authoritative resolver reads the newly persisted
                         # task receipts; no in-memory synthetic GT is accepted.
-                        intent_contract = resolve_training_label_contract(
+                        intent_contract = _admission_checked_label_contract(
                             self.data_dir, project, payload, algorithm,
                             require_positive_evidence=False, include_base_weight_digest=False,
                         )
                 selection = resolve_training_selection(project, split, label_contract=intent_contract)
                 effective_split = selection.effective_split
-                supplement = self._resolve_supplement_candidate_set(project, algorithm, payload, effective_split)
+                supplement = None if fixed else self._resolve_supplement_candidate_set(project, algorithm, payload, effective_split)
                 label_request = dict(payload)
                 label_request.update(
                     train_image_ids=list(effective_split.train_image_ids),
                     test_image_ids=list(effective_split.test_image_ids),
                     selected_image_ids=list(effective_split.train_image_ids),
                 )
-                label_contract = resolve_training_label_contract(
+                label_contract = _admission_checked_label_contract(
                     self.data_dir, project, label_request, algorithm,
                 )
+                # Archive CAS and the selected checkpoint may have different
+                # identities, for example when newer external PT is inherited.
+                requested_reference_version = str(
+                    payload.get("reference_version_id") or "").strip()
+                resolved_base_version = str(
+                    label_contract.get("base_version_id") or "").strip()
+                external_base = payload.get("admitted_external_base")
+                admitted_base = str(payload.get("base_version_id") or
+                                    payload.get("effective_base_version_id") or "").strip() if external_base else ""
+                expected_base = admitted_base or requested_reference_version
+                live_reference_version = persisted_current_version_id(algorithm)
+                if ((expected_base and expected_base != resolved_base_version)
+                        or ("reference_version_id" in payload and requested_reference_version != live_reference_version)):
+                    raise RemoteTrainingPreparationError('TRAINING_BASE_ANCESTRY_CHANGED',
+                        '算法迭代基版本在任务创建后发生变化，不能静默改用新的基础模型；请重新创建任务',
+                        target_status=TaskStatus.FAILED)
                 admitted_sha = str(history_admission.get('base_model_sha256') or '')
                 frozen_sha = str(label_contract.get('base_model_sha256') or '')
+                if isinstance(external_base, Mapping) and not any(
+                    row.get("version_id") == resolved_base_version
+                    and all(value and row.get(key) == value for key, value in external_base.items())
+                    for row in history_admission.get("model_ancestry") or []
+                ):
+                    raise RemoteTrainingPreparationError(
+                        'TRAINING_BASE_ANCESTRY_CHANGED', '外部基座权重身份或摘要在受理后发生变化',
+                        target_status=TaskStatus.FAILED,
+                    )
                 if admitted_sha and admitted_sha != frozen_sha:
                     raise RemoteTrainingPreparationError('TRAINING_BASE_ANCESTRY_CHANGED',
                         '训练母模型在历史隔离核验后发生变化，请重新提交任务', target_status=TaskStatus.FAILED)
@@ -683,7 +829,7 @@ class TrainingPrepareHandler:
                     target_status=TaskStatus.FAILED,
                 )
             projected = project_training_rows(selection.effective_images, label_contract)
-            frozen = freeze_training_inputs(
+            frozen = _freeze_training_inputs(
                 project,
                 split,
                 seed=int(payload.get("seed") or 0),
@@ -696,11 +842,11 @@ class TrainingPrepareHandler:
                 robustness_policy=payload.get('robustness_policy'),
                 history_admission=history_admission,
             )
-            context.artifacts.atomic_write_json(target.task_id, "input-freeze.json", frozen)
+            frozen_ref = context.artifacts.write_evidence_json(target.task_id, frozen)
             from .training_material_usage import record_context_snapshot
             _rows, _schema, _manifest, usage_snapshot = resolve_training_input_freeze(
                 frozen, split, seed=int(payload.get('seed') or 0), supplement_candidate_set=supplement)
-            record_context_snapshot(context, target, {**payload, 'history_admission': history_admission}, usage_snapshot)
+            record_context_snapshot(context, target, {**payload, 'history_admission': history_admission, 'input_freeze_ref': frozen_ref}, usage_snapshot)
             truth = selection.truth()
             updated = {
                 **payload,
@@ -725,7 +871,7 @@ class TrainingPrepareHandler:
                 "external_analysis_id": external_analysis_id,
                 "supplement_candidate_set": supplement,
                 "benchmark_reuse": benchmark_reuse,
-                "input_freeze_ref": "input-freeze.json",
+                "input_freeze_ref": frozen_ref,
                 "input_freeze_id": frozen["input_freeze_id"],
                 "snapshot_id": frozen["snapshot_id"],
                 "dataset_revision_id": frozen["dataset_revision_id"],
@@ -738,8 +884,17 @@ class TrainingPrepareHandler:
                 "base_model_sha256": label_contract.get("base_model_sha256") or "",
                 "base_model_size_bytes": int(label_contract.get("base_model_size_bytes") or 0),
                 "base_selection_reason": label_contract.get("base_selection_reason") or "",
+                # Creation-to-freeze ancestry identity; empty for historical
+                # requests that predate the create-time version fence.
+                "reference_version_id": requested_reference_version,
+                "base_version_ancestry_verified": bool(
+                    expected_base and expected_base == resolved_base_version
+                ),
+                **({"legacy_input_freeze_preserved": True} if legacy_freeze_present else {}),
             }
-            return updated
+            updated['snapshot_ref']=context.artifacts.write_evidence_json(target.task_id,usage_snapshot)
+            updated['dataset_revision_ref']=context.artifacts.write_evidence_json(target.task_id,dataset_revision_document(usage_snapshot))
+            return publication(context.artifacts,target,'training.freeze',intent,updated).version.data
 
     def _publish_prepared_job(self, target, payload: Mapping[str, Any]) -> None:
         job_file = (
@@ -773,6 +928,7 @@ class TrainingPrepareHandler:
             "base_version_id": payload.get("base_version_id"),
             "base_version_name": payload.get("base_version_name") or "",
             "base_training_mode": payload.get("base_training_mode") or "",
+            "reference_version_id": payload.get("reference_version_id") or "",
             "benchmark_reuse": payload.get("benchmark_reuse"),
             "supplement_candidate_set_id": str(
                 ((payload.get("supplement_candidate_set") or {}).get("candidate_set_id"))
@@ -793,7 +949,7 @@ class TrainingPrepareHandler:
     ):
         """Prepare AUTO admission evidence or resolve non-deferred local resources."""
         from ultralytics import YOLO
-        from .gpu_resources import sample_gpus
+        from .gpu_resources import sample_gpus, _cuda_index
         from .training_devices import normalize_training_device
 
         project = self.data_dir / "projects" / target.project_id
@@ -821,21 +977,33 @@ class TrainingPrepareHandler:
         requested_device = normalize_training_device(
             payload.get("requested_device", payload.get("device")),
         )
-        sampled = [row for row in sample_gpus() if row.get("telemetry_available")]
+        # NVML and nvidia-smi report physical ordinals; the scheduler uses
+        # CUDA-visible ordinals. Reuse its mapping and exclude masked devices.
+        sampled = [
+            row for row in sample_gpus()
+            if row.get("telemetry_available") and _cuda_index(row) is not None
+        ]
         strategy = str(payload.get("resource_strategy") or "auto").strip().lower()
         gpu_policy = str(payload.get("gpu_policy") or "auto").strip().lower()
         if (
-            requested_device == "auto"
+            requested_device != "cpu"
             and strategy == "auto"
             and gpu_policy in {"auto", "exclusive"}
         ):
+            # AUTO resources belong to the finally assigned GPU, even if pinned.
+            # A busy pinned GPU must wait for admission, not fail preparation.
+            candidates = [
+                row for row in sampled
+                if requested_device == "auto"
+                or f"cuda:{_cuda_index(row)}" == requested_device
+            ]
             model = YOLO(model_path)
             admission = auto_admission_evidence(payload, model)
             admission.update({
-                "candidate_gpu_count": len(sampled),
+                "candidate_gpu_count": len(candidates),
                 "candidate_gpu_uuids": [
                     str(row.get("gpu_uuid") or "")
-                    for row in sampled
+                    for row in candidates
                     if str(row.get("gpu_uuid") or "")
                 ],
             })
@@ -866,13 +1034,13 @@ class TrainingPrepareHandler:
             # Resolve against the most constrained currently schedulable GPU so
             # the later scheduler assignment cannot make an AUTO plan unsafe.
             selected_gpu = min(sampled, key=lambda row: int(row.get("free_bytes") or 0))
-            resolution_device = f"cuda:{int(selected_gpu.get('logical_cuda_index') or 0)}"
+            resolution_device = f"cuda:{_cuda_index(selected_gpu)}"
         elif requested_device.startswith("cuda:"):
             index = int(requested_device.split(":", 1)[1])
             selected_gpu = next(
                 (
                     row for row in sampled
-                    if int(row.get("logical_cuda_index") or row.get("physical_index") or -1) == index
+                    if _cuda_index(row) == index
                 ),
                 None,
             )
@@ -892,7 +1060,7 @@ class TrainingPrepareHandler:
                 target_status=TaskStatus.BLOCKED_BY_HARDWARE,
             )
 
-        with context.repository._connect() as database:
+        with closing(context.repository._connect()) as database:
             reservations = database.execute("SELECT * FROM gpu_reservations").fetchall()
         gpu_uuid = str((selected_gpu or {}).get("gpu_uuid") or "")
         resource_context = {
@@ -972,17 +1140,13 @@ class TrainingPrepareHandler:
                 target_status=TaskStatus.FAILED,
             )
 
-        materials = MaterialRepository(project)
-        split_request = SplitRequest(
-            mode=SplitMode(str(payload.get("split_mode"))),
-            train_image_ids=train_image_ids,
-            test_image_ids=test_image_ids,
-            experiment_percent=payload.get("experiment_percent"),
-            validation_percent=float(payload.get("validation_percent") or 20),
-        )
+        materials = open_material_repository(project)
+        split_request = SplitRequest.from_payload(payload)
         seed = int(payload.get("seed") or 0)
         freeze_ref = str(payload.get("input_freeze_ref") or "").strip()
         self._heartbeat(context, 5, "locking_snapshot", "锁定远程训练数据快照")
+        if split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST and not freeze_ref:
+            raise ValueError('固定 ZIP 训练缺少正式输入冻结')
         if freeze_ref:
             frozen = context.artifacts.read_json(
                 training_task.task_id,
@@ -1039,7 +1203,7 @@ class TrainingPrepareHandler:
                 selection = resolve_training_selection(project, split_request, label_contract=contract)
                 projected = (project_training_rows(selection.effective_images, contract)
                     if isinstance(contract, Mapping) and contract else None)
-                frozen = freeze_training_inputs(
+                frozen = _freeze_training_inputs(
                     project, split_request, seed=seed,
                     selection_resolution=selection, effective_images=projected,
                     supplement_candidate_set=payload.get("supplement_candidate_set"),
@@ -1052,18 +1216,30 @@ class TrainingPrepareHandler:
                     frozen, split_request, seed=seed,
                     supplement_candidate_set=payload.get("supplement_candidate_set"),
                 )
-                context.artifacts.atomic_write_json(training_task.task_id, "input-freeze.json", frozen)
-                context.artifacts.atomic_write_json(training_task.task_id, training_task.payload_ref, {
-                    **payload, "input_freeze_ref": "input-freeze.json",
-                    "input_freeze_id": frozen["input_freeze_id"],
-                    "snapshot_id": frozen["snapshot_id"], "dataset_revision_id": frozen["dataset_revision_id"],
-                })
+                frozen_ref = context.artifacts.write_evidence_json(training_task.task_id, frozen)
+                payload.update({"input_freeze_ref": frozen_ref, "input_freeze_id": frozen["input_freeze_id"],
+                    "snapshot_id": snapshot["snapshot_id"], "dataset_revision_id": snapshot["dataset_revision_id"]})
         if indices_only:
+            from .task_runtime.payload_publications import EVIDENCE_REF
+            for evidence_key,evidence in (('input_freeze_ref',frozen),('snapshot_ref',snapshot),
+                                          ('dataset_revision_ref',dataset_revision_document(snapshot))):
+                existing_ref=payload.get(evidence_key)
+                if EVIDENCE_REF.fullmatch(str(existing_ref)):
+                    # Canonical identities exclude creation timestamps. Reuse
+                    # the original byte version, never regenerate its reference.
+                    original=context.artifacts.read_json(training_task.task_id,existing_ref)
+                    identity_key={'input_freeze_ref':'input_freeze_id','snapshot_ref':'snapshot_id',
+                                  'dataset_revision_ref':'dataset_revision_id'}[evidence_key]
+                    if original.get(identity_key)!=evidence.get(identity_key):
+                        raise ValueError('frozen input evidence changed during preparation')
+                else:
+                    payload[evidence_key]=context.artifacts.write_evidence_json(training_task.task_id,evidence)
             # Preparation has its own lease, not ownership of the assigned training
             # device. Persist only input identity and budget metadata until the
             # TRAINING owner starts materialization under its execution lease.
             persist_dataset_revision(project / "dataset_revisions", snapshot)
             context.artifacts.atomic_write_json(training_task.task_id, "snapshot.json", snapshot)
+            persist_snapshot(project / "snapshots", snapshot)
             from .training_material_usage import record_context_snapshot
             context.run_owned(lambda: record_context_snapshot(context, training_task, payload, snapshot))
             context.artifacts.atomic_write_json(
@@ -1168,6 +1344,7 @@ class TrainingPrepareHandler:
             "snapshot.json",
             snapshot,
         )
+        persist_snapshot(project / "snapshots", snapshot)
         context.artifacts.atomic_write_json(
             training_task.task_id,
             "dataset-revision.json",
@@ -1418,8 +1595,8 @@ class TrainingPrepareHandler:
                 target_status=TaskStatus.FAILED,
             )
         prepared = context.artifacts.read_json(target.task_id, "prepared-input.json", default={})
-        snapshot = context.artifacts.read_json(target.task_id, "snapshot.json", default={})
-        revision = context.artifacts.read_json(target.task_id, "dataset-revision.json", default={})
+        snapshot = context.artifacts.read_json(target.task_id, payload.get("snapshot_ref") or "snapshot.json", default={})
+        revision = context.artifacts.read_json(target.task_id, payload.get("dataset_revision_ref") or "dataset-revision.json", default={})
         freeze_ref = str(payload.get("input_freeze_ref") or "").strip()
         frozen = context.artifacts.read_json(target.task_id, freeze_ref, default={}) if freeze_ref else {}
         remote = payload.get("remote_execution")
@@ -1436,8 +1613,9 @@ class TrainingPrepareHandler:
             or prepared.get("dataset_revision_id")
             or ""
         ).strip()
-        freeze_valid = not freeze_ref or (
-            isinstance(frozen, Mapping)
+        fixed = payload.get('split_mode') == SplitMode.FIXED_ZIP_TRAIN_VAL_TEST.value
+        freeze_valid = (not freeze_ref and not fixed) or (
+            bool(freeze_ref) and isinstance(frozen, Mapping)
             and str(frozen.get("input_freeze_id") or "")
             == str(payload.get("input_freeze_id") or "")
         )
@@ -1455,18 +1633,15 @@ class TrainingPrepareHandler:
             and freeze_valid
         )
         deferred = prepared.get("materialization_state") == "DEFERRED"
-        if deferred:
+        if fixed or deferred:
             try:
-                request = SplitRequest(mode=SplitMode(str(payload.get("split_mode"))),
-                    train_image_ids=tuple(payload.get("train_image_ids") or ()),
-                    test_image_ids=tuple(payload.get("test_image_ids") or ()),
-                    experiment_percent=payload.get("experiment_percent"),
-                    validation_percent=float(payload.get("validation_percent") or 20))
+                request = SplitRequest.from_payload(payload)
                 resolve_training_input_freeze(frozen, request, seed=int(payload.get("seed") or 0),
                     supplement_candidate_set=payload.get("supplement_candidate_set"))
             except (ValueError, TypeError, KeyError) as error:
                 raise RemoteTrainingPreparationError("TRAINING_PREPARED_OUTPUT_INVALID",
                     "prepared training frozen input is invalid", target_status=TaskStatus.FAILED) from error
+        if deferred:
             plan = context.artifacts.read_json(target.task_id, "input-plan/manifest.json", default={})
             valid_bundle = (
                 prepared.get("bundle_path") is None
@@ -1570,7 +1745,14 @@ class TrainingPrepareHandler:
         self._heartbeat(context, 94, "validating_prepared_input", "核验已生成的训练输入")
         result = self._validate_ready_publication(context, target, payload)
         current = context.repository.get(target.task_id)
-        if current is not None and current.status is TaskStatus.QUEUED:
+        if current is not None and VERSION_REF.fullmatch(current.payload_ref):
+            match = VERSION_REF.fullmatch(current.payload_ref)
+            proposal = context.artifacts.payload_reader.read_payload_publication_receipt(current.task_id, match['operation'])
+            context.repository.publish_training_payload(current.task_id, artifacts=context.artifacts, publication=proposal,
+                child_task_id=context.task.task_id, child_lease_token=context.lease.lease_token,
+                child_attempt=context.execution_generation, child_worker_id=context.lease.worker_id,
+                child_payload_ref=context.task.payload_ref)
+        elif current is not None and current.status is TaskStatus.QUEUED:
             expected_resource_key = str(
                 payload.get("target_resource_key")
                 or (
@@ -1613,7 +1795,7 @@ class TrainingPrepareHandler:
             raise
         except InterruptedError:
             raise
-        except sqlite3.OperationalError:
+        except (sqlite3.OperationalError, PayloadPublicationError):
             raise
         except RemoteTrainingPreparationError as error:
             self._fail_target_if_owned(
@@ -1675,6 +1857,8 @@ class TrainingPrepareHandler:
 
         try:
             target = self._target(context, training_task_id)
+            ensure_preparation_input(context, target)
+            target = context.repository.get(training_task_id)
             payload = context.artifacts.read_json(
                 training_task_id,
                 target.payload_ref,
@@ -1708,12 +1892,8 @@ class TrainingPrepareHandler:
             ):
                 self._heartbeat(context, 2, "resolving_training_contract", "核验训练素材与标签合同")
                 payload = self._freeze_request_contract(context, target, payload)
-                context.artifacts.atomic_write_json(
-                    training_task_id,
-                    target.payload_ref,
-                    payload,
-                )
-                self._publish_prepared_job(target, payload)
+            if str(payload.get("training_input_state") or "").upper() == "READY":
+                return self._complete_ready_recovery(context, target, payload)
             existing = payload.get("remote_execution")
             if (
                 isinstance(existing, Mapping)
@@ -1726,7 +1906,33 @@ class TrainingPrepareHandler:
             bundle, snapshot, split_manifest, images = self._prepare_bundle(
                 context, target, payload, indices_only=True,
             )
+            match = VERSION_REF.fullmatch(target.payload_ref)
+            prior = context.artifacts.payload_reader.read_payload_publication_receipt(training_task_id,match['operation']) if match else None
+            if prior is None or prior.identity.data['phase']=='create':
+                target = publish_training(context, target, 'training.freeze', payload).task
+            elif prior.identity.data['phase']!='training.freeze':
+                raise ValueError('TRAINING_FREEZE_REQUIRED: unexpected publication phase')
             payload = context.artifacts.read_json(training_task_id, target.payload_ref)
+            self._publish_prepared_job(target, payload)
+            # Resume a prepared-but-uncommitted READY proposal explicitly. Do
+            # not silently replace it with fresh timestamps/resource evidence.
+            from .task_runtime.payload_publications import PayloadPublicationIdentity
+            ready_identity=PayloadPublicationIdentity(task_id=target.task_id,project_id=target.project_id,
+                kind='TRAINING',phase='training.ready',expected_ref=target.payload_ref,
+                expected_parent_attempt=target.attempt,intent={'input_freeze_id':payload['input_freeze_id'],
+                    'snapshot_id':payload['snapshot_id'],'dataset_revision_id':payload['dataset_revision_id']})
+            try:
+                pending_ready=context.artifacts.payload_reader.read_payload_publication_receipt(target.task_id,
+                    ready_identity.operation_id,identity=ready_identity)
+            except PayloadPublicationError as missing:
+                if missing.code!='PUBLICATION_RECEIPT_MISSING':
+                    raise
+                pending_ready=None
+            if pending_ready is not None:
+                restored=pending_ready.version.data
+                self._validate_ready_publication(context,target,restored)
+                target=publish_training(context,target,'training.ready',restored).task
+                return self._complete_ready_recovery(context,target,restored)
             prepared_input = {
                 "schema_version": 1,
                 "training_task_id": training_task_id,
@@ -1757,12 +1963,8 @@ class TrainingPrepareHandler:
                     "training_prepare_task_id": context.task.task_id,
                     "prepared_input_ref": "prepared-input.json",
                 }
-                context.artifacts.atomic_write_json(
-                    training_task_id,
-                    target.payload_ref,
-                    updated_payload,
-                )
-                self._activate_target(context, training_task_id, updated_payload)
+                target = publish_training(context, target, 'training.ready', updated_payload).task
+                self._publish_prepared_job(target, updated_payload)
                 result = {**prepared_input, "status": "ready", "target": "local"}
                 context.artifacts.atomic_write_json(context.task.task_id, "result.json", result)
                 self._heartbeat(context, 100, "ready", "训练索引已就绪，等待执行 Worker 准备图片")
@@ -1872,12 +2074,8 @@ class TrainingPrepareHandler:
                 "supplement_provenance": snapshot.get("supplement_provenance"),
                 "remote_execution": remote_execution,
             }
-            context.artifacts.atomic_write_json(
-                training_task_id,
-                target.payload_ref,
-                updated_payload,
-            )
-            self._activate_target(context, training_task_id, updated_payload)
+            target = publish_training(context, target, 'training.ready', updated_payload).task
+            self._publish_prepared_job(target, updated_payload)
             result = {
                 "training_task_id": training_task_id,
                 "status": "ready",
@@ -1897,7 +2095,7 @@ class TrainingPrepareHandler:
             raise
         except InterruptedError:
             raise
-        except sqlite3.OperationalError:
+        except (sqlite3.OperationalError, PayloadPublicationError):
             # Scheduler owns retry classification. A temporary SQLite outage
             # must not be converted into a terminal parent business failure.
             raise

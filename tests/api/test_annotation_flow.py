@@ -515,3 +515,56 @@ def test_rescan_content_change_requires_formal_re_review_before_training(client,
     after["annotation_state"] = updated["annotation_state"]
     accepted = build_snapshot([after], [image_id], [], [{"code": "fire"}], seed=11)
     assert accepted["images"][0]["annotation_state"] == "annotated"
+
+
+def test_annotation_governance_migration_preserves_original_http_contract():
+    import re
+    import app as application
+    try:
+        from fastapi.routing import iter_route_contexts
+        route_contexts = list(iter_route_contexts(application.app.routes))
+    except ImportError:
+        from types import SimpleNamespace
+        route_contexts = [SimpleNamespace(path=route.path, original_route=route) for route in application.app.routes if hasattr(route, "path")]
+    expected = [('post', '/api/projects/{project_id}/labels', 'add_label', 'AddLabelReq'), ('get', '/api/projects/{project_id}/annotations/{image_id}', 'get_annotation', None), ('post', '/api/projects/{project_id}/annotations/{image_id}', 'save_annotation', 'AnnotationSave'), ('put', '/api/v12/projects/{project_id}/labels/{class_id}', 'v12_update_label', 'LabelUpdateReq'), ('delete', '/api/v12/projects/{project_id}/labels/{class_id}', 'v12_delete_label', None), ('post', '/api/v52/projects/{project_id}/labels/remap', 'v52_remap_import_labels', 'V52LabelRemapReq'), ('get', '/api/v54/projects/{project_id}/label-schema', 'v54_label_schema', None), ('post', '/api/v54/projects/{project_id}/labels/unify/preview', 'v54_preview_unify_labels', 'V54LabelsUnifyPreviewReq'), ('post', '/api/v54/projects/{project_id}/labels/unify', 'v54_unify_labels', 'V54LabelsUnifyReq'), ('post', '/api/v54/projects/{project_id}/labels/{class_id}/unify', 'v54_unify_label', 'V54LabelUnifyReq')]
+    schema = application.app.openapi()
+    for method, path, name, payload in expected:
+        operation = schema["paths"][path][method]
+        assert operation["operationId"] == re.sub(r"\W", "_", name + path) + "_" + method
+        routes = [context for context in route_contexts if context.path == path and method.upper() in getattr(context.original_route, "methods", set())]
+        assert len(routes) == 1
+        assert routes[0].original_route.endpoint.__module__ == "platform_core.annotation_governance_api"
+        if payload:
+            assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/" + payload
+    annotation = schema["components"]["schemas"]["AnnotationSave"]["properties"]
+    assert {"expected_version", "source_content_sha256", "reviewed_label_codes", "annotation_state"} <= set(annotation)
+    assert "_review_actor" not in annotation and "_review_codes" not in annotation
+
+
+def test_confirmed_ambiguity_drafts_are_exact_and_actor_bound(tmp_path):
+    from fastapi import HTTPException
+    from platform_core.ai_annotation_contracts import ConfirmedDraftSelection
+    from platform_core.ai_annotation_service import AiAnnotationService
+    from platform_core.annotation_candidates import CandidateStore
+    from platform_core.task_runtime import ArtifactStore
+
+    store = CandidateStore(ArtifactStore(tmp_path), task_id="ambiguity-proof")
+    store.initialize(labels=["person"], total_images=2)
+    store.append_items([
+        {"image_id": image_id, "status": "success", "boxes": [], "source_content_sha256": "a" * 64}
+        for image_id in ("selected", "automatic")
+    ])
+    store.save_draft("selected", [], expected_revision=0, request_id="manual-fixture", actor="reviewer")
+    store.save_draft("automatic", [], expected_revision=0, request_id="automatic-fixture", actor="reviewer", automatic=True)
+    expected = ConfirmedDraftSelection(image_id="selected", draft_revision=1, source_content_sha256="a" * 64)
+    verify = AiAnnotationService._confirmed_draft_ids
+    assert verify(store, "reviewer", [expected]) == ["selected"]
+    with pytest.raises(HTTPException) as other_actor:
+        verify(store, "other", [expected])
+    assert other_actor.value.status_code == 409
+    with pytest.raises(HTTPException) as automated:
+        verify(store, "reviewer", [expected.model_copy(update={"image_id": "automatic"})])
+    assert automated.value.status_code == 409
+    with pytest.raises(HTTPException) as wrong_revision:
+        verify(store, "reviewer", [expected.model_copy(update={"draft_revision": 2})])
+    assert wrong_revision.value.status_code == 409

@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 
 const zip = readFileSync(new URL('../../static/modules/zip-import-runtime.js',import.meta.url), 'utf8');
 const app = readFileSync(new URL('../../app.py',import.meta.url), 'utf8');
+const ingestionService = readFileSync(new URL('../../platform_core/material_ingestion_service.py',import.meta.url), 'utf8');
 const css = readFileSync(new URL('../../static/styles.css',import.meta.url), 'utf8');
 const training = readFileSync(new URL('../../static/app.js',import.meta.url), 'utf8');
 const modalStyles = readFileSync(new URL('../../static/training-create-modal.css',import.meta.url), 'utf8');
@@ -20,7 +21,7 @@ test('ZIP source class offers real source image and box preview before manual ma
   assert.match(app,/def v19_label_samples\(/);
   assert.match(app,/def v19_label_sample_content\(/);
   assert.match(app,/v19_write_class_samples\(project_id, upload_id, scan_class_samples\)/);
-  assert.match(app,/v19_write_class_samples\(project_id, job_id, scan_class_samples\)/);
+  assert.match(ingestionService,/self\.dependencies\.v19_write_class_samples\(project_id, job_id, scan_class_samples\)/);
   assert.match(css,/\.label-mapping-sample-box/);
   const scopedPreview=css.match(/\.zip-label-confirm \.zip-label-workspace \.label-mapping-sample-panel:not\(\[hidden\]\)\{([^}]*)\}/);
   assert.ok(scopedPreview, 'ZIP sample viewer must be contained within its layout');
@@ -32,7 +33,7 @@ test('ZIP source class offers real source image and box preview before manual ma
 test('ZIP category mapping preserves preview while user decides destination', () => {
   assert.match(zip,/oldPanel\.remove\(\)/);
   assert.match(zip,/replaceWith\(oldPanel\)/);
-  assert.match(zip,/buildManualLabelMapping\(review\)/);
+  assert.match(zip,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
   assert.match(zip,/data-zip-confirm-button/);
   assert.doesNotMatch(zip,/automaticLabelGuess/);
 });
@@ -64,7 +65,8 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   assert.match(zip,/一键使用原始标签/);
   assert.match(zip,/previewOriginalLabels/);
   assert.match(zip,/confirmOriginalLabels/);
-  assert.match(zip,/planOriginalLabelMappings\(review,labelItems\(\)\)/);
+  assert.match(zip,/planOriginalLabelMappings\(positiveReview\(job,review\),labelItems\(\)\)/);
+  assert.match(zip,/review\.rows\.filter\(row=>purposeForClass\(job,row\.classId\)\?\.purpose!=='negative'\)/);
   const previewStart=zip.indexOf('function previewOriginalLabels(jobId)');
   const previewEnd=zip.indexOf('function cancelOriginalLabels(jobId)',previewStart);
   assert.ok(previewStart>=0&&previewEnd>previewStart,'ZIP original-label selection must exist');
@@ -76,7 +78,8 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   const confirmEnd=zip.indexOf('async function maybeStart(project)',confirmStart);
   assert.ok(confirmStart>=0&&confirmEnd>confirmStart,'ZIP final confirmation must exist');
   const confirmation=zip.slice(confirmStart,confirmEnd);
-  assert.match(confirmation,/buildManualLabelMapping\(review\)/);
+  assert.match(confirmation,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
+  assert.match(confirmation,/for\(const row of positive\.rows\)/);
   const create=confirmation.indexOf('await createPlatformLabel(project,code,name)');
   const verify=confirmation.indexOf('verified.has(String(code))');
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');
@@ -87,7 +90,12 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
 });
 
 test('ZIP labels have one direct mapping screen and pending formal creation summary',()=>{
-  assert.match(zip,/每行可以直接修改目标标签/);
+  const markup=zip.slice(zip.indexOf('function labelMappingMarkup('),zip.indexOf('function dock()'));
+  const rows=markup.slice(markup.indexOf('const rows=page.rows.map'),markup.indexOf('const activeCodes'));
+  assert.ok(rows.includes('data-zip-class') && /<select[^>]*data-zip-target[^>]*setLabelMapping\(\$\{jsArg\(id\)\},\$\{jsArg\(row\.classId\)\},this\.value\)/.test(rows),
+    'each source row selects its target directly by job and class ID');
+  assert.ok(rows.includes('useSourceLabel(') && rows.includes('新建平台标签'),'rows retain both source-label and new-label actions');
+  assert.ok(markup.includes('data-zip-confirm-button') && markup.includes('confirmLabels('),'the same screen submits the import');
   assert.match(zip,/确认导入时将新建/);
   assert.match(zip,/创建标签并导入/);
   assert.doesNotMatch(zip,/原始标签批量确认预览/);

@@ -435,13 +435,26 @@ def main() -> None:
         result["external_classes"] = external_classes
 
         start_started = time.perf_counter()
+        start_payload = {
+            "selected_paths": [],
+            "label_mapping": {"0": "object"},
+            # The ZIP start contract requires an explicit sample purpose for an
+            # annotated dataset; without it the API answers 422.
+            "sample_type": "positive",
+            "intended_label_codes": ["object"],
+        }
         start_response = session.post(
             f"{base_url}/api/v19/projects/{project_id}/import/jobs/{job_id}/start",
-            json={"selected_paths": [], "label_mapping": {"0": "object"}},
+            json=start_payload,
             timeout=30,
         )
         start_seconds = time.perf_counter() - start_started
-        start_response.raise_for_status()
+        if start_response.status_code >= 400:
+            # Surface the authoritative error instead of a bare status code.
+            raise AssertionError(
+                "import start rejected: HTTP "
+                f"{start_response.status_code} {start_response.text[:2000]}"
+            )
         result["start_http_seconds"] = round(start_seconds, 6)
         result["start_status"] = start_response.json().get("status")
 

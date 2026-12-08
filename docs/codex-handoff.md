@@ -5689,3 +5689,73 @@ GitHub 当前没有 CI status，不能把“测试代码已写”表述成“已
 上一批增量已推送远端 `653a33cd`；新一批代码增加 Agent 授权目录的非阻塞/有界 `.pt` 发现、管理端原有扫描缓存模型的显式登记、节点清单单层 UI 与独立 5 项扫描测试。严禁将 Agent 心跳的 `DISCOVERED_UNVERIFIED` 解释成训练可用性；跨节点安装、Worker 首训、全量 CI/浏览器和真实性能未完成。详见 `PROGRESS_ZIP_RAW_PT_MOTHER_MODEL_2026_11_03.md`。
 
 唯一分支 `feature/external-algorithm-publishing`，起点 `5e708bc4`。本轮实现内容、缺口、回归命令见 `docs/PROGRESS_ZIP_RAW_PT_MOTHER_MODEL_2026_11_03.md`，需求和 UAT 见相邻文件。禁止误称已完成跨节点安装或 GPU 首训：本轮新增了控制端资产登记/可选 bubblewrap 校验和首次训练安全挡板，Agent `model-upload` 实际执行器仍缺；当前验证容器 `bwrap` 无 namespace 权限，Python API 依赖不齐，完整 Node 受 `@uppy/core` 缺失影响。先恢复环境依赖执行现有与新增测试，再补 Agent 受控模型发现/安装、持久任务恢复、真实 Ultralytics 8.4.127 兼容实测、浏览器/性能；仅长期分支提交，不部署生产。
+
+## 2026-12-01 P0-A 新畅联历史权重下载与资产闭环（当前最新接续点）
+
+- 分支 `feature/external-algorithm-publishing`，VERSION `42.24.592` 未改。
+- 本轮授权范围仅 P0-A；P0-B（外部 PT 训练基座）、P0-C（外部转换产物进转换历史）、
+  P0-D（外部版本退役 Saga）**未启动**；新畅联外部版本删除/回退 HTTP 409 保护保持不变。
+- 代码与设计/需求/验收记录见 [P0-A 专项](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)；
+  接续入口见 [AI_DEVELOPMENT_HANDOFF](architecture/AI_DEVELOPMENT_HANDOFF.md) 顶部条目。
+- 关键改动文件：`platform_core/external_algorithm_platform.py`（计划/分类/入队/补偿/内容身份）、
+  `platform_core/external_weight_download.py`（内容寻址缓存）、
+  `platform_core/external_weight_tasks.py`（Scheduler 契约与 recover）、
+  `platform_core/external_algorithm_auto_sync.py` + `task_worker.py`（心跳补偿注入）。
+- 尚未验证：真实新畅联同步/下载、真实 OSS 上传与删除、Linux PT 沙箱、生产与真实 GPU。
+- 下一步（需新授权）：P0-B 先解决训练归档 CAS 把 `base_version_id` 当作 `current_version_id`
+  期望值的问题，再改前端默认基座与排序；P0-D 需要先落持久化删除意图。
+
+### 2026-12-01 P0-A 验收整改（R01–R07）
+
+- 代码 SHA `1d1b6ed30f15536367b739b01d89cb59f3a4dd5e`，分支未变，VERSION 未改。
+- 整改内容见 [P0-A 专项 §7](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)：
+  PT 安全优先闸门（不再普通加载未验证 PT）+ 训练/转换准入要求 `pretrained_ready`、
+  批次推进与失败额度分离、Artifact 全身份与文件指纹、缺登记补登记与 OSS 成功收敛、
+  已发布本地模型零下载复用、demand revision 与回执补建、`recover()` 拒绝伪造结果、
+  下载期间远端身份 CAS。
+- 尚未核验：该 SHA 的 GitHub Actions；真实新畅联/OSS/GPU/生产未触碰。
+
+### 2026-12-01 G0/G1/G2 收口
+
+- G0 `13685aaf`：解除三份受保护文档的错误跟踪并加 `.gitignore` 精确规则；`746253a4`
+  历史保留（未重写），本地哈希未变。新增纪律：只暂存精确路径并核对
+  `git diff --cached --name-status`，同时核对哈希与跟踪状态。
+- G1 `7abf0eea`：CI 失败根因为测试注入过时（`AnnotationRepository` →
+  `open_annotation_repository`），仅改测试。
+- G2 `bf2a141f`：G2-1 同步证据保留与内容变化失效；G2-2 PT 准入绑定 SHA/size；
+  G2-4 复用/补登记/重试统一远端身份 CAS。**G2-3、G2-5 未完成**。
+
+### 2026-12-01 第六轮收口
+
+- 修复 Remote Conversion Runtime `imported-pt-onnx`：fixture 补真实 `pretrained_sha256`/
+  `pretrained_size_bytes`，未跳过真实 ONNX 转换与资产登记断言。
+- `pt_model_inspection.verify_checkpoint_bytes()` 成为训练与转换共用的字节安全合同。
+- 归档 lane 失败排序 + `lane_turn` 交替，budget=1 时下载与归档都能推进。
+- 恢复证据：新格式必须严格绑定 request 摘要与 demand revision。
+- 专项文档第五轮自相矛盾已纠正；定向 213 passed；CI 与真实环境未验证。
+
+### 2026-12-02 P0-B/P0-C 验收补缺
+
+- CAS：`algorithm_sql_store` / `algorithm_postgres_store` 只比较 `expected != persisted_current`；
+  `training_tasks.finalization_cas_state()` 三态，缺失字段 fail-closed。
+- 前端：`native-training.spec.ts` 补 `base-resolution` 夹具（NO_HISTORY）+ 消费断言；
+  `TrainingCreate.vue` 恢复草稿后重新断言权威基座。
+- 转换历史：`ModelArtifactRepository.list_external_imports()` SQL 分页 + COUNT；前端四态（失败/被状态筛选/
+  空/有数据 + has_more）。
+- 文档：专项文档顶部加权威状态摘要；versionNo 合同核实与 D0 并发设计已记录。
+- 未完成：CI 按准确 SHA 核验；P0-D D1–D12 未启动；409 保持。
+
+### 2026-12-02 第三轮精确整改
+
+- CAS：`persisted_current_version_id()` 成为唯一 CAS 身份来源（创建、归档前检查、旧版归档）。
+- 夹具：`test_scenario_model_eligibility` 补 `reference_version_id`，`TRAINING_CAS_EVIDENCE_MISSING` 保留。
+- B3：`baseMode` 三态重置草稿基座 + NO_HISTORY Playwright 用例。
+- C4：`import_page/import_page_size` 独立分页、`imported` 选项、520 条真实 SQLite 验证。
+- 文档：`versionNo=string`；D0 `revision()` = Store 级，需先设计算法级 fence。
+
+### 2026-12-02 第四轮最小补缺
+
+- 旧版归档入口 CAS fail-closed（缺失/非法/空串三态，建目录前判断，幂等保留）：`tests/api/test_legacy_archive_cas.py`。
+- publish 工作流补 `pyyaml`；三个新测试加入 path 触发与 pytest 清单。
+- C4：`search()` 重置 `importPage`；520 条记录全页遍历断言。
+- 文档：权威摘要与历史快照边界、versionNo=string（格式/唯一性仍 NOT_CONFIRMED）。

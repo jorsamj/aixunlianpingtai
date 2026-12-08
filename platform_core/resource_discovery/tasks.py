@@ -16,6 +16,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from ..mother_model_assets import MotherModelDiscoveryError, asset_selection, get_asset, import_discovered_asset, list_assets, verify_registered_asset
+from ..mother_model_inventory import candidate_identity, resolve_controller_scan_roots, scan_diagnostics, scan_mother_models
 from ..task_runtime import TaskKind, TaskStatus
 from .cache import DiscoveryCache
 from .candidates import DiscoveryContext, discover_fast_python_candidates
@@ -402,6 +404,101 @@ class ResourceDiscoveryHandler:
         )
         return TaskStatus.SUCCEEDED, RESULT_REF
 
+    def _mother_models(self, context, request: Mapping[str, Any]):
+        roots = _explicit_roots(request)
+        if request.get("scope") != "directory" or not roots:
+            raise ValueError("mother model discovery requires frozen import directories")
+        authorized = resolve_controller_scan_roots(self.data_dir, (str(root) for root in roots))
+        self._publish_progress(context, discovery_type="mother_models", stage="scanning_models", counters={})
+        report = scan_mother_models(authorized, excluded_paths=(str(row.get("path") or "") for row in list_assets(self.data_dir)))
+        for item in report["items"]:
+            item["candidate_id"] = candidate_identity(item)
+        self._publish_progress(
+            context, discovery_type="mother_models", stage="completed",
+            counters={**report, "models_found": len(report["items"])},
+        )
+        context.artifacts.atomic_write_json(context.task.task_id, RESULT_REF, {
+            **report, "scan_source": "central_worker", "discovery_type": "mother_models",
+            "diagnostics": scan_diagnostics(report),
+            "ok": report["status"] in {"COMPLETED", "PARTIAL"},
+        })
+        if report["status"] == "FAILED":
+            return TaskStatus.FAILED, RESULT_REF, "MOTHER_MODEL_SCAN_FAILED"
+        if report["status"] == "PARTIAL":
+            return TaskStatus.PARTIAL_SUCCESS, RESULT_REF
+        return TaskStatus.SUCCEEDED, RESULT_REF
+
+    def _register_mother_model_item(self, row, authorized):
+        key = row["candidate_id"]
+        if key != candidate_identity(row) or not any(Path(row["path"]).is_relative_to(root) for root in authorized):
+            raise MotherModelDiscoveryError(409, "候选文件已超出原扫描范围")
+        existing = next((asset for asset in list_assets(self.data_dir) if key in asset.get("discovery_origins", [])), None)
+        if existing:
+            return {"status": "SKIPPED", "reason": "ALREADY_REGISTERED", "asset_id": existing["asset_id"],
+                    "validation_status": existing["validation_status"], "sha256": existing["sha256"]}
+        return {"status": "SUCCEEDED", **import_discovered_asset(self.data_dir, row, verify_official=False)}
+
+    def _verify_mother_model_item(self, row):
+        asset_id = row["asset_id"]
+        asset = get_asset(self.data_dir, asset_id)
+        if not asset or asset["sha256"] != row["sha256"]:
+            raise MotherModelDiscoveryError(409, "冻结的资产摘要已变化，请重新选择")
+        if asset_selection(self.data_dir, asset_id):
+            return {"status": "SKIPPED", "reason": "ALREADY_VERIFIED", "asset_id": asset_id, "validation_status": "VERIFIED"}
+        checked = verify_registered_asset(self.data_dir, asset_id)
+        if checked.get("deduplicated"):
+            return {"status": "SKIPPED", "reason": "VERIFICATION_IN_PROGRESS", "asset_id": asset_id,
+                    "validation_status": "CHECKING"}
+        passed = checked.get("validation_status") == "VERIFIED" and checked.get("trainable") is True
+        return {"status": "SUCCEEDED" if passed else "FAILED", "asset_id": asset_id,
+                "validation_status": checked["validation_status"], "reason": checked.get("validation_error", "")}
+
+    def _mother_model_operation(self, context, request: Mapping[str, Any]):
+        register = request["discovery_type"] == "mother_model_registration"
+        authorized = []
+        if register:
+            if request.get("selection", {}).get("ownership") != "mother_model":
+                raise ValueError("mother model ownership confirmation is missing")
+            roots = _explicit_roots(request)
+            if not roots:
+                raise ValueError("registration scope is missing")
+            authorized = [Path(root) for root in resolve_controller_scan_roots(self.data_dir, (str(root) for root in roots))]
+        verify_new = register and request["selection"].get("action") == "register_and_verify"
+        entries = request.get("items", [])
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 64:
+            raise ValueError("registration range is invalid")
+        progress_ref = "registration-progress.json"
+        results = context.artifacts.read_json(context.task.task_id, progress_ref, default={})
+        for row in entries:
+            key = row["candidate_id"] if register else row["asset_id"]
+            if key in results:
+                continue
+            context.assert_current_execution()
+            context.heartbeat(stage="registering_model" if register else "verifying_model",
+                              progress=100 * len(results) / len(entries), current_item=row["name"])
+            if self._cancelled(context):
+                raise InterruptedError("mother model registration cancelled")
+            result = {"candidate_id": key, "name": row["name"]}
+            try:
+                result.update(self._register_mother_model_item(row, authorized) if register else self._verify_mother_model_item(row))
+                if verify_new:
+                    result.update(self._verify_mother_model_item(result))
+            except MotherModelDiscoveryError as error:
+                result.update(status="FAILED", reason=str(error))
+            context.assert_current_execution()
+            results[key] = result
+            context.artifacts.atomic_write_json(context.task.task_id, progress_ref, results)
+
+        items = list(results.values())
+        counts = {status.lower(): sum(row["status"] == status for row in items)
+                  for status in ("SUCCEEDED", "FAILED", "SKIPPED")}
+        context.artifacts.atomic_write_json(context.task.task_id, RESULT_REF, {**counts, "pending": 0, "items": items})
+        if counts["failed"] == len(entries):
+            return TaskStatus.FAILED, RESULT_REF, "MOTHER_MODEL_OPERATION_FAILED"
+        if counts["failed"]:
+            return TaskStatus.PARTIAL_SUCCESS, RESULT_REF
+        return TaskStatus.SUCCEEDED, RESULT_REF
+
     def run(self, context):
         request = self._request(context)
         discovery_type = str(request.get("discovery_type") or "").strip()
@@ -409,6 +506,10 @@ class ResourceDiscoveryHandler:
             return self._environment(context, request)
         if discovery_type == "local_models":
             return self._models(context, request)
+        if discovery_type == "mother_models":
+            return self._mother_models(context, request)
+        if discovery_type in {"mother_model_registration", "mother_model_verification"}:
+            return self._mother_model_operation(context, request)
         raise ValueError("unsupported resource discovery type")
 
     def recover(self, context):

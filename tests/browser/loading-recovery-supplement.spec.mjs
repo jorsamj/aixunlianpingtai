@@ -9,6 +9,9 @@ async function boot(page,request){
 
 for(const flow of ['clean','convert','publish','annotation'])for(const outcome of ['pending','rejected'])test(`${flow} ${outcome} mutation has recoverable feedback and safe retry`,async({page,request})=>{
  const project=await boot(page,request);let posts=0,reads=0,conversionRequestId='';const verifiedConversionIds=[];
+ if(flow==='clean')await page.route(`**/api/v47/projects/${project}/clean-runtime/preflight`,route=>route.fulfill({
+   json:{local_available:true,agent_available:false,selected_count:1,repository_revision:4,eligible_nodes:[]},
+ }));
  const path=flow==='clean'?`/api/v47/projects/${project}/clean-tasks`:flow==='convert'?`/api/v39/projects/${project}/deploy/jobs`:flow==='annotation'?`/api/projects/${project}/annotations/loading-image`:`/api/v64/external-publish/projects/${project}/algorithms/loading-a/versions/loading-v`;
  await page.route(`**${path}${flow==='publish'?'**':''}`,async route=>{
    if(route.request().method()==='POST'){posts++;if(flow==='convert')conversionRequestId=route.request().postDataJSON()?.request_id||'';if(outcome==='rejected')return route.fulfill({status:422,json:{message:'验收夹具参数错误'}});return;}
@@ -42,6 +45,7 @@ for(const flow of ['clean','convert','publish','annotation'])for(const outcome o
  },{flow});
  const button=page.locator('#supplement-loading-fixture button').first();await button.click();
  if(flow==='publish'){
+   page.on('dialog',async confirmation=>{expect(confirmation.type()).toBe('confirm');expect(confirmation.message()).toBe('确认将此版本及预检可同步的权重同步到新畅联吗？');await confirmation.accept()});
    const dialog=page.locator('[data-external-delivery-dialog]');
    await expect(dialog).toBeVisible();
    const sync=dialog.locator('[data-delivery-action="sync"]');

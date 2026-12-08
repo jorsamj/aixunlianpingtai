@@ -1,4 +1,6 @@
 from __future__ import annotations
+import platform_core.training_evaluation_service as evaluation_owner
+from platform_core.training_evaluation_service import TrainingEvaluationService
 
 import json
 import hashlib
@@ -56,10 +58,12 @@ def test_p2_frozen_evaluation_review_is_only_opinion_and_idempotent(monkeypatch,
     evaluation.update(evaluation_id='e' * 64, task_id='training-v1', model_sha256='f' * 64)
     sample = evaluation['error_samples'][0]
     sample.update(image_id='test-image', image_content_sha256='d' * 64, image_width=120, image_height=80)
-    monkeypatch.setattr(platform, '_advanced_evaluation_context', lambda *args: (version, {'model_sha256': 'f' * 64, 'training_task_id': 'training-v1'}))
+    monkeypatch.setattr(TrainingEvaluationService, '_advanced_evaluation_context', staticmethod(lambda *args: (version, {'model_sha256': 'f' * 64, 'training_task_id': 'training-v1'})))
     repository = OnlineFeedbackRepository(root)
     monkeypatch.setattr(platform, '_online_feedback_repository', lambda _: repository)
     before = image.read_bytes()
+    service = platform._training_evaluation_service()
+    assert service.read_evaluation_sample_review('evaluation-project', 'algo', 'v1', 'e' * 64, 'test-image')['feedback'] is None
     request = platform.EvaluationReviewReq(expected_evaluation_id='e' * 64, image_id='test-image', observation='gt_error')
     first = platform.review_evaluation_sample('evaluation-project', 'algo', 'v1', request)
     second = platform.review_evaluation_sample('evaluation-project', 'algo', 'v1', request)
@@ -68,6 +72,10 @@ def test_p2_frozen_evaluation_review_is_only_opinion_and_idempotent(monkeypatch,
     assert first['feedback']['result']['formal_gt_changed'] is False
     assert first['feedback']['result']['frozen_test_protected'] is True
     assert first['feedback']['material_id'] == ''
+    verified = service.read_evaluation_sample_review('evaluation-project', 'algo', 'v1', 'e' * 64, 'test-image')['feedback']
+    assert verified['id'] == first['feedback']['id']
+    assert verified['result']['review_observation'] == 'gt_error'
+    assert verified['input_sha256'] == 'd' * 64
     assert image.read_bytes() == before and not (root / 'annotations.sqlite3').exists()
     with pytest.raises(HTTPException) as stale:
         platform.review_evaluation_sample('evaluation-project', 'algo', 'v1', request.model_copy(update={'expected_evaluation_id': 'a' * 64}))
@@ -103,7 +111,7 @@ def test_p2_sample_pages_distinguish_missing_evidence_and_never_rescore(monkeypa
         sample_outcomes=[{'image': f'{i}.jpg', 'image_id': str(i), 'image_content_sha256': 'f' * 64,
                           'tp_count': 1 if i == 0 else 0, 'fp_count': 0, 'fn_count': 1 if i else 0}
                          for i in range(3)])
-    monkeypatch.setattr(platform, '_advanced_evaluation_context', lambda *args: (version, {}))
+    monkeypatch.setattr(TrainingEvaluationService, '_advanced_evaluation_context', staticmethod(lambda *args: (version, {})))
     page = platform.evaluation_sample_page('evaluation-project', 'algo', 'v1', issue='fn', limit=1)
     assert page['total'] == 2 and len(page['items']) == 1
     assert page['items'][0]['box_evidence_available'] is False
@@ -134,15 +142,15 @@ def test_p2_deep_comparison_revalidates_both_models_and_rejects_benchmark_drift(
     def context(project_id, algorithm_id, version_id):
         calls.append(version_id)
         return versions[version_id], {'model_sha256': 'd' * 64, 'training_task_id': version_id}
-    monkeypatch.setattr(platform, '_advanced_evaluation_context', context)
-    monkeypatch.setattr(platform, '_advanced_trust_evidence', lambda *a, **k: {'checks': [{'code': 'identity', 'status': 'passed'}]})
+    monkeypatch.setattr(TrainingEvaluationService, '_advanced_evaluation_context', staticmethod(context))
+    monkeypatch.setattr(TrainingEvaluationService, '_advanced_trust_evidence', staticmethod(lambda *a, **k: {'checks': [{'code': 'identity', 'status': 'passed'}]}))
     result = platform.deep_compare_evaluation('evaluation-project', 'algo', 'v2', 'v1')
     assert calls == ['v2', 'v1'] and result['comparison']['comparable'] is True
     assert result['comparison']['sample_cohort_complete'] is False
     versions['v1']['evaluation']['benchmark_scope']['ground_truth_digest'] = 'e' * 64
     result = platform.deep_compare_evaluation('evaluation-project', 'algo', 'v2', 'v1')
     assert result['comparison']['comparable'] is False and result['comparison']['metrics'] == {}
-    monkeypatch.setattr(platform, '_advanced_trust_evidence', lambda *a, **k: {'checks': [{'code': 'identity', 'status': 'insufficient_evidence'}]})
+    monkeypatch.setattr(TrainingEvaluationService, '_advanced_trust_evidence', staticmethod(lambda *a, **k: {'checks': [{'code': 'identity', 'status': 'insufficient_evidence'}]}))
     assert platform.deep_compare_evaluation('evaluation-project', 'algo', 'v2', 'v1')['comparison']['reason_codes'] == ['benchmark_trust_not_verified']
     versions['v1']['evaluation']['task_id'] = 'wrong'
     with pytest.raises(HTTPException) as denied:
@@ -188,7 +196,7 @@ def _setup(monkeypatch, tmp_path: Path):
         def get_many(self, ids): return [row for row in rows if row["id"] in ids]
         def get_by_content_sha256(self, digest):
             return next((row for row in rows if row['content_sha256'] == digest), None)
-    monkeypatch.setattr(platform, "MaterialRepository", Repository)
+    monkeypatch.setattr(evaluation_owner, "MaterialRepository", Repository)
     class Manager:
         def material(self, image_id):
             assert image_id == "test-image"
@@ -328,7 +336,7 @@ def test_legacy_filename_stem_never_overrides_unique_frozen_stored_name(monkeypa
         def materialize(self, material, *, read_only=False):
             return SimpleNamespace(path=wrong if material['id'] == 'foo' else expected)
 
-    monkeypatch.setattr(platform, 'MaterialRepository', Repository)
+    monkeypatch.setattr(evaluation_owner, 'MaterialRepository', Repository)
     monkeypatch.setattr(platform, 'storage_manager', lambda _: Manager())
     response = platform.evaluation_diagnostic_image_v1('evaluation-project', 'algo', 'v1', 'foo.jpg')
     assert Path(response.path).read_bytes() == expected.read_bytes()
@@ -470,7 +478,7 @@ def test_missing_original_id_can_resolve_hash_identical_migrated_object(monkeypa
     platform, version, rows, root, image = _setup(monkeypatch, tmp_path)
     version['evaluation']['error_samples'][0].update(image='test-image.jpg', image_id='test-image')
     migrated = {**rows.pop(0), 'id': 'migrated-id', 'stored_name': 'another.jpg', 'storage_source_id': 'archive-s3'}
-    monkeypatch.setattr(platform.MaterialRepository, 'get_by_content_sha256', lambda self, digest: migrated)
+    monkeypatch.setattr(evaluation_owner.MaterialRepository, 'get_by_content_sha256', lambda self, digest: migrated)
     seen = []
     class Manager:
         def material(self, identity):
@@ -567,13 +575,13 @@ def test_20k_named_frozen_test_preview_only_fetches_one_material(monkeypatch, tm
             "content_sha256": "d" * 64,
         })
     snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
-    original = platform.MaterialRepository
+    original = evaluation_owner.MaterialRepository
     read_ids = []
     class ObservedRepository(original):
         def get_many(self, ids):
             read_ids.append(tuple(ids))
             return super().get_many(ids)
-    monkeypatch.setattr(platform, "MaterialRepository", ObservedRepository)
+    monkeypatch.setattr(evaluation_owner, "MaterialRepository", ObservedRepository)
 
     result = platform.evaluation_diagnostic_image_v1("evaluation-project", "algo", "v1", image.name)
     assert Path(result.path) == image
@@ -627,14 +635,14 @@ def test_legacy_unnamed_frozen_test_preview_reads_bounded_batches(monkeypatch, t
         snapshot["test_image_ids"].append(image_id)
         snapshot["images"].append({"image_id": image_id, "content_sha256": "d" * 64})
     snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
-    original = platform.MaterialRepository
+    original = evaluation_owner.MaterialRepository
     calls = []
     class ObservedRepository(original):
         def get_many(self, ids):
             calls.append(tuple(ids))
             assert len(ids) <= 500
             return super().get_many(ids)
-    monkeypatch.setattr(platform, "MaterialRepository", ObservedRepository)
+    monkeypatch.setattr(evaluation_owner, "MaterialRepository", ObservedRepository)
 
     result = platform.evaluation_diagnostic_image_v1("evaluation-project", "algo", "v1", image.name)
     assert Path(result.path) == image
@@ -677,10 +685,14 @@ def test_20k_bundle_index_parses_once_for_24_previews_and_invalidates(monkeypatc
         for i in range(20000)
     ]}}
     path.write_text(json.dumps(document), encoding='utf-8')
+    path_under_test = Path(path)
     original = platform.read_json
     reads = []
     def observed(path, default):
-        reads.append(path)
+        # The platform also reads unrelated JSON (projects.json); only the
+        # manifest under test belongs to this parse-count contract.
+        if Path(path) == path_under_test:
+            reads.append(path)
         return original(path, default)
     monkeypatch.setattr(platform, 'read_json', observed)
     started = time.perf_counter()
@@ -712,3 +724,119 @@ def test_report_thumbnail_rejects_changed_evaluation_or_image_identity(monkeypat
         platform.evaluation_diagnostic_image_v1('evaluation-project','algo','v1',image.name,**expected)
     assert error.value.status_code==409
     assert error.value.detail['code']=='EVALUATION_IDENTITY_CHANGED'
+
+
+def _setup_missing_project_snapshot_with_task_proof(monkeypatch, tmp_path):
+    """A real payload digest, unlike the synthetic legacy fixtures above."""
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository
+    platform, version, rows, root, original = _setup(monkeypatch, tmp_path)
+    project_snapshot = root / "snapshots" / ("a" * 64 + ".json")
+    snapshot = json.loads(project_snapshot.read_text(encoding="utf-8"))
+    payload = {key: value for key, value in snapshot.items()
+               if key not in ("snapshot_id", "created_at")}
+    snapshot_id = hashlib.sha256(json.dumps(payload, ensure_ascii=False,
+        sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    snapshot["snapshot_id"] = snapshot_id
+    task_id = "train_verified_legacy"
+    repository = TaskRepository(tmp_path / "tasks.sqlite3")
+    task = TaskRecord.new(task_id, "evaluation-project", TaskKind.TRAINING,
+                          "payload.json", "training:cpu")
+    repository.create(task)
+    artifacts = ArtifactStore(tmp_path / "task-artifacts")
+    artifacts.atomic_write_json(task_id, "snapshot.json", snapshot)
+    version["job_id"] = task_id
+    version["snapshot_id"] = snapshot_id
+    version["evaluation"].update(
+        task_id=task_id, snapshot_id=snapshot_id,
+        evaluation_id="e" * 64, model_sha256="f" * 64)
+    version["evaluation"]["error_samples"][0].update(
+        image_id="test-image", image_content_sha256=hashlib.sha256(original.read_bytes()).hexdigest(),
+        image_width=120, image_height=80)
+    monkeypatch.setattr(platform, "shared_task_repository", lambda: repository)
+    monkeypatch.setattr(platform, "shared_task_artifacts", lambda: artifacts)
+    project_snapshot.unlink()
+    project_snapshot.parent.rmdir()
+    return platform, version, root, original, artifacts, task_id, snapshot_id
+
+
+def test_legacy_project_snapshot_missing_uses_verified_task_artifact_readonly(monkeypatch, tmp_path):
+    platform, version, root, image, artifacts, task_id, digest = (
+        _setup_missing_project_snapshot_with_task_proof(monkeypatch, tmp_path))
+    sample = version["evaluation"]["error_samples"][0]
+    response = platform.evaluation_diagnostic_image_v1(
+        "evaluation-project", "algo", "v1", image.name,
+        expected_evaluation_id="e" * 64,
+        expected_image_id="test-image", expected_sha256=sample["image_content_sha256"])
+    assert Path(response.path) == image
+    assert response.headers["x-evaluation-snapshot-source"] == "verified-task-artifact"
+    assert not (root / "snapshots").exists(), "legacy fallback must never write production data"
+    for _ in range(4):
+        again = platform.evaluation_diagnostic_image_v1(
+            "evaluation-project", "algo", "v1", image.name)
+        assert Path(again.path) == image
+
+
+def test_legacy_snapshot_fallback_rejects_mutated_bytes(monkeypatch, tmp_path):
+    platform, version, root, image, artifacts, task_id, digest = (
+        _setup_missing_project_snapshot_with_task_proof(monkeypatch, tmp_path))
+    snapshot = artifacts.read_json(task_id, "snapshot.json")
+    snapshot["images"][0]["content_sha256"] = "d" * 64
+    artifacts.atomic_write_json(task_id, "snapshot.json", snapshot)
+    with pytest.raises(HTTPException) as error:
+        platform.evaluation_diagnostic_image_v1(
+            "evaluation-project", "algo", "v1", image.name)
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "SNAPSHOT_INCOMPLETE"
+    assert not (root / "snapshots").exists()
+
+
+def test_legacy_snapshot_fallback_rejects_conflicting_task_identity(monkeypatch, tmp_path):
+    platform, version, root, image, artifacts, task_id, digest = (
+        _setup_missing_project_snapshot_with_task_proof(monkeypatch, tmp_path))
+    version["job_id"] = "train_another_owner"
+    with pytest.raises(HTTPException) as error:
+        platform.evaluation_diagnostic_image_v1(
+            "evaluation-project", "algo", "v1", image.name)
+    assert error.value.detail["code"] == "SNAPSHOT_INCOMPLETE"
+    assert not (root / "snapshots").exists()
+
+
+def test_legacy_snapshot_fallback_rejects_missing_task_file(monkeypatch, tmp_path):
+    platform, version, root, image, artifacts, task_id, digest = (
+        _setup_missing_project_snapshot_with_task_proof(monkeypatch, tmp_path))
+    artifacts.artifact_path(task_id, "snapshot.json").unlink()
+    with pytest.raises(HTTPException) as error:
+        platform.evaluation_diagnostic_image_v1(
+            "evaluation-project", "algo", "v1", image.name)
+    assert error.value.detail["code"] == "SNAPSHOT_MISSING"
+    assert not (root / "snapshots").exists()
+
+
+def test_legacy_snapshot_fallback_prefers_verified_archived_evaluation_bytes(monkeypatch, tmp_path):
+    platform, version, root, original, artifacts, task_id, digest = (
+        _setup_missing_project_snapshot_with_task_proof(monkeypatch, tmp_path))
+    from PIL import Image
+    # Deliberately encode different image bytes: a legitimate normalized Test
+    # member is not interchangeable with the canonical original material.
+    ref = "dataset/images/test/" + original.name
+    path = artifacts.artifact_path(task_id, "evidence/bundle/" + ref)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (120, 80), "green").save(path, format="JPEG")
+    evaluated_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    original_sha = hashlib.sha256(original.read_bytes()).hexdigest()
+    artifacts.atomic_write_json(task_id, "evidence/bundle/manifest.json", {
+        "snapshot_id": digest,
+        "splits": {"test": [{
+            "image_id": "test-image", "image_ref": ref,
+            "source_content_sha256": original_sha, "content_sha256": evaluated_sha,
+        }]},
+    })
+    version["evaluation"]["error_samples"][0]["image_content_sha256"] = evaluated_sha
+    response = platform.evaluation_diagnostic_image_v1(
+        "evaluation-project", "algo", "v1", original.name,
+        expected_evaluation_id="e" * 64,
+        expected_image_id="test-image", expected_sha256=evaluated_sha)
+    assert Path(response.path) == path
+    assert response.headers["x-evaluation-evidence-source"] == "bundle"
+    assert response.headers["x-evaluation-snapshot-source"] == "verified-task-artifact"
+    assert not (root / "snapshots").exists()

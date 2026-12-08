@@ -15,6 +15,7 @@ import os
 import sqlite3
 import tempfile
 import threading
+import uuid
 from time import perf_counter
 from collections import OrderedDict
 from contextlib import closing
@@ -26,10 +27,11 @@ from filelock import FileLock
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.requests import Request
 
-from .annotation_repository import AnnotationRepository
-from .negative_pool import NegativePool
+from .annotation_repository import AnnotationRepository, open_annotation_repository
+from .negative_pool import NegativePool, open_negative_pool
 from .material_repository import (
     MaterialRepository,
+    open_material_repository,
     DATASET_DELETE_CLAIM_FIELD,
     MATERIAL_BATCH_DELETE_CLAIM_FIELD,
     _deferred_material_page_sql,
@@ -141,7 +143,7 @@ def _normalize_labels(values: object) -> tuple[str, ...]:
 @stage("usage_pool_build")
 def _cached_usage_pool(project_path, task_path, material_revision, algorithm_id, usage_revision, role, exclude_used):
     from .training_material_usage import TrainingMaterialUsage
-    repository = MaterialRepository(Path(project_path))
+    repository = open_material_repository(Path(project_path))
     usage = TrainingMaterialUsage(task_path)
     # Stream only relation identities. Never hydrate a second whole material pool.
     fields = ("group_id","video_task_id","source_group_id","near_duplicate_group_id","sequence_group_id",
@@ -167,6 +169,62 @@ def _cached_usage_pool(project_path, task_path, material_revision, algorithm_id,
         raise ValueError("素材或历史证据已更新，请重试")
     return combined
 
+
+
+
+def _indexed_usage_state_shortcut(task_path, project_id, algorithm_id, revision, state, scope):
+    """Resolve only provable empty history states; never infer complete coverage.
+
+    A healthy token index with no project records cannot match any material.
+    Also, 'unused' is impossible while coverage is unknown, even when there
+    are recorded candidates. All uncertain or legacy schemas retain the
+    authoritative full-pool query_filter fallback.
+    """
+    from .training_material_usage import TrainingMaterialUsage
+    if not task_path.is_file():
+        return None
+    usage = TrainingMaterialUsage(task_path)
+    with closing(usage._connect()) as db:
+        db.execute("BEGIN")
+        required = {"training_usage_tokens", "training_material_usage",
+                    "training_usage_coverage", "training_usage_meta", "training_usage_token_schema"}
+        found = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'training_%'")}
+        if not required.issubset(found):
+            return None
+        if not db.execute("SELECT 1 FROM training_usage_token_schema WHERE version=1").fetchone():
+            return None
+        row = db.execute("SELECT revision FROM training_usage_meta WHERE id=1").fetchone()
+        if row is None:
+            return None
+        if str(row[0]) != str(revision):
+            raise ValueError("训练历史已更新，请重试素材查询")
+        coverage = db.execute(
+            "SELECT complete FROM training_usage_coverage WHERE project_id=? AND algorithm_id=?",
+            (project_id, algorithm_id),
+        ).fetchone()
+        complete = bool(coverage and coverage[0])
+        if state == "unused" and not complete:
+            return ("none", "unknown")
+        if state == "unknown" and complete:
+            return ("none", "complete")
+        if db.execute("SELECT 1 FROM training_usage_tokens WHERE project_id=? LIMIT 1",
+                      (project_id,)).fetchone():
+            # 'unknown'/'unused' are exactly the images without any token
+            # matching this algorithm when the coverage truth is pinned.
+            # Keep all nonempty-history role/scope states on their own path.
+            if not scope and state in {"unknown", "unused"}:
+                return ("unmatched", "complete" if complete else "unknown")
+            return None
+        # A tokenless but nonempty usage projection could be corrupt; do not
+        # reinterpret its history as a safe unused selection.
+        if db.execute("SELECT 1 FROM training_material_usage WHERE project_id=? LIMIT 1",
+                      (project_id,)).fetchone():
+            return None
+        if scope:
+            return ("none", "complete" if complete else "unknown")
+        all_state = "unused" if complete else "unknown"
+        return ("all" if state == all_state else "none", "complete" if complete else "unknown")
 
 @stage("training.usage_filters")
 def _usage_filters(repository, filters):
@@ -206,7 +264,9 @@ def _usage_filters(repository, filters):
                 'has_task_statuses': has_task_statuses,
             }
         return body, {"revision":usage_revision,"coverage":"unknown","by_image_id":{},"excluded_image_ids":[],"unknown_image_ids":[]}
-    if ((scope and not state) or (state in {'used','possible'} and scope in {'','current_only'} and str(body.get('role') or 'train')=='train')) and browse_only and task_path.is_file():
+    sql_state_browse = (state in {'used','possible'} and scope in {'','current_only'}
+        or state == 'test_reserved' and not scope)
+    if ((scope and not state) or (sql_state_browse and str(body.get('role') or 'train')=='train')) and browse_only and task_path.is_file():
         # Scope browsing needs indexed relation existence, not every material's history.
         with closing(TrainingMaterialUsage(task_path)._connect()) as task_db:
             tables={row[0] for row in task_db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -216,6 +276,29 @@ def _usage_filters(repository, filters):
                 'algorithm_id':algorithm_id,'role':str(body.get('role') or 'train'),
                 'revision':usage_revision,'scope_only':state or scope,'has_task_statuses':'tasks' in tables}
             return body, {"revision":usage_revision,"coverage":"unknown","by_image_id":{},"excluded_image_ids":[],"unknown_image_ids":[]}
+    shortcut = _indexed_usage_state_shortcut(task_path, repository.project_path.name,
+        algorithm_id, usage_revision, state, scope)
+    if shortcut is not None:
+        resolution, coverage = shortcut
+        count("usage_state_index_shortcuts")
+        if resolution == "none":
+            body["usage_image_ids"] = []
+        elif resolution == "unmatched":
+            # Do not enumerate 200k IDs just to express an anti-join. The
+            # attached Task token index uses the same source identity rules.
+            body["__usage_sql_exclusion"] = {
+                "path": str(task_path), "project_id": repository.project_path.name,
+                "algorithm_id": algorithm_id, "role": str(body.get("role") or "train"),
+                "revision": usage_revision, "scope_only": "history_unmatched",
+            }
+        else:
+            # The old full-pool path replaces caller-supplied usage IDs. When
+            # every processed row matches, omit the predicate rather than
+            # materializing a 200k-ID JSON array.
+            body.pop("usage_image_ids", None)
+        return body, {"revision": usage_revision, "coverage": coverage,
+            "by_image_id": {}, "excluded_image_ids": [], "unknown_image_ids": [],
+            "state_ids": {"unknown": [], "unused": []}}
     count("usage_pool_requests")
     facts = _cached_usage_pool(str(repository.project_path), str(task_path), repository.current_revision(),
         algorithm_id, usage_revision, str(body.get("role") or "train"), policy == "new_for_algorithm")
@@ -238,6 +321,87 @@ def _page_usage_facts(repository, body, rows):
         rows,exclude_used=body.get("history_policy","new_for_algorithm")=="new_for_algorithm",role=str(body.get("role") or "train"))
 
 
+def _confirmed_negative_ids(repository, annotations, image_ids, contract):
+    """Return the ids whose formal GT is a confirmed negative for this task.
+
+    The qualification truth lives in the label-contract owner so creation,
+    freeze and prepare consume exactly the same answer as the picker.
+    """
+    from .training_label_tasks import confirmed_negative_ids
+
+    return confirmed_negative_ids(repository, annotations, image_ids, contract)
+
+
+def _pool_member_ids(repository, image_ids, *, algorithm_id, scope):
+    """Return the requested ids that belong to the declared negative-pool source."""
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or "").strip()]
+    if not ids:
+        return set()
+    from .negative_pool import open_negative_pool
+    return open_negative_pool(repository).scoped_member_ids(
+        ids, algorithm_id=str(algorithm_id or ""), scope=scope,
+    )
+
+
+def _restricted_pool_identity(repository, image_ids):
+    """Any-scope pool members and content aliases among the requested ids."""
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or '').strip()]
+    if not ids:
+        return {'member_ids': set(), 'alias_ids': set()}
+    from .negative_pool import open_negative_pool
+    answer = open_negative_pool(repository).restricted_identity(ids)
+    return {'member_ids': set(answer.get('member_ids') or ()),
+            'alias_ids': set(answer.get('alias_ids') or ())}
+
+
+def _validate_explicit_selection(repository, annotations, image_ids, payload, *, contract=None):
+    """Bounded validation using the original picker GT and history predicates."""
+    from .training_material_usage import TrainingMaterialUsage
+    if len(image_ids) > 2000:
+        raise ValueError('selection validation supports at most 2000 explicit images')
+    role = str(payload.get('role') or 'train')
+    if role not in {'train', 'test'}:
+        raise ValueError('role must be train or test')
+    source_scope = _negative_pool_scope(payload)
+    if source_scope and role == 'test':
+        raise ValueError('负样本池素材仅可用于训练，不能作为测试或独立评测素材')
+    if role == 'test':
+        # Any pool member, another algorithm's own negatives and re-uploaded
+        # content aliases are Train-only even through the ordinary entrance.
+        restricted = _restricted_pool_identity(repository, image_ids)
+        blocked = restricted['member_ids'] | restricted['alias_ids']
+        if blocked:
+            raise ValueError('负样本池素材（含同内容别名）仅可用于训练，不能作为测试或独立评测素材')
+    if source_scope and contract is None:
+        raise ValueError('负样本池来源核验缺少训练标签合同')
+    body = {key:payload[key] for key in ('algorithm_asset_id', 'history_policy') if key in payload}
+    body.update(role=role, image_ids=image_ids)
+    usage_owner = TrainingMaterialUsage(repository.project_path.parent.parent/'task_runtime'/'tasks.sqlite3')
+    def revisions():
+        return dict(repository_revision=repository.current_revision(), annotation_revision=annotations.current_revision(),
+                    usage_revision=usage_owner.read_revision(), negative_pool_revision=open_negative_pool(repository).revision(),
+                    negative_confirmation_revision=annotations.task_negative_confirmation_revision())
+    before = revisions()
+    filters, _ = _usage_filters(repository, {**body, 'browse_only':False})
+    candidates = _gt_material_filter_page(repository, annotations, filters=filters, limit=2000,
+                                         require_ground_truth=role=='test',
+                                         exclude_pool_identities=role=='test')['items']
+    facts = _page_usage_facts(repository, body, repository.get_many(image_ids))
+    unknown = set(facts['unknown_image_ids'])
+    eligible = set(candidates) - set(facts['excluded_image_ids'])
+    if role == 'test':
+        eligible -= unknown
+    if source_scope:
+        requested = {str(value) for value in image_ids}
+        if _pool_member_ids(repository, image_ids, algorithm_id=payload.get('algorithm_asset_id'), scope=source_scope) != requested:
+            raise ValueError('所选负样本不属于指定来源的负样本池，请重新选择')
+        eligible &= _confirmed_negative_ids(repository, annotations, image_ids, contract)
+    if before != revisions() or facts['revision'] != before['usage_revision']:
+        raise ValueError('素材或训练历史已变化，请重新核验选择')
+    return dict(requested_count=len(image_ids), eligible_count=len(eligible),
+                excluded_count=len(image_ids)-len(eligible), unknown_count=len(unknown), **before)
+
+
 def _public_usage_fact(fact, algorithm_id=""):
     """Count consumed training tasks for the current algorithm, not the gallery."""
     all_details=fact.get("history_details") or []
@@ -248,25 +412,103 @@ def _public_usage_fact(fact, algorithm_id=""):
         "algorithm_ids":sorted({r["algorithm_id"] for r in all_details})}
 
 
+def _negative_pool_scope(body):
+    """Normalize the negative-pool selection source for this request.
+
+    ``negative_pool_scope`` is the explicit source contract: ``project`` is the
+    shared project pool (never another algorithm's dedicated negatives) and
+    ``algorithm`` is the current algorithm's own pool. The legacy
+    ``negative_pool_only`` entry keeps its algorithm-pool meaning.
+    """
+    scope = str((body or {}).get('negative_pool_scope') or '').strip()
+    if scope and scope not in {'project', 'algorithm'}:
+        raise ValueError('负样本池来源无效，只能是项目公共池或当前算法专属池')
+    if not scope and ((body or {}).get('negative_pool_only') is True
+                      or (body or {}).get('negative_category_ids')):
+        scope = 'algorithm'
+    return scope
+
+
 def _pool_filters(repository, filters):
     body=dict(filters or {})
     categories=body.get('negative_category_ids') or []
-    if body.get('negative_pool_only') or categories:
-        from .negative_pool import NegativePool
-        pool=NegativePool(repository)
+    scope=_negative_pool_scope(body)
+    if scope and str(body.get('role') or 'train') == 'test':
+        raise ValueError('负样本池素材仅可用于训练，不能作为测试或独立评测素材')
+    if scope or body.get('negative_pool_only') or categories:
+        from .negative_pool import NegativePool, open_negative_pool
+        if not scope:
+            scope='algorithm'
+        body['negative_pool_only']=True
+        body['negative_pool_scope']=scope
+        if repository.__class__.__name__ == "PostgresMaterialRepository":
+            # The PostgreSQL page engine applies pool membership, category and
+            # source predicates itself; only the revision snapshot is needed.
+            pool = open_negative_pool(repository)
+            revision = pool.revision()
+            body['negative_pool_revision'] = revision
+            if pool.revision() != revision:
+                raise ValueError('负样本池已更新，请重试')
+            return body
+        pool=open_negative_pool(repository)
         revision=pool.revision()
         category_ids = pool._ids(categories)
-        algorithm_id = str(body.get('algorithm_asset_id') or '')
+        algorithm_id = str(body.get('algorithm_asset_id') or '').strip()
+        if scope == 'project':
+            available, scope_clause, scope_params = pool.project_scope_sql(algorithm_id)
+            scope_unavailable = not available
+        else:
+            available, scope_clause, scope_params = pool.algorithm_scope_sql(algorithm_id)
+            # An absent algorithm-member table means no material was ever
+            # claimed by an algorithm, so the algorithm pool is empty.
+            scope_unavailable = bool(algorithm_id) and not available
         with closing(repository._connect()) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'negative_pool_%'")}
         body['__negative_pool_sql'] = {
-            'available': 'negative_pool_members' in tables and (not algorithm_id or 'negative_pool_algorithm_members' in tables),
-            'algorithm_id': algorithm_id, 'category_ids': category_ids,
+            'available': 'negative_pool_members' in tables and (not category_ids or 'negative_pool_links' in tables),
+            'category_ids': category_ids,
+            'scope': scope,
+            'algorithm_id': algorithm_id,
+            'scope_clause': scope_clause,
+            'scope_params': scope_params,
+            'scope_unavailable': scope_unavailable,
         }
         if pool.revision()!=revision:
             raise ValueError('负样本池已更新，请重试')
         body['negative_pool_revision']=revision
     return body
+
+
+def _algorithm_negative_receipt_image_ids(data_dir, repository, algorithm, body, image_ids):
+    """Existing task-receipt proof for explicit negative ids.
+
+    The receipt context binds the algorithm identity and effective label codes
+    (``task_negative_context``), so another algorithm's confirmation can never
+    be reused. Any resolution failure simply yields no extra proof; the caller
+    then keeps the existing fail-closed pool rejection.
+    """
+    ids = [str(value) for value in image_ids if str(value or "").strip()]
+    if not ids or algorithm is None:
+        return set()
+    from .training_label_tasks import (
+        resolve_training_label_contract,
+        task_negative_context,
+    )
+
+    try:
+        contract = resolve_training_label_contract(
+            data_dir, repository.project_path, dict(body), algorithm,
+            require_positive_evidence=False, include_base_weight_digest=False,
+        )
+    except Exception:
+        # Fail closed: any contract-resolution failure yields no extra proof and
+        # the caller keeps the existing pool rejection. This only happens on the
+        # already-rejected branch, so it can never widen admission.
+        return set()
+    receipts = open_annotation_repository(repository.project_path).task_negative_receipts(
+        task_negative_context(contract), ids,
+    )
+    return {str(item.get("image_id") or "") for item in receipts}
 
 
 def _picker_filter_sql(filters=None):
@@ -281,12 +523,14 @@ def _picker_filter_sql(filters=None):
             from .negative_pool import _LIVE
             clauses.append(_LIVE)
             clauses.append('EXISTS (SELECT 1 FROM negative_pool_members np WHERE np.material_id=m.id)')
-            if pool['algorithm_id']:
-                clauses.append('EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.algorithm_id=? AND am.material_id=m.id)')
-                params.append(pool['algorithm_id'])
             if pool['category_ids']:
                 clauses.append('EXISTS (SELECT 1 FROM negative_pool_links nl WHERE nl.material_id=m.id AND nl.category_id IN (SELECT value FROM json_each(?)))')
                 params.append(json.dumps(pool['category_ids']))
+            if pool.get('scope_unavailable'):
+                clauses.append('0')
+            elif pool.get('scope_clause'):
+                clauses.append(pool['scope_clause'])
+                params.extend(pool['scope_params'])
     if f.get('negative_pool_image_ids') is not None:
         clauses.append('m.id IN (SELECT value FROM json_each(?))')
         params.append(json.dumps(f['negative_pool_image_ids']))
@@ -368,6 +612,42 @@ def _picker_filter_sql(filters=None):
             active=(" OR EXISTS (SELECT 1 FROM usage_index.tasks active WHERE active.task_id=u.task_id AND active.status IN ('QUEUED','RUNNING','CANCEL_REQUESTED','AWAITING_CONFIRMATION'))" if sql_exclusion.get('has_task_statuses') else '')
             clauses.append('NOT '+exposure("'test'",'u.evidence>0'+active))
             params.extend((sql_exclusion['project_id'],sql_exclusion['algorithm_id']))
+        elif sql_exclusion['scope_only']=='test_reserved':
+            # In a Train picker, exposed or live reserved Test identities take
+            # priority over other history states. Match the same derivative,
+            # hash and group tokens as the authoritative usage evaluator.
+            active = (
+                " OR EXISTS (SELECT 1 FROM usage_index.tasks active "
+                "WHERE active.task_id=u.task_id AND active.status IN "
+                "('QUEUED','RUNNING','CANCEL_REQUESTED','AWAITING_CONFIRMATION'))"
+                if sql_exclusion.get('has_task_statuses') else ''
+            )
+            clauses.append(
+                "EXISTS (SELECT 1 FROM json_each(picker_relation_tokens(m.id,m.content_sha256,m.payload_json)) rel "
+                "CROSS JOIN usage_index.training_usage_tokens t "
+                "CROSS JOIN usage_index.training_material_usage u "
+                "WHERE t.project_id=? "
+                "AND t.token_kind=json_extract(rel.value,'$[0]') "
+                "AND t.token_value=json_extract(rel.value,'$[1]') "
+                "AND u.task_id=t.task_id AND u.image_id=t.image_id AND u.role=t.role "
+                "AND u.algorithm_id=? AND u.role='test' AND (u.evidence>0"+active+"))"
+            )
+            params.extend((sql_exclusion['project_id'], sql_exclusion['algorithm_id']))
+        elif sql_exclusion['scope_only']=='history_unmatched':
+            # No current-algorithm record shares an original, derivative,
+            # content SHA, file or group token with this material. Coverage
+            # decides whether that means 'unused' or merely 'unknown'.
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM json_each(picker_relation_tokens(m.id,m.content_sha256,m.payload_json)) rel "
+                "CROSS JOIN usage_index.training_usage_tokens t "
+                "CROSS JOIN usage_index.training_material_usage u "
+                "WHERE t.project_id=? "
+                "AND t.token_kind=json_extract(rel.value,'$[0]') "
+                "AND t.token_value=json_extract(rel.value,'$[1]') "
+                "AND u.task_id=t.task_id AND u.image_id=t.image_id AND u.role=t.role "
+                "AND u.algorithm_id=?)"
+            )
+            params.extend((sql_exclusion['project_id'], sql_exclusion['algorithm_id']))
         elif sql_exclusion['scope_only']=='current_only':
             clauses.append(scope_exists('='))
             params.extend((sql_exclusion['project_id'],sql_exclusion['algorithm_id']))
@@ -419,6 +699,9 @@ def _gt_filtered_count_snapshot(
     params: list[object],
     material_revision: int,
     annotation_revision: int,
+    *,
+    from_sql: str = "materials m",
+    count_expr: str = "COUNT(*)",
 ) -> int:
     """Cache formal-GT counts only for an exact two-database read snapshot.
 
@@ -434,7 +717,7 @@ def _gt_filtered_count_snapshot(
         annotation_revision,
         # Bulk selection filters can contain tens of thousands of image IDs.
         # A bounded entry count alone must not retain entire ID lists as keys.
-        hashlib.sha256(json.dumps([where, params], ensure_ascii=False,
+        hashlib.sha256(json.dumps([from_sql, count_expr, where, params], ensure_ascii=False,
                                   separators=(",", ":")).encode("utf-8")).digest(),
     )
     with _GT_FILTER_COUNTS_LOCK:
@@ -444,7 +727,7 @@ def _gt_filtered_count_snapshot(
             count("training_gt_count_cache_hits")
             return cached
     total = int(database.execute(
-        "SELECT COUNT(*) FROM materials m" + where, params,
+        f"SELECT {count_expr} FROM {from_sql}" + where, params,
     ).fetchone()[0])
     with _GT_FILTER_COUNTS_LOCK:
         _GT_FILTER_COUNTS[key] = total
@@ -452,6 +735,54 @@ def _gt_filtered_count_snapshot(
         while len(_GT_FILTER_COUNTS) > _GT_FILTER_COUNTS_LIMIT:
             _GT_FILTER_COUNTS.popitem(last=False)
     return total
+
+
+# At most this many matching formal-GT rows may drive an ordered picker page.
+# A bounded indexed probe avoids COUNT(*) over every matching image and avoids
+# penalizing common labels with a large candidate sort.
+_SPARSE_POSITIVE_GT_LIMIT = 256
+
+
+def _sparse_positive_gt_label(database, filters, *, count_mode, include_payload):
+    """Choose a GT-first read only for a sparse, single-label positive page.
+
+    Both the bounded probe and the eventual page query run within the same
+    material/annotation SQLite read transaction. No approximate label cache or
+    material-label projection participates in this decision.
+    """
+    target = (filters or {}).get("__role_target") or {}
+    labels = list(dict.fromkeys(target.get("labels") or []))
+    if (count_mode != "deferred" or not include_payload or
+            target.get("negative") or len(labels) != 1):
+        return None
+    label = str(labels[0] or "").strip()
+    if not label:
+        return None
+    candidates = database.execute(
+        "SELECT image_id FROM annotation_gt.annotation_label_references "
+        "WHERE label_code=? AND annotation_state='annotated' AND box_count>0 "
+        "LIMIT ?",
+        (label, _SPARSE_POSITIVE_GT_LIMIT + 1),
+    ).fetchall()
+    return label if len(candidates) <= _SPARSE_POSITIVE_GT_LIMIT else None
+
+
+def _sparse_positive_gt_page_sql(clauses, *, descending, offset):
+    """Read only formal-GT candidate IDs; retain every original material filter."""
+    direction = " DESC" if descending else ""
+    # The GT table has PRIMARY KEY(image_id,label_code); a single label
+    # therefore cannot produce duplicate image IDs. CROSS JOIN fixes the
+    # driving order at the already-bounded GT candidate set.
+    return (
+        "WITH rare_positive_ids AS MATERIALIZED ("
+        "SELECT image_id FROM annotation_gt.annotation_label_references "
+        "WHERE label_code=? AND annotation_state='annotated' AND box_count>0"
+        ") SELECT m.id,m.created_at,m.payload_json "
+        "FROM rare_positive_ids candidate CROSS JOIN materials m "
+        "WHERE m.id=candidate.image_id AND " + " AND ".join(clauses)
+        + f" ORDER BY m.created_at{direction},m.id{direction} LIMIT ?"
+        + (" OFFSET ?" if offset else "")
+    )
 
 
 @stage("training.gt_page")
@@ -465,6 +796,10 @@ def _gt_material_filter_page(
     query: str = "",
     labels: tuple[str, ...] = (),
     require_ground_truth: bool = False,
+    # Test/independent-evaluation purpose only. ``require_ground_truth`` means
+    # "must have formal GT" and is also used for ordinary Train browsing, so it
+    # must never imply the negative-pool Train-only restriction.
+    exclude_pool_identities: bool = False,
     include_payload: bool = False,
     sort_order: str = "oldest",
     filters: dict | None = None,
@@ -481,6 +816,16 @@ def _gt_material_filter_page(
         raise ValueError("count_mode must be exact or deferred")
     if sort_order not in ("oldest", "newest"):
         raise ValueError("sort_order must be oldest or newest")
+    if repository.__class__.__name__ == "PostgresMaterialRepository":
+        from .training_material_picker_pg import picker_page
+
+        return picker_page(
+            repository, annotations, limit=limit, page=page, cursor=cursor,
+            query=query, labels=labels, require_ground_truth=require_ground_truth,
+            exclude_pool_identities=exclude_pool_identities,
+            sort_order=sort_order, filters=filters, count_mode=count_mode,
+            include_payload=include_payload,
+        )
     descending = sort_order == "newest"
     if page is not None and cursor:
         raise ValueError("page and cursor cannot be used together")
@@ -489,10 +834,14 @@ def _gt_material_filter_page(
     ))
     base_clauses = ["m.processing_status='processed'"]
     base_params: list[object] = []
+    material_clauses = list(base_clauses)
+    material_params = list(base_params)
     normalized_query = str(query or "").strip()
     if normalized_query:
         base_clauses.append("m.filename LIKE ? COLLATE NOCASE")
         base_params.append(f"%{normalized_query}%")
+        material_clauses.append("m.filename LIKE ? COLLATE NOCASE")
+        material_params.append(f"%{normalized_query}%")
     label_mode=str((filters or {}).get('label_mode') or 'any')
     if label_mode not in {'any','all'}: raise ValueError('invalid label_mode')
     if selected_labels and label_mode=='all':
@@ -519,6 +868,18 @@ def _gt_material_filter_page(
     extra_clauses, extra_params = _picker_filter_sql(pool_filters)
     base_clauses.extend(extra_clauses)
     base_params.extend(extra_params)
+    material_clauses.extend(extra_clauses)
+    material_params.extend(extra_params)
+    if exclude_pool_identities and repository.__class__.__name__ != "PostgresMaterialRepository":
+        # Test/independent-evaluation listings never offer a negative-pool member
+        # or a re-uploaded alias of one. Ordinary formal-GT browsing (including
+        # legal Train negative selection) keeps pool members visible.
+        from .negative_pool import open_negative_pool
+        available, restricted_clause, restricted_params = open_negative_pool(
+            repository).restricted_content_sql('m')
+        if available and restricted_clause:
+            base_clauses.append(restricted_clause)
+            base_params.extend(restricted_params)
     base_where = " WHERE " + " AND ".join(base_clauses)
     with closing(observe_connection(connect_sqlite(repository.path, timeout=30,
                     uri=bool(pool_filters.get('__usage_sql_exclusion'))))) as database:
@@ -573,10 +934,29 @@ def _gt_material_filter_page(
             # The picker only needs a bounded first page and whether another
             # page exists. Exact COUNT(*) with a history/GT filter can scan the
             # entire 200k-material pool before LIMIT ever gets a chance to run.
-            total = (_gt_filtered_count_snapshot(
-                database, repository, annotations, base_where, base_params,
-                material_revision, annotation_revision,
-            ) if count_mode == "exact" else None)
+            if count_mode == "exact":
+                if selected_labels and label_mode == "any":
+                    label_where = (
+                        " WHERE gt.annotation_state='annotated' AND gt.box_count>0 "
+                        "AND gt.label_code IN (" + ",".join("?" for _ in selected_labels) + ")"
+                    )
+                    if material_clauses:
+                        label_where += " AND " + " AND ".join(material_clauses)
+                    total = _gt_filtered_count_snapshot(
+                        database, repository, annotations, label_where,
+                        [*selected_labels, *material_params],
+                        material_revision, annotation_revision,
+                        from_sql="annotation_gt.annotation_label_references gt JOIN materials m ON m.id=gt.image_id",
+                        count_expr=("COUNT(*)" if len(selected_labels) == 1
+                                    else "COUNT(DISTINCT gt.image_id)"),
+                    )
+                else:
+                    total = _gt_filtered_count_snapshot(
+                        database, repository, annotations, base_where, base_params,
+                        material_revision, annotation_revision,
+                    )
+            else:
+                total = None
             offset = None
             if page is not None:
                 page_number = int(page)
@@ -595,11 +975,24 @@ def _gt_material_filter_page(
                 clauses.append(f"(m.created_at {op} ? OR (m.created_at = ? AND m.id {op} ?))")
                 params.extend((created_at, created_at, image_id))
             where = " WHERE " + " AND ".join(clauses)
-            sql = _deferred_material_page_sql(
-                where, descending=descending,
-                include_payload=include_payload, offset=offset is not None,
+            # Only rare single-label positives benefit from starting at the
+            # formal GT index. Keep the existing material-order plan for common
+            # labels, multi-label contracts and all other roles/count modes.
+            sparse_label = _sparse_positive_gt_label(
+                database, pool_filters, count_mode=count_mode,
+                include_payload=include_payload,
             )
-            query_params = [*params, bounded + 1]
+            if sparse_label is not None:
+                sql = _sparse_positive_gt_page_sql(
+                    clauses, descending=descending, offset=offset is not None,
+                )
+                query_params = [sparse_label, *params, bounded + 1]
+            else:
+                sql = _deferred_material_page_sql(
+                    where, descending=descending,
+                    include_payload=include_payload, offset=offset is not None,
+                )
+                query_params = [*params, bounded + 1]
             if offset is not None:
                 query_params.append(offset)
             rows = database.execute(sql, query_params).fetchall()
@@ -640,7 +1033,7 @@ def _cached_pool_training_totals(
 ) -> tuple[int, int, int]:
     """Cache full-pool GT counts by both durable repository revisions."""
     project = Path(project_path)
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     truth = annotations.training_ground_truth_summary()
     actual_revision = int(truth["revision"])
     if actual_revision != int(annotation_revision):
@@ -720,6 +1113,12 @@ def _selection_summary(
     include_pool_totals: bool = True,
 ) -> dict:
     """Aggregate selected-material facts while formal GT stays Annotation-owned."""
+    if repository.__class__.__name__ == "PostgresMaterialRepository":
+        from .training_material_picker_pg import selection_summary as _pg_selection_summary
+
+        return _pg_selection_summary(
+            repository, annotations, image_ids, include_pool_totals=include_pool_totals,
+        )
     start_material_revision = repository.current_revision()
     start_annotation_revision = annotations.current_revision()
     with closing(observe_connection(connect_sqlite(repository.path, timeout=30))) as database:
@@ -836,6 +1235,7 @@ def _bulk_filtered_ids(
             query=query,
             labels=labels,
             require_ground_truth=require_ground_truth,
+            exclude_pool_identities=str((filters or {}).get('role') or '') == 'test',
             include_payload=False,
             filters=filters,
             count_mode="deferred",
@@ -905,6 +1305,16 @@ def _cached_role_index(material_path, annotation_path, material_revision, annota
         params.extend(labels)
     extra, values = _picker_filter_sql(filters)
     clauses.extend(extra); params.extend(values)
+    if str(filters.get('role') or '') == 'test':
+        # The cached role index is a read model of the same Test contract; it
+        # must not include pool members or content aliases either.
+        from pathlib import Path as _Path
+        from .material_repository import MaterialRepository as _MaterialRepository
+        from .negative_pool import open_negative_pool as _open_negative_pool
+        available, clause, clause_values = _open_negative_pool(
+            _MaterialRepository(_Path(material_path).parent)).restricted_content_sql('m')
+        if available and clause:
+            clauses.append(clause); params.extend(clause_values)
     result = []
     with closing(observe_connection(connect_sqlite(material_path, timeout=30,
                     uri=bool(filters.get('__usage_sql_exclusion'))))) as db:
@@ -930,7 +1340,36 @@ def _cached_role_index(material_path, annotation_path, material_revision, annota
                 role = "pending_negative"
             result.append((row["id"], role))
     count("role_candidate_rows",len(result))
+    _remember_role_counts(
+        (material_path, annotation_path, material_revision, annotation_revision, contract_json, filters_json),
+        result,
+    )
     return tuple(result)
+
+
+_ROLE_ROLES = ("positive", "confirmed_negative", "pending_negative", "pending_review")
+_ROLE_INDEX_COUNTS: dict[tuple, tuple[tuple[str, int], ...]] = {}
+
+
+def _remember_role_counts(key, index):
+    """Cache the per-role totals with the index they were built from."""
+    counts = {role: 0 for role in _ROLE_ROLES}
+    for _image_id, role in index:
+        counts[role] = counts.get(role, 0) + 1
+    _ROLE_INDEX_COUNTS[key] = tuple(sorted(counts.items()))
+    while len(_ROLE_INDEX_COUNTS) > 16:
+        _ROLE_INDEX_COUNTS.pop(next(iter(_ROLE_INDEX_COUNTS)), None)
+
+
+def _role_counts(key, index):
+    """Give back cached totals; recompute only for monkeypatched/unknown indexes."""
+    stored = _ROLE_INDEX_COUNTS.get(key)
+    if stored is not None:
+        return dict(stored)
+    counts = {role: 0 for role in _ROLE_ROLES}
+    for _image_id, role in index:
+        counts[role] = counts.get(role, 0) + 1
+    return counts
 
 
 @stage("role_page")
@@ -943,7 +1382,20 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
         raise ValueError("invalid role page bounds")
     if sort_order not in {"oldest", "newest"}:
         raise ValueError("invalid sort_order")
+    if repository.__class__.__name__ == "PostgresMaterialRepository" and not defer_role_counts:
+        from .training_material_picker_pg import role_page as _pg_role_page
+
+        return _pg_role_page(
+            repository, annotations, contract, query=query, labels=labels,
+            sample_role=sample_role, page=page, limit=limit, sort_order=sort_order,
+            filters=filters, include_payload=include_payload,
+        )
     selected = {k:v for k,v in _pool_filters(repository, filters).items() if k in {"storage_source_ids","created_from","created_to","annotation_state","usage_image_ids","usage_excluded_image_ids","__usage_sql_exclusion","image_ids","negative_pool_image_ids","__negative_pool_sql","negative_pool_revision","label_mode","__role_target"}}
+    # Keep the purpose with the reduced filter set: recursive role pages and the
+    # forward role iterator rebuild their filters from this dict, and losing
+    # `role` would silently drop the Test/independent-evaluation pool exclusion.
+    if str((filters or {}).get("role") or "").strip():
+        selected["role"] = str((filters or {}).get("role")).strip()
     selected.update(query=str(query or "").strip(), labels=sorted(set(labels)))
     if image_ids is not None: selected["image_ids"] = sorted(set(image_ids))
     # Default picker navigation needs the visible page, not every candidate's
@@ -954,10 +1406,28 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
             limit=limit, page=None if cursor is not None else int(page),
             cursor=cursor or None, query=query, labels=labels,
             sort_order=sort_order, filters=selected, include_payload=include_payload,
+            exclude_pool_identities=str((filters or {}).get('role') or '') == 'test',
             count_mode=count_mode)
         rows = page_data["items"]
         truth = annotations.get_many([row["id"] for row in rows]) if include_payload else {}
-        from .training_label_tasks import training_material_role, task_negative_confirmable
+        from .training_label_tasks import (
+            task_negative_confirmable, task_negative_context,
+            training_material_role,
+        )
+        page_contract = contract
+        if rows:
+            context_key = task_negative_context(contract)
+            receipts = annotations.task_negative_receipts(
+                context_key, [row["id"] for row in rows],
+            )
+            if receipts:
+                page_contract = {
+                    **contract,
+                    "task_negative_confirmations": [
+                        *(contract.get("task_negative_confirmations") or []),
+                        *receipts,
+                    ],
+                }
         visible = []
         for row in rows:
             if not include_payload:
@@ -968,8 +1438,8 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
                 "boxes":annotation.get("boxes") or [], "annotation_scope":annotation.get("annotation_scope") or [],
                 "annotation_version":int(annotation.get("version") or 0),
                 "annotation_hash":str(annotation.get("content_digest") or "")}
-            role = training_material_role(candidate, contract)["role"]
-            if role == "pending_review" and task_negative_confirmable(candidate, contract):
+            role = training_material_role(candidate, page_contract)["role"]
+            if role == "pending_review" and task_negative_confirmable(candidate, page_contract):
                 role = "pending_negative"
             visible.append({**row, "sample_role":role})
         revisions = (page_data["material_revision"], page_data["annotation_revision"])
@@ -994,11 +1464,15 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
         target_start=(int(page)-1)*int(limit)
         matches=[]
         seen=0
-        source_page=1
+        source_cursor=None
         snapshot=(repository.current_revision(),annotations.current_revision())
         while len(matches)<=int(limit):
+            # Keep the same authoritative role classification, but advance by
+            # the last material identity. Repeated OFFSET page=N queries scan
+            # prior candidate pages again on every deeper role-filtered page.
+            count("role_deferred_cursor_chunks")
             chunk=_role_material_page(repository,annotations,contract,query=query,labels=labels,
-                page=source_page,limit=min(MAX_PAGE_SIZE,120),sort_order=sort_order,filters=selected,
+                cursor=source_cursor,limit=min(MAX_PAGE_SIZE,120),sort_order=sort_order,filters=selected,
                 defer_role_counts=True,count_mode='deferred',include_payload=True)
             if (chunk['repository_revision'],chunk['annotation_revision'])!=snapshot:
                 raise ValueError('素材或标注已更新，请重试')
@@ -1007,8 +1481,8 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
                 if seen>=target_start: matches.append(row)
                 seen+=1
                 if len(matches)>int(limit): break
-            if len(matches)>int(limit) or not chunk['has_next']: break
-            source_page+=1
+            source_cursor=chunk['next_cursor']
+            if len(matches)>int(limit) or not source_cursor: break
         return {**chunk,'items':matches[:int(limit)],'total':None,'total_pages':None,
                 'page':int(page),'page_size':int(limit),'limit':int(limit),
                 'has_next':len(matches)>int(limit),'sample_role_counts':None,'role_counts_complete':False}
@@ -1016,8 +1490,8 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
     count("role_index_requests")
     index = _cached_role_index(str(repository.path), str(annotations.path), *revisions,
         json.dumps(contract, sort_keys=True), json.dumps(selected, sort_keys=True))
-    counts = {role:0 for role in ("positive", "confirmed_negative", "pending_negative", "pending_review")}
-    for _, role in index: counts[role] = counts.get(role,0) + 1
+    counts = _role_counts((str(repository.path), str(annotations.path), *revisions,
+        json.dumps(contract, sort_keys=True), json.dumps(selected, sort_keys=True)), index)
     visible = [row for row in index if not sample_role or row[1] == sample_role]
     total = len(visible)
     if sort_order == "newest": visible.reverse()
@@ -1026,7 +1500,7 @@ def _role_material_page(repository, annotations, contract, *, image_ids=None, cu
     rows = {r["id"]:r for r in repository.get_many([r[0] for r in visible])} if include_payload else {i:{"id":i} for i,_ in visible}
     if (repository.current_revision(), annotations.current_revision()) != revisions:
         raise ValueError("素材或标注已更新，请重试")
-    negative_pool_revision = NegativePool(repository).revision()
+    negative_pool_revision = open_negative_pool(repository).revision()
     if ("negative_pool_revision" in selected
             and str(selected["negative_pool_revision"]) != negative_pool_revision):
         raise ValueError("负样本池已更新，请重试")
@@ -1134,11 +1608,11 @@ def training_material_picker_router(
         MaterialRepository opens short-lived SQLite connections per operation, so sharing the
         object is safe while avoiding schema/bootstrap/migration checks for every thumbnail.
         """
-        return MaterialRepository(Path(project_path))
+        return open_material_repository(Path(project_path))
 
     @lru_cache(maxsize=128)
     def annotation_repository_for_path(project_path: str) -> AnnotationRepository:
-        return AnnotationRepository(Path(project_path))
+        return open_annotation_repository(Path(project_path))
 
     def materials(project_id: str) -> MaterialRepository:
         get_project(project_id)
@@ -1151,7 +1625,61 @@ def training_material_picker_router(
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
-    @stage("training.role_contract")
+    def evaluation_label_scope(project_id, body, algorithm=None):
+        """The authoritative class scope of the declared evaluation models.
+
+        An independent evaluation chooses models, not labels: with several target
+        versions there is no ``base_version_id`` and no client label list to borrow
+        a schema from. The model owner is the only authority for what those weights
+        can predict, so the code set is resolved here, once, and every picker path
+        that needs a label contract (browse roles, negative-pool freeze, combined
+        selection, summary) uses it instead of a client claim.
+        """
+        from .model_metadata import frozen_weight_labels
+        raw_versions = body.get('evaluation_model_version_ids')
+        if raw_versions is None:
+            single = str(body.get('base_version_id') or '').strip()
+            model_evaluation = str(body.get('selection_purpose') or '') == 'model_evaluation'
+            raw_versions = [single] if single and model_evaluation else []
+        if not isinstance(raw_versions, list):
+            raise ValueError('evaluation model versions must be a list')
+        requested = list(dict.fromkeys(str(value).strip() for value in raw_versions
+                                       if str(value or '').strip()))
+        if not requested:
+            return []
+        if algorithm_provider is None:
+            raise HTTPException(status_code=503, detail="训练标签适配服务不可用")
+        if algorithm is None:
+            algorithm = algorithm_provider(project_id, str(body.get('algorithm_asset_id') or '')) or {}
+        versions = {str(row.get('id') or ''): row for row in algorithm.get('versions') or []}
+        codes = []
+        for version_id in requested:
+            row = versions.get(version_id)
+            if row is None:
+                raise ValueError('model evaluation target versions are missing')
+            frozen = [str(code) for code in (frozen_weight_labels(row) or [])]
+            if not frozen:
+                raise ValueError('target model has no frozen label contract')
+            codes.append(frozen)
+        if any(set(row) != set(codes[0]) for row in codes):
+            raise ValueError('target models disagree on the frozen label contract')
+        return sorted({code for row in codes for code in row})
+
+    def evaluation_scoped_body(project_id, body, algorithm=None):
+        """Bind the model-owned label scope to a picker request, or fail closed.
+
+        A client that declares a different label set than its target models is
+        refused instead of being allowed to widen or narrow the formal-negative
+        scope; the authoritative codes then replace the declared list.
+        """
+        codes = evaluation_label_scope(project_id, body, algorithm)
+        if not codes:
+            return dict(body)
+        declared = sorted({str(code) for code in (body.get('train_labels') or []) if str(code or '')})
+        if declared and declared != codes:
+            raise ValueError('训练标签范围与目标模型类别不一致，请重新选择目标模型')
+        return {**body, 'train_labels': codes}
+
     def task_contract(project_id, body, repository):
         from .training_label_tasks import resolve_training_label_contract
         if algorithm_provider is None:
@@ -1159,6 +1687,11 @@ def training_material_picker_router(
         algorithm = algorithm_provider(project_id, str(body.get("algorithm_asset_id") or ""))
         if algorithm is None:
             raise HTTPException(status_code=404, detail="训练算法不存在")
+        # An independent-evaluation request declares models, not labels; the model
+        # owner's frozen class scope replaces any client list before the contract is
+        # resolved. Negative pools are Train-only, so evaluation requests never
+        # browse or freeze a pool source.
+        body = evaluation_scoped_body(project_id, body, algorithm)
         # Role previews resolve canonical task labels only. Benchmark scope,
         # identity checks and admission remain in the explicit compatibility call.
         # A role preview needs the verified effective label schema, not a
@@ -1225,7 +1758,7 @@ def training_material_picker_router(
         repository = materials(project_id)
         annotations = annotation_repository_for_path(str(repository.project_path))
         usage_revision = TrainingMaterialUsage(repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3").read_revision()
-        return {"repository_revision":repository.current_revision(), "annotation_revision":annotations.current_revision(), "usage_revision":usage_revision, "negative_confirmation_revision":annotations.task_negative_confirmation_revision(), "negative_pool_revision":NegativePool(repository).revision()}
+        return {"repository_revision":repository.current_revision(), "annotation_revision":annotations.current_revision(), "usage_revision":usage_revision, "negative_confirmation_revision":annotations.task_negative_confirmation_revision(), "negative_pool_revision":open_negative_pool(repository).revision()}
 
     @router.post("/page")
     def scoped_picker_page(project_id: str, payload: dict):
@@ -1240,6 +1773,7 @@ def training_material_picker_router(
             result = _gt_material_filter_page(repository, annotations, limit=size, page=page_number,
                 query=str(body.get("query") or ""), labels=_normalize_labels(body.get("labels")),
                 include_payload=True, sort_order=str(body.get("sort_order") or "newest"),filters=body,
+                exclude_pool_identities=str(body.get("role") or "") == "test",
                 count_mode=str(body.get("count_mode") or "exact"))
             usage = _page_usage_facts(repository,body,result["items"])
             if usage['revision'] != usage_revision:
@@ -1250,6 +1784,7 @@ def training_material_picker_router(
                     "total":result["total"],"page":page_number,"page_size":size,
                     "has_next":result["has_next"],
                     "total_pages":(max(1,math.ceil(result["total"]/size)) if result["total"] is not None else None),
+                    "negative_pool_scope":_negative_pool_scope(body),
                     "repository_revision":result["material_revision"],"annotation_revision":result["annotation_revision"],"usage_revision":usage["revision"]}
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -1262,6 +1797,9 @@ def training_material_picker_router(
             limit = int(payload.get("page_size") or payload.get("limit") or DEFAULT_PAGE_SIZE)
             if not 1 <= limit <= MAX_PAGE_SIZE:
                 raise ValueError("page_size exceeds page limit")
+            # Browsing negative pools for an independent evaluation resolves the
+            # real target-model class scope; the client cannot supply it.
+            payload = evaluation_scoped_body(project_id, payload)
             payload, usage = _usage_filters(repository, {**payload, "browse_only":True})
             usage_revision = usage['revision']
             contract = task_contract(project_id, payload, repository)
@@ -1294,6 +1832,7 @@ def training_material_picker_router(
                     "annotation_version": int(annotation.get("version") or 0),
                     "source_content_sha256": str(row.get("content_sha256") or "")})
             result["items"] = visible
+            result["negative_pool_scope"] = _negative_pool_scope(payload)
             return result
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -1303,7 +1842,7 @@ def training_material_picker_router(
         from .training_label_tasks import (task_negative_confirmable, task_partial_scope_confirmable, task_negative_identity,
             task_negative_context, training_material_role, _ORIGINAL_SELECTED_PROJECT_IMAGES)
         repository = materials(project_id)
-        annotations = AnnotationRepository(repository.project_path)
+        annotations = open_annotation_repository(repository.project_path)
         revisions = (repository.current_revision(), annotations.current_revision())
         contract = task_contract(project_id, payload, repository)
         ids = _normalize_selection_ids([*(payload.get("train_image_ids") or []),
@@ -1386,6 +1925,7 @@ def training_material_picker_router(
             "base_version_id":str(payload.get("base_version_id") or ""),
             "test_image_ids":sorted(_normalize_selection_ids(payload.get("test_image_ids") or [])),
             "revisions": revisions, "selected":sorted(ids),
+            **({"rebind_train_reference":payload["rebind_train_reference"]} if payload.get("rebind_train_reference") else {}),
             "identities":[task_negative_identity(row, contract) for row in rows], "pending":pending}, sort_keys=True).encode()).hexdigest()
         return repository, contract, counts, pending, digest, coverage
 
@@ -1423,9 +1963,20 @@ def training_material_picker_router(
                     raise HTTPException(status_code=409, detail="素材或标注已变化，请重新检查并确认")
                 if counts["pending_review"]:
                     raise ValueError("存在失效或无效标注，不能确认为负样本")
-                receipts = AnnotationRepository(repository.project_path).confirm_task_negatives(
+                reference = payload.get('rebind_train_reference')
+                rebound = {}
+                if reference:
+                    from .training_selection_reference import freeze_selection, read_selection, selection_context
+                    before = selection_context(data_dir(), project_id, payload)
+                    source_ids = read_selection(data_dir(), reference, before, required_scope={"sample_role": ""})
+                receipts = open_annotation_repository(repository.project_path).confirm_task_negatives(
                     task_negative_context(contract), pending, actor)
-            return {"confirmed_count":len(receipts), "receipt_ids":receipts}
+                if reference:
+                    after = selection_context(data_dir(), project_id, payload)
+            if reference and before['revisions'][:4] == after['revisions'][:4]:
+                # Carry forward the exact prior IDs only through this explicit confirmation.
+                rebound = freeze_selection(data_dir(), after, source_ids)
+            return {"confirmed_count":len(receipts), "receipt_ids":receipts, **rebound}
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -1746,6 +2297,7 @@ def training_material_picker_router(
         sort_order: str = "oldest",
         storage_source_id: list[str] | None = Query(default=None),
         negative_pool_only: bool = False,
+        negative_pool_scope: str = "",
         negative_category_id: list[str] | None = Query(default=None),
         annotation_state: str = "", created_from: str = "", created_to: str = "",
         usage_state: str = "", algorithm_asset_id: str = "", history_policy: str = "new_for_algorithm", role: str = "train", history_scope: str = "",
@@ -1764,7 +2316,7 @@ def training_material_picker_router(
             str(repository.project_path)
         )
         selected_labels = tuple(label or ())
-        shared_filters = {"storage_source_ids":storage_source_id or [], "annotation_state":annotation_state, "created_from":created_from, "created_to":created_to, "negative_pool_only":negative_pool_only,"negative_category_ids":negative_category_id or [],"label_mode":label_mode}
+        shared_filters = {"storage_source_ids":storage_source_id or [], "annotation_state":annotation_state, "created_from":created_from, "created_to":created_to, "negative_pool_only":negative_pool_only,"negative_pool_scope":negative_pool_scope,"negative_category_ids":negative_category_id or [],"label_mode":label_mode}
         shared_filters = {k:v for k,v in shared_filters.items() if v}
         try:
             shared_filters, usage = _usage_filters(repository, {**shared_filters, "usage_state":usage_state,"algorithm_asset_id":algorithm_asset_id,"history_policy":history_policy,"role":role,"history_scope":history_scope,"browse_only":True})
@@ -1830,7 +2382,7 @@ def training_material_picker_router(
             "repository_revision": repository_revision,
             "annotation_revision": annotation_revision,
             "negative_confirmation_revision": annotation_repository.task_negative_confirmation_revision(),
-            "negative_pool_revision": NegativePool(repository).revision(),
+            "negative_pool_revision": open_negative_pool(repository).revision(),
             "usage_revision": usage["revision"],
         }
         if numbered:
@@ -1899,7 +2451,7 @@ def training_material_picker_router(
             "repository_revision": repository_revision,
             "annotation_revision": annotation_revision,
             "negative_confirmation_revision": annotation_repository.task_negative_confirmation_revision(),
-            "negative_pool_revision": NegativePool(repository).revision(),
+            "negative_pool_revision": open_negative_pool(repository).revision(),
         }
 
     @router.post('/selection-membership')
@@ -1911,6 +2463,626 @@ def training_material_picker_router(
             return {'items':selection_membership(data_dir(),payload.get('selection_ref'),context,payload.get('image_ids') or [])}
         except (ValueError,TypeError) as error:raise HTTPException(422,str(error)) from error
 
+    @router.get('/zip-fixed-sources')
+    def fixed_zip_sources(project_id: str, offset: int = 0, limit: int = 30):
+        from .zip_fixed_training import sources_page
+        if offset < 0 or not 1 <= limit <= 100:
+            raise HTTPException(422, 'ZIP 来源分页范围无效')
+        return sources_page(materials(project_id), offset, limit)
+
+    @router.post('/selection-derive')
+    def derive_training_material_reference(project_id: str, payload: dict):
+        from itertools import islice
+        from .training_selection_reference import derive_selection, selection_context, selection_request_scope
+
+        repository = materials(project_id)
+        annotations = annotation_repository_for_path(str(repository.project_path))
+        role = payload.get('role', 'train')
+        algorithm_id = payload.get('algorithm_asset_id')
+        try:
+            # A derived evaluation range must bind the same model-owned label scope
+            # as its parent, or the exclusion evidence would be read under another
+            # label contract.
+            payload = evaluation_scoped_body(project_id, payload)
+            if payload.get('confirm') is not True:
+                raise ValueError('确认排除范围后才可冻结派生选择')
+            if role not in ('train', 'test') or not isinstance(algorithm_id, str) or not algorithm_id:
+                raise ValueError('派生选择需要明确的训练算法与 Train/Test 角色')
+            if algorithm_provider is None:
+                raise HTTPException(503, '训练算法服务不可用')
+            if algorithm_provider(project_id, algorithm_id) is None:
+                raise HTTPException(404, '训练算法不存在')
+            root = data_dir()
+            before = selection_context(root, project_id, payload, role)
+            revision_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+                             'negative_pool_revision', 'negative_confirmation_revision')
+            expected = payload.get('expected_revisions')
+            if not isinstance(expected, dict) or [str(expected.get(key)) for key in revision_keys] != before['revisions']:
+                raise HTTPException(409, '素材证据已变化，请重新选择')
+            parent_ref = payload.get('parent_ref')
+            pool_scope = _negative_pool_scope(selection_request_scope(root, parent_ref))
+            pool_contract = task_contract(project_id, payload, repository) if pool_scope else None
+
+            def check_revision():
+                if selection_context(root, project_id, payload, role) != before:
+                    raise HTTPException(409, '素材证据已变化，请重新选择')
+
+            def prepare_members(ids):
+                # Train inherits the proven original members and all evidence
+                # revisions. Independent Test must also pass the existing
+                # explicit GT and history admission checks, including unknowns.
+                # A negative-pool parent must keep formal confirmed-negative
+                # qualification for every member in either role.
+                if role == 'train' and not pool_scope:
+                    yield from ids
+                    return
+                while batch := list(islice(ids, 2000)):
+                    if role == 'train':
+                        confirmed = _confirmed_negative_ids(repository, annotations, batch, pool_contract)
+                        if len(confirmed) != len({str(value) for value in batch}):
+                            check_revision()
+                            raise ValueError('派生范围含已失去正式负样本资格的素材，请重新冻结')
+                        yield from batch
+                        continue
+                    try:
+                        facts = _validate_explicit_selection(repository, annotations, batch, payload,
+                                                             contract=pool_contract)
+                    except ValueError:
+                        check_revision()
+                        raise
+                    if facts['eligible_count'] != len(batch):
+                        raise ValueError('派生范围含不符合独立 Test 资格的素材')
+                    yield from batch
+            receipt = derive_selection(
+                root, parent_ref, before, payload.get('excluded_image_ids'),
+                request_id=payload.get('request_id'), required_scope=payload.get('required_scope'),
+                prepare_members=prepare_members, before_publish=check_revision,
+            )
+            return {**receipt, 'parent_ref': parent_ref, 'role': role,
+                    'history_policy': before['history_policy']}
+        except (ValueError, TypeError) as error:
+            raise HTTPException(422, str(error)) from error
+
+    def fixed_zip_plan(project_id, payload):
+        from .training_selection_reference import selection_context
+        from .zip_fixed_training import digest, job_ids, preview, reference_scope
+        repository = materials(project_id)
+        before = selection_context(data_dir(), project_id, payload)
+        summary, split, proof = preview(repository, payload, task_contract(project_id, payload, repository))
+        if before != selection_context(data_dir(), project_id, payload):
+            raise HTTPException(409, '素材或 GT 修订已变化，请重新核验固定划分')
+        if not proof:
+            return summary, None, None, before
+        identity = {'zip_source_job_ids': job_ids(payload.get('zip_source_job_ids')),
+                    'zip_selection_digest': proof['source_digest']}
+        scope = reference_scope({**payload, **identity})
+        summary['preview_digest'] = digest({'context': before, 'scope': scope})
+        return summary, split, identity, before
+
+    @router.post('/zip-fixed-split-preview')
+    def fixed_zip_preview(project_id: str, payload: dict):
+        try:
+            return fixed_zip_plan(project_id, payload)[0]
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @router.post('/zip-fixed-split-freeze')
+    def fixed_zip_freeze(project_id: str, payload: dict):
+        import hashlib
+        from uuid import UUID
+        from .training_selection_reference import freeze_selection, selection_context
+        from .zip_fixed_training import ROLES, reference_scope
+        try:
+            request_id = UUID(str(payload.get('request_id') or ''))
+            if request_id.version != 4:
+                raise ValueError('固定 ZIP 确认需要 UUIDv4 请求身份')
+            summary, split, identity, before = fixed_zip_plan(project_id, payload)
+            if not split or summary['preview_digest'] != payload.get('preview_digest'):
+                raise HTTPException(409, '固定划分预览已失效，请重新核验')
+            scope = json.dumps(reference_scope({**payload, **identity}), sort_keys=True)
+            result = dict(identity)
+            for role in ROLES:
+                # Deterministic UUIDv4-formatted child IDs let a partial write be retried safely.
+                child = UUID(bytes=hashlib.sha256(request_id.bytes + role.encode()).digest()[:16], version=4)
+                receipt = freeze_selection(data_dir(), {**before, 'role': role}, getattr(split, role + '_image_ids'),
+                                           request_id=str(child), request_scope=scope)
+                result[role + '_selection_ref'] = receipt['selection_ref']
+            if before != selection_context(data_dir(), project_id, payload):
+                raise HTTPException(409, '素材或 GT 修订已变化，请重新核验固定划分')
+            return result
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @router.post('/selection-union')
+    def combine_training_selections(project_id: str, payload: dict):
+        from .training_selection_reference import freeze_selection, read_selection, selection_context
+        from itertools import chain
+        repository = materials(project_id)
+        annotations = annotation_repository_for_path(str(repository.project_path))
+        try:
+            role = str(payload.get('role') or 'train')
+            if role not in {'train', 'test'}:
+                raise ValueError('组合选择需要明确的 Train/Test 角色')
+            if role == 'test' and (_negative_pool_scope(payload)
+                                   or payload.get('negative_pool_only') is True):
+                raise ValueError('负样本池素材仅可用于训练，不能组合进测试或独立评测素材')
+            purpose = str(payload.get('selection_purpose') or '').strip()
+            if purpose and purpose != 'model_evaluation':
+                raise ValueError('unknown selection purpose')
+            model_evaluation = purpose == 'model_evaluation'
+            raw_versions = payload.get('evaluation_model_version_ids')
+            if raw_versions is None:
+                single = str(payload.get('evaluation_model_version_id') or '').strip()
+                raw_versions = [single] if single else []
+            if not isinstance(raw_versions, list):
+                raise ValueError('evaluation model versions must be a list')
+            evaluation_version_ids = [str(value).strip() for value in raw_versions
+                                      if str(value or '').strip()]
+            evaluation_version_ids = list(dict.fromkeys(evaluation_version_ids))
+            if model_evaluation:
+                if role != 'test':
+                    raise ValueError('model evaluation selection requires the test role')
+                if not evaluation_version_ids:
+                    raise ValueError('model evaluation selection requires bound model versions')
+                if not str(payload.get('algorithm_asset_id') or ''):
+                    raise ValueError('model evaluation selection requires a target algorithm')
+            algorithm = (
+                algorithm_provider(project_id, str(payload['algorithm_asset_id']))
+                if algorithm_provider is not None else None
+            )
+            if algorithm is None:
+                raise ValueError('训练算法不存在')
+            if model_evaluation:
+                # The model owner is the authority for the class contract and for the
+                # version identities; a client-supplied label list never decides it.
+                from .model_metadata import frozen_weight_labels
+                target = algorithm_provider(project_id, str(payload['algorithm_asset_id'])) \
+                    if algorithm_provider is not None else None
+                if target is None:
+                    raise ValueError('model evaluation target algorithm is missing')
+                versions_by_id = {str(row.get('id') or ''): row
+                                  for row in (target or {}).get('versions') or []}
+                missing = [value for value in evaluation_version_ids if value not in versions_by_id]
+                if missing:
+                    raise ValueError('model evaluation target versions are missing')
+                label_sets = []
+                for version_id in evaluation_version_ids:
+                    codes = [str(code) for code in
+                             (frozen_weight_labels(versions_by_id[version_id]) or [])]
+                    if not codes:
+                        raise ValueError('target model has no frozen label contract')
+                    label_sets.append(tuple(codes))
+                if any(set(codes) != set(label_sets[0]) for codes in label_sets):
+                    raise ValueError('target models disagree on the frozen label contract')
+                payload['selection_purpose'] = 'model_evaluation'
+                payload['evaluation_model_version_ids'] = list(evaluation_version_ids)
+                # The cohort-level label contract is a code *set*: two target models
+                # may legitimately order the same classes differently, so the shared
+                # negative-material scope must not inherit one model's class order.
+                # The same server-owned rule binds the source freezes, so a combined
+                # selection can read them back.
+                payload = evaluation_scoped_body(project_id, payload, target)
+                from .model_identity import model_identity
+                identities = []
+                # Each evaluated model binds its *own* ordered class mapping; sharing
+                # label_sets[0] would describe the whole cohort with one model's
+                # output order and reject legitimately comparable versions.
+                for version_id, codes in zip(evaluation_version_ids, label_sets):
+                    row = versions_by_id[version_id]
+                    try:
+                        identities.append(model_identity(row, codes))
+                    except ValueError as error:
+                        raise ValueError('model evaluation target identity is incomplete: ' + str(error)) from error
+                payload['evaluation_model_identities'] = sorted(identities, key=lambda row: row['version_id'])
+            before = selection_context(data_dir(), project_id, payload, role)
+            if 'expected_revisions' in payload:
+                revision_keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+                                 'negative_pool_revision', 'negative_confirmation_revision')
+                expected = payload['expected_revisions']
+                if not isinstance(expected, dict) or [str(expected.get(key)) for key in revision_keys] != before['revisions']:
+                    raise HTTPException(409, '素材证据已变化，请重新选择')
+            source_refs = payload.get('source_refs')
+            if source_refs is not None:
+                # Bounded multi-source combination: one independently frozen
+                # reference per declared source, merged and deduplicated by the
+                # same immutable selection owner.
+                from .training_selection_reference import selection_request_scope, replay_selection_request
+                if not isinstance(source_refs, list) or not 1 <= len(source_refs) <= 3:
+                    raise ValueError('多来源组合需要 1 到 3 个冻结引用')
+                legacy_fields = ('positive_ref', 'negative_ref', 'positive_ids',
+                                 'negative_ids', 'positive_extra_ids')
+                if any(payload.get(field) for field in legacy_fields):
+                    raise ValueError('多来源组合不能与旧版单引用字段混用')
+                labels = list(payload.get('train_labels') or [])
+                # A committed union may lose its response, and its source
+                # ranges may expire before the client retries. The immutable
+                # request manifest is the replay authority; verify the stored
+                # identity first so a retry returns the same receipt.
+                replay = replay_selection_request(data_dir(), payload.get('request_id'))
+                if replay is not None:
+                    requested_entries = sorted([
+                        {'kind': str(item.get('kind') or ''),
+                         'selection_ref': str(item.get('selection_ref') or ''),
+                         'image_ids': sorted(_normalize_selection_ids(item.get('image_ids') or []))}
+                        for item in source_refs if isinstance(item, dict)
+                    ], key=lambda row: (row['kind'], row['selection_ref']))
+                    stored = replay['request_scope']
+                    stored_entries = sorted([
+                        {'kind': str(row.get('kind') or ''),
+                         'selection_ref': str(row.get('selection_ref') or ''),
+                         'image_ids': sorted(str(value) for value in (row.get('image_ids') or []))}
+                        for row in (stored.get('source_refs') or []) if isinstance(row, dict)
+                    ], key=lambda row: (row['kind'], row['selection_ref']))
+                    expected_sample_role = ('confirmed_negative_union'
+                                            if any(row['kind'] != 'ordinary' for row in requested_entries)
+                                            else '')
+                    expected_test_ids = (sorted(_normalize_selection_ids(payload.get('test_image_ids') or []))
+                                         if role == 'train' and not payload.get('test_selection_ref') else [])
+                    expected_train_ids = (sorted(_normalize_selection_ids(payload.get('train_image_ids') or []))
+                                          if role == 'test' and not payload.get('train_selection_ref') else [])
+                    same_scope = (
+                        stored.get('kind') == f'{role}_multi_union'
+                        and stored.get('role') == role
+                        and stored.get('sample_role') == expected_sample_role
+                        and stored_entries == requested_entries
+                        and str(stored.get('test_selection_ref') or '') == str(payload.get('test_selection_ref') or '')
+                        and str(stored.get('train_selection_ref') or '') == str(payload.get('train_selection_ref') or '')
+                        and str(stored.get('selection_purpose') or '') == str(payload.get('selection_purpose') or '')
+                        and sorted(str(value) for value in (stored.get('evaluation_model_version_ids') or []))
+                        == sorted(evaluation_version_ids)
+                        and sorted((stored.get('evaluation_model_identities') or []),
+                                   key=lambda row: str(row.get('version_id') or ''))
+                        == sorted((payload.get('evaluation_model_identities') or []),
+                                  key=lambda row: str(row.get('version_id') or ''))
+                        and (bool(payload.get('test_selection_ref'))
+                             or sorted(stored.get('test_image_ids') or []) == expected_test_ids)
+                        and (bool(payload.get('train_selection_ref'))
+                             or sorted(stored.get('train_image_ids') or []) == expected_train_ids)
+                    )
+                    if replay['context'] != before or not same_scope:
+                        raise ValueError('素材选择请求已绑定其他范围或证据已变化')
+                    sources = stored.get('source_refs') or []
+                    by_kind = {str(row.get('kind') or ''): row for row in sources if isinstance(row, dict)}
+                    ordered_sources = [by_kind[str(item.get('kind') or '')] for item in source_refs
+                                       if str(item.get('kind') or '') in by_kind]
+                    requested = sum(int(row.get('requested') or row.get('count') or 0)
+                                    for row in sources if isinstance(row, dict))
+                    return {'selection_ref': replay['selection_ref'], 'count': replay['count'],
+                            'sources': ordered_sources, 'requested_count': requested,
+                            'deduplicated_count': requested - replay['count']}
+                resolved, members, seen = [], [], set()
+                explicit_by_kind: dict[str, list[str]] = {}
+                explicit_total = 0
+                for item in source_refs:
+                    if not isinstance(item, dict):
+                        raise ValueError('多来源引用格式无效')
+                    kind = str(item.get('kind') or '')
+                    ref = str(item.get('selection_ref') or '')
+                    explicit_ids = _normalize_selection_ids(item.get('image_ids') or [])
+                    if kind not in {'ordinary', 'project', 'algorithm'} or (not ref and not explicit_ids):
+                        raise ValueError('多来源引用需要明确的普通/项目池/算法池来源')
+                    if kind in seen:
+                        raise ValueError('同一来源只能冻结一次')
+                    seen.add(kind)
+                    explicit_total += len(explicit_ids)
+                    if explicit_total > 2000:
+                        raise ValueError('多来源显式补选合计最多 2,000 张')
+                    ref_ids = []
+                    if ref:
+                        scope = selection_request_scope(data_dir(), ref)
+                        if kind == 'ordinary':
+                            if scope.get('negative_pool_only') or scope.get('sample_role'):
+                                raise ValueError('普通素材引用与声明的来源不一致')
+                            ref_ids = read_selection(data_dir(), ref, before, required_scope={'sample_role': ''})
+                        else:
+                            if not scope.get('negative_pool_only'):
+                                raise ValueError('负样本池引用与声明的来源不一致')
+                            declared = str(scope.get('negative_pool_scope') or '')
+                            if declared and declared != kind:
+                                raise ValueError('负样本池引用来源与本次组合不一致')
+                            if not declared and kind != 'algorithm':
+                                raise ValueError('旧版负样本引用仅可按算法负样本池来源使用')
+                            if not labels:
+                                raise ValueError('负样本池来源组合需要明确的训练标签范围')
+                            required = {'negative_pool_only': True, 'sample_role': 'confirmed_negative'}
+                            if kind == 'project':
+                                required['negative_pool_scope'] = 'project'
+                            ref_ids = read_selection(data_dir(), ref, before, required_scope=required)
+                            contract = task_contract(project_id, payload, repository)
+                            for offset in range(0, len(ref_ids), 2000):
+                                batch = ref_ids[offset:offset + 2000]
+                                confirmed = _confirmed_negative_ids(repository, annotations, batch, contract)
+                                if len(confirmed) != len(batch):
+                                    raise ValueError('负样本池引用含不具备正式负样本资格的素材，请重新冻结')
+                    if explicit_ids:
+                        if kind != 'ordinary':
+                            if not labels:
+                                raise ValueError('负样本池补充素材需要明确的训练标签范围')
+                            found = _pool_member_ids(repository, explicit_ids,
+                                                     algorithm_id=payload['algorithm_asset_id'], scope=kind)
+                            missing = [image_id for image_id in explicit_ids if image_id not in found]
+                            if missing:
+                                raise ValueError('负样本池补充素材不属于声明来源，请重新选择')
+                            contract = task_contract(project_id, payload, repository)
+                            confirmed = _confirmed_negative_ids(repository, annotations, explicit_ids, contract)
+                            if len(confirmed) != len(set(explicit_ids)):
+                                raise ValueError('负样本池补充素材必须具备正式负样本资格')
+                        explicit_by_kind.setdefault(kind, []).extend(explicit_ids)
+                    source_ids = list(dict.fromkeys([*ref_ids, *explicit_ids]))
+                    resolved.append({'kind': kind, 'selection_ref': ref,
+                                     'count': len(source_ids), 'explicit_count': len(explicit_ids),
+                                     'image_ids': sorted(explicit_ids),
+                                     'requested': len(ref_ids) + len(explicit_ids)})
+                    members.extend(source_ids)
+                members = list(dict.fromkeys(members))
+                if not members:
+                    raise ValueError('组合来源没有可选素材')
+                explicit_all = list(dict.fromkeys(chain.from_iterable(explicit_by_kind.values())))
+                if explicit_all:
+                    validate = {key: value for key, value in payload.items()
+                                if key not in {'negative_pool_only', 'negative_pool_scope',
+                                               'negative_category_ids'}}
+                    validate['role'] = role
+                    for offset in range(0, len(explicit_all), 2000):
+                        batch = explicit_all[offset:offset + 2000]
+                        facts = _validate_explicit_selection(repository, annotations, batch, validate)
+                        if facts['eligible_count'] != len(batch):
+                            raise ValueError('多来源显式补选含当前策略不可用或不符合独立 Test 资格的素材')
+                if labels:
+                    task_contract(project_id, payload, repository)
+                test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
+                test_ref = str(payload.get('test_selection_ref') or '')
+                train_ids = _normalize_selection_ids(payload.get('train_image_ids') or [])
+                train_ref = str(payload.get('train_selection_ref') or '')
+                if role == 'train':
+                    if test_ids and test_ref:
+                        raise ValueError('独立 Test 范围不能同时使用冻结引用与显式 ID')
+                    if test_ref:
+                        test_ids = read_selection(data_dir(), test_ref,
+                                                   selection_context(data_dir(), project_id, payload, 'test'))
+                    if set(test_ids).intersection(members):
+                        raise ValueError('独立 Test 与训练素材不能重叠')
+                else:
+                    if test_ids or test_ref:
+                        raise ValueError('独立 Test 组合不需要额外的 Test 范围')
+                    if train_ref:
+                        train_ids = read_selection(data_dir(), train_ref,
+                                                   selection_context(data_dir(), project_id, payload, 'train'))
+                    if not train_ids and not train_ref and not model_evaluation:
+                        raise ValueError('独立 Test 组合需要 Train 范围用于真实成员冲突校验')
+                    if set(train_ids).intersection(members):
+                        raise ValueError('独立 Test 与训练素材不能重叠')
+                multi_scope = json.dumps({
+                    'kind': f'{role}_multi_union', 'role': role,
+                    'source_refs': sorted(resolved, key=lambda row: row['kind']),
+                    'sample_role': 'confirmed_negative_union' if any(row['kind'] != 'ordinary' for row in resolved) else '',
+                    'test_image_ids': sorted(test_ids) if role == 'train' else [],
+                    'test_selection_ref': test_ref if role == 'train' else '',
+                    'train_selection_ref': train_ref if role == 'test' else '',
+                    'train_image_ids': sorted(train_ids) if role == 'test' and not train_ref else [],
+                    **({'selection_purpose': 'model_evaluation',
+                        'evaluation_model_version_ids': list(evaluation_version_ids),
+                        'evaluation_model_identities': payload.get('evaluation_model_identities') or []}
+                       if model_evaluation else {}),
+                }, sort_keys=True)
+                receipt = freeze_selection(data_dir(), before, members,
+                                           request_id=payload.get('request_id'), request_scope=multi_scope)
+                if selection_context(data_dir(), project_id, payload, role) != before:
+                    raise ValueError('素材证据已变化，请重新选择')
+                requested = sum(row['requested'] for row in resolved)
+                return {**receipt, 'sources': resolved, 'requested_count': requested,
+                        'deduplicated_count': requested - receipt['count']}
+            positive = _normalize_selection_ids(payload.get('positive_ids') or [])
+            positive_extra = _normalize_selection_ids(payload.get('positive_extra_ids') or [])
+            negatives = _normalize_selection_ids(payload.get('negative_ids') or [])
+            reference = str(payload.get('positive_ref') or '')
+            negative_ref = str(payload.get('negative_ref') or '')
+            pool_scope = _negative_pool_scope(payload) or 'algorithm'
+            has_negatives = bool(negative_ref or negatives)
+            if has_negatives and not (payload.get('train_labels') or []):
+                # A negative source is only meaningful inside a concrete label
+                # contract. Without it the formal-negative check cannot run, and
+                # a later labelled task could otherwise consume the reference.
+                raise ValueError('负样本组合需要明确的训练标签范围，请先选择训练标签')
+            from .training_selection_reference import replay_selection_request
+            replay = replay_selection_request(data_dir(), payload.get('request_id'))
+            if replay is not None:
+                stored = replay['request_scope']
+                expected_test_ids = (sorted(_normalize_selection_ids(payload.get('test_image_ids') or []))
+                                     if role == 'train' and not payload.get('test_selection_ref') else [])
+                expected_train_ids = (sorted(_normalize_selection_ids(payload.get('train_image_ids') or []))
+                                      if role == 'test' and not payload.get('train_selection_ref') else [])
+                same_scope = (
+                    stored.get('kind') == f'{role}_union'
+                    and stored.get('positive_ref') == reference
+                    and list(stored.get('positive_ids') or []) == ([] if reference else sorted(positive))
+                    and list(stored.get('positive_extra_ids') or []) == sorted(positive_extra)
+                    and stored.get('negative_ref') == negative_ref
+                    and list(stored.get('negative_ids') or []) == ([] if negative_ref else sorted(negatives))
+                    and stored.get('sample_role') == ('confirmed_negative_union' if has_negatives else '')
+                    and stored.get('negative_pool_scope') == (pool_scope if (negative_ref or negatives) else '')
+                    and str(stored.get('test_selection_ref') or '') == str(payload.get('test_selection_ref') or '')
+                    and str(stored.get('train_selection_ref') or '') == str(payload.get('train_selection_ref') or '')
+                    and (bool(payload.get('test_selection_ref'))
+                         or sorted(stored.get('test_image_ids') or []) == expected_test_ids)
+                    and (bool(payload.get('train_selection_ref'))
+                         or sorted(stored.get('train_image_ids') or []) == expected_train_ids)
+                )
+                if replay['context'] != before or not same_scope:
+                    raise ValueError('素材选择请求已绑定其他范围或证据已变化')
+                receipt = {'selection_ref': replay['selection_ref'], 'count': replay['count']}
+                if reference and positive_extra:
+                    # The legacy API publishes a second deterministic positive
+                    # receipt. Recover both receipts, not just the combined one.
+                    positive_scope = json.dumps({
+                        'kind': 'positive_union', 'positive_ref': reference,
+                        'positive_extra_ids': sorted(positive_extra), 'test_image_ids': [],
+                    }, sort_keys=True)
+                    seed = uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"{payload.get('request_id')}:positive:{positive_scope}",
+                    )
+                    positive_request_id = str(uuid.UUID(bytes=seed.bytes, version=4))
+                    positive_reference = 'trainselection_' + uuid.UUID(positive_request_id).hex
+                    positive_ids = read_selection(data_dir(), positive_reference, before)
+                    receipt['positive_selection_ref'] = positive_reference
+                    receipt['positive_count'] = len(positive_ids)
+                return receipt
+            if (reference and positive) or (negative_ref and negatives) or len(positive_extra) > 2000 or max(len(positive), len(negatives), len(positive_extra)) > 2000:
+                raise ValueError('显式选择超出限额，或与同组冻结引用混用')
+            if reference:
+                positive = read_selection(data_dir(), reference, before, required_scope={"sample_role": ""})
+                if positive_extra:
+                    if len(repository.get_many(positive_extra)) != len(positive_extra):
+                        raise ValueError('补充正样本已变化，请重新选择')
+                    positive = list(dict.fromkeys([*positive, *positive_extra]))
+            elif positive_extra:
+                raise ValueError('补充正样本必须与已有冻结正样本引用一起使用')
+            if negative_ref:
+                # Bind the reference to the declared source symmetrically. Legacy
+                # references without a recorded scope predate the project source
+                # and therefore remain usable only as the algorithm pool.
+                from .training_selection_reference import selection_request_scope
+                ref_source = str(selection_request_scope(data_dir(), negative_ref).get('negative_pool_scope') or '')
+                if ref_source and ref_source != pool_scope:
+                    raise ValueError('负样本引用来源与本次选择不一致，请重新选择')
+                if not ref_source and pool_scope != 'algorithm':
+                    raise ValueError('旧版负样本引用仅可按算法负样本池来源使用')
+                negative_scope = {'negative_pool_only':True, 'sample_role':'confirmed_negative'}
+                if pool_scope == 'project':
+                    negative_scope['negative_pool_scope'] = 'project'
+                negatives = read_selection(data_dir(), negative_ref, before, required_scope=negative_scope)
+                # A reference created before the formal-negative gate (or after
+                # its members changed) must not smuggle an unconfirmed negative.
+                contract = task_contract(project_id, payload, repository)
+                confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
+                unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
+                if unconfirmed:
+                    raise ValueError('负样本引用含不具备正式负样本资格的素材，请重新冻结')
+            elif negatives:
+                # Explicit negatives must belong to the declared pool source (the
+                # current algorithm's own pool by default, or the shared project
+                # pool). The same shared predicate is used by the filtered picker
+                # pages. The second legal proof is an existing task negative
+                # receipt bound to this algorithm's label context; nothing is
+                # borrowed from other algorithms.
+                found = _pool_member_ids(
+                    repository, negatives,
+                    algorithm_id=payload['algorithm_asset_id'], scope=pool_scope,
+                )
+                missing = [image_id for image_id in negatives if image_id not in found]
+                if missing:
+                    receipt_ids = _algorithm_negative_receipt_image_ids(
+                        data_dir(), repository, algorithm, payload, missing,
+                    )
+                    missing = [image_id for image_id in missing if image_id not in receipt_ids]
+                if missing:
+                    raise ValueError(
+                        '选中的负样本不属于项目公共池或目标算法负样本池，也没有该算法上下文的'
+                        '负样本确认回执，请重新选择或先完成负样本审核'
+                    )
+                contract = task_contract(project_id, payload, repository)
+                confirmed = _confirmed_negative_ids(repository, annotations, negatives, contract)
+                unconfirmed = [image_id for image_id in negatives if image_id not in confirmed]
+                if unconfirmed:
+                    raise ValueError('负样本必须有正式负样本资格；未标注、待审核或待确认素材不能作为正式负样本')
+            if positive and not reference:
+                if len(repository.get_many(positive)) != len(positive):
+                    raise ValueError('正样本已变化，请重新选择')
+            if positive_extra and set(positive_extra).intersection(negatives):
+                raise ValueError('补充正样本不能与负样本重叠')
+            test_ids = _normalize_selection_ids(payload.get('test_image_ids') or [])
+            test_ref = str(payload.get('test_selection_ref') or '')
+            train_ids = _normalize_selection_ids(payload.get('train_image_ids') or [])
+            train_ref = str(payload.get('train_selection_ref') or '')
+            members = list(dict.fromkeys(chain(positive, negatives)))
+            if role == 'train':
+                if test_ids and test_ref:
+                    raise ValueError('独立 Test 范围不能同时使用冻结引用与显式 ID')
+                if test_ref:
+                    test_ids = read_selection(data_dir(), test_ref,
+                                               selection_context(data_dir(), project_id, payload, 'test'))
+                if set(test_ids).intersection(members):
+                    raise ValueError('独立 Test 与训练素材不能重叠')
+                # Members that were never frozen (explicit positives, explicit
+                # negatives and positive_extra extensions) get the same history,
+                # reservation and revision gate the frozen page used.
+                explicit = list(dict.fromkeys([
+                    *(positive_extra if reference else positive),
+                    *(negatives if not negative_ref else []),
+                ]))
+                validate = {key: value for key, value in payload.items()
+                            if key not in {'negative_pool_only', 'negative_pool_scope',
+                                           'negative_category_ids'}}
+                validate['role'] = 'train'
+                for offset in range(0, len(explicit), 2000):
+                    facts = _validate_explicit_selection(
+                        repository, annotations, explicit[offset:offset + 2000], validate)
+                    if facts['eligible_count'] != len(explicit[offset:offset + 2000]):
+                        raise ValueError('组合范围含当前策略不可使用的素材，请重新选择')
+            else:
+                if test_ids or test_ref:
+                    raise ValueError('独立 Test 组合不需要额外的 Test 范围')
+                if train_ref:
+                    # The frozen Train reference is the authoritative scope; a
+                    # training payload also carrying train_image_ids is the same
+                    # selection in explicit form.
+                    train_ids = read_selection(data_dir(), train_ref,
+                                               selection_context(data_dir(), project_id, payload, 'train'))
+                if not train_ids and not train_ref:
+                    raise ValueError('独立 Test 组合需要 Train 范围用于真实成员冲突校验')
+                if set(train_ids).intersection(members):
+                    raise ValueError('独立 Test 与训练素材不能重叠')
+                # Every combined Test member must pass the existing independent
+                # Test GT and history admission checks; isolation is verified per
+                # material instead of rejecting the whole combination.
+                contract = task_contract(project_id, payload, repository)
+                validate = {key: value for key, value in payload.items()
+                            if key not in {'negative_pool_only', 'negative_pool_scope',
+                                           'negative_category_ids', 'negative_ids', 'negative_ref'}}
+                validate['role'] = 'test'
+                for offset in range(0, len(members), 2000):
+                    batch = members[offset:offset + 2000]
+                    facts = _validate_explicit_selection(repository, annotations, batch, validate,
+                                                         contract=contract if _negative_pool_scope(payload) else None)
+                    if facts['eligible_count'] != len(batch):
+                        raise ValueError('组合范围含不符合独立 Test 资格的素材，请重新选择')
+            scope = json.dumps({
+                'kind': f'{role}_union', 'role': role, 'positive_ref': reference,
+                'sample_role':'confirmed_negative_union' if has_negatives else '',
+                'negative_pool_scope':pool_scope if (negative_ref or negatives) else '',
+                'positive_ids':[] if reference else sorted(positive),
+                'positive_extra_ids':sorted(positive_extra) if reference else [],
+                'negative_ref':negative_ref,'negative_ids':[] if negative_ref else sorted(negatives),
+                'test_image_ids':sorted(test_ids) if role == 'train' else [],
+                'test_selection_ref':test_ref if role == 'train' else '',
+                'train_selection_ref':train_ref if role == 'test' else '',
+                'train_image_ids':sorted(train_ids) if role == 'test' and not train_ref else [],
+            }, sort_keys=True)
+            receipt = freeze_selection(data_dir(), before, members,
+                                       request_id=payload.get('request_id'), request_scope=scope)
+            if reference and positive_extra:
+                positive_scope = json.dumps({
+                    'kind': 'positive_union', 'positive_ref': reference,
+                    'positive_extra_ids': sorted(positive_extra), 'test_image_ids': [],
+                }, sort_keys=True)
+                seed = uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"{payload.get('request_id')}:positive:{positive_scope}",
+                )
+                positive_request_id = str(uuid.UUID(bytes=seed.bytes, version=4))
+                positive_receipt = freeze_selection(
+                    data_dir(), before, dict.fromkeys(positive),
+                    request_id=positive_request_id, request_scope=positive_scope,
+                )
+                receipt['positive_selection_ref'] = positive_receipt['selection_ref']
+                receipt['positive_count'] = positive_receipt['count']
+            if selection_context(data_dir(), project_id, payload, role) != before:
+                raise ValueError('素材证据已变化，请重新选择')
+            return receipt
+        except (ValueError, TypeError) as error:
+            raise HTTPException(422, str(error)) from error
+
     @router.post('/selection-reference')
     def freeze_training_material_reference(project_id: str, payload: dict):
         from .training_selection_reference import freeze_selection,selection_context
@@ -1920,8 +3092,27 @@ def training_material_picker_router(
         role=str(body.get('role') or 'train')
         try:
             if not str(body.get('algorithm_asset_id') or ''):raise ValueError('请选择目标算法')
+            # The evaluation cohort's label scope comes from the target models, not
+            # from a client list, and the same scope must be bound into the frozen
+            # context so a later combined selection reads this source back exactly.
+            body = evaluation_scoped_body(project_id, body)
+            pool_scope=_negative_pool_scope(body)
+            if pool_scope and role == 'test':
+                raise ValueError('负样本池素材仅可用于训练，不能冻结为测试或独立评测素材')
+            if pool_scope:
+                # A pool source can only freeze formal confirmed negatives. The
+                # requested label scope still comes from the normal task contract,
+                # so pending review, unconfirmed and target-bearing rows never
+                # enter the frozen negative set.
+                requested_role=str(body.get('sample_role') or '')
+                if requested_role and requested_role != 'confirmed_negative':
+                    raise ValueError('负样本池来源只能冻结已确认负样本')
+                body['negative_pool_only']=True
+                body['negative_pool_scope']=pool_scope
+                body['sample_role']='confirmed_negative'
             before=selection_context(data_dir(),project_id,body,role)
             filters,_=_usage_filters(repository,{**body,'browse_only':False})
+            filters=_pool_filters(repository,filters)
             labels=_normalize_labels(body.get('labels'))
             query=str(body.get('query') or '').strip()
             selected_role=str(body.get('sample_role') or '')
@@ -1935,8 +3126,13 @@ def training_material_picker_router(
                         sort_order=str(body.get('sort_order') or 'newest'),filters=filters)
                     return
                 while True:
-                    result=_gt_material_filter_page(repository,annotations,limit=1000,cursor=cursor or None,
+                    # Wider server-side pages amortize the per-page connection,
+                    # ATTACH and revision-check cost of a filtered freeze. A 20k
+                    # selection drops from 20 pages to 4 without changing the
+                    # filtered row order or the frozen identity set.
+                    result=_gt_material_filter_page(repository,annotations,limit=5000,cursor=cursor or None,
                         query=query,labels=labels,sort_order=str(body.get('sort_order') or 'newest'),
+                        require_ground_truth=role=='test',exclude_pool_identities=role=='test',
                         filters=filters,count_mode='deferred')
                     yield from result['items']
                     cursor=result['next_cursor']
@@ -1957,7 +3153,8 @@ def training_material_picker_router(
         body = payload if isinstance(payload, dict) else {}
         try:
             if body.get("all_available"):
-                body = {k:v for k,v in body.items() if k in {"algorithm_asset_id","role","all_available","train_labels","base_version_id","model","framework","image_ids","history_policy","label_mode","prefer_reference_over"}}
+                body = {k:v for k,v in body.items() if k in {"algorithm_asset_id","role","all_available","train_labels","base_version_id","model","framework","image_ids","history_policy","label_mode","prefer_reference_over","evaluation_model_version_ids","selection_purpose"}}
+            body = evaluation_scoped_body(project_id, body)
             body, usage = _usage_filters(repository, {**body, "browse_only":False})
             labels = _normalize_labels(body.get("labels"))
             query = "" if bool(body.get("all_available")) else str(body.get("query") or "").strip()
@@ -1979,7 +3176,7 @@ def training_material_picker_router(
             # already participate in picker page revisions; never accept an
             # ID set assembled while either one changes.
             negative_confirmation_revision = annotations.task_negative_confirmation_revision()
-            negative_pool_revision = NegativePool(repository).revision()
+            negative_pool_revision = open_negative_pool(repository).revision()
             if body.get("sample_role"):
                 contract = task_contract(project_id, body, repository)
                 # The old exact role index decoded every candidate GT even
@@ -1995,7 +3192,7 @@ def training_material_picker_router(
                 if TrainingMaterialUsage(repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3").read_revision() != usage['revision']:
                     raise ValueError("训练历史已更新，请重试批量选择")
                 if (annotations.task_negative_confirmation_revision() != negative_confirmation_revision
-                        or NegativePool(repository).revision() != negative_pool_revision):
+                        or open_negative_pool(repository).revision() != negative_pool_revision):
                     raise ValueError("负样本池或确认记录已更新，请重新解析批量选择")
                 return {"items": selected_ids, "total": len(selected_ids),
                         "repository_revision": repository.current_revision(),
@@ -2015,7 +3212,7 @@ def training_material_picker_router(
             if TrainingMaterialUsage(repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3").read_revision() != usage['revision']:
                 raise ValueError("训练历史已更新，请重试批量选择")
             if (annotations.task_negative_confirmation_revision() != negative_confirmation_revision
-                    or NegativePool(repository).revision() != negative_pool_revision):
+                    or open_negative_pool(repository).revision() != negative_pool_revision):
                 raise ValueError("负样本池或确认记录已更新，请重新解析批量选择")
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -2032,24 +3229,44 @@ def training_material_picker_router(
 
     @router.post("/selection-summary")
     def training_material_selection_summary(project_id: str, payload: dict):
+        repository = materials(project_id)
         try:
-            reference = str(payload.get('train_selection_ref') or '').strip()
+            if 'validate_selection' in payload and type(payload['validate_selection']) is not bool:
+                raise ValueError('validate_selection must be boolean')
+            # Reading a frozen evaluation reference back must bind the same
+            # model-owned label scope it was frozen with.
+            payload = evaluation_scoped_body(project_id, payload)
+            train_reference = str(payload.get('train_selection_ref') or '').strip()
+            test_reference = str(payload.get('test_selection_ref') or '').strip()
+            if test_reference and (train_reference or payload.get('role') != 'test'):
+                raise ValueError('独立 Test 冻结引用必须单独核验')
+            reference = train_reference or test_reference
             if reference:
                 if payload.get('image_ids'):
                     raise ValueError('不能混用冻结选择引用与显式素材ID')
                 from .training_selection_reference import read_selection,selection_context
-                image_ids=read_selection(data_dir(),reference,selection_context(data_dir(),project_id,payload,'train'))
+                role = 'test' if test_reference else 'train'
+                image_ids=read_selection(data_dir(),reference,selection_context(data_dir(),project_id,payload,role))
             else:
                 image_ids = _normalize_selection_ids(payload.get("image_ids"))
+                if payload.get('validate_selection') and len(image_ids) > 2000:
+                    raise ValueError('selection validation supports at most 2000 explicit images')
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        repository = materials(project_id)
         annotations = annotation_repository_for_path(str(repository.project_path))
         try:
             summary = _selection_summary(
                 repository, annotations, image_ids,
                 include_pool_totals=payload.get("summary_only") is not True,
             )
+            if payload.get('validate_selection'):
+                if reference:
+                    summary['selection_validation'] = {'reference_validated':True, 'requested_count':len(image_ids)}
+                else:
+                    summary_contract = (task_contract(project_id, payload, repository)
+                                        if _negative_pool_scope(payload) else None)
+                    summary['selection_validation'] = _validate_explicit_selection(
+                        repository, annotations, image_ids, payload, contract=summary_contract)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         # Previewing an empty selection is not a training submission. In

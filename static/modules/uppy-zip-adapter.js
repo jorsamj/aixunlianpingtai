@@ -23,7 +23,7 @@ export async function loadLocalUppy(target) {
   return {...uppy, zhCN: locale.default};
 }
 
-export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy = loadLocalUppy, loadTimeoutMs = 30000, onFallback = () => {}, notify = () => {}}) {
+export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy = loadLocalUppy, loadTimeoutMs = 30000, onFallback = () => {}, notify = () => {}, onViewChange}) {
   let uppy = null, destroyed = false, unsubscribe = () => {}, hostObserver = null;
   const records = new Map(), byFile = new Map(), listeners = [];
   const current = () => !destroyed && target?.isConnected !== false && !target?.closest?.('.modal')?.classList?.contains('hidden') && String(runtime.getProjectId()) === String(projectId);
@@ -41,6 +41,32 @@ export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy 
     records.clear(); byFile.clear();
     // Official destroy emits cancel-all. Our owner delegates are already removed.
     uppy?.destroy();
+  };
+  // The Vue upload panel reads Uppy/Core and adapter facts; it does not own transfer state.
+  function publishView() {
+    if (!onViewChange || !uppy || !current()) return;
+    onViewChange(uppy.getFiles().map(file => {
+      const record = records.get(file.id), progress = file.progress;
+      const phase = file.error ? 'failed' : record?.complete ? 'handed-off'
+        : record?.processing ? 'processing' : record?.pauseInFlight ? 'pausing'
+        : file.isPaused ? 'paused' : record?.running ? (record.uploadId ? 'uploading' : 'waiting')
+        : 'ready';
+      return {id: file.id, uploadId: record?.uploadId || '', name: file.name, size: file.size,
+        phase, error: file.error || '', progress: progress?.bytesTotal > 0 && Number.isFinite(progress.bytesUploaded)
+          ? Math.max(0, Math.min(100, Math.round(100 * progress.bytesUploaded / progress.bytesTotal))) : null};
+    }));
+  }
+  const controls = {
+    add: files => uppy.addFiles(Array.from(files, file => ({name: file.name, type: file.type, data: file}))),
+    upload: () => uppy.upload(),
+    remove: id => uppy.removeFile(id),
+    togglePause: id => {
+      const record = records.get(id), file = uppy.getFile(id);
+      if (!record || !file || record.pauseInFlight) return;
+      if (file.isPaused) resume(record);
+      else pause(record);
+    },
+    retry: id => uppy.retryUpload(id),
   };
   function fail(record, error) {
     if (!current() || record.complete || !uppy.getFile(record.id)) return;
@@ -75,6 +101,7 @@ export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy 
     record.desiredPaused = true;
     if (!record.uploadId || !record.running || record.pauseInFlight) return;
     record.pauseInFlight = true;
+    publishView();
     operation(record, () => runtime.pauseUpload(record.uploadId));
   }
   function observe(event) {
@@ -121,6 +148,7 @@ export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy 
         settle(record);
         break;
     }
+    publishView();
   }
   function upload(ids) {
     if (!current()) return Promise.resolve();
@@ -161,15 +189,18 @@ export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy 
     const {Uppy, Dashboard, zhCN} = await withRequestDeadline(()=>loadUppy(target),{timeoutMs:loadTimeoutMs,label:'ZIP上传界面加载'});
     if (!current()) { destroy(); return {uppy: null, destroy}; }
     const locale = {...zhCN, strings: {...zhCN?.strings,
-      complete: '上传已交付；后台导入请查看任务中心',
-      uploadComplete: '上传已交付；后台导入请查看任务中心',
-      xFilesUploaded: {0: '%{smart_count}个文件已上传，后台导入请查看任务中心'},
+      complete: '文件已上传，后台导入进度见任务列表',
+      uploadComplete: '文件已上传，后台导入进度见任务列表',
+      xFilesUploaded: {0: '%{smart_count} 个文件已上传，后台导入进度见任务列表'},
     }};
     uppy = new Uppy({autoProceed: false, allowMultipleUploadBatches: true, restrictions: {allowedFileTypes: ['.zip']}, locale});
     uppy.setState({capabilities: {...uppy.getState().capabilities, resumableUploads: true, individualCancellation: false, uploadProgress: true}});
     target.querySelector?.('.loading')?.remove();
-    uppy.use(Dashboard, {inline: true, target, width: '100%', height: 390, proudlyDisplayPoweredByUppy: false, hideCancelButton: true, showRemoveButtonAfterComplete: false,
-      note: 'ZIP上传完成后仍需后台校验、标签确认与导入。取消任务请使用原任务中心；关闭此窗口后上传继续。', locale});
+    if (onViewChange) {
+      listen('state-update', publishView);
+      listen('restriction-failed', (_, error) => notify(error?.message || '无法添加此 ZIP 文件'));
+    } else uppy.use(Dashboard, {inline: true, target, width: '100%', height: 250, proudlyDisplayPoweredByUppy: false, hideCancelButton: true, showRemoveButtonAfterComplete: false,
+      note: '上传后请在导入任务中查看校验结果和待确认标签。', locale});
     uppy.addUploader(upload);
     unsubscribe = runtime.subscribeTransfers(observe);
     listen('upload-pause', (file, isPaused) => { const record = records.get(file.id); if (record) (isPaused ? pause : resume)(record); });
@@ -185,7 +216,8 @@ export async function mountUppyZipAdapter({target, runtime, projectId, loadUppy 
       }
       settle(record); records.delete(file.id); byFile.delete(record.file);
     });
-    return {uppy, destroy};
+    publishView();
+    return {uppy, destroy, controls};
   } catch (error) {
     const shouldFallback = current();
     destroy();

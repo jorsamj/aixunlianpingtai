@@ -38,6 +38,10 @@ def test_paginated_material_api_and_unified_content_endpoint(client, seeded_proj
     assert content.status_code == 200
     assert content.content[:2] == b"\xff\xd8"
     assert len(row["content_sha256"]) == 64
+    matching = client.get(row["url"], params={"expected_sha256": row["content_sha256"]})
+    assert matching.status_code == 200 and matching.content == content.content
+    stale = client.get(row["url"], params={"expected_sha256": "0" * 64})
+    assert stale.status_code == 409
 
 
 def test_remote_material_content_is_backend_proxied_without_browser_redirect(
@@ -130,3 +134,10 @@ def test_material_states_are_shared_by_page_and_id_selection(client,seeded_proje
         assert page.status_code==ids.status_code==200
         assert (image['id'] in [r['id'] for r in page.json()['items']]) is expected
         assert (image['id'] in ids.json()['items']) is expected
+
+def test_material_ids_refuse_an_unbounded_limit(client, seeded_project):
+    project_id, _ = seeded_project
+    endpoint = f"/api/v61/projects/{project_id}/materials/ids"
+    assert client.get(endpoint, params={"limit": 50001}).status_code == 422
+    assert client.get(endpoint, params={"limit": 0}).status_code == 422
+    assert client.get(endpoint, params={"limit": 50000}).status_code == 200

@@ -1,10 +1,89 @@
 import {test, expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync, writeFileSync} from 'node:fs';
+import {basename, dirname, join, relative} from 'node:path';
+import {tmpdir} from 'node:os';
 
 async function ready(page) {
   await page.addInitScript(() => localStorage.setItem('cl_v427_advanced', '1'));
   await page.goto('/');
   await expect.poll(() => page.evaluate(() => Boolean(window.state?.uiReady || (typeof state !== 'undefined' && state.uiReady)))).toBe(true);
 }
+
+test('mother-model scan submits the real bounded task and restores its receipt after reload', async ({page, request}) => {
+  await ready(page);
+  await page.evaluate(() => setPage('训练资源'));
+  await page.getByRole('tab', {name:'母模型管理', exact:true}).click();
+  await page.getByRole('button', {name:'本机母模型扫描', exact:true}).click();
+  const modal = page.locator('#resourceMotherScan');
+  const receipt = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/v63/base-models/discovered/scan');
+  await modal.getByRole('button', {name:'扫描授权目录', exact:true}).click();
+  const accepted = await receipt;
+  expect(accepted.status()).toBe(202);
+  const {task_id: taskId, scan_roots: roots} = await accepted.json();
+  expect(roots).toHaveLength(1);
+  expect(roots[0]).toMatch(/[\\/]models$/);
+  const data = dirname(roots[0]);
+  expect(basename(data)).toMatch(/^xjalgo-browser-/);
+  expect(relative(tmpdir(), data)).toBe(basename(data));
+  mkdirSync(roots[0], {recursive:true});
+  writeFileSync(join(roots[0], 'browser-candidate.pt'), Buffer.alloc(2048, 1));
+  const runWorker = () => execFileSync('python', ['-c', `
+import sys
+from pathlib import Path
+from platform_core.resource_discovery.tasks import ResourceDiscoveryHandler
+from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+data = Path(sys.argv[1])
+root = data / 'task_runtime'
+scheduler = Scheduler(TaskRepository(root / 'tasks.sqlite3'), ArtifactStore(root / 'artifacts'), 'browser-scan-fixture',
+                      {TaskKind.RESOURCE_DISCOVERY: ResourceDiscoveryHandler(data)}, {'resource.discovery'})
+assert scheduler.run_once()
+`, data], {timeout:20_000});
+  runWorker();
+  await modal.getByRole('button', {name:'刷新扫描结果'}).click();
+  await expect(modal.getByText('待处理模型', {exact:true})).toBeVisible();
+  await modal.getByRole('checkbox', {name:/browser-candidate.pt/}).check();
+  await expect(modal.getByRole('button', {name:'登记所选模型'})).toBeDisabled();
+  await modal.getByRole('checkbox', {name:'确认所选权重属于通用母模型'}).check();
+  const registrationReceipt = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === `/api/v63/base-models/discovered/scans/${taskId}/register`);
+  await modal.getByRole('button', {name:'登记所选模型'}).click();
+  const submitted = await registrationReceipt;
+  expect(submitted.status()).toBe(202);
+  runWorker();
+  await modal.getByRole('button', {name:'刷新登记结果'}).click();
+  await expect(modal.getByText(/登记成功 1，失败 0/)).toBeVisible();
+  await expect(modal.getByRole('status')).toContainText('中心 Worker');
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => typeof window.openResourceMotherScan)).toBe('function');
+  await page.evaluate(() => setPage('训练资源'));
+  await page.getByRole('tab', {name:'母模型管理', exact:true}).click();
+  const restored = page.waitForResponse(response => new URL(response.url()).pathname === `/api/resource-discovery/tasks/${taskId}`);
+  await page.getByRole('button', {name:'本机母模型扫描', exact:true}).click();
+  expect((await restored).ok()).toBe(true);
+  await expect(modal.getByRole('status')).toContainText('中心 Worker');
+  await expect(modal.getByText(/登记成功 1，失败 0/)).toBeVisible();
+  const projectResponse = await request.post('/api/projects', {data:{name:'mother-model-scan-browser',labels:[]}});
+  expect(projectResponse.ok()).toBe(true);
+  const {id: projectId} = await projectResponse.json();
+  await page.goto(`/app/#/projects/${projectId}/nodes/environments`);
+  const native = page.getByRole('region', {name:'本机母模型扫描'});
+  await expect(native.getByRole('status')).toContainText('中心 Worker · 扫描完成');
+  await expect(native.getByText(/登记成功 1，失败 0/)).toBeVisible();
+  await expect(native.getByText(/有 0 个未登记候选/)).toBeVisible();
+  await native.getByRole('button', {name:'已登记待校验', exact:true}).click();
+  await expect(native.getByText('browser-candidate.pt', {exact:true})).toBeVisible();
+  await native.getByRole('button', {name:'选择本页'}).click();
+  const verifyReceipt = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/v63/base-models/pending-assets/verify');
+  await native.getByRole('button', {name:'安全校验所选模型'}).click();
+  expect((await verifyReceipt).status()).toBe(202);
+  runWorker();
+  await native.getByRole('button', {name:'刷新校验结果'}).click();
+  await expect(native.getByText(/校验成功 0，失败 1/)).toBeVisible();
+  await expect(native.getByText(/PT_ARCHIVE_UNSUPPORTED/).first()).toBeVisible();
+});
 
 test('four advanced menus retain existing owners, sections, forms and refresh state', async ({page}, info) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -44,6 +123,14 @@ test('four advanced menus retain existing owners, sections, forms and refresh st
   await expect(page.locator('[data-model-prompt-panel]')).toBeVisible();
   await page.locator('[data-model-prompt-panel]').getByRole('button',{name:'新增模板',exact:true}).click();
   await expect(page.locator('#modal')).toBeVisible();
+  if(process.env.MC_UX_SAMPLE_EVIDENCE){
+    const original=page.viewportSize();
+    for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+      await page.setViewportSize({width,height});
+      await page.screenshot({path:`${process.env.MC_UX_SAMPLE_EVIDENCE}/legacy-prompt-template-dialog-${width}x${height}.png`,animations:'disabled'});
+    }
+    if(original)await page.setViewportSize(original);
+  }
   await page.evaluate(()=>closeModal());
   await group.getByRole('button',{name:/存储管理/}).click();
   await expect(page.locator('.storage61-table').first()).toBeVisible();
@@ -133,6 +220,12 @@ test('advanced tabs use scoped underline styling across four groups and narrow s
     const label=await last.textContent();
     await page.reload();
     await expect(tabs.locator('[aria-selected="true"]')).toHaveText(label);
+    if(process.env.MC_UX_SAMPLE_EVIDENCE && owner==='模型配置'){
+      for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+        await page.setViewportSize({width,height});
+        await page.screenshot({path:`${process.env.MC_UX_SAMPLE_EVIDENCE}/legacy-model-configuration-${width}x${height}.png`,animations:'disabled'});
+      }
+    }
   }
 });
 
@@ -224,10 +317,81 @@ test('quality refresh cancellation cannot repaint the next canonical page',async
   });
   await started;
   await page.evaluate(()=>window.setPage('算法列表'));
-  await expect(page.locator('#title')).toContainText('算法列表');
+  await expect(page.locator('#title')).toContainText('算法库');
   await expect(page.locator('#view .quality411-tabs')).toHaveCount(0);
   releaseResponse();
   await expect(page.locator('#view .quality411-tabs')).toHaveCount(0);
   await expect(page.locator('#view')).not.toContainText('retired quality request');
 });
 
+test('13C-03 provider page is fetched on first entry, reused, and retains manual-only API reads',async({page})=>{
+  let providerReads=0;
+  await page.route('**/api/v63/external-algorithm-platform/provider/**',route=>{
+    providerReads++;
+    return route.fulfill({json:{ok:true,response:{code:200,data:[]}}});
+  });
+  await ready(page);
+  const moduleCount=()=>page.evaluate(()=>performance.getEntriesByType('resource')
+    .filter(entry=>new URL(entry.name).pathname.endsWith('/static/modules/changlian-data-browser.js')).length);
+  expect(await moduleCount()).toBe(0);
+  await page.evaluate(()=>{void window.setPage('畅联云数据')});
+  await expect(page.locator('[data-changlian-data-browser="1"]')).toBeVisible();
+  expect(await moduleCount()).toBe(1);
+  expect(providerReads).toBe(0);
+  await page.evaluate(()=>{void window.setPage('算法列表')});
+  await expect(page.locator('#title')).toContainText('算法库');
+  await page.evaluate(()=>{void window.setPage('畅联云数据')});
+  await expect(page.locator('[data-changlian-data-browser="1"]')).toBeVisible();
+  expect(await moduleCount()).toBe(1);
+  expect(providerReads).toBe(0);
+  await page.locator('[data-cldb-refresh]').click();
+  await expect(page.locator('[data-cldb-refresh]')).toBeEnabled();
+  expect(providerReads).toBe(2);
+});
+
+test('13C-03 retired lazy provider import cannot render into training page',async({page})=>{
+  let markStarted,release;
+  const started=new Promise(resolve=>{markStarted=resolve});
+  const held=new Promise(resolve=>{release=resolve});
+  await page.route('**/static/modules/changlian-data-browser.js*',async route=>{
+    markStarted();
+    await held;
+    await route.continue();
+  });
+  await ready(page);
+  await page.evaluate(()=>{void window.setPage('畅联云数据')});
+  await started;
+  await page.evaluate(()=>{void window.setPage('训练任务')});
+  await expect(page.locator('.train428-page')).toBeVisible();
+  const responded=page.waitForResponse(res=>res.url().includes('/static/modules/changlian-data-browser.js'));
+  release();
+  await responded;
+  await page.evaluate(async()=>{
+    await import('/static/modules/changlian-data-browser.js?v=63002&load_attempt=1');
+    await Promise.resolve();
+  });
+  await expect(page.locator('.train428-page')).toBeVisible();
+  await expect(page.locator('[data-changlian-data-browser]')).toHaveCount(0);
+  await page.evaluate(()=>{void window.setPage('畅联云数据')});
+  await expect(page.locator('[data-changlian-data-browser="1"]')).toBeVisible();
+});
+
+test('13C-03 failed provider module import can recover with a different request URL',async({page})=>{
+  let moduleRequests=0,providerReads=0;
+  await page.route('**/api/v63/external-algorithm-platform/provider/**',route=>{
+    providerReads++;
+    return route.fulfill({json:{ok:true,response:{code:200,data:[]}}});
+  });
+  await page.route('**/static/modules/changlian-data-browser.js*',async route=>{
+    moduleRequests++;
+    if(moduleRequests===1)return route.abort('failed');
+    return route.continue();
+  });
+  await ready(page);
+  await page.evaluate(()=>{void window.setPage('畅联云数据')});
+  await expect(page.locator('[data-cldb-lazy-error]')).toBeVisible();
+  await page.locator('[data-cldb-lazy-retry]').click();
+  await expect(page.locator('[data-changlian-data-browser="1"]')).toBeVisible();
+  expect(moduleRequests).toBe(2);
+  expect(providerReads).toBe(0);
+});

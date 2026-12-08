@@ -7,6 +7,9 @@ on:
       - refactor/frontend-runtime-stabilization
     paths:
       - app.py
+      - platform_core/runtime_catalog_*.py
+      - platform_core/ai_configuration_*.py
+      - platform_core/ai_annotation_*.py
       - platform_core/labels.py
       - platform_core/annotation_candidates.py
       - platform_core/annotation_task_service.py
@@ -56,6 +59,9 @@ on:
   pull_request:
     paths:
       - app.py
+      - platform_core/runtime_catalog_*.py
+      - platform_core/ai_configuration_*.py
+      - platform_core/ai_annotation_*.py
       - platform_core/labels.py
       - platform_core/annotation_candidates.py
       - platform_core/annotation_task_service.py
@@ -229,6 +235,6 @@ jobs:
         shell: bash
         run: |
           python -m platform_core.build_identity --check-version-file VERSION.txt
-          grep -Fq "for item in active_label_options(project_label_items(project))" app.py
+          grep -Fq "for item in active_label_options(self.dependencies.project_label_items(project))" platform_core/ai_annotation_service.py
           grep -Fq "test_canonical_annotation_catalog_excludes_all_inactive_label_shapes" tests/api/test_annotation_task_runtime.py
           git diff --check

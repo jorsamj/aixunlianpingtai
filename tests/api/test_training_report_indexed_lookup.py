@@ -22,8 +22,11 @@ def test_report_reads_only_indexed_owner_and_preserves_frozen_identity(monkeypat
     from tests.api.test_training_metric_credibility_report import _setup_report
 
     platform = _setup_report(monkeypatch, tmp_path)
-    catalog = tmp_path / "project" / "algorithms.sqlite3"
-    catalog.touch()
+    # An empty database file is "not initialized"; the report must still take
+    # the indexed owner path, so seed a real catalog identity first.
+    AlgorithmSqlStore(tmp_path / "project" / "algorithms.json").create_algorithm(
+        {"id": "a", "name": "A"}
+    )
     monkeypatch.setattr(AlgorithmSqlStore, "training_version_refs", lambda self, task: [("a", "va")])
     reads = []
 
@@ -45,7 +48,9 @@ def test_report_rejects_ambiguous_indexed_job_owners(monkeypatch, tmp_path):
     from tests.api.test_training_metric_credibility_report import _setup_report
 
     platform = _setup_report(monkeypatch, tmp_path)
-    (tmp_path / "project" / "algorithms.sqlite3").touch()
+    AlgorithmSqlStore(tmp_path / "project" / "algorithms.json").create_algorithm(
+        {"id": "a", "name": "A"}
+    )
     monkeypatch.setattr(AlgorithmSqlStore, "training_version_refs", lambda self, task: [("a", "va"), ("b", "vb")])
     monkeypatch.setattr(
         platform, "list_algorithms_internal",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -162,6 +163,63 @@ class FakeControlClient:
         self.confirm_calls = []
         self.begin_calls = 0
         self.finish_calls = []
+        self.terminal_status = ""
+        self.terminal_generation = 3
+        self.identity_sha256 = None
+        self.recovered = []
+        self.status_checks = 0
+        self.settle_finish = True
+
+    def execution_status(self, task_id):
+        """The real central settlement projection (single-slot, no Hold)."""
+        self.status_checks += 1
+        return {
+            "task_id": str(task_id),
+            "node_id": self.node_id,
+            "status": self.terminal_status or "RUNNING",
+            "execution_attempt": int(self.terminal_generation),
+            "execution_slots": 1,
+            "assignment_state": None,
+            "assignment_generation": None,
+            "hold_state": None,
+            "hold_execution_attempt": None,
+            "hold_assignment_generation": None,
+            "hold_gpu_uuid": None,
+            "proof_type": None,
+            "proof_sha256": None,
+            "process_identity_sha256": self.identity_sha256,
+        }
+
+    def recover_execution(
+        self,
+        task_id,
+        *,
+        assignment_generation,
+        execution_generation,
+        gpu_uuid,
+        process_identity,
+    ):
+        self.recovered.append({
+            "task_id": str(task_id),
+            "assignment_generation": int(assignment_generation),
+            "execution_generation": int(execution_generation),
+            "gpu_uuid": str(gpu_uuid),
+            "process_identity": dict(process_identity),
+        })
+        self.identity_sha256 = hashlib.sha256(json.dumps(
+            dict(process_identity),
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        self.terminal_status = "FAILED"
+        self.terminal_generation = int(execution_generation)
+        return {
+            "task_id": str(task_id),
+            "state": "SETTLED",
+            "execution_attempt": int(execution_generation),
+            "terminal_status": "FAILED",
+            "process_identity_sha256": self.identity_sha256,
+            "proof_sha256": "",
+        }
 
     def heartbeat(self, _lease, **kwargs):
         self.heartbeat_calls += 1
@@ -363,7 +421,19 @@ class FakeControlClient:
             "error": error,
             "accepted": accepted,
         })
-        return {"task": {"status": status}}
+        self.terminal_status = status
+        self.terminal_generation = lease.generation
+        if not self.settle_finish:
+            # The ACK claims the terminal state but the control plane did not
+            # actually settle this execution.
+            self.terminal_status = ""
+        return {
+            "task": {
+                "task_id": lease.task_id,
+                "status": status,
+                "attempt": lease.generation,
+            },
+        }
 
 
 def _sha(path: Path) -> str:
@@ -565,8 +635,18 @@ parser.add_argument("--resource-context", required=True)
 parser.add_argument("--resource-resolution", required=True)
 args, _unknown = parser.parse_known_args()
 
+# Mirror the production Worker: report the cache the frozen plan actually
+# resolved (False / "ram" / "disk"). Hard-coding False made the fake trainer
+# diverge from the resolved contract whenever the resolver picked a real cache
+# mode, so the platform correctly fenced the execution for a resource mismatch.
+_cache_text = str(getattr(args, "cache", "")).strip().lower()
+actual_cache = False if _cache_text in ("", "false", "0", "none") else _cache_text
+
 runtime_root = Path(__file__).resolve().parent
 runtime_root.joinpath("started.marker").write_text("started", encoding="utf-8")
+# Per-job marker: a shared marker lets a second concurrent task in the same
+# staged runtime pass its "worker started" wait on the first task's marker.
+runtime_root.joinpath("started.marker." + args.job_id).write_text("started", encoding="utf-8")
 runtime_root.joinpath("worker-args.json").write_text(
     json.dumps({{
         "project_dir": args.project_dir,
@@ -606,11 +686,11 @@ job.update({{
     "runtime_resources": {{
         "runtime_batch": int(args.batch),
         "runtime_workers": int(args.workers),
-        "runtime_cache": False,
+        "runtime_cache": actual_cache,
         "actual_device": args.assigned_device,
         "actual_batch": int(args.batch),
         "actual_workers": int(args.workers),
-        "actual_cache": False,
+        "actual_cache": actual_cache,
         "actual_precision": args.precision,
     }},
 }})
@@ -1005,16 +1085,17 @@ def test_training_object_model_is_downloaded_before_worker(tmp_path):
 def test_training_cancellation_kills_worker_and_never_publishes_success(tmp_path):
     current, downloads = training_lease(tmp_path)
     transfer = FakeTransferSession(downloads)
-    client = FakeControlClient(
-        transfer,
-        cancel_at_heartbeat=7,
-    )
+    client = FakeControlClient(transfer)
     runner, runtime_root, _workdirs = build_runner(
         tmp_path,
         client,
         transfer,
         sleep_seconds=10,
     )
+    # Cancel only after the worker has actually started. Wall-clock heartbeat
+    # counts can expire before Windows has spawned Python, which made this test
+    # assert a marker for a worker that was never started.
+    client.cancel_when = lambda: (runtime_root / "started.marker").is_file()
 
     started = time.monotonic()
     outcome = runner.run(current)
@@ -1161,11 +1242,33 @@ def test_training_runner_restart_reaps_persisted_exact_process_before_accepting_
             transfer_timeout=10,
         )
 
-        assert runner.ready is True
-        assert runner.recovery_error == ""
-        assert workdirs.list_process_identities() == []
-        launched.process.wait(timeout=5)
-        assert (recovered / "input").exists() == checkpoint
+        if os.name == "nt":
+            # No Windows Job Object stop proof exists after restart. A known
+            # PID is not evidence that detached descendants can be reaped.
+            assert runner.ready is False
+            assert "Job Object" in runner.recovery_error
+            assert len(workdirs.list_process_identities()) == 1
+            assert launched.process.poll() is None
+            assert (recovered / "input/pixels").read_bytes() == b"temporary"
+        else:
+            assert runner.ready is True
+            assert runner.recovery_error == ""
+            assert workdirs.list_process_identities() == []
+            # The local stop is not a settlement: the exact original execution
+            # was settled centrally through the shared recovery contract.
+            assert client.recovered == [{
+                "task_id": current.task_id,
+                "assignment_generation": 0,
+                "execution_generation": current.generation,
+                "gpu_uuid": "",
+                "process_identity": {
+                    "pid": int(launched.identity.pid),
+                    "create_time": float(launched.identity.create_time),
+                    "command_hash": str(launched.identity.command_hash),
+                },
+            }]
+            launched.process.wait(timeout=5)
+            assert (recovered / "input").exists() == checkpoint
         if checkpoint:
             assert (recovered / "project/last.pt").read_bytes() == b"last-checkpoint"
     finally:
@@ -1513,3 +1616,177 @@ def test_committed_agent_cleanup_preserves_unarchived_checkpoints_but_releases_i
         assert receipt["scope"] == "agent_input_only"
         assert receipt["blockers"] == ["UNARCHIVED_CHECKPOINT"]
         assert receipt["retained_checkpoint_refs"]
+
+def test_training_runner_restart_fences_unverified_pre_spawn_intent(tmp_path):
+    current, downloads = training_lease(tmp_path)
+    workdirs = AgentExecutionWorkdir(tmp_path / "agent-state")
+    workdirs.prepare(current)
+    marker = workdirs.begin_process_launch(current)
+    transfer = FakeTransferSession(downloads)
+    client = FakeControlClient(transfer)
+    runtime_root = tmp_path / "runtime-unknown-launch"
+    write_fake_train_worker(runtime_root)
+
+    runner = AgentTrainingRunner(
+        client, workdirs,
+        runtime_root=runtime_root,
+        ultralytics_python=sys.executable,
+        transfer_session=transfer,
+        heartbeat_interval=1.0,
+    )
+    assert runner.ready is False
+    assert "launch outcome is unverified" in runner.recovery_error
+    with pytest.raises(RemoteExecutionFenced, match="launch outcome is unverified"):
+        runner.run(current)
+    assert marker.is_file()
+    assert client.finish_calls == []
+
+def test_training_runner_blocks_unknown_conversion_launch_in_shared_state(tmp_path):
+    current, downloads = training_lease(tmp_path)
+    foreign = RemoteExecutionLease(
+        task_id="foreign-conversion", kind="MODEL_CONVERSION",
+        project_id=current.project_id, generation=1,
+        lease_token=current.lease_token, lease_expires_at=current.lease_expires_at,
+        worker_id=current.worker_id, payload={}, assignment={}, transport={},
+    )
+    workdirs = AgentExecutionWorkdir(tmp_path / "shared-agent-state")
+    workdirs.prepare(foreign)
+    marker = workdirs.begin_process_launch(foreign)
+    transfer = FakeTransferSession(downloads)
+    client = FakeControlClient(transfer)
+    runner = AgentTrainingRunner(
+        client, workdirs, runtime_root=tmp_path,
+        ultralytics_python=sys.executable, transfer_session=transfer,
+        heartbeat_interval=1.0,
+    )
+    assert runner.ready is False
+    assert "MODEL_CONVERSION" in runner.recovery_error
+    with pytest.raises(RemoteExecutionFenced, match="launch outcome is unverified"):
+        runner.run(current)
+    assert marker.is_file()
+    assert not client.finish_calls
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows persistent Agent stop-proof gate")
+def test_windows_training_restart_never_erases_persisted_pid_without_job_object(tmp_path):
+    current, _downloads = training_lease(tmp_path)
+    workdirs = AgentExecutionWorkdir(tmp_path / "agent-state")
+    workspace = workdirs.prepare(current)
+    identity = ProcessIdentity(pid=2_147_483_647, create_time=12345.5, command_hash="a" * 64)
+    record = workdirs.persist_process_identity(current, identity)
+
+    runner = AgentTrainingRunner(object(), workdirs, runtime_root=tmp_path)
+    assert runner.ready is False
+    assert "Job Object" in runner.recovery_error
+    assert current.task_id in runner.recovery_error
+    assert record.is_file()
+    assert workdirs.list_process_identities()[0]["generation"] == current.generation
+    with pytest.raises(ValueError, match="unverified process identity"):
+        workdirs.cleanup(current)
+    assert workspace.is_dir()
+
+
+def test_resource_resolver_subprocess_only_sees_assigned_gpu_uuid(tmp_path, monkeypatch):
+    runner = object.__new__(AgentTrainingRunner)
+    runner.ultralytics_python = sys.executable
+    runner.runtime_root = tmp_path
+    runner.transfer_timeout = 10
+    captured = {}
+
+    def fake_run(command, *, env, **_kwargs):
+        captured.update(env)
+        output = Path(command[command.index("--output") + 1])
+        output.write_text(json.dumps({
+            "resolved_batch": 2, "resolved_workers": 0,
+            "resource_strategy": "auto",
+        }), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    runner._resolve_resource_contract_subprocess(
+        {"resource_strategy": "auto"}, {"gpu_uuid": "GPU-ASSIGNED"},
+        "/tmp/model.pt", tmp_path / "resource-resolution.json",
+    )
+    assert captured["CUDA_VISIBLE_DEVICES"] == "GPU-ASSIGNED"
+
+
+def test_training_success_path_uses_the_unified_central_settlement(tmp_path):
+    """The normal success path must verify the settlement, not trust the ACK."""
+    current, downloads = training_lease(tmp_path)
+    transfer = FakeTransferSession(downloads)
+    client = FakeControlClient(transfer)
+    runner, _, workdirs = build_runner(tmp_path, client, transfer)
+
+    outcome = runner.run(current)
+
+    assert outcome.status == "SUCCEEDED"
+    assert client.finish_calls[-1]["status"] == "SUCCEEDED"
+    assert client.status_checks >= 1
+    assert client.terminal_status == "SUCCEEDED"
+    # Settled: the local identity and trusted-stop witness are both released.
+    assert workdirs.read_process_identity(current) is None
+    assert workdirs.read_stop_evidence(current.task_id, current.generation) is None
+
+
+def test_training_unsettled_terminal_ack_keeps_recovery_evidence(tmp_path):
+    """An accepted finish is not a settlement: never report a false success."""
+    current, downloads = training_lease(tmp_path)
+    transfer = FakeTransferSession(downloads)
+    client = FakeControlClient(transfer)
+    client.settle_finish = False
+    runner, _, workdirs = build_runner(tmp_path, client, transfer)
+
+    with pytest.raises(RemoteExecutionFenced, match="did not confirm the training"):
+        runner.run(current)
+
+    assert client.finish_calls[-1]["status"] == "SUCCEEDED"
+    assert workdirs.read_process_identity(current) is not None
+    evidence = workdirs.read_stop_evidence(current.task_id, current.generation)
+    assert evidence is not None
+    assert evidence["process_identity"]["pid"] == int(
+        workdirs.read_process_identity(current)["pid"]
+    )
+
+
+def test_training_graceful_shutdown_never_cleans_when_evidence_write_fails(
+    tmp_path, monkeypatch,
+):
+    from platform_core.task_runtime.process_control import ProcessIdentity
+
+    current, downloads = training_lease(tmp_path)
+    transfer = FakeTransferSession(downloads)
+    client = FakeControlClient(transfer)
+    runner, _, workdirs = build_runner(tmp_path, client, transfer)
+    workdirs.prepare(current)
+    identity = ProcessIdentity(pid=2_147_483_647, create_time=12345.5, command_hash="a" * 64)
+    workdirs.persist_process_identity(current, identity)
+    runner._set_active_process(current, identity)
+    monkeypatch.setattr(runner.controller, "terminate_tree", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "_persist_stop_evidence", lambda *a, **k: False)
+
+    runner._terminate_active(graceful=True)
+
+    assert "could not be persisted" in runner._shutdown_error
+    assert workdirs.read_process_identity(current) is not None
+    assert client.terminal_status != "FAILED"
+    assert client.finish_calls == []
+
+
+@pytest.mark.parametrize("hazard", ["boundary", "intent"])
+def test_training_unknown_launch_cannot_publish_terminal_state(tmp_path, hazard):
+    lease, downloads = training_lease(tmp_path)
+    client = FakeControlClient()
+    runner, _runtime_root, workdirs = build_runner(tmp_path, client, FakeTransferSession(downloads))
+    workdirs.prepare(lease)
+    if hazard == "boundary":
+        runner._launch_boundary_entered = True
+    else:
+        workdirs.begin_process_launch(lease)
+    from platform_core.training_resource_policy import resource_shortage
+    shortage = resource_shortage("RESOURCE_HOST_MEMORY_INSUFFICIENT", "host RAM busy",
+                                 required=8 * 1024**3, total=32 * 1024**3, available=2 * 1024**3)
+    assert runner._requeue_resource_shortage(lease, shortage) is None
+    assert runner._execution_record(lease) is None
+    assert runner._finish_best_effort(lease, "FAILED", error="unknown launch") is None
+    assert client.finish_calls == []
+    if hazard == "intent":
+        assert workdirs.read_process_launch_intent(lease) is not None

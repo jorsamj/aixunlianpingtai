@@ -38,8 +38,13 @@ import sys
 from contextlib import redirect_stdout
 with redirect_stdout(sys.stderr):
  from ultralytics import YOLO
- model_dir=m.project_path/'models'; model_dir.mkdir(exist_ok=True)
+ model_dir=app.DATA_DIR/'models'; model_dir.mkdir(exist_ok=True)
  YOLO('yolo11n.yaml').save(str(model_dir/'yolo11n.pt'))
+from platform_core import mother_model_assets
+model_path=model_dir/'yolo11n.pt'
+model_sha=__import__('hashlib').sha256(model_path.read_bytes()).hexdigest()
+asset=mother_model_assets.initial_asset(app.DATA_DIR,model_path,model_sha,source='upload')
+mother_model_assets.put_asset(app.DATA_DIR,{'asset_id':asset['asset_id'],'name':model_path.name,'path':str(model_path.resolve()),'size_bytes':model_path.stat().st_size,'sha256':model_sha,'validation_status':'VERIFIED','trainable':True,'public_mother_eligible':True,'algorithm_scope':None,'public_mother_code':'','public_mother_detail':''})
 first=m.get(ids[0]); copy={k:v for k,v in first.items() if not k.startswith('annotation_')}; copy.update(id='duplicate-copy',filename='duplicate-copy.png'); m.upsert(copy); ids.append(copy['id'])
 m.patch({i:{'processing_status':'processed'} for i in ids})
 a=AnnotationRepository(m.project_path)
@@ -55,7 +60,7 @@ from platform_core.remote_material_lifecycle import RemoteExecutionStagingLifecy
 def no_provider(project_id,reference):
  raise AssertionError('request-only cleanup must not access storage')
 assert RemoteExecutionStagingLifecycle(r,artifacts,no_provider).cleanup_task(r.get(task))['status']=='NO_OBJECTS'
-print(json.dumps({'ids':ids,'sha':first['content_sha256'],'oldTask':task,'history':payload}))
+print(json.dumps({'ids':ids,'sha':first['content_sha256'],'oldTask':task,'history':payload,'modelValue':f"asset:{asset['asset_id']}"}))
 `));
   return {project,algorithmId:algorithm.algorithm.id,...result};
 }
@@ -67,7 +72,7 @@ async function openDraft(page,f) {
   await page.addInitScript(()=>{window.MC_TRAIN_ADMISSION_MODE='synchronous'});
   await page.route('**/api/v53/bootstrap/snapshot**',async route=>{const url=new URL(route.request().url());url.searchParams.set('preferred_project_id',f.project.id);await route.fallback({url:url.toString()})});
   // Only resource discovery is substituted; compatibility, GT, content and admission stay real.
-  await page.route('**/api/training_options**',route=>route.fulfill({json:{targets:[{id:'duplicate-cpu',name:'隔离 CPU',type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:1,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]}}));
+  await page.route('**/api/training_options**',route=>route.fulfill({json:{targets:[{id:'duplicate-cpu',name:'隔离 CPU',type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:1,default_imgsz:640,default_batch:1}],base_models:[{value:f.modelValue,label:'YOLO11n',model_status:'FOUND'}]}]}}));
   await page.route('**/api/system/recommendation',route=>route.fulfill({json:{device:'cpu',batch:1,workers:0}}));
   await page.route('**/api/v62/training-devices',route=>route.fulfill({json:{recommended:'cpu',options:[{id:'cpu',label:'CPU',available:true}]}}));
   await page.addInitScript(()=>localStorage.setItem('mc_train_ui_state_v34',JSON.stringify({page:'算法列表'})));
@@ -317,10 +322,10 @@ test('explicit exclusion remains auditable, stale revisions reject admission, an
   await page.evaluate(()=>window.TrainingMaterialSummaryRuntime.openCompatibilityIssues());page.once('dialog',dialog=>dialog.accept());await page.locator('[data-conflict-exclude="duplicate-copy"]').click();
   await expect.poll(()=>page.evaluate(()=>window.TrainingMaterialSummaryRuntime.compatibilityFor().compatible)).toBe(true);
   const draft=await page.evaluate(()=>window.TrainingDraftRuntime.current());expect(draft.duplicateReview.excluded_image_ids).toEqual(['duplicate-copy']);expect(draft.duplicateReview.original_train_image_ids).toEqual(f.ids);
-  const payload={algorithm_asset_id:f.algorithmId,framework:'ultralytics',model:'yolo11n.pt',train_labels:['person','vehicle'],train_image_ids:draft.materialIds,split_mode:draft.splitMode,experiment_percent:20,validation_percent:20,duplicate_review:draft.duplicateReview,device:'cpu'};
+  const payload={algorithm_asset_id:f.algorithmId,framework:'ultralytics',model:f.modelValue,train_labels:['person','vehicle'],train_image_ids:draft.materialIds,split_mode:draft.splitMode,experiment_percent:20,validation_percent:20,duplicate_review:draft.duplicateReview,device:'cpu'};
   const accepted=await request.post(`/api/v12/projects/${f.project.id}/train/start`,{data:payload});expect(accepted.ok(),await accepted.text()).toBeTruthy();
   const admitted=await accepted.json();const taskId=admitted.task_id||admitted.task?.task_id;
-  const stored=JSON.parse(isolatedPython(f.project.id,`import json,app; print(json.dumps(app.shared_task_artifacts().read_json(${JSON.stringify(taskId)},'payload.json')))`));expect(stored.duplicate_review.excluded_image_ids).toEqual(['duplicate-copy']);
+  const stored=JSON.parse(isolatedPython(f.project.id,`import json,app; task=app.shared_task_repository().get(${JSON.stringify(taskId)}); assert task is not None; print(json.dumps(app.shared_task_artifacts().read_json(task.task_id,task.payload_ref)))`));expect(stored.duplicate_review.excluded_image_ids).toEqual(['duplicate-copy']);
   expect(await (await request.get(`/api/projects/${f.project.id}/annotations/duplicate-copy`)).json()).toEqual(before);
   isolatedPython(f.project.id,`import os,app; from platform_core.annotation_repository import AnnotationRepository; a=AnnotationRepository(app.project_dir(os.environ['INTEGRITY_TEST_PROJECT'])); a.upsert('duplicate-copy',[{'label':'vehicle','class_id':1,'x1':17,'y1':9,'x2':80,'y2':45}],annotation_state='annotated',annotation_scope=['person','vehicle'])`);
   const stale=await request.post(`/api/v12/projects/${f.project.id}/train/start`,{data:payload});expect(stale.status()).toBe(409);expect(await stale.text()).toMatch(/revision/i);

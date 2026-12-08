@@ -6,6 +6,9 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - app.py
+      - platform_core/model_inference_*.py
+      - platform_core/training_evaluation_*.py
+      - platform_core/annotation_governance_*.py
       - platform_core/online_feedback.py
       - platform_core/material_repository.py
       - platform_core/annotation_repository.py
@@ -21,6 +24,9 @@ on:
   pull_request:
     paths:
       - app.py
+      - platform_core/model_inference_*.py
+      - platform_core/training_evaluation_*.py
+      - platform_core/annotation_governance_*.py
       - platform_core/online_feedback.py
       - platform_core/material_repository.py
       - platform_core/annotation_repository.py
@@ -57,7 +63,7 @@ jobs:
       - name: Install focused dependencies
         run: python -m pip install --disable-pip-version-check pytest fastapi httpx2 python-multipart pillow pyyaml requests opencv-python-headless psutil filelock keyring cryptography boto3 oss2 pydantic
       - name: Compile feedback runtime
-        run: python -m py_compile app.py platform_core/online_feedback.py platform_core/material_repository.py platform_core/annotation_repository.py platform_core/labels.py
+        run: python -m py_compile app.py platform_core/online_feedback.py platform_core/online_feedback_service.py platform_core/online_feedback_api.py platform_core/material_repository.py platform_core/annotation_repository.py platform_core/labels.py
       - name: Feedback repository contracts
         run: python -m pytest -q --confcutdir=tests/unit tests/unit/test_online_feedback.py
       - name: Feedback API contracts
@@ -70,32 +76,32 @@ jobs:
         shell: bash
         run: |
           python -m platform_core.build_identity --check-version-file VERSION.txt
-          grep -Fq 'feedback_eligible' app.py
+          grep -Fq 'feedback_eligible' platform_core/model_inference_service.py
           grep -Fq 'window.predictCore12=async()=>{' static/app.js
           grep -Fq 'window.predict=async function predictCanonicalFeedback63()' static/app.js
           if grep -Fq 'predictBeforeFeedback63' static/app.js; then echo 'retired inference feedback wrapper capture was reintroduced' >&2; exit 1; fi
           grep -Fq 'refreshPageExtrasInBackground(page)' static/main.mjs
           if grep -Fq 'loadPageExtras413(requestedPage)' static/main.mjs; then echo 'online feedback page guard must not restore blocking navigation extras' >&2; exit 1; fi
           grep -Fq 'feedbackExternalEndpoint63' static/app.js
-          grep -Fq '/api/v63/projects/{project_id}/online-feedback' app.py
-          grep -Fq 'confirm_all_labels_absent' app.py
+          grep -Fq '/api/v63/projects/{project_id}/online-feedback' platform_core/online_feedback_api.py
+          grep -Fq 'confirm_all_labels_absent' platform_core/online_feedback_api.py
           grep -Fq 'get_by_content_sha256' platform_core/material_repository.py
           grep -Fq 'OnlineFeedbackRepository' platform_core/online_feedback.py
-          grep -Fq 'online_feedback_needs_review' app.py
+          grep -Fq 'online_feedback_needs_review' platform_core/annotation_governance_service.py
           grep -Fq '正式算法版本可提交抽检反馈' static/app.js
           grep -Fq '不会自动修改素材、数据集或训练任务' static/app.js
           grep -Fq 'test_feedback_confirm_rejects_changed_prediction_input' tests/api/test_online_feedback.py
-          grep -Fq '/online-feedback/{feedback_id}/dismiss' app.py
+          grep -Fq '/online-feedback/{feedback_id}/dismiss' platform_core/online_feedback_api.py
           grep -Fq '_legacy_iteration_write_disabled' app.py
           grep -Fq 'test_legacy_v42_feedback_and_auto_iteration_writes_are_gone' tests/api/test_online_feedback.py
-          grep -Fq '/online-feedback/external-intake' app.py
-          grep -Fq 'ONLINE_FEEDBACK_MAX_IMAGE_BYTES' app.py
+          grep -Fq '/online-feedback/external-intake' platform_core/online_feedback_api.py
+          grep -Fq 'ONLINE_FEEDBACK_MAX_IMAGE_BYTES' platform_core/online_feedback_service.py
           grep -Fq 'test_external_feedback_intake_stages_review_without_material_or_training_side_effect' tests/api/test_online_feedback.py
           grep -Fq 'build_supplement_candidate_set' platform_core/online_feedback.py
-          grep -Fq 'supplement-data-candidates/freeze' app.py
+          grep -Fq 'supplement-data-candidates/freeze' platform_core/training_evaluation_api.py
           grep -Fq 'test_confirmed_feedback_candidates_freeze_without_revision_or_training_side_effect' tests/api/test_online_feedback.py
           grep -Fq 'test_feedback_candidate_freeze_rejects_stale_annotation_and_excludes_pending' tests/api/test_online_feedback.py
-          grep -Fq 'active = active_label_options(project_label_items(project))' app.py
+          grep -Fq 'active = active_label_options(project_label_items(project))' platform_core/online_feedback_service.py
           grep -Fq 'with label_governance_fence(project_dir(project_id)):' app.py
           grep -Fq 'test_feedback_label_retirement_before_truth_commit_rolls_back_new_material' tests/api/test_online_feedback.py
 

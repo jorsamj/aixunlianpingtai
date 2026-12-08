@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -39,7 +40,23 @@ def _read(path: Path) -> dict:
 
 
 def _write(path: Path, value: dict) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    """Write the conversion record under the shared job.json lock, atomically.
+
+    Same lock identity as ``deployment_worker.update`` and the numeric-evidence
+    projection (``<job.json>.lock``); a reader never sees a partial record and a
+    concurrent numeric summary is not silently overwritten by a torn write.
+    """
+    from filelock import FileLock
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=60):
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            temporary.write_text(
+                json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def conversion_outcome(job: dict) -> TaskStatus:
@@ -105,6 +122,26 @@ def _finalize_conversion_job(
         current_item=str(job.get("source_name") or ""),
     )
     if data_dir is not None:
+        try:
+            source_id = str(job.get("source_id") or "")
+            if source_id.startswith("version::") and str(job.get("status") or "").lower() in {"done", "converted", "published"}:
+                _, algorithm_id, version_id = source_id.split("::", 2)
+                from platform_core.model_artifacts import ModelArtifactService
+                from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
+                from platform_core.storage import open_default_storage_source_repository
+                project_id = str(context.task.project_id)
+                service = ModelArtifactService(
+                    data_dir=Path(data_dir),
+                    project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
+                    algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
+                    storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
+                    storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
+                )
+                service.refresh_conversion_artifacts(
+                    project_id, algorithm_id, version_id, str(job.get("id") or ""),
+                )
+        except Exception:
+            pass
         # Publication is additive. Failure to request publishing must never
         # downgrade a conversion artifact that is already committed durably.
         try:
@@ -216,11 +253,19 @@ class ConversionHandler:
         return run_conversion(context, data_dir=self.data_dir)
 
 
+def _reconcile_numeric_verification(directory: Path, result: dict) -> dict:
+    """Re-attempt the idempotent evidence publication after a worker crash."""
+    from platform_core.deployment.numeric_consistency import reconcile_numeric_verification
+    return reconcile_numeric_verification(directory, result)
+
+
 def run_numeric_verification(context, request: dict) -> tuple[TaskStatus, str]:
     """Reuse MODEL_CONVERSION leases/cancellation for a verification-only run.
 
     The conversion record remains immutable. Verification evidence lives in a
     distinct, project-scoped directory and the same durable artifact repository.
+    A completed evidence document is never recomputed: a restart only re-attempts
+    the identity-checked, idempotent publication of the bound summary.
     """
     directory = Path(str(request.get("verification_dir") or "")).resolve()
     worker = Path(str(request.get("worker_path") or "")).resolve()
@@ -230,6 +275,11 @@ def run_numeric_verification(context, request: dict) -> tuple[TaskStatus, str]:
         raise FileNotFoundError("数值验证请求或执行器不存在")
     previous = _read(result_path)
     if previous.get("status") == "completed":
+        context.assert_current_execution()
+        # The worker may have died after persisting complete evidence but before
+        # publishing the quality status; converge instead of silently reporting
+        # an unpublished verification as complete.
+        previous = _reconcile_numeric_verification(directory, previous)
         context.assert_current_execution()
         ref = "conversion/numeric-verification-result.json"
         context.artifacts.atomic_write_json(context.task.task_id, ref, previous)
@@ -261,6 +311,10 @@ def run_numeric_verification(context, request: dict) -> tuple[TaskStatus, str]:
             raise
     context.assert_current_execution()
     result = _read(result_path)
+    if str(result.get("status") or "") in {"completed", "failed"}:
+        # Idempotent: the worker already persisted the evidence and usually the
+        # summary. This converges a crash window and a lost publication.
+        result = _reconcile_numeric_verification(directory, result)
     result_ref = "conversion/numeric-verification-result.json"
     context.artifacts.atomic_write_json(context.task.task_id, result_ref, result)
     context.heartbeat(progress=100, stage=str(result.get("stage") or "数值比较结束"), current_item=str(request.get("conversion_job_id") or ""))

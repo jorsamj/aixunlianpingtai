@@ -108,6 +108,35 @@ def test_worker_extracts_real_video_into_material_library_and_recovers_idempoten
     assert list((project_dir / "annotations").glob("*.json")) == []
 
 
+def test_preview_video_worker_stages_real_frames_without_writing_materials(tmp_path):
+    data = tmp_path / "data"
+    project = data / "projects" / "preview-project"
+    project.mkdir(parents=True)
+    repository = TaskRepository(data / "task_runtime" / "tasks.sqlite3")
+    artifacts = ArtifactStore(data / "task_runtime" / "artifacts")
+    task_id = "preview-video-task"
+    source = artifacts.artifact_path(task_id, "inputs/source.avi")
+    source.parent.mkdir(parents=True)
+    create_video(source)
+    artifacts.atomic_write_json(task_id, "payload.json", {
+        "source_ref": "inputs/source.avi", "mode": "fixed_count", "fixed_count": 5,
+        "ingestion_mode": "preview", "original_name": "source.avi", "backend": "opencv",
+    })
+    repository.create(TaskRecord.new(task_id, project.name, TaskKind.VIDEO_FRAMES, "payload.json", "cpu:video",
+                                     required_capabilities=("opencv",)))
+    scheduler = Scheduler(repository, artifacts, "isolated-video-worker",
+                          {TaskKind.VIDEO_FRAMES: VideoFrameHandler(data)}, {"opencv"})
+    assert scheduler.run_once()
+    task = repository.get(task_id)
+    assert task.status is TaskStatus.SUCCEEDED
+    result = artifacts.read_json(task_id, task.result_ref)
+    assert result["extracted_frames"] == 5 and result["ingestion_state"] == "PENDING_CONFIRMATION"
+    assert "materials" not in result and "frames" not in result
+    assert artifacts.artifact_path(task_id, result["manifest_ref"]).is_file()
+    assert len(MaterialStore(project / "images.json").read().rows) == 0
+    assert not (project / "uploads").exists()
+
+
 def test_worker_retry_resumes_extraction_checkpoint_without_rewriting_prefix(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     project_dir = data_dir / "projects" / "project-1"

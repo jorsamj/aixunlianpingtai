@@ -1,4 +1,6 @@
 """Regression: the legacy remote uploader must not treat an empty config path as '.'."""
+from platform_core.conversion_management_service import ConversionManagementService
+import platform_core.conversion_management_service as conversion_management_owner
 
 import io
 import json
@@ -13,7 +15,59 @@ import pytest
 import app as api
 
 
-def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None):
+@pytest.mark.parametrize("changed", [False, True])
+def test_expired_conversion_admission_without_task_reconciles_original_request(tmp_path, monkeypatch, changed):
+    from fastapi import HTTPException
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRepository
+    from platform_core.version_retirement_store import RetirementStore
+
+    project, task_id = "isolated-project", "half-committed-conversion"
+    path = tmp_path / "projects" / project / "algorithms.json"
+    catalog = open_algorithm_repository(path)
+    catalog.create_algorithm({"id":"a1", "name":"Isolated conversion"})
+    catalog.attach_version("a1", {"id":"v1", "version_name":"V1"})
+    tasks = TaskRepository(tmp_path / "isolated-tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "isolated-artifacts")
+    monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(api, "shared_task_repository", lambda: tasks)
+    monkeypatch.setattr(api, "shared_task_artifacts", lambda: artifacts)
+    service = api._conversion_management_service()
+    source = tmp_path / "isolated-source.onnx"
+    source.write_bytes(b"isolated input")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    request = {"algorithm_id":"a1", "version_id":"v1", "execution_mode":"local"}
+    job = {"id":task_id, "source_id":"version::a1::v1", "source_trace":{"sha256":digest},
+           "source_path":str(source), "request_identity":"original-request", "target":"onnx"}
+    admission = service._begin_conversion_admission(project, {"algorithm_id":"a1", "version_id":"v1"}, task_id, "original-request")
+    store, scope, row, _ = admission
+    service._record_conversion_effect(admission, "freeze-inputs", task_id, observation={"source_sha256":digest})
+    service._record_conversion_effect(admission, "create-task", task_id, request_digest=service._conversion_task_digest(request))
+    artifacts.atomic_write_json(task_id, "request.json", request)
+    assert tasks.get(task_id) is None
+
+    original_clock = RetirementStore._now
+    monkeypatch.setattr(RetirementStore, "_now", lambda self:"2099-01-01T00:00:00+00:00" if self.db_path == store.db_path else original_clock(self))
+    if changed:
+        source.write_bytes(b"changes invalidate the original request")
+        with pytest.raises(HTTPException, match="转换冻结证据不可安全恢复"):
+            service._reconcile_conversion_admission(project, job)
+        assert tasks.get(task_id) is None
+        assert store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)[0]["state"] == "EXPIRED_UNRESOLVED"
+        return
+
+    service._reconcile_conversion_admission(project, job)
+    task = tasks.get(task_id)
+    assert task.kind is TaskKind.MODEL_CONVERSION and task.project_id == project and task.payload_ref == "request.json"
+    assert artifacts.read_json(task_id, task.payload_ref) == request
+    released, = store.reservation_list(**scope, algorithm_id="a1")
+    assert released["reservation_id"] == row["reservation_id"] and released["state"] == "RELEASED"
+    assert released["evidence_json"]["conversion"]["task_id"] == task_id
+    service._reconcile_conversion_admission(project, job)
+    assert len(tasks.list(project_id=project, kinds=[TaskKind.MODEL_CONVERSION]).items) == 1
+
+
+def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None, version_bound=False, response_lost=False):
     job_dir = tmp_path / "remote-job"
     job_dir.mkdir()
     source = job_dir / "source.onnx"
@@ -25,8 +79,9 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
         "target": "onnx",
         "params": params,
         "status": "queued",
+        **({"source_id": "version::a1::v1"} if version_bound else {}),
     })
-    monkeypatch.setattr(api, "_deploy_job_dir", lambda _project, _job_id: job_dir)
+    monkeypatch.setattr(ConversionManagementService, "_deploy_job_dir", staticmethod(lambda _project, _job_id: job_dir))
     monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _resource_id: {
         "base_url": "https://remote-fixture.invalid", "api_key": "fixture-key",
     })
@@ -34,6 +89,7 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
         api, "request_external_auto_publish_for_conversion_if_enabled",
         lambda **_kwargs: None,
     )
+    monkeypatch.setattr(conversion_management_owner, 'request_external_auto_publish_for_conversion_if_enabled', api.request_external_auto_publish_for_conversion_if_enabled)
 
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -42,6 +98,11 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
 
     def fake_post(_url, *, files, **_kwargs):
         uploads.append({name: part[1].read() for name, part in files.items()})
+        if version_bound:
+            row, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+            assert row["evidence_json"]["delivery_effects"]["remote-send"]["state"] == "AUTHORIZED"
+        if response_lost:
+            raise TimeoutError("isolated remote response lost")
         return SimpleNamespace(ok=True, text="", json=lambda: {"job_id": "remote-fixture-id"})
 
     def fake_get(url, **_kwargs):
@@ -56,8 +117,37 @@ def _probe_remote_upload(tmp_path, monkeypatch, params, *, source_override=None)
 
     monkeypatch.setattr(api.requests, "post", fake_post)
     monkeypatch.setattr(api.requests, "get", fake_get)
-    api._sync_remote_deploy_job("project-fixture", "remote-fixture")
+    if version_bound:
+        from platform_core.algorithm_sql_store import AlgorithmSqlStore
+
+        monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+        catalog = AlgorithmSqlStore(tmp_path / "projects" / "project-fixture" / "algorithms.json")
+        catalog.ensure_ready()
+        catalog.create_algorithm({"id": "a1", "name": "Version-bound remote test", "algorithm_type": "yolo_ultralytics"})
+        catalog.attach_version("a1", {"id": "v1", "version_name": "V1"})
+        service = api._conversion_management_service()
+        admission = service._begin_conversion_admission("project-fixture", {"algorithm_id": "a1", "version_id": "v1"},
+                                                        "remote-fixture", "request-digest")
+        store, scope, _row, _digest = admission
+        service._record_conversion_effect(admission, "freeze-inputs", "remote-fixture", observation={"source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()})
+        service._sync_remote_deploy_job("project-fixture", "remote-fixture", admission)
+        saved, = store.reservation_list(**scope, algorithm_id="a1")
+        if response_lost:
+            assert saved["state"] == "ACTIVE"
+            assert saved["evidence_json"]["delivery_effects"]["remote-send"]["state"] == "AUTHORIZED"
+        else:
+            assert saved["state"] == "RELEASED"
+            assert saved["evidence_json"]["conversion"]["remote_job_id"] == "remote-fixture-id"
+    else:
+        api._sync_remote_deploy_job("project-fixture", "remote-fixture")
     return json.loads((job_dir / "job.json").read_text(encoding="utf-8")), uploads
+
+
+@pytest.mark.parametrize("response_lost", [False, True])
+def test_legacy_version_conversion_keeps_original_remote_send_receipt(tmp_path, monkeypatch, response_lost):
+    job, uploads = _probe_remote_upload(tmp_path, monkeypatch, {}, version_bound=True, response_lost=response_lost)
+    assert len(uploads) == 1
+    assert job["status"] == ("failed" if response_lost else "done")
 
 
 @pytest.mark.parametrize("config", [None, "", "  ", "omitted"])

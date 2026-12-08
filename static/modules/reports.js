@@ -382,6 +382,9 @@ async function mountChartGroups(root,groups,{onCell}={}) {
   if(!owned){owned={charts:new Map(),groups:[],disposed:false};reportCharts.set(root,owned)}
   const revision=owned.revision=(owned.revision||0)+1;
   owned.groups=groups;owned.onCell=onCell;
+  // Configuration signatures only change when the caller remounts a report.
+  // ResizeObserver callbacks must not stringify full chart options repeatedly.
+  owned.signatures=new Map(groups.map(group=>[group.key,JSON.stringify(group.options)]));
   const disposeEntry=entry=>{entry.instance.off?.('click',entry.onClick);entry.instance.dispose();};
   const activeKeys=new Set(groups.map(group=>group.key));
   for(const [key,entry] of owned.charts)if(!activeKeys.has(key)||!root.contains(entry.host)){disposeEntry(entry);owned.charts.delete(key)}
@@ -402,24 +405,32 @@ async function mountChartGroups(root,groups,{onCell}={}) {
         if(entry&&entry.host!==host){disposeEntry(entry);owned.charts.delete(group.key);entry=null}
         if(!entry){
           host.textContent='';if(host.style.height==='auto')host.style.height='';
-          entry={host,instance:echarts.init(host,null,{renderer:'canvas'}),signature:''};owned.charts.set(group.key,entry);
+          entry={host,instance:echarts.init(host,null,{renderer:'canvas'}),signature:'',width:null,height:null,
+            onCell:null,cells:null};owned.charts.set(group.key,entry);
         }
-        const signature=JSON.stringify(group.options);
+        const signature=owned.signatures.get(group.key);
         if(signature!==entry.signature){
           const style=getComputedStyle(root),text=style.color||'#334155';
           entry.instance.setOption({...group.options,textStyle:{color:text},backgroundColor:'transparent'},{notMerge:true});
           entry.signature=signature;
         }
-        if(entry.onClick){entry.instance.off?.('click',entry.onClick);entry.onClick=null;}
-        if(group.cells&&typeof owned.onCell==='function'){
-          entry.onClick=params=>{
-            if(owned.disposed||!root.isConnected)return;
-            if(params?.componentType!=='series'||params.seriesType!=='heatmap')return;
-            const cell=group.cells[params.dataIndex];if(cell)owned.onCell?.(cell);
-          };
-          entry.instance.on('click',entry.onClick);
+        const onCell=group.cells&&typeof owned.onCell==='function'?owned.onCell:null;
+        if(entry.onCell!==onCell||entry.cells!==group.cells){
+          if(entry.onClick){entry.instance.off?.('click',entry.onClick);entry.onClick=null;}
+          if(onCell){
+            entry.onClick=params=>{
+              if(owned.disposed||!root.isConnected)return;
+              if(params?.componentType!=='series'||params.seriesType!=='heatmap')return;
+              const cell=group.cells[params.dataIndex];if(cell)owned.onCell?.(cell);
+            };
+            entry.instance.on('click',entry.onClick);
+          }
+          entry.onCell=onCell;entry.cells=group.cells;
         }
-        entry.instance.resize();
+        const width=host.clientWidth,height=host.clientHeight;
+        if(entry.width!==width||entry.height!==height){
+          entry.instance.resize();entry.width=width;entry.height=height;
+        }
       }
       for(const [key,entry] of owned.charts)if(!root.contains(entry.host)){disposeEntry(entry);owned.charts.delete(key)}
     };
@@ -466,9 +477,9 @@ export function trainingReportHtml({job={},report={}}={}) {
     ${report.note?`<p class="item-sub">${escapeText(report.note)}</p>`:''}
     <nav class="quality-tabs" role="tablist" aria-label="训练报告视图">${[['overview','概览'],['curves','训练曲线'],['errors','异常样本'],['provenance','数据与溯源']].map(([key,title])=>`<button class="btn" role="tab" data-report-tab="${key}" aria-selected="${key==='overview'}">${title}</button>`).join('')}</nav>
     <section data-report-pane="overview"><section class="report429-card"><div class="report425-facts">${kv('最大轮次',report.requested_train_params?.epochs)}${kv('实际轮次',report.completed_epochs)}${kv('停止原因',report.completion_reason==='quality_target_reached'?'达到目标指标，提前完成':report.completion_reason)}${kv('训练停止目标状态',report.completion_reason==='quality_target_reached'?'已达标':'未确认')}</div></section><div class="report-facts-grid">${kv('实际训练精度',actual.effective_precision??actual.precision)}${kv('实际输入尺寸',actual.imgsz)}${kv('Train / Val / Test图片',`${count.train??'未记录'} / ${count.validation??count.val??'未记录'} / ${count.test??'未记录'}`)}${kv('实际Batch / Workers',`${actual.batch??'未记录'} / ${actual.workers??'未记录'}`)}</div>${metricCredibilityHtml(report.metric_credibility)}<section class="report429-card"><header><b>结果解读边界</b></header><p>训练成功、模型精度与实际业务可用是不同事实。Validation 指标不代表独立 Test 或业务验收；请结合冻结证据和现场要求判断。</p><button class="btn" data-report-scenario>场景算法实测</button></section></section>
-    <section data-report-pane="curves" hidden>${trainingCharts(report.history||[],report.runtime_metrics?.samples||[])}</section>
+    <section data-report-pane="curves" hidden></section>
     <section data-report-pane="errors" hidden><section class="evaluation429-gallery report429-card"><header><b>代表性异常样本</b><span>已记录 ${errors.total_error_samples??errors.recorded_candidates??'未知'} 张异常，展示 ${samples.length} 张冻结引用</span></header><div class="evaluation429-gallery-bar"></div><div class="evaluation429-image-grid">${samples.map((row,index)=>`<article class="evaluation429-image-card" data-report-error="${index}" tabindex="0" role="button" aria-label="查看异常样本${index+1}" data-eval-url="${escapeText(previewUrl(row))}" data-eval-image="${escapeText(row.image)}" data-eval-width="${escapeText(row.image_width||'')}" data-eval-height="${escapeText(row.image_height||'')}"><span class="evaluation429-thumb"><img alt="冻结异常样本${index+1}" hidden><span class="evaluation429-thumb-status" data-eval-thumb-status>打开区域后按需读取</span></span><div class="evaluation429-card-title"><b>样本 ${index+1}</b><span data-eval-thumb-state>待读取</span></div><small data-eval-thumb-format></small><div class="evaluation429-counts"><i>FP ${row.fp_count}</i><i>FN ${row.fn_count}</i></div><p>${escapeText([...(row.fp_labels||[]),...(row.fn_labels||[])].join(' / '))}</p><small>GT ${row.boxes_truncated?'未完整记录':row.gt_boxes?.length??'未记录'} · 预测 ${row.boxes_truncated?'未完整记录':row.pred_boxes?.length??'未记录'}</small></article>`).join('')||`<p class="quality-empty">${escapeText(errors.reason||'未记录可信的冻结异常图片；训练错误不等于检测错误样本。')}</p>`}</div><p class="item-sub">只读冻结 Test 证据，未复制原图。图片不可用时不展示检测框；按权限手动附图给 ChatGPT。</p></section></section>
-    <section data-report-pane="provenance" hidden><div class="report-facts-grid">${kv('Dataset Revision',report.dataset_revision_id)}${kv('Snapshot',report.snapshot_id)}${kv('母版本',report.base_version_name||report.base_version_id)}${kv('框架与模型',`${report.framework||'未记录'} / ${report.model_architecture||'未记录'}`)}</div><section class="report429-card"><header><b>请求 → 实际运行</b></header><div class="table-wrap"><table class="table"><thead><tr><th>参数</th><th>请求</th><th>实际</th></tr></thead><tbody>${['imgsz','precision','batch','workers','optimizer','lr0'].map(key=>`<tr><td>${key}</td><td>${escapeText(analysisValue(report.requested_train_params?.[key]))}</td><td>${escapeText(analysisValue(key==='optimizer'?report.runtime_metrics?.runtime_optimizer:key==='lr0'?report.runtime_metrics?.runtime_initial_learning_rates:key==='precision'?actual.effective_precision??actual.precision:actual[key]))}</td></tr>`).join('')}</tbody></table></div></section>${frozenReportEvidenceHtml(report)}<details><summary>完整技术证据与冻结合同</summary><pre class="log report-technical">${escapeText(JSON.stringify(report,null,2))}</pre></details></section>
+    <section data-report-pane="provenance" hidden><div class="report-facts-grid">${kv('Dataset Revision',report.dataset_revision_id)}${kv('Snapshot',report.snapshot_id)}${kv('母版本',report.base_version_name||report.base_version_id)}${kv('框架与模型',`${report.framework||'未记录'} / ${report.model_architecture||'未记录'}`)}</div><section class="report429-card"><header><b>请求 → 实际运行</b></header><div class="table-wrap"><table class="table"><thead><tr><th>参数</th><th>请求</th><th>实际</th></tr></thead><tbody>${['imgsz','precision','batch','workers','optimizer','lr0'].map(key=>`<tr><td>${key}</td><td>${escapeText(analysisValue(report.requested_train_params?.[key]))}</td><td>${escapeText(analysisValue(key==='optimizer'?report.runtime_metrics?.runtime_optimizer:key==='lr0'?report.runtime_metrics?.runtime_initial_learning_rates:key==='precision'?actual.effective_precision??actual.precision:actual[key]))}</td></tr>`).join('')}</tbody></table></div></section>${frozenReportEvidenceHtml(report)}<details data-report-technical-details><summary>完整技术证据与冻结合同</summary><pre class="log report-technical" data-report-technical></pre></details></section>
     <details class="report429-card report-supplements"><summary>补充实际场景（可选）</summary><p class="item-sub">用户提供的现场描述，尚未由训练系统独立验证。</p><div class="form two">${[['scenario','实际业务场景与摄像头环境'],['target','期望指标与可接受误报漏报'],['observed','现场已观察问题'],['deployment','计划硬件、分析频率与性能要求']].map(([key,title])=>`<label class="field"><span>${title}</span><textarea class="input" rows="2" maxlength="2000" data-report-supplement="${key}"></textarea></label>`).join('')}</div></details>
     <details class="report429-card" data-report-analysis-preview><summary>预览完整 ChatGPT 分析材料</summary><textarea class="input report-analysis-text" readonly aria-label="ChatGPT分析材料"></textarea></details><p class="item-sub" data-report-copy-status role="status">本地确定性组装，不调用 AI，不上传图片或报告。</p>
   </div>`;
@@ -478,7 +489,16 @@ export function mountTrainingReport(root,response,{notify,onEvaluation,onSample,
   const {signal}=controller,report=response.report||{};
   const material=()=>chatGPTAnalysisMaterial(response,Object.fromEntries([...root.querySelectorAll('[data-report-supplement]')].map(node=>[node.dataset.reportSupplement,node.value])));
   const preview=()=>{const area=root.querySelector('.report-analysis-text');area.value=material();return area};
-  root.addEventListener('toggle',event=>{if(event.target.matches('[data-report-analysis-preview]')&&event.target.open)preview()},{capture:true,signal});
+  root.addEventListener('toggle',event=>{
+    if(event.target.matches('[data-report-technical-details]')&&event.target.open){
+      const evidence=event.target.querySelector('[data-report-technical]');
+      if(evidence&&!evidence.dataset.rendered){
+        evidence.textContent=JSON.stringify(currentReportFacts(response),null,2);
+        evidence.dataset.rendered='true';
+      }
+    }
+    if(event.target.matches('[data-report-analysis-preview]')&&event.target.open)preview();
+  },{capture:true,signal});
   root.addEventListener('input',event=>{if(event.target.matches('[data-report-supplement]')&&root.querySelector('[data-report-analysis-preview]').open)preview()},{signal});
   root.addEventListener('click',async event=>{
     if(!isCurrent())return;
@@ -486,7 +506,14 @@ export function mountTrainingReport(root,response,{notify,onEvaluation,onSample,
     if(tab){
       root.querySelectorAll('[data-report-tab]').forEach(node=>node.setAttribute('aria-selected',String(node===tab)));
       root.querySelectorAll('[data-report-pane]').forEach(node=>node.hidden=node.dataset.reportPane!==tab.dataset.reportTab);
-      if(tab.dataset.reportTab==='curves')void mountReportCharts(root,report.history||[],report.runtime_metrics?.samples||[]);
+      if(tab.dataset.reportTab==='curves'){
+        const pane=root.querySelector('[data-report-pane="curves"]');
+        if(pane&&!pane.dataset.rendered){
+          pane.innerHTML=trainingCharts(report.history||[],report.runtime_metrics?.samples||[]);
+          pane.dataset.rendered='true';
+        }
+        void mountReportCharts(root,report.history||[],report.runtime_metrics?.samples||[]);
+      }
       if(tab.dataset.reportTab==='errors')globalThis.window?.hydrateEvaluationGallery429?.(isCurrent,root);
       return;
     }
@@ -508,4 +535,111 @@ export function lineageReportHtml({algorithm={},version={}}={}) {
   const lineage=version.training_lineage||{},execution=lineage.execution||{},params=lineage.parameters||{},base=lineage.base||{};
   const fact=(label,value)=>`<div class="report-fact"><small>${escapeText(label)}</small><b>${escapeText(analysisValue(value))}</b></div>`;
   return `<div class="report429 lineage429 training-lineage-workspace"><header class="quality-workspace-head"><div><span>TRAINING LINEAGE · 冻结版本事实</span><h2>${escapeText(algorithm.name||'算法')} <small>${escapeText(version.version_name||version.id||'')}</small></h2><p>版本迭代与断点续训分别保留原始合同，当前配置不改写历史。</p></div></header><div class="report-facts-grid">${fact('训练框架',lineage.framework)}${fact('实际精度',params.actual?.effective_precision??params.actual?.precision)}${fact('实际训练尺寸',params.actual?.imgsz)}${fact('实际设备',execution.actual_device)}</div><section class="report429-card"><header><b>母模型 → 当前版本</b></header><div class="report-facts-grid">${fact('来源版本',base.version_name||base.version_id)}${fact('母模型',String(base.model||'').split(/[\\/]/).pop())}${fact('训练任务',lineage.task_id)}${fact('Worker / 节点',[execution.worker_id,execution.node_id].filter(Boolean))}</div></section><section class="report429-card"><header><b>数据与冻结身份</b></header><div class="report-facts-grid">${fact('数据版本 Dataset Revision',lineage.dataset_revision_id)}${fact('Snapshot',lineage.snapshot_id)}</div></section><section class="report429-card"><header><b>模型产物</b><span>${(lineage.artifacts||[]).length} 个已记录成果</span></header><div class="table-wrap"><table class="table"><thead><tr><th>角色</th><th>文件</th><th>SHA256</th><th>大小 / 字节</th></tr></thead><tbody>${(lineage.artifacts||[]).map(row=>`<tr><td>${escapeText(row.role||'未记录')}</td><td>${escapeText(row.file_name||row.model_name||'未记录')}</td><td class="report-hash">${escapeText(row.sha256||'未记录')}</td><td>${row.size_bytes??'未记录'}</td></tr>`).join('')||'<tr><td colspan="4">未记录已验证成果</td></tr>'}</tbody></table></div></section><details class="report429-card"><summary>实际训练参数 / 请求参数与完整技术证据</summary><pre class="log report-technical">${escapeText(JSON.stringify(lineage,null,2))}</pre></details></div>`;
+}
+
+
+/* Algorithm-level report: bounded first paint and lazy evidence panels. */
+export function algorithmReportPercent(raw){
+  const n=typeof raw==="number"?raw:(typeof raw==="string"&&raw.trim()?Number(raw):NaN);
+  return Number.isFinite(n)&&n>=0&&n<=1?(n*100).toFixed(1)+"%":"未记录";
+}
+
+export function algorithmReportView(section,payload){
+  const e=escapeText, pct=algorithmReportPercent, rows=Array.isArray(payload.version_quality)?payload.version_quality:[];
+  const jobs=Array.isArray(payload.jobs)?payload.jobs:[], summary=payload.summary||{};
+  const safeTime=value=>{if(!value)return "未记录";const t=String(value);return e(t.replace("T"," ").replace(/Z$/," UTC").slice(0,24))};
+  if(section==="versions"){
+    const recent=rows.slice().reverse();
+    return `<section class="alg-report-section"><div class="alg-report-section-heading"><h3>版本效果对比</h3><small>最近 ${recent.length} / ${payload.version_quality_total??recent.length} 个版本 · Val 与独立 Test 分列</small></div>
+      <p class="alg-report-notice">不同冻结 Snapshot 的 Test mAP50 不应直接比较；Val 变化也不能单独证明真实业务效果提升。</p>
+      <div class="table-wrap"><table class="table alg-report-table"><thead><tr><th>版本</th><th>Val mAP50</th><th>独立 Test mAP50</th><th>Test 证据</th><th>完成时间</th></tr></thead><tbody>${recent.map(row=>`<tr><td><b>${e(row.version_name||row.version_id||"未命名")}</b>${row.is_current?'<small class="alg-report-current">当前</small>':""}</td><td>${pct(row.val_map50)}</td><td>${row.test_status==="succeeded"?pct(row.test_map50):"未完成"}</td><td>${e(row.test_snapshot_id?"冻结记录存在":"未记录")}</td><td>${safeTime(row.finished_at)}</td></tr>`).join("")||'<tr><td colspan="5">暂无已记录版本</td></tr>'}</tbody></table></div>
+      ${payload.version_quality_truncated?'<p class="alg-report-footnote">为保证流畅，仅展示最近 40 个版本；历史版本仍保留在算法版本列表。</p>':""}
+    </section>`;
+  }
+  if(section==="data"){
+    const c=payload.current_quality||{};
+    const scope=summary.label_counts_scope||"unknown";
+    const labels=Object.entries(summary.label_counts||{}).sort((a,b)=>Number(b[1])-Number(a[1])).slice(0,30);
+    return `<section class="alg-report-section"><div class="alg-report-section-heading"><h3>数据与质量依据</h3><small>只展示有证据的冻结信息</small></div>
+      <div class="alg-report-detail-grid">
+        <div><span>当前版本 Snapshot</span><b class="alg-report-break">${e(c.train_snapshot_id||"未记录")}</b></div>
+        <div><span>独立 Test 状态</span><b>${e(c.test_status==="succeeded"?"已完成":c.test_status||"未记录")}</b></div>
+        <div><span>Test 冻结身份</span><b class="alg-report-break">${e(c.test_snapshot_id||"未记录")}</b></div>
+        <div><span>历史标签统计</span><b>${scope==="not_computed_fast"?"快速模式未汇总":"按训练任务累计框数"}</b></div>
+      </div>
+      ${scope==="not_computed_fast"?'<p class="alg-report-notice">为避免读取数万张历史标注和错误地将当前素材当作历史证据，本页不计算跨训练任务标签总量。查看单版本训练报告中的冻结类别分布。</p>':`<div class="alg-report-labels">${labels.map(([label,count])=>`<div><span>${e(label)}</span><b>${e(count)}</b></div>`).join("")||'<p>标签统计未记录</p>'}</div>`}
+      <p class="alg-report-footnote">详细逐类别 Precision / Recall、FP / FN、冻结 Test 图片和可信度分析请进入对应单版本训练报告或独立评测页。</p>
+    </section>`;
+  }
+  if(section==="jobs"){
+    return `<section class="alg-report-section"><div class="alg-report-section-heading"><h3>近期训练任务</h3><small>最近 ${jobs.length} / ${payload.jobs_total??jobs.length} 条任务 · 由真实任务状态提供</small></div>
+      <div class="table-wrap"><table class="table alg-report-table"><thead><tr><th>任务</th><th>记录时间</th><th>状态</th><th>Val mAP50</th><th>操作</th></tr></thead><tbody>${jobs.slice().reverse().map(job=>`<tr><td><b>${e(job.version||job.job_id||"未记录")}</b></td><td>${safeTime(job.finished_at||job.created_at)}</td><td>${e(job.status||"未记录")}</td><td>${pct(job.map50)}</td><td>${job.job_id?`<button type="button" class="btn mini" data-algorithm-report-job="${e(job.job_id)}">查看训练报告</button>`:"—"}</td></tr>`).join("")||'<tr><td colspan="5">暂无任务记录</td></tr>'}</tbody></table></div>
+      ${payload.jobs_truncated?'<p class="alg-report-footnote">为避免一次渲染全部历史任务，这里仅展示最近 20 条。完整记录请在训练任务页面检索。</p>':""}
+    </section>`;
+  }
+  return "";
+}
+
+export function algorithmReportHtml(payload={}){
+  const e=escapeText,pct=algorithmReportPercent;
+  const a=payload.algorithm||{},s=payload.summary||{},quality=payload.current_quality||{},delta=payload.latest_vs_previous||{};
+  const trend=(Array.isArray(payload.version_quality)?payload.version_quality:[]).filter(row=>typeof row.val_map50==="number"&&Number.isFinite(row.val_map50)&&row.val_map50>=0&&row.val_map50<=1).slice(-30);
+  const points=trend.map((r,i)=>({x:24+i*(590/Math.max(trend.length-1,1)),y:148-r.val_map50*116,raw:r}));
+  const line=points.length>=2?`<polyline class="alg-report-line" points="${points.map(p=>`${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}"/>`:"";
+  const chart=points.length>=2?`<svg viewBox="0 0 640 178" role="img" aria-label="最近${points.length}个版本的验证集 mAP50 趋势">
+    <line x1="24" y1="32" x2="614" y2="32" class="alg-report-grid-line"/><line x1="24" y1="90" x2="614" y2="90" class="alg-report-grid-line"/><line x1="24" y1="148" x2="614" y2="148" class="alg-report-grid-line"/>
+    ${line}${points.map(p=>`<circle class="alg-report-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2"><title>${e(p.raw.version_name||p.raw.version_id||"版本")} · ${pct(p.raw.val_map50)}</title></circle>`).join("")}
+    <text x="24" y="170">${e(trend[0]?.version_name||"")}</text><text x="614" y="170" text-anchor="end">${e(trend.at(-1)?.version_name||"")}</text></svg>`:'<div class="alg-report-empty">历史有效 Val 指标不足，不能生成趋势线。</div>';
+  const verifiedTest=quality.test_status==="succeeded"?pct(quality.test_map50):"未完成";
+  const d=typeof delta.map50_delta==="number"&&Number.isFinite(delta.map50_delta)?`${delta.map50_delta>=0?"+":""}${(delta.map50_delta*100).toFixed(1)} pp`:"未记录";
+  const card=(title,value,note)=>`<div class="alg-report-stat"><span>${e(title)}</span><b>${e(value)}</b><small>${e(note)}</small></div>`;
+  return `<div class="algorithm-report429" data-algorithm-report>
+    <header class="alg-report-hero"><div><span class="alg-report-eyebrow">ALGORITHM QUALITY REPORT</span><h2>${e(a.name||"算法综合报告")}</h2><p>${e(a.industry||"算法训练")} · 当前版本 ${e(s.current_version||s.latest_version||"未记录")}</p></div><div class="alg-report-hero-meta"><b>${e(a.version_count??0)}</b><small>版本记录</small></div></header>
+    <div class="alg-report-stats">${card("当前版本 Val mAP50",pct(s.latest_accuracy),"仅 Validation 指标")}
+      ${card("当前版本独立 Test",verifiedTest,"不代表业务准确率")}
+      ${card("历史最佳 Val mAP50",pct(payload.best_map50),payload.best_version||"未记录版本")}
+      ${card("最近版本 Val 变化",d,"不同数据条件不直接归因")}</div>
+    <nav class="alg-report-tabs" role="tablist" aria-label="算法报告模块">${[["overview","概览"],["versions","版本对比"],["data","数据质量"],["jobs","训练记录"]].map(([name,label],i)=>`<button type="button" role="tab" data-algorithm-report-tab="${name}" aria-selected="${i===0}" tabindex="${i===0?0:-1}">${label}</button>`).join("")}</nav>
+    <section class="alg-report-pane" data-algorithm-report-pane="overview">
+      <section class="alg-report-section"><div class="alg-report-section-heading"><h3>质量趋势</h3><small>最近 ${trend.length} 个有 Val 指标的版本</small></div>${chart}<p class="alg-report-footnote">同一算法的历史 Val 趋势，仅表示记录中的验证集指标；不同训练/验证数据条件下不能直接断言模型提升。</p></section>
+      <section class="alg-report-overview-grid"><article><h3>训练概况</h3><dl><dt>成功训练</dt><dd>${e(s.successful_count??0)} 次</dd><dt>训练尝试总数</dt><dd>${e(s.attempt_count??"未记录")} 次</dd><dt>累计训练时长</dt><dd>${s.total_duration_seconds!=null&&Number.isFinite(Number(s.total_duration_seconds))?e((Number(s.total_duration_seconds)/3600).toFixed(1)+" 小时"):"未记录"}</dd><dt>平均耗时（含失败）</dt><dd>${s.avg_duration_seconds!=null&&Number.isFinite(Number(s.avg_duration_seconds))?e(Number(s.avg_duration_seconds).toFixed(1)+" 秒"):"未记录"}</dd><dt>耗时记录覆盖</dt><dd>${e(s.duration_record_count??0)} / ${e(s.attempt_count??0)}</dd><dt>耗时未知</dt><dd>${e(s.duration_unknown_count??"未记录")} 条</dd></dl></article>
+      <article><h3>当前评测边界</h3><dl><dt>训练完成</dt><dd>不等于业务验收</dd><dt>独立 Test</dt><dd>${e(quality.test_status==="succeeded"?"已有冻结评测记录":"未完成或未记录")}</dd><dt>测试基准</dt><dd>${e(quality.test_snapshot_id?"已记录 Snapshot":"身份未记录")}</dd><dt>业务可用性</dt><dd>需现场验证</dd></dl></article></section>
+    </section>
+    ${["versions","data","jobs"].map(name=>`<section class="alg-report-pane" data-algorithm-report-pane="${name}" hidden></section>`).join("")}
+  </div>`;
+}
+
+export function mountAlgorithmReport(root,payload,{onJob}={}){
+  if(!root)return;
+  const render=name=>{
+    const pane=root.querySelector(`[data-algorithm-report-pane="${name}"]`);
+    if(pane&&name!=="overview"&&!pane.dataset.rendered){
+      pane.innerHTML=algorithmReportView(name,payload);
+      pane.dataset.rendered="true";
+    }
+  };
+  root.addEventListener("click",event=>{
+    const job=event.target.closest("[data-algorithm-report-job]");
+    if(job){onJob?.(job.dataset.algorithmReportJob);return}
+    const tab=event.target.closest("[data-algorithm-report-tab]");
+    if(!tab)return;
+    const name=tab.dataset.algorithmReportTab;
+    render(name);
+    root.querySelectorAll("[data-algorithm-report-tab]").forEach(button=>{
+      const selected=button===tab;
+      button.setAttribute("aria-selected",String(selected));
+      button.tabIndex=selected?0:-1;
+    });
+    root.querySelectorAll("[data-algorithm-report-pane]").forEach(pane=>{pane.hidden=pane.dataset.algorithmReportPane!==name});
+    root.closest(".modal-body")?.scrollTo({top:0,behavior:"auto"});
+  });
+  root.addEventListener("keydown",event=>{
+    const tab=event.target.closest("[data-algorithm-report-tab]");
+    if(!tab||!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+    event.preventDefault();
+    const tabs=[...root.querySelectorAll("[data-algorithm-report-tab]")];
+    const index=tabs.indexOf(tab);
+    const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:(index+(event.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length;
+    tabs[next].focus({preventScroll:true});tabs[next].click();
+  });
 }

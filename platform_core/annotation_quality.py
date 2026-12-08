@@ -12,7 +12,7 @@ import statistics
 from pathlib import Path
 from typing import Any, Mapping
 
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import open_annotation_repository
 from .annotations import annotation_summary
 from .labels import active_label_options
 from .material_repository import MaterialRepository
@@ -250,7 +250,7 @@ def audit_cleaning_annotations(
         )
         return summary
 
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     material_repository = materials or MaterialRepository(project)
     known_labels, disabled_labels = _label_catalog(project)
     class_totals: dict[str, int] = {}

@@ -75,6 +75,7 @@ class CandidateStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
+        db.create_function("human_resolution", 2, self._draft_has_human_resolution)
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
         db.executescript("""
@@ -554,6 +555,101 @@ class CandidateStore:
                 db.rollback()
                 raise
 
+    @staticmethod
+    def _draft_has_human_resolution(revision, draft_json):
+        draft = json.loads(draft_json) if draft_json else {}
+        return bool(revision and draft.get("actor") and not draft.get("auto_resolution")
+                    and not cross_label_overlaps(draft.get("boxes") or []))
+
+    @staticmethod
+    def _reviewed_candidate(item, decision):
+        item = dict(item)
+        if decision.accepted and item.get("manual_review_required"):
+            draft = item.get("draft") or {}
+            saved_human_edit = CandidateStore._draft_has_human_resolution(
+                item.get("draft_revision"), json.dumps(draft),
+            )
+            # The older selected-review dialog can supply its human edits inline.
+            inline_edit = (decision.boxes is not None and decision.boxes != item.get("boxes")
+                           and not draft.get("auto_resolution"))
+            if not saved_human_edit and not inline_edit:
+                raise ValueError("跨标签重叠框尚未人工消歧，请先编辑并保存候选框")
+            if cross_label_overlaps(decision.boxes if decision.boxes is not None else item.get("boxes") or []):
+                raise ValueError("跨标签目标框仍显著重叠，请删除或修改冲突框后再采用")
+        item["accepted"] = bool(decision.accepted)
+        if decision.boxes is not None:
+            item["boxes"] = decision.boxes
+        # A new decision replaces, never inherits, previously
+        # attested scope. Rejection cannot attest any scope.
+        item.pop("review_scope", None)
+        if decision.review_scope is not None:
+            scope = decision.review_scope
+            if (not decision.accepted or not isinstance(scope, list)
+                    or not 1 <= len(scope) <= 128
+                    or any(not isinstance(code, str) or not code.strip()
+                           or code != code.strip() for code in scope)
+                    or len(set(scope)) != len(scope)):
+                raise ValueError("candidate per-image review scope is invalid")
+            item["review_scope"] = list(scope)
+        return item
+
+    def single_decision_event(self, image_id, request_id):
+        self._ready()
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT event_json FROM review_events WHERE image_id=? AND operation_id=? AND kind='single_decision'",
+                (image_id, request_id),
+            ).fetchone()
+            try:
+                return json.loads(row[0]) if row else None
+            except (TypeError, json.JSONDecodeError):
+                return None
+
+    def apply_single_decision(self, decision, *, expected_revision, request_id, identity, actor, label_ids):
+        """Commit one candidate, the review revision and its original operation receipt together."""
+        self._ready()
+        image_id = decision.image_id
+        result = {
+            "ok": True, "status": "completed", "request_id": request_id,
+            "image_id": image_id, "accepted": decision.accepted, "review_revision": expected_revision + 1,
+        }
+        evidence = {"identity": identity, "actor": actor, "result": result}
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute(
+                "SELECT event_json FROM review_events WHERE image_id=? AND operation_id=? AND kind='single_decision'",
+                (image_id, request_id),
+            ).fetchone()
+            if previous:
+                if json.loads(previous[0]) != evidence:
+                    raise ValueError("同一审核操作编号的提交内容不一致")
+                return result
+            revision = int(db.execute("SELECT value FROM metadata WHERE key='review_revision'").fetchone()[0])
+            if revision != expected_revision:
+                raise ValueError("审核修订已变化，请重新读取候选")
+            row = db.execute("SELECT * FROM candidates WHERE image_id=?", (image_id,)).fetchone()
+            if (not row or row["status"] not in {"success", "empty"} or row["review_state"] != "active"
+                    or db.execute("SELECT 1 FROM commits WHERE image_id=?", (image_id,)).fetchone()):
+                raise ValueError("当前候选不可审核")
+            current = self._decode(row)
+            item = self._reviewed_candidate(current, decision)
+            if decision.accepted:
+                boxes = []
+                for box in item["boxes"]:
+                    label = str(box.get("label") or "").strip()
+                    if label not in label_ids:
+                        raise ValueError("当前候选框标签不在有效标签库：" + (label or "(empty)"))
+                    boxes.append({**box, "label": label, "class_id": label_ids[label]})
+                if decision.review_scope is not None and not {box["label"] for box in boxes}.issubset(decision.review_scope):
+                    raise ValueError("候选框标签超出本次明确审核范围")
+                item["boxes"] = boxes
+            self._put(db, item, normalize=False)
+            db.execute(
+                "INSERT INTO review_events(image_id,operation_id,kind,event_json) VALUES (?,?,'single_decision',?)",
+                (image_id, request_id, json.dumps(evidence, ensure_ascii=False)),
+            )
+            return result
+
     def apply_decisions(
         self,
         decisions: Iterable[CandidateDecision],
@@ -611,27 +707,7 @@ class CandidateStore:
                         if (item.get("review_state", "active") != "active"
                                 or db.execute("SELECT 1 FROM commits WHERE image_id=?", (image_id,)).fetchone()):
                             raise ValueError("candidate is unavailable for review")
-                        item = dict(item)
-                        if decision.accepted and item.get("manual_review_required"):
-                            if not int(item.get("draft_revision") or 0) and decision.boxes is None:
-                                raise ValueError("跨标签重叠框尚未人工消歧，请先编辑并保存候选框")
-                            if cross_label_overlaps(decision.boxes if decision.boxes is not None else item.get("boxes") or []):
-                                raise ValueError("跨标签目标框仍显著重叠，请删除或修改冲突框后再采用")
-                        item["accepted"] = bool(decision.accepted)
-                        if decision.boxes is not None:
-                            item["boxes"] = decision.boxes
-                        # A new decision replaces, never inherits, previously
-                        # attested scope. Rejection cannot attest any scope.
-                        item.pop("review_scope", None)
-                        if decision.review_scope is not None:
-                            scope = decision.review_scope
-                            if (not decision.accepted or not isinstance(scope, list)
-                                    or not 1 <= len(scope) <= 128
-                                    or any(not isinstance(code, str) or not code.strip()
-                                           or code != code.strip() for code in scope)
-                                    or len(set(scope)) != len(scope)):
-                                raise ValueError("candidate per-image review scope is invalid")
-                            item["review_scope"] = list(scope)
+                        item = self._reviewed_candidate(item, decision)
                         self._put(db, item, normalize=False)
                         items[image_id] = item
                 db.commit()
@@ -646,7 +722,8 @@ class CandidateStore:
             db.executemany("INSERT OR IGNORE INTO excluded VALUES (?)", ((str(value),) for value in exclude))
             db.execute("UPDATE candidates SET accepted=? WHERE status IN ('success','empty') "
                        "AND accepted IS NULL AND review_state='active' "
-                       "AND (NOT ? OR COALESCE(json_extract(item_json,'$.manual_review_required'),0)=0 OR draft_revision>0) "
+                       "AND (NOT ? OR COALESCE(json_extract(item_json,'$.manual_review_required'),0)=0 "
+                       "OR human_resolution(draft_revision,draft_json)) "
                        "AND (NOT ? OR COALESCE(json_extract(draft_json,'$.auto_resolution'),0)=0) "
                        "AND image_id NOT IN (SELECT image_id FROM commits) "
                        "AND image_id NOT IN (SELECT image_id FROM excluded)", (bool(accepted), bool(accepted), bool(accepted)))
@@ -715,6 +792,99 @@ class CandidateStore:
                 db.rollback()
                 raise
 
+    @staticmethod
+    def _normalized_selected_boxes(item, mapping, label_ids):
+        boxes = []
+        for box in item.get("boxes") or []:
+            current = dict(box)
+            source = str(current.get("label") or "").strip()
+            if not source or (source not in mapping and source not in label_ids):
+                raise ValueError("selected candidate label is no longer active")
+            target = mapping.get(source, source)
+            current.update(label=target, class_id=int(label_ids[target]))
+            boxes.append(current)
+        return boxes
+
+    def preview_selected_decisions(self, decisions, mapping, label_ids):
+        """Prepare a bounded batch before changing the stored candidate decisions."""
+        ids = [decision.image_id for decision in decisions]
+        if self.bulk_formal_events(ids):
+            raise ValueError("selected candidates belong to a sealed bulk operation")
+        items = self.get_many(ids)
+        prepared = []
+        for decision in decisions:
+            item = items.get(decision.image_id)
+            if (not item or item.get("status") not in {"success", "empty"}
+                    or item.get("review_state") != "active" or item.get("gt_committed")):
+                raise ValueError("selected review candidate is no longer available")
+            item = self._reviewed_candidate(item, decision)
+            item["boxes"] = self._normalized_selected_boxes(item, mapping, label_ids)
+            prepared.append(item)
+        return prepared
+
+    def bulk_formal_events(self, image_ids):
+        ids = list(image_ids)
+        if not 1 <= len(ids) <= 100:
+            raise ValueError("bulk formal event lookup requires 1–100 candidates")
+        with closing(self._connect()) as db:
+            return self._bulk_formal_events_in(db, ids)
+
+    @staticmethod
+    def _bulk_formal_events_in(db, ids):
+        included = ",".join("?" for _ in ids)
+        return [json.loads(row[0]) for row in db.execute(
+            f"SELECT event_json FROM review_events WHERE kind='bulk_formal' AND image_id IN ({included})", ids,
+        )]
+
+    def preview_bulk_formal_candidate(self, item, label_ids):
+        if item.get("accepted") is False:
+            raise ValueError("rejected candidate cannot be used for bulk formal commit")
+        updated = self._reviewed_candidate(
+            item, CandidateDecision(item["image_id"], True, review_scope=item.get("review_scope")),
+        )
+        updated["boxes"] = self._normalized_selected_boxes(updated, {}, label_ids)
+        if updated.get("draft") is not None:
+            updated["draft"] = {**updated["draft"], "boxes": updated["boxes"]}
+        return updated
+
+    def prepare_bulk_formal_batch(self, identity, frozen, projected, label_ids, expected_revision,
+                                  candidate_digest, commit_digest, guard):
+        ids = list(frozen)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            current_revision = lambda: int(db.execute(
+                "SELECT value FROM metadata WHERE key='review_revision'",
+            ).fetchone()[0])
+            if current_revision() != expected_revision or self._bulk_formal_events_in(db, ids):
+                raise ValueError("bulk formal candidate revision or operation ownership changed")
+            proofs = []
+            for image_id in ids:
+                row = db.execute("SELECT * FROM candidates WHERE image_id=?", (image_id,)).fetchone()
+                if (not row or row["status"] not in {"success", "empty"} or row["review_state"] != "active"
+                        or db.execute("SELECT 1 FROM commits WHERE image_id=?", (image_id,)).fetchone()):
+                    raise ValueError(f"bulk formal candidate unavailable: {image_id}")
+                item = self._decode(row)
+                before = candidate_digest(item)
+                if before != frozen[image_id]["candidate_digest"]:
+                    raise ValueError(f"bulk formal candidate baseline changed: {image_id}")
+                updated = self.preview_bulk_formal_candidate(item, label_ids)
+                after = candidate_digest(updated)
+                if after != candidate_digest(projected[image_id]):
+                    raise ValueError(f"bulk formal candidate preview changed: {image_id}")
+                self._put(db, updated, normalize=False)
+                proofs.append({
+                    "image_id": image_id, "candidate_before": before, "candidate_after": after,
+                    "commit_digest": commit_digest(updated),
+                })
+            revision_after = current_revision()
+            db.executemany(
+                "INSERT INTO review_events(image_id,operation_id,kind,event_json) VALUES (?,?,'bulk_formal',?)",
+                [(proof["image_id"], identity["batch_operation_id"], json.dumps({
+                    **identity, **proof, "revision_before": expected_revision, "revision_after": revision_after,
+                }, ensure_ascii=False)) for proof in proofs],
+            )
+            guard()
+
     def remap_selected_labels(
         self, image_ids: Iterable[str], mapping: dict[str, str], label_ids: dict[str, int],
     ) -> None:
@@ -743,25 +913,8 @@ class CandidateStore:
                             or item.get("review_state") != "active"
                             or db.execute("SELECT 1 FROM commits WHERE image_id=?", (item["image_id"],)).fetchone()):
                         raise ValueError("selected review candidate is no longer available")
-                    changed = False
-                    boxes = []
-                    for box in item.get("boxes") or []:
-                        current = dict(box)
-                        source = str(current.get("label") or "").strip()
-                        if not source or (source not in normalized and source not in label_ids):
-                            raise ValueError("selected candidate label is no longer active")
-                        target = normalized.get(source, source)
-                        target_id = int(label_ids[target])
-                        try:
-                            current_id = int(current.get("class_id"))
-                        except (TypeError, ValueError, OverflowError):
-                            current_id = None
-                        if source != target or current_id != target_id:
-                            current["label"] = target
-                            current["class_id"] = target_id
-                            changed = True
-                        boxes.append(current)
-                    if changed:
+                    boxes = self._normalized_selected_boxes(item, normalized, label_ids)
+                    if boxes != item["boxes"]:
                         item["boxes"] = boxes
                         self._put(db, item, normalize=False)
                 db.commit()
@@ -858,15 +1011,43 @@ class CandidateStore:
         with closing(self._connect()) as db:
             return int(db.execute("SELECT value FROM metadata WHERE key='review_revision'").fetchone()[0])
 
-    def iter_selected_ids(self, filter='all'):
+    @staticmethod
+    def _selection_reason_sql(purpose):
+        if purpose not in ('gt', 'transfer', 'ambiguity'):
+            raise ValueError('unknown selection purpose')
+        clauses = [
+            ("committed", "image_id IN (SELECT image_id FROM commits)"),
+            ("unavailable", "review_state!='active'"),
+            ("failed", "status NOT IN ('success','empty')"),
+        ]
+        ambiguous = "COALESCE(json_extract(item_json,'$.manual_review_required'),0)=1"
+        if purpose != 'transfer':
+            clauses.append(("rejected", "accepted=0"))
+        if purpose == 'gt':
+            clauses.append(("requires_review", f"{ambiguous} AND (NOT human_resolution(draft_revision,draft_json))"))
+        elif purpose == 'ambiguity':
+            clauses.append(("not_ambiguous", f"NOT ({ambiguous})"))
+        return 'CASE ' + ' '.join(f"WHEN {condition} THEN '{name}'" for name, condition in clauses) + ' ELSE NULL END'
+
+    def selection_counts(self, filter='all', purpose='gt'):
         self._ready()
-        # A frozen bulk selection is an action scope, never a read-only GT audit.
-        # Keep committed rows in list filters, but exclude them from all selection scopes.
-        where = f"({self._filter_sql(filter)}) AND image_id NOT IN (SELECT image_id FROM commits)"
+        where = self._filter_sql(filter)
+        reason = self._selection_reason_sql(purpose)
+        with closing(self._connect()) as db:
+            rows = db.execute(f'SELECT {reason} AS reason, COUNT(*) AS n FROM candidates WHERE ({where}) GROUP BY reason').fetchall()
+        reasons = {str(row['reason']): int(row['n']) for row in rows if row['reason'] is not None}
+        eligible = sum(int(row['n']) for row in rows if row['reason'] is None)
+        excluded = sum(reasons.values())
+        return {'total': eligible + excluded, 'eligible': eligible, 'excluded': excluded, 'reasons': reasons}
+
+    def iter_selected_ids(self, filter='all', *, purpose='gt'):
+        self._ready()
+        where = self._filter_sql(filter)
+        reason = self._selection_reason_sql(purpose)
         with closing(self._connect()) as db:
             ordinal = 0
             while True:
-                rows = db.execute(f'SELECT ordinal,image_id FROM candidates WHERE ordinal>? AND ({where}) ORDER BY ordinal LIMIT 200', (ordinal,)).fetchall()
+                rows = db.execute(f'SELECT ordinal,image_id FROM candidates WHERE ordinal>? AND ({where}) AND ({reason}) IS NULL ORDER BY ordinal LIMIT 200', (ordinal,)).fetchall()
                 if not rows:
                     break
                 for row in rows:
@@ -881,7 +1062,19 @@ class CandidateStore:
             result['revision'] = int(db.execute("SELECT value FROM metadata WHERE key='review_revision'").fetchone()[0])
             return result
 
-    def save_draft(self, image_id, boxes, *, expected_revision, actor, request_id, automatic=False):
+    def draft_receipts(self, image_ids, operation_id):
+        ids = list(image_ids)
+        if not 1 <= len(ids) <= 200:
+            raise ValueError("invalid candidate receipt page")
+        self._ready()
+        placeholders = ",".join("?" for _ in ids)
+        with closing(self._connect()) as db:
+            return {row[0]: json.loads(row[1])["result"] for row in db.execute(
+                f"SELECT image_id,event_json FROM review_events WHERE kind='draft' AND operation_id=? "
+                f"AND image_id IN ({placeholders})", (operation_id, *ids),
+            )}
+
+    def save_draft(self, image_id, boxes, *, expected_revision, actor, request_id, automatic=False, commit_guard=None):
         """Persist a task-local review revision, never write formal annotations.
 
         Geometry, source hash and permission checks belong to the API holding
@@ -917,6 +1110,8 @@ class CandidateStore:
                        (result['revision'],json.dumps(result,ensure_ascii=False),len(boxes),str(image_id)))
             db.execute("INSERT INTO review_events(image_id,operation_id,kind,event_json) VALUES (?,?,'draft',?)",(str(image_id),str(request_id),json.dumps(dict(digest=digest,actor=actor,automatic=bool(automatic),result=result),ensure_ascii=False)))
             self._bump_revision(db)
+            if commit_guard is not None:
+                commit_guard()
             return result
 
     def set_review_exclusion(self, image_id, state, *, operation_id, actor, expected_revision=None, details=None, transfer_receipt=None):
@@ -1000,6 +1195,13 @@ class CandidateStore:
         self._ready()
         with closing(self._connect()) as db:
             return {str(row['image_id']):str(row['status']) for row in db.execute('SELECT image_id,status FROM review_transfer_receipts WHERE operation_id=?',(str(operation_id),))}
+
+    def permanent_transfer_conflicts(self, operation_id):
+        self._ready()
+        with closing(self._connect()) as db:
+            return {str(row['image_id']) for row in db.execute(
+                "SELECT image_id FROM review_transfer_receipts WHERE operation_id=? AND status='failed' "
+                "AND json_extract(receipt_json, '$.permanent_conflict')=1", (str(operation_id),))}
 
     def transfer_receipt_counts(self, operation_id):
         self._ready()

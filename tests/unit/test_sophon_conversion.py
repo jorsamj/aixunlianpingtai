@@ -475,3 +475,21 @@ def test_vendor_worker_rejects_static_onnx_shape_mismatch_before_compile(tmp_pat
     source=tmp_path/"model.onnx";_onnx_identity(source,[1,3,384,640])
     with pytest.raises(worker.ConversionError,match="input shape"):
         worker.validate_onnx_runtime(source,{"kind":kind,"input_height":800,"input_width":800},tmp_path/"log")
+
+def test_sophon_supported_numeric_reference_probe_failure_fails_closed(tmp_path):
+    import deployment_worker as worker
+    source = tmp_path / "input.onnx"
+    source.write_bytes(b"model")
+    environment = {
+        "tools": {"model_transform": "transform.py", "model_deploy": "deploy.py", "model_tool": "model_tool"},
+        "python_path": "python", "reference_supported": True,
+        "offline_reference_available": False, "numeric_compare_verified": False,
+        "numeric_compare_status": "SUPPORTED_PROBE_FAILED",
+    }
+    with pytest.raises(worker.ConversionError) as raised:
+        worker.build_sophon(
+            source, tmp_path, {},
+            {"chip": "bm1688", "input_height": 32, "input_width": 32, "precision": "fp16"},
+            None, tmp_path / "log", verified_toolchain=environment,
+        )
+    assert raised.value.code == "SOPHON_NUMERIC_PROBE_FAILED"

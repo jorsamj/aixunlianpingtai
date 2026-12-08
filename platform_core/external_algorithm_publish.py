@@ -8,8 +8,9 @@ import mimetypes
 import re
 import sqlite3
 import threading
+import uuid
 import requests
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Literal, Mapping, Optional
@@ -41,7 +42,13 @@ from .model_artifacts import (
     ModelArtifactService,
     StorageTestPayload,
     SUCCESSFUL_CONVERSION_STATUSES as MODEL_ARTIFACT_SUCCESSFUL_CONVERSION_STATUSES,
+    DELIVERY_QUALITY_SCHEMA,
+    delivery_artifact_quality_preflight,
     model_delivery_version_fence,
+    model_delivery_is_reserved,
+    model_delivery_reservation,
+    authorize_model_delivery_effect,
+    apply_model_delivery_writeback,
     conversion_completion_rank,
 )
 from .external_algorithm_platform import (
@@ -146,6 +153,22 @@ def _remote_data(body: Any) -> Any:
     return body
 
 
+def _recovery_rows(response: Any) -> list[dict[str, Any]]:
+    rows = _remote_data(response)
+    envelope = rows if isinstance(rows, dict) else {}
+    if envelope:
+        rows = next((envelope[key] for key in ("items", "rows", "records", "list", "content") if key in envelope), None)
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("恢复查询缺少有效记录列表")
+    for evidence in (response, envelope):
+        if isinstance(evidence, dict) and (
+            evidence.get("hasNext") or evidence.get("has_next")
+            or (evidence.get("total") is not None and int(evidence["total"]) != len(rows))
+        ):
+            raise ValueError("恢复查询返回不完整的记录列表")
+    return rows
+
+
 def _remote_id(body: Any, keys: Iterable[str]) -> str:
     value = _remote_data(body)
     if isinstance(value, dict):
@@ -171,9 +194,10 @@ def _status_time(value: str) -> datetime | None:
 def _canonical_chip_code(value: Any) -> str:
     text = str(value or "").strip()
     compact = re.sub(r"[^A-Za-z0-9]+", "", text).upper()
-    if compact in {"RK3568", "RK3578", "RK3576"}:
-        return compact
-    if compact in {"BM1684X", "BM1688"}:
+    if compact in {
+        "RK3566", "RK3568", "RK3576", "RK3578", "RK3588", "RK3588S",
+        "BM1684", "BM1684X", "BM1688",
+    }:
         return compact
     return text
 
@@ -274,7 +298,9 @@ CREATE TABLE IF NOT EXISTS external_version_publications (
     updated_at TEXT NOT NULL,
     published_at TEXT,
     remote_checked_at TEXT,
-    remote_check_error TEXT NOT NULL DEFAULT ''
+    remote_check_error TEXT NOT NULL DEFAULT '',
+    last_operation_id TEXT NOT NULL DEFAULT '',
+    last_requested_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_external_publication_project_version
 ON external_version_publications(project_id, algorithm_id, version_id);
@@ -330,12 +356,15 @@ ON external_artifact_publications(publication_key, provider);
 
 
 class ExternalPublicationRepository:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, *, read_only: bool = False):
         self.root = Path(data_dir) / "external_algorithm_publish"
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
         self.config_path = self.root / "config.json"
         self.db_path = self.root / "publications.sqlite3"
         self.lock = FileLock(str(self.root / ".config.lock"), timeout=30)
+        if read_only:
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as database:
             database.executescript(_SCHEMA)
             self._migrate_schema(database)
@@ -529,6 +558,10 @@ class ExternalPublicationRepository:
             )
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            database = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5, isolation_level=None)
+            database.row_factory = sqlite3.Row
+            return database
         database = sqlite3.connect(self.db_path, timeout=5, isolation_level=None)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA journal_mode=WAL")
@@ -661,6 +694,100 @@ class ExternalPublicationRepository:
             ).fetchone()
         return dict(row) if row else None
 
+    def _refuse_retired_version(
+        self, project_id: str, algorithm_id: str, version_id: str,
+    ) -> None:
+        from .algorithm_repository import refuse_retired_version_mutation
+
+        json_path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
+        refuse_retired_version_mutation(json_path, str(algorithm_id), str(version_id))
+
+    def _retirement_store(self, project_id: str):
+        from .algorithm_repository import open_retirement_mutation_store
+
+        path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
+        return open_retirement_mutation_store(path)
+
+    def _reserve_publication(
+        self, project_id: str, algorithm_id: str, version_id: str, *, delivery: bool = False,
+    ):
+        """Protect a publication write with the authoritative version reservation."""
+        store, scope = self._retirement_store(project_id)
+        return store.reserve(
+            **scope, algorithm_id=str(algorithm_id), version_id=str(version_id),
+            writer="publication", kind="publication_delivery" if delivery else "publication",
+            steps=["publication", f"version:{version_id}"], owner="publisher",
+            ttl_seconds=3600 if delivery else 60,
+        )
+
+    @contextmanager
+    def publication_delivery(self, project_id: str, algorithm_id: str, version_id: str):
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
+        reservation = self._reserve_publication(project_id, algorithm_id, version_id, delivery=True)
+        try:
+            with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
+                yield reservation
+        finally:
+            store, scope = self._retirement_store(project_id)
+            store.handoff_weight_recovery(**scope, reservation=reservation)
+
+    @contextmanager
+    def publication_reconciliation(self, project_id: str, algorithm_id: str, version_id: str):
+        if self.publication(project_id, algorithm_id, version_id) is None:
+            yield
+            return
+        with self.publication_delivery(project_id, algorithm_id, version_id) as reservation:
+            yield
+            self._complete_publication_reservation(
+                project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
+            )
+
+    def _complete_publication_reservation(
+        self, project_id: str, algorithm_id: str, version_id: str, reservation, provider: str,
+    ) -> None:
+        from .version_retirement_store import issue_delivery_evidence
+
+        if not reservation:
+            return
+        publication = self.publication(project_id, algorithm_id, version_id, provider=provider)
+        if not publication or reservation["algorithm_id"] != algorithm_id:
+            return
+        store, scope = self._retirement_store(project_id)
+        proof = {
+            "verdict": "done", "natural_key": str(publication["publication_key"]),
+            "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+        }
+        store.complete_reservation(
+            **scope,
+            reservation_id=str(reservation["reservation_id"]),
+            token=str(reservation["token"]),
+            evidence=issue_delivery_evidence(reservation, {"publication": proof}),
+        )
+
+    def _refuse_retired_publication_key(self, publication_key: str) -> None:
+        """Resolve a publication's version and refuse a retired identity."""
+        owner = self._publication_scope(publication_key)
+        if owner is not None:
+            self._refuse_retired_version(*owner)
+
+    def _publication_scope(self, publication_key: str):
+        with closing(self._connect()) as database:
+            owner = database.execute(
+                "SELECT project_id, algorithm_id, version_id "
+                "FROM external_version_publications WHERE publication_key=?",
+                (str(publication_key),),
+            ).fetchone()
+        return tuple(owner) if owner is not None else None
+
+    def _apply_publication_writeback(self, publication_key, write):
+        scope = self._publication_scope(publication_key)
+        if scope is None:
+            return write()
+        if model_delivery_is_reserved(self.root.parent, *scope):
+            return apply_model_delivery_writeback(self.root.parent, *scope, write)
+        with self.publication_reconciliation(*scope):
+            return apply_model_delivery_writeback(self.root.parent, *scope, write)
+
     def ensure_publication(
         self,
         *,
@@ -672,11 +799,30 @@ class ExternalPublicationRepository:
         provider_id = self._provider(provider)
         algorithm_id = str(algorithm.get("id") or "")
         version_id = str(version.get("id") or "")
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
         existing = self.publication(
             project_id, algorithm_id, version_id, provider=provider_id,
         )
         key = str(existing.get("publication_key") or "") if existing else self.publication_key(
             project_id, algorithm_id, version_id, provider=provider_id,
+        )
+        # The trusted reservation is taken before the write, so an in-flight
+        # retirement (PREPARED gate) refuses the publish instead of racing it.
+        delivery = model_delivery_is_reserved(self.root.parent, project_id, algorithm_id, version_id)
+        if delivery:
+            return self._write_publication(project_id, algorithm, version, provider_id, key)
+        reservation = self._reserve_publication(project_id, algorithm_id, version_id)
+        with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
+            current = self._write_publication(project_id, algorithm, version, provider_id, key)
+        if current.get("publication_key") == key:
+            self._complete_publication_reservation(project_id, algorithm_id, version_id, reservation, provider_id)
+        return current
+
+    def _write_publication(self, project_id, algorithm, version, provider_id, key):
+        algorithm_id = str(algorithm.get("id") or "")
+        version_id = str(version.get("id") or "")
+        observe = authorize_model_delivery_effect(
+            self.root.parent, project_id, algorithm_id, version_id, "publication_index", key,
         )
         stamp = utc_now()
         legacy_remote_id = (
@@ -711,7 +857,7 @@ class ExternalPublicationRepository:
         current = self.publication(project_id, algorithm_id, version_id, provider=provider_id) or {}
         canonical_remote_id = str(current.get("external_algo_version_id") or "").strip()
         if legacy_remote_id and canonical_remote_id and legacy_remote_id != canonical_remote_id:
-            return self.patch_publication(
+            current = self.patch_publication(
                 str(current["publication_key"]),
                 status="UNKNOWN",
                 last_error=(
@@ -719,13 +865,15 @@ class ExternalPublicationRepository:
                     f"{legacy_remote_id}; external_version_publications.external_algo_version_id={canonical_remote_id}"
                 ),
             )
-        if legacy_remote_id and not canonical_remote_id:
-            return self.patch_publication(
+        elif legacy_remote_id and not canonical_remote_id:
+            current = self.patch_publication(
                 str(current["publication_key"]),
                 external_algo_version_id=legacy_remote_id,
                 status=legacy_status,
                 last_error="",
             )
+        if current.get("publication_key") == key:
+            observe({"publication_key": key, "status": current["status"]})
         return current
 
     def delete_version(
@@ -835,23 +983,47 @@ class ExternalPublicationRepository:
         allowed = {
             "external_algo_version_id", "status", "last_error", "attempts",
             "updated_at", "published_at", "remote_checked_at", "remote_check_error",
+            "last_operation_id", "last_requested_at",
         }
         values = {key: value for key, value in changes.items() if key in allowed}
         values.setdefault("updated_at", utc_now())
         if not values:
             raise ValueError("no publication changes")
         sql = "UPDATE external_version_publications SET " + ", ".join(f"{key} = ?" for key in values) + " WHERE publication_key = ?"
-        with closing(self._connect()) as database:
-            database.execute(sql, (*values.values(), publication_key))
-            row = database.execute("SELECT * FROM external_version_publications WHERE publication_key = ?", (publication_key,)).fetchone()
-        if not row:
-            raise KeyError(publication_key)
-        return dict(row)
+
+        def write():
+            with closing(self._connect()) as database:
+                database.execute(sql, (*values.values(), publication_key))
+                row = database.execute("SELECT * FROM external_version_publications WHERE publication_key = ?", (publication_key,)).fetchone()
+            if row is None:
+                raise KeyError(publication_key)
+            return dict(row)
+
+        return self._apply_publication_writeback(publication_key, write)
 
     def legacy_artifact(self, artifact_id: str) -> Dict[str, Any] | None:
         with closing(self._connect()) as database:
             row = database.execute("SELECT * FROM external_model_artifacts WHERE artifact_id = ?", (str(artifact_id),)).fetchone()
         return dict(row) if row else None
+
+    def _bind_recovered_version(self, publication_key: str, external_id: str) -> None:
+        """Bind the confirmed identity idempotently while the recovery fence is held."""
+        with closing(self._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                "SELECT external_algo_version_id FROM external_version_publications WHERE publication_key=?",
+                (publication_key,),
+            ).fetchone()
+            if row is None or row["external_algo_version_id"] not in ("", external_id):
+                raise PlatformError("EXTERNAL_VERSION_RECOVERY_IDENTITY_CHANGED", "发布映射身份已变化", publication_key,
+                                    "请核对原发布请求。", 409)
+            if not row["external_algo_version_id"]:
+                database.execute(
+                    "UPDATE external_version_publications SET external_algo_version_id=?, status='VERSION_READY',"
+                    " last_error='', updated_at=? WHERE publication_key=?",
+                    (external_id, utc_now(), publication_key),
+                )
+            database.commit()
 
     def legacy_artifacts(self, publication_key: str = "") -> list[Dict[str, Any]]:
         with closing(self._connect()) as database:
@@ -865,6 +1037,25 @@ class ExternalPublicationRepository:
                     "SELECT * FROM external_model_artifacts ORDER BY created_at, artifact_id"
                 ).fetchall()
         return [dict(row) for row in rows]
+
+    def retirement_legacy_object_candidates(self, project_id: str, algorithm_id: str, version_id: str,
+                                            addresses: Iterable[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        """Aggregate historical storage links belonging to other versions."""
+        wanted = sorted(set(addresses))
+        if not wanted:
+            return {}
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT artifact.storage_source_id, artifact.object_key, COUNT(*) AS match_count
+                     FROM external_model_artifacts AS artifact
+                     JOIN json_each(?) AS wanted
+                       ON artifact.storage_source_id=json_extract(wanted.value, '$[0]')
+                      AND artifact.object_key=json_extract(wanted.value, '$[1]')
+                    WHERE NOT (artifact.project_id=? AND artifact.algorithm_id=? AND artifact.version_id=?)
+                    GROUP BY artifact.storage_source_id, artifact.object_key""",
+                (json.dumps(wanted), project_id, algorithm_id, version_id),
+            ).fetchall()
+        return {(str(row["storage_source_id"]), str(row["object_key"])):int(row["match_count"]) for row in rows}
 
     def artifact_publication(
         self, artifact_id: str, *, provider: str = PROVIDER_CHANGLIAN,
@@ -903,6 +1094,16 @@ class ExternalPublicationRepository:
     ) -> Dict[str, Any]:
         provider_id = self._provider(provider)
         artifact_id = str(artifact["artifact_id"])
+        with closing(self._connect()) as database:
+            owner = database.execute(
+                "SELECT project_id, algorithm_id, version_id "
+                "FROM external_version_publications WHERE publication_key=?",
+                (str(publication_key),),
+            ).fetchone()
+        if owner is not None:
+            self._refuse_retired_version(
+                owner["project_id"], owner["algorithm_id"], owner["version_id"],
+            )
         existing = self.artifact_publication(artifact_id, provider=provider_id)
         compute_platform_id = str(mapping.get("compute_platform_id") or "").strip()
         if (
@@ -969,18 +1170,33 @@ class ExternalPublicationRepository:
             + ", ".join(f"{key} = ?" for key in values)
             + " WHERE provider = ? AND artifact_id = ?"
         )
-        with closing(self._connect()) as database:
-            database.execute(
-                sql,
-                (*values.values(), self._provider(provider), str(artifact_id)),
-            )
         row = self.artifact_publication(artifact_id, provider=provider)
         if row is None:
             raise KeyError(artifact_id)
-        return row
+
+        def write():
+            with closing(self._connect()) as database:
+                database.execute(sql, (*values.values(), self._provider(provider), str(artifact_id)))
+            return self.artifact_publication(artifact_id, provider=provider)
+
+        return self._apply_publication_writeback(row["publication_key"], write)
 
     def confirm_weight_publication(self, artifact_id, weight_id, payload, observation, *, previous_artifact_ids=()):
         """Commit one active owner only after remote readback; retain historical receipts."""
+        with closing(self._connect()) as database:
+            owner_row = database.execute(
+                "SELECT publication_key FROM external_artifact_publications"
+                " WHERE provider=? AND artifact_id=? AND active=1",
+                (PROVIDER_CHANGLIAN, str(artifact_id)),
+            ).fetchone()
+        if owner_row is not None:
+            return self._apply_publication_writeback(
+                owner_row["publication_key"],
+                lambda: self._write_confirmed_weight(artifact_id, weight_id, payload, observation, previous_artifact_ids),
+            )
+        raise KeyError(artifact_id)
+
+    def _write_confirmed_weight(self, artifact_id, weight_id, payload, observation, previous_artifact_ids):
         with closing(self._connect()) as database:
             database.execute("BEGIN IMMEDIATE")
             current=database.execute("SELECT * FROM external_artifact_publications WHERE provider=? AND artifact_id=? AND active=1",
@@ -1016,7 +1232,15 @@ class ExternalPublicationRepository:
         source = self.artifact_publication(old_id, provider=provider_id)
         if source is None:
             return self.artifact_publication(new_id, provider=provider_id)
+        return self._apply_publication_writeback(
+            source["publication_key"], lambda: self._rebind_artifact_publication(source, old_id, new_id, provider_id),
+        )
+
+    def _rebind_artifact_publication(self, source, old_id, new_id, provider_id):
         target = self.artifact_publication(new_id, provider=provider_id)
+        if target is not None and target["publication_key"] != source["publication_key"]:
+            raise PlatformError("EXTERNAL_WEIGHT_OWNER_CONFLICT", "权重映射不能跨版本重绑", new_id,
+                                "请核对原权重与目标制品的版本身份。", 409)
         stamp = utc_now()
         with closing(self._connect()) as database:
             if target is None:
@@ -2234,16 +2458,18 @@ class ExternalAlgorithmPublishService:
         version_no: str,
         *,
         analysis_id: str = "",
+        require_complete: bool = False,
     ) -> str:
         query_errors: list[str] = []
         combined: list[Dict[str, Any]] = []
+        read_rows = _recovery_rows if require_complete else extract_items
         try:
-            combined.extend(extract_items(client.list_product_versions(product_id)))
+            combined.extend(read_rows(client.list_product_versions(product_id)))
         except Exception as error:
             query_errors.append(f"listByProduct: {error}")
         if analysis_id:
             try:
-                combined.extend(extract_items(client.list_analysis_versions(analysis_id)))
+                combined.extend(read_rows(client.list_analysis_versions(analysis_id)))
             except Exception as error:
                 query_errors.append(f"listByAnalysis: {error}")
 
@@ -2254,7 +2480,7 @@ class ExternalAlgorithmPublishService:
             analysis_id=analysis_id,
             product_id=product_id,
         )
-        if recovered:
+        if recovered and (not require_complete or not query_errors):
             return recovered
         if query_errors:
             raise PlatformError(
@@ -2265,6 +2491,78 @@ class ExternalAlgorithmPublishService:
                 502,
             )
         return ""
+
+    def _reconcile_version_create(self, publication, algorithm, version):
+        """Settle a previously authorized create using only positive remote readback."""
+        from .version_retirement_store import issue_delivery_evidence
+
+        project_id, algorithm_id, version_id = (
+            str(publication[key]) for key in ("project_id", "algorithm_id", "version_id")
+        )
+        key = str(publication["publication_key"])
+        store, scope = self.repository._retirement_store(project_id)
+        for prior in store.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True):
+            steps = prior.get("steps") or prior.get("steps_json") or []
+            if prior["kind"] != "publication_delivery" or f"version:{version_id}" not in steps:
+                continue
+            effects = (prior.get("evidence") or prior.get("evidence_json") or {}).get("delivery_effects", {})
+            candidates = [
+                (effect_id, effect) for effect_id, effect in effects.items()
+                if effect["kind"] == "external_version_create" and effect["natural_key"] == key
+                and (effect["state"] == "AUTHORIZED" or effect.get("observation", {}).get("source") == "remote_readback")
+            ]
+            if len(candidates) != 1:
+                continue
+            effect_id, effect = candidates[0]
+            if any(other_id != effect_id and other["state"] != "OBSERVED" for other_id, other in effects.items()):
+                continue
+
+            analysis = str(version.get("external_analysis_id") or "").strip()
+            name = str(version.get("version_name") or version_id).strip()
+            number = str(version.get("version_no") or "").strip()
+            payload = {"versionName": name, "analysisId": analysis}
+            if number:
+                payload["versionNo"] = number
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if not analysis or digest != effect["request_digest"]:
+                raise PlatformError("EXTERNAL_VERSION_RECOVERY_IDENTITY_CHANGED", "原发布请求身份已变化", key,
+                                    "请核对原请求及远端版本。", 409)
+
+            reservation_id = str(prior["reservation_id"])
+            try:
+                if prior["state"] == "ACTIVE":
+                    store.expire_reservation(**scope, reservation_id=reservation_id)
+                recovery = store.reconcile_reservation(
+                    **scope, reservation_id=reservation_id, owner=f"publisher-recovery:{uuid.uuid4().hex}",
+                )
+            except PlatformError as error:
+                if error.code == "RESERVATION_NOT_EXPIRED":
+                    raise PlatformError("EXTERNAL_VERSION_CREATE_UNKNOWN", "原发布请求仍在等待核对", key,
+                                        "请等待现有执行或核对租约结束。", 409) from error
+                raise
+
+            recovered_id = self._recover_external_version(
+                self._external_client(), str(algorithm.get("external_product_id") or ""),
+                name, number, analysis_id=analysis, require_complete=True,
+            )
+            if not recovered_id:
+                raise PlatformError("EXTERNAL_VERSION_CREATE_UNKNOWN", "无法确认原新增版本请求", key,
+                                    "保留原请求，仅查询实际远端版本。", 409)
+
+            observation = {"external_algo_version_id": recovered_id, "publication_key": key, "source": "remote_readback"}
+            store.observe_recovered_delivery_effect(
+                **scope, reservation={**recovery, "version_id": version_id}, effect_id=effect_id,
+                kind="external_version_create", natural_key=key, request_digest=digest, observation=observation,
+                apply_local=lambda: self.repository._bind_recovered_version(key, recovered_id),
+            )
+            proof = {
+                **observation, "verdict": "done", "natural_key": key,
+                "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+            }
+            store.release_reservation(
+                **scope, reservation_id=reservation_id, owner=recovery["owner"], token=recovery["token"],
+                evidence=issue_delivery_evidence(recovery, {"publication": proof}),
+            )
 
     def _ensure_external_version(self, publication: Mapping[str, Any], algorithm: Mapping[str, Any], version: Mapping[str, Any], client: PublishingChangLianClient) -> str:
         existing = str(publication.get("external_algo_version_id") or "")
@@ -2300,12 +2598,7 @@ class ExternalAlgorithmPublishService:
             )
             raise
         if recovered:
-            self.repository.patch_publication(
-                str(publication["publication_key"]),
-                external_algo_version_id=recovered,
-                status="VERSION_READY",
-                last_error="",
-            )
+            self._write_confirmed_external_version(publication, recovered)
             return recovered
 
         payload: Dict[str, Any] = {
@@ -2314,6 +2607,9 @@ class ExternalAlgorithmPublishService:
         }
         if version_no:
             payload["versionNo"] = version_no
+        observe = self._authorize_publication_effect(
+            publication, "external_version_create", str(publication["publication_key"]), payload,
+        )
         try:
             response = client.create_algorithm_version(payload)
         except Exception as error:
@@ -2324,12 +2620,8 @@ class ExternalAlgorithmPublishService:
             except PlatformError:
                 recovered = ""
             if recovered:
-                self.repository.patch_publication(
-                    str(publication["publication_key"]),
-                    external_algo_version_id=recovered,
-                    status="VERSION_READY",
-                    last_error="",
-                )
+                self._write_confirmed_external_version(publication, recovered)
+                observe({"external_algo_version_id": recovered, "publication_key": publication["publication_key"]})
                 return recovered
             self.repository.patch_publication(
                 str(publication["publication_key"]), status="UNKNOWN", last_error=str(error)
@@ -2365,13 +2657,25 @@ class ExternalAlgorithmPublishService:
                 "请让新畅联创建版本接口直接返回 algoVersionId，或确认版本列表接口路径可用于反查。",
                 502,
             )
-        self.repository.patch_publication(
-            str(publication["publication_key"]),
-            external_algo_version_id=version_id,
-            status="VERSION_READY",
-            last_error="",
-        )
+        self._write_confirmed_external_version(publication, version_id)
+        observe({"external_algo_version_id": version_id, "publication_key": publication["publication_key"]})
         return version_id
+
+    def _write_confirmed_external_version(self, publication, version_id):
+        key = str(publication["publication_key"])
+        proof = {"external_algo_version_id": version_id, "publication_key": key}
+        observe = self._authorize_publication_effect(publication, "external_version_writeback", key, proof)
+        self.repository.patch_publication(
+            key, external_algo_version_id=version_id, status="VERSION_READY", last_error="",
+        )
+        observe(proof)
+
+    def _authorize_publication_effect(self, row, kind, natural_key, payload):
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return authorize_model_delivery_effect(
+            self.data_dir, str(row["project_id"]), str(row["algorithm_id"]), str(row["version_id"]),
+            kind, natural_key, request_digest=digest,
+        )
 
     def _reuse_uploaded_model_asset(self, artifact: Mapping[str, Any]) -> Dict[str, Any] | None:
         """Reuse an already verified object for the same version/content.
@@ -2691,7 +2995,7 @@ class ExternalAlgorithmPublishService:
             for key, value in expected.items()
         )
 
-    def _confirm_weight_readback(self, current, external_version_id, client, payload, weight_id, *, previous_artifact_ids=(), rows=None, remote=None, strict_metadata=False):
+    def _weight_readback_observation(self, current, external_version_id, client, payload, weight_id, *, rows=None, remote=None, strict_metadata=False):
         intent=json.loads(str(current.get("remote_metadata_json") or "{}"))
         strict_metadata=strict_metadata or bool(intent.get("metadata_only") and intent.get("write_error"))
         if rows is None: rows=extract_items(client.list_version_weights(external_version_id))
@@ -2709,8 +3013,129 @@ class ExternalAlgorithmPublishService:
             raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_AMBIGUOUS","同版本芯片远端Weight不唯一",str(weight_id),"停止自动写入，请管理员核对身份冲突。",409)
         observation=json.loads(str(current.get("remote_metadata_json") or "{}"))
         observation.update(weight_id=str(weight_id),write_pending=False,readback_confirmed=True,checked_at=utc_now(),source="getInfo" if callable(getattr(client,"weight_info",None)) else "listByVersion",tags_present="tags" in remote,tags=remote.get("tags"),remote=dict(remote))
+        return observation
+
+    def _confirm_weight_readback(self, current, external_version_id, client, payload, weight_id, *, previous_artifact_ids=(), rows=None, remote=None, strict_metadata=False):
+        observation = self._weight_readback_observation(
+            current, external_version_id, client, payload, weight_id,
+            rows=rows, remote=remote, strict_metadata=strict_metadata,
+        )
+        record_writeback = None
+        identity = tuple(str(current.get(key) or "") for key in ("project_id", "algorithm_id", "version_id"))
+        if model_delivery_is_reserved(self.data_dir, *identity):
+            record_writeback = self._authorize_publication_effect(
+                current, "weight_writeback", str(current["artifact_id"]), payload,
+            )
         patched=self.repository.confirm_weight_publication(current["artifact_id"],weight_id,payload,observation,previous_artifact_ids=previous_artifact_ids)
+        if record_writeback is not None:
+            record_writeback({"artifact_id": current["artifact_id"], "external_weight_id": weight_id})
         return {**dict(current),**patched}
+
+    def _reconcile_weight_write(self, publication, client):
+        from .version_retirement_store import issue_delivery_evidence
+
+        project_id, algorithm_id, version_id = (
+            str(publication[field]) for field in ("project_id", "algorithm_id", "version_id")
+        )
+        key = str(publication["publication_key"])
+        external_id = str(publication.get("external_algo_version_id") or "")
+        if not external_id:
+            return 0
+        store, scope = self.repository._retirement_store(project_id)
+        recovered_count = 0
+        for prior in store.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True):
+            steps = prior.get("steps") or prior.get("steps_json") or []
+            if prior["kind"] != "publication_delivery" or f"version:{version_id}" not in steps:
+                continue
+            effects = (prior.get("evidence") or prior.get("evidence_json") or {}).get("delivery_effects", {})
+            candidates = [(effect_id, effect) for effect_id, effect in effects.items()
+                          if effect["kind"] in {"weight_create", "weight_edit"}
+                          and (effect["state"] == "AUTHORIZED" or effect.get("observation", {}).get("source") == "remote_readback")]
+            if not candidates:
+                continue
+            reservation_id = str(prior["reservation_id"])
+            try:
+                if prior["state"] == "ACTIVE":
+                    store.expire_reservation(**scope, reservation_id=reservation_id)
+                recovery = store.reconcile_reservation(
+                    **scope, reservation_id=reservation_id, owner=f"publisher-recovery:{uuid.uuid4().hex}",
+                )
+            except PlatformError as error:
+                if error.code != "RESERVATION_NOT_EXPIRED":
+                    raise
+                raise self._weight_recovery_error(candidates[0][1], error) from error
+
+            try:
+                first_error = None
+                receipt = None
+                for effect_id, effect in candidates:
+                    try:
+                        receipt = self._recover_weight_effect(
+                            key, external_id, client, store, scope, {**recovery, "version_id": version_id},
+                            effect_id, effect,
+                        )
+                    except (PlatformError, ValueError, RuntimeError, OSError) as error:
+                        if first_error is None:
+                            first_error = self._weight_recovery_error(effect, error)
+                    else:
+                        recovered_count += 1
+                if first_error is not None:
+                    raise first_error
+                proof = {**receipt, "verdict": "done", "natural_key": key, "project_id": project_id,
+                         "algorithm_id": algorithm_id, "version_id": version_id}
+                store.release_reservation(
+                    **scope, reservation_id=reservation_id, owner=recovery["owner"], token=recovery["token"],
+                    evidence=issue_delivery_evidence(recovery, {"publication": proof}),
+                )
+            finally:
+                store.handoff_weight_recovery(**scope, reservation=recovery)
+        return recovered_count
+
+    @staticmethod
+    def _weight_recovery_error(effect, error):
+        code = "EXTERNAL_WEIGHT_EDIT_UNKNOWN" if effect["kind"] == "weight_edit" else "EXTERNAL_WEIGHT_RECOVERY_INCOMPLETE"
+        return PlatformError(code, "原 Weight 写入仍未确认", str(error), "保留原预约，仅核对原请求。", 409)
+
+    def _recover_weight_effect(self, key, external_id, client, store, scope, recovery, effect_id, effect):
+        is_edit = effect["kind"] == "weight_edit"
+        matched = []
+        for artifact in self._publication_artifacts(key):
+            intent = json.loads(str(artifact.get("remote_metadata_json") or "{}"))
+            payload = intent.get("desired")
+            if not isinstance(payload, dict) or intent.get("operation") != ("EDIT" if is_edit else "ADD"):
+                continue
+            if str(payload.get("algoVersionId") or "") != external_id:
+                continue
+            weight_id = str(artifact.get("external_weight_id") or "")
+            natural_key = weight_id if is_edit else f"{external_id}:{payload.get('computePlatformId', '')}:{payload.get('chipCode', '')}"
+            request = {"weightId": weight_id, **payload} if is_edit else payload
+            digest = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if (natural_key, digest) == (effect["natural_key"], effect["request_digest"]):
+                matched.append((artifact, intent, payload, weight_id))
+        if len(matched) != 1:
+            raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_IDENTITY_CHANGED", "无法唯一绑定原 Weight 请求", key,
+                                "保留原请求，核对该权重的本地和远端身份。", 409)
+        artifact, intent, payload, weight_id = matched[0]
+        rows = _recovery_rows(client.list_version_weights(external_id))
+        if not is_edit:
+            discovered_id = self._recover_weight_from_rows(rows, {**artifact, "external_algo_version_id": external_id})
+            if not discovered_id or (weight_id and weight_id != discovered_id):
+                raise PlatformError("EXTERNAL_WEIGHT_READBACK_UNCONFIRMED", "无法唯一读回原权重", key, status_code=409)
+            weight_id = discovered_id
+        observation = self._weight_readback_observation(
+            artifact, external_id, client, payload, weight_id, rows=rows,
+            strict_metadata=True,
+        )
+        receipt = {"artifact_id": artifact["artifact_id"], "external_weight_id": weight_id, "source": "remote_readback"}
+        store.observe_recovered_delivery_effect(
+            **scope, reservation=recovery, effect_id=effect_id,
+            kind=effect["kind"], natural_key=effect["natural_key"], request_digest=effect["request_digest"],
+            observation=receipt,
+            apply_local=lambda: self.repository._write_confirmed_weight(
+                artifact["artifact_id"], weight_id, payload, observation, tuple(intent.get("artifact_ids") or ()),
+            ),
+        )
+        return receipt
 
     @staticmethod
     def _unconfirmed_weight_write(artifact):
@@ -2817,6 +3242,7 @@ class ExternalAlgorithmPublishService:
         intent.update(operation="EDIT",write_pending=True,metadata_only=metadata_only,desired=dict(payload))
         current={**current,"remote_metadata_json":json.dumps(intent,ensure_ascii=False)}
         self.repository.patch_artifact_publication(current["artifact_id"],remote_metadata_json=current["remote_metadata_json"])
+        observe = self._authorize_publication_effect(current, "weight_edit", str(external_weight_id), edit_payload)
         write_error=None
         try:
             client.edit_weight(edit_payload)
@@ -2826,7 +3252,9 @@ class ExternalAlgorithmPublishService:
             current={**current,"remote_metadata_json":json.dumps(intent,ensure_ascii=False)}
             self.repository.patch_artifact_publication(current["artifact_id"],remote_metadata_json=current["remote_metadata_json"])
         try:
-            return self._confirm_weight_readback(current,external_version_id,client,payload,external_weight_id,previous_artifact_ids=previous_artifact_ids,strict_metadata=bool(write_error and metadata_only))
+            confirmed = self._confirm_weight_readback(current,external_version_id,client,payload,external_weight_id,previous_artifact_ids=previous_artifact_ids,strict_metadata=bool(write_error and metadata_only))
+            observe({"artifact_id": current["artifact_id"], "external_weight_id": external_weight_id})
+            return confirmed
         except Exception as error:
             detail=str(write_error or error)
             self.repository.patch_artifact_publication(current["artifact_id"],sync_status="UNKNOWN",last_error=detail)
@@ -2929,6 +3357,17 @@ class ExternalAlgorithmPublishService:
         self.repository.patch_artifact_publication(str(current['artifact_id']), sync_status='UNKNOWN',
             external_weight_id='',last_error='EXTERNAL_WEIGHT_CREATE_UNKNOWN: 新增请求待确认',remote_metadata_json=json.dumps(intent,ensure_ascii=False))
         current={**current,"external_weight_id":"","remote_metadata_json":json.dumps(intent,ensure_ascii=False)}
+        weight_key = f"{external_version_id}:{payload.get('computePlatformId', '')}:{payload.get('chipCode', '')}"
+        observe = self._authorize_publication_effect(current, "weight_create", weight_key, payload)
+
+        def confirm(weight_id):
+            result = self._confirm_weight_readback(
+                current, external_version_id, client, payload, weight_id,
+                previous_artifact_ids=previous_artifact_ids,
+            )
+            observe({"artifact_id": current["artifact_id"], "external_weight_id": weight_id})
+            return result
+
         try:
             response = client.create_weight(payload)
         except Exception as error:
@@ -2937,8 +3376,7 @@ class ExternalAlgorithmPublishService:
             except PlatformError:
                 recovered = ""
             if recovered:
-                return self._confirm_weight_readback(current,external_version_id,client,payload,recovered,
-                    previous_artifact_ids=previous_artifact_ids)
+                return confirm(recovered)
             self.repository.patch_artifact_publication(
                 str(current["artifact_id"]), provider=PROVIDER_CHANGLIAN,
                 sync_status="UNKNOWN", last_error=str(error),
@@ -2958,8 +3396,7 @@ class ExternalAlgorithmPublishService:
                 )
                 raise
             if recovered:
-                return self._confirm_weight_readback(current,external_version_id,client,payload,recovered,
-                    previous_artifact_ids=previous_artifact_ids)
+                return confirm(recovered)
         if not weight_id:
             self.repository.patch_artifact_publication(
                 str(current["artifact_id"]), provider=PROVIDER_CHANGLIAN,
@@ -2971,7 +3408,7 @@ class ExternalAlgorithmPublishService:
             )
         self.repository.patch_artifact_publication(current["artifact_id"],external_weight_id=weight_id,sync_status="UNKNOWN",last_error="EXTERNAL_WEIGHT_CREATE_UNKNOWN: 等待远端读回")
         try:
-            return self._confirm_weight_readback({**current,"external_weight_id":weight_id},external_version_id,client,payload,weight_id,previous_artifact_ids=previous_artifact_ids)
+            return confirm(weight_id)
         except Exception as error:
             self.repository.patch_artifact_publication(current["artifact_id"],sync_status="UNKNOWN",last_error=str(error))
             raise
@@ -3094,6 +3531,16 @@ class ExternalAlgorithmPublishService:
                    'metadata': local.get('metadata') or current.get('metadata') or {}, 'frozen_tags': item['weight_metadata'].get('tags')}
             row['compute_platform_id']=current.get('compute_platform_id') or row.get('compute_platform_id')
             plan=self._artifact_review({**row,**current},version,[*local_assets,*stored])
+            quality = delivery_artifact_quality_preflight(
+                self.data_dir,
+                {**row, 'metadata': item.get('metadata') or row.get('metadata') or {}},
+            )
+            row.update(
+                quality_preflight=quality,
+                formal_activation_eligible=quality['formal_activation_eligible'],
+                delivery_presentation=quality['delivery_presentation'],
+                hardware_acceptance=quality['hardware_acceptance'],
+            )
             # A remote Weight may exist under an old computePlatformId even
             # when no local Weight owner ID was recovered. The attempted
             # publish records an explicit migration refusal: surface that
@@ -3175,6 +3622,30 @@ class ExternalAlgorithmPublishService:
                 'recovery_plan':plan})
         transport = self._publish_transport_state()
         identity = self._external_identity_state(algorithm, version)
+        # Reuse the per-Weight preflight for the diagnostic `discovered` rows so
+        # every read-only artifact projection carries the same quality fields.
+        quality_peers = [
+            row for row in weights if row.get("quality_preflight") is not None
+        ]
+        discovered: list[Dict[str, Any]] = []
+        for row in classified:
+            peer = next((
+                candidate for candidate in quality_peers
+                if _artifact_target_identity(candidate.get("target"))
+                == _artifact_target_identity(row.get("target"))
+                and str(candidate.get("sha256") or "") == str(row.get("sha256") or "")
+                and _canonical_chip_code(candidate.get("chip_code"))
+                == _canonical_chip_code(row.get("chip_code"))
+            ), None)
+            if peer is None:
+                discovered.append(row)
+            else:
+                discovered.append({**row, **{
+                    key: peer[key] for key in (
+                        "quality_preflight", "formal_activation_eligible",
+                        "delivery_presentation", "hardware_acceptance",
+                    ) if key in peer
+                }})
         return {
             "ok": True,
             "project_id":project_id,
@@ -3196,7 +3667,7 @@ class ExternalAlgorithmPublishService:
             "artifacts": weights,
             "weight_delivery_status": "PARTIAL" if any(r.get("review_required") or (r.get("sync_status") not in {"SYNCED",None} and r.get("publish_mapping_status")!="ignored") for r in weights if r.get("included_in_delivery",True)) else str((publication or {}).get("status") or "PENDING"),
             "requires_sync": self.publication_requires_sync(project_id, algorithm, version, publication),
-            "discovered": classified,
+            "discovered": discovered,
             "mapped_artifact_count": len(mapped),
             "blocked_artifact_count": len(blocked),
             "ignored_artifact_count": len(ignored),
@@ -3216,7 +3687,7 @@ class ExternalAlgorithmPublishService:
             "conversion_active": conversion_active,
         }
 
-    def publish(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False) -> Dict[str, Any]:
+    def publish(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False, request_id: str = "") -> Dict[str, Any]:
         with model_delivery_version_fence(
             self.data_dir, project_id, algorithm_id, version_id,
         ):
@@ -3225,9 +3696,10 @@ class ExternalAlgorithmPublishService:
                 algorithm_id=algorithm_id,
                 version_id=version_id,
                 automatic=automatic,
+                request_id=request_id,
             )
 
-    def _publish_under_version_fence(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False) -> Dict[str, Any]:
+    def _publish_under_version_fence(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False, request_id: str = "") -> Dict[str, Any]:
         self._assert_external_enabled()
         algorithm, version = self._algorithm_version(project_id, algorithm_id, version_id)
         self._assert_current_external_identity(algorithm, version)
@@ -3244,9 +3716,100 @@ class ExternalAlgorithmPublishService:
             )
 
         self._assert_publish_transport_ready()
+        existing = self.repository.publication(project_id, algorithm_id, version_id)
+        if existing:
+            self._reconcile_version_create(existing, algorithm, version)
+            existing = self.repository.publication(project_id, algorithm_id, version_id)
+            try:
+                self._reconcile_weight_write(existing, self._external_client())
+            except PlatformError as error:
+                if existing.get("status") != "PARTIAL":
+                    raise
+                return {
+                    "ok": True, "publication": existing,
+                    "external_algo_version_id": existing["external_algo_version_id"],
+                    "artifacts": self._publication_artifacts(existing["publication_key"]),
+                    "deferred_conversions": [], "conversion_failures": [str(error)], "delivery_quality": [],
+                }
+        if automatic and existing:
+            self._assert_publication_reconciled(existing)
+            if existing.get("status") != "PUBLISHED" and not self.repository.auto_retry_due(existing):
+                return {"ok": True, "skipped": True, "reason": "retry_not_due", "publication": existing}
+        with self.repository.publication_delivery(project_id, algorithm_id, version_id) as reservation:
+            result = self._publish_reserved(
+                project_id, algorithm_id, version_id, algorithm, version,
+                automatic=automatic, request_id=request_id,
+            )
+            publication = self.repository.publication(project_id, algorithm_id, version_id)
+            if publication and self._has_confirmed_delivery(publication, reservation):
+                self.repository._complete_publication_reservation(
+                    project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
+                )
+            return result
+
+    def _has_confirmed_delivery(self, publication: Mapping[str, Any], reservation) -> bool:
+        external_id = str(publication.get("external_algo_version_id") or "")
+        if publication.get("status") != "PUBLISHED" or not external_id:
+            return False
+        key = str(publication["publication_key"])
+        store, scope = self.repository._retirement_store(publication["project_id"])
+        current = next((row for row in store.reservation_list(
+            **scope, algorithm_id=publication["algorithm_id"], unresolved_only=True,
+        ) if row["reservation_id"] == reservation["reservation_id"]), None)
+        if current is None or current["token"] != reservation["token"]:
+            return False
+        effects = (current.get("evidence") or current.get("evidence_json") or {}).get("delivery_effects", {})
+        artifacts = {artifact["artifact_id"]: artifact for artifact in self._publication_artifacts(key)}
+        for effect in effects.values():
+            if effect["state"] != "OBSERVED":
+                return False
+            receipt = effect["observation"]
+            if effect["kind"] in {"external_version_create", "external_version_writeback"}:
+                if (receipt.get("publication_key"), receipt.get("external_algo_version_id")) != (key, external_id):
+                    return False
+            elif effect["kind"] in {"weight_create", "weight_edit", "weight_writeback"}:
+                artifact = artifacts.get(receipt.get("artifact_id"), {})
+                if (artifact.get("sync_status") != "SYNCED" or not receipt.get("external_weight_id")
+                        or artifact.get("external_weight_id") != receipt["external_weight_id"]):
+                    return False
+                metadata = json.loads(str(artifact.get("remote_metadata_json") or "{}"))
+                if metadata.get("readback_confirmed") is not True:
+                    return False
+            elif effect["kind"] == "storage_upload":
+                artifact = self.model_assets.repository.get(receipt["artifact_id"])
+                if (not artifact or artifact.get("storage_status") != "UPLOADED"
+                        or any(artifact.get(field) != receipt[field] for field in ("sha256", "object_key", "size_bytes"))):
+                    return False
+        for artifact in artifacts.values():
+            if (
+                _artifact_target_identity(artifact.get("target")) == "training"
+                and artifact.get("sync_status") == "SYNCED"
+                and artifact.get("storage_status") == "UPLOADED"
+                and artifact.get("external_weight_id")
+                and all(artifact.get(key) == publication.get(key) for key in ("project_id", "algorithm_id", "version_id"))
+            ):
+                try:
+                    payload = json.loads(str(artifact.get("synced_payload_json") or "{}"))
+                except ValueError:
+                    continue
+                if isinstance(payload, dict) and payload.get("algoVersionId") == external_id and payload.get("filePath") == artifact.get("public_url"):
+                    return True
+        return False
+
+    def _publish_reserved(
+        self, project_id: str, algorithm_id: str, version_id: str,
+        algorithm: Mapping[str, Any], version: Mapping[str, Any], *,
+        automatic: bool, request_id: str,
+    ) -> Dict[str, Any]:
         publication = self._version_publication(
             project_id, algorithm, version, create=True,
         ) or {}
+        if request_id:
+            publication = self.repository.patch_publication(
+                str(publication["publication_key"]),
+                last_operation_id=str(request_id)[:200],
+                last_requested_at=utc_now(),
+            )
         self._assert_publication_reconciled(publication)
         if (
             automatic
@@ -3537,6 +4100,14 @@ class ExternalAlgorithmPublishService:
             "artifacts": self._publication_artifacts(str(publication["publication_key"])),
             "deferred_conversions": deferred,
             "conversion_failures": conversion_failures,
+            # Read-only delivery quality preflight consumed by the formal publish
+            # path: unverified conversions stay deliverable as attachments but are
+            # never presented here as formal activation or hardware acceptance.
+            "delivery_quality": [
+                {"artifact_id": str(item.get("artifact_id") or ""),
+                 **delivery_artifact_quality_preflight(self.data_dir, item)}
+                for item in discovered
+            ],
         }
 
     def publication_requires_sync(
@@ -3768,6 +4339,17 @@ class ExternalAlgorithmPublishService:
         with model_delivery_version_fence(
             self.data_dir, project_id, algorithm_id, version_id,
         ):
+            publication = self.repository.publication(project_id, algorithm_id, version_id)
+            recovered = 0
+            if publication is not None:
+                try:
+                    recovered = self._reconcile_weight_write(publication, client)
+                except PlatformError as error:
+                    return {"checked": False, "drifted": 0, "blocked": True, "reason": error.code, "error": str(error)}
+            return self._reconcile_remote_snapshot(project_id, algorithm_id, version_id, client, remote_versions, recovered)
+
+    def _reconcile_remote_snapshot(self, project_id, algorithm_id, version_id, client, remote_versions, recovered):
+        with self.repository.publication_reconciliation(project_id, algorithm_id, version_id):
             algorithm, version = self._algorithm_version(
                 project_id, algorithm_id, version_id,
             )
@@ -3866,7 +4448,7 @@ class ExternalAlgorithmPublishService:
                 for row in weight_rows
                 if self._remote_weight_id(row)
             }
-            drifted = 0
+            drifted = recovered
             blocked = False
             blocked_errors: list[str] = []
             discovered = self.discover_artifacts(project_id, algorithm, version)
@@ -4144,6 +4726,35 @@ class ExternalAlgorithmPublishService:
 
 
 
+def artifact_delivery_quality_projection(
+    data_dir: str | Path, artifact: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Read-only HTTP projection of one model artifact's delivery quality.
+
+    Reuses ``delivery_artifact_quality_preflight`` (and therefore
+    ``assert_delivery_quality_eligibility``). Archive/download/attachment
+    delivery of a legal but unverified model stays visible, while formal
+    activation and real hardware acceptance are only claimed with real evidence.
+    """
+    quality = delivery_artifact_quality_preflight(data_dir, artifact)
+    return {
+        "quality_preflight": quality,
+        "formal_activation_eligible": bool(quality.get("formal_activation_eligible")),
+        "delivery_presentation": str(quality.get("delivery_presentation") or "UNVERIFIED_ATTACHMENT"),
+        "hardware_acceptance": str(quality.get("hardware_acceptance") or "NOT_VERIFIED"),
+        "present_as_formal_activation": bool(quality.get("present_as_formal_activation")),
+        "present_as_hardware_accepted": bool(quality.get("present_as_hardware_accepted")),
+        "attachment_delivery_allowed": bool(quality.get("attachment_delivery_allowed")),
+        "numeric_status_alone_is_sufficient": False,
+        "code": str(quality.get("code") or ""),
+        "reasons": list(quality.get("reasons") or []),
+    }
+
+
+class ExternalPublishRequest(BaseModel):
+    request_id: str = Field(default="", max_length=200, pattern=r"^[A-Za-z0-9_-]*$")
+
+
 def external_algorithm_publish_router(
     *,
     data_dir: Path,
@@ -4216,13 +4827,59 @@ def external_algorithm_publish_router(
         version_id: str = Query(default=""), status: str = Query(default=""),
         limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0),
     ):
+        items = service.model_assets.repository.list(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+            status=status, limit=limit, offset=offset,
+        )
+        quality_rows = []
+        for item in items:
+            # Read-only projection; unregistered/unreadable rows degrade to an
+            # explicit UNVERIFIED_ATTACHMENT instead of hiding archive/download.
+            try:
+                projection = artifact_delivery_quality_projection(service.data_dir, item)
+            except Exception as error:  # noqa: BLE001 - listing never fails on quality
+                projection = {
+                    "quality_preflight": {
+                        "schema": DELIVERY_QUALITY_SCHEMA,
+                        "target": str(item.get("target") or ""),
+                        "formal_activation_eligible": False,
+                        "delivery_presentation": "UNVERIFIED_ATTACHMENT",
+                        "hardware_acceptance": "NOT_VERIFIED",
+                        "attachment_delivery_allowed": False,
+                        "numeric_status_alone_is_sufficient": False,
+                        "code": "ELIGIBILITY_CHECK_FAILED",
+                        "reasons": [f"{type(error).__name__}: {error}"[:300]],
+                    },
+                    "formal_activation_eligible": False,
+                    "delivery_presentation": "UNVERIFIED_ATTACHMENT",
+                    "hardware_acceptance": "NOT_VERIFIED",
+                    "present_as_formal_activation": False,
+                    "present_as_hardware_accepted": False,
+                    "attachment_delivery_allowed": False,
+                    "numeric_status_alone_is_sufficient": False,
+                    "code": "ELIGIBILITY_CHECK_FAILED",
+                    "reasons": [f"{type(error).__name__}: {error}"[:300]],
+                }
+            item.update(projection)
+            quality_rows.append(projection)
         return {
             "ok": True,
-            "items": service.model_assets.repository.list(
-                project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
-                status=status, limit=limit, offset=offset,
-            ),
+            "items": items,
             "summary": service.model_assets.repository.summary(project_id=project_id),
+            "delivery_quality": {
+                "schema": DELIVERY_QUALITY_SCHEMA,
+                "formal_activation_eligible_count": sum(
+                    1 for row in quality_rows if row["formal_activation_eligible"]
+                ),
+                "attachment_delivery_allowed_count": sum(
+                    1 for row in quality_rows if row["attachment_delivery_allowed"]
+                ),
+                "hardware_accepted_count": sum(
+                    1 for row in quality_rows
+                    if row["hardware_acceptance"] == "VERIFIED"
+                ),
+                "numeric_status_alone_is_sufficient": False,
+            },
         }
 
     @router.post("/api/v64/model-artifacts/{artifact_id}/retry")
@@ -4248,9 +4905,12 @@ def external_algorithm_publish_router(
         return service.select_publication_artifact(project_id,algorithm_id,version_id,**payload.model_dump())
 
     @router.post("/api/v64/external-publish/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/publish")
-    def publish_version(project_id: str, algorithm_id: str, version_id: str):
+    def publish_version(project_id: str, algorithm_id: str, version_id: str, payload: ExternalPublishRequest | None = None):
         get_project(project_id)
-        return service.publish(project_id=project_id, algorithm_id=algorithm_id, version_id=version_id, automatic=False)
+        return service.publish(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+            automatic=False, request_id=payload.request_id if payload else "",
+        )
 
     @router.get("/api/v64/model-artifacts/{artifact_id}/download")
     def download_artifact(artifact_id: str):

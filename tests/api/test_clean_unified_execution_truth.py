@@ -356,8 +356,9 @@ def test_clean_agent_preflight_rejects_local_material_and_create_does_not_fallba
 
 def test_v47_agent_clean_publishes_agent_remote_capability_when_portable(client):
     project_id = _create_project(client, "clean-agent-portable")
-    uploaded = _upload(client, project_id, "portable.png")
+    uploaded = _upload(client, project_id, "portable.png", "excluded-local.png")
     image_id = uploaded["uploaded"][0]["id"]
+    excluded_id = uploaded["uploaded"][1]["id"]
     payload_bytes = _png_bytes()
     digest = hashlib.sha256(payload_bytes).hexdigest()
 
@@ -409,23 +410,40 @@ def test_v47_agent_clean_publishes_agent_remote_capability_when_portable(client)
         "runtime": {},
     })
 
+    selection = {
+        "scope": "FILTERED",
+        "filters": {"query": ".png"},
+        "excluded_image_ids": [excluded_id],
+    }
     preflight = client.post(
         f"/api/v47/projects/{project_id}/clean-runtime/preflight",
-        json={"image_ids": [image_id]},
+        json={"selection_mode": "selected", "selection_spec": selection},
     )
     preflight.raise_for_status()
     truth = preflight.json()
     assert truth["agent_available"] is True
     assert truth["selected_count"] == 1
+    assert [source["storage_source_id"] for source in truth["sources"]] == [source_id]
     assert truth["eligible_nodes"][0]["node_id"] == node_id
     assert truth["eligible_nodes"][0]["idle"] is True
     assert truth["eligible_nodes"][0]["active_count"] == 0
     assert truth["eligible_nodes"][0]["resources"]["memory"]["available_bytes"] == 8 * 1024**3
 
+    rejected = client.post(
+        f"/api/v47/projects/{project_id}/clean-tasks",
+        json={"selection_mode": "selected", "selection_spec": {
+            **selection, "repository_revision": truth["repository_revision"] - 1,
+        }, "execution_mode": "agent"},
+    )
+    assert rejected.status_code == 409
+    assert not app_module.shared_task_repository().list(
+        project_id=project_id, kinds={TaskKind.MATERIAL_BATCH}, limit=20,
+    ).items
     response = client.post(
         f"/api/v47/projects/{project_id}/clean-tasks",
         json={
-            "image_ids": [image_id],
+            "selection_mode": "selected",
+            "selection_spec": {**selection, "repository_revision": truth["repository_revision"]},
             "task_name": "portable remote clean",
             "execution_mode": "agent",
         },
@@ -442,6 +460,8 @@ def test_v47_agent_clean_publishes_agent_remote_capability_when_portable(client)
         task.task_id, task.payload_ref, default={}
     )
     assert request["operation"] == "CLEAN"
+    assert request["selection_spec"]["excluded_image_ids"] == [excluded_id]
+    assert app_module._v47_frozen_clean_selection_ids(task.task_id) == [image_id]
     assert request["execution_mode"] == "agent"
     assert request["remote_execution"]["task_kind"] == "MATERIAL_BATCH"
     assert request["remote_execution"]["transport"] == "object-storage-v1"
@@ -813,3 +833,71 @@ def test_clean_retry_resets_only_stale_success_and_removes_duplicate_index(tmp_p
         assert manifest.summary()["succeeded"] == 1
     finally:
         manifest.close()
+
+def test_clean_all_annotation_filter_keeps_legacy_explicit_ids(client):
+    project = _create_project(client, "clean-selection-and-status")
+    result = _upload(client, project, "alpha-one.png", "alpha-two.png", "other.png")
+    first, second, other = [row["id"] for row in result["uploaded"]]
+    app_module.write_annotation(
+        project, first, [{"class_id": 0, "label": "target", "x1": 0, "y1": 0, "x2": 60, "y2": 60}],
+        annotation_state="annotated",
+    )
+    app_module.write_annotation(project, second, [], annotation_state="confirmed_empty")
+    base = f"/api/v61/projects/{project}/materials"
+    listing = client.get(base, params={"annotation_state": "all", "query": "alpha", "page": 1, "page_size": 1})
+    assert listing.status_code == 200, listing.text
+    assert listing.json()["total"] == 2 and listing.json()["has_next"] is True
+    statistics = client.get(base + "/annotation-counts", params={"annotation_state": "all", "query": "alpha"})
+    assert statistics.status_code == 200, statistics.text
+    assert statistics.json() == {"total": 2, "annotated": 1, "confirmed_empty": 1, "unannotated": 0, "unknown": 0}
+    assert client.get(base + "/annotation-counts", params={"query": "absent"}).json()["total"] == 0
+
+    clean = f"/api/v47/projects/{project}/clean-tasks"
+    legacy = {"clean_scope": "selected", "selection_mode": "selected", "image_ids": [first, second],
+              "selection_spec": {"scope": "SELECTED", "image_ids": [second, first, first],
+                                 "filters": {"annotation_state": "all"}}}
+    conflicted = client.post(clean, json={**legacy, "image_ids": [other]})
+    assert conflicted.status_code == 409, conflicted.text
+    preflight = client.post(f"/api/v47/projects/{project}/clean-runtime/preflight", json=legacy)
+    assert preflight.status_code == 200 and preflight.json()["selected_count"] == 2, preflight.text
+    legacy["selection_spec"]["repository_revision"] = preflight.json()["repository_revision"]
+    accepted = client.post(clean, json=legacy)
+    assert accepted.status_code in (200, 202), accepted.text
+    task_id = accepted.json()["id"]
+    _assert_durable_clean_task(project, task_id, [first, second])
+    assert set(app_module._v47_frozen_clean_selection_ids(task_id)) == {first, second}
+    app_module.write_annotation(project, other, [], annotation_state="confirmed_empty")
+    assert client.get(base + "/annotation-counts").json() == {
+        "total": 3, "annotated": 1, "confirmed_empty": 2, "unannotated": 0, "unknown": 0,
+    }
+    stale = client.post(clean, json=legacy)
+    assert stale.status_code == 409, stale.text
+    assert set(app_module._v47_frozen_clean_selection_ids(task_id)) == {first, second}
+
+def test_filtered_and_explicit_clean_selections_do_not_expand_past_twenty(client):
+    project = _create_project(client, "clean-twenty-selection")
+    dataset = client.post(f"/api/projects/{project}/datasets", json={"name": "Scope", "kind": "mixed"})
+    dataset.raise_for_status()
+    dataset_id = dataset.json()["id"]
+    rows = [
+        {"id": f"scope-{i:02d}", "filename": f"scope-{i:02d}.png", "dataset_id": dataset_id}
+        for i in range(22)
+    ]
+    app_module.material_store(project).upsert_many(rows + [{"id": "other", "filename": "other.png"}])
+    root = f"/api/v61/projects/{project}/materials"
+    page = client.get(root, params={"dataset_id": dataset_id, "page": 2, "page_size": 10})
+    assert page.status_code == 200 and page.json()["total"] == 22, page.text
+    assert client.get(root + "/annotation-counts", params={"dataset_id": dataset_id}).json()["total"] == 22
+    excluded = [rows[3]["id"], rows[10]["id"]]
+    expected = {row["id"] for row in rows} - set(excluded)
+    for selection in (
+        {"scope": "SELECTED", "image_ids": sorted(expected), "filters": {"dataset_id": dataset_id}},
+        {"scope": "FILTERED", "excluded_image_ids": excluded, "filters": {"dataset_id": dataset_id}},
+    ):
+        body = {"selection_mode": "selected", "selection_spec": selection, "clean_scope": "all"}
+        preflight = client.post(f"/api/v47/projects/{project}/clean-runtime/preflight", json=body)
+        assert preflight.status_code == 200 and preflight.json()["selected_count"] == 20, preflight.text
+        selection["repository_revision"] = preflight.json()["repository_revision"]
+        task = client.post(f"/api/v47/projects/{project}/clean-tasks", json=body)
+        task.raise_for_status()
+        assert set(app_module._v47_frozen_clean_selection_ids(task.json()["id"])) == expected

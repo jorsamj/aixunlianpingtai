@@ -23,6 +23,8 @@ class ExternalAlgorithmAutoSyncReporter:
         *,
         service: Any | None = None,
         thread_factory: Callable[..., Any] = threading.Thread,
+        task_repository_factory: Callable[[], Any] | None = None,
+        task_artifacts_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
         if service is None:
@@ -33,6 +35,8 @@ class ExternalAlgorithmAutoSyncReporter:
             service = ExternalAlgorithmPlatformService(
                 data_dir=self.data_dir,
                 secret_store_factory=secret_store_factory,
+                task_repository_factory=task_repository_factory,
+                task_artifacts_factory=task_artifacts_factory,
             )
         self.service = service
         self.thread_factory = thread_factory
@@ -103,6 +107,13 @@ class ExternalAlgorithmAutoSyncReporter:
         # heartbeat. Actual I/O and cleanup are owned by the Durable Scheduler.
         from .external_algorithm_cleanup import dispatch_cleanup_outboxes
         dispatch_cleanup_outboxes(self.data_dir)
+        # A committed sync that could not create its download task - or whose
+        # process exited - leaves one demand record. Dispatching it here is the
+        # existing reservation, not a second scheduler.
+        try:
+            self.service.dispatch_weight_downloads()
+        except Exception:
+            pass
         if not self.service.auto_sync_due():
             return False
 

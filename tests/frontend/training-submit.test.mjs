@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 
 import * as submitModule from '../../static/modules/training-submit.js';
 const collectTrainingAdmissionBlockers=(...args)=>{assert.equal(typeof submitModule.collectTrainingAdmissionBlockers,'function','formal Submit Owner must expose all-blocker projection');return submitModule.collectTrainingAdmissionBlockers(...args)};
@@ -740,6 +741,9 @@ test('network interruption verifies the planned task id before reporting failure
     fetch: async url => {
       calls += 1;
       if (String(url).includes('/train/start')) throw new TypeError('Failed to fetch');
+      if (String(url).includes('/training-create-recovery/')) {
+        return {ok: true, async json() { return {ok: true, state: 'created', task: durableTask().task}; }};
+      }
       return {ok: true, async json() { return durableTask().task; }};
     },
   };
@@ -823,10 +827,11 @@ test('2xx without the formal durable task identity is not success and keeps the 
   let accepted = 0;
   globalThis.window = {
     submitTrain429: () => 'legacy',
-    fetch: async () => ({
-      ok: true,
-      async json() { return {ok: true, task: {id: 'legacy-only', status: 'QUEUED'}}; },
-    }),
+    fetch: async url => String(url).includes('/release')
+      ? {ok: true, async json() { return {ok: true, state: 'released', message: '原创建身份已退役', can_clear_pending: true}; }}
+      : String(url).includes('/training-create-recovery/')
+        ? {ok: true, async json() { return {ok: true, state: 'not_created', message: '后端确认未创建', can_clear_pending: false, release_required: true}; }}
+        : {ok: true, async json() { return {ok: true, task: {id: 'legacy-only', status: 'QUEUED'}}; }},
   };
   const runtime = installTrainingSubmitRuntime({
     getState: () => state,
@@ -852,7 +857,11 @@ test('durable response task id must match the submitted planned task id', async 
   let closed = 0;
   globalThis.window = {
     submitTrain429: () => 'legacy',
-    fetch: async () => ({ok: true, async json() { return durableTask('train_bbbbbbbbbbbbbbbbbbbb'); }}),
+    fetch: async url => String(url).includes('/release')
+      ? {ok: true, async json() { return {ok: true, state: 'released', message: '原创建身份已退役', can_clear_pending: true}; }}
+      : String(url).includes('/training-create-recovery/')
+        ? {ok: true, async json() { return {ok: true, state: 'not_created', message: '后端确认未创建', can_clear_pending: false, release_required: true}; }}
+        : {ok: true, async json() { return durableTask('train_bbbbbbbbbbbbbbbbbbbb'); }},
   };
   const runtime = installTrainingSubmitRuntime({
     getState: () => state,
@@ -1137,10 +1146,10 @@ test('created task notice distinguishes effective training truth from pending an
 });
 
 
-test('training defaults use exclusive performance with 150 first epochs and 80 iteration epochs', () => {
+test('training defaults use exclusive performance with 250 epochs in full mode', () => {
   const first = createTrainingDraft({config: {model: 'yolo11n.pt'}});
   const initial = buildTrainingEngineParameters({draft: first, target, algorithm});
-  assert.equal(initial.epochs, 150);
+  assert.equal(initial.epochs, 250);
   assert.equal(initial.resource_strategy, 'auto');
   assert.equal(initial.resource_profile, 'performance');
   assert.equal(initial.gpu_policy, 'exclusive');
@@ -1148,7 +1157,7 @@ test('training defaults use exclusive performance with 150 first epochs and 80 i
 
   const inherited = createTrainingDraft({baseVersionId: 'verified-previous-version'});
   const next = buildTrainingEngineParameters({draft: inherited, target, algorithm});
-  assert.equal(next.epochs, 80);
+  assert.equal(next.epochs, 250);
 
   const manual = createTrainingDraft({
     baseVersionId: 'verified-previous-version',
@@ -1166,7 +1175,7 @@ test('training defaults use exclusive performance with 150 first epochs and 80 i
 test('four modes freeze only training semantics while GPU resources resolve at worker start', () => {
   const specs = [
     ['quick', 30, 20, 640],
-    ['full', 150, 80, 640],
+    ['full', 250, 250, 800],
     ['complex', 250, 150, 800],
   ];
   for (const [trainingMode, firstEpochs, iterationEpochs, imgsz] of specs) {
@@ -1187,7 +1196,7 @@ test('four modes freeze only training semantics while GPU resources resolve at w
       assert.equal(payload.resource_profile, 'performance');
       assert.equal(payload.gpu_policy, 'exclusive');
       assert.equal(payload.batch, 8); // non-manual candidate only; Worker resolves at execution
-      assert.equal(payload.workers, 0);
+      assert.equal(payload.workers, trainingMode === 'full' ? 12 : 0);
       assert.equal(payload.cache, 'False');
     }
   }
@@ -1399,4 +1408,48 @@ test('a prepared mother model cannot hide a noninteger Batch blocker',()=>{
   state.trainingDraft=draft({resource:{strategy:'manual',device:'0',batch:1.5,workers:0}});installDom();globalThis.window={submitTrain429:()=>null};
   const runtime=installTrainingSubmitRuntime({getState:()=>state,projectId:()=> 'project-1',trainingDraftRuntime:{sync:()=>state.trainingDraft,current:()=>state.trainingDraft,base:()=>({blocked:false})},trainingDraftToRequest});
   try{assert.equal(runtime.state().readiness.ready,false);assert.match(runtime.state().readiness.blockers.find(row=>row.code==='training-config')?.message||'',/Batch/)}finally{cleanup(runtime)}
+});
+
+test('training creation receipt is scoped and recovery uses the formal outcome route', () => {
+  const source = readFileSync(new URL('../../static/modules/training-submit.js', import.meta.url), 'utf8');
+  assert.match(source, /training-create-recovery/);
+  assert.match(source, /algorithm_id=\$\{encodeURIComponent\(aid\)\}/);
+  assert.match(source, /training-create-pending:\$\{pid\}/);
+  assert.match(source, /readJsonWithSignal/);
+  assert.match(source, /clearPending\(pid,asset\.id\)/);
+  assert.match(source, /state==='deleted'|recoveryState === 'deleted'/);
+});
+
+test('deleted task recovery clears pending and requires a new planned id', async () => {
+  const state = baseState();
+  const {submitButton, controls} = installDom();
+  const notices = [];
+  globalThis.BrowserCapabilityRuntime = {createClientId: () => 'train_' + 'c'.repeat(24)};
+  globalThis.window = {
+    submitTrain429: () => 'legacy',
+    fetch: async url => {
+      if (String(url).includes('/train/start')) throw new TypeError('response lost');
+      if (String(url).includes('/training-create-recovery/')) {
+        return {ok: true, async json() { return {
+          ok: true, state: 'deleted', can_clear_pending: true, reuse_task_id: false,
+          message: '原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID',
+        }; }};
+      }
+      return {ok: false, status: 404};
+    },
+  };
+  const runtime = installTrainingSubmitRuntime({
+    getState: () => state,
+    projectId: () => 'project-1',
+    trainingDraftRuntime: {sync: () => draft(), current: () => draft(), base: () => ({blocked: false})},
+    trainingDraftToRequest,
+    notify: message => notices.push(String(message)),
+  });
+  try {
+    assert.equal(await window.submitTrain429(), null);
+    assert.notEqual(controls.tr429TaskId.value, 'train_aaaaaaaaaaaaaaaaaaaa');
+    assert.equal(submitButton.disabled, false);
+    assert.match(notices.at(-1), /原训练任务已删除/);
+    assert.equal(runtime.state().presentation.tone, 'error');
+  } finally { cleanup(runtime); }
 });

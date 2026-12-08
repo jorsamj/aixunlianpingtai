@@ -5,8 +5,27 @@ These attributes never certify absence of a training target and never write GT.
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import uuid
+import hashlib
+import json
+import re
 
 from .material_repository import material_annotation_lifecycle_fence
+from .u3_owner_change_log import (
+    MATERIAL_STREAM,
+    NEGATIVE_POOL_STREAM,
+    append_evidence_event,
+    append_negative_pool_category,
+    append_negative_pool_member,
+    ensure_change_log,
+)
+
+
+class MemberOperationConflict(ValueError):
+    """Opt-in membership packet conflicts with durable state."""
+
+
+class MemberOperationScopeError(ValueError):
+    """Receipt does not belong to the requested membership scope."""
 
 
 _DDL = (
@@ -22,6 +41,20 @@ _DDL = (
 )
 _LIVE = "json_extract(m.payload_json,'$._dataset_delete_claim') IS NULL AND json_extract(m.payload_json,'$._material_batch_delete_claim') IS NULL AND COALESCE(json_extract(m.payload_json,'$.deleted'),0)=0 AND json_extract(m.payload_json,'$.deleted_at') IS NULL"
 _REVIEW = "CASE WHEN COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0 THEN 'stale' ELSE COALESCE(json_extract(m.payload_json,'$.annotation_state'),json_extract(m.payload_json,'$.annotation_status'),CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
+
+
+def open_negative_pool(materials):
+    """Open the authoritative negative-pool owner for one project.
+
+    SQLite stays the default; an admitted PostgreSQL material owner is wrapped
+    by the PostgreSQL negative-pool implementation instead of mixing owners.
+    """
+    from .material_postgres_repository import PostgresMaterialRepository
+    from .negative_pool_postgres import PostgresNegativePool
+
+    if isinstance(materials, PostgresMaterialRepository):
+        return PostgresNegativePool(materials, dsn=materials.dsn, project_id=materials.project_id)
+    return NegativePool(materials)
 
 
 class NegativePool:
@@ -41,16 +74,62 @@ class NegativePool:
             raise ValueError('invalid identity')
         return result
 
-    def _mutate(self, operation, *, initialize_pool=True):
+    def _emit_members(self, db, image_ids):
+        for image_id in dict.fromkeys(str(value) for value in image_ids):
+            append_negative_pool_member(
+                db, image_id,
+                project_id=self.materials.project_path.name,
+            )
+
+    def _emit_category(self, db, category_id, *, last_row=None):
+        append_negative_pool_category(
+            db, category_id, last_row=last_row,
+            project_id=self.materials.project_path.name,
+        )
+
+    def _mutate(self, operation, *, initialize_pool=True, member_receipt=None):
         with material_annotation_lifecycle_fence(self.materials.project_path), closing(self.materials._connect()) as db:
             db.execute('BEGIN IMMEDIATE')
             try:
+                ensure_change_log(
+                    db, (MATERIAL_STREAM, NEGATIVE_POOL_STREAM),
+                    self.materials.project_path.name,
+                )
+                if member_receipt:
+                    exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_operations'").fetchone()
+                    prior = db.execute('SELECT identity,result_json FROM negative_pool_operations WHERE operation_id=?', (member_receipt['operation_id'],)).fetchone() if exists else None
+                    if prior:
+                        if prior[0] != member_receipt['identity']:
+                            raise MemberOperationConflict('member operation identity mismatch')
+                        db.commit()
+                        return json.loads(prior[1])
                 if initialize_pool:
                     for sql in _DDL:
                         db.execute(sql)
+                if member_receipt:
+                    revision = str(db.execute('SELECT revision FROM negative_pool_meta WHERE id=1').fetchone()[0])
+                    if revision != member_receipt['expected_revision']:
+                        raise MemberOperationConflict('negative pool revision changed; refresh before retry')
                 result = operation(db)
                 if initialize_pool:
                     db.execute('UPDATE negative_pool_meta SET revision=revision+1 WHERE id=1')
+                if member_receipt:
+                    result.update({key: member_receipt[key] for key in ('operation_id', 'operation_kind', 'project_id', 'algorithm_id', 'action')})
+                    result.update(previous_revision=revision, negative_pool_revision=str(int(revision)+1))
+                    db.execute('CREATE TABLE IF NOT EXISTS negative_pool_operations(operation_id TEXT PRIMARY KEY,identity TEXT NOT NULL,result_json TEXT NOT NULL)')
+                    # The table now exists: install its triggers and record the
+                    # evidence-table lifecycle version in the same pool transaction.
+                    self.materials._ensure_evidence_generation(db)
+                    db.execute('INSERT INTO negative_pool_operations VALUES (?,?,?)', (member_receipt['operation_id'], member_receipt['identity'], json.dumps(result)))
+                    append_evidence_event(
+                        db, "materials", "negative_pool_operations",
+                        {
+                            "operation_id": str(member_receipt['operation_id']),
+                            "identity": str(member_receipt['identity']),
+                            "result_json": json.dumps(result),
+                        },
+                        project_id=self.materials.project_path.name,
+                    )
                 db.commit()
                 return result
             except Exception:
@@ -100,7 +179,18 @@ class NegativePool:
                         db.executemany('INSERT INTO negative_pool_algorithm_members VALUES (?,?,?)',((a,str(image_id),t) for a,t in snapshot['algorithms']))
                 result={'restored':len(snapshots)}
                 db.execute('CREATE TABLE IF NOT EXISTS negative_pool_operations(operation_id TEXT PRIMARY KEY,identity TEXT NOT NULL,result_json TEXT NOT NULL)')
+                self.materials._ensure_evidence_generation(db)
                 db.execute('INSERT INTO negative_pool_operations VALUES (?,?,?)',(str(operation_id),identity,json.dumps(result)))
+                append_evidence_event(
+                    db, "materials", "negative_pool_operations",
+                    {
+                        "operation_id": str(operation_id),
+                        "identity": identity,
+                        "result_json": json.dumps(result),
+                    },
+                    project_id=self.materials.project_path.name,
+                )
+                self._emit_members(db, snapshots.keys())
                 return result
             return self._mutate(write)
 
@@ -119,6 +209,125 @@ class NegativePool:
                 clause += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
                 values.append(str(algorithm_id))
             return [r[0] for r in db.execute('SELECT m.id FROM negative_pool_members n JOIN materials m ON m.id=n.material_id WHERE '+_LIVE+clause+' ORDER BY m.id',values)]
+
+    def restricted_identity(self, image_ids):
+        """Every requested id restricted by ANY negative pool, regardless of scope.
+
+        ``member_ids`` are pool members of any scope (the project pool or another
+        algorithm's own pool). ``alias_ids`` are materials whose content digest
+        equals a live pool member's, so a re-uploaded alias cannot bypass the
+        Train-only rule. An empty digest never links two materials.
+        """
+        ids = self._ids(image_ids)
+        empty = {'member_ids': set(), 'alias_ids': set()}
+        if not ids:
+            return empty
+        with closing(self.materials._connect()) as db:
+            if not self._exists(db):
+                return empty
+            payload = json.dumps(ids)
+            members = {str(row[0]) for row in db.execute(
+                'SELECT m.id FROM materials m WHERE ' + _LIVE
+                + ' AND m.id IN (SELECT value FROM json_each(?))'
+                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)',
+                [payload])}
+            aliases = {str(row[0]) for row in db.execute(
+                'SELECT m.id FROM materials m WHERE ' + _LIVE
+                + ' AND m.id IN (SELECT value FROM json_each(?))'
+                + " AND m.content_sha256<>''"
+                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
+                + ' WHERE pm.content_sha256=m.content_sha256 AND ' + _LIVE.replace('m.', 'pm.') + ')',
+                [payload])}
+            return {'member_ids': members, 'alias_ids': aliases - members}
+
+    def restricted_content_sql(self, alias='m'):
+        """Read predicate excluding pool members and their content aliases.
+
+        Used by Test/independent-evaluation listings so a pool member (or a
+        re-uploaded alias of one) is never offered as an evaluation sample.
+        """
+        name = str(alias or 'm')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
+            raise ValueError('invalid SQL alias')
+        with closing(self.materials._connect()) as db:
+            if not self._exists(db):
+                return False, '', []
+        clause = (
+            # The member itself is restricted even when its historical row has no
+            # digest at all; a content alias is restricted only when both sides
+            # carry the same non-empty digest.
+            'NOT EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=' + name + '.id)'
+            ' AND NOT EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
+            " WHERE pm.content_sha256<>'' AND pm.content_sha256=" + name + '.content_sha256'
+            ' AND ' + _LIVE.replace('m.', 'pm.') + ')'
+        )
+        return True, clause, []
+
+    def scoped_member_ids(self, image_ids, *, algorithm_id="", scope="algorithm"):
+        """Requested identities that belong to one declared negative-pool source.
+
+        ``project`` keeps every project member except materials another algorithm
+        already claimed; ``algorithm`` keeps only this algorithm's own members.
+        """
+        ids=self._ids(image_ids)
+        if not ids:
+            return set()
+        if scope not in {'project','algorithm'}:
+            raise ValueError('invalid negative pool scope')
+        with closing(self.materials._connect()) as db:
+            if not self._exists(db):
+                return set()
+            clause=' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
+            values=[]
+            has_algorithms=db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
+            if scope=='algorithm':
+                if not has_algorithms:
+                    return set()
+                clause += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
+                values.append(str(algorithm_id or '').strip())
+            elif has_algorithms:
+                clause += ' AND NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id<>?)'
+                values.append(str(algorithm_id or '').strip())
+            rows=db.execute('SELECT m.id FROM materials m WHERE '+_LIVE+' AND m.id IN (SELECT value FROM json_each(?))'+clause,
+                [json.dumps(ids), *values]).fetchall()
+            return {str(row[0]) for row in rows}
+
+    def algorithm_scope_sql(self, algorithm_id, *, alias='m'):
+        """Read-only SQL predicate for algorithm-tier negative pool membership.
+
+        The picker/selection paths reuse this single ownership rule instead of
+        hand-writing a second algorithm-membership query. An absent member table
+        means no material was ever associated with any algorithm; callers treat
+        that as an empty algorithm pool rather than an error.
+        """
+        value = str(algorithm_id or '').strip()
+        if not value:
+            return True, '', []
+        alias = str(alias or 'm')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', alias):
+            raise ValueError('invalid SQL alias')
+        with closing(self.materials._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
+                return False, '', []
+        return True, ('EXISTS (SELECT 1 FROM negative_pool_algorithm_members am '
+                      f'WHERE am.material_id={alias}.id AND am.algorithm_id=?)'), [value]
+
+    def project_scope_sql(self, algorithm_id, *, alias='m'):
+        """Read-only SQL predicate for the shared project negative pool.
+
+        The public pool may not borrow a negative sample that another algorithm
+        has already claimed as its own. The current algorithm's dedicated
+        members stay eligible, so the two sources can overlap without ever
+        leaking a foreign algorithm's negatives.
+        """
+        alias = str(alias or 'm')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', alias):
+            raise ValueError('invalid SQL alias')
+        with closing(self.materials._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
+                return True, '', []
+        return True, ('NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am '
+                      f'WHERE am.material_id={alias}.id AND am.algorithm_id<>?)'), [str(algorithm_id or '').strip()]
 
     def categories(self, query=''):
         with closing(self.materials._connect()) as db:
@@ -139,7 +348,12 @@ class NegativePool:
                 if not db.execute('SELECT 1 FROM negative_pool_categories WHERE id=?', (identity,)).fetchone():
                     raise ValueError('category not found')
                 if delete:
+                    previous = dict(db.execute(
+                        'SELECT id,name,enabled FROM negative_pool_categories WHERE id=?',
+                        (identity,),
+                    ).fetchone())
                     db.execute('DELETE FROM negative_pool_categories WHERE id=?', (identity,))
+                    self._emit_category(db, identity, last_row=previous)
                     return {'id': identity, 'deleted': True}
                 if name is not None:
                     db.execute('UPDATE negative_pool_categories SET name=? WHERE id=?', (name,identity))
@@ -149,13 +363,55 @@ class NegativePool:
                 if name is None:
                     raise ValueError('name is required')
                 db.execute('INSERT INTO negative_pool_categories VALUES (?,?,1)', (identity,name))
+            self._emit_category(db, identity)
             return dict(db.execute('SELECT * FROM negative_pool_categories WHERE id=?', (identity,)).fetchone())
         return self._mutate(write)
 
-    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False):
-        if type(report_counts) is not bool or type(require_empty_gt) is not bool:
+    def member_operation(self, operation_id, *, algorithm_id, project_id=None, operation_kind=None):
+        if not isinstance(operation_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', operation_id):
+            raise ValueError('invalid member operation identity')
+        with closing(self.materials._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_operations'").fetchone():
+                return None
+            row = db.execute('SELECT result_json FROM negative_pool_operations WHERE operation_id=?', (operation_id,)).fetchone()
+            if not row:
+                return None
+            result = json.loads(row[0])
+            kind = operation_kind or ('negative_pool.members.v1' if algorithm_id else 'negative_pool.members.v2')
+            if (result.get('operation_kind') != kind or result.get('algorithm_id') != str(algorithm_id)
+                    or result.get('project_id') != str(project_id if project_id is not None else self.materials.project_path.name)):
+                raise MemberOperationScopeError('member operation receipt not found')
+            return result
+
+    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None):
+        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool:
             raise ValueError('report_counts/require_empty_gt must be boolean')
         ids, categories = self._ids(image_ids), self._ids(category_ids)
+        if operation_kind and (expected_revision is None or operation_id is None):
+            raise ValueError('scoped member operations require a revision and operation ID')
+        receipt = None
+        if expected_revision is not None or operation_id is not None:
+            ai_transfer = operation_kind == 'negative_pool.ai_transfer.v1'
+            if (not isinstance(operation_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', operation_id)
+                    or not isinstance(expected_revision, str) or not re.fullmatch(r'0|[1-9][0-9]{0,18}', expected_revision)
+                    or (ai_transfer and (action != 'add' or categories_only or len(ids) != 1 or not categories))
+                    or (not ai_transfer and not algorithm_id and operation_kind != 'negative_pool.members.v2')
+                    or (not ai_transfer and algorithm_id and operation_kind not in (None, 'negative_pool.members.v1'))
+                    or not ids or len(ids) > 200 or len(categories) > 200 or require_empty_gt
+                    or (not ai_transfer and algorithm_id and (categories or categories_only or action not in ('add', 'remove')))
+                    or (not algorithm_id and action == 'remove' and categories and not categories_only)):
+                raise ValueError('member operation requires paired revision/id and a valid range of 1-200 material identities')
+            report_counts = True
+            kind = operation_kind or ('negative_pool.members.v1' if algorithm_id else 'negative_pool.members.v2')
+            receipt = dict(operation_kind=kind, operation_id=operation_id,
+                           project_id=str(project_id if project_id is not None else self.materials.project_path.name),
+                           algorithm_id=str(algorithm_id), action=action, expected_revision=expected_revision)
+            identity = {**receipt, 'image_ids': sorted(ids)}
+            if ai_transfer or not algorithm_id:
+                identity.update(category_ids=sorted(categories), categories_only=categories_only)
+            receipt['identity'] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        if zip_folder and (action != 'add' or categories_only or algorithm_id or not categories or receipt):
+            raise ValueError('invalid ZIP folder pool association')
         if action not in ('add','remove','set') or (action == 'set' and not categories_only):
             raise ValueError('invalid action')
         if require_empty_gt and (action != 'add' or categories_only or len(ids) > 200):
@@ -175,11 +431,13 @@ class NegativePool:
             if not categories_only:
                 if action == 'remove' and algorithm_id:
                     removed = db.execute('DELETE FROM negative_pool_algorithm_members WHERE algorithm_id=? AND material_id IN (SELECT id FROM pool_requested)', (str(algorithm_id),)).rowcount
+                    self._emit_members(db, ids)
                     return {'affected':removed, 'already_absent':len(ids)-removed, 'algorithm_id':str(algorithm_id), **({'removed':removed} if report_counts else {})}
                 if action == 'remove':
                     if db.execute('SELECT 1 FROM negative_pool_algorithm_members am JOIN pool_requested r ON r.id=am.material_id LIMIT 1').fetchone():
-                        raise ValueError('algorithm memberships exist; remove within the target algorithm')
+                        raise ValueError('历史算法关联仍存在，无法移出公共池。可调整分类，历史记录已保留。')
                     removed = db.execute('DELETE FROM negative_pool_members WHERE material_id IN (SELECT id FROM pool_requested)').rowcount
+                    self._emit_members(db, ids)
                     return {'affected':len(ids), **({'removed':removed, 'already_absent':len(ids)-removed} if report_counts else {})}
                 if report_counts:
                     if algorithm_id:
@@ -194,6 +452,18 @@ class NegativePool:
                 db.execute('DELETE FROM negative_pool_links WHERE material_id IN (SELECT id FROM pool_requested)')
             sql = 'DELETE FROM negative_pool_links WHERE material_id=? AND category_id=?' if action == 'remove' else 'INSERT OR IGNORE INTO negative_pool_links VALUES (?,?)'
             db.executemany(sql, ((v,c) for v in ids for c in categories))
+            if zip_folder:
+                for row in db.execute('SELECT m.* FROM materials m JOIN pool_requested r ON r.id=m.id').fetchall():
+                    material = self.materials._row_payload(row)
+                    source = material.get('zip_folder_source') or {}
+                    if (any(source.get(key) != value for key, value in zip_folder.items())
+                            or source.get('classification_status') != 'pending'
+                            or source.get('sample_type') != 'negative' or source.get('negative_category_ids') != categories):
+                        raise ValueError('素材不属于任务的待归集文件夹')
+                    material['zip_folder_source'] = dict(source, classification_status='applied')
+                    self.materials._write_row(db, material)
+                self.materials._bump_revision(db)
+            self._emit_members(db, ids)
             return {'affected':len(ids), **({'added':len(ids)-existing, 'already_present':existing} if report_counts and not categories_only else {})}
         if require_empty_gt:
             from .annotation_repository import AnnotationRepository
@@ -205,7 +475,7 @@ class NegativePool:
                 if conflicts:
                     raise ValueError('素材 ' + '、'.join(conflicts[:10]) + ' 存在正式GT目标框；本批未更改，请先处理冲突')
                 return self._mutate(write)
-        return self._mutate(write)
+        return self._mutate(write, member_receipt=receipt) if receipt else self._mutate(write)
 
     def set_positive_upload_intent(self, image_ids, label_codes):
         """Record labels the uploader plans to annotate, never formal GT.

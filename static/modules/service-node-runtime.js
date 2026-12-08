@@ -80,6 +80,7 @@ export function nodeStatusMeta(status) {
     OFFLINE: {label: '心跳超时', className: 'err'},
     DISABLED: {label: '已停用', className: 'warn'},
     NEVER_CONNECTED: {label: '未收到心跳', className: 'warn'},
+    UNKNOWN: {label: 'Agent 状态未知', className: 'warn'},
   })[key] || {label: key || '未知', className: 'warn'};
 }
 
@@ -109,9 +110,10 @@ export function buildAgentCommands({origin, nodeId, token, capabilities = []}) {
   };
 }
 
-function timeAgo(seconds) {
-  const value = Number(seconds);
-  if (!Number.isFinite(value)) return '从未';
+export function heartbeatAgeText(value, status) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return status === 'NEVER_CONNECTED' ? '从未收到心跳' : '心跳时间未知';
+  }
   if (value < 2) return '刚刚';
   if (value < 60) return `${Math.round(value)} 秒前`;
   if (value < 3600) return `${Math.round(value / 60)} 分钟前`;
@@ -171,7 +173,7 @@ export function renderNodeCard(node, connectivity = null) {
   const diskPercent = safePercent(disk.usage_percent) ?? (Number(disk.total_bytes) > 0 ? Number(disk.used_bytes || 0) / Number(disk.total_bytes) * 100 : null);
   return `<article class="node633-card" data-node-card="${escapeHtml(node?.node_id || '')}">
     <header class="node633-card-head"><div><div class="node633-title"><b>${escapeHtml(node?.display_name || node?.node_id || '未命名节点')}</b><span class="pill ${status.className}">${escapeHtml(status.label)}</span></div><p>${escapeHtml(node?.node_id || '-')} · ${escapeHtml(node?.hostname || '尚未上报主机名')}</p></div><div class="node633-actions"><button class="btn small" data-node-action="test" data-node-id="${escapeHtml(node?.node_id || '')}">测试联通</button><button class="btn small" data-node-action="edit" data-node-id="${escapeHtml(node?.node_id || '')}">编辑</button><button class="btn small ${node?.enabled ? 'soft' : 'primary'}" data-node-action="toggle" data-node-id="${escapeHtml(node?.node_id || '')}">${node?.enabled ? '停用' : '启用'}</button><button class="btn small" data-node-action="rotate" data-node-id="${escapeHtml(node?.node_id || '')}">轮换 Token</button><button class="btn small danger" data-node-action="delete" data-node-id="${escapeHtml(node?.node_id || '')}">删除</button></div></header>
-    <div class="node633-meta-grid"><div><span>连接方式</span><b>${node?.connection_mode === 'local' ? '本机 Agent' : '远程 Agent'}</b></div><div><span>Agent 心跳</span><b>${escapeHtml(status.label)} · ${escapeHtml(timeAgo(node?.heartbeat_age_seconds))}</b></div><div><span>网络测试</span><b class="node633-network-${network.className}" data-node-network-state>${escapeHtml(network.label)}</b></div><div><span>系统</span><b>${escapeHtml([node?.os_name, node?.architecture].filter(Boolean).join(' / ') || '-')}</b></div><div><span>Agent / Build</span><b>${escapeHtml([node?.agent_version, node?.build_id].filter(Boolean).join(' / ') || '-')}</b></div></div>
+    <div class="node633-meta-grid"><div><span>连接方式</span><b>${node?.connection_mode === 'local' ? '本机 Agent' : node?.connection_mode === 'agent' ? '远程 Agent' : '未知'}</b></div><div><span>Agent 心跳</span><b>${escapeHtml(status.label)} · ${escapeHtml(heartbeatAgeText(node?.heartbeat_age_seconds, node?.status))}</b></div><div><span>网络测试</span><b class="node633-network-${network.className}" data-node-network-state>${escapeHtml(network.label)}</b></div><div><span>系统</span><b>${escapeHtml([node?.os_name, node?.architecture].filter(Boolean).join(' / ') || '-')}</b></div><div><span>Agent / Build</span><b>${escapeHtml([node?.agent_version, node?.build_id].filter(Boolean).join(' / ') || '-')}</b></div></div>
     <section class="node633-cap-section"><div><span>允许能力</span>${capabilityChips(node?.allowed_capabilities, 'allowed')}</div><div><span>已上报能力</span>${capabilityChips(node?.reported_capabilities, 'reported')}</div><div><span>当前可调度能力</span>${capabilityChips(node?.effective_capabilities, 'effective')}</div></section>
     <div class="node633-resource-grid">${meter('CPU', cpu.usage_percent, `${cpu.physical_cores ?? '-'} 物理核 / ${cpu.logical_cores ?? '-'} 逻辑核`)}${meter('内存', memoryPercent, `${formatBytes(memory.used_bytes)} / ${formatBytes(memory.total_bytes)} · 可用 ${formatBytes(memory.available_bytes)}`)}${meter('磁盘', diskPercent, `${disk.path || '-'} · ${formatBytes(disk.used_bytes)} / ${formatBytes(disk.total_bytes)} · 空闲 ${formatBytes(disk.free_bytes)}`)}</div>
     <div class="node633-gpus">${gpuCards(node)}</div>
@@ -303,7 +305,7 @@ export function installServiceNodeRuntime({notify = message => window.toast?.(me
   }
 
   function pageHtml() {
-    return `<section class="node633-shell" data-service-node-page="1"><div class="node633-page-head"><div><h2>服务节点</h2><p>统一查看各节点实时资源、Agent/Worker 状态和可执行能力。节点启停只改变中央允许状态，不会绕过现有任务 lease/fencing。</p></div><div class="row"><button class="btn" data-node-page-refresh>刷新</button><button class="btn primary" data-node-page-create>＋ 新增服务节点</button></div></div><div class="node633-list">${nodeListHtml()}</div></section>`;
+    return `<section class="node633-shell" data-service-node-page="1"><div class="node633-page-head"><div><h2>服务节点</h2><p>统一查看各节点实时资源、Agent/Worker 状态和可执行能力。节点启停只改变中央允许状态，不会绕过现有任务 lease/fencing。</p></div><div class="row">${new URLSearchParams(window.location?.search||'').get('vue_service_nodes')==='1'?'<button class="btn" data-node-vue-overview>Vue 只读总览</button>':''}<button class="btn" data-node-page-refresh>刷新</button><button class="btn primary" data-node-page-create>＋ 新增服务节点</button></div></div><div class="node633-list">${nodeListHtml()}</div></section>`;
   }
 
   function createNodeCardElement(list, node) {
@@ -386,6 +388,7 @@ export function installServiceNodeRuntime({notify = message => window.toast?.(me
     if (!shell || shell.dataset.serviceNodeBound === '1') return;
     shell.dataset.serviceNodeBound = '1';
     shell.addEventListener('click', event => {
+      if(event.target.closest?.('[data-node-vue-overview]')){window.setPage?.('服务节点只读总览');return}
       const refreshButton = event.target.closest?.('[data-node-page-refresh]');
       if (refreshButton) {
         void refresh({paint: true});
@@ -539,9 +542,8 @@ export function installServiceNodeRuntime({notify = message => window.toast?.(me
       // Paint it immediately instead of waiting for a list refresh that may
       // legitimately return byte-for-byte identical node data.
       if (currentPage() === PAGE) paintPage();
-      const ageText = Number.isFinite(Number(result?.heartbeat_age_seconds))
-        ? ` · 最近心跳 ${timeAgo(result.heartbeat_age_seconds)}`
-        : '';
+      const age = result?.heartbeat_age_seconds;
+      const ageText = ` · ${typeof age === 'number' && Number.isFinite(age) && age >= 0 ? '最近心跳 ' : ''}${heartbeatAgeText(age, result?.heartbeat_status)}`;
       const heartbeatText = result?.heartbeat_online
         ? `Agent 心跳在线${ageText}`
         : `${result?.heartbeat_message || '尚未收到有效 Agent 心跳'}${ageText}`;
@@ -550,7 +552,7 @@ export function installServiceNodeRuntime({notify = message => window.toast?.(me
         : result?.network_reachable === false
           ? `网络不可达（${result?.network_target || node.agent_url || 'Agent 地址'}）`
           : (result?.network_error || '未配置 Agent 地址，无法测试网络可达性');
-      notify?.(`网络测试：${networkText} · Agent 状态：${heartbeatText}`);
+      notify?.(`网络测试：${networkText} · Agent 状态：${heartbeatText}${result?.authentication_status === 'NOT_CHECKED' ? ' · 本次未校验 Agent 认证' : ''}`);
       await refresh({paint: true, silent: true});
       return result;
     } catch (error) {

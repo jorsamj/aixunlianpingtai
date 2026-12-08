@@ -8,6 +8,7 @@ import {
   formatBytes,
   nodeStatusMeta,
   nodeConnectivityMeta,
+  heartbeatAgeText,
   renderNodeCard,
   safePercent,
 } from '../../static/modules/service-node-runtime.js';
@@ -28,6 +29,18 @@ test('service node helpers keep resource values truthful', () => {
   assert.deepEqual(nodeConnectivityMeta(null), {label: '未测试', className: 'muted'});
   assert.deepEqual(nodeConnectivityMeta({network_reachable: true}), {label: '网络可达', className: 'ok'});
   assert.deepEqual(nodeConnectivityMeta({network_reachable: false}), {label: '网络不可达', className: 'err'});
+});
+
+test('an unreachable local Agent with no heartbeat does not hide the local Worker', () => {
+  const node = {node_id:'controller',connection_mode:'local',status:'NEVER_CONNECTED',heartbeat_age_seconds:null,
+    workers:[{worker_id:'local-trainer',roles:['training'],online:true}]};
+  const card = renderNodeCard(node, {network_reachable:false});
+  assert.match(card, /从未收到心跳/);
+  assert.match(card, /网络不可达/);
+  assert.match(card, /local-trainer/);
+  assert.doesNotMatch(card, /刚刚/);
+  assert.equal(heartbeatAgeText(0,'ONLINE'),'刚刚');
+  assert.equal(heartbeatAgeText(null,'OFFLINE'),'心跳时间未知');
 });
 
 test('service node card renders observed GPU/runtime/task truth without secrets', () => {

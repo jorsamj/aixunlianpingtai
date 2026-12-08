@@ -11,12 +11,16 @@ transport layer; do not replace that layer with SQLite/NFS access from Agents.
 from __future__ import annotations
 
 import hmac
+import hashlib
 import json
+import math
+import os
 import re
 import secrets
+import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from .service_nodes import (
     HEARTBEAT_TTL_SECONDS,
@@ -24,7 +28,8 @@ from .service_nodes import (
     ServiceNodeRepository,
     verify_service_node_token,
 )
-from .task_node_assignments import CentralTaskAllocator
+from .node_agent_settlement import canonical_digest, no_launch_evidence, stop_proof_digests
+from .task_node_assignments import CentralTaskAllocator, _node_capacity_signature
 from .task_runtime import TaskKind, TaskStatus
 from .task_runtime.fenced_repository import FencedTaskRepository
 from .task_runtime.repository import TERMINAL_STATUSES, _from_row
@@ -69,6 +74,113 @@ def _json(value: object, fallback):
         return json.loads(str(value or ""))
     except (TypeError, ValueError):
         return fallback
+
+
+def _execution_slots_for_worker(database, worker_id: str) -> int:
+    value = str(worker_id or "")
+    node_id = value.split(":", 1)[1] if value.startswith("agent:") else value
+    row = database.execute(
+        "SELECT allowed_capabilities,reported_capabilities FROM service_nodes WHERE node_id=?",
+        (node_id,),
+    ).fetchone()
+    if row is None:
+        return 1
+    allowed = set(_json(row["allowed_capabilities"], []))
+    reported = set(_json(row["reported_capabilities"], []))
+    return 2 if "execution-slots:2" in allowed and "execution-slots:2" in reported else 1
+
+
+def _ensure_resource_hold_schema(database) -> None:
+    row = database.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_resource_holds'"
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("execution_resource_holds schema is not initialized")
+
+
+def _lease_valid(value: object) -> bool:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed > datetime.now(timezone.utc)
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _node_effective_capabilities(database, node_id: str) -> list[str]:
+    """Read-only capability projection safe to expose to the owning Agent.
+
+    Only capability *names* that are both allowed and currently reported are
+    returned. No node token material, resource inventory or provider credential
+    is included.
+    """
+    row = database.execute(
+        "SELECT allowed_capabilities,reported_capabilities FROM service_nodes WHERE node_id=?",
+        (str(node_id),),
+    ).fetchone()
+    if row is None:
+        return []
+    allowed = set(_json(row["allowed_capabilities"], []))
+    reported = set(_json(row["reported_capabilities"], []))
+    return sorted(str(item) for item in (allowed & reported))
+
+
+def _recovery_projection(hold) -> tuple[str, str | None]:
+    """Read-only recovery state and its blocking reason for one execution.
+
+    The projection never exposes a forced-release verdict: a HELD execution is
+    blocked until an authentic stop proof is recorded, and a STOP_VERIFIED
+    execution is blocked until the fenced terminal finish commits.
+    """
+    if hold is None:
+        return "NO_HOLD", None
+    state = str(hold["state"])
+    if state == "HELD":
+        return "HELD", "PROCESS_STOP_UNPROVEN"
+    if state == "STOP_VERIFIED":
+        return "STOP_VERIFIED", "TERMINAL_FINISH_PENDING"
+    if state == "RELEASED":
+        return "RELEASED", None
+    return "UNKNOWN", "HOLD_STATE_UNKNOWN"
+
+
+def _persistent_evidence_sha256(
+    *,
+    task_id: str,
+    execution_attempt: int,
+    assignment_state: str | None,
+    assignment_generation: int | None,
+    hold_state: str | None,
+    hold_execution_attempt: int | None,
+    hold_assignment_generation: int | None,
+    gpu_uuid: str | None,
+    proof_type: str | None,
+    proof_sha256: str | None,
+    process_identity_sha256: str | None,
+) -> str:
+    """Stable digest over durable recovery evidence (never tokens/secrets).
+
+    Operators can compare this across Agent restarts to detect evidence drift
+    without reading mutable rows or being handed any credential material.
+    """
+    return hashlib.sha256(_canonical_json({
+        "task_id": str(task_id),
+        "execution_attempt": int(execution_attempt),
+        "assignment_state": assignment_state,
+        "assignment_generation": assignment_generation,
+        "hold_state": hold_state,
+        "hold_execution_attempt": hold_execution_attempt,
+        "hold_assignment_generation": hold_assignment_generation,
+        "gpu_uuid": gpu_uuid,
+        "proof_type": proof_type,
+        "proof_sha256": proof_sha256,
+        "process_identity_sha256": process_identity_sha256,
+    }).encode("utf-8")).hexdigest()
 
 
 def _sanitize_training_resource_resolution(
@@ -556,6 +668,7 @@ class AgentExecutionService:
         *,
         heartbeat_ttl_seconds: int = HEARTBEAT_TTL_SECONDS,
         execution_lease_seconds: int = DEFAULT_EXECUTION_LEASE_SECONDS,
+        auto_assign_enabled: bool = False,
         execution_payload_resolver=None,
         result_upload_preparer=None,
         result_upload_confirmer=None,
@@ -573,6 +686,7 @@ class AgentExecutionService:
         self.artifacts = artifacts
         self.heartbeat_ttl_seconds = max(10, int(heartbeat_ttl_seconds))
         self.execution_lease_seconds = max(5, int(execution_lease_seconds))
+        self.auto_assign_enabled = bool(auto_assign_enabled)
         self.execution_payload_resolver = execution_payload_resolver
         self.result_upload_preparer = result_upload_preparer
         self.result_upload_confirmer = result_upload_confirmer
@@ -606,7 +720,7 @@ class AgentExecutionService:
         required_capability: str | None = None,
     ) -> dict[str, Any]:
         self.nodes.authenticate(node_id, node_token)
-        node = self.nodes.get_public(node_id)
+        node = self.nodes.get_execution_admission(node_id)
         if require_enabled and not node["enabled"]:
             raise AgentExecutionError("NODE_DISABLED", "service node is disabled", 409)
         if require_online and not node["reachable"]:
@@ -622,6 +736,19 @@ class AgentExecutionService:
     def claim_assignment(self, node_id: str, node_token: str) -> dict[str, Any] | None:
         node = self._authenticate_node(node_id, node_token, require_online=True)
         claimed = self.allocator.claim_for_node(node_id)
+        if (
+            claimed is None
+            and self.auto_assign_enabled
+            and str(node.get("connection_mode") or "") == "agent"
+            and node.get("effective_capabilities")
+        ):
+            # Opt-in and Agent-poll driven: no second scheduler process or
+            # independent queue owner. The existing allocator serializes
+            # reservations transactionally and may select a different Agent
+            # when its capacity/strict node affinity is a better match.
+            # Never auto-reserve a local-Worker task.
+            self.allocator.assign_next(agent_only=True)
+            claimed = self.allocator.claim_for_node(node_id)
         if claimed is None:
             return None
         capability = str(claimed["capability"])
@@ -640,6 +767,126 @@ class AgentExecutionService:
         return {
             "assignment": claimed,
             "task": _task_public(task),
+        }
+
+    def remote_recovery_diagnosis(
+        self,
+        node_id: str,
+        node_token: str,
+        task_id: str,
+    ) -> dict[str, Any]:
+        """Read-only stop-proof preflight, scoped to the original Agent.
+
+        No lease token, process credential or mutable recovery action is
+        exposed here. A new start/requeue requires a separate verified stop
+        protocol; node heartbeat alone is never such proof.
+        """
+        self._authenticate_node(
+            node_id, node_token, require_online=False, require_enabled=False,
+        )
+        task = self.repository.get(task_id)
+        if task is None or str(task.worker_id or "") != _agent_worker_id(node_id):
+            raise AgentExecutionError(
+                "TASK_NOT_FOUND", "no remote execution owned by this node", 404,
+            )
+        if (
+            task.status not in {TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED}
+            or task.stage != "recovery_blocked_remote_agent_unverified"
+        ):
+            raise AgentExecutionError(
+                "REMOTE_RECOVERY_NOT_HELD",
+                "remote task is not awaiting a verified stop proof",
+                409,
+            )
+        with closing(self.repository._connect()) as database:
+            _ensure_resource_hold_schema(database)
+            hold = database.execute(
+                "SELECT node_id,state,execution_attempt,assignment_generation,gpu_uuid,"
+                "proof_type,proof_sha256 "
+                "FROM execution_resource_holds WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            assignment = database.execute(
+                "SELECT node_id,state,generation,lease_expires_at FROM task_node_assignments "
+                "WHERE task_id=? ORDER BY generation DESC LIMIT 1", (str(task_id),)
+            ).fetchone()
+            execution_slots = self._persisted_execution_slots(
+                database, str(task_id), int(task.attempt),
+            )
+            if execution_slots == 0:
+                if hold is not None and int(hold["execution_attempt"]) == int(task.attempt):
+                    execution_slots = 2
+                else:
+                    execution_slots = 1
+            node_capabilities = _node_effective_capabilities(database, str(node_id))
+            identity = database.execute(
+                "SELECT process_pid,process_create_time,process_command_hash "
+                "FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+        identity_sha = None
+        if identity is not None and identity["process_pid"] is not None:
+            identity_sha = hashlib.sha256(_canonical_json({
+                "pid": int(identity["process_pid"]),
+                "create_time": float(identity["process_create_time"]),
+                "command_hash": str(identity["process_command_hash"]),
+            }).encode("utf-8")).hexdigest()
+        hold_state = str(hold["state"]) if hold is not None else None
+        recovery_state, recovery_blocked_reason = _recovery_projection(hold)
+        return {
+            "task_id": task.task_id,
+            "node_id": str(node_id),
+            "execution_generation": int(task.attempt),
+            "task_status": task.status.value,
+            "recovery_state": "STOP_PROOF_REQUIRED",
+            "automatic_reassignment_allowed": False,
+            "stop_proof_verified": False,
+            "resource_wait_reason": task.resource_wait_reason,
+            # Read-only durable evidence for the original execution. These are
+            # projections only: this endpoint can never release a Hold and never
+            # returns a lease/assignment token.
+            "execution_slots": int(execution_slots),
+            "node_capabilities": node_capabilities,
+            "assignment_state": str(assignment["state"]) if assignment is not None else None,
+            "assignment_generation": int(assignment["generation"]) if assignment is not None else None,
+            "hold_state": hold_state,
+            "hold_execution_attempt": int(hold["execution_attempt"]) if hold is not None else None,
+            "hold_assignment_generation": int(hold["assignment_generation"]) if hold is not None else None,
+            "hold_gpu_uuid": str(hold["gpu_uuid"]) if hold is not None else None,
+            "proof_type": (
+                None if hold is None or hold["proof_type"] is None else str(hold["proof_type"])
+            ),
+            "proof_sha256": (
+                None if hold is None or hold["proof_sha256"] is None else str(hold["proof_sha256"])
+            ),
+            "process_identity_sha256": identity_sha,
+            "execution_recovery_state": recovery_state,
+            "execution_recovery_blocked_reason": recovery_blocked_reason,
+            "evidence_sha256": _persistent_evidence_sha256(
+                task_id=str(task.task_id),
+                execution_attempt=int(task.attempt),
+                assignment_state=(
+                    str(assignment["state"]) if assignment is not None else None
+                ),
+                assignment_generation=(
+                    int(assignment["generation"]) if assignment is not None else None
+                ),
+                hold_state=hold_state,
+                hold_execution_attempt=(
+                    int(hold["execution_attempt"]) if hold is not None else None
+                ),
+                hold_assignment_generation=(
+                    int(hold["assignment_generation"]) if hold is not None else None
+                ),
+                gpu_uuid=str(hold["gpu_uuid"]) if hold is not None else None,
+                proof_type=(
+                    None if hold is None or hold["proof_type"] is None
+                    else str(hold["proof_type"])
+                ),
+                proof_sha256=(
+                    None if hold is None or hold["proof_sha256"] is None
+                    else str(hold["proof_sha256"])
+                ),
+                process_identity_sha256=identity_sha,
+            ),
         }
 
     def start_execution(
@@ -721,6 +968,20 @@ class AgentExecutionService:
                 preflight_assignment["resolved_execution_config"], {}
             ),
         }
+        assignment_config = assignment_snapshot["resolved_execution_config"]
+        if not isinstance(assignment_config, Mapping):
+            assignment_config = {}
+        if assignment_config.get("hard_admission") != "legacy":
+            frozen_digest = str(assignment_config.get("payload_digest") or "")
+            current_digest = hashlib.sha256(json.dumps(
+                payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+            if not frozen_digest or not hmac.compare_digest(frozen_digest, current_digest):
+                raise AgentExecutionError(
+                    "TASK_INPUT_CHANGED",
+                    "task payload changed after resource admission; reassign before start",
+                    409,
+                )
 
         execution_payload = payload
         self._verify_scenario_payload(preflight_task, payload)
@@ -859,6 +1120,68 @@ class AgentExecutionService:
                     409,
                 )
 
+            # The current Agent implementation owns exactly one execution loop.
+            # Enforce that capacity in the same BEGIN IMMEDIATE transaction as
+            # task ownership; a local Agent mutex alone cannot stop two HTTP
+            # clients from starting two tasks on the same node.
+            _ensure_resource_hold_schema(database)
+            # Record this execution's original slot contract once, inside the
+            # same transaction that owns the start, and persist it with the
+            # released Assignment below. Recovery/finish adjudication must use
+            # the original contract, never the node's capabilities at a later
+            # time: a node downgraded to one slot must not thereby release a
+            # dual-slot execution whose Hold is missing.
+            execution_slots = _execution_slots_for_worker(database, worker_id)
+            active_executions = int(database.execute(
+                "SELECT COUNT(*) FROM ("
+                " SELECT task_id FROM tasks WHERE worker_id=? AND status IN ('RUNNING','CANCEL_REQUESTED')"
+                " UNION SELECT task_id FROM execution_resource_holds"
+                " WHERE node_id=? AND state<>'RELEASED'"
+                ")",
+                (worker_id, str(node_id)),
+            ).fetchone()[0])
+            if active_executions >= execution_slots:
+                database.rollback()
+                raise AgentExecutionError(
+                    "EXECUTION_SLOT_BUSY",
+                    "the service node has no free authorized execution slot",
+                    409,
+                )
+            if execution_slots == 1:
+                # A requeued task may move from a dual-slot to a single-slot
+                # node. Its old released Hold is retained in the immutable
+                # Assignment receipt, not projected as the new attempt's Hold.
+                old_hold = database.execute("SELECT state FROM execution_resource_holds WHERE task_id=?",
+                                            (str(task_id),)).fetchone()
+                if old_hold is not None:
+                    if str(old_hold["state"]) != "RELEASED":
+                        database.rollback()
+                        raise AgentExecutionError("RESOURCE_HOLD_CONFLICT", "previous execution still owns its Hold", 409)
+                    database.execute("DELETE FROM execution_resource_holds WHERE task_id=?", (str(task_id),))
+            if execution_slots == 2:
+                config = _json(assignment["resolved_execution_config"], {})
+                selected = config.get("selected_gpu") if isinstance(config, dict) else None
+                gpu_uuid = str(selected.get("uuid") or "") if isinstance(selected, dict) else ""
+                if not gpu_uuid:
+                    database.rollback()
+                    raise AgentExecutionError("DUAL_SLOT_GPU_UUID_MISSING", "selected GPU UUID is missing", 409)
+                conflict = database.execute(
+                    "SELECT 1 FROM execution_resource_holds WHERE node_id=? AND gpu_uuid=? "
+                    "AND task_id<>? AND state<>'RELEASED' LIMIT 1",
+                    (str(node_id), gpu_uuid, str(task_id)),
+                ).fetchone()
+                if conflict is not None:
+                    database.rollback()
+                    raise AgentExecutionError("GPU_UUID_BUSY", "selected GPU is already reserved", 409)
+
+            latest = _from_row(task_row)
+            if any(getattr(latest, field) != getattr(preflight_task, field) for field in (
+                'project_id','kind','payload_ref','resource_key','required_capabilities',
+                'priority','queue_rank','attempt','stage','accepted',
+            )):
+                raise AgentExecutionError('TASK_CHANGED_RETRY',
+                    'task inputs changed during transport preparation; retry assignment start',409)
+
             changed = database.execute(
                 """
                 UPDATE tasks
@@ -884,11 +1207,16 @@ class AgentExecutionService:
                     409,
                 )
 
+            execution_attempt = int(task_row["attempt"]) + 1
             released = database.execute(
                 """
                 UPDATE task_node_assignments
                    SET state='RELEASED',updated_at=?,released_at=?,
                        release_reason='execution_started',
+                       resolved_execution_config=json_set(
+                           resolved_execution_config, '$.execution_attempt', ?,
+                           '$.execution_slots', ?
+                       ),
                        lease_token=NULL,lease_expires_at=NULL
                  WHERE task_id=? AND generation=? AND node_id=? AND state='CLAIMED'
                        AND lease_token=?
@@ -896,6 +1224,8 @@ class AgentExecutionService:
                 (
                     now,
                     now,
+                    execution_attempt,
+                    int(execution_slots),
                     str(task_id),
                     int(assignment["generation"]),
                     str(node_id),
@@ -914,9 +1244,55 @@ class AgentExecutionService:
                 "SELECT * FROM tasks WHERE task_id=?",
                 (str(task_id),),
             ).fetchone()
+            _ensure_resource_hold_schema(database)
+            if execution_slots == 2:
+                config = _json(assignment["resolved_execution_config"], {})
+                selected = config.get("selected_gpu") if isinstance(config, dict) else None
+                gpu_uuid = str(selected.get("uuid") or "") if isinstance(selected, dict) else ""
+                if not gpu_uuid:
+                    database.rollback()
+                    raise AgentExecutionError(
+                        "DUAL_SLOT_GPU_UUID_MISSING",
+                        "two-slot execution requires a selected GPU UUID",
+                        409,
+                    )
+                existing_hold = database.execute(
+                    "SELECT * FROM execution_resource_holds WHERE task_id=?", (str(task_id),)
+                ).fetchone()
+                if existing_hold is not None:
+                    if str(existing_hold["state"]) != "RELEASED":
+                        database.rollback()
+                        raise AgentExecutionError(
+                            "RESOURCE_HOLD_CONFLICT",
+                            "task still owns an unreleased execution resource hold",
+                            409,
+                        )
+                    database.execute(
+                        "DELETE FROM execution_resource_holds WHERE task_id=?", (str(task_id),)
+                    )
+                try:
+                    database.execute(
+                        "INSERT INTO execution_resource_holds"
+                        "(task_id,node_id,assignment_generation,execution_attempt,gpu_uuid,state,"
+                        "proof_sha256,proof_type,updated_at) VALUES(?,?,?,?,?, 'HELD', NULL, NULL, ?)",
+                        (str(task_id), str(node_id), int(assignment["generation"]),
+                         execution_attempt, gpu_uuid, now),
+                    )
+                except sqlite3.IntegrityError as error:
+                    database.rollback()
+                    raise AgentExecutionError(
+                        "RESOURCE_HOLD_CONFLICT",
+                        "execution resource hold already exists",
+                        409,
+                    ) from error
             database.commit()
 
         task = _from_row(started_row)
+        if task.kind is TaskKind.TRAINING:
+            from .task_runtime import TaskLease, WorkerContext
+            from .training_execution_inputs import anchor_execution
+            anchor_execution(WorkerContext(task,TaskLease(task,execution_token,worker_id,execution_expires),
+                self.repository,self.artifacts),payload)
         return {
             "task": _task_public(task),
             "execution": {
@@ -924,6 +1300,7 @@ class AgentExecutionService:
                 "generation": int(task.attempt),
                 "lease_expires_at": execution_expires,
                 "worker_id": worker_id,
+                "execution_slots": int(execution_slots),
             },
             "assignment": {
                 "generation": int(assignment["generation"]),
@@ -1147,7 +1524,26 @@ class AgentExecutionService:
         return result
 
     def training_inputs_manifest(self, node_id, node_token, task_id,
-                                 execution_lease_token, execution_generation):
+                                 execution_lease_token, execution_generation, *, formal_test_gate=False):
+        if formal_test_gate:
+            task=self._owned_execution(node_id,node_token,task_id,execution_lease_token,execution_generation)
+            if task.kind is not TaskKind.TRAINING:
+                raise AgentExecutionError('REMOTE_TRAINING_INPUTS_INVALID','training execution required',409)
+            from .training_material_usage import assert_frozen_formal_test
+            from .task_runtime.payload_publications import VERSION_REF
+            payload=self._read_task_payload(task)
+            project=self.artifacts.root.parent.parent / 'projects' / task.project_id
+            kwargs={}
+            if VERSION_REF.fullmatch(task.payload_ref):
+                kwargs=dict(execution_attempt=task.attempt,execution_payload_ref=task.payload_ref,
+                    execution_anchor_ref=f'execution-inputs/v1/attempt-{task.attempt}.json')
+            try:
+                assert_frozen_formal_test(project,task.task_id,payload.get('snapshot_id'),**kwargs)
+            except (ValueError, OSError) as error:
+                raise AgentExecutionError('REMOTE_TRAINING_HISTORY_GATE_REJECTED',str(error),409) from error
+            self._owned_execution(node_id,node_token,task_id,execution_lease_token,execution_generation)
+            return {'allowed':True,'task_id':task.task_id,'attempt':task.attempt,
+                'payload_ref':task.payload_ref,'snapshot_id':payload.get('snapshot_id')}
         return self._training_inputs(node_id, node_token, task_id,
                                      execution_lease_token, execution_generation)
 
@@ -2230,6 +2626,916 @@ class AgentExecutionService:
             ) from error
         return {"task": _task_public(task)}
 
+    def record_start_identity(
+        self,
+        node_id: str,
+        node_token: str,
+        task_id: str,
+        execution_lease_token: str,
+        execution_generation: int,
+        *,
+        process_identity: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self._authenticate_node(node_id, node_token, require_online=False, require_enabled=False)
+        current = self._owned_execution(node_id, node_token, task_id,
+                                        execution_lease_token, execution_generation)
+        try:
+            pid = int(process_identity.get("pid"))
+            create_time = float(process_identity.get("create_time"))
+            command_hash = str(process_identity.get("command_hash") or "")
+        except (TypeError, ValueError):
+            raise AgentExecutionError("START_IDENTITY_INVALID", "process identity is invalid", 422)
+        if pid <= 0 or create_time <= 0 or len(command_hash) != 64:
+            raise AgentExecutionError("START_IDENTITY_INVALID", "process identity is invalid", 422)
+        with closing(self.repository._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                _ensure_resource_hold_schema(database)
+                hold = database.execute(
+                    "SELECT 1 FROM execution_resource_holds WHERE task_id=? AND node_id=? "
+                    "AND execution_attempt=? AND state='HELD'",
+                    (str(task_id), str(node_id), int(execution_generation)),
+                ).fetchone()
+                if hold is None:
+                    raise AgentExecutionError("RESOURCE_HOLD_MISSING", "resource hold is missing", 409)
+                task_row = database.execute(
+                    "SELECT process_pid,process_create_time,process_command_hash,status,"
+                    "worker_id,attempt,lease_token FROM tasks WHERE task_id=?",
+                    (str(task_id),),
+                ).fetchone()
+                if (task_row is None or str(task_row["worker_id"]) != str(current.worker_id)
+                        or int(task_row["attempt"]) != int(execution_generation)
+                        or str(task_row["lease_token"] or "") != str(execution_lease_token)
+                        or str(task_row["status"]) not in {"RUNNING", "CANCEL_REQUESTED"}):
+                    raise AgentExecutionError("EXECUTION_FENCED", "execution start identity is fenced", 409)
+                existing = (
+                    task_row["process_pid"], task_row["process_create_time"],
+                    task_row["process_command_hash"],
+                )
+                if all(value is None for value in existing):
+                    changed = database.execute(
+                        "UPDATE tasks SET process_pid=?,process_create_time=?,process_command_hash=?,"
+                        "updated_at=? WHERE task_id=? AND worker_id=? AND attempt=? AND lease_token=? "
+                        "AND process_pid IS NULL AND process_create_time IS NULL "
+                        "AND process_command_hash IS NULL "
+                        "AND status IN ('RUNNING','CANCEL_REQUESTED')",
+                        (pid, create_time, command_hash, datetime.now(timezone.utc).isoformat(),
+                         str(task_id), str(current.worker_id), int(execution_generation),
+                         str(execution_lease_token)),
+                    ).rowcount
+                    if changed != 1:
+                        raise AgentExecutionError("START_IDENTITY_CONFLICT",
+                                                  "start identity changed concurrently", 409)
+                elif (existing[0] == pid and float(existing[1]) == create_time
+                      and str(existing[2]) == command_hash):
+                    database.commit()
+                    return {"task_id": str(task_id), "process_pid": pid, "idempotent": True}
+                else:
+                    raise AgentExecutionError(
+                        "START_IDENTITY_CONFLICT",
+                        "a different process identity is already registered",
+                        409,
+                    )
+                database.commit()
+            except Exception:
+                database.rollback()
+                raise
+        return {"task_id": str(task_id), "process_pid": pid}
+
+    def execution_status(self, node_id: str, node_token: str, task_id: str) -> dict[str, Any]:
+        """Read-only ownership/terminal/Hold truth for the original Agent."""
+        self._authenticate_node(node_id, node_token, require_online=False, require_enabled=False)
+        with closing(self.repository._connect()) as database:
+            _ensure_resource_hold_schema(database)
+            database.execute("BEGIN")
+            identity = database.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            if identity is None:
+                raise AgentExecutionError("TASK_NOT_FOUND", "task does not exist", 404)
+            task = _from_row(identity)
+            hold = database.execute(
+                "SELECT node_id,state,execution_attempt,assignment_generation,gpu_uuid,"
+                "proof_type,proof_sha256 "
+                "FROM execution_resource_holds WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            assignment = database.execute(
+                "SELECT node_id,state,generation,lease_expires_at FROM task_node_assignments "
+                "WHERE task_id=? ORDER BY generation DESC LIMIT 1", (str(task_id),)
+            ).fetchone()
+            # Read-only projection of the original execution-slot contract this
+            # execution was started under. It comes from the same durable source
+            # as the start response (`_persisted_execution_slots`); operators
+            # must be able to distinguish "legally single-slot, no Hold" from
+            # "dual-slot Hold is missing/lost".
+            execution_slots = self._persisted_execution_slots(
+                database, str(task_id), int(task.attempt),
+            )
+            if execution_slots == 0:
+                # Pre-marker historical execution or a task that has not
+                # started yet. A Hold belonging to the *current* execution
+                # attempt is positive evidence of a dual-slot start; otherwise
+                # the only safe legacy interpretation is single-slot. "Unknown"
+                # is never projected as 0 slots.
+                if hold is not None and int(hold["execution_attempt"]) == int(task.attempt):
+                    execution_slots = 2
+                else:
+                    execution_slots = 1
+            node_capabilities = _node_effective_capabilities(database, str(node_id))
+        origin = None
+        if hold is not None:
+            origin = str(hold["node_id"])
+        elif assignment is not None:
+            origin = str(assignment["node_id"])
+        worker_id = str(task.worker_id or "")
+        worker_owner = worker_id[6:] if worker_id.startswith("agent:") else None
+        # Ownership requires positive durable evidence. An unassigned task with
+        # no Hold/Assignment and no worker cannot be read by any Agent.
+        if origin is None and worker_owner is None:
+            raise AgentExecutionError(
+                "EXECUTION_NOT_OWNED", "task is not owned by this node", 404,
+            )
+        if origin is not None and origin != str(node_id):
+            raise AgentExecutionError(
+                "EXECUTION_NOT_OWNED", "task is not owned by this node", 404,
+            )
+        if worker_owner is not None and worker_owner != str(node_id):
+            raise AgentExecutionError(
+                "EXECUTION_NOT_OWNED", "task is not owned by this node", 404,
+            )
+        identity_sha = None
+        if identity is not None and identity["process_pid"] is not None:
+            identity_sha = hashlib.sha256(_canonical_json({
+                "pid": int(identity["process_pid"]),
+                "create_time": float(identity["process_create_time"]),
+                "command_hash": str(identity["process_command_hash"]),
+            }).encode("utf-8")).hexdigest()
+        hold_state = str(hold["state"]) if hold is not None else None
+        proof_type = (
+            None if hold is None or hold["proof_type"] is None
+            else str(hold["proof_type"])
+        )
+        proof_sha256 = (
+            None if hold is None or hold["proof_sha256"] is None
+            else str(hold["proof_sha256"])
+        )
+        assignment_state = str(assignment["state"]) if assignment is not None else None
+        assignment_generation = (
+            int(assignment["generation"]) if assignment is not None else None
+        )
+        hold_execution_attempt = (
+            int(hold["execution_attempt"]) if hold is not None else None
+        )
+        hold_assignment_generation = (
+            int(hold["assignment_generation"]) if hold is not None else None
+        )
+        hold_gpu_uuid = str(hold["gpu_uuid"]) if hold is not None else None
+        recovery_state, recovery_blocked_reason = _recovery_projection(hold)
+        return {
+            "task_id": task.task_id,
+            "node_id": str(node_id),
+            "status": task.status.value,
+            "stage": str(task.stage or ""),
+            "resource_wait_reason": task.resource_wait_reason,
+            "execution_attempt": int(task.attempt),
+            # Original slot contract (1 or 2) for the current execution
+            # attempt; see the projection comment above. Read-only metadata,
+            # no lease/token material is exposed.
+            "execution_slots": int(execution_slots),
+            # Effective node capability names only (allowed and reported).
+            # No token, credential or resource inventory is exposed.
+            "node_capabilities": node_capabilities,
+            "lease_valid": _lease_valid(task.lease_expires_at),
+            "process_identity_sha256": identity_sha,
+            "assignment_state": assignment_state,
+            "assignment_generation": assignment_generation,
+            "assignment_lease_expires_at": (
+                None if assignment is None or assignment["lease_expires_at"] is None
+                else str(assignment["lease_expires_at"])
+            ),
+            "hold_state": hold_state,
+            "hold_execution_attempt": hold_execution_attempt,
+            "hold_assignment_generation": hold_assignment_generation,
+            "hold_gpu_uuid": hold_gpu_uuid,
+            # SQL NULL must stay a JSON null. Stringifying it to "None" would
+            # look like a recorded stop proof to the Agent recovery coordinator
+            # (a HELD execution legitimately has no proof yet) and make every
+            # real crash recovery fail closed.
+            "proof_type": proof_type,
+            "proof_sha256": proof_sha256,
+            # Read-only recovery projection. It never authorizes a release:
+            # HELD means the process stop is not proven yet, STOP_VERIFIED means
+            # only the fenced terminal finish is still outstanding.
+            "recovery_state": recovery_state,
+            "recovery_blocked_reason": recovery_blocked_reason,
+            # Stable digest over durable evidence; lets operators compare the
+            # original execution evidence across restarts without any secret.
+            "evidence_sha256": _persistent_evidence_sha256(
+                task_id=str(task.task_id),
+                execution_attempt=int(task.attempt),
+                assignment_state=assignment_state,
+                assignment_generation=assignment_generation,
+                hold_state=hold_state,
+                hold_execution_attempt=hold_execution_attempt,
+                hold_assignment_generation=hold_assignment_generation,
+                gpu_uuid=hold_gpu_uuid,
+                proof_type=proof_type,
+                proof_sha256=proof_sha256,
+                process_identity_sha256=identity_sha,
+            ),
+        }
+
+    def recover_execution(
+        self,
+        node_id: str,
+        node_token: str,
+        task_id: str,
+        *,
+        assignment_generation: int,
+        execution_generation: int,
+        gpu_uuid: str,
+        process_identity: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Authenticated, fenced recovery of an already-stopped original execution."""
+        self._authenticate_node(node_id, node_token, require_online=False, require_enabled=False)
+        if (not isinstance(process_identity, Mapping)
+                or type(process_identity.get("pid")) is not int
+                or process_identity["pid"] <= 0
+                or type(process_identity.get("create_time")) not in (int, float)
+                or not math.isfinite(process_identity["create_time"])
+                or process_identity["create_time"] <= 0
+                or not isinstance(process_identity.get("command_hash"), str)
+                or re.fullmatch(r"[0-9a-fA-F]{64}", process_identity["command_hash"]) is None):
+            raise AgentExecutionError("RECOVERY_PROOF_INVALID", "process identity is invalid", 422)
+        pid = process_identity["pid"]
+        create_time = float(process_identity["create_time"])
+        command_hash = process_identity["command_hash"]
+        proof = {
+            "proof_type": "PROCESS_STOP_VERIFIED", "node_id": str(node_id),
+            "task_id": str(task_id), "assignment_generation": int(assignment_generation),
+            "execution_attempt": int(execution_generation), "gpu_uuid": str(gpu_uuid),
+            "process_identity": {"pid": pid, "create_time": create_time,
+                                 "command_hash": command_hash},
+            "stop_verified": True, "no_process_launched": False,
+            "no_launch_evidence": {},
+        }
+        digest = hashlib.sha256(_canonical_json(proof).encode("utf-8")).hexdigest()
+        legacy_proof = {
+            "node_id": str(node_id), "task_id": str(task_id),
+            "assignment_generation": int(assignment_generation),
+            "execution_attempt": int(execution_generation),
+            "gpu_uuid": str(gpu_uuid),
+            "process_identity": proof["process_identity"],
+            "stop_verified": True,
+        }
+        legacy_digest = hashlib.sha256(_canonical_json(legacy_proof).encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc).isoformat()
+        with closing(self.repository._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                _ensure_resource_hold_schema(database)
+                hold = database.execute(
+                    "SELECT * FROM execution_resource_holds WHERE task_id=?", (str(task_id),)
+                ).fetchone()
+                if hold is None:
+                    # A single-slot execution never created a resource Hold, so
+                    # "no Hold" is not by itself unrecoverable. Its legal
+                    # settlement is the same fenced recovery: the exact
+                    # attempt/Assignment/ProcessIdentity is verified, the
+                    # terminal status is CASed, and the identity is registered
+                    # durably so the refreshed status can prove it.
+                    settled = self._settle_single_slot_recovery(
+                        database,
+                        node_id=node_id,
+                        task_id=str(task_id),
+                        assignment_generation=int(assignment_generation),
+                        execution_generation=int(execution_generation),
+                        gpu_uuid=str(gpu_uuid),
+                        pid=pid,
+                        create_time=create_time,
+                        command_hash=command_hash,
+                        now=now,
+                    )
+                    database.commit()
+                    return settled
+                if (str(hold["node_id"]) != str(node_id)
+                        or int(hold["assignment_generation"]) != int(assignment_generation)
+                        or int(hold["execution_attempt"]) != int(execution_generation)
+                        or str(hold["gpu_uuid"]) != str(gpu_uuid)):
+                    raise AgentExecutionError("STOP_PROOF_IDENTITY_MISMATCH", "recovery identity mismatch", 409)
+                task = database.execute(
+                    "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+                ).fetchone()
+                if task is None or int(task["attempt"]) != int(execution_generation):
+                    raise AgentExecutionError("EXECUTION_FENCED", "stale execution attempt", 409)
+                if (int(task["process_pid"] or 0) != pid
+                        or float(task["process_create_time"] or 0) != create_time
+                        or str(task["process_command_hash"] or "") != command_hash):
+                    raise AgentExecutionError("STOP_PROOF_IDENTITY_MISMATCH",
+                                              "recovery does not match registered process", 409)
+                hold_state = str(hold["state"])
+                stored_digest = str(hold["proof_sha256"] or "")
+                stored_type = str(hold["proof_type"] or "")
+                legacy_match = (not stored_type and stored_digest == legacy_digest)
+                if hold_state in {"STOP_VERIFIED", "RELEASED"}:
+                    if not ((stored_digest == digest and stored_type == "PROCESS_STOP_VERIFIED")
+                            or legacy_match):
+                        raise AgentExecutionError("STOP_PROOF_CONFLICT",
+                                                  "existing stop proof differs from recovery proof", 409)
+                task_status = str(task["status"])
+                if task_status in {"RUNNING", "CANCEL_REQUESTED"}:
+                    if hold_state not in {"HELD", "STOP_VERIFIED"}:
+                        raise AgentExecutionError("RECOVERY_STATE_INVALID",
+                                                  "hold state is invalid for recovery", 409)
+                    terminal = "CANCELLED" if task_status == "CANCEL_REQUESTED" else "FAILED"
+                    changed = database.execute(
+                        "UPDATE tasks SET status=?,stage=?,error=COALESCE(error,?),finished_at=?,"
+                        "updated_at=?,worker_id=NULL,lease_token=NULL,lease_expires_at=NULL "
+                        "WHERE task_id=? AND attempt=? AND status IN ('RUNNING','CANCEL_REQUESTED')",
+                        (terminal, terminal.lower(), "RECOVERED_AFTER_AGENT_CRASH",
+                         now, now, str(task_id), int(execution_generation)),
+                    ).rowcount
+                    if changed != 1:
+                        raise AgentExecutionError("EXECUTION_FENCED",
+                                                  "recovery terminal CAS lost", 409)
+                elif task_status in {
+                        "SUCCEEDED", "PARTIAL_SUCCESS", "CANCELLED", "FAILED",
+                        "BLOCKED_BY_ENVIRONMENT", "BLOCKED_BY_HARDWARE"}:
+                    if hold_state not in {"STOP_VERIFIED", "RELEASED"}:
+                        raise AgentExecutionError("STOP_PROOF_REQUIRED",
+                                                  "terminal task has no verified stop proof", 409)
+                else:
+                    raise AgentExecutionError("RECOVERY_STATE_INVALID",
+                                              "task state cannot be recovered", 409)
+                if hold_state != "RELEASED":
+                    final_digest = stored_digest if legacy_match else digest
+                    changed = database.execute(
+                        "UPDATE execution_resource_holds SET state='RELEASED',proof_sha256=?,"
+                        "proof_type='PROCESS_STOP_VERIFIED',updated_at=? "
+                        "WHERE task_id=? AND execution_attempt=? AND state IN ('HELD','STOP_VERIFIED')",
+                        (final_digest, now, str(task_id), int(execution_generation)),
+                    ).rowcount
+                    if changed != 1:
+                        raise AgentExecutionError("RECOVERY_STATE_INVALID",
+                                                  "hold release CAS lost", 409)
+                database.commit()
+                final_state = "RELEASED"
+                final_digest = str(hold["proof_sha256"] or "")
+                if not legacy_match:
+                    final_digest = digest if hold_state == "HELD" else stored_digest
+            except Exception:
+                database.rollback()
+                raise
+        return {"task_id": str(task_id), "state": final_state, "proof_sha256": final_digest}
+
+    def _settle_single_slot_recovery(
+        self,
+        database,
+        *,
+        node_id: str,
+        task_id: str,
+        assignment_generation: int,
+        execution_generation: int,
+        gpu_uuid: str,
+        pid: int,
+        create_time: float,
+        command_hash: str,
+        now: str,
+    ) -> dict[str, Any]:
+        """Settle one original single-slot execution without inventing a Hold.
+
+        The durable evidence of a single-slot execution is the execution
+        attempt, the RELEASED Assignment that started it and the exact
+        ProcessIdentity. A dual-slot contract (or a pre-marker record on a
+        node that still reports two slots) must never be downgraded to it.
+        """
+        # Select the current Assignment, never an older released row from
+        # another node or attempt. All checks and CAS writes share this txn.
+        assignment = database.execute(
+            "SELECT node_id,generation,state,resolved_execution_config "
+            "FROM task_node_assignments WHERE task_id=? "
+            "ORDER BY generation DESC LIMIT 1", (str(task_id),),
+        ).fetchone()
+        if assignment is None or str(assignment["state"]) != "RELEASED":
+            raise AgentExecutionError("SINGLE_SLOT_EVIDENCE_MISSING",
+                                      "original released Assignment is missing", 409)
+        if str(assignment["node_id"]) != str(node_id):
+            raise AgentExecutionError("EXECUTION_NOT_OWNED", "Assignment belongs to another node", 409)
+        config = _json(assignment["resolved_execution_config"], None)
+        if not isinstance(config, dict):
+            raise AgentExecutionError("SINGLE_SLOT_EVIDENCE_MISSING", "invalid Assignment metadata", 409)
+        formal = "execution_slots" in config or "execution_attempt" in config
+        if formal:
+            if (type(config.get("execution_slots")) is not int
+                    or config["execution_slots"] != 1
+                    or type(config.get("execution_attempt")) is not int
+                    or config["execution_attempt"] != execution_generation):
+                raise AgentExecutionError("STOP_PROOF_REQUIRED", "original slot/attempt contract is invalid", 409)
+            if assignment_generation <= 0:
+                raise AgentExecutionError("STOP_PROOF_IDENTITY_MISMATCH", "Assignment generation is required", 409)
+        elif self._node_reports_dual_slots(database, node_id):
+            raise AgentExecutionError("STOP_PROOF_REQUIRED", "legacy slot contract is unverified", 409)
+        if assignment_generation > 0 and int(assignment["generation"]) != assignment_generation:
+            raise AgentExecutionError("STOP_PROOF_IDENTITY_MISMATCH", "recovery Assignment generation mismatch", 409)
+        selected = config.get("selected_gpu")
+        selected_uuid = str(selected.get("uuid") or "") if isinstance(selected, dict) else ""
+        device = str(config.get("selected_device") or "")
+        if ((not formal and device != "cpu" and not selected_uuid)
+                or (formal and (selected_uuid != gpu_uuid
+                         or (not selected_uuid and device != "cpu")
+                         or (selected is not None and not isinstance(selected, dict))))
+                or (not formal and gpu_uuid and selected_uuid and selected_uuid != gpu_uuid)):
+            raise AgentExecutionError("STOP_PROOF_IDENTITY_MISMATCH", "recovery GPU identity mismatch", 409)
+        task = database.execute(
+            "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+        ).fetchone()
+        if task is None or int(task["attempt"]) != int(execution_generation):
+            raise AgentExecutionError("EXECUTION_FENCED", "stale execution attempt", 409)
+        registered_pid = task["process_pid"]
+        if registered_pid is not None:
+            if (int(registered_pid) != pid
+                    or float(task["process_create_time"] or 0) != create_time
+                    or str(task["process_command_hash"] or "") != command_hash):
+                raise AgentExecutionError(
+                    "STOP_PROOF_IDENTITY_MISMATCH",
+                    "recovery does not match registered process",
+                    409,
+                )
+        task_status = str(task["status"])
+        if task_status in {"RUNNING", "CANCEL_REQUESTED"}:
+            if str(task["worker_id"] or "") != _agent_worker_id(node_id):
+                raise AgentExecutionError("EXECUTION_NOT_OWNED", "execution belongs to another worker", 409)
+            terminal = "CANCELLED" if task_status == "CANCEL_REQUESTED" else "FAILED"
+            if registered_pid is None:
+                # Durable identity evidence: the exact stopped process this
+                # execution owned, CASed only while the attempt is still live.
+                changed = database.execute(
+                    "UPDATE tasks SET process_pid=?,process_create_time=?,"
+                    "process_command_hash=?,updated_at=? "
+                    "WHERE task_id=? AND attempt=? AND process_pid IS NULL "
+                    "AND process_create_time IS NULL AND process_command_hash IS NULL "
+                    "AND status IN ('RUNNING','CANCEL_REQUESTED') AND worker_id=?",
+                    (pid, create_time, command_hash, now,
+                     str(task_id), int(execution_generation), _agent_worker_id(node_id)),
+                ).rowcount
+                if changed != 1:
+                    raise AgentExecutionError(
+                        "STOP_PROOF_IDENTITY_MISMATCH",
+                        "recovery process identity could not be registered",
+                        409,
+                    )
+            changed = database.execute(
+                "UPDATE tasks SET status=?,stage=?,error=COALESCE(error,?),finished_at=?,"
+                "updated_at=?,worker_id=NULL,lease_token=NULL,lease_expires_at=NULL "
+                "WHERE task_id=? AND attempt=? AND status IN ('RUNNING','CANCEL_REQUESTED') AND worker_id=?",
+                (terminal, terminal.lower(), "RECOVERED_AFTER_AGENT_CRASH",
+                 now, now, str(task_id), int(execution_generation), _agent_worker_id(node_id)),
+            ).rowcount
+            if changed != 1:
+                raise AgentExecutionError(
+                    "EXECUTION_FENCED", "recovery terminal CAS lost", 409,
+                )
+        elif task_status in {
+                "SUCCEEDED", "PARTIAL_SUCCESS", "CANCELLED", "FAILED",
+                "BLOCKED_BY_ENVIRONMENT", "BLOCKED_BY_HARDWARE"}:
+            # Idempotent retry after a lost response: the settle decision is
+            # already durable, so only the identity registration may be missing.
+            if registered_pid is None:
+                database.execute(
+                    "UPDATE tasks SET process_pid=?,process_create_time=?,"
+                    "process_command_hash=?,updated_at=? "
+                    "WHERE task_id=? AND attempt=? AND process_pid IS NULL "
+                    "AND process_create_time IS NULL AND process_command_hash IS NULL",
+                    (pid, create_time, command_hash, now,
+                     str(task_id), int(execution_generation)),
+                )
+            terminal = task_status
+        else:
+            raise AgentExecutionError(
+                "RECOVERY_STATE_INVALID", "task state cannot be recovered", 409,
+            )
+        registered = database.execute(
+            "SELECT process_pid,process_create_time,process_command_hash "
+            "FROM tasks WHERE task_id=?", (str(task_id),)
+        ).fetchone()
+        if (registered is None or int(registered["process_pid"] or 0) != pid
+                or float(registered["process_create_time"] or 0) != create_time
+                or str(registered["process_command_hash"] or "") != command_hash):
+            raise AgentExecutionError(
+                "STOP_PROOF_IDENTITY_MISMATCH",
+                "recovery process identity was not persisted",
+                409,
+            )
+        identity_sha256 = hashlib.sha256(_canonical_json({
+            "pid": pid,
+            "create_time": create_time,
+            "command_hash": command_hash,
+        }).encode("utf-8")).hexdigest()
+        return {
+            "task_id": str(task_id),
+            "state": "SETTLED",
+            "execution_attempt": int(execution_generation),
+            "terminal_status": str(terminal),
+            "process_identity_sha256": identity_sha256,
+            "proof_sha256": "",
+        }
+
+    @staticmethod
+    def _node_reports_dual_slots(database, node_id: str) -> bool:
+        node = database.execute(
+            "SELECT allowed_capabilities,reported_capabilities FROM service_nodes "
+            "WHERE node_id=?", (str(node_id),)
+        ).fetchone()
+        if node is None:
+            return False
+        allowed = set(_json(node["allowed_capabilities"], []))
+        reported = set(_json(node["reported_capabilities"], []))
+        return "execution-slots:2" in allowed and "execution-slots:2" in reported
+
+    @staticmethod
+    def _persisted_execution_slots(database, task_id: str, execution_attempt: int) -> int:
+        """Original slot contract recorded at start; 0 means a pre-marker record."""
+        try:
+            row = database.execute(
+                "SELECT resolved_execution_config FROM task_node_assignments "
+                "WHERE task_id=? AND state='RELEASED' "
+                "AND json_extract(resolved_execution_config,'$.execution_attempt')=? "
+                "ORDER BY generation DESC LIMIT 1",
+                (str(task_id), int(execution_attempt)),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            # Malformed historical JSON is not evidence of a single-slot start.
+            return 0
+        if row is None:
+            return 0
+        config = _json(row["resolved_execution_config"], {})
+        slots = config.get("execution_slots") if isinstance(config, dict) else None
+        if type(slots) is int and slots in (1, 2):
+            return int(slots)
+        return 0
+
+    def _dual_hold_verified(self, task_id: str, execution_attempt: int) -> bool:
+        task = self.repository.get(str(task_id))
+        worker_id = str(getattr(task, "worker_id", "") or "") if task is not None else ""
+        node_id = worker_id[6:] if worker_id.startswith("agent:") else ""
+        with closing(self.repository._connect()) as database:
+            _ensure_resource_hold_schema(database)
+            row = database.execute(
+                "SELECT state,execution_attempt FROM execution_resource_holds WHERE task_id=?",
+                (str(task_id),),
+            ).fetchone()
+            if row is None:
+                # Adjudicate against the slot contract this execution was
+                # started under, not the node's current (possibly downgraded)
+                # capabilities.
+                contract = self._persisted_execution_slots(database, task_id, execution_attempt)
+                if contract == 2:
+                    # A dual-slot execution must never bypass a missing Hold;
+                    # a node downgraded to one slot must not release it either.
+                    return False
+                if contract == 1:
+                    # The original execution was single-slot: no Hold exists by
+                    # design and the legacy single-slot contract applies.
+                    return True
+                # Pre-marker historical rows only have live capabilities as
+                # evidence; keep the historical conservative behavior.
+                if not node_id:
+                    return True
+                node = database.execute(
+                    "SELECT allowed_capabilities,reported_capabilities FROM service_nodes "
+                    "WHERE node_id=?", (node_id,)
+                ).fetchone()
+                if node is None:
+                    return True
+                allowed = set(_json(node["allowed_capabilities"], []))
+                reported = set(_json(node["reported_capabilities"], []))
+                dual = "execution-slots:2" in allowed and "execution-slots:2" in reported
+                # A dual-slot execution must never bypass a missing Hold.
+                return not dual
+            return str(row["state"]) == "STOP_VERIFIED" and int(row["execution_attempt"]) == int(execution_attempt)
+
+    def record_stop_proof(
+        self,
+        node_id: str,
+        node_token: str,
+        task_id: str,
+        execution_lease_token: str,
+        execution_generation: int,
+        *,
+        assignment_generation: int,
+        gpu_uuid: str,
+        process_identity: Mapping[str, Any],
+        stop_verified: bool,
+        no_process_launched: bool = False,
+        no_launch_evidence: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._authenticate_node(node_id, node_token, require_online=False, require_enabled=False)
+        terminal_recovery = False
+        try:
+            task = self.fenced.assert_execution(task_id, execution_lease_token, int(execution_generation))
+        except (KeyError, PermissionError):
+            task = self.repository.get(task_id)
+            if task is None or task.status not in TERMINAL_STATUSES:
+                raise AgentExecutionError("EXECUTION_FENCED", "remote execution lost ownership", 409)
+            if int(task.attempt) != int(execution_generation):
+                raise AgentExecutionError("EXECUTION_FENCED", "stale execution attempt", 409)
+            terminal_recovery = True
+        if not stop_verified:
+            raise AgentExecutionError("STOP_PROOF_INVALID", "stop verification was not attested", 409)
+        required = {"pid", "create_time", "command_hash"}
+        if not no_process_launched and (
+            not isinstance(process_identity, Mapping) or not required.issubset(process_identity)
+        ):
+            raise AgentExecutionError("STOP_PROOF_INVALID", "process identity is incomplete", 409)
+        if no_process_launched:
+            evidence = no_launch_evidence if isinstance(no_launch_evidence, Mapping) else {}
+            required_evidence = {
+                "launch_boundary_entered", "persisted_launch_intent",
+                "persisted_process_identity", "task_id", "assignment_generation",
+                "execution_attempt", "gpu_uuid", "intent_sha256",
+            }
+            if set(evidence) != required_evidence:
+                raise AgentExecutionError(
+                    "NO_LAUNCH_EVIDENCE_INVALID", "no-launch evidence fields are incomplete", 409)
+            body = {key: evidence.get(key) for key in required_evidence if key != "intent_sha256"}
+            if (evidence.get("launch_boundary_entered") is not False
+                    or evidence.get("persisted_launch_intent") is not False
+                    or evidence.get("persisted_process_identity") is not False
+                    or str(evidence.get("task_id")) != str(task_id)
+                    or type(evidence.get("assignment_generation")) is not int
+                    or int(evidence["assignment_generation"]) != int(assignment_generation)
+                    or type(evidence.get("execution_attempt")) is not int
+                    or int(evidence["execution_attempt"]) != int(execution_generation)
+                    or str(evidence.get("gpu_uuid")) != str(gpu_uuid)):
+                raise AgentExecutionError(
+                    "NO_LAUNCH_EVIDENCE_INVALID", "no-launch evidence is inconsistent", 409)
+            expected_intent = hashlib.sha256(_canonical_json(body).encode("utf-8")).hexdigest()
+            if not hmac.compare_digest(str(evidence.get("intent_sha256") or ""), expected_intent):
+                raise AgentExecutionError(
+                    "NO_LAUNCH_EVIDENCE_INVALID", "no-launch evidence digest mismatch", 409)
+        proof = {
+            "proof_type": "NO_PROCESS_LAUNCHED" if no_process_launched else "PROCESS_STOP_VERIFIED",
+            "node_id": str(node_id), "task_id": str(task_id),
+            "assignment_generation": int(assignment_generation),
+            "execution_attempt": int(execution_generation),
+            "gpu_uuid": str(gpu_uuid), "process_identity": dict(process_identity),
+            "stop_verified": True,
+            "no_process_launched": bool(no_process_launched),
+            "no_launch_evidence": dict(no_launch_evidence or {}),
+        }
+        digest = hashlib.sha256(_canonical_json(proof).encode("utf-8")).hexdigest()
+        legacy_proof = {
+            "node_id": str(node_id), "task_id": str(task_id),
+            "assignment_generation": int(assignment_generation),
+            "execution_attempt": int(execution_generation),
+            "gpu_uuid": str(gpu_uuid), "process_identity": dict(process_identity),
+            "stop_verified": True,
+        }
+        if no_process_launched:
+            legacy_proof["no_process_launched"] = True
+            legacy_proof["no_launch_evidence"] = dict(no_launch_evidence or {})
+        legacy_digest = hashlib.sha256(_canonical_json(legacy_proof).encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc).isoformat()
+        final_digest = digest
+        with closing(self.repository._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                _ensure_resource_hold_schema(database)
+                row = database.execute(
+                    "SELECT * FROM execution_resource_holds WHERE task_id=?", (str(task_id),)
+                ).fetchone()
+                if row is None:
+                    raise AgentExecutionError("STOP_PROOF_NOT_APPLICABLE", "task has no dual-slot resource hold", 409)
+                if (str(row["node_id"]) != str(node_id)
+                        or int(row["assignment_generation"]) != int(assignment_generation)
+                        or int(row["execution_attempt"]) != int(execution_generation)
+                        or str(row["gpu_uuid"]) != str(gpu_uuid)):
+                    raise AgentExecutionError("STOP_PROOF_IDENTITY_MISMATCH", "stop proof identity mismatch", 409)
+                execution_row = database.execute(
+                    "SELECT process_pid,process_create_time,process_command_hash FROM tasks WHERE task_id=?",
+                    (str(task_id),),
+                ).fetchone()
+                if no_process_launched:
+                    if execution_row is not None and any(
+                        execution_row[name] is not None
+                        for name in ("process_pid", "process_create_time", "process_command_hash")
+                    ):
+                        raise AgentExecutionError(
+                            "STOP_PROOF_IDENTITY_MISMATCH",
+                            "task has a recorded process identity; no-launch proof rejected",
+                            409,
+                        )
+                else:
+                    if execution_row is None or execution_row["process_pid"] is None:
+                        raise AgentExecutionError(
+                            "START_IDENTITY_UNKNOWN",
+                            "no trusted launch identity is registered for this execution",
+                            409,
+                        )
+                    if (int(execution_row["process_pid"]) != int(process_identity["pid"])
+                            or float(execution_row["process_create_time"]) != float(process_identity["create_time"])
+                            or str(execution_row["process_command_hash"]) != str(process_identity["command_hash"])):
+                        raise AgentExecutionError(
+                            "STOP_PROOF_IDENTITY_MISMATCH",
+                            "stop proof does not match the registered launch identity",
+                            409,
+                        )
+                if terminal_recovery and str(row["state"]) not in {"STOP_VERIFIED", "RELEASED"}:
+                    raise AgentExecutionError(
+                        "STOP_PROOF_REQUIRED",
+                        "terminal task has no previously verified stop proof",
+                        409,
+                    )
+                if str(row["state"]) in {"STOP_VERIFIED", "RELEASED"}:
+                    current_digest = str(row["proof_sha256"] or "")
+                    current_type = str(row["proof_type"] or "")
+                    legacy_match = (
+                        current_type == ""
+                        and current_digest == legacy_digest
+                    )
+                    if not ((current_digest == digest and current_type == proof["proof_type"])
+                            or legacy_match):
+                        raise AgentExecutionError(
+                            "STOP_PROOF_CONFLICT",
+                            "existing stop proof cannot be replaced by different evidence",
+                            409,
+                        )
+                    if legacy_match:
+                        final_digest = current_digest
+                        # One-time, digest-preserving compatibility CAS. The
+                        # original proof_sha256 and its evidence semantics are
+                        # unchanged; only the historically missing type is fixed.
+                        database.execute(
+                            "UPDATE execution_resource_holds SET proof_type=? "
+                            "WHERE task_id=? AND execution_attempt=? "
+                            "AND proof_sha256=? AND proof_type IS NULL",
+                            (proof["proof_type"], str(task_id),
+                             int(execution_generation), current_digest),
+                        )
+                    if str(row["state"]) == "RELEASED":
+                        database.commit()
+                        return {"task_id": str(task_id), "state": "RELEASED",
+                                "idempotent": True, "legacy": legacy_match}
+                    if not terminal_recovery:
+                        database.commit()
+                        return {"task_id": str(task_id), "state": "STOP_VERIFIED",
+                                "idempotent": True, "legacy": legacy_match}
+                if str(row["state"]) == "RELEASED":
+                    database.commit()
+                    return {"task_id": str(task_id), "state": "RELEASED", "idempotent": True}
+                database.execute(
+                    "UPDATE execution_resource_holds SET state=?,proof_sha256=?,proof_type=?,updated_at=? "
+                    "WHERE task_id=? AND execution_attempt=?",
+                    ("RELEASED" if terminal_recovery else "STOP_VERIFIED",
+                     final_digest, proof["proof_type"], now, str(task_id), int(execution_generation)),
+                )
+                database.commit()
+            except Exception:
+                database.rollback()
+                raise
+        return {"task_id": str(task.task_id), "state": "RELEASED" if terminal_recovery else "STOP_VERIFIED",
+                "proof_sha256": digest}
+
+    def resource_wait_receipt(self, node_id, node_token, task_id, *, assignment_generation, execution_generation):
+        self._authenticate_node(node_id, node_token, require_online=False, require_enabled=False)
+        with closing(self.repository._connect()) as database:
+            row = database.execute(
+                "SELECT resolved_execution_config FROM task_node_assignments "
+                "WHERE task_id=? AND generation=? AND node_id=? AND state='RELEASED'",
+                (str(task_id), int(assignment_generation), str(node_id)),
+            ).fetchone()
+        config = _json(row[0], {}) if row is not None else {}
+        receipt = config.get("resource_wait_receipt")
+        if not isinstance(receipt, dict) or receipt.get("execution_attempt") != execution_generation:
+            raise AgentExecutionError("RESOURCE_WAIT_RECEIPT_NOT_FOUND", "resource-wait receipt is not recorded", 404)
+        return receipt
+
+    def requeue_resource_wait(self, node_id, node_token, task_id, *, payload):
+        """Atomically requeue an authenticated, proved-never-launched attempt."""
+        self._authenticate_node(node_id, node_token, require_online=False, require_enabled=False)
+        required = {"execution_lease_token", "execution_generation", "assignment_generation",
+                    "gpu_uuid", "no_launch_evidence", "admission"}
+        if (not isinstance(payload, Mapping) or set(payload) != required
+                or type(payload.get("execution_generation")) is not int
+                or type(payload.get("assignment_generation")) is not int
+                or payload["execution_generation"] <= 0 or payload["assignment_generation"] <= 0
+                or not isinstance(payload.get("execution_lease_token"), str)
+                or not isinstance(payload.get("gpu_uuid"), str)):
+            raise AgentExecutionError("RESOURCE_WAIT_INVALID", "invalid resource-wait request", 422)
+        attempt = payload["execution_generation"]
+        generation = payload["assignment_generation"]
+        record = {"task_id": str(task_id), "generation": attempt,
+                  "assignment_generation": generation, "gpu_uuid": payload["gpu_uuid"],
+                  "no_process_launched": True}
+        if (not isinstance(payload["no_launch_evidence"], Mapping)
+                or canonical_digest(payload["no_launch_evidence"]) != canonical_digest(no_launch_evidence(record))):
+            raise AgentExecutionError("NO_LAUNCH_EVIDENCE_INVALID", "no-launch proof does not match execution", 409)
+        admission = payload["admission"]
+        if (not isinstance(admission, Mapping)
+                or set(admission) != {"classification", "code", "reason", "required_bytes", "total_bytes", "available_bytes"}
+                or admission.get("classification") not in {"TEMPORARILY_UNAVAILABLE", "INCOMPATIBLE", "UNKNOWN"}
+                or admission.get("code") not in {"RESOURCE_HOST_MEMORY_INSUFFICIENT", "RESOURCE_HOST_MEMORY_UNKNOWN",
+                                                  "RESOURCE_MANUAL_INVALID", "GPU_MEMORY_INSUFFICIENT", "RESOURCE_RAM_UNSAFE"}
+                or not isinstance(admission.get("reason"), str) or not admission["reason"]
+                or len(admission["reason"]) > 1000
+                or type(admission.get("required_bytes")) is not int or admission["required_bytes"] <= 0
+                or any(value is not None and (type(value) is not int or value < 0)
+                       for value in (admission.get("total_bytes"), admission.get("available_bytes")))):
+            raise AgentExecutionError("RESOURCE_WAIT_INVALID", "invalid resource admission facts", 422)
+        total, available = admission["total_bytes"], admission["available_bytes"]
+        classification = ("INCOMPATIBLE" if total and admission["required_bytes"] > total else
+                          "TEMPORARILY_UNAVAILABLE" if total and available is not None else "UNKNOWN")
+        if (classification != admission["classification"]
+                or (classification == "TEMPORARILY_UNAVAILABLE" and available >= admission["required_bytes"])
+                or (total and available is not None and available > total)):
+            raise AgentExecutionError("RESOURCE_WAIT_INVALID", "resource classification contradicts evidence", 422)
+        request_sha = canonical_digest(payload)
+        proof_sha = stop_proof_digests({"node_id": node_id}, record)[0]
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        with closing(self.repository._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                assignment = database.execute(
+                    "SELECT * FROM task_node_assignments WHERE task_id=? AND generation=? AND node_id=?",
+                    (str(task_id), generation, str(node_id)),
+                ).fetchone()
+                config = _json(assignment["resolved_execution_config"], {}) if assignment is not None else {}
+                receipt = config.get("resource_wait_receipt")
+                if isinstance(receipt, dict):
+                    if receipt.get("request_sha256") != request_sha:
+                        raise AgentExecutionError("RESOURCE_WAIT_CONFLICT", "resource-wait replay differs", 409)
+                    database.commit()
+                    return receipt  # No writes, including when a newer attempt owns the task.
+                selected = config.get("selected_gpu")
+                gpu_uuid = str(selected.get("uuid") or "") if isinstance(selected, Mapping) else ""
+                slots = config.get("execution_slots")
+                if (assignment is None or str(assignment["state"]) != "RELEASED"
+                        or str(assignment["release_reason"]) != "execution_started"
+                        or type(config.get("execution_attempt")) is not int
+                        or config["execution_attempt"] != attempt
+                        or type(slots) is not int or slots not in (1, 2)
+                        or gpu_uuid != payload["gpu_uuid"]
+                        or (not gpu_uuid and config.get("selected_device") != "cpu")):
+                    raise AgentExecutionError("RESOURCE_WAIT_IDENTITY_MISMATCH", "original Assignment does not match", 409)
+                task = database.execute("SELECT * FROM tasks WHERE task_id=?", (str(task_id),)).fetchone()
+                if task is not None and int(task["attempt"]) == attempt and str(task["status"]) == "CANCEL_REQUESTED":
+                    raise AgentExecutionError("CANCELLATION_WON", "cancel-requested execution cannot be requeued", 409)
+                if (task is None or str(task["kind"]) != "TRAINING" or int(task["attempt"]) != attempt
+                        or str(task["worker_id"] or "") != _agent_worker_id(node_id)
+                        or not hmac.compare_digest(str(task["lease_token"] or ""), payload["execution_lease_token"])
+                        or not _lease_valid(task["lease_expires_at"]) or str(task["status"]) != "RUNNING"):
+                    raise AgentExecutionError("EXECUTION_FENCED", "execution cannot be requeued", 409)
+                if any(task[key] is not None for key in ("process_pid", "process_create_time", "process_command_hash")):
+                    raise AgentExecutionError("START_IDENTITY_PRESENT", "launched execution cannot be requeued", 409)
+                hold = database.execute("SELECT * FROM execution_resource_holds WHERE task_id=?", (str(task_id),)).fetchone()
+                if slots == 2:
+                    if (hold is None or str(hold["node_id"]) != str(node_id)
+                            or int(hold["execution_attempt"]) != attempt
+                            or int(hold["assignment_generation"]) != generation
+                            or str(hold["gpu_uuid"]) != gpu_uuid
+                            or str(hold["state"]) not in {"HELD", "STOP_VERIFIED"}
+                            or (str(hold["state"]) == "HELD" and (hold["proof_type"] or hold["proof_sha256"]))
+                            or (str(hold["state"]) == "STOP_VERIFIED" and
+                                (str(hold["proof_type"]) != "NO_PROCESS_LAUNCHED" or str(hold["proof_sha256"]) != proof_sha))):
+                        raise AgentExecutionError("STOP_PROOF_REQUIRED", "original Hold/no-launch proof is invalid", 409)
+                    database.execute(
+                        "UPDATE execution_resource_holds SET state='RELEASED',proof_type='NO_PROCESS_LAUNCHED',"
+                        "proof_sha256=?,updated_at=? WHERE task_id=? AND execution_attempt=?",
+                        (proof_sha, now, str(task_id), attempt),
+                    )
+                elif hold is not None:
+                    raise AgentExecutionError("RESOURCE_WAIT_IDENTITY_MISMATCH", "unexpected Hold on single-slot execution", 409)
+                reason = f"{classification}: {admission['code']}: {admission['reason']}"
+                receipt = {
+                    "state": "REQUEUED", "task_id": str(task_id), "node_id": str(node_id),
+                    "assignment_generation": generation, "execution_attempt": attempt, "gpu_uuid": gpu_uuid,
+                    "request_sha256": request_sha, "proof_sha256": proof_sha, "proof_type": "NO_PROCESS_LAUNCHED",
+                    "hold_state": "RELEASED" if hold is not None else None, "execution_slots": slots,
+                    "resource_wait_reason": reason, "admission": dict(admission),
+                    "node_capacity": _node_capacity_signature(database.execute(
+                        "SELECT * FROM service_nodes WHERE node_id=?", (str(node_id),)).fetchone()),
+                    "retry_after": (now_dt + timedelta(seconds=min(300, 30 * 2 ** min(attempt - 1, 4)))).isoformat(),
+                }
+                config["resource_wait_receipt"] = receipt
+                database.execute(
+                    "UPDATE task_node_assignments SET resolved_execution_config=?,updated_at=? WHERE task_id=? AND generation=?",
+                    (_canonical_json(config), now, str(task_id), generation),
+                )
+                changed = database.execute(
+                    "UPDATE tasks SET status='QUEUED',stage='resource_waiting',resource_wait_reason=?,"
+                    "worker_id=NULL,lease_token=NULL,lease_expires_at=NULL,progress=0,current_item=NULL,error=NULL,"
+                    "updated_at=?,finished_at=NULL WHERE task_id=? AND attempt=? AND status='RUNNING' AND worker_id=? AND lease_token=?",
+                    (reason, now, str(task_id), attempt, _agent_worker_id(node_id), payload["execution_lease_token"]),
+                ).rowcount
+                if changed != 1:
+                    raise AgentExecutionError("EXECUTION_FENCED", "resource-wait CAS lost", 409)
+                database.commit()
+            except Exception:
+                database.rollback()
+                raise
+        return receipt
+
     def finish_execution(
         self,
         node_id: str,
@@ -2260,6 +3566,12 @@ class AgentExecutionService:
             raise AgentExecutionError(
                 "CANCELLATION_WON",
                 "cancel-requested execution may only finish as CANCELLED",
+                409,
+            )
+        if not self._dual_hold_verified(task_id, execution_generation):
+            raise AgentExecutionError(
+                "STOP_PROOF_REQUIRED",
+                "verified stop proof is required before releasing the execution resource",
                 409,
             )
         if current.kind is TaskKind.MODEL_INSTALL and target is TaskStatus.SUCCEEDED:
@@ -2308,6 +3620,15 @@ class AgentExecutionService:
                 "remote execution finish lost ownership",
                 409,
             ) from exc
+        with closing(self.repository._connect()) as database:
+            _ensure_resource_hold_schema(database)
+            now = datetime.now(timezone.utc).isoformat()
+            database.execute(
+                "UPDATE execution_resource_holds SET state='RELEASED',updated_at=? "
+                "WHERE task_id=? AND execution_attempt=?",
+                (now, str(task_id), int(execution_generation)),
+            )
+            database.commit()
         return {"task": _task_public(task)}
 
 
@@ -2356,7 +3677,7 @@ def agent_executor_router(
     training_inputs_provider=None,
     model_install_asset_provider=None,
 ):
-    from fastapi import APIRouter, Body, Header, HTTPException
+    from fastapi import APIRouter, Body, Header, HTTPException, Query
 
     router = APIRouter(prefix="/api/v63/node-executor/{node_id}")
 
@@ -2364,6 +3685,11 @@ def agent_executor_router(
         return AgentExecutionService(
             task_repository(),
             task_artifacts(),
+            # Explicit opt-in only. Production/A800 keeps the established
+            # manual assignment and local Worker path unless intentionally set.
+            auto_assign_enabled=(
+                os.environ.get("CHANGLIAN_AGENT_AUTO_ASSIGN_ON_CLAIM", "") == "1"
+            ),
             execution_payload_resolver=execution_payload_resolver,
             result_upload_preparer=result_upload_preparer,
             result_upload_confirmer=result_upload_confirmer,
@@ -2403,6 +3729,17 @@ def agent_executor_router(
     ):
         claimed = invoke(service().claim_assignment, node_id, token(authorization))
         return {"claimed": claimed is not None, "item": claimed}
+
+    @router.get("/executions/{task_id}/recovery")
+    def remote_recovery_diagnosis(
+        node_id: str,
+        task_id: str,
+        authorization: str | None = Header(default=None),
+    ):
+        return invoke(
+            service().remote_recovery_diagnosis,
+            node_id, token(authorization), task_id,
+        )
 
     @router.post("/assignments/{task_id}/start")
     def start_execution(
@@ -2462,7 +3799,8 @@ def agent_executor_router(
                                  authorization: str | None = Header(default=None)):
         return invoke(service().training_inputs_manifest, node_id, token(authorization), task_id,
                       str(payload.get("execution_lease_token") or ""),
-                      invoke(_execution_generation, payload.get("execution_generation")))
+                      invoke(_execution_generation, payload.get("execution_generation")),
+                      formal_test_gate=payload.get('formal_test_gate') is True)
 
     @router.post("/executions/{task_id}/training-inputs/read")
     def training_source_read(node_id: str, task_id: str, payload: dict = Body(...),
@@ -2640,6 +3978,80 @@ def agent_executor_router(
             invoke(_execution_generation, payload.get("execution_generation")),
         )
 
+    @router.post("/executions/{task_id}/resource-wait")
+    def requeue_resource_wait(node_id: str, task_id: str, payload: dict = Body(...),
+                              authorization: str | None = Header(default=None)):
+        return invoke(service().requeue_resource_wait, node_id, token(authorization), task_id, payload=payload)
+
+    @router.get("/executions/{task_id}/resource-wait")
+    def resource_wait_receipt(node_id: str, task_id: str, assignment_generation: int = Query(...),
+                              execution_generation: int = Query(...), authorization: str | None = Header(default=None)):
+        return invoke(service().resource_wait_receipt, node_id, token(authorization), task_id,
+                      assignment_generation=assignment_generation, execution_generation=execution_generation)
+
+    @router.post("/executions/{task_id}/recover")
+    def recover_execution(
+        node_id: str,
+        task_id: str,
+        payload: dict = Body(...),
+        authorization: str | None = Header(default=None),
+    ):
+        return invoke(
+            service().recover_execution,
+            node_id, token(authorization), task_id,
+            assignment_generation=int(payload.get("assignment_generation") or 0),
+            execution_generation=invoke(_execution_generation, payload.get("execution_generation")),
+            gpu_uuid=str(payload.get("gpu_uuid") or ""),
+            process_identity=payload.get("process_identity") or {},
+        )
+
+    @router.get("/executions/{task_id}/status")
+    def execution_status(
+        node_id: str,
+        task_id: str,
+        authorization: str | None = Header(default=None),
+    ):
+        return invoke(service().execution_status, node_id, token(authorization), task_id)
+
+    @router.post("/executions/{task_id}/start-identity")
+    def record_start_identity(
+        node_id: str,
+        task_id: str,
+        payload: dict = Body(...),
+        authorization: str | None = Header(default=None),
+    ):
+        return invoke(
+            service().record_start_identity,
+            node_id,
+            token(authorization),
+            task_id,
+            str(payload.get("execution_lease_token") or ""),
+            invoke(_execution_generation, payload.get("execution_generation")),
+            process_identity=payload.get("process_identity") or {},
+        )
+
+    @router.post("/executions/{task_id}/stop-proof")
+    def record_stop_proof(
+        node_id: str,
+        task_id: str,
+        payload: dict = Body(...),
+        authorization: str | None = Header(default=None),
+    ):
+        return invoke(
+            service().record_stop_proof,
+            node_id,
+            token(authorization),
+            task_id,
+            str(payload.get("execution_lease_token") or ""),
+            invoke(_execution_generation, payload.get("execution_generation")),
+            assignment_generation=int(payload.get("assignment_generation") or 0),
+            gpu_uuid=str(payload.get("gpu_uuid") or ""),
+            process_identity=payload.get("process_identity") or {},
+            stop_verified=payload.get("stop_verified") is True,
+            no_process_launched=payload.get("no_process_launched") is True,
+            no_launch_evidence=payload.get("no_launch_evidence") or {},
+        )
+
     @router.post("/executions/{task_id}/finish")
     def finish_execution(
         node_id: str,
@@ -2659,6 +4071,11 @@ def agent_executor_router(
             error=payload.get("error"),
             accepted=payload.get("accepted"),
         )
+
+    # The CPU-only grant route remains default OFF and cannot launch a process.
+    # Keep signing/authorization code outside the central Agent service module.
+    from .os_supervisor_central_api import register_supervisor_cpu_grant_route
+    register_supervisor_cpu_grant_route(router, task_repository)
 
     return router
 

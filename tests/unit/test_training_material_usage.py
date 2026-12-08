@@ -441,3 +441,416 @@ def test_read_only_historical_evaluation_trust_flags_exposure_and_unknown(tmp_pa
     assert third['checks'][0]['status'] == 'insufficient_evidence'
 
 # Picker SQL tests stay in the API suite, which includes the FastAPI dependency.
+
+
+def test_deleted_execution_is_not_reclassified_as_empty_history(tmp_path):
+    from platform_core.task_runtime import TaskRepository, TaskRecord, TaskKind, TaskStatus
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    repository=TaskRepository(tmp_path/'task_runtime'/'tasks.sqlite3')
+    repository.create(TaskRecord.new('historical','project',TaskKind.TRAINING,'payload.json','cpu'))
+    lease=repository.claim_next('worker',[TaskKind.TRAINING],set())
+    assert lease is not None
+    repository.finish('historical',lease.lease_token,TaskStatus.FAILED)
+    repository.delete_terminal('historical')
+    index=TrainingMaterialUsage(repository)
+    with index._connect() as database:
+        assert index._empty_project_history(database,'project') is False
+
+
+def test_deleted_terminal_task_keeps_content_exposure_for_later_test(tmp_path):
+    from platform_core.task_runtime import TaskRepository, TaskRecord, TaskKind, TaskStatus
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    repository=TaskRepository(tmp_path/'task_runtime'/'tasks.sqlite3')
+    repository.create(TaskRecord.new('historical','project',TaskKind.TRAINING,'payload.json','cpu'))
+    lease=repository.claim_next('worker',[TaskKind.TRAINING],set())
+    assert lease is not None
+    index=TrainingMaterialUsage(repository)
+    index.record_selected('project','algorithm','historical',_usage_snapshot('s','original','train'))
+    index.record_execution('historical',completed_epoch=True)
+    repository.finish('historical',lease.lease_token,TaskStatus.SUCCEEDED)
+    assert repository.delete_terminal('historical')
+    # The task row is gone, but the persisted training-use tokens remain the
+    # authority for the same content (and a re-registered identity).
+    fact=index.query_filter('project','algorithm',[{'id':'renamed','content_sha256':'a'*64}],role='test')
+    assert fact['excluded_image_ids']==['renamed']
+    # Version retirement only deletes algorithm version metadata; it never
+    # writes to this usage authority, so the exposure cannot be cleared there.
+    assert index.query_filter('project','algorithm',[{'id':'original','content_sha256':'a'*64}],role='test')['excluded_image_ids']==['original']
+
+def test_freeze_reader_prefers_content_addressed_reference_over_legacy_file(tmp_path):
+    from platform_core.task_runtime import ArtifactStore
+    from platform_core.training_tasks import read_training_input_freeze
+
+    artifacts = ArtifactStore(tmp_path / 'tasks')
+    legacy = {'input_freeze_id': 'legacy', 'snapshot_id': 'legacy-snapshot'}
+    artifacts.atomic_write_json('task', 'input-freeze.json', legacy)
+    modern = {'input_freeze_id': 'modern', 'snapshot_id': 'modern-snapshot'}
+    ref = artifacts.write_evidence_json('task', modern)
+    payload = {'input_freeze_ref': ref, 'input_freeze_id': 'modern'}
+    # New durable tasks read the payload-bound immutable evidence, never the
+    # legacy mirror that may still exist from a migrated task.
+    assert read_training_input_freeze(artifacts, 'task', payload) == modern
+    # Historical tasks with no payload reference still read the legacy file.
+    assert read_training_input_freeze(artifacts, 'task', {}) == legacy
+    assert read_training_input_freeze(
+        artifacts, 'task', {'input_freeze_ref': 'input-freeze.json'}) == legacy
+    # A declared modern reference that cannot be read fails closed instead of
+    # silently substituting unrelated legacy evidence.
+    with pytest.raises(ValueError):
+        read_training_input_freeze(artifacts, 'task', {
+            'input_freeze_ref': 'evidence-versions/v1/sha256-' + '0' * 64 + '.json',
+        })
+
+
+def test_new_format_parent_freeze_evidence_feeds_usage_inheritance(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from platform_core.algorithms import save_algorithms
+    from platform_core.material_repository import MaterialRepository
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository
+    from platform_core.training_material_usage import admit_history_selection
+    from platform_core.training_splits import SplitRequest, SplitMode
+    from platform_core.training_tasks import _training_input_freeze_digest
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    weight = project / 'parent.pt'
+    weight.write_bytes(b'verified parent checkpoint')
+    digest = hashlib.sha256(weight.read_bytes()).hexdigest()
+    repository = TaskRepository(tmp_path / 'task_runtime' / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'task_runtime' / 'artifacts')
+    materials = MaterialRepository(project)
+    materials.upsert_many([
+        {'id': 'parent-train', 'filename': 'parent.jpg', 'content_sha256': 'a' * 64},
+        {'id': 'new-train', 'filename': 'new.jpg', 'content_sha256': 'b' * 64},
+        {'id': 'new-test', 'filename': 'new-test.jpg', 'content_sha256': 'c' * 64},
+    ])
+    repository.create(TaskRecord.new(task_id='parent', project_id='p', kind=TaskKind.TRAINING,
+                                     resource_key='training', payload_ref='parent-payload.json'))
+    snapshot = {'snapshot_id': 'parent-snapshot', 'images': [
+        {'image_id': 'parent-train', 'role': 'train', 'content_sha256': 'a' * 64}]}
+    artifacts.atomic_write_json('parent', 'snapshot.json', snapshot)
+    frozen = {
+        'schema_version': 1,
+        'snapshot_id': 'parent-snapshot',
+        'dataset_revision_id': 'parent-revision',
+        'images': [{'id': 'parent-train', 'role': 'train', 'content_sha256': 'a' * 64,
+                    'camera_session_id': 'camera-session-1'}],
+    }
+    frozen['input_freeze_id'] = _training_input_freeze_digest(frozen)
+    freeze_ref = artifacts.write_evidence_json('parent', frozen)
+    artifacts.atomic_write_json('parent', 'parent-payload.json', {
+        'input_freeze_ref': freeze_ref,
+        'input_freeze_id': frozen['input_freeze_id'],
+        'snapshot_id': 'parent-snapshot',
+        'dataset_revision_id': 'parent-revision',
+    })
+    assert not artifacts.artifact_path('parent', 'input-freeze.json').exists()
+    version = {
+        'id': 'v', 'training_status': 'SUCCEEDED', 'artifact_verified': True,
+        'trainable': True, 'framework': 'ultralytics', 'training_job_id': 'parent',
+        'snapshot_id': 'parent-snapshot', 'stored_path': str(weight),
+        'verified_models': [{'sha256': digest, 'verified': True}],
+    }
+    save_algorithms(project / 'algorithms.json', [{'id': 'a', 'versions': [version]}])
+    index = TrainingMaterialUsage(repository)
+    index.mark_coverage('p', 'a', complete=True)
+    context = SimpleNamespace(repository=repository, artifacts=artifacts,
+                              run_owned=lambda operation: operation())
+    task = SimpleNamespace(project_id='p', task_id='new')
+    split = SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, ('new-train',),
+                         experiment_percent=20, validation_percent=20)
+    _admitted, history = admit_history_selection(
+        context, task, project, {'id': 'a', 'versions': [version]},
+        {'history_policy': 'new_for_algorithm'}, split)
+    assert history['parent_task_ids'] == ['parent']
+    with sqlite3.connect(index.path) as database:
+        tokens = database.execute(
+            "SELECT token_kind, token_value FROM training_usage_tokens WHERE task_id='parent'"
+        ).fetchall()
+    # Source-only freeze fields prove the payload-bound evidence was read; the
+    # snapshot row alone carries no camera-session identity.
+    assert ('camera_session', 'camera-session-1') in tokens
+
+def test_recursive_ancestry_is_proven_only_by_content_or_frozen_lineage(tmp_path):
+    """The evaluation gate needs the whole chain, not just a direct parent."""
+    import hashlib
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    root_weight = project / 'root.pt'
+    root_weight.write_bytes(b'root checkpoint')
+    child_weight = project / 'child.pt'
+    child_weight.write_bytes(b'child checkpoint')
+    copy_weight = project / 'copy.pt'
+    copy_weight.write_bytes(b'root checkpoint')
+    root_sha = hashlib.sha256(b'root checkpoint').hexdigest()
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'stored_path': str(root_weight), 'artifact_verified': True,
+             'training_job_id': 'train-root', 'snapshot_id': 'snap-root',
+             'verified_models': [{'sha256': root_sha, 'verified': True}]},
+            {'id': 'v2', 'stored_path': str(child_weight), 'artifact_verified': True,
+             'training_job_id': 'train-child', 'snapshot_id': 'snap-child',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+        {'id': 'b', 'versions': [
+            {'id': 'v9', 'stored_path': '',
+             'training_lineage': {'model_ancestry': [
+                 {'algorithm_id': 'a', 'version_id': 'v2'}]}},
+        ]},
+        {'id': 'c', 'versions': [
+            {'id': 'v21', 'training_lineage': {'base': {'version_id': 'v22'}}},
+            {'id': 'v22', 'training_lineage': {'base': {'version_id': 'v21'}}},
+        ]},
+        {'id': 'd', 'versions': [
+            {'id': 'v31', 'training_lineage': {'base': {'version_id': 'ghost'}}},
+        ]},
+        {'id': 'e', 'versions': [
+            {'id': 'v41', 'stored_path': str(copy_weight), 'artifact_verified': True,
+             'verified_models': [{'sha256': root_sha, 'verified': True}]},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+
+    def nodes(resolved):
+        return [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']]
+
+    snapshots = {'train-root': 'snap-root', 'train-child': 'snap-child'}
+
+    def owners():
+        return {
+            'task_lookup': lambda _algorithm, task_id: 'live' if task_id in snapshots else 'missing',
+            'snapshot_lookup': lambda task_id: {'snapshot_id': snapshots.get(task_id, '')},
+        }
+
+    resolved = resolve_verified_model_ancestry(project, 'a', ['v2'], **owners())
+    assert nodes(resolved) == [('a', 'v1')]
+    assert resolved['complete'] is True
+    assert resolved['ancestry'][0]['ancestry_proven'] is True
+
+    # Multi-level: b/v9 -> a/v2 -> a/v1.
+    multi = resolve_verified_model_ancestry(project, 'b', ['v9'], **owners())
+    assert nodes(multi) == [('a', 'v1'), ('a', 'v2')]
+    assert multi['complete'] is True
+
+    # Identical content proves an edge even when no lineage was recorded.
+    content = resolve_verified_model_ancestry(project, 'e', ['v41'])
+    assert ('a', 'v1') in nodes(content)
+    assert content['ancestry'][0]['content_proven'] is True
+
+    # A missing ancestor is unknown, never "unused".
+    unknown = resolve_verified_model_ancestry(project, 'd', ['v31'], **owners())
+    assert unknown['complete'] is False
+    assert 'd:ghost' in unknown['unknown_parent_version_ids']
+
+    # A cycle is reported instead of being silently accepted.
+    cycle = resolve_verified_model_ancestry(project, 'c', ['v21'])
+    assert cycle['cycle_evidence']
+    assert cycle['complete'] is False
+
+
+def test_ancestry_proof_requires_a_real_task_and_snapshot(tmp_path):
+    """Two non-empty ids are not evidence; the Task/snapshot owners decide."""
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'artifact_verified': True, 'training_job_id': 'train-a',
+             'snapshot_id': 'snap-a'},
+        ]},
+        {'id': 'b', 'versions': [
+            {'id': 'v9', 'artifact_verified': True, 'training_job_id': 'train-b',
+             'snapshot_id': 'snap-b',
+             # Cross-algorithm parentage is carried by the recorded ancestry list.
+             'training_lineage': {'model_ancestry': [
+                 {'algorithm_id': 'a', 'version_id': 'v1'}]}},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+    snapshots = {'train-a': {'snapshot_id': 'snap-a'}, 'train-b': {'snapshot_id': 'snap-b'}}
+
+    def live(_algorithm, task_id):
+        return 'live' if task_id in {'train-a', 'train-b'} else 'missing'
+
+    def archived(_algorithm, task_id):
+        return 'archived' if task_id in {'train-a', 'train-b'} else 'missing'
+
+    def snapshot(task_id):
+        return snapshots.get(task_id, {})
+
+    resolved = resolve_verified_model_ancestry(
+        project, 'b', ['v9'], task_lookup=live, snapshot_lookup=snapshot)
+    assert [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']] == [('a', 'v1')]
+    assert resolved['complete'] is True
+    assert resolved['verified_parent_task_ids'] == ['train-a']
+    assert resolved['ancestry'][0]['ancestry_proven'] is True
+
+    # A task that no longer exists is unknown, even though both strings are present.
+    missing_task = resolve_verified_model_ancestry(
+        project, 'b', ['v9'], task_lookup=lambda _a, _t: 'missing', snapshot_lookup=snapshot)
+    assert missing_task['complete'] is False
+    assert 'a:v1' in missing_task['unknown_parent_version_ids']
+
+    # A snapshot that does not belong to the recorded identity is not evidence either.
+    mismatched = resolve_verified_model_ancestry(
+        project, 'b', ['v9'], task_lookup=live,
+        snapshot_lookup=lambda _t: {'snapshot_id': 'some-other-snapshot'})
+    assert mismatched['complete'] is False
+    assert 'a:v1' in mismatched['unknown_parent_version_ids']
+    assert mismatched['ancestry'][0]['evidence_issue'] == 'lineage_snapshot_mismatch'
+
+    # A legitimate tombstone with its snapshot still proves the historical evidence.
+    archived_ancestry = resolve_verified_model_ancestry(
+        project, 'b', ['v9'], task_lookup=archived, snapshot_lookup=snapshot)
+    assert archived_ancestry['complete'] is True
+
+
+def test_a_shared_ancestor_reached_by_several_paths_is_not_a_cycle(tmp_path):
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    # b/v9 reaches a/v1 through its base *and* through a recorded ancestor list; a/v2
+    # reaches it as its base. One node, two legitimate paths, no cycle.
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'artifact_verified': True, 'training_job_id': 't1', 'snapshot_id': 's1'},
+            {'id': 'v2', 'artifact_verified': True, 'training_job_id': 't2', 'snapshot_id': 's2',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+        {'id': 'b', 'versions': [
+            {'id': 'v9', 'artifact_verified': True, 'training_job_id': 't9', 'snapshot_id': 's9',
+             'training_lineage': {'model_ancestry': [
+                 {'algorithm_id': 'a', 'version_id': 'v2'},
+                 {'algorithm_id': 'a', 'version_id': 'v1'}]}},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+
+    def snapshot(task_id):
+        return {'snapshot_id': {'t1': 's1', 't2': 's2', 't9': 's9'}.get(task_id, '')}
+
+    resolved = resolve_verified_model_ancestry(
+        project, 'b', ['v9'], task_lookup=lambda _a, _t: 'live', snapshot_lookup=snapshot)
+    assert [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']] == [
+        ('a', 'v1'), ('a', 'v2')]
+    assert resolved['cycle_evidence'] == []
+    assert resolved['complete'] is True
+
+
+def test_ancestry_fails_closed_without_the_task_and_snapshot_owners(tmp_path):
+    """Non-empty ids alone are never proof; both owners are required."""
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'artifact_verified': True, 'training_job_id': 't1', 'snapshot_id': 's1'},
+            {'id': 'v2', 'artifact_verified': True, 'training_job_id': 't2', 'snapshot_id': 's2',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+    calls: list[tuple[str, str]] = []
+
+    def task_lookup(node_algorithm, task_id):
+        calls.append((node_algorithm, task_id))
+        return 'live'
+
+    def snapshot(task_id):
+        return {'snapshot_id': {'t1': 's1', 't2': 's2'}.get(task_id, '')}
+
+    no_owners = resolve_verified_model_ancestry(project, 'a', ['v2'])
+    assert no_owners['complete'] is False
+    assert 'a:v1' in no_owners['unknown_parent_version_ids']
+    assert no_owners['ancestry'][0]['evidence_issue'] == 'lineage_owner_unavailable'
+
+    only_task = resolve_verified_model_ancestry(project, 'a', ['v2'], task_lookup=task_lookup)
+    assert only_task['complete'] is False
+
+    only_snapshot = resolve_verified_model_ancestry(project, 'a', ['v2'], snapshot_lookup=snapshot)
+    assert only_snapshot['complete'] is False
+
+    complete = resolve_verified_model_ancestry(
+        project, 'a', ['v2'], task_lookup=task_lookup, snapshot_lookup=snapshot)
+    assert complete['complete'] is True
+    # The resolver tells the Task owner which *ancestor* algorithm the task belongs to.
+    assert ('a', 't1') in calls
+
+    # A Task owner that reports another algorithm's task is refused even though the
+    # version itself is in this algorithm's catalog.
+    def mismatch_lookup(_node_algorithm, _task_id):
+        return 'algorithm_mismatch'
+
+    refused = resolve_verified_model_ancestry(
+        project, 'a', ['v2'], task_lookup=mismatch_lookup, snapshot_lookup=snapshot)
+    assert refused['complete'] is False
+    assert refused['ancestry'][0]['evidence_issue'] == 'lineage_task_algorithm_mismatch'
+
+
+def test_a_parent_that_is_also_being_evaluated_is_not_a_cycle(tmp_path):
+    """A cohort containing parent and child versions has no cycle."""
+    from platform_core.algorithms import save_algorithms
+    from platform_core.training_material_usage import resolve_verified_model_ancestry
+
+    project = tmp_path / 'projects' / 'p'
+    project.mkdir(parents=True)
+    catalog = [
+        {'id': 'a', 'versions': [
+            {'id': 'v1', 'artifact_verified': True, 'training_job_id': 't1', 'snapshot_id': 's1'},
+            {'id': 'v2', 'artifact_verified': True, 'training_job_id': 't2', 'snapshot_id': 's2',
+             'training_lineage': {'base': {'version_id': 'v1'}}},
+        ]},
+    ]
+    save_algorithms(project / 'algorithms.json', catalog)
+    snapshots = {'t1': 's1', 't2': 's2'}
+
+    resolved = resolve_verified_model_ancestry(
+        project, 'a', ['v1', 'v2'],
+        task_lookup=lambda _a, task_id: 'live' if task_id in snapshots else 'missing',
+        snapshot_lookup=lambda task_id: {'snapshot_id': snapshots.get(task_id, '')})
+    assert resolved['cycle_evidence'] == []
+    assert resolved['complete'] is True
+    assert [(row['algorithm_id'], row['version_id']) for row in resolved['ancestry']] == [('a', 'v1')]
+    assert resolved['ancestry'][0]['ancestry_proven'] is True
+
+
+def test_record_context_snapshot_requires_matching_frozen_evidence(tmp_path):
+    from types import SimpleNamespace
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+    from platform_core.training_material_usage import record_context_snapshot
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    context = SimpleNamespace(
+        repository=repository, artifacts=artifacts,
+        run_owned=lambda fn: fn(), lease=None,
+        task=SimpleNamespace(task_id='t', project_id='p'),
+    )
+    task = SimpleNamespace(task_id='t', project_id='p')
+    snapshot = {'snapshot_id': 's', 'images': [{'image_id': 'a'}]}
+    artifacts.atomic_write_json('t', 'freeze.json', {'snapshot_id': 'other', 'images': []})
+    with pytest.raises(ValueError, match='TRAINING_INPUT_FREEZE_EVIDENCE_MISMATCH'):
+        record_context_snapshot(
+            context, task,
+            {'input_freeze_ref': 'freeze.json', 'algorithm_asset_id': 'a'}, snapshot,
+        )
+    with pytest.raises(ValueError, match='TRAINING_INPUT_FREEZE_EVIDENCE_MISMATCH'):
+        record_context_snapshot(
+            context, task,
+            {'input_freeze_ref': 'missing.json', 'algorithm_asset_id': 'a'}, snapshot,
+        )
+    artifacts.atomic_write_json('t', 'freeze.json', {'snapshot_id': 's', 'images': [{'image_id': 'a'}]})
+    record_context_snapshot(
+        context, task,
+        {'input_freeze_ref': 'freeze.json', 'algorithm_asset_id': 'a'}, snapshot,
+    )

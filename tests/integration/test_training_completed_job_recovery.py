@@ -103,6 +103,8 @@ def test_completed_training_job_recovers_without_retraining(tmp_path: Path, monk
         "target": "local",
         "algorithm_asset_id": "algorithm-one",
         "epochs": 300,
+        # Modern task: the archive fence recorded the creation-time pointer (none).
+        "reference_version_id": "",
     })
     snapshot = ensure_dataset_revision({
         "schema_version": 3,

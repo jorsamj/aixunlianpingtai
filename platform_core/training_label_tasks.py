@@ -12,11 +12,15 @@ from typing import Any, Mapping, Sequence
 from . import training_tasks as base
 from .algorithms import (
     choose_algorithm_iteration_base,
+    is_trainable_version,
     list_algorithms,
     update_algorithm_version,
 )
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
+from .material_repository import open_material_repository
+from .errors import PlatformError
 from .task_runtime import ArtifactStore, TaskKind, TaskStatus
+from .pt_model_inspection import verify_checkpoint_bytes
 
 
 _LABEL_CONTRACT: ContextVar[dict[str, Any] | None] = ContextVar(
@@ -33,11 +37,12 @@ def training_background_selection_fingerprint(project: Path, image_ids: Sequence
     Both callers hold the existing material/annotation lifecycle fence. A
     change to an unrelated row must not invalidate an otherwise safe task.
     """
-    from .material_repository import MaterialRepository
+    from .annotation_repository import open_annotation_repository
+    from .material_repository import open_material_repository
 
     selected = sorted({str(value).strip() for value in image_ids if str(value).strip()})
-    materials = MaterialRepository(project)
-    annotations = AnnotationRepository(project)
+    materials = open_material_repository(project)
+    annotations = open_annotation_repository(project)
     fingerprint = hashlib.sha256(b"training-background-selection-v2\n")
     for offset in range(0, len(selected), 500):
         chunk = selected[offset:offset + 500]
@@ -202,7 +207,13 @@ def _resolve_inherited_label_governance(
                 normalized.get("class_id", len(retained)),
             )
         )
+        inherited_output_name = str(
+            historical.get("output_name") or historical.get("model_output_name") or ""
+        ).strip()
         normalized["code"] = target_code
+        if inherited_output_name:
+            normalized["output_name"] = inherited_output_name
+            normalized["model_output_name"] = inherited_output_name
         normalized["canonical_project_class_id"] = canonical_project_class_id
         normalized["class_id"] = len(retained)
         normalized["source"] = (
@@ -231,6 +242,17 @@ def _temporary_or_unmapped_label(code: str) -> bool:
     )
 
 
+def _selected_material_ids(payload: Mapping[str, Any]) -> list[str]:
+    """Exact task-selected material identities used as positive-evidence scope."""
+    return _unique_codes(
+        [
+            *(payload.get("train_image_ids") or []),
+            *(payload.get("val_image_ids") or []),
+            *(payload.get("selected_image_ids") or []),
+        ]
+    )
+
+
 def selected_material_label_codes(
     project: Path,
     payload: Mapping[str, Any],
@@ -248,16 +270,10 @@ def selected_material_label_codes(
     longer knowable.
     """
 
-    selected_ids = _unique_codes(
-        [
-            *(payload.get("train_image_ids") or []),
-            *(payload.get("val_image_ids") or []),
-            *(payload.get("selected_image_ids") or []),
-        ]
-    )
+    selected_ids = _selected_material_ids(payload)
     if not selected_ids:
         return []
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     encountered: list[str] = []
     positive_encountered: list[str] = []
     seen: set[str] = set()
@@ -398,7 +414,11 @@ def inherited_training_label_preview(
             or item.get("name")
             or code
         )
-        labels.append({"code": code, "display_name": display_name})
+        labels.append({
+            "code": code, "display_name": display_name,
+            "class_id": int(item.get("class_id", len(labels))),
+            "output_name": str(item.get("output_name") or code),
+        })
 
     return {
         "has_previous_version": True,
@@ -412,9 +432,119 @@ def _iteration_base(
     algorithm: Mapping[str, Any],
     mother_model: str,
     framework: str,
+    requested_version_id: str = "",
 ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
+    from .external_weight_identity import visible_pt_weight_ids
+
     framework_value = str(framework or "ultralytics").strip().lower()
     versions = list(algorithm.get("versions") or [])
+    requested = str(requested_version_id or "").strip()
+    if requested:
+        previous = next(
+            (row for row in versions if str(row.get("id") or "") == requested),
+            None,
+        )
+        if previous is None:
+            raise ValueError("指定训练基座版本不存在，请刷新算法列表后重试")
+        pretrained = str(previous.get("pretrained_eligible")) in {"True", "true", "1"}
+        if pretrained:
+            if (previous.get("pretrained_ready") is not True or previous.get("pretrained_source_conflict")
+                    or len(visible_pt_weight_ids(previous.get("external_weights") or [])) > 1):
+                # Structural eligibility alone is not a security decision: an
+                # imported PT without trusted-source or OS-sandbox verification
+                # must never become a training base.
+                raise ValueError(
+                    "该历史 PT 尚未通过平台安全验证（可信来源字节校验或操作系统沙箱），"
+                    "不能作为训练基座；请改用已验证的本地训练版本或母模型。"
+                )
+            path = str(previous.get("pretrained_model_path") or "").strip()
+            candidate = Path(path).expanduser() if path else None
+            if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":
+                raise ValueError("历史 PT 文件不存在或格式不是 .pt")
+            check = verify_checkpoint_bytes(
+                candidate,
+                expected_sha256=previous.get("pretrained_sha256"),
+                expected_size_bytes=previous.get("pretrained_size_bytes"),
+            )
+            if not check["ok"]:
+                raise ValueError(check["error"])
+            return previous, {
+                "base_version_id": requested,
+                "base_version_name": str(previous.get("version_name") or requested),
+                "base_model_path": str(candidate.resolve()),
+                "base_model_kind": "pretrained_checkpoint",
+                "base_selection_reason": "explicit_pretrained_version",
+            }
+        if not is_trainable_version(previous, framework_value):
+            raise ValueError("指定版本既不是已验证训练版本，也没有已验证的历史 PT")
+        path = next(
+            (
+                str(previous.get(field) or "").strip()
+                for field in ("best_path", "last_path", "stored_path", "path")
+                if str(previous.get(field) or "").strip()
+            ),
+            "",
+        )
+        candidate = Path(path).expanduser() if path else None
+        if candidate is None or not candidate.is_file():
+            raise PlatformError(
+                "ITERATION_BASE_UNAVAILABLE",
+                "指定训练版本模型不可用",
+                str(previous.get("version_name") or requested),
+                "请恢复该版本的有效模型产物，或改选其他已验证版本。",
+                409,
+            )
+        return previous, {
+            "base_version_id": requested,
+            "base_version_name": str(previous.get("version_name") or requested),
+            "base_model_path": str(candidate.resolve()),
+            "base_model_kind": "train_checkpoint",
+            "base_selection_reason": "explicit_verified_version",
+        }
+    # P0-B: a newer external PT that is not ready must block the plain iteration
+    # instead of silently training from an older local version.
+    from .model_provenance import is_external_version
+    external_rows = [row for row in versions if is_external_version(row)]
+    if external_rows and not requested:
+        from .algorithms import _version_sort_key
+
+        newest_external = max(external_rows, key=_version_sort_key)
+        local_rows = [row for row in versions if row not in external_rows]
+        newest_local = max(local_rows, key=_version_sort_key) if local_rows else None
+        newer_than_local = newest_local is None or (
+            _version_sort_key(newest_external) > _version_sort_key(newest_local)
+        )
+        if newer_than_local and (
+            _version_sort_key(newest_external)[0] == 0
+            or newest_external.get("pretrained_ready") is not True
+            or newest_external.get("pretrained_source_conflict")
+            or len(visible_pt_weight_ids(newest_external.get("external_weights") or [])) > 1
+        ):
+            raise ValueError(
+                "最新外部版本 "
+                f"{newest_external.get('version_name') or newest_external.get('id')} 的 PT 尚未就绪或未通过安全验证，"
+                + (str(newest_external.get("pretrained_inspection_error") or "") + "。" if newest_external.get("pretrained_inspection_error") else "")
+                + "请等待下载和验证完成，或修复新畅联对应版本后重试。"
+            )
+        if newer_than_local and newest_external.get("pretrained_ready") is True:
+            path = str(newest_external.get("pretrained_model_path") or "").strip()
+            candidate = Path(path).expanduser() if path else None
+            if candidate is None or not candidate.is_file() or candidate.suffix.lower() != ".pt":
+                raise ValueError("最新外部版本的 PT 文件不可用，不能作为训练基座")
+            check = verify_checkpoint_bytes(
+                candidate,
+                expected_sha256=newest_external.get("pretrained_sha256"),
+                expected_size_bytes=newest_external.get("pretrained_size_bytes"),
+            )
+            if not check["ok"]:
+                raise ValueError(check["error"])
+            return newest_external, {
+                "base_version_id": str(newest_external.get("id") or ""),
+                "base_version_name": str(newest_external.get("version_name") or ""),
+                "base_model_path": str(candidate.resolve()),
+                "base_model_kind": "pretrained_checkpoint",
+                "base_selection_reason": "latest_external_pretrained_version",
+            }
     selection = choose_algorithm_iteration_base(
         algorithm,
         mother_model,
@@ -489,6 +619,262 @@ def _frozen_base_contract(
     return result
 
 
+def _label_match_key(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _source_class_names(value: object) -> list[str]:
+    if isinstance(value, Mapping):
+        try:
+            ordered = sorted(value.items(), key=lambda item: int(item[0]))
+        except (TypeError, ValueError):
+            ordered = sorted(value.items(), key=lambda item: str(item[0]))
+        return [str(name or "").strip() for _, name in ordered]
+    return [str(name or "").strip() for name in (value or [])]
+
+
+def _normalize_base_label_mapping(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw = payload.get("base_label_mapping") or payload.get("mother_label_mapping") or []
+    if isinstance(raw, Mapping):
+        raw = [{"source_class_id": key, "target_code": value} for key, value in raw.items()]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("母模型类别映射格式无效；请提供完整的一一映射")
+    return [dict(item) for item in raw if isinstance(item, Mapping)]
+
+
+def _resolve_base_model_label_mapping(
+    source_names: Sequence[str], effective: Sequence[Mapping[str, Any]],
+    raw_mapping: Sequence[Mapping[str, Any]],
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve mother-model classes to this task's canonical target codes.
+
+    Returns (relation, reordered_effective_schema, mapping). The training class
+    order follows the mother model's original class_id order so an existing
+    detection head is not silently permuted. Only explicit one-to-one evidence
+    is accepted; Chinese/English semantic guesses are never automatic.
+    """
+    sources = [str(name or "").strip() for name in source_names]
+    target_by_code = {str(item.get("code") or ""): dict(item) for item in effective}
+    target_codes = [str(item.get("code") or "") for item in effective]
+    if len(sources) != len(target_codes):
+        # Preserve the long-standing contract: differing class counts are a
+        # head-rebuild case, not an ordering/mapping conflict. There is no
+        # one-to-one head reuse to validate in this branch.
+        return "different_class_count", [dict(item) for item in effective], []
+    if not sources:
+        raise ValueError("所选母模型没有可核对的原始类别名称，不能建立类别映射")
+
+    mapping_by_source: dict[int, str] | None = None
+    relation = ""
+    if raw_mapping:
+        seen_targets: set[str] = set()
+        mapping_by_source = {}
+        for entry in raw_mapping:
+            source_id_raw = entry.get("source_class_id", entry.get("class_id", entry.get("source_id")))
+            source_name_raw = entry.get("source_name", entry.get("source"))
+            target_code = str(entry.get("target_code", entry.get("target")) or "").strip()
+            source_id: int | None = None
+            if source_id_raw is not None and str(source_id_raw).strip() != "":
+                try:
+                    source_id = int(source_id_raw)
+                except (TypeError, ValueError):
+                    raise ValueError("母模型类别映射包含无效的原始 class_id")
+                if source_id < 0 or source_id >= len(sources):
+                    raise ValueError("母模型类别映射包含越界的原始 class_id")
+                if source_name_raw is not None and str(source_name_raw).strip():
+                    if _label_match_key(source_name_raw) != _label_match_key(sources[source_id]):
+                        raise ValueError(
+                            f"母模型类别映射的原始名称与 class_id {source_id} 不一致"
+                        )
+            elif source_name_raw is not None:
+                matches = [index for index, name in enumerate(sources)
+                           if _label_match_key(name) == _label_match_key(source_name_raw)]
+                if len(matches) != 1:
+                    raise ValueError("母模型类别映射的原始名称无法唯一匹配")
+                source_id = matches[0]
+            else:
+                raise ValueError("母模型类别映射缺少 source_class_id 或 source_name")
+            if source_id in mapping_by_source:
+                raise ValueError(f"母模型原始类别 {source_id} 被重复映射")
+            if target_code not in target_by_code:
+                raise ValueError(f"母模型类别映射目标 {target_code} 不是本次训练标签")
+            if target_code in seen_targets:
+                raise ValueError(f"多个母模型类别不能映射到同一个训练标签 {target_code}")
+            mapping_by_source[source_id] = target_code
+            seen_targets.add(target_code)
+        if set(mapping_by_source) != set(range(len(sources))) or seen_targets != set(target_codes):
+            raise ValueError("母模型类别映射必须完整覆盖全部原始类别和本次训练标签")
+        relation = "explicit_mapping"
+    else:
+        automatic: dict[int, str] = {}
+        used: set[str] = set()
+        for index, source_name in enumerate(sources):
+            matches = [code for code in target_codes
+                       if _label_match_key(code) == _label_match_key(source_name)]
+            if len(matches) != 1 or matches[0] in used:
+                automatic = {}
+                break
+            automatic[index] = matches[0]
+            used.add(matches[0])
+        if len(automatic) == len(sources) and used == set(target_codes):
+            mapping_by_source = automatic
+            relation = (
+                "same_order" if sources == target_codes
+                else "normalized_mapping"
+            )
+    if mapping_by_source is None:
+        raise ValueError(
+            "所选母模型类别与本次训练标签不能自动一一对应。"
+            f"母模型原始类别: {', '.join(f'{index}={name}' for index, name in enumerate(sources))}；"
+            f"本次训练标签: {', '.join(target_codes)}。"
+            "请明确确认每个原始类别对应的训练标签，禁止重复、缺失或猜测中英文语义。"
+        )
+
+    reordered: list[dict[str, Any]] = []
+    mapping: list[dict[str, Any]] = []
+    for source_id, source_name in enumerate(sources):
+        target_code = mapping_by_source[source_id]
+        item = dict(target_by_code[target_code])
+        item["class_id"] = source_id
+        item["source_class_id"] = source_id
+        item["source_name"] = source_name
+        reordered.append(item)
+        mapping.append({
+            "source_class_id": source_id,
+            "source_name": source_name,
+            "target_code": target_code,
+            "target_name": str(item.get("display_name") or item.get("name") or target_code),
+            "match_status": "automatic" if relation != "explicit_mapping" else "confirmed",
+        })
+    return relation, reordered, mapping
+
+
+def validate_advanced_label_config_shape(raw_config: Any) -> None:
+    """Cheap create-time shape gate; context compatibility is checked by the contract owner."""
+    if raw_config in (None, [], ()):
+        return
+    if not isinstance(raw_config, (list, tuple)):
+        raise ValueError("高级标签配置格式无效；必须是标签配置数组")
+    seen_codes: set[str] = set()
+    seen_ids: set[int] = set()
+    seen_names: set[str] = set()
+    for raw in raw_config:
+        if not isinstance(raw, Mapping):
+            raise ValueError("高级标签配置包含无效行")
+        code = str(raw.get("code") or "").strip()
+        if not code or code in seen_codes:
+            raise ValueError("高级标签配置必须包含唯一且非空的标签编码")
+        raw_class_id = raw.get("class_id")
+        if type(raw_class_id) is bool or not (
+            type(raw_class_id) is int
+            or (isinstance(raw_class_id, str) and raw_class_id.strip().isdigit())
+        ):
+            raise ValueError(f"标签 {code} 的 class_id 必须是严格整数")
+        class_id = int(raw_class_id)
+        if class_id < 0 or class_id in seen_ids:
+            raise ValueError("class_id 必须是非负且唯一的整数")
+        output_name = str(raw.get("output_name") or "").strip()
+        if not output_name:
+            raise ValueError(f"标签 {code} 的模型输出名称不能为空")
+        if len(output_name) > 120 or any(ord(char) < 32 for char in output_name):
+            raise ValueError(f"标签 {code} 的模型输出名称包含非法控制字符或过长")
+        if output_name.casefold() in seen_names:
+            raise ValueError(f"模型输出名称重复或歧义: {output_name}")
+        seen_codes.add(code)
+        seen_ids.add(class_id)
+        seen_names.add(output_name.casefold())
+
+
+def _apply_advanced_label_config(
+    effective: list[dict[str, Any]], raw_config: Any, *,
+    previous_schema: Sequence[Mapping[str, Any]] = (),
+    mother_original_names: Sequence[str] = (),
+    mother_head_locked: bool | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply task-local model class IDs/order/output names without changing GT identity."""
+    if raw_config in (None, [], ()):
+        return effective, {}
+    if not isinstance(raw_config, (list, tuple)):
+        raise ValueError("高级标签配置格式无效；必须是标签配置数组")
+    by_code = {str(item.get("code") or ""): dict(item) for item in effective}
+    entries: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    seen_ids: set[int] = set()
+    seen_names: set[str] = set()
+    for raw in raw_config:
+        if not isinstance(raw, Mapping):
+            raise ValueError("高级标签配置包含无效行")
+        code = str(raw.get("code") or "").strip()
+        if code not in by_code:
+            raise ValueError(f"高级标签配置包含本次训练之外的标签: {code or '空编码'}")
+        if code in seen_codes:
+            raise ValueError(f"高级标签配置重复包含标签: {code}")
+        raw_class_id = raw.get("class_id")
+        if type(raw_class_id) is bool or not (
+            type(raw_class_id) is int
+            or (isinstance(raw_class_id, str) and raw_class_id.strip().isdigit())
+        ):
+            raise ValueError(f"标签 {code} 的 class_id 必须是严格整数")
+        class_id = int(raw_class_id)
+        if class_id < 0 or class_id >= len(effective):
+            raise ValueError(f"标签 {code} 的 class_id 必须在 0..{len(effective)-1}")
+        if class_id in seen_ids:
+            raise ValueError(f"class_id {class_id} 重复；类别编号必须连续且唯一")
+        output_name = str(raw.get("output_name") or "").strip()
+        if not output_name:
+            raise ValueError(f"标签 {code} 的模型输出名称不能为空")
+        if len(output_name) > 120 or any(ord(char) < 32 for char in output_name):
+            raise ValueError(f"标签 {code} 的模型输出名称包含非法控制字符或过长")
+        folded = output_name.casefold()
+        if folded in seen_names:
+            raise ValueError(f"模型输出名称重复或歧义: {output_name}")
+        seen_names.add(folded)
+        seen_codes.add(code)
+        seen_ids.add(class_id)
+        entries.append({"code": code, "class_id": class_id, "output_name": output_name})
+    if seen_codes != set(by_code) or seen_ids != set(range(len(effective))):
+        raise ValueError("高级标签配置必须完整覆盖本次训练标签，class_id 必须从 0 连续且唯一")
+    entries.sort(key=lambda item: item["class_id"])
+    advanced_codes = [item["code"] for item in entries]
+    if previous_schema:
+        previous_rows = sorted(
+            (dict(item) for item in previous_schema if isinstance(item, Mapping) and item.get("code")),
+            key=lambda item: (int(item.get("class_id", 10**9)), str(item["code"])),
+        )
+        previous_pairs = [(str(item["code"]), int(item.get("class_id", -1))) for item in previous_rows]
+        advanced_pairs = [(item["code"], item["class_id"]) for item in entries]
+        if (len(advanced_pairs) < len(previous_pairs)
+                or advanced_pairs[:len(previous_pairs)] != previous_pairs):
+            raise ValueError(
+                "已有算法版本继续训练时，继承类别的 ID 与语义顺序默认锁定；高级配置只能追加新类别并调整模型输出名称。"
+            )
+    if mother_head_locked is None:
+        mother_head_locked = bool(mother_original_names)
+    if mother_head_locked:
+        mother_order = [str(item["code"]) for item in effective]
+        if advanced_codes != mother_order:
+            raise ValueError(
+                "当前母模型使用同类别检测头继承，不能仅通过 YAML/names 重排类别；"
+                "请跟随母模型原始 class_id 顺序，或使用已验证的检测头重建方案。"
+            )
+    reordered: list[dict[str, Any]] = []
+    output_names: list[str] = []
+    for entry in entries:
+        row = dict(by_code[entry["code"]])
+        row["class_id"] = entry["class_id"]
+        row["output_name"] = entry["output_name"]
+        row["model_output_name"] = entry["output_name"]
+        reordered.append(row)
+        output_names.append(entry["output_name"])
+    return reordered, {
+        "advanced_label_config": entries,
+        "model_output_names": output_names,
+        "model_class_ids": [item["class_id"] for item in entries],
+        "model_class_order": advanced_codes,
+        "project_label_identity_unchanged": True,
+    }
+
+
 def resolve_training_label_contract(
     data_dir: str | Path,
     project: str | Path,
@@ -533,6 +919,7 @@ def resolve_training_label_contract(
         algorithm,
         mother,
         framework_value,
+        str(payload.get("base_version_id") or ""),
     )
     base_contract = _frozen_base_contract(
         previous,
@@ -573,6 +960,30 @@ def resolve_training_label_contract(
         if code not in available_set and code not in retained_inherited_set
     ]
     if previous is None and not requested:
+        # This is the earliest gate every real first-training request reaches,
+        # including the intent/preflight callers that pass
+        # ``require_positive_evidence=False``. Only on this failure branch, and
+        # only with a real selected-material identity, classify the request:
+        # zero positive evidence means the submission is a pure-negative first
+        # training (typed admission refusal), while positive evidence that was
+        # simply not selected stays an ordinary user error. The ordinary
+        # validation itself is never removed or weakened.
+        selected_ids = _selected_material_ids(payload)
+        positive_evidence = (
+            available
+            if require_positive_evidence
+            else (
+                selected_material_label_codes(project_path, payload, positive_only=True)
+                if selected_ids
+                else []
+            )
+        )
+        if selected_ids and not positive_evidence:
+            raise base.TrainingAdmissionError(
+                "TRAINING_FIRST_TRAINING_REQUIRES_POSITIVE",
+                "首次训练的所有已选素材都没有正样本标注框；confirmed_empty 只能作为负样本，"
+                "不能单独训练检测模型，请先补充带目标框的正样本。",
+            )
         raise ValueError(
             "首次训练必须从已选素材实际携带的标签中至少选择一个；母算法自带类别不会自动继承。"
         )
@@ -618,28 +1029,55 @@ def resolve_training_label_contract(
                        and item.get("validation_status") == "VERIFIED"
                        and item.get("trainable") is True), None)
         if source:
-            original = list(source.get("names") or [])
-            target_names = [str(item.get("code") or "") for item in effective]
-            mapping = (
-                "same_order" if original == target_names
-                else "different_class_count" if len(original) != len(target_names)
-                else "different_class_meaning_or_order"
-            )
+            original = _source_class_names(source.get("names"))
+            try:
+                if original:
+                    relation, reordered, label_mapping = _resolve_base_model_label_mapping(
+                        original, effective, _normalize_base_label_mapping(payload),
+                    )
+                else:
+                    # Older/official registrations may not carry class names.
+                    # Preserve the prior compatibility contract: no guessed
+                    # mapping and no silent reorder. Verified custom uploads
+                    # always carry names and take the strict path above.
+                    relation, reordered, label_mapping = "names_unavailable", effective, []
+            except ValueError as error:
+                raise ValueError(str(error)) from error
+            if relation in {"normalized_mapping", "explicit_mapping"}:
+                # Keep the mother model's class-id order so the existing
+                # detection head is not silently permuted.
+                effective = reordered
+                if "base_model_class_mapping" not in schema_change_reasons:
+                    schema_change_reasons.append("base_model_class_mapping")
+                    label_schema_changed = True
             mother_evidence = {
                 "base_model_asset_id": source["asset_id"],
                 "base_model_original_names": original,
+                "base_model_original_class_ids": list(range(len(original))),
                 "base_model_original_task": source.get("task"),
-                "base_model_class_relation": mapping,
+                "base_model_class_relation": relation,
+                "base_model_label_mapping": label_mapping,
+                "base_model_label_mapping_confirmed": relation == "explicit_mapping",
                 "base_model_label_evidence": (
                     "official_release_sha256" if source.get("verification_method") == "official_release_sha256"
                     else "sandbox_verified"
                 ),
             }
-            if mapping == "different_class_meaning_or_order":
-                raise ValueError(
-                    "所选母模型类别数量一致，但原始标签顺序或含义不同；当前训练器未验证检测头重排/重置，"
-                    "已阻止静默错配。请选用原始标签一致的模型，或改用不同类别数的官方预训练权重。"
-                )
+
+    advanced_meta: dict[str, Any] = {}
+    if payload.get("advanced_label_config"):
+        previous_schema = inherited if previous is not None else ()
+        mother_names = mother_evidence.get("base_model_original_names") or ()
+        mother_relation = str(mother_evidence.get("base_model_class_relation") or "")
+        mother_locked = bool(mother_names) and mother_relation != "different_class_count"
+        effective, advanced_meta = _apply_advanced_label_config(
+            effective, payload.get("advanced_label_config"),
+            previous_schema=previous_schema, mother_original_names=mother_names,
+            mother_head_locked=mother_locked,
+        )
+        if advanced_meta:
+            schema_change_reasons.append("advanced_label_config")
+            label_schema_changed = True
 
     contract = {
         "schema_version": 1,
@@ -664,11 +1102,12 @@ def resolve_training_label_contract(
         "optimizer_state_resumed": False,
         "mother_model_labels_inherited": False,
         "project_label_count": len(project_rank),
+        **advanced_meta,
     }
 
     receipt_ids = _unique_codes([*(payload.get("train_image_ids") or []), *(payload.get("val_image_ids") or []),
         *(payload.get("selected_image_ids") or []), *(payload.get("image_ids") or []), *(payload.get("test_image_ids") or [])])
-    receipts = AnnotationRepository(project_path).task_negative_receipts(task_negative_context(contract), receipt_ids)
+    receipts = open_annotation_repository(project_path).task_negative_receipts(task_negative_context(contract), receipt_ids)
     if receipts:
         contract["task_negative_confirmations"] = receipts
         contract["training_projection_policy"] = base.TRAINING_PROJECTION_POLICY_V4
@@ -830,8 +1269,8 @@ def apply_background_training_scope_confirmation(
     ):
         raise ValueError("TRAINING_BACKGROUND_CONFIRMATION_INVALID: 本次训练人工确认凭据不匹配")
 
-    materials = MaterialRepository(project)
-    annotations = AnnotationRepository(project)
+    materials = open_material_repository(project)
+    annotations = open_annotation_repository(project)
     if attestation.get("schema_version") == 2:
         original_ids = [*original_train_ids, *original_test_ids]
         expected = str(attestation.get("selected_input_fingerprint") or "")
@@ -967,6 +1406,49 @@ def training_material_role(row: Mapping[str, Any], contract: Mapping[str, Any]) 
         return {"role": "pending_review", "scope_issue": issue}
     positive = any(str(box.get("label") or box.get("code") or "").strip() in required for box in boxes)
     return {"role": "positive" if positive else "confirmed_negative", "scope_issue": None}
+
+
+def confirmed_negative_ids(
+    repository: Any,
+    annotations: Any,
+    image_ids: Sequence[str],
+    contract: Mapping[str, Any],
+) -> set[str]:
+    """Return the ids whose formal GT is a confirmed negative for this task.
+
+    This is the single negative-qualification truth for the picker, creation,
+    freeze and prepare paths. Membership in either negative pool is never enough
+    on its own: an unannotated, pending-review, unconfirmed or target-bearing
+    material cannot stand in as a formal negative sample. A legal zero-target
+    confirmation is honoured through ``training_material_role`` exactly as the
+    picker does, including task-level confirmation receipts for this contract.
+    """
+    ids = [str(value) for value in dict.fromkeys(image_ids) if str(value or "").strip()]
+    if ids:
+        # Freeze/union payloads do not always carry the material ids in the keys
+        # the label contract inspects, so load the task-local confirmations for
+        # exactly this batch before classifying the roles.
+        receipts = annotations.task_negative_receipts(task_negative_context(contract), ids)
+        known = {str(item.get("receipt_id")) for item in contract.get("task_negative_confirmations") or []}
+        extra = [item for item in receipts or [] if str(item.get("receipt_id")) not in known]
+        if extra:
+            contract = {**contract, "task_negative_confirmations": [
+                *(contract.get("task_negative_confirmations") or []), *extra]}
+    confirmed = set()
+    for offset in range(0, len(ids), 500):
+        rows = repository.get_many(ids[offset:offset + 500])
+        truth = annotations.get_many([row["id"] for row in rows])
+        for row in rows:
+            annotation = truth.get(row["id"], {})
+            candidate = {**row, "annotation_state": annotation.get("annotation_state", "unannotated"),
+                         "boxes": annotation.get("boxes") or [],
+                         "annotation_scope": annotation.get("annotation_scope") or [],
+                         "annotation_version": int(annotation.get("version") or 0),
+                         "annotation_hash": str(annotation.get("content_digest") or ""),
+                         "annotation_source_content_sha256": str(annotation.get("source_content_sha256") or "")}
+            if training_material_role(candidate, contract)["role"] == "confirmed_negative":
+                confirmed.add(str(row["id"]))
+    return confirmed
 
 
 def project_training_rows(

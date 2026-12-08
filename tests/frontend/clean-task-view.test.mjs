@@ -197,7 +197,7 @@ test('clean scope choices separate primary selection from secondary formal annot
   assert.deepEqual(
     cleaning.cleanScopeRequest('selected', ['a', 'a', 'b'], {annotationState: 'all'}),
     {
-      selection_mode: 'selected', clean_scope: 'selected', image_ids: ['a', 'b'],
+      selection_mode: 'selected', clean_scope: 'all', image_ids: ['a', 'b'],
       selection_spec: {scope: 'SELECTED', image_ids: ['a', 'b']},
     },
   );

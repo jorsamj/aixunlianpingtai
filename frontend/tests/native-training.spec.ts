@@ -1,0 +1,715 @@
+import {test,expect} from '@playwright/test';
+import {resolve} from 'node:path';
+import {uxSample} from './ux-sample-evidence';
+for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b']) test('native training: '+variant,async({page})=>{
+ const fixedZip=variant==='fixed-zip',derived=variant==='sel01b';
+ const selectionMembers=new Map<string,string[]>(),expiredParents=new Set<string>();
+ const deriveRequests:any[]=[];let loseResponse=derived;
+ const fixtureIds=(role:string)=>Array.from({length:8},(_,i)=>role+'-'+(i+1));
+ const union=variant==='union-retry',frozen=variant==='frozen'||union,mixed=variant==='mixed'||variant==='negative-first';
+ const unions=new Map<string,string>();
+ const unionIds:string[]=[];
+ const freezeIds:string[]=[];let summaries=0;const poolScopes:string[]=[];
+ let posts=0,resolutionCalls=0;const paths:string[]=[];const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ page.on('request',r=>paths.push(new URL(r.url()).pathname));
+ await page.route('**/api/**',async route=>{
+  const r=route.request(),url=new URL(r.url()),path=url.pathname,data=r.postDataJSON?.();
+  const asset={id:'a',name:'原生训练算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path.endsWith('/algorithms')){
+   expect(url.searchParams.get('page_size')).toBe('20');
+   const query=url.searchParams.get('query');
+   const items=query==='无匹配'?[]:query?[asset]:[asset,{...asset,id:'b',name:asset.name}];
+   return route.fulfill({json:{ok:true,project_id:'p',items,total:items.length,page:1,page_size:20}});
+  }
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',trainable:false,public_mother_eligible:true,source:'upload',local_usage:{message:'本机缺少模型权重'}}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/zip-fixed-split-preview')){
+   expect(data.zip_source_job_ids).toEqual(['zip-one']);expect(data.train_labels).toEqual(['smoke']);
+   return route.fulfill({json:{roles:{train:{total:2,positive:1,confirmed_negative:1},validation:{total:1,positive:1},test:{total:1,positive:1}},unassigned:0,issue_count:0,conflict_count:0,problems:[],preview_digest:'preview'}});
+  }
+  if(path.endsWith('/zip-fixed-split-freeze')){
+   expect(data.preview_digest).toBe('preview');expect(data.request_id).toMatch(/[a-f0-9-]{36}/);
+   return route.fulfill({json:{zip_source_job_ids:['zip-one'],zip_selection_digest:'source',train_selection_ref:'train-ref',validation_selection_ref:'val-ref',test_selection_ref:'test-ref'}});
+  }
+  if(path.endsWith('/train/start')&&fixedZip){
+   posts++; expect(data).toMatchObject({split_mode:'fixed_zip_train_val_test',train_selection_ref:'train-ref',validation_selection_ref:'val-ref',test_selection_ref:'test-ref',validation_percent:null,experiment_percent:null});
+   expect(data.train_image_ids).toBeUndefined();expect(data.validation_image_ids).toBeUndefined();expect(data.test_image_ids).toBeUndefined();
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  }
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[{id:'reflection',name:'反光',enabled:true}]}});
+  if((path.endsWith('/role-page')||path.endsWith('/page'))&&data.negative_pool_only){
+   expect(data.algorithm_asset_id).toBe('a');
+   if(data.negative_pool_scope)poolScopes.push(String(data.negative_pool_scope));
+   const items=['background',...(union?['other-background']:[])].map(id=>({id,filename:id+'.jpg',annotation_state:'confirmed_empty',sample_role:'confirmed_negative'}));
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
+  }
+  if(path.endsWith('/negative-preview'))return route.fulfill({json:{counts:{positive:0,confirmed_negative:1,pending_review:0},pending_count:0,proof_digest:'proof'}});
+  if(derived&&path.endsWith('/page')){
+   const ids=fixtureIds(data.role).slice((data.page-1)*4,data.page*4);
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true})),page:data.page,page_size:40,has_next:data.page===1}});
+  }
+  if(derived&&path.endsWith('/selection-reference')){
+   const ref='parent-'+data.role;
+   selectionMembers.set(ref,fixtureIds(data.role));
+   return route.fulfill({json:{selection_ref:ref,count:8,role:data.role}});
+  }
+  if(derived&&path.endsWith('/selection-derive')){
+   expect(data.expected_revisions).toEqual(revision);
+   expect(data.parent_ref).toBe('parent-'+data.role);
+   expect(data.confirm).toBe(true);
+   deriveRequests.push(data);
+   const ref='child-'+data.request_id;
+   const ids=selectionMembers.get(data.parent_ref)!.filter(id=>!data.excluded_image_ids.includes(id));
+   selectionMembers.set(ref,ids);
+   if(loseResponse){loseResponse=false;return route.abort('connectionreset');}
+   return route.fulfill({json:{selection_ref:ref,parent_ref:data.parent_ref,role:data.role,count:ids.length}});
+  }
+  if(derived&&path.endsWith('/selection-membership')){
+   if(expiredParents.has(data.selection_ref))return route.fulfill({status:422,json:{detail:'冻结素材选择已过期，请重新选择'}});
+   return route.fulfill({json:{items:data.image_ids.filter((id:string)=>selectionMembers.get(data.selection_ref)?.includes(id))}});
+  }
+  if(derived&&path.endsWith('/selection-summary')){
+   const ref=data.train_selection_ref||data.test_selection_ref;
+   expect(ref).toMatch(/^child-/);
+   const count=selectionMembers.get(ref)!.length;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true,positive_label_codes:['smoke']}});
+  }
+  if(derived&&path.endsWith('/train/start')){
+   posts++;
+   expect(data.train_image_ids).toEqual([]);expect(data.test_image_ids).toEqual([]);
+   expect(data.split_mode).toBe('independent_test_set');
+   expect(selectionMembers.get(data.train_selection_ref)).toEqual(fixtureIds('train'));
+   expect(selectionMembers.get(data.test_selection_ref)).toEqual(fixtureIds('test').filter(id=>id!=='test-5'));
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  }
+  if(path.endsWith('/page')){expect(r.method()).toBe('POST');expect(data.page_size).toBeLessThanOrEqual(50);const id=data.page===1?'one':'two';return route.fulfill({json:{...revision,items:[{id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true}],page:data.page,page_size:40,has_next:data.page===1,total:null,total_pages:null}})}
+  if(path.endsWith('/selection-reference')){
+   expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+   freezeIds.push(data.request_id);
+   if(freezeIds.length===1)return route.fulfill({status:503,json:{detail:'暂时无法冻结'}});
+   return route.fulfill({json:{selection_ref:'isolated-ref',count:22015}});
+  }
+  if(path.endsWith('/selection-union')){
+   expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+   expect(data.expected_revisions).toEqual(revision);
+   expect(data.positive_ref).toBe('isolated-ref');
+   expect(data.positive_ids).toEqual([]);
+   unionIds.push(data.request_id);
+   const prior=unions.get(data.request_id),ref=prior||'union-'+data.request_id;
+   unions.set(data.request_id,ref);
+   if(unionIds.length===1)return route.abort('connectionreset');
+   return route.fulfill({json:{selection_ref:ref,count:22015+data.negative_ids.length}});
+  }
+  if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:['one']}});
+  if(path.endsWith('/selection-summary')&&frozen){
+   summaries++;
+   if(union&&data.train_selection_ref!=='isolated-ref'){
+    expect(data.train_selection_ref).toBe(unions.get(unionIds.at(-1)!));
+    const count=unionIds.length===2?22016:22017;
+    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true,positive_label_codes:['smoke']}});
+   }
+   expect(data.train_selection_ref).toBe('isolated-ref');
+   expect(data.image_ids||[]).toEqual([]);
+   return route.fulfill({json:{...revision,requested_count:22015,matched_count:22015,selection_reference:true,positive_label_codes:['smoke']}});
+  }
+  if(path.endsWith('/selection-summary')){
+   const count=data.image_ids.length;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,positive_label_codes:count===1&&data.image_ids[0]==='background'?[]:['smoke'],label_counts:{smoke:2},selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}}});
+  }
+  if(path.endsWith('/base-resolution')){
+   // The page must consume the server's authoritative resolution. This algorithm has
+   // no versions at all, so the resolver returns NO_HISTORY and the mother model stays.
+   resolutionCalls++;
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
+    latest_version:null,latest_trainable_version:null,effective_base_version:null,
+    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  }
+    if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/train/start')){posts++;expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}})}
+  throw new Error('Unexpected API '+path);
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ // Every variant must consult the authoritative resolution exactly as the page loads,
+ // and a NO_HISTORY answer must not block the form with a warning.
+ await expect.poll(()=>resolutionCalls).toBeGreaterThan(0);
+ await expect(page.locator('.el-alert--warning')).toHaveCount(0);
+ if(variant==='ordinary'){
+  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-create-base-resources-1440x900.png',fullPage:true,animations:'disabled'});
+  await page.screenshot({path:'../test-results/vue-catalog/native-training-form.png',animations:'disabled'});
+  await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText('隔离CPU');
+  const switcher=page.getByRole('button',{name:'切换算法'});
+  await switcher.click();
+  const chooser=page.getByRole('dialog',{name:'选择训练算法'});
+  await expect(chooser.getByRole('button',{name:/原生训练算法 a 当前算法/})).toBeDisabled();
+  await expect(chooser.getByRole('button',{name:/原生训练算法 b/})).toBeEnabled();
+  await uxSample(page,'training-create-algorithm-picker');
+  const search=chooser.getByRole('textbox',{name:'搜索算法'});
+  await search.fill('无匹配');
+  await search.press('Enter');
+  await expect(chooser.getByText('没有匹配的算法')).toBeVisible();
+  await search.fill('原生训练');
+  await search.press('Enter');
+  await expect(chooser.getByRole('button',{name:/原生训练算法 a 当前算法/})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(chooser).toBeHidden();
+  const motherCheck=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
+  await motherCheck.press('ArrowDown');
+  const modelOptions=page.getByRole('listbox').filter({has:page.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/})});
+  await expect(modelOptions.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/})).toBeEnabled();
+  await expect(modelOptions.getByRole('option',{name:/工业视觉检测母模型长名称版本乙/})).toBeEnabled();
+  await expect(page.getByRole('option',{name:/不可用母模型/})).toHaveCount(0);
+  await uxSample(page,'training-mother-model-options');
+  await page.keyboard.press('Escape');
+  if(process.env.MC_UI3A_EVIDENCE){
+   const mother=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
+   for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    await page.screenshot({path:`${process.env.MC_UI3A_EVIDENCE}/training-create-${width}x${height}.png`,animations:'disabled'});
+    await mother.press('ArrowDown');
+    const options=page.getByRole('listbox').filter({has:page.getByRole('option',{name:/yolo11n\.pt/i})});
+    await expect(options).toBeVisible();
+    await page.screenshot({path:`${process.env.MC_UI3A_EVIDENCE}/mother-model-open-${width}x${height}.png`,animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(options).toBeHidden();
+   }
+  }
+ }
+ if(fixedZip){
+  await page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+  await page.getByRole('option',{name:'按 ZIP 来源固定划分'}).click();
+  await page.getByText('zip-one · 4 张',{exact:true}).click();
+  await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();
+  await page.getByRole('button',{name:'预览固定划分'}).click();
+  await expect(page.getByRole('row',{name:/Train/})).toBeVisible();
+  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  await expect.poll(()=>posts).toBe(1);
+  return;
+ }
+ const picker=page.locator('.training-materials');
+ if(derived){
+  const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+  const confirm=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
+  const showTrain=()=>page.getByRole('button',{name:/选择训练素材/}).click();
+  const byFile=(name:string)=>picker.getByRole('row',{name:new RegExp('^选择 '+name)}).locator('.el-checkbox');
+  await showTrain();
+  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
+  await sourceSelect.click();
+  await page.getByRole('option',{name:'项目公共负样本池'}).click();
+  await expect(picker.locator('h2')).toHaveText('项目公共负样本池');
+  await byFile('background').click();
+  await expect(picker.locator('.scope-summary')).toContainText('项目公共负样本池 1 张');
+  await expect(picker.locator('.scope-summary')).toContainText('去重后 1 张');
+  await uxSample(page,'native-training-source-pool');
+  await sourceSelect.click();
+  await page.getByRole('option',{name:'普通素材'}).click();
+  await expect(picker.locator('h2')).toHaveText('训练素材');
+  await expect(picker.locator('.scope-summary')).toContainText('项目公共负样本池 1 张');
+  await uxSample(page,'native-training-source-combined');
+  await picker.getByRole('button',{name:'清除选择'}).click();
+  await expect(picker.locator('.scope-summary')).toContainText('去重后 0 张');
+  await freeze.click();
+  await expect(picker.locator('.frozen-range')).toContainText('已冻结 8 张');
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('train-5').click();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 7 张 · 已排除 1 张');
+  await uxSample(page,'native-train-excluded');
+  expect(deriveRequests).toHaveLength(0);
+  await confirm.click();
+  await expect(picker.getByRole('alert')).toBeVisible();
+  await page.reload();
+  await showTrain();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 7 张');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests).toHaveLength(2);
+  expect(deriveRequests[0].request_id).toBe(deriveRequests[1].request_id);
+  await showTrain();
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('train-5').click();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 8 张 · 已排除 0 张');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests[2].excluded_image_ids).toEqual([]);
+  expect(deriveRequests[2].request_id).not.toBe(deriveRequests[1].request_id);
+  // A newer seven-member edit must not be answered with the confirmed eight-member receipt.
+  await showTrain();
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('train-5').click();
+  await expect(picker.locator('.frozen-range')).toContainText('已选 7 张 · 已排除 1 张');
+  expiredParents.add('parent-train');
+  await page.reload();
+  await showTrain();
+  await expect(picker.locator('.frozen-range')).toContainText('原冻结范围已过期');
+  await expect(picker.locator('.frozen-range')).toContainText('已确认 8 张');
+  await expect(picker.locator('.frozen-range')).toContainText('尚未确认');
+  await expect(picker.getByRole('checkbox',{name:'选择 train-1.jpg',exact:true})).toBeDisabled();
+  await uxSample(page,'native-expired-parent-live-child');
+  await confirm.click();
+  await expect(picker.getByRole('alert')).toContainText('尚未确认的排除修改无法提交');
+  expect(deriveRequests).toHaveLength(3);
+  await picker.getByRole('button',{name:'改用已确认的 8 张',exact:true}).click();
+  await expect(picker.locator('.frozen-range')).toContainText('已确认 8 张，可继续使用');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests).toHaveLength(3);
+
+  await page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+  await page.getByRole('option',{name:/独立.*Test/}).click();
+  await page.getByRole('button',{name:/选择独立.*Test/}).click();
+  await freeze.click();
+  await expect(picker.locator('.frozen-range')).toContainText('已冻结 8 张');
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await byFile('test-5').click();
+  await uxSample(page,'native-independent-test-excluded');
+  await confirm.click();
+  await expect(picker).toBeHidden();
+  expect(deriveRequests.at(-1).role).toBe('test');
+  await page.getByText('smoke',{exact:true}).first().click();
+  await page.getByText('我确认审核本次训练范围内全部背景素材', {exact:false}).click();
+  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  await expect.poll(()=>posts).toBe(1);
+  return;
+ }
+ async function selectBackground(){
+  await page.getByRole('button',{name:/从公共池添加负样本/}).click();
+  await expect(picker).toContainText('background.jpg');
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await picker.getByRole('button',{name:'应用负样本选择'}).click();
+  await expect(picker).toBeHidden();
+ }
+ if(variant==='negative-first')await selectBackground();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ if(variant==='ordinary'){
+  const full=picker.getByRole('link',{name:'完整训练选材工作台'});
+  const target=new URL((await full.getAttribute('href'))!,page.url());
+  expect(Object.fromEntries(target.searchParams)).toMatchObject({project_id:'p',algorithm_id:'a',action:'train'});
+  if(process.env.MC_UI3B_EVIDENCE){
+   const status=picker.getByRole('combobox',{name:'标注状态'});
+   for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    await status.press('ArrowDown');
+    await expect(page.getByRole('option',{name:'正式确认零框'})).toBeVisible();
+    await page.screenshot({path:`${process.env.MC_UI3B_EVIDENCE}/training-picker-open-${width}x${height}.png`,animations:'disabled'});
+    await page.keyboard.press('Escape');
+   }
+  }
+ }
+ if(frozen){
+  const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+  await freeze.click();await expect(picker).toContainText('暂时无法冻结');await freeze.click();
+  await expect(picker).toContainText('已冻结 22015 张');expect(freezeIds).toHaveLength(2);expect(freezeIds[0]).toBe(freezeIds[1]);
+  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+  await expect(page.getByRole('button',{name:/选择训练素材.*22015/})).toBeVisible();
+  if(union){
+   // No synced version: the page stays on the public mother model and a
+   // historical PT is never rendered as a selectable base.
+   await expect(page.getByText(/历史 PT 甲/)).toHaveCount(0);
+   await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
+   await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
+   await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(1);
+   async function openPool(){
+    await page.getByRole('button',{name:/从公共池添加负样本/}).click();
+    await expect(picker).toContainText('background.jpg');
+    // The same draft-level history policy applies to pool negatives and is visible.
+    await expect(picker).toContainText('训练历史筛选：仅本算法未训练素材');
+    await expect(picker).toContainText('负样本与普通素材使用同一策略');
+    // Negative materials are Train-only and the entrance must offer both pools.
+    await expect(picker.getByText('负样本池素材仅用于 Train',{exact:false})).toBeVisible();
+    // The server total is shown as-is; the page never derives it from page length.
+    await expect(picker).toContainText('共 2 条');
+    const sourceSelect=()=>picker.locator('.el-select').filter({hasText:/负样本池/}).first();
+    const chooseSource=async(label:string)=>{const option=page.getByRole('option',{name:label,exact:true});await option.scrollIntoViewIfNeeded();await option.click();};
+    await sourceSelect().click();
+    await chooseSource('项目公共负样本池');
+    await expect.poll(()=>poolScopes).toContain('project');
+    await sourceSelect().click();
+    await chooseSource('当前算法负样本池');
+    await expect.poll(()=>poolScopes).toContain('algorithm');
+    await expect(picker).toContainText('background.jpg');
+   }
+   const apply=picker.getByRole('button',{name:'应用负样本选择'});
+   await openPool();
+   await picker.getByRole('row').filter({hasText:'background.jpg'}).filter({hasNotText:'other-background.jpg'}).locator('label.el-checkbox').click();
+   // The explicit selection can be reviewed by name before applying it.
+   await picker.getByRole('button',{name:/查看已选 1/}).click();
+   const selectedDialog=page.getByRole('dialog',{name:'已选素材'});
+   await expect(selectedDialog).toBeVisible();
+   await expect(selectedDialog).toContainText('background.jpg');
+   await expect(selectedDialog).toContainText('当前算法负样本池');
+   await selectedDialog.getByRole('button',{name:'关闭',exact:true}).click();
+   await expect(selectedDialog).toBeHidden();
+   await page.setViewportSize({width:1440,height:900});
+   await page.screenshot({path:'../test-results/vue-catalog/training-picker-selected-review-1440x900.png',fullPage:true,animations:'disabled'});
+   await apply.click();
+   await expect.poll(()=>unionIds.length).toBe(1);
+   await page.reload();
+   await openPool();
+   await picker.getByRole('row').filter({hasText:'background.jpg'}).filter({hasNotText:'other-background.jpg'}).locator('label.el-checkbox').click();
+   await apply.click();
+   await expect(picker).toBeHidden();
+   await expect(page.getByText(/合并后 22016 张/)).toBeVisible();
+   expect(unionIds[1]).toBe(unionIds[0]);
+   expect(unions.size).toBe(1);
+   await openPool();
+   await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+   await apply.click();
+   await expect(picker).toBeHidden();
+   await expect(page.getByText(/合并后 22017 张/)).toBeVisible();
+   expect(unionIds[2]).not.toBe(unionIds[1]);
+   expect(unions.size).toBe(2);
+   expect(posts).toBe(0);
+   return;
+  }
+  await page.reload();await page.getByRole('button',{name:/选择训练素材.*22015/}).click();
+  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+  await expect.poll(()=>summaries).toBe(2);
+  await page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'}).click();
+ }else{
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();await picker.getByRole('button',{name:'下一页',exact:true}).click();await expect(picker).toContainText('two.jpg');await picker.getByRole('button',{name:'选择本页',exact:true}).click();await expect(picker).toContainText('已选 2 张');await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click(); }
+ if(mixed){
+  if(variant==='mixed')await selectBackground();
+  await expect(page.getByText(/合并后 3 张/)).toBeVisible();
+  await expect(page.getByRole('button',{name:/正样本组 2 张/})).toBeVisible();
+ }
+ await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();expect(posts).toBe(0);await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();await expect.poll(()=>posts).toBe(1);await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
+});
+
+
+test('native training: a saved draft cannot keep an invalid base under NO_HISTORY',async({page})=>{
+ const latest={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const asset={id:'a',name:'旧算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
+    latest_version:null,latest_trainable_version:null,effective_base_version:null,
+    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'本地CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_epochs:150,default_imgsz:640,default_batch:1}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/revision'))return route.fulfill({json:latest});
+  return route.fulfill({json:{...latest,items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ // A stale draft from an older session still names v4, which no longer exists.
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
+   'native-training:'+JSON.stringify(['tester','p','a']),
+   JSON.stringify({draft:{algorithmId:'a',baseVersionId:'v4',materialIds:[],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+ ]);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ // The authoritative NO_HISTORY answer wins: the stale v4 must not survive.
+ await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
+ const summary=page.getByRole('complementary',{name:'训练摘要'});
+ await expect(summary).toContainText('尚未选择');
+ await expect(summary).not.toContainText('v4');
+ const mother=page.locator('.el-form-item').filter({hasText:'母模型'}).getByRole('combobox');
+ await mother.press('ArrowDown');
+ await page.getByRole('option',{name:/yolo11n\.pt/i}).click();
+ await expect(summary).toContainText('yolo11n.pt');
+ await expect(page.locator('.el-alert--warning')).toHaveCount(0);
+});
+
+test('native multi-source freeze combines ordinary and both pools compactly',async({page})=>{
+ const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const counts=new Map<string,number>([['ref-ordinary',4],['ref-project',3],['ref-algorithm',2]]);
+ const freezeBodies:any[]=[];
+ let unionBody:any=null,summaryBody:any=null;
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const r=route.request(),path=new URL(r.url()).pathname,data=r.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[{id:'c1',name:'背景',enabled:true}]}});
+  if(path.endsWith('/selection-reference')){
+   freezeBodies.push(data);
+   const scope=data?.negative_pool_scope||'ordinary',ref='ref-'+scope;
+   return route.fulfill({json:{selection_ref:ref,count:counts.get(ref),role:data?.role||'train'}});
+  }
+  if(path.endsWith('/selection-derive')){
+   const count=(counts.get(data.parent_ref)||0)-data.excluded_image_ids.length;
+   return route.fulfill({json:{selection_ref:'child-'+data.request_id,parent_ref:data.parent_ref,role:data.role,count}});
+  }
+  if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:data.image_ids}});
+  if(path.endsWith('/selection-union')){
+   unionBody=data;
+   const requested=[...counts.values()].reduce((total,value)=>total+value,0);
+   return route.fulfill({json:{selection_ref:'multi-combined',count:7,sources:data.source_refs,requested_count:requested,deduplicated_count:requested-7}});
+  }
+  if(path.endsWith('/selection-summary')){
+   summaryBody=data;
+   const count=(data.train_selection_ref||data.test_selection_ref)?7:(data.image_ids?.length||0);
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:!!(data.train_selection_ref||data.test_selection_ref),positive_label_codes:['smoke']}});
+  }
+  if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  if(path.endsWith('/page')||path.endsWith('/role-page')){
+   const ids=data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
+  }
+  throw new Error('Unexpected API '+path);
+ });
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
+  'native-training:'+JSON.stringify(['tester','p','a']),
+  JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+ ]);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'选择训练素材'}).click();
+ let picker=page.locator('.training-materials');
+ await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
+ await sourceSelect.click();
+ await page.getByRole('option',{name:'项目公共负样本池'}).click();
+ await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+ await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
+ await sourceSelect.click();
+ await page.getByRole('option',{name:'当前算法负样本池'}).click();
+ await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+ await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
+ await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
+ await uxSample(page,'native-multi-source-sources');
+ await page.reload();
+ await page.getByRole('button',{name:'选择训练素材'}).click();
+ picker=page.locator('.training-materials');
+ await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
+ await picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})}).click();
+ await page.getByRole('option',{name:'普通素材'}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ await uxSample(page,'native-multi-source-restored');
+ await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect.poll(()=>page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw).draft?.trainSelectionRef:''},'native-training:'+JSON.stringify(['tester','p','a']))).toBe('multi-combined');
+ expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['algorithm','ordinary','project']);
+ expect(unionBody.train_image_ids).toBeUndefined();
+ expect(JSON.stringify(unionBody).length).toBeLessThan(4000);
+ expect(summaryBody.train_selection_ref).toBe('multi-combined');
+ expect(freezeBodies.map(body=>body.negative_pool_scope||'ordinary').sort()).toEqual(['algorithm','ordinary','project']);
+});
+
+test('native frozen range accepts a bounded pool supplement and recovers a lost union receipt',async({page})=>{
+ const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ let unionBody:any=null,firstUnionId='',unionCalls=0,derivedRef='';
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const r=route.request(),path=new URL(r.url()).pathname,data=r.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'补选算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'补选算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[{id:'c1',name:'背景',enabled:true}]}});
+  if(path.endsWith('/selection-reference'))return route.fulfill({json:{selection_ref:'ref-ordinary',count:4,role:'train'}});
+  if(path.endsWith('/selection-derive')){
+   derivedRef='child-'+data.request_id;
+   return route.fulfill({json:{selection_ref:derivedRef,parent_ref:data.parent_ref,role:data.role,count:3}});
+  }
+  if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:data.image_ids}});
+  if(path.endsWith('/selection-union')){
+   unionCalls++;
+   if(unionCalls===1){firstUnionId=data.request_id;return route.abort('connectionreset');}
+   unionBody=data;
+   return route.fulfill({json:{selection_ref:'multi-combined',count:4,sources:data.source_refs,requested_count:4,deduplicated_count:0}});
+  }
+  if(path.endsWith('/selection-summary')){
+   const count=(data.train_selection_ref||data.test_selection_ref)?4:(data.image_ids?.length||0);
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:!!(data.train_selection_ref||data.test_selection_ref),positive_label_codes:['smoke']}});
+  }
+  if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  if(path.endsWith('/page')||path.endsWith('/role-page')){
+   const pool=data?.negative_pool_only;
+   const ids=pool?['bg1','bg2']:['m1','m2','m3','m4'];
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:pool?'confirmed_empty':'annotated',sample_role:pool?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
+  }
+  throw new Error('Unexpected API '+path);
+ });
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
+  'native-training:'+JSON.stringify(['tester','p','a']),
+  JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+ ]);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'选择训练素材'}).click();
+ let picker=page.locator('.training-materials');
+ await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ // Exclude one frozen member, then supplement a project-pool row by hand.
+ const firstRow=picker.locator('.el-table__body-wrapper .el-checkbox').first();
+ await expect(firstRow).toBeEnabled();
+ await firstRow.click();
+ await expect(picker.locator('.frozen-range')).toContainText('已排除 1 张');
+ const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
+ await sourceSelect.click();
+ await page.getByRole('option',{name:'项目公共负样本池'}).click();
+ await expect(picker.locator('.el-table__body-wrapper .el-checkbox').first()).toBeEnabled();
+ await picker.locator('.el-table__body-wrapper .el-checkbox').first().click();
+ await expect(picker.locator('.scope-summary')).toContainText('另选 1 张待合并');
+ await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await expect(picker.getByRole('alert')).toBeVisible();
+ expect(unionCalls).toBe(1);
+ await page.reload();
+ await page.getByRole('button',{name:'选择训练素材'}).click();
+ picker=page.locator('.training-materials');
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张');
+ await expect(picker.locator('.scope-summary')).toContainText('另选 1 张待合并');
+ await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ expect(unionCalls).toBe(2);
+ expect(unionBody.request_id).toBe(firstUnionId);
+ expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['ordinary','project']);
+ expect(unionBody.source_refs.find((row:any)=>row.kind==='ordinary').selection_ref).toBe(derivedRef);
+ expect(unionBody.source_refs.find((row:any)=>row.kind==='project').image_ids).toEqual(['bg1']);
+ await page.getByRole('button',{name:'选择训练素材'}).click();
+ picker=page.locator('.training-materials');
+ await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ expect(unionCalls).toBe(2);
+});
+
+
+test('native training: external histories inherit one read-only base',async({page})=>{
+ const asset={id:'a',name:'新畅联外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[
+  {id:'v1',version_name:'历史版本甲',version_no:'1',pretrained_sha256:'a'.repeat(64),label_schema:[{code:'fire'},{code:'smoke'}]},
+  {id:'v2',version_name:'历史版本乙',version_no:'2',pretrained_sha256:'b'.repeat(64),label_schema:[{code:'fire'},{code:'smoke'}]},
+  {id:'v3',version_name:'最新正式版本丙',version_no:'3',pretrained_sha256:'c'.repeat(64),pretrained_model_path:'/srv/external/best-c.pt',pretrained_framework:'ultralytics',pretrained_source_weight_id:'weight-c',label_schema:[{code:'fire'},{code:'smoke'}]},
+ ]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',external:true,
+   latest_version:{version_id:'v3',version_name:'最新正式版本丙'},latest_trainable_version:{version_id:'v3'},effective_base_version:{version_id:'v3',version_name:'最新正式版本丙'},
+   blocked_reason:'',latest_block_detail:'',unorderable_version_ids:[],version_count:3,
+   creation_base:{allowed:true,version_id:'v3',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[
+   {version_id:'v1',version_name:'历史版本甲',ready:true,security_status:'VERIFIED',class_count:2},
+   {version_id:'v2',version_name:'历史版本乙',ready:true,security_status:'VERIFIED',class_count:2},
+   {version_id:'v3',version_name:'最新正式版本丙',ready:true,security_status:'VERIFIED',class_count:2,sha256:'c'.repeat(64),source_weight_id:'weight-c',task:'detect'},
+  ]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const card=page.locator('.base-card[aria-label="自动继承训练基座"]');
+ await expect(card).toBeVisible();
+ await expect(card).toContainText('自动继承，无需选择模型文件');
+ await expect(card).toContainText('最新正式版本丙');
+ await expect(card).toContainText('best-c.pt');
+ await expect(card).toContainText('新畅联');
+ await expect(card).toContainText('2 类');
+ await expect(page.locator('.el-form-item').filter({hasText:'训练基座'})).toHaveCount(0);
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ await expect(page.getByText(/历史版本甲|历史版本乙/)).toHaveCount(0);
+ await card.getByText('技术详情',{exact:true}).click();
+ await expect(card).toContainText('weight-c');
+ await expect(card).toContainText('c'.repeat(64));
+ await expect(card.getByRole('link',{name:'在算法库查看该版本'})).toHaveAttribute('href',/version=v3/);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-inherited-1440x900.png',animations:'disabled'});
+});
+
+test('native training: an unreadable base blocks instead of offering a mother model',async({page})=>{
+ const asset={id:'a',name:'外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[{id:'v3',version_name:'最新版'}]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({status:503,json:{detail:'base resolution unavailable'}});
+  if(path.endsWith('/training_options')||path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[{value:'yolo11n.pt',name:'公共母模型',trainable:true,public_mother_eligible:true,source:'upload',model_status:'FOUND'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const block=page.locator('.base-block');
+ await expect(block).toBeVisible();
+ await expect(block).toContainText('无法读取正式训练基座');
+ await expect(block).toContainText('TRAINING_BASE_READ_FAILED');
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-blocked-1440x900.png',animations:'disabled'});
+});
+
+test('native training: external algorithm without versions uses the same public mother selector',async({page})=>{
+ const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
+ await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[asset],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',external:true,
+   latest_version:null,latest_trainable_version:null,effective_base_version:null,
+   blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,
+   creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[{value:'asset:pt_public',name:'公共母模型',trainable:true,public_mother_eligible:true,source:'upload',model_status:'FOUND'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const mother=page.locator('.el-form-item').filter({hasText:'母模型'});
+ await expect(mother).toBeVisible();
+ await expect(mother.locator('.el-select')).toBeVisible();
+ await expect(mother).toContainText('仅展示取得公共使用资格的母模型');
+ await expect(page.locator('.base-card[aria-label="该算法专属 PT"]')).toHaveCount(0);
+ await expect(page.getByText('只能使用本算法专属 PT')).toHaveCount(0);
+ await expect(page.getByText('不会使用公共母模型池')).toHaveCount(0);
+ await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/training-base-external-first-1440x900.png',animations:'disabled'});
+});

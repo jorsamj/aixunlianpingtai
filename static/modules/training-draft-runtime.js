@@ -34,7 +34,34 @@ export function installTrainingDraftRuntime({
 
   function baseFor(s, algorithmId = s.trainingDraft?.algorithmId) {
     const id = String(algorithmId || '').trim();
+    const formal = s.trainingBaseResolution;
+    if (formal && String(formal.algorithmId || '') === id) {
+      if (formal.loading) {
+        return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: '正在读取正式训练基座'};
+      }
+      if (formal.error) {
+        return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: String(formal.error)};
+      }
+      const creation = formal.creation_base || {};
+      if (creation.allowed === true) {
+        const versionId = String(creation.version_id || '').trim();
+        return {hasAny: true, hasPrevious: Boolean(versionId), blocked: false, versionId};
+      }
+      return {
+        hasAny: true, hasPrevious: false, blocked: true, versionId: '',
+        error: String(creation.message || creation.code || formal.blocked_reason || '正式训练基座不可用'),
+      };
+    }
     const algorithm = (s.algorithms || []).find(item => String(item?.id || '') === id) || null;
+    const observed = s.iteration414?.[id];
+    if (observed?.base_model_kind === 'pretrained_checkpoint' && observed.version_id) {
+      return {hasAny: true, hasPrevious: true, blocked: false, versionId: String(observed.version_id)};
+    }
+    if (observed?.error && algorithm?.versions?.some(
+      row => ['EXTERNAL_IMPORT', 'EXTERNAL'].includes(String(row.source_type || '').toUpperCase()),
+    )) {
+      return {hasAny: true, hasPrevious: false, blocked: true, versionId: '', error: observed.error};
+    }
     return algorithm ? trainingBaseVersionFromAlgorithm(algorithm) : {
       hasAny: false, hasPrevious: false, blocked: false, versionId: '',
     };
@@ -154,7 +181,10 @@ export function installTrainingDraftRuntime({
     const target = event?.target;
     if (!target?.closest) return false;
     if (target.closest('.training-label-contract')) return false;
-    return Boolean(target.closest('.train429-create') || target.closest('.train-v3-picker'));
+    // The picker owns provisional edits. Confirmation and policy changes write
+    // through TrainingDraftRuntime.update, without a generic DOM-event resync.
+    if (target.closest('.train-v3-picker')) return false;
+    return Boolean(target.closest('.train429-create'));
   }
 
   function ownedDirectControl(event) {

@@ -14,7 +14,17 @@ export function installConversionCatalogRuntime({api,getState,window:win=globalT
     const promise=api(url,{signal:life.signal}).finally(()=>{if(inflight.get(url)===promise)inflight.delete(url)});
     inflight.set(url,promise);return promise;
   }
-  function operations(entity,row){return `<div class="catalog-actions">${['view','edit','delete',row.enabled?'disable':'enable',...(entity==='chips'?['detect']:[])].map(action=>`<button class="btn mini ${action==='delete'?'danger':''}" data-catalog-action="${action}" data-entity="${entity}" data-id="${esc(row.id)}">${({view:'查看',edit:'编辑',delete:'删除',disable:'停用',enable:'启用',detect:'检测转换能力'})[action]}</button>`).join('')}</div>`}
+  function operations(entity,row){
+    const labels={view:'查看',edit:'编辑',delete:'删除',disable:'停用',enable:'启用',detect:'检测能力'};
+    const all=['view','edit','delete',row.enabled?'disable':'enable',...(entity==='chips'?['detect']:[])];
+    const primary=entity==='chips'?'detect':'view';
+    const actionButton=action=>`<button type="button" class="btn mini ${action==='delete'?'danger':''}" data-catalog-action="${action}" data-entity="${entity}" data-id="${esc(row.id)}">${labels[action]}</button>`;
+    const others=all.filter(action=>action!==primary);
+    return `<div class="catalog-actions">${actionButton(primary)}
+      <details class="catalog-more"><summary aria-label="更多操作">更多</summary>
+        <div class="catalog-more-menu">${others.map(actionButton).join('')}</div>
+      </details></div>`;
+  }
   function paint(entity,result){
     const body=slot(entity);if(!body)return;
     body.innerHTML=result.items.map(r=>`<tr data-catalog-${entity==='vendors'?'vendor':'chip'}="${esc(r.id)}" class="${entity==='vendors'&&selected===r.id?'selected':''}"><td>${entity==='vendors'?`<button class="catalog-name" data-catalog-action="select" data-id="${esc(r.id)}">${esc(r.name)}</button>`:`<strong>${esc(r.name)}</strong>`}</td>${entity==='vendors'?`<td>${esc(r.template_name)}</td><td>${r.chip_count} / ${r.enabled_chip_count}</td><td>${r.implemented?'已适配':'暂未适配'}</td>`:`<td>${esc(r.sdk_code||'待适配')}</td><td>${esc((r.capability?.allowed_precisions||[]).map(p=>p.toUpperCase()).join(' / ')||'待检测')}</td><td>${esc((r.capability?.resources||[]).map(f=>`${f.resource_name} · ${f.sdk_version||'版本未知'} · ${f.ready?'可用':'不可用'}`).join('；')||'无匹配资源')}</td>`}<td>${r.enabled?'已启用':'已停用'}</td><td>${operations(entity,r)}</td></tr>`).join('')||'<tr><td colspan="6"><div class="empty">暂无匹配记录</div></td></tr>';
@@ -38,7 +48,7 @@ export function installConversionCatalogRuntime({api,getState,window:win=globalT
       }
       paint(entity,result);
       const addChip=root.querySelector('[data-catalog-action="new"][data-entity="chips"]');if(addChip)addChip.disabled=!selected;
-      if(selectFirst)await load('chips');
+      if(selectFirst && selected)await load('chips');
     }catch(error){if(live(stamp)&&ticket===tickets[entity]&&error.name!=='AbortError')status(`读取失败：${error.message}，可点击刷新重试。`,true)}
   }
   function releaseDialog(){dialogAbort?.abort();dialogAbort=null;form=null}
@@ -130,12 +140,16 @@ export function installConversionCatalogRuntime({api,getState,window:win=globalT
       if(!live(stamp))return;win.invalidateVersionConversionResources428?.();await load('chips');
       if(!live(stamp))return;
       const row=rows.chips.find(r=>r.id===id);if(row&&!doc.querySelector('[data-catalog-dialog]'))show('芯片转换能力',detailHtml({...row,capability:result.capability})+'<button class="btn" data-catalog-action="cancel">关闭</button>');
-    }catch(error){if(live(stamp))status(error.message,true)}finally{if(button.isConnected){button.disabled=false;button.textContent='检测转换能力'}}
+    }catch(error){if(live(stamp))status(error.message,true)}finally{if(button.isConnected){button.disabled=false;button.textContent='检测能力'}}
   }
   async function onClick(event){
     const button=event.target.closest('[data-catalog-action]');if(!button||button.disabled)return;
+    const menu=button.closest?.('.catalog-more');
+    if(menu)menu.open=false;
     const {catalogAction:action,entity,id}=button.dataset;
     if(action==='select'){opening=null;selected=id;slot('vendor-title').textContent=rows.vendors.find(v=>v.id===id)?.name||'';root.querySelectorAll('[data-catalog-vendor]').forEach(row=>row.classList.toggle('selected',row.dataset.catalogVendor===id));queries.chips={page:1};return load('chips')}
+    if(action==='preview')return win.setPage('厂商芯片只读预览');
+    if(action==='manage')return win.setPage('厂商芯片正式管理');
     if(action==='refresh'){status('');return load('vendors',{selectFirst:true})}
     if(action==='page'){queries[entity].page=Number(button.dataset.page);return load(entity)}
     if(action==='new')return open(entity,'','edit');
@@ -146,8 +160,17 @@ export function installConversionCatalogRuntime({api,getState,window:win=globalT
   function leave(){epoch++;opening=null;life?.abort();if(doc.querySelector('[data-catalog-dialog]'))close();else releaseDialog();root=null;inflight.clear()}
   function mount(host){
     leave();root=host;project=getState().project?.id;life=new AbortController();selected='';queries.vendors={page:1};queries.chips={page:1};
-    host.innerHTML=`<div class="panel-head"><div><div class="panel-title">厂商与芯片管理</div><div class="subline">本地转换字典</div></div><button class="btn" data-catalog-action="refresh">刷新字典</button></div><div class="panel-body"><p data-slot="notice" role="status"></p>${['vendors','chips'].map(entity=>`<section class="catalog-section"><div class="catalog-section-head"><h3>${entity==='vendors'?'厂商列表':'<span data-slot="vendor-title">请选择厂商</span> · 芯片型号'}</h3><button class="btn primary" data-catalog-action="new" data-entity="${entity}" ${entity==='chips'&&!selected?'disabled':''}>+ 新增${entity==='vendors'?'厂商':'芯片'}</button></div><form data-filter="${entity}" class="catalog-filters"><input class="input" type="search" name="${entity}-query" placeholder="搜索${entity==='vendors'?'厂商名称':'芯片型号'}" aria-label="搜索${entity==='vendors'?'厂商':'芯片'}">${entity==='vendors'?'<select class="select" name="vendors-template_id" aria-label="SDK 模板筛选"><option value="">全部 SDK 模板</option></select>':''}<select class="select" name="${entity}-enabled" aria-label="${entity}启停筛选"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select><select class="select" name="${entity}-sort" aria-label="${entity}排序"><option value="name">名称升序</option><option value="name_desc">名称降序</option><option value="id">稳定 ID</option></select><button class="btn" type="submit">查询</button></form><div class="catalog-table-wrap"><table class="catalog-table"><thead><tr>${(entity==='vendors'?['厂商名称','SDK 模板','芯片 / 已启用','转换适配','状态','操作']:['芯片型号','SDK 目标','支持精度','资源 / SDK 版本','状态','操作']).map(title=>`<th>${title}</th>`).join('')}</tr></thead><tbody data-slot="${entity}"><tr><td colspan="6">加载中…</td></tr></tbody></table></div><div class="catalog-pager" data-slot="${entity}-pager"></div></section>`).join('')}</div>`;
+    host.innerHTML=`<div class="panel-head"><div><div class="panel-title">厂商与芯片管理</div><div class="subline">按厂商管理芯片型号与转换能力</div></div><button class="btn" data-catalog-action="refresh">刷新字典</button></div><div class="panel-body"><p data-slot="notice" role="status"></p>${['vendors','chips'].map(entity=>`<section class="catalog-section"><div class="catalog-section-head"><h3>${entity==='vendors'?'厂商列表':'<span data-slot="vendor-title">请选择厂商</span> · 芯片型号'}</h3><button class="btn primary" data-catalog-action="new" data-entity="${entity}" ${entity==='chips'&&!selected?'disabled':''}>+ 新增${entity==='vendors'?'厂商':'芯片'}</button></div><form data-filter="${entity}" class="catalog-filters"><input class="input" type="search" name="${entity}-query" placeholder="搜索${entity==='vendors'?'厂商名称':'芯片型号'}" aria-label="搜索${entity==='vendors'?'厂商':'芯片'}">${entity==='vendors'?'<select class="select" name="vendors-template_id" aria-label="SDK 模板筛选"><option value="">全部 SDK 模板</option></select>':''}<select class="select" name="${entity}-enabled" aria-label="${entity}启停筛选"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select><select class="select" name="${entity}-sort" aria-label="${entity}排序"><option value="name">名称升序</option><option value="name_desc">名称降序</option><option value="id">稳定 ID</option></select><button class="btn" type="submit">查询</button></form><div class="catalog-table-wrap"><table class="catalog-table"><thead><tr>${(entity==='vendors'?['厂商名称','SDK 模板','芯片 / 已启用','转换适配','状态','操作']:['芯片型号','SDK 目标','支持精度','资源 / SDK 版本','状态','操作']).map(title=>`<th>${title}</th>`).join('')}</tr></thead><tbody data-slot="${entity}"><tr><td colspan="6">加载中…</td></tr></tbody></table></div><div class="catalog-pager" data-slot="${entity}-pager"></div></section>`).join('')}</div>`;
     host.addEventListener('click',onClick,{signal:life.signal});
+    if(new URLSearchParams(win.location?.search || '').get('vue_catalog_preview')==='1'){
+      const preview=doc.createElement('button');preview.className='btn';preview.type='button';preview.textContent='只读预览';preview.dataset.catalogAction='preview';host.querySelector('.panel-head').append(preview);
+    }
+    if(new URLSearchParams(win.location?.search || '').get('vue_catalog_manage')==='1'){
+      const manage=doc.createElement('button');manage.className='btn';manage.type='button';manage.textContent='Vue 正式管理';manage.dataset.catalogAction='manage';host.querySelector('.panel-head').append(manage);
+    }
+    host.addEventListener('click',event=>{
+      if(!event.target.closest('.catalog-more'))host.querySelectorAll('.catalog-more[open]').forEach(menu=>{menu.open=false});
+    },{signal:life.signal});
     host.addEventListener('submit',event=>{const filter=event.target.closest('[data-filter]');if(!filter)return;event.preventDefault();const entity=filter.dataset.filter;queries[entity]={page:1};for(const [key,value]of new FormData(filter))queries[entity][key.slice(entity.length+1)]=value;void load(entity)},{signal:life.signal});
     return load('vendors',{selectFirst:true});
   }

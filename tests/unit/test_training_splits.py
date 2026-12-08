@@ -23,6 +23,56 @@ def image(image_id, dataset, content_hash, group, source="upload"):
     }
 
 
+def test_negative_pool_members_are_pinned_to_train_and_never_evaluated():
+    """Pool negatives join Train only, even though they carry no per-image boxes."""
+    rows = [image(f'ordinary-{i}', 'source', f'ordinary-sha-{i}', f'ordinary-group-{i}')
+            for i in range(8)]
+    pool_ids = []
+    for i in range(2):
+        row = image(f'pool-{i}', 'source', f'pool-sha-{i}', f'pool-group-{i}')
+        # A pool member may have no formal annotation at all: its qualification is
+        # the pool membership decided by the business, not a per-image box.
+        row.update(annotation_state='pending_review', annotated=False, boxes=[])
+        rows.append(row)
+        pool_ids.append(row['id'])
+    request = SplitRequest(
+        SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, tuple(row['id'] for row in rows),
+        experiment_percent=20, validation_percent=20, train_only_image_ids=tuple(pool_ids),
+    )
+    manifest = build_split_manifest(rows, request, seed=7, split_strategy='multilabel_grouped_v2',
+                                    required_train_labels=('fire',))
+    train, validation, test = (set(manifest.ids[role]) for role in ('train', 'validation', 'test'))
+    assert set(pool_ids) <= train
+    assert not set(pool_ids) & (validation | test)
+    # The random plan applies to the ordinary remainder only.
+    assert validation | test <= {row['id'] for row in rows[:8]}
+    assert manifest.counts['total'] == 10
+    assert manifest.requested['train_only_image_ids'] == list(pool_ids)
+    # Deterministic: the same request and seed produce the same members.
+    assert build_split_manifest(
+        rows, request, seed=7, split_strategy='multilabel_grouped_v2',
+        required_train_labels=('fire',)).ids == manifest.ids
+
+
+def test_a_negative_pool_member_cannot_be_validation_or_test():
+    with pytest.raises(ValueError, match='训练素材集合'):
+        SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, ('a',), experiment_percent=20,
+                     train_only_image_ids=('missing',))
+    with pytest.raises(ValueError, match='固定 ZIP'):
+        SplitRequest(SplitMode.FIXED_ZIP_TRAIN_VAL_TEST, ('a',), validation_image_ids=('b',),
+                     test_image_ids=('c',), train_only_image_ids=('a',))
+
+
+def test_an_unannotated_row_is_refused_unless_declared_a_pool_member():
+    rows = [image('a', 'source', 'sha-a', 'group-a'), image('b', 'source', 'sha-b', 'group-b')]
+    rows.append({**image('c', 'source', 'sha-c', 'group-c'),
+                 'annotation_state': 'pending_review', 'annotated': False, 'boxes': []})
+    request = SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL, ('a', 'b', 'c'),
+                           experiment_percent=20, validation_percent=20)
+    with pytest.raises(ValueError, match='有效正式标注'):
+        build_split_manifest(rows, request, seed=7)
+
+
 def test_parent_exposed_component_cannot_enter_random_test():
     rows = [image(str(index), 'source', f'h{index}', f'g{index}') for index in range(20)]
     rows[1]['group_id'] = rows[0]['group_id']
@@ -456,3 +506,100 @@ def test_random_split_refuses_validation_plus_test_consuming_all_training_data()
             experiment_percent=80,
             validation_percent=20,
         )
+
+def test_a_source_group_containing_a_pool_member_stays_in_train():
+    """A sibling ordinary image must not leak into Val/Test with its pool negative."""
+    rows = [image(f'ordinary-{i}', 'source', f'ordinary-sha-{i}', f'ordinary-group-{i}')
+            for i in range(6)]
+    # Two ordinary siblings and one pool negative share one source component.
+    for i in range(2):
+        rows.append(image(f'sibling-{i}', 'source', f'sibling-sha-{i}', 'shared-group'))
+    pool = image('pool-shared', 'source', 'pool-sha', 'shared-group')
+    pool.update(annotation_state='confirmed_empty', boxes=[])
+    rows.append(pool)
+    request = SplitRequest(SplitMode.RANDOM_TEST_FROM_TRAINING_POOL,
+                           tuple(row['id'] for row in rows), experiment_percent=20,
+                           validation_percent=20, train_only_image_ids=('pool-shared',))
+    manifest = build_split_manifest(rows, request, seed=7, split_strategy='multilabel_grouped_v2',
+                                    required_train_labels=('fire',))
+    train, validation, test = (set(manifest.ids[role]) for role in ('train', 'validation', 'test'))
+    assert {'pool-shared', 'sibling-0', 'sibling-1'} <= train
+    assert not {'sibling-0', 'sibling-1'} & (validation | test)
+
+
+def test_fixed_zip_train_may_contain_a_formal_pool_negative():
+    rows = [image('pos-0', 'source', 'sha-pos-0', 'g-pos-0'),
+            image('pos-1', 'source', 'sha-pos-1', 'g-pos-1'),
+            image('pos-2', 'source', 'sha-pos-2', 'g-pos-2')]
+    negative = image('pool-0', 'source', 'sha-pool-0', 'g-pool-0')
+    negative.update(annotation_state='pending_review', annotated=False, boxes=[])
+    rows.append(negative)
+    request = SplitRequest(SplitMode.FIXED_ZIP_TRAIN_VAL_TEST,
+                           ('pos-0', 'pool-0'), validation_image_ids=('pos-1',),
+                           test_image_ids=('pos-2',), validation_percent=None,
+                           train_only_image_ids=('pool-0',))
+    manifest = build_split_manifest(rows, request, seed=7)
+    assert 'pool-0' in manifest.ids['train']
+    assert 'pool-0' not in manifest.ids['validation'] + manifest.ids['test']
+    # A pool member placed in Val/Test is refused by the creation gate, which owns
+    # the independent membership query; the fixed manifest itself never moves it.
+    # The fixed Train already carried the negative, so it must appear exactly once.
+    assert manifest.ids['train'] == ('pool-0', 'pos-0')
+    for role_ids in manifest.ids.values():
+        assert len(role_ids) == len(set(role_ids))
+    assert manifest.counts == {'train': 2, 'validation': 1, 'test': 1, 'total': 4}
+
+
+def test_grouped_holdout_recovery_keeps_a_train_only_component_in_train():
+    """The real recovery fallback must honour permanent Train residents."""
+    from platform_core.training_splits import (
+        _component_keys, _recover_feasible_grouped_holdouts,
+    )
+
+    rows = [image(f'pos-{index}', 'source', f'sha-{index}', f'g-{index}')
+            for index in range(4)]
+    # The pool negative shares a source component with one ordinary sibling.
+    sibling = image('sibling', 'source', 'sha-sibling', 'g-pool')
+    pool = image('pool', 'source', 'sha-pool', 'g-pool')
+    pool.update(annotation_state='confirmed_empty', annotated=False, boxes=[])
+    rows.extend([sibling, pool])
+    keys = _component_keys(rows)
+    train_only = {keys['pool']}
+
+    train, validation, test = _recover_feasible_grouped_holdouts(
+        rows, keys, test_percent=25, validation_percent=25, seed=3,
+        forbidden_test_components=set(), train_only_components=train_only,
+    )
+    train_ids = {row['id'] for row in train}
+    holdout_ids = {row['id'] for row in (*validation, *test)}
+    assert {'pool', 'sibling'} <= train_ids
+    assert not {'pool', 'sibling'} & holdout_ids
+    # Percentages are computed on the ordinary scope (4 rows), not on the pinned one.
+    assert len(validation) == 1 and len(test) == 1
+
+
+def test_deduplicated_pool_content_keeps_train_only_on_the_surviving_identity():
+    """A dropped duplicate must never launder the Train-only pool constraint."""
+    rows = [image(f'ordinary-{index}', 'source', f'ordinary-sha-{index}',
+                  f'ordinary-group-{index}') for index in range(6)]
+    shared_sha = 'shared-content-sha'
+    ordinary_dup = image('ordinary-dup', 'source', shared_sha, 'dup-group')
+    pool_dup = image('pool-dup', 'source', shared_sha, 'dup-group')
+    # De-duplication only merges rows whose original GT is identical. The survivor
+    # is the ordinary id (it is requested first) and it inherits the pool member's
+    # Train-only constraint, so the shared content can never reach Val/Test.
+    rows.extend([ordinary_dup, pool_dup])
+    request = SplitRequest(
+        SplitMode.RANDOM_TEST_FROM_TRAINING_POOL,
+        tuple(row['id'] for row in rows), experiment_percent=20,
+        validation_percent=20, train_only_image_ids=('pool-dup',))
+    for seed in range(10):
+        manifest = build_split_manifest(
+            rows, request, seed=seed, split_strategy='multilabel_grouped_v2',
+            required_train_labels=('fire',))
+        assert 'pool-dup' not in manifest.ids['validation'] + manifest.ids['test']
+        assert 'pool-dup' not in manifest.ids['train']
+        assert 'ordinary-dup' in manifest.ids['train'], manifest.ids
+        assert manifest.counts['total'] == 7
+        for role_ids in manifest.ids.values():
+            assert len(role_ids) == len(set(role_ids))

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {buildTrainingMaterialQuery, renderTrainingMaterialPreview, trainingMaterialSelectable, trainingMaterialSelectionPatch} from '../../static/modules/training-material-picker-runtime.js';
+import {buildTrainingMaterialQuery, renderTrainingMaterialPreview, trainingMaterialSelectable, trainingMaterialSelectionPatch, initialTrainingMaterialIds} from '../../static/modules/training-material-picker-runtime.js';
 
 const source = fs.readFileSync(new URL('../../static/modules/training-material-picker-runtime.js', import.meta.url), 'utf8');
 const main = fs.readFileSync(new URL('../../static/main.mjs', import.meta.url), 'utf8');
@@ -38,6 +38,18 @@ test('training material picker query is cursor paged and server filtered', () =>
   assert.deepEqual(query.getAll('label'), ['smoke', 'person']);
 });
 
+test('legacy pool source declares the project or algorithm negative-pool scope', () => {
+  const project = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'project'}));
+  assert.equal(project.get('negative_pool_only'), 'true');
+  assert.equal(project.get('negative_pool_scope'), 'project');
+  const algorithm = new URLSearchParams(buildTrainingMaterialQuery({negativePoolOnly: 'algorithm'}));
+  assert.equal(algorithm.get('negative_pool_only'), 'true');
+  assert.equal(algorithm.get('negative_pool_scope'), 'algorithm');
+  assert.equal(new URLSearchParams(buildTrainingMaterialQuery({})).get('negative_pool_scope'), null);
+  assert.match(source, /negative_pool_scope:negativePoolOnly==='project'\?'project':'algorithm'/);
+  assert.match(source, /key==='negativePoolOnly'\?String\(value\|\|''\):value/);
+});
+
 test('training material picker supports authoritative page-number queries', () => {
   const query = new URLSearchParams(buildTrainingMaterialQuery({
     page: 7,
@@ -69,6 +81,81 @@ test('large train selections opt into existing server-frozen references while sm
   assert.match(source, /if\(result\.reference\)\{/);
   assert.match(source, /picker\.reference=result\.reference/);
   assert.match(source, /picker\.selected\.clear\(\)/);
+});
+
+
+test('server-frozen train reference is never reused by independent Test or robustness pickers', async () => {
+  const begin = source.indexOf('  async function open(role) {');
+  const end = source.indexOf('\n  async function loadNegativeCategories()', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const build = new Function('initialTrainingMaterialIds', 'uniqueIds', 'env', [
+    'let picker=null,activeController=null,activePageKey=null,requestSequence=0,searchTimer=null,modalLayer=null;',
+    'const DEFAULT_PAGE_SIZE=60;',
+    "const projectId=()=> 'p1',draft=()=>env.draft,blockedIds=()=>new Set(),state=()=>env.state;",
+    'const cancelViewportFrame=()=>{},injectStyles=()=>{},modalHtml=()=>"",renderSkeleton=()=>{},loadPage=async()=>{};',
+    'const window={modal:()=>null},document={querySelector:()=>null};',
+    'const pickerJournalKey=()=>"";',
+    'const pickerExplicitKey=()=>"";',
+    'const pickerUnionKey=()=>"";',
+    'const restoreExplicitSelection=()=>{};',
+    source.slice(begin, end),
+    'return {open, current:()=>picker};',
+  ].join('\n'));
+  const unique = values => [...new Set((values || []).map(value => String(value || '').trim()).filter(Boolean))];
+  const env = {draft: {
+    algorithmId: 'alg1', materialIds: ['train1'], testMaterialIds: ['test1'],
+    trainSelectionRef: 'trainselection_' + 'a'.repeat(32), trainSelectionCount: 22015,
+    robustness_policy: {selection: {image_ids: ['train1']}},
+  }, state: {}};
+  for (const [role, expectRef] of [['train', true], ['test', false], ['robustness', false]]) {
+    const runtime = build(initialTrainingMaterialIds, unique, env);
+    await runtime.open(role);
+    assert.equal(runtime.current().role, role);
+    assert.equal(Boolean(runtime.current().reference), expectRef, role);
+    if (expectRef) {
+      assert.equal(runtime.current().reference.selection_ref, env.draft.trainSelectionRef);
+      assert.equal(runtime.current().reference.count, 22015);
+    }
+  }
+});
+
+
+test('over-cap server fallback never discards earlier explicit selections', async () => {
+  const begin = source.indexOf('  async function resolveBulkSelection(');
+  const end = source.indexOf('\n  async function bulkAction(', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const createResolver = new Function('projectId', 'picker', 'taskPayload', 'filterPayload',
+    'fetchImpl', 'withRequestDeadline', 'readJson', 'uniqueIds', 'window',
+    source.slice(begin, end) + '\nreturn resolveBulkSelection;');
+  const uid = 'trainselection_' + 'a'.repeat(32);
+  for (const scenario of [
+    {name: 'existing explicit IDs must survive', selected: ['earlier-filter-a', 'earlier-filter-b'], fallback: false},
+    {name: 'no explicit IDs retains existing reference fallback', selected: [], fallback: true},
+  ]) {
+    const picker = {role: 'train', selected: new Set(scenario.selected), total: null, hasNext: true, page: 1,
+      query: 'smoke', labels: new Set(), sampleRole: '', sortOrder: 'newest',
+      bulkController: {signal: {}}, referenceRequest: null};
+    const calls = [];
+    const resolve = createResolver(() => 'project', picker, () => ({algorithm_asset_id: 'alg'}),
+      () => ({role: 'train'}), async (url) => {
+        calls.push(url);
+        if (url.endsWith('/bulk-selection')) return {ok: false, clone: () => ({
+          json: async () => ({detail: '筛选结果超过单次选择上限 50000 张'}),
+        })};
+        return {ok: true, json: async () => ({selection_ref: uid, count: 60000})};
+      }, operation => operation(undefined), response => response.json(),
+      values => [...new Set(values || [])],
+      {crypto: {randomUUID: () => '123e4567-e89b-42d3-a456-426614174000'}});
+    if (scenario.fallback) {
+      const result = await resolve({preferReference: false});
+      assert.equal(result.reference?.selection_ref, uid);
+      assert.equal(calls.length, 2, scenario.name);
+    } else {
+      await assert.rejects(resolve({preferReference: false}), /已有逐张选择.*无法安全合并/, scenario.name);
+      assert.equal(calls.length, 1, 'no reference can be written when explicit IDs already exist');
+    }
+    assert.deepEqual([...picker.selected], scenario.selected, scenario.name);
+  }
 });
 
 test('unknown-total multi-page train bulk selection bypasses the 2000-ID probe', async () => {
@@ -228,8 +315,8 @@ test('large bulk selection has a single server owner', () => {
   assert.doesNotMatch(source, /do \{[\s\S]*\/training-materials\/ids/);
 });
 
-test('all-available frozen fallback does not inherit active picker filters or role', () => {
-  assert.match(source, /const referenceScope=allAvailable \? taskPayload\(\) : \{\.\.\.taskPayload\(\),\.\.\.filterPayload\(\)\}/);
+test('all-available frozen fallback keeps the Train/Test role and omits sample-role filters', () => {
+  assert.match(source, /const referenceScope=allAvailable \? \{\.\.\.taskPayload\(\),role:picker\.role\} : \{\.\.\.taskPayload\(\),\.\.\.filterPayload\(\)\}/);
   assert.match(source, /sample_role:allAvailable\?'':picker\.sampleRole/);
   assert.match(source, /JSON\.stringify\(\{\.\.\.referenceScope,request_id:/);
 });
@@ -268,7 +355,9 @@ test('picker refuses duplicate in-flight pages and stale cross-page bulk respons
   assert.match(source, /negativePoolRevision:body\.negative_pool_revision/);
   assert.match(source, /negativeConfirmationRevision:body\.negative_confirmation_revision/);
   assert.match(source, /picker\.selected\.add\(id\)/);
-  assert.match(source, /picker\.selected\.has\(id\) \? picker\.selected\.delete\(id\) : picker\.selected\.add\(id\)/);
+  assert.match(source, /picker\.selected\.has\(id\)/);
+  assert.match(source, /picker\.selectedSources\.set\(id,pickerSourceKind\(picker\)\)/);
+  assert.match(source, /picker\.selectedSources\.delete\(id\)/);
   assert.doesNotMatch(source, /task: taskPayload\(\)/);
 });
 
@@ -353,7 +442,8 @@ test('training picker action owner disables confirmation during page and bulk re
     disabled: false, classes: new Set(),
     classList: { toggle() {} },
   }));
-  const modalLayer = { querySelectorAll: () => buttons };
+  const cardInputs = [{disabled:false,dataset:{}},{disabled:true,dataset:{}}];
+  const modalLayer = {querySelectorAll: selector => selector.includes('#trV3Grid') ? cardInputs : buttons};
   const owner = {loading: true, bulkPending: false, reviewPending: false};
   const getSync = new Function('picker', 'modalLayer', 'document',
     source.slice(begin, end) + '\nreturn syncPickerActions;');
@@ -364,8 +454,95 @@ test('training picker action owner disables confirmation during page and bulk re
   owner.bulkPending = true;
   sync();
   assert.equal(buttons.every(button => button.disabled), true, 'server bulk selection must lock actions');
+  assert.equal(cardInputs[0].disabled, true, 'eligible checkbox must lock');
+  assert.equal(cardInputs[0].dataset.bulkSelectionLocked, '1');
+  assert.equal(cardInputs[1].disabled, true, 'policy-blocked checkbox stays disabled');
+  assert.equal(cardInputs[1].dataset.bulkSelectionLocked, undefined);
   owner.bulkPending = false;
   sync();
   assert.equal(buttons.every(button => !button.disabled), true, 'actions must unlock on final completion');
+  assert.equal(cardInputs[0].disabled, false, 'locked checkbox restores');
+  assert.equal(cardInputs[1].disabled, true, 'policy-blocked checkbox stays disabled');
   assert.match(source, /if \(!picker \|\| picker\.loading \|\| picker\.bulkPending \|\| picker\.reviewPending\) return false/);
+});
+
+
+
+test('late checkbox change cannot mutate explicit or frozen selection during bulk request', () => {
+  const begin = source.indexOf('  function toggle(id, on, checkbox) {');
+  const end = source.indexOf('\n  async function page(delta) {', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const makeToggle = new Function('picker','blockedIds','trainingMaterialSelectable',
+    'notify','updateCounts','document','pickerSourceKind','persistExplicitSelection',source.slice(begin,end)+'\nreturn toggle;');
+  const notified=[],counts=[];
+  const picker={role:'train',reviewPending:false,reviewing:false,bulkPending:true,
+    selected:new Set(['image-a']),reference:null,items:[{id:'image-a',selection_member:true}]};
+  const toggle=makeToggle(picker,()=>new Set(),()=>true,
+    message=>notified.push(message),()=>counts.push('paint'),{getElementById:()=>null},()=>'ordinary',()=>{});
+  const checkbox={checked:false,closest:()=>({classList:{toggle(){}}})};
+  toggle('image-a',false,checkbox);
+  assert.deepEqual([...picker.selected],['image-a']);
+  assert.equal(checkbox.checked,true,'stale change must restore original checkbox state');
+  assert.equal(counts.length,0,'in-flight change must not repaint selected count');
+  picker.reference={selection_ref:'trainselection_'+'a'.repeat(32),count:22015};
+  picker.selected.clear();
+  checkbox.checked=false;
+  toggle('image-a',false,checkbox);
+  assert.ok(picker.reference,'late change must not discard frozen reference');
+  assert.equal(checkbox.checked,true,'frozen membership is authoritative');
+  picker.reference=null;picker.selected.add('image-a');picker.bulkPending=false;
+  checkbox.checked=false;
+  toggle('image-a',false,checkbox);
+  assert.deepEqual([...picker.selected],[],'checkbox works after bulk finishes');
+  assert.equal(counts.length,1);
+  assert.equal(notified.length,0);
+});
+
+test('large picker initial selection is scope-bounded without per-image linear includes', () => {
+  const images=Array.from({length:20000},(_,i)=>'image-'+i);
+  const selected=initialTrainingMaterialIds({role:'robustness',materialIds:images,
+    robustnessImageIds:[...images,'outside','image-0'],blocked:new Set(['image-7'])});
+  assert.equal(selected.length,19999);
+  assert.equal(selected[0],'image-0');
+  assert.ok(!selected.includes('image-7'));
+  assert.ok(!selected.includes('outside'));
+  assert.deepEqual(initialTrainingMaterialIds({role:'train',materialIds:['a','a','b'],blocked:new Set(['b'])}),['a']);
+  assert.deepEqual(initialTrainingMaterialIds({role:'test',testMaterialIds:['a','b','a'],blocked:new Set(['a'])}),['b']);
+  assert.doesNotMatch(source,/uniqueIds\(draft\(\)\.materialIds\)\.includes\(id\)/);
+  assert.doesNotMatch(source,/picker\.scopeIds\.includes\(id\)/);
+});
+
+
+test('20k explicit selections do not repeatedly hydrate collapsed selected-detail panel',()=>{
+  const start=source.indexOf('  function renderSelectedList()');
+  const end=source.indexOf('\n  function updateCounts()',start);
+  const segment=source.slice(start,end);
+  assert.ok(start>=0&&end>start);
+  assert.match(segment,/selectedTotal\.textContent=String\(selectedCount\(picker\)\)/);
+  assert.match(segment,/const details=modalLayer\?\.querySelector\?\.\('.train-v3-selected'\) \|\| document\.querySelector\?\.\('.train-v3-selected'\)/);
+  assert.ok(segment.indexOf('if(!details?.open)return;')>=0);
+  assert.ok(segment.indexOf('const records=new Map()')>segment.indexOf('if(!details?.open)return;'));
+  assert.match(source,/<details class="train-v3-selected"><summary>/);
+  assert.match(source,/details\?\.addEventListener\?\.\('toggle',/);
+});
+
+test('page-wide selection reuses one blocked-ID set, including independent Test mode',()=>{
+  const start=source.indexOf("    if (action === 'select-page') {");
+  const end=source.indexOf("    if (action === 'clear-all')",start);
+  assert.ok(start>=0&&end>start);
+  const section=source.slice(start,end);
+  assert.match(section,/const blocked=blockedIds\(picker\.role\);/);
+  assert.match(section,/trainingMaterialSelectable\(row,picker\.role,blocked\)/);
+  assert.equal((section.match(/blockedIds\(/g)||[]).length,1);
+});
+
+
+test('confirming a page does not rebuild 20k blocked IDs per selected row',()=>{
+  const begin=source.indexOf('  function commitSelection(reference) {');
+  const end=source.indexOf('\n  const runtime = {',begin);
+  assert.ok(begin>=0&&end>begin);
+  const confirm=source.slice(begin,end);
+  assert.match(confirm,/const blocked=blockedIds\(picker\.role\);/);
+  assert.match(confirm,/trainingMaterialSelectable\(row,picker\.role,blocked\)/);
+  assert.equal((confirm.match(/blockedIds\(/g)||[]).length,1);
 });

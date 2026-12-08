@@ -1,10 +1,13 @@
 from __future__ import annotations
+from platform_core.conversion_management_service import ConversionManagementService
+import platform_core.conversion_management_service as conversion_management_owner
 
 import hashlib
 import json
+import pytest
 
 import app as app_module
-from platform_core.task_runtime import TaskKind
+from platform_core.task_runtime import TaskKind, TaskStatus
 
 
 class ReadyBoardNodes:
@@ -130,6 +133,7 @@ def test_rknn_hardware_test_creates_agent_only_deployment_task(
     job_id, _digest = seed_rknn_job(project_id)
     transport = FakeBoardTransport()
     monkeypatch.setattr(app_module, "ServiceNodeRepository", ReadyBoardNodes)
+    monkeypatch.setattr(conversion_management_owner, 'ServiceNodeRepository', app_module.ServiceNodeRepository)
     monkeypatch.setattr(app_module, "_remote_execution_transport_service", lambda: transport)
 
     preflight = client.get(
@@ -163,12 +167,89 @@ def test_rknn_hardware_test_creates_agent_only_deployment_task(
     assert body["board_nodes"][0]["node_id"] == "rk3568-board"
 
 
+@pytest.mark.parametrize("interruption", [None, "after_freeze", "after_task_commit"])
+def test_rknn_hardware_request_replays_exact_identity_and_retries_only_before_claim(client, seeded_project, monkeypatch, interruption):
+    import uuid
+    from platform_core import version_retirement_store
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+    from platform_core.algorithms import attach_version
+
+    project_id, _ = seeded_project
+    algorithm = client.post(f"/api/v12/projects/{project_id}/algorithms", json={
+        "name": "board-request-" + uuid.uuid4().hex[:8], "algorithm_type": "yolo_ultralytics",
+    }).json()["algorithm"]
+    attach_version(app_module.algorithms_file(project_id), algorithm["id"], {"id": "v1", "version_name": "V1"})
+    job, model_sha = seed_rknn_job(project_id)
+    file = app_module._deploy_job_dir(project_id, job) / "job.json"
+    row = json.loads(file.read_text(encoding="utf-8"))
+    row["source_id"] = f"version::{algorithm['id']}::v1"
+    file.write_text(json.dumps(row), encoding="utf-8")
+    transport = FakeBoardTransport()
+    retirement, scope = open_retirement_mutation_store(app_module.algorithms_file(project_id))
+    stage = transport.stage_rknn_board_validation
+
+    def protected_stage(**kwargs):
+        row, = retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
+        assert row["state"] == "ACTIVE"
+        assert app_module.shared_task_repository().get(kwargs["task_id"]) is None
+        return stage(**kwargs)
+
+    monkeypatch.setattr(transport, "stage_rknn_board_validation", protected_stage)
+    monkeypatch.setattr(conversion_management_owner, "ServiceNodeRepository", ReadyBoardNodes)
+    monkeypatch.setattr(app_module, "_remote_execution_transport_service", lambda: transport)
+    upload = b"board-request-image"
+    identity = {"request_id": uuid.uuid4().hex, "model_sha256": model_sha,
+                "input_sha256": hashlib.sha256(upload).hexdigest()}
+    base = f"/api/v39/projects/{project_id}/deploy/jobs/{job}/hardware-tests"
+    lookup = base + "/by-request/" + identity["request_id"]
+    assert client.get(lookup).status_code == 404
+    files = {"file": ("verify.jpg", upload, "image/jpeg")}
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(version_retirement_store, "utc_now", lambda: stamp)
+    if interruption:
+        tasks = app_module.shared_task_repository()
+        create = tasks.create
+
+        def interrupt(record):
+            if interruption == "after_task_commit":
+                create(record)
+            raise RuntimeError("isolated board admission interruption")
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(tasks, "create", interrupt)
+            with pytest.raises(RuntimeError, match="isolated board admission interruption"):
+                client.post(base, data=identity, files=files)
+        active, = retirement.reservation_list(**scope, algorithm_id=algorithm["id"], unresolved_only=True)
+        assert active["state"] == "ACTIVE"
+        assert len(transport.calls) == 1
+        if interruption == "after_task_commit":
+            stamp = "2026-12-02T02:00:00+00:00"
+    first = client.post(base, data=identity, files=files)
+    assert first.status_code == 202, first.text
+    task_id = first.json()["task_id"]
+    assert client.get(lookup).json()["input_sha256"] == identity["input_sha256"]
+    assert client.post(base, data=identity, files=files).json()["task_id"] == task_id
+    assert len(transport.calls) == 1
+    rows = retirement.reservation_list(**scope, algorithm_id=algorithm["id"])
+    assert len(rows) == 1 and rows[0]["state"] == "RELEASED"
+    assert rows[0]["evidence_json"]["task"]["natural_key"] == task_id
+    assert client.post(base, data={**identity, "model_sha256": "d" * 64}, files=files).status_code == 409
+    repository = app_module.shared_task_repository()
+    assert repository.request_cancel(task_id).status is TaskStatus.CANCELLED
+    assert client.post(f"/api/v61/projects/{project_id}/deployment-tests/{task_id}/retry").status_code == 409
+    retried = client.post(lookup + "/retry")
+    assert retried.status_code == 202, retried.text
+    assert retried.json()["task_id"] == task_id
+    assert len(transport.calls) == 1
+
+
 def test_rknn_hardware_test_fails_before_task_creation_without_matching_board(
     client, seeded_project, monkeypatch
 ):
     project_id, _image = seeded_project
     job_id, _digest = seed_rknn_job(project_id, "convert-no-board")
     monkeypatch.setattr(app_module, "ServiceNodeRepository", NoBoardNodes)
+    monkeypatch.setattr(conversion_management_owner, 'ServiceNodeRepository', app_module.ServiceNodeRepository)
 
     preflight = client.get(
         f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}/hardware-tests/preflight"
@@ -215,6 +296,7 @@ def test_rknn_hardware_preflight_reports_already_verified_without_allowing_new_t
     manifest["status"] = "hardware_verified"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(app_module, "ServiceNodeRepository", ReadyBoardNodes)
+    monkeypatch.setattr(conversion_management_owner, 'ServiceNodeRepository', app_module.ServiceNodeRepository)
 
     preflight = client.get(
         f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}/hardware-tests/preflight"
@@ -324,7 +406,7 @@ def test_version_deployment_projection_preserves_rknn_hardware_truth(monkeypatch
             "stored_path": "/models/best.pt",
         }],
     }])
-    monkeypatch.setattr(app_module, "_conversion_history_page", lambda _project_id, **_query: {"items": [{
+    monkeypatch.setattr(ConversionManagementService, "_conversion_history_page", staticmethod(lambda _project_id, **_query: {"items": [{
         "id": "job-projection",
         "source_id": "version::algorithm-projection::version-projection",
         "source_name": "best.pt",
@@ -350,7 +432,7 @@ def test_version_deployment_projection_preserves_rknn_hardware_truth(monkeypatch
         "task_status": "SUCCEEDED",
         "worker_id": "agent:rknn",
         "outputs": [],
-    }]})
+    }]}))
 
     body = app_module.v423_version_deployments(
         "project-projection",

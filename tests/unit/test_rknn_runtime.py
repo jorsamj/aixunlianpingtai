@@ -64,7 +64,8 @@ def test_probe_rknn_toolkit_fails_closed_when_no_supported_target_passes(monkeyp
     assert result["available"] is False
     assert result["version"] == "2.3.2"
     assert result["supported_chips"] == []
-    assert "neither rk3568 nor rk3576" in result["error"]
+    assert "rk3568" in result["error"] and "rk3588" in result["error"]
+    assert "passed target_platform config probing" in result["error"]
 
 
 

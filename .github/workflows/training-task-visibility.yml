@@ -7,6 +7,8 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - app.py
+      - platform_core/quality_analysis_*.py
+      - platform_core/training_management_*.py
       - platform_core/training_history_projection.py
       - tests/unit/test_training_history_projection.py
       - tests/api/test_training_success_counts.py
@@ -88,7 +90,7 @@ jobs:
       - name: Visibility owner and identity wiring guard
         shell: bash
         run: |
-          grep -Fq "import {installTrainingTaskVisibilityRuntime} from './modules/training-task-visibility-runtime.js?v=4226386-timing';" static/main.mjs
+          grep -Fq "import {installTrainingTaskVisibilityRuntime} from './modules/training-task-visibility-runtime.js?v=4226386-eta-stale';" static/main.mjs
           grep -Fq 'const trainingTaskVisibilityRuntime = installTrainingTaskVisibilityRuntime({' static/main.mjs
           grep -Fq "navigationStabilityRuntime.registerPageOwner('训练任务', () => trainingTaskVisibilityRuntime.render())" static/main.mjs
           if grep -Fq '/static/modules/training-task-visibility-runtime.js' static/index.html; then
@@ -180,18 +182,18 @@ jobs:
           grep -Fq "if (status === 'CANCEL_REQUESTED') return 'cancel_requested';" static/modules/task-runtime-truth.js
           grep -Fq "window.showTrainLog423 = taskId => openDetail(taskId, {focus: 'log'});" static/modules/training-recovery-runtime.js
           grep -Fq 'window.TrainingRecoveryRuntime?.acceptLiveTask?.(next);' static/modules/training-progress-stream.js
-          grep -Fq 'training_stats=_training_success_rate_stats(jobs)' app.py
+          grep -Fq 'training_stats=self.dependencies._training_success_rate_stats(jobs)' platform_core/quality_analysis_service.py
           grep -Fq 'ended_statuses = success_statuses | {"failed", "stopped", "cancelled", "canceled"}' app.py
           grep -Fq 'test_training_success_rate_uses_all_ended_jobs_without_calling_cancellations_failures' tests/api/test_training_terminal_runtime.py
           grep -Fq '暂无已结束训练可统计' static/app.js
           grep -Fq 'payload.task_id = plannedTaskId' static/modules/training-submit.js
-          grep -Fq 'durable_active = durable is not None and durable.status in {' app.py
-          grep -Fq 'v48_stop_job(project_id, job_id)' app.py
+          grep -Fq 'durable_active = durable is not None and durable.status in {' platform_core/training_management_service.py
+          grep -Fq 'v48_stop_job(project_id, job_id)' platform_core/training_management_service.py
           grep -Fq 'test_direct_delete_cancels_durable_training_before_hiding_job' tests/api/test_durable_training_controls.py
-          grep -Fq 'queued_like = legacy_status in {"queued", "waiting", "pending"}' app.py
+          grep -Fq 'queued_like = legacy_status in {"queued", "waiting", "pending"}' platform_core/training_management_service.py
           grep -Fq 'test_legacy_waiting_and_pending_stop_as_never_started_without_version_archive' tests/api/test_durable_training_controls.py
           grep -Fq 'test_legacy_terminal_stop_fails_closed_without_version_archive' tests/api/test_durable_training_controls.py
-          grep -Fq '远程训练停止失败，本地状态保持不变' app.py
+          grep -Fq '远程训练停止失败，本地状态保持不变' platform_core/training_management_service.py
           grep -Fq 'test_legacy_remote_training_stop_fails_closed_when_remote_rejects' tests/api/test_durable_training_controls.py
           grep -Fq 'test_legacy_remote_training_stop_commits_local_state_only_after_remote_ack' tests/api/test_durable_training_controls.py
           grep -Fq 'test_success_aliases_are_terminal_and_attempt_version_archive' tests/api/test_training_terminal_runtime.py

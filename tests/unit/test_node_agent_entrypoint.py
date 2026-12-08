@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 import node_agent
 
@@ -438,3 +443,290 @@ def test_doctor_returns_nonzero_and_actionable_issue_when_rknn_board_is_not_read
         "capability": "deployment-test.rknn",
         "message": "device-tree compatible is not an RK3568/RK3576 board",
     }]
+
+
+def test_executor_state_lock_recovers_after_sigkill(tmp_path):
+    repo = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(repo)}
+    script = (
+        "import sys,time\n"
+        "from pathlib import Path\n"
+        "from node_agent import _claim_node_executor_state\n"
+        "try:\n"
+        "    _claim_node_executor_state(Path(sys.argv[1]))\n"
+        "    print('OK', flush=True)\n"
+        "    time.sleep(float(sys.argv[2]))\n"
+        "except RuntimeError:\n"
+        "    print('LOCKED', flush=True)\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path), "30"],
+        cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "OK"
+        holder.kill()
+        holder.wait(timeout=20)
+        probe = subprocess.Popen(
+            [sys.executable, "-c", script, str(tmp_path), "0"],
+            cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        assert probe.communicate(timeout=20)[0].strip() == "OK"
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(timeout=20)
+
+
+def test_executor_state_lock_is_cross_process_and_released_on_exit(tmp_path):
+    repo = Path(__file__).resolve().parents[2]
+    (tmp_path / "other").mkdir()
+    env = {**os.environ, "PYTHONPATH": str(repo)}
+    script = (
+        "import sys,time\n"
+        "from pathlib import Path\n"
+        "from node_agent import _claim_node_executor_state\n"
+        "try:\n"
+        "    _claim_node_executor_state(Path(sys.argv[1]))\n"
+        "    print('OK', flush=True)\n"
+        "    time.sleep(float(sys.argv[2]))\n"
+        "except RuntimeError:\n"
+        "    print('LOCKED', flush=True)\n"
+    )
+
+    def spawn(directory: Path, hold: float):
+        return subprocess.Popen(
+            [sys.executable, "-c", script, str(directory), str(hold)],
+            cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    first = spawn(tmp_path, 30)
+    try:
+        assert first.stdout.readline().strip() == "OK"
+        second = spawn(tmp_path, 0)
+        assert second.communicate(timeout=20)[0].strip() == "LOCKED"
+        other = spawn(tmp_path / "other", 0)
+        assert other.communicate(timeout=20)[0].strip() == "OK"
+    finally:
+        first.terminate()
+        first.wait(timeout=20)
+    third = spawn(tmp_path, 0)
+    assert third.communicate(timeout=20)[0].strip() == "OK"
+
+
+def _slot_build_args():
+    return SimpleNamespace(
+        ultralytics_python="",
+        paddle_python="",
+        rknn_python="",
+        rknn_lite_python="",
+        mother_model_install_dir="",
+        execution_heartbeat_interval=5.0,
+        executor_poll_interval=2.0,
+    )
+
+
+def test_dual_slot_execution_is_explicit_opt_in_and_defaults_to_one_slot(tmp_path, monkeypatch):
+    """W15/W16: production default must stay single-slot.
+
+    The two-slot executor requires BOTH the local runtime opt-in
+    (DSH_AGENT_EXECUTION_SLOTS=2) and the central authorization capability.
+    Without the env opt-in the Agent must build a one-slot loop and advertises
+    only its normal capability, never execution-slots:2.
+
+    Building the real training runner wiring needs the optional training
+    dependency surface; focused Agent contract jobs that do not install it must
+    skip instead of failing on an unrelated ImportError.
+    """
+    pytest.importorskip("psutil", reason="training runner surface requires psutil")
+    pytest.importorskip("yaml", reason="training runner surface requires PyYAML")
+    pytest.importorskip("PIL", reason="training runner surface requires Pillow")
+    monkeypatch.delenv("DSH_AGENT_EXECUTION_SLOTS", raising=False)
+    single = node_agent._build_executor(
+        control_plane="http://127.0.0.1:9",
+        node_id="default-slot-node",
+        token="node-token",
+        state_dir=tmp_path / "state-default",
+        runtime_probe={"python_executable": sys.executable},
+        reported_capabilities=["training"],
+        args=_slot_build_args(),
+    )
+    assert single is not None
+    assert single.max_slots == 1
+    assert single._slots is None
+    assert single.effective_capabilities() == ("training",)
+
+    monkeypatch.setenv("DSH_AGENT_EXECUTION_SLOTS", "2")
+    dual = node_agent._build_executor(
+        control_plane="http://127.0.0.1:9",
+        node_id="opt-in-dual-node",
+        token="node-token",
+        state_dir=tmp_path / "state-dual",
+        runtime_probe={"python_executable": sys.executable},
+        reported_capabilities=["training"],
+        args=_slot_build_args(),
+    )
+    assert dual is not None
+    assert dual.max_slots == 2
+    assert dual._slots is not None
+    assert dual.effective_capabilities() == ("training", "execution-slots:2")
+
+
+class FakeRecoveryCoordinator:
+    """Record the node-level recovery verdict without touching real processes."""
+
+    instances = []
+    error = ""
+
+    def __init__(self, workdirs, controller, *, client=None, intent_path=None):
+        self.workdirs = workdirs
+        self.controller = controller
+        self.client = client
+        self.intent_path = intent_path
+        self.prepare_calls = 0
+        FakeRecoveryCoordinator.instances.append(self)
+
+    def prepare(self):
+        self.prepare_calls += 1
+        return FakeRecoveryCoordinator.error
+
+
+def _write_persisted_identity(state_dir: Path) -> Path:
+    target = state_dir / "executor" / "executions" / "stale-task" / "1"
+    target.mkdir(parents=True)
+    path = target / "process-identity.json"
+    path.write_text(json.dumps({
+        "pid": 4321, "create_time": 1234.5,
+        "command_hash": "a" * 64, "group_token": "",
+        "task_id": "stale-task", "generation": 1,
+    }), encoding="utf-8")
+    return path
+
+
+def _build_for_recovery_test(state_dir: Path, capabilities):
+    return node_agent._build_executor(
+        control_plane="http://127.0.0.1:9",
+        node_id="recovery-evidence-node",
+        token="node-token",
+        state_dir=state_dir,
+        runtime_probe={"python_executable": sys.executable},
+        reported_capabilities=list(capabilities),
+        args=_slot_build_args(),
+    )
+
+
+def test_stale_recovery_evidence_withdraws_non_training_capabilities(
+    tmp_path, monkeypatch
+):
+    """A persisted worker from a previous Agent run must be adjudicated even
+    when the restarted Agent no longer requests training/conversion.
+
+    Otherwise the old Worker is orphaned and the central dual-slot Hold stays
+    HELD forever. Unsafe recovery must withdraw *every* remote execution
+    capability, not just the one that used to own the process.
+    """
+    monkeypatch.setattr(node_agent, "NodeRecoveryCoordinator", FakeRecoveryCoordinator)
+    FakeRecoveryCoordinator.instances = []
+    FakeRecoveryCoordinator.error = "central recovery status is unavailable: OSError"
+    state_dir = tmp_path / "state-cleaning"
+    _write_persisted_identity(state_dir)
+
+    executor = _build_for_recovery_test(state_dir, ["deployment-test"])
+
+    assert FakeRecoveryCoordinator.instances, "recovery coordinator was not constructed"
+    assert FakeRecoveryCoordinator.instances[0].prepare_calls >= 1
+    assert executor is not None
+    assert executor.enabled is False
+    assert executor.effective_capabilities() == ()
+    assert "central recovery status is unavailable" in executor.last_error()
+
+
+def test_stale_recovery_evidence_with_empty_capabilities_still_fails_closed(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(node_agent, "NodeRecoveryCoordinator", FakeRecoveryCoordinator)
+    FakeRecoveryCoordinator.instances = []
+    FakeRecoveryCoordinator.error = "persisted process identity is unsafe or unreadable"
+    state_dir = tmp_path / "state-empty"
+    # An unpaired launch intent is also recovery evidence.
+    target = state_dir / "executor" / "executions" / "stale-task" / "1"
+    target.mkdir(parents=True)
+    (target / "process-launch-intent.json").write_text(json.dumps({
+        "task_id": "stale-task", "generation": 1, "kind": "TRAINING",
+    }), encoding="utf-8")
+
+    executor = _build_for_recovery_test(state_dir, [])
+
+    assert FakeRecoveryCoordinator.instances, "recovery coordinator was not constructed"
+    assert executor is not None
+    assert executor.enabled is False
+    assert executor.effective_capabilities() == ()
+    assert "unsafe or unreadable" in executor.last_error()
+    assert executor.status().last_error == executor.last_error()
+
+
+def test_safe_recovery_evidence_keeps_capabilities_and_no_evidence_is_unchanged(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(node_agent, "NodeRecoveryCoordinator", FakeRecoveryCoordinator)
+    FakeRecoveryCoordinator.instances = []
+    FakeRecoveryCoordinator.error = ""
+    state_dir = tmp_path / "state-safe"
+    _write_persisted_identity(state_dir)
+
+    executor = _build_for_recovery_test(state_dir, ["deployment-test"])
+    assert FakeRecoveryCoordinator.instances
+    assert executor is not None
+    assert executor.enabled is True
+    # deployment-test is registered by every Agent build without optional deps.
+    assert executor.effective_capabilities() == ("deployment-test",)
+    assert executor.last_error() == ""
+
+    # Evidence adjudicated successfully but no capability requested: keep the
+    # historical "no executor" heartbeat shape instead of a disabled loop.
+    FakeRecoveryCoordinator.instances = []
+    empty_state = tmp_path / "state-safe-empty"
+    _write_persisted_identity(empty_state)
+    assert _build_for_recovery_test(empty_state, []) is None
+    assert FakeRecoveryCoordinator.instances
+    assert FakeRecoveryCoordinator.instances[0].prepare_calls >= 1
+
+    # Without recovery evidence the entrypoint must not construct a recovery
+    # coordinator or change the existing no-capability behavior.
+    FakeRecoveryCoordinator.instances = []
+    clean_state = tmp_path / "state-clean"
+    assert _build_for_recovery_test(clean_state, []) is None
+    assert FakeRecoveryCoordinator.instances == []
+    assert node_agent._persistent_recovery_evidence(clean_state) is False
+
+
+def test_dual_slot_intent_evidence_requires_non_empty_records(tmp_path):
+    state_dir = tmp_path / "intent-state"
+    state_dir.mkdir()
+    (state_dir / "dual-slot-intents.json").write_text("[]", encoding="utf-8")
+    assert node_agent._persistent_recovery_evidence(state_dir) is False
+    (state_dir / "dual-slot-intents.json").write_text(
+        json.dumps([{"task_id": "intent-task", "generation": 1}]),
+        encoding="utf-8",
+    )
+    assert node_agent._persistent_recovery_evidence(state_dir) is True
+
+
+
+def test_cli_accepts_tokens_that_start_with_a_dash():
+    """token_urlsafe may start with '-'; the CLI must not treat it as an option."""
+    assert node_agent._normalized_argv([
+        "--token", "-abc_123", "--node-id", "node-1",
+    ]) == ["--token=-abc_123", "--node-id", "node-1"]
+    # Ordinary values and already-normalized forms stay untouched.
+    plain = ["--token", "abc123", "--token=def456", "-h"]
+    assert node_agent._normalized_argv(plain) == plain
+    # A bare lone dash is a conventional stdin marker, not an option.
+    assert node_agent._normalized_argv(["--token", "-"]) == ["--token", "-"]
+    # argparse must accept the normalized argv and keep the exact secret.
+    parsed = node_agent.build_parser().parse_args(node_agent._normalized_argv([
+        "--token", "-opaque_secret", "--control-plane", "http://127.0.0.1:9",
+        "--node-id", "node-1",
+    ]))
+    assert parsed.token == "-opaque_secret"

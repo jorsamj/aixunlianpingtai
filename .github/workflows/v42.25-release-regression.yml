@@ -88,6 +88,7 @@ on:
       - tests/unit/test_training_evaluation.py
       - tests/api/test_training_ground_truth_gate.py
       - tests/api/test_training_metric_credibility_report.py
+      - tests/api/test_v49_report_history_reuse.py
       - tests/unit/test_training_progress_v2.py
       - tests/unit/test_training_realtime_progress.py
       - tests/unit/test_training_resource_contract.py
@@ -164,6 +165,7 @@ jobs:
           tests/api/test_runtime_router_app_mount.py
           tests/api/test_deployment_test_runtime.py
           tests/api/test_training_terminal_runtime.py
+          tests/api/test_v49_report_history_reuse.py
           tests/api/test_upload_clean_flow.py
           tests/api/test_training_unified_task_overlay.py
           tests/api/test_unified_task_process_cancel.py
@@ -192,7 +194,6 @@ jobs:
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_video_commit_fencing.py
           tests/unit/task_runtime/test_repository.py
-          tests/unit/task_runtime/test_connection_lifecycle.py
           tests/unit/task_runtime/test_worker_instance_connection_lifecycle.py
           tests/unit/task_runtime/test_progress_monotonicity.py
           tests/unit/task_runtime/test_fenced_progress_monotonicity.py
@@ -208,6 +209,11 @@ jobs:
           tests/unit/test_training_resource_contract.py
           tests/unit/test_training_metrics_fd.py
           tests/unit/test_train_worker_metrics_class_mapping.py
+      - name: Task SQLite connection lifecycle in a dedicated process
+        if: ${{ !cancelled() }}
+        # These tests instrument sqlite3.connect and measure process-wide FDs.
+        # The API suite starts background workers in its session fixture.
+        run: python -m pytest -q tests/unit/task_runtime/test_connection_lifecycle.py
       - name: Worker execution-fencing smoke check
         run: >-
           python task_worker.py --check --data-dir "${RUNNER_TEMP}/platform-data"

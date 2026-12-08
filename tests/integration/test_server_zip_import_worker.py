@@ -127,6 +127,15 @@ def test_server_zip_extracts_scans_waits_and_indexes_without_upload_copy(tmp_pat
     assert not (env.project / "uploads").exists()
     assert not (env.storage_root / "fire" / OWNER_MARKER).exists()
 
+    # Stage timings make a slow import diagnosable: resolve/extract/publish/scan
+    # each report their own elapsed milliseconds and the total covers them.
+    timings = env.artifacts.read_json(env.task.task_id, "import-timings.json")
+    assert timings["kind"] == "server_zip"
+    stages = timings["stages"]
+    for name in ("resolve_ms", "extract_ms", "publish_ms", "scan_ms", "total_ms"):
+        assert isinstance(stages[name], (int, float)) and stages[name] >= 0
+    assert stages["total_ms"] >= stages["scan_ms"]
+
     env.confirm_and_run()
     assert env.repository.get(env.task.task_id).status is TaskStatus.SUCCEEDED
     materials = MaterialRepository(env.project)

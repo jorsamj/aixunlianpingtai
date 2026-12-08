@@ -1,3 +1,4 @@
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -7,6 +8,18 @@ from filelock import FileLock
 from .algorithm_sql_store import AlgorithmSqlStore
 from .errors import PlatformError
 
+
+def _algorithm_repository(path: Path):
+    """The authoritative algorithm provider for one project catalog path.
+
+    Every formal business access in this module goes through here, so a project
+    has exactly one authoritative fact source: the existing SQLite store by
+    default, the PostgreSQL provider once a cutover admission exists. It never
+    falls back silently and an unresolved cutover refuses both sides.
+    """
+    from .algorithm_repository import open_algorithm_repository
+
+    return open_algorithm_repository(Path(path))
 
 def _update_lock(path: Path) -> FileLock:
     return FileLock(str(path.resolve()) + ".lock", timeout=30)
@@ -40,8 +53,39 @@ def is_trainable_version(version: Mapping[str, Any], framework: str) -> bool:
     return recorded_framework == str(framework).strip().lower()
 
 
-def _version_sort_key(version: Mapping[str, Any]) -> str:
-    return str(version.get("finished_at") or version.get("created_at") or version.get("version_name") or "")
+def _version_sort_key(version: Mapping[str, Any]) -> tuple:
+    """Order by the real version number, never by raw string comparison."""
+    # A catalog projection may add a display-only list position; it is not a
+    # business version number and must not order legacy versions.
+    indexed = str(version.get("version_no_source") or "") == "index"
+    raw = str(
+        ("" if indexed else version.get("version_no"))
+        or version.get("external_version_no")
+        or version.get("version_name")
+        or version.get("finished_at")
+        or version.get("created_at")
+        or ""
+    ).strip()
+    numeric: list[int] = []
+    for part in re.split(r"[._\-\s]+", raw):
+        if part.isdigit():
+            numeric.append(int(part))
+        else:
+            break
+    if numeric and len("".join(str(item) for item in numeric)) >= 1:
+        return (1, tuple(numeric), raw, str(version.get("finished_at") or version.get("created_at") or ""))
+    return (0, (), raw, str(version.get("finished_at") or version.get("created_at") or ""))
+
+
+def persisted_current_version_id(algorithm: Mapping[str, Any]) -> str:
+    """The stored pointer only. Never inferred from history.
+
+    Concurrent-control identity must be the value the database actually holds:
+    an inferred "latest trainable" version is a read projection, not a commit
+    fence, so using it as the CAS expectation would let a NULL-pointer archive
+    pass for a version that was never the current one.
+    """
+    return str(algorithm.get("current_version_id") or "").strip()
 
 
 def resolve_current_version_id(
@@ -251,22 +295,22 @@ def list_algorithms(path: Path, *, summary_only: bool = False) -> list[dict]:
     without changing algorithm/version IDs. The JSON file is retained as a
     read-only migration source and backed up before SQL becomes authoritative.
     """
-    return AlgorithmSqlStore(Path(path)).read_all(summary_only=summary_only)
+    return _algorithm_repository(path).read_all(summary_only=summary_only)
 
 
 def save_algorithms(path: Path, algorithms: Sequence[Mapping[str, Any]]) -> None:
     """Persist the full algorithm graph transactionally in SQL."""
-    AlgorithmSqlStore(Path(path)).replace_all(algorithms)
+    _algorithm_repository(path).replace_all(algorithms)
 
 
 def algorithm_store_status(path: Path) -> dict[str, Any]:
     """Expose migration/storage diagnostics without changing frontend payloads."""
-    return AlgorithmSqlStore(Path(path)).migration_status()
+    return _algorithm_repository(path).migration_status()
 
 
 def algorithm_store_revision(path: Path) -> int:
     """Return the canonical algorithm graph revision for read-cache invalidation."""
-    return AlgorithmSqlStore(Path(path)).revision()
+    return _algorithm_repository(path).revision()
 
 
 def create_algorithm(
@@ -292,10 +336,10 @@ def create_algorithm(
         "created_at": now,
         "updated_at": now,
     }
-    return AlgorithmSqlStore(Path(path)).create_algorithm(item)
+    return _algorithm_repository(path).create_algorithm(item)
 
 def update_algorithm(path: Path, algorithm_id: str, payload: Mapping[str, Any], now: str) -> dict:
-    store = AlgorithmSqlStore(Path(path))
+    store = _algorithm_repository(path)
     existing = store.read_one(str(algorithm_id))
     if existing is None:
         raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
@@ -311,10 +355,10 @@ def update_algorithm(path: Path, algorithm_id: str, payload: Mapping[str, Any], 
     return store.patch_algorithm(str(algorithm_id), patch)
 
 def delete_algorithm(path: Path, algorithm_id: str) -> None:
-    AlgorithmSqlStore(Path(path)).delete_algorithm(str(algorithm_id))
+    _algorithm_repository(path).delete_algorithm(str(algorithm_id))
 
 def attach_version(path: Path, algorithm_id: str, version: Mapping[str, Any]) -> dict:
-    return AlgorithmSqlStore(Path(path)).attach_version(str(algorithm_id), version)
+    return _algorithm_repository(path).attach_version(str(algorithm_id), version)
 
 def attach_version_if_current(
     path: Path,
@@ -327,7 +371,7 @@ def attach_version_if_current(
     from .model_metadata import model_metadata
     algorithm = next((row for row in list_algorithms(Path(path)) if str(row.get("id")) == str(algorithm_id)), {})
     version = {**version, "model_metadata": model_metadata(Path(path).parent.parent.parent, version, algorithm=algorithm)}
-    result = AlgorithmSqlStore(Path(path)).attach_version_if_current(
+    result = _algorithm_repository(path).attach_version_if_current(
         str(algorithm_id),
         version,
         expected_current_version_id=expected_current_version_id,
@@ -348,7 +392,7 @@ def update_algorithm_version(
 ) -> dict:
     protected = {"id", "version_id", "base_version_id", "parent_version_id"}
     values = {key: value for key, value in patch.items() if key not in protected}
-    return AlgorithmSqlStore(Path(path)).patch_version(str(algorithm_id), str(version_id), values, now=now)
+    return _algorithm_repository(path).patch_version(str(algorithm_id), str(version_id), values, now=now)
 
 def rollback_algorithm_version(
     path: Path,
@@ -368,12 +412,12 @@ def rollback_algorithm_version(
     # pointer-only rollback to bypass the deletion contract.
     delete_current_version = True
     operation_id = uuid.uuid4().hex[:12]
-    store = AlgorithmSqlStore(Path(path))
+    store = _algorithm_repository(path)
     algorithm = store.read_one(str(algorithm_id))
     if algorithm is None:
         raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
     versions = list(algorithm.get("versions") or [])
-    current_id = resolve_current_version_id(algorithm)
+    current_id = persisted_current_version_id(algorithm)
     if not current_id:
         raise PlatformError("ALGORITHM_CURRENT_VERSION_MISSING", "算法没有可回退的当前版本", "当前算法没有成功且产物已校验的版本。", "请先完成一次有效训练。", 409)
     if expected_current_version_id is not None and str(expected_current_version_id) != current_id:
@@ -467,7 +511,7 @@ def delete_algorithm_version(
     cleanup: Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]] | None = None,
 ) -> dict:
     operation_id = uuid.uuid4().hex[:12]
-    store = AlgorithmSqlStore(Path(path))
+    store = _algorithm_repository(path)
     algorithm = store.read_one(str(algorithm_id))
     if algorithm is None:
         raise PlatformError("ALGORITHM_NOT_FOUND", "算法不存在", f"找不到算法 {algorithm_id}。", "请刷新算法列表后重试。", 404)
@@ -475,7 +519,7 @@ def delete_algorithm_version(
     target = next((row for row in versions if str(row.get("id") or "") == str(version_id)), None)
     if target is None:
         raise PlatformError("ALGORITHM_VERSION_NOT_FOUND", "算法版本不存在", f"找不到版本 {version_id}。", "请刷新版本列表后重试。", 404)
-    current_id = resolve_current_version_id(algorithm)
+    current_id = persisted_current_version_id(algorithm)
     if str(version_id) == str(current_id or ""):
         raise PlatformError("ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN", "不能直接删除当前版本", f"版本 {version_id} 当前正在作为算法默认版本。", "请先回退到另一个有效版本，再删除该版本。", 409)
     dependencies = list((dependency_check or (lambda _algorithm, _version: []))(algorithm, target) or [])
@@ -561,7 +605,7 @@ def retry_algorithm_version_cleanup(
     algorithm_id = str(algorithm_id)
     operation_id = str(operation_id)
     with _update_lock(path):
-        store = AlgorithmSqlStore(path)
+        store = _algorithm_repository(path)
         algorithm = store.read_one(algorithm_id)
         if algorithm is None:
             raise PlatformError(

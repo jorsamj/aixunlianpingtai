@@ -648,12 +648,13 @@ class RemoteExecutionStagingGCReporter:
         retention_seconds: int = REMOTE_MATERIAL_STAGING_RETENTION_SECONDS,
     ) -> None:
         from .secrets import KeyringSecretStore, SecretCredentialStore
-        from .storage import StorageProviderFactory, StorageSourceRepository
+        from .storage import (
+            StorageProviderFactory, StorageSourceRepository,
+            open_default_storage_source_repository,
+        )
 
         self.data_dir = Path(data_dir).resolve()
-        self.sources = StorageSourceRepository(
-            self.data_dir / "storage" / "storage_sources.sqlite3"
-        )
+        self.sources = open_default_storage_source_repository(self.data_dir)
         self.credentials = SecretCredentialStore(KeyringSecretStore())
         self.provider_factory = StorageProviderFactory
         self.interval_seconds = max(30, int(interval_seconds))

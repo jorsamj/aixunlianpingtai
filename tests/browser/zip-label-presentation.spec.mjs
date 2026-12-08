@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {archive,setup,open,add,upload,watch,successes,jobs,cleanupInputs,selectZipPositiveSample} from './helpers/uppy-zip.mjs';
+import {archive,setup,open,add,upload,watch,successes,jobs,cleanupInputs,selectZipPositiveSample,storedZip,zipFixtureImage} from './helpers/uppy-zip.mjs';
 
 test.afterEach(()=>cleanupInputs());
 async function uploadOne(page,request,name='automatic.zip'){
@@ -85,7 +85,8 @@ test('three concurrent ZIPs keep distinct ordered reviews and each imports exact
  for(let i=0;i<3;i++){
   await page.evaluate(()=>window.ZipImportRuntime.reconcile('next-review'));
   await expect(review(page)).toHaveCount(1);const id=await review(page).getAttribute('data-review-key');expect(seen.has(id)).toBe(false);seen.add(id);
-  const job=(await jobs(request,project.id)).find(j=>j.id===id);await expect(review(page)).toContainText(job.file_name);await expect(review(page).locator('[data-zip-review-order]')).toContainText(id);
+  const job=(await jobs(request,project.id)).find(j=>j.id===id);await expect(review(page)).toContainText(job.file_name);await expect(review(page).locator('[data-zip-review-order]')).toContainText(/待确认第 \d+ \/ \d+ 个/);
+  await expect(page.locator('[data-zip-review-id]')).toHaveText('任务编号 '+id);
   await confirm(page);await expect.poll(()=>starts.get(id)||0).toBe(1);
   await expect(page.locator(`.zip-label-confirm[data-review-key="${id}"]`)).toHaveCount(0);
  }
@@ -132,4 +133,30 @@ test('server refusal leaves label review recoverable without claiming confirmati
  await expect(review(page).locator('[data-zip-confirm-button]')).toBeEnabled();
  expect((await jobs(request,project.id)).find(j=>j.id===id).status).toBe('selecting');
  await page.unroute(`**/import/jobs/${id}/start`);await confirm(page);await expect(review(page)).toHaveCount(0);
+});
+
+
+test('raw ZIP groups default to pending review and support inline project pool classification', async ({page,request})=>{
+ const project=await setup(page,request);await open(page);await watch(page);
+ await add(page,[{name:'raw-folders.zip',buffer:storedZip([['background/a.jpg',zipFixtureImage('background')],['contest_images/b.jpg',zipFixtureImage('contest')]])}]);
+ await upload(page);const [{jobId}]=await successes(page,1);
+ const endpoint=`/api/v19/projects/${project.id}/import/jobs/${jobId}`;
+ const pane=review(page),folder=pane.locator('[data-zip-unannotated-group]');
+ await expect(folder).toHaveCount(2);
+ const raw=folder.filter({hasText:'contest_images'}),negative=folder.filter({hasText:'background'});
+ await expect(raw.getByRole('combobox',{name:'无标注图片用途'})).toHaveValue('unclassified');
+ await expect(raw.locator('img')).toHaveJSProperty('complete',true);
+ expect((await (await request.get(endpoint)).json()).status).toBe('selecting');
+ await negative.getByRole('combobox',{name:'无标注图片用途'}).selectOption('negative');
+ await expect(pane.locator('[data-zip-confirm-button]')).toBeDisabled();
+ await negative.getByRole('textbox',{name:'新分类名称'}).fill('反光干扰');
+ await negative.getByRole('button',{name:'新建负样本分类'}).click();
+ await expect(negative.getByRole('option',{name:'反光干扰'})).toHaveJSProperty('selected',true);
+ await pane.locator('[data-zip-confirm-button]').click();
+ await expect.poll(async()=>(await (await request.get(endpoint)).json()).status).toBe('done');
+ const final=await (await request.get(endpoint)).json();
+ expect(final.report.pending_review_images).toBe(1);
+ expect(final.report.folder_classification).toMatchObject({status:'applied',applied:2,pending:0});
+ await page.evaluate(id=>window.ZipImportRuntime.openTask(id),jobId);
+ await expect(page.getByText('目录归集 2 张，待处理 0 张')).toBeVisible();
 });

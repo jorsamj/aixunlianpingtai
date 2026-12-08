@@ -7,6 +7,10 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - 'app.py'
+      - 'platform_core/deployment/artifacts_api.py'
+      - 'tests/api/test_deployment_artifact_visibility.py'
+      - platform_core/conversion_management_*.py
+      - platform_core/deployment_validation_*.py
       - 'node_agent.py'
       - 'deployment_worker.py'
       - 'platform_core/node_agent_conversion_runtime.py'
@@ -21,7 +25,9 @@ on:
       - 'tests/unit/test_conversion_history.py'
       - 'tests/unit/test_conversion_resource_detection.py'
       - 'tests/api/test_conversion_jobs.py'
+      - 'tests/integration/test_imported_pt_onnx_worker.py'
       - 'tests/api/test_remote_conversion_optional_config.py'
+      - 'platform_core/deployment/catalog_api.py'
       - 'platform_core/compute_platform_catalog.py'
       - 'platform_core/model_metadata.py'
       - 'platform_core/model_artifacts.py'
@@ -73,6 +79,10 @@ on:
       - refactor/frontend-runtime-stabilization
     paths:
       - 'app.py'
+      - 'platform_core/deployment/artifacts_api.py'
+      - 'tests/api/test_deployment_artifact_visibility.py'
+      - platform_core/conversion_management_*.py
+      - platform_core/deployment_validation_*.py
       - 'node_agent.py'
       - 'deployment_worker.py'
       - 'platform_core/node_agent_conversion_runtime.py'
@@ -87,7 +97,9 @@ on:
       - 'tests/unit/test_conversion_history.py'
       - 'tests/unit/test_conversion_resource_detection.py'
       - 'tests/api/test_conversion_jobs.py'
+      - 'tests/integration/test_imported_pt_onnx_worker.py'
       - 'tests/api/test_remote_conversion_optional_config.py'
+      - 'platform_core/deployment/catalog_api.py'
       - 'platform_core/compute_platform_catalog.py'
       - 'platform_core/model_metadata.py'
       - 'platform_core/model_artifacts.py'
@@ -149,7 +161,7 @@ jobs:
       - name: Install focused Agent conversion dependencies
         run: >-
           python -m pip install --disable-pip-version-check
-          pytest requests psutil filelock fastapi pydantic
+          pytest requests psutil filelock fastapi pydantic tqdm
       - name: Compile Agent conversion chain
         run: >-
           python -m py_compile
@@ -206,7 +218,7 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check
           pytest fastapi uvicorn httpx2 python-multipart pillow pyyaml requests
-          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock tqdm
           boto3 oss2 cryptography pydantic
       - name: Compile conversion control plane
         run: >-
@@ -278,12 +290,12 @@ jobs:
           grep -Fq 'BLOCKED_BY_HARDWARE' platform_core/node_agent_conversion_runtime.py
           grep -Fq 'rknn-toolkit2' platform_core/node_agent_conversion_runtime.py
           grep -Fq 'converted_unverified' platform_core/remote_execution_transport.py
-          grep -Fq 'portable Agent RKNN conversion currently supports rk3568 or rk3576' platform_core/remote_execution_transport.py
+          grep -Fq 'portable Agent RKNN conversion supports rk3566/rk3568/rk3576/rk3588' platform_core/remote_execution_transport.py
           grep -Fq '服务节点 Agent' static/app.js
           grep -Fq 'value="agent"' static/app.js
           grep -Fq '"conversion.rknn",' platform_core/service_nodes.py
           grep -Fq 'probe_rknn_toolkit' node_agent.py
-          grep -Fq 'SUPPORTED_ROCKCHIP_CHIPS = frozenset({"rk3568", "rk3576"})' platform_core/conversion.py
+          grep -Fq 'SUPPORTED_ROCKCHIP_CHIPS = frozenset({"rk3568", "rk3576", "rk3588"})' platform_core/conversion.py
           grep -Fq 'SUPPORTED_PORTABLE_RKNN_CHIPS = SUPPORTED_ROCKCHIP_CHIPS' platform_core/remote_execution_transport.py
           grep -Fq "target_contract = validate_target(target, params)" deployment_worker.py
           grep -Fq 'params = validate_target("rockchip", params)' deployment_worker.py
@@ -298,7 +310,7 @@ jobs:
           if grep -Fq 'rockchipOrder428' static/app.js; then echo 'conversion UI must use the local dictionary and backend contract' >&2; exit 1; fi
           grep -Fq 'build_rknn_calibration_snapshot' platform_core/remote_execution_transport.py
           grep -Fq 'REMOTE_CONVERSION_DOWNLOADING_CALIBRATION' platform_core/node_agent_conversion_runtime.py
-          grep -Fq 'calibration_snapshot=portable_calibration' app.py
+          grep -Fq 'calibration_snapshot=portable_calibration' platform_core/conversion_management_service.py
           grep -Fq 'test_rknn_int8_calibration_snapshot_uses_exact_object_refs_and_start_time_downloads' tests/unit/test_remote_execution_transport.py
           grep -Fq 'test_agent_conversion_runner_downloads_frozen_rknn_int8_calibration_before_worker' tests/unit/test_node_agent_conversion_runtime.py
           grep -Fq 'test_agent_rknn_int8_freezes_calibration_snapshot_before_task_staging' tests/api/test_conversion_portable_contract.py
@@ -320,12 +332,12 @@ jobs:
           grep -Fq '"MODEL_CONVERSION",' platform_core/node_agent_executor_loop.py
           grep -Fq '"TRAINING",' platform_core/node_agent_executor_loop.py
           grep -Fq 'runners["MODEL_CONVERSION"] = AgentConversionRunner' node_agent.py
-          grep -Fq 'mode: Literal["local", "remote", "agent"] = "local"' app.py
+          grep -Fq 'mode: Literal["local", "remote", "agent"] = "local"' platform_core/conversion_management_contracts.py
           grep -Fq 'def _detect_agent_deploy_resource' app.py
-          grep -Fq '"execution_mode": resource_mode' app.py
-          grep -Fq 'if resource_mode=="remote" and conversion_target != "sophon":' app.py
-          grep -Fq 'request_payload["remote_connection"]' app.py
-          grep -Fq '("agent.remote",)' app.py
+          grep -Fq '"execution_mode": resource_mode' platform_core/conversion_management_service.py
+          grep -Fq 'if resource_mode=="remote" and conversion_target != "sophon":' platform_core/conversion_management_service.py
+          grep -Fq 'request_payload["remote_connection"]' platform_core/conversion_management_service.py
+          grep -Fq '("agent.remote",)' platform_core/conversion_management_service.py
           grep -Fq 'def _commit_conversion_result' platform_core/remote_execution_transport.py
           grep -Fq 'conversion_artifact_committed' platform_core/remote_execution_transport.py
           grep -Fq 'created_destination = False' platform_core/remote_execution_transport.py
@@ -340,8 +352,8 @@ jobs:
           grep -Fq 'test_deliverable_conversion_finalization_requests_existing_publish_owner' tests/unit/test_conversion_tasks.py
           grep -Fq 'def conversion_job_artifact_references(' platform_core/model_artifacts.py
           grep -Fq "WHEN TRIM(excluded.conversion_job_id) <> ''" platform_core/model_artifacts.py
-          grep -Fq 'CONVERSION_JOB_DELIVERY_IMMUTABLE' app.py
-          grep -Fq 'CONVERSION_JOB_ARTIFACT_REFERENCED' app.py
+          grep -Fq 'CONVERSION_JOB_DELIVERY_IMMUTABLE' platform_core/conversion_management_service.py
+          grep -Fq 'CONVERSION_JOB_ARTIFACT_REFERENCED' platform_core/conversion_management_service.py
           grep -Fq 'test_successful_conversion_record_cannot_be_deleted_independently' tests/api/test_deployment_artifact_visibility.py
           grep -Fq 'test_failed_unreferenced_conversion_record_can_be_deleted' tests/api/test_deployment_artifact_visibility.py
           grep -Fq 'test_conversion_job_reference_falls_back_to_canonical_identity' tests/unit/test_model_artifacts.py
@@ -352,6 +364,31 @@ jobs:
           python -m platform_core.build_identity --check-version-file VERSION.txt
           git diff --check
 
+
+  imported-pt-onnx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU-only PyTorch and production Ultralytics
+        timeout-minutes: 10
+        run: >-
+          python -m pip install --disable-pip-version-check
+          'torch==2.5.0+cpu' 'torchvision==0.20.0+cpu'
+          --index-url https://download.pytorch.org/whl/cpu
+      - name: Install conversion runtime dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check
+          'ultralytics==8.4.127' 'numpy==2.2.6' 'onnx==1.19.0' 'onnxruntime==1.22.1'
+          pytest fastapi uvicorn httpx python-multipart pillow pyyaml requests tqdm
+          opencv-python-headless psutil keyring filelock boto3 oss2 cryptography pydantic
+      - name: Run a real imported-PT ONNX worker conversion
+        run: >-
+          python -m pytest -q
+          tests/integration/test_imported_pt_onnx_worker.py
 
   real-chrome:
     runs-on: ubuntu-24.04
@@ -368,7 +405,7 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check
           fastapi uvicorn python-multipart pillow pyyaml requests
-          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock tqdm
           boto3 oss2 cryptography pydantic
       - name: Install frontend dependencies
         run: npm ci

@@ -17,6 +17,7 @@ test('terminal rejection returns feedback to form flow without covering configur
 });
 async function mount(page, mode) {
   const ledger=new Map();
+  const recoveryCounts=new Map();
   let posts=0;
   await page.route('**/__training_submit_fixture',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><head><link rel="stylesheet" href="/static/styles.css"><style>.hidden{display:none}</style></head><body><div id="fixture"></div></body></html>'}));
   await page.route('**/api/v12/projects/fixture-project/train/start',async route=>{
@@ -31,6 +32,20 @@ async function mount(page, mode) {
     if(mode.startsWith('pending-')) return;
     await expect.poll(()=>page.evaluate(()=>window.releasePost)).toBeTruthy();
     return route.fulfill({json:{ok:true,task}});
+  });
+  await page.route('**/training-create-recovery/**',async route=>{
+    const pathname=new URL(route.request().url()).pathname;
+    const parts=pathname.split('/').filter(Boolean);
+    const release=parts.at(-1)==='release';
+    const id=decodeURIComponent(parts[release?parts.length-2:parts.length-1]||'');
+    if(mode==='verify-pending'||mode==='pending-unknown')return;
+    const recoveryCount=(recoveryCounts.get(id)||0)+1;recoveryCounts.set(id,recoveryCount);
+    const task=ledger.get(id);
+    if(task)return route.fulfill({json:{ok:true,state:'created',can_clear_pending:true,task}});
+    if(release)return route.fulfill({json:{ok:true,state:'released',can_clear_pending:true,reuse_task_id:false,message:'原创建身份已退役'}});
+    if(mode==='unknown'&&!release&&recoveryCount>1)return route.fulfill({status:404,json:{detail:'not found'}});
+    if(mode.startsWith('http-')||mode==='unknown')return route.fulfill({json:{ok:true,state:'unknown',can_clear_pending:false,message:'训练创建仍在受理中'}});
+    return route.fulfill({json:{ok:true,state:'not_created',can_clear_pending:false,release_required:true,message:'等待退役原创建身份'}});
   });
   await page.route('**/api/v62/projects/fixture-project/tasks/*',route=>{
     if(mode==='verify-pending')return;

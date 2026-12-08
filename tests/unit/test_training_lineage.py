@@ -123,3 +123,34 @@ def test_training_lineage_carries_bounded_supplement_feedback_provenance():
     assert lineage["supplement_provenance"]["adopted_feedback_ids"] == ["feedback-1"]
     assert lineage["supplement_provenance"]["automatic_execution"] is False
     assert "private_note" not in str(lineage)
+
+
+def test_finalization_cas_uses_the_reference_not_the_training_base():
+    from platform_core.training_tasks import finalization_cas_state
+    payload = {"reference_version_id": "v3", "base_version_id": "v4"}
+    job = {"base_version_id": "v4"}
+    assert finalization_cas_state(payload, job) == ("explicit", "v3")
+
+
+def test_finalization_cas_refuses_a_legacy_task_without_the_fence():
+    from platform_core.training_tasks import finalization_cas_state
+    # No reference field at all: never guess from base_version_id.
+    assert finalization_cas_state({}, {"base_version_id": "v4"}) == ("absent", None)
+    assert finalization_cas_state({"base_version_id": "v4"}, {}) == ("absent", None)
+
+
+def test_finalization_cas_keeps_an_explicit_empty_reference_as_a_rule():
+    from platform_core.training_tasks import finalization_cas_state
+    # First training on an algorithm with no current version: the fence is
+    # "current must still be empty", never "skip the check".
+    assert finalization_cas_state({"reference_version_id": ""}, {"base_version_id": "v4"}) == ("explicit", None)
+
+
+def test_algorithm_version_name_is_unique_inside_one_algorithm():
+    from platform_core.training_tasks import unique_algorithm_version_name
+    existing = ["20261201010101", "20261201010101-ab12cd"]
+    assert unique_algorithm_version_name(existing, "20261201010102") == "20261201010102"
+    first = unique_algorithm_version_name(existing, "20261201010101", task_id="ab12cd34")
+    assert first == "20261201010101-ab12cd2"
+    second = unique_algorithm_version_name(existing + [first], "20261201010101", task_id="ab12cd34")
+    assert second not in existing and second != first

@@ -26,7 +26,11 @@ from .algorithms import (
 )
 from filelock import FileLock, Timeout
 
-from .conversion import SUPPORTED_ROCKCHIP_CHIPS
+from .conversion import (
+    SUPPORTED_ROCKCHIP_CHIPS,
+    verify_source_manifest_digest,
+)
+from .rknn_runtime import rknn_platform_code
 from .external_publish_request import request_external_auto_publish_if_enabled
 from .material_repository import MaterialRepository
 from .model_artifacts import ModelArtifactService, build_artifact_object_key
@@ -416,11 +420,12 @@ class RemoteExecutionTransportService:
                 "RKNN board verification requires configured OSS/S3/MinIO object storage",
                 409,
             )
-        chip = str(chip or "").strip().lower()
+        chip = rknn_platform_code(chip)
         if chip not in SUPPORTED_PORTABLE_RKNN_CHIPS:
             raise RemoteExecutionTransportError(
                 "REMOTE_RKNN_BOARD_CHIP_INVALID",
-                "RKNN board verification supports rk3568 or rk3576",
+                "RKNN board verification supports rk3566/rk3568/rk3576/rk3588 "
+                "(rk3588s maps to rk3588)",
                 422,
             )
         try:
@@ -894,12 +899,15 @@ class RemoteExecutionTransportService:
             return common
 
         chip = str(values.get("chip") or "").strip().lower()
-        if chip not in SUPPORTED_PORTABLE_RKNN_CHIPS:
+        platform = rknn_platform_code(chip)
+        if platform not in SUPPORTED_PORTABLE_RKNN_CHIPS:
             raise RemoteExecutionTransportError(
                 "REMOTE_CONVERSION_PARAMS_INVALID",
-                "portable Agent RKNN conversion currently supports rk3568 or rk3576",
+                "portable Agent RKNN conversion supports rk3566/rk3568/rk3576/rk3588 "
+                f"(rk3588s maps to rk3588); got {chip or '<empty>'}",
                 422,
             )
+        chip = platform
         precision = str(values.get("precision") or "fp16").strip().lower()
         if precision not in {"fp16", "int8"}:
             raise RemoteExecutionTransportError(
@@ -3028,15 +3036,9 @@ class RemoteExecutionTransportService:
                 raise ValueError("training result durable input freeze mismatch")
             from .remote_training_results import verify_dataset_manifest_evidence
             from .training_tasks import resolve_training_input_freeze
-            from .training_splits import SplitMode, SplitRequest
+            from .training_splits import SplitRequest
 
-            request = SplitRequest(
-                mode=SplitMode(str(payload.get("split_mode"))),
-                train_image_ids=tuple(payload.get("train_image_ids") or ()),
-                test_image_ids=tuple(payload.get("test_image_ids") or ()),
-                experiment_percent=payload.get("experiment_percent"),
-                validation_percent=float(payload.get("validation_percent") or 20),
-            )
+            request = SplitRequest.from_payload(payload)
             images, _schema, _split, snapshot = resolve_training_input_freeze(
                 frozen, request, seed=int(payload.get("seed") or 0),
                 supplement_candidate_set=payload.get("supplement_candidate_set"),
@@ -4100,6 +4102,15 @@ class RemoteExecutionTransportService:
             # Re-read under the lock before publishing the hardware truth.
             latest_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             latest_job = json.loads(job_path.read_text(encoding="utf-8"))
+            digest_before = str(latest_manifest.get("manifest_digest") or "")
+            if digest_before:
+                before_integrity = verify_source_manifest_digest(latest_manifest)
+                if not before_integrity["valid"]:
+                    raise RemoteExecutionTransportError(
+                        "REMOTE_MANIFEST_DIGEST_INVALID",
+                        "硬件验证写回前 manifest_digest 已与不可变字段不一致，拒绝写入硬件结论",
+                        409,
+                    )
             latest_manifest.update({
                 "status": "hardware_verified",
                 "runtime_verified": True,
@@ -4107,6 +4118,33 @@ class RemoteExecutionTransportService:
                 "validation_status": "hardware_verified",
                 "hardware_verification": verification,
             })
+            # Only mutable delivery state may change here. The frozen model
+            # identity digest must be byte-identical before and after writeback.
+            digest_after = str(latest_manifest.get("manifest_digest") or "")
+            if digest_after != digest_before:
+                raise RemoteExecutionTransportError(
+                    "REMOTE_MANIFEST_DIGEST_CHANGED",
+                    "硬件验证写回篡改了 manifest_digest，拒绝登记硬件结论",
+                    409,
+                )
+            if digest_before:
+                after_integrity = verify_source_manifest_digest(latest_manifest)
+                if not after_integrity["valid"]:
+                    raise RemoteExecutionTransportError(
+                        "REMOTE_MANIFEST_DIGEST_INVALID",
+                        "硬件验证写回后 manifest_digest 重算不一致，拒绝登记硬件结论",
+                        409,
+                    )
+                latest_manifest["manifest_integrity"] = {
+                    "status": "digest_verified", "manifest_digest": digest_before,
+                    "digest_verified": True, "legacy_manifest": False,
+                }
+            else:
+                latest_manifest["manifest_integrity"] = {
+                    "status": "legacy_unverified_digest", "manifest_digest": "",
+                    "digest_verified": False, "legacy_manifest": True,
+                    "reason": "旧历史 manifest 缺少 manifest_digest，硬件验证写回未据此声明模型身份已验证",
+                }
             manifest_tmp = manifest_path.with_name(".manifest.json.hardware.tmp")
             manifest_tmp.write_text(
                 json.dumps(latest_manifest, ensure_ascii=False, sort_keys=True),
@@ -4121,6 +4159,8 @@ class RemoteExecutionTransportService:
                 "conversion_status": "hardware_verified",
                 "message": f"RKNN 已在 {chip.upper()} 实机完成 Runtime 推理验证",
                 "hardware_verification": verification,
+                "manifest_digest": digest_before,
+                "manifest_integrity": latest_manifest["manifest_integrity"],
             })
             job_tmp = job_path.with_name(".job.json.hardware.tmp")
             job_tmp.write_text(

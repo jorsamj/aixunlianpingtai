@@ -5,6 +5,8 @@ from .performance_diagnostics import connect_sqlite, observe_connection
 
 import hashlib
 import json
+import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -14,11 +16,59 @@ from filelock import FileLock
 
 from .annotations import annotation_summary
 from .labels import active_project_label_ids, label_governance_fence
+from .u3_owner_change_log import (
+    ANNOTATION_STREAM,
+    append_annotation_deletes,
+    append_annotation_events,
+    append_confirmation_event,
+    append_evidence_event,
+    append_evidence_events,
+    change_log_ready,
+    ensure_change_log,
+    project_id_for_database,
+)
 
 
 STATES = {"unannotated", "annotated", "confirmed_empty"}
 _SCHEMA_VERSION = 3
 _INIT_LOCK_TIMEOUT = 30
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+#: Owner-side monotonic counters for historical evidence that can change without
+#: advancing ``annotation_meta.revision``. ``task_negative_confirmations`` is the
+#: task-level negative receipt set the Picker reads, so it gets its own counter;
+#: every evidence table also bumps the store's evidence generation. Both are
+#: maintained by triggers inside the writing transaction, so the counter and the
+#: row change commit or roll back together.
+EVIDENCE_GENERATION_KEY = "evidence_generation"
+CONFIRMATION_GENERATION_KEY = "task_negative_confirmation_generation"
+#: Table lifecycle version: bumped by the owner whenever the set of historical
+#: evidence tables it can see changes (create/drop/rebuild). It is persisted in
+#: ``annotation_meta`` so it survives the table that disappeared, and it is what
+#: the U3 projection compares to refuse a stale snapshot after a structural change.
+EVIDENCE_STRUCTURE_KEY = "evidence_structure"
+EVIDENCE_STRUCTURE_GENERATION_KEY = "evidence_structure_generation"
+_EVIDENCE_GENERATION_TABLES = (
+    "annotation_delete_backup",
+    "annotation_candidate_commits",
+    "annotation_negative_reviews",
+    "task_negative_confirmations",
+)
+_EVIDENCE_STRUCTURE_TABLES = _EVIDENCE_GENERATION_TABLES
+
+
+def _generation_trigger_statements(table: str, key: str) -> tuple[str, ...]:
+    """Idempotent INSERT/UPDATE/DELETE triggers bumping one meta counter."""
+    return tuple(
+        f"CREATE TRIGGER IF NOT EXISTS {table}_{key}_after_{suffix} "
+        f"AFTER {event} ON {table} BEGIN "
+        "UPDATE annotation_meta SET value = CAST(value AS INTEGER) + 1 "
+        f"WHERE key = '{key}'; END"
+        for suffix, event in (
+            ("insert", "INSERT"), ("update", "UPDATE"), ("delete", "DELETE"),
+        )
+    )
+
 
 _BACKUP_REFERENCE_CTE = """
 WITH backup_source AS (
@@ -176,10 +226,177 @@ class AnnotationRepository:
         except sqlite3.Error:
             return False
 
+    def _generation_ready_fast(self) -> bool:
+        """Cheap probe: an older database must enter ``_initialize`` once to
+        install the additive generation keys/triggers, and a database whose
+        evidence-table set drifted must enter it once to record the new structure.
+        """
+        if not self.path.is_file():
+            return False
+        try:
+            with closing(
+                sqlite3.connect(self.path, timeout=0.25, isolation_level=None)
+            ) as db:
+                db.execute("PRAGMA busy_timeout=250")
+                keys = int(db.execute(
+                    "SELECT COUNT(*) FROM annotation_meta WHERE key IN (?,?,?,?)",
+                    (
+                        EVIDENCE_GENERATION_KEY, CONFIRMATION_GENERATION_KEY,
+                        EVIDENCE_STRUCTURE_KEY, EVIDENCE_STRUCTURE_GENERATION_KEY,
+                    ),
+                ).fetchone()[0])
+                if keys < 4:
+                    return False
+                trigger = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='trigger' "
+                    "AND name='annotation_delete_backup_evidence_generation_after_insert'"
+                ).fetchone()
+                if trigger is None:
+                    return False
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='owner_change_log'"
+                ).fetchone() is None:
+                    return False
+                if not change_log_ready(db):
+                    return False
+                recorded = db.execute(
+                    "SELECT value FROM annotation_meta WHERE key=?",
+                    (EVIDENCE_STRUCTURE_KEY,),
+                ).fetchone()
+                if recorded is None:
+                    return False
+                try:
+                    recorded_tables = sorted(json.loads(recorded[0]))
+                except (TypeError, ValueError):
+                    return False
+                tables = {
+                    str(row[0])
+                    for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                actual = sorted(
+                    table for table in _EVIDENCE_STRUCTURE_TABLES if table in tables
+                )
+                return recorded_tables == actual
+        except sqlite3.Error:
+            return False
+
+    def _sync_evidence_structure(self, db) -> dict[str, Any]:
+        """Record the observed evidence-table set, bumping its lifecycle version.
+
+        The first observation is the baseline (generation 0, no bump). Every later
+        change of the set -- a table created, dropped or rebuilt -- increments the
+        persisted version, so a snapshot taken before the change can never be
+        replayed as if it were newer.
+        """
+        present = {
+            str(row[0])
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        actual = sorted(
+            table for table in _EVIDENCE_STRUCTURE_TABLES if table in present
+        )
+        recorded_row = db.execute(
+            "SELECT value FROM annotation_meta WHERE key=?",
+            (EVIDENCE_STRUCTURE_KEY,),
+        ).fetchone()
+        recorded: list[str] | None
+        if recorded_row is None:
+            recorded = None
+        else:
+            try:
+                recorded = sorted(json.loads(recorded_row[0]))
+            except (TypeError, ValueError):
+                recorded = None
+        generation_row = db.execute(
+            "SELECT value FROM annotation_meta WHERE key=?",
+            (EVIDENCE_STRUCTURE_GENERATION_KEY,),
+        ).fetchone()
+        generation = int(generation_row[0]) if generation_row is not None else 0
+        changed = False
+        db.execute(
+            "INSERT OR IGNORE INTO annotation_meta(key, value) VALUES (?, '0')",
+            (EVIDENCE_STRUCTURE_GENERATION_KEY,),
+        )
+        if recorded is None:
+            db.execute(
+                "INSERT INTO annotation_meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (EVIDENCE_STRUCTURE_KEY, json.dumps(actual)),
+            )
+        elif recorded != actual:
+            generation += 1
+            changed = True
+            db.execute(
+                "UPDATE annotation_meta SET value=? WHERE key=?",
+                (str(generation), EVIDENCE_STRUCTURE_GENERATION_KEY),
+            )
+            db.execute(
+                "UPDATE annotation_meta SET value=? WHERE key=?",
+                (json.dumps(actual), EVIDENCE_STRUCTURE_KEY),
+            )
+        return {"generation": generation, "tables": actual, "changed": changed}
+
+    def _ensure_table_generation(self, db, table: str) -> None:
+        """Install the generation keys/triggers for one evidence table."""
+        keys = [EVIDENCE_GENERATION_KEY]
+        if table == "task_negative_confirmations":
+            keys.append(CONFIRMATION_GENERATION_KEY)
+        for key in keys:
+            db.execute(
+                "INSERT OR IGNORE INTO annotation_meta(key, value) VALUES (?, '0')",
+                (key,),
+            )
+            for statement in _generation_trigger_statements(table, key):
+                db.execute(statement)
+
+    def _ensure_generation_objects(self, db) -> dict[str, Any]:
+        """Install the generation contract additively (idempotent).
+
+        Called by ``_initialize`` (so an existing database upgrades in place
+        without a schema-version bump) and by every lazy evidence-table creator,
+        so a table created later never writes without its triggers.
+        """
+        present = {
+            str(row[0])
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        for table in _EVIDENCE_GENERATION_TABLES:
+            if table in present:
+                self._ensure_table_generation(db, table)
+        result = self._sync_evidence_structure(db)
+        ensure_change_log(db, (ANNOTATION_STREAM,), self.project_path.name)
+        return result
+
+    def reconcile_evidence_structure(self) -> dict[str, Any]:
+        """Owner-certified structure reconciliation (explicit operator entry).
+
+        A table created or dropped outside the owner write paths (raw SQL or an
+        external migration) must be certified here before a U3 export may be
+        taken; otherwise the export fails closed with
+        ``U3_OWNER_STRUCTURE_UNVERIFIED``.
+        """
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                result = self._ensure_generation_objects(db)
+                db.execute("COMMIT")
+                return result
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
     def _initialize(self) -> None:
         if (
             self._read_schema_version_fast() == _SCHEMA_VERSION
             and self._reference_index_ready_fast()
+            and self._generation_ready_fast()
         ):
             return
         lock = FileLock(
@@ -195,6 +412,10 @@ class AnnotationRepository:
                         "SELECT 1 FROM annotation_meta "
                         "WHERE key='index_rebuilt_at' LIMIT 1"
                     ).fetchone()
+                    # Additive: an existing database gets the generation contract
+                    # in place, without a schema-version bump.
+                    self._ensure_generation_objects(db)
+                    db.commit()
                     if ready is not None:
                         return
                     # Rebuild through a fresh writer connection. Closing this
@@ -390,6 +611,7 @@ class AnnotationRepository:
                                 row["image_id"],
                             ),
                         )
+                self._ensure_generation_objects(db)
                 rebuild_references = version < 2
                 db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
                 db.commit()
@@ -488,13 +710,32 @@ class AnnotationRepository:
             str(row["image_id"]): self._decode_persisted_row(row)
             for row in rows
         }
+        # An empty legacy directory cannot contain a per-image file, so
+        # _legacy_record() would only repeat one is_file() per missing ID and
+        # return the same empty record. Check the directory once instead.
+        legacy_dir = self.project_path / "annotations"
+        legacy_dir_has_files = legacy_dir.is_dir() and any(legacy_dir.iterdir())
         for image_id in ids:
             if image_id not in result:
                 # The batch query already proved this ID is absent from SQLite.
                 # Go straight to legacy JSON fallback instead of opening another
                 # connection and repeating the same SELECT once per missing ID.
-                result[image_id] = self._legacy_record(image_id)
+                result[image_id] = (
+                    self._legacy_record(image_id) if legacy_dir_has_files
+                    else self._empty_legacy_record(image_id)
+                )
         return result
+
+    @staticmethod
+    def _empty_legacy_record(image_id: str) -> dict:
+        """The exact fallback shape when no legacy annotations directory exists."""
+        return {
+            "image_id": image_id,
+            "boxes": [],
+            "annotation_state": "unannotated",
+            "annotation_scope": [],
+            "version": 0,
+        }
 
     def _content_payload(self, boxes, annotation_state=None, annotation_scope=None):
         boxes = [dict(box) for box in (boxes or [])]
@@ -987,7 +1228,7 @@ class AnnotationRepository:
             elif str(target_label or '').strip():
                 target_codes.add(str(target_label).strip())
         from .material_repository import (
-            MaterialRepository,
+            open_material_repository,
             material_annotation_lifecycle_fence,
         )
         has_material_registry = (
@@ -995,7 +1236,7 @@ class AnnotationRepository:
             or (self.project_path / 'images.json').exists()
         )
         materials = (
-            MaterialRepository(self.project_path)
+            open_material_repository(self.project_path)
             if has_material_registry else None
         )
         with label_governance_fence(
@@ -1149,6 +1390,137 @@ class AnnotationRepository:
         counts.update({row['annotation_state']: int(row['total']) for row in rows})
         return {**counts, 'total': sum(counts.values())}
 
+    @staticmethod
+    def _material_projection(decoded, material, origin, now):
+        projection = annotation_summary(
+            decoded['boxes'], decoded['annotation_state'],
+        )
+        origin = str(origin or '').strip()
+        if origin:
+            projection['annotation_origin'] = origin
+        projection.update({
+            'annotation_version': int(decoded.get('version') or 0),
+            'annotation_scope': list(decoded.get('annotation_scope') or []),
+            'annotation_hash': str(decoded.get('content_digest') or ''),
+            'annotation_summary_at': str(decoded.get('updated_at') or now),
+        })
+        if decoded['annotation_state'] in {'annotated', 'confirmed_empty'}:
+            projection.update(
+                processing_status='processed',
+                annotated_at=str(decoded.get('updated_at') or now),
+            )
+            source_hash = str(
+                material.get('content_sha256') or ''
+            ).strip().lower()
+            if source_hash:
+                projection['annotation_source_content_sha256'] = source_hash
+                if str(material.get('annotation_review_reason') or '') == 'SOURCE_CONTENT_CHANGED':
+                    projection.update(
+                        annotation_needs_review=False,
+                        annotation_review_reason='',
+                        needs_review=False,
+                    )
+        return projection
+
+    def repair_candidate_commit_projections(self, receipts):
+        from .material_repository import open_material_repository, material_annotation_lifecycle_fence
+
+        writes = {row['image_id']: row for row in receipts if row['summary']['gt_write_performed']}
+        if not writes or not (self.project_path / 'materials.sqlite3').is_file():
+            return
+        materials = open_material_repository(self.project_path)
+        with material_annotation_lifecycle_fence(self.project_path):
+            annotations = self.get_many(writes)
+            patches = {}
+            for material in materials.get_many(list(writes)):
+                image_id = str(material['id'])
+                receipt = writes[image_id]
+                annotation = annotations.get(image_id) or {}
+                if (annotation.get('version') != receipt['version']
+                        or annotation.get('content_digest') != receipt['content_digest']
+                        or material.get('content_sha256') != receipt['source_sha256']
+                        or material.get('source_available') is False
+                        or material.get('_dataset_delete_claim') or material.get('_material_batch_delete_claim')
+                        or (material.get('annotation_version') == receipt['version']
+                            and material.get('annotation_hash') == receipt['content_digest'])):
+                    continue
+                patches[image_id] = self._material_projection(
+                    annotation, material, receipt['summary']['annotation_origin'], annotation['updated_at'],
+                )
+            if patches:
+                materials.patch_annotation_projections(patches)
+
+    def candidate_committed_ids(self, task_id, image_ids):
+        ids = list(dict.fromkeys(image_ids))
+        if not ids or len(ids) > 200:
+            raise ValueError("candidate receipt lookup requires 1-200 image IDs")
+        with closing(self._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='annotation_candidate_commits'").fetchone():
+                return set()
+            rows = db.execute(
+                f"SELECT image_id FROM annotation_candidate_commits "
+                f"WHERE task_id=? AND image_id IN ({','.join('?' for _ in ids)})", (task_id, *ids),
+            )
+            return {row['image_id'] for row in rows}
+
+    def candidate_commit_receipts(self, task_id, operation_id, image_ids):
+        ids = list(dict.fromkeys(image_ids))
+        if not ids or len(ids) > 200:
+            raise ValueError("candidate receipt lookup requires 1-200 image IDs")
+        with closing(self._connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='annotation_candidate_commits'").fetchone():
+                return {}
+            rows = db.execute(
+                f"SELECT image_id, receipt_json FROM annotation_candidate_commits "
+                f"WHERE task_id=? AND operation_id=? AND image_id IN ({','.join('?' for _ in ids)})",
+                (task_id, operation_id, *ids),
+            )
+            return {row['image_id']: json.loads(row['receipt_json']) for row in rows}
+
+    @staticmethod
+    def _record_candidate_commit(db, row, image_id, annotation, expected_version):
+        intent = row.get('candidate_commit')
+        if not intent:
+            return
+        if expected_version is None or annotation is None:
+            raise ValueError("candidate commit requires versioned formal GT evidence")
+        evidence = {**intent, 'expected_version': expected_version,
+                    'version': int(annotation['version']),
+                    'content_digest': annotation['content_digest']}
+        db.execute("INSERT INTO annotation_candidate_commits VALUES (?,?,?,?)",
+                   (intent['task_id'], intent['operation_id'], image_id,
+                    json.dumps(evidence, ensure_ascii=False, sort_keys=True)))
+        append_evidence_event(
+            db, "annotations", "annotation_candidate_commits",
+            {
+                "task_id": str(intent['task_id']),
+                "operation_id": str(intent['operation_id']),
+                "image_id": str(image_id),
+                "receipt_json": json.dumps(
+                    evidence, ensure_ascii=False, sort_keys=True
+                ),
+            },
+            project_id=project_id_for_database(db),
+        )
+
+    def _validate_protected_candidate_write(self, row, image_id):
+        intent = row.get("candidate_commit")
+        summary = intent.get("summary") if isinstance(intent, dict) else None
+        version = row.get("expected_version")
+        if (row["force_version_advance"] is not True or row.get("candidate_proof_only") is not False
+                or type(version) is not int or version < 0
+                or not isinstance(intent, dict) or not isinstance(summary, dict)
+                or intent.get("project_id") != self.project_path.name
+                or not isinstance(intent.get("task_id"), str) or not intent["task_id"].strip()
+                or intent.get("image_id") != image_id or summary.get("image_id") != image_id
+                or summary.get("gt_write_performed") is not True
+                or intent.get("source_sha256") != row.get("source_content_sha256")
+                or not all(isinstance(value, str) and _SHA256.fullmatch(value) for value in (
+                    row.get("expected_content_digest"), intent.get("operation_id"),
+                    intent.get("candidate_digest"), intent.get("source_sha256"),
+                ))):
+            raise ValueError(f"invalid protected formal GT write for {image_id}")
+
     def upsert_many(
         self, rows, *, project_material: bool = True, return_rows: bool = False,
     ):
@@ -1158,6 +1530,7 @@ class AnnotationRepository:
         written = []
         persisted_rows = []
         projections = {}
+        changed_annotation_ids = []
         with label_governance_fence(self.project_path):
             prepared_rows = []
             material_expectations = {}
@@ -1185,7 +1558,7 @@ class AnnotationRepository:
                     )
 
             from .material_repository import (
-                MaterialRepository,
+                open_material_repository,
                 material_annotation_lifecycle_fence,
             )
             has_material_registry = (
@@ -1193,7 +1566,7 @@ class AnnotationRepository:
                 or (self.project_path / 'images.json').exists()
             )
             materials = (
-                MaterialRepository(self.project_path)
+                open_material_repository(self.project_path)
                 if has_material_registry else None
             )
             with material_annotation_lifecycle_fence(self.project_path):
@@ -1207,7 +1580,15 @@ class AnnotationRepository:
                     db.execute('BEGIN IMMEDIATE')
                     try:
                         has_review_audit = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='annotation_negative_reviews'").fetchone())
+                        if any(row.get('candidate_commit') for row in rows):
+                            db.execute("""CREATE TABLE IF NOT EXISTS annotation_candidate_commits (
+                                task_id TEXT NOT NULL, operation_id TEXT NOT NULL, image_id TEXT NOT NULL,
+                                receipt_json TEXT NOT NULL, PRIMARY KEY(task_id, image_id))""")
+                            self._ensure_generation_objects(db)
                         for row, image_id, prepared in prepared_rows:
+                            force_version_advance = bool(row.get("force_version_advance"))
+                            if force_version_advance:
+                                self._validate_protected_candidate_write(row, image_id)
                             current = (db.execute("SELECT * FROM annotations WHERE image_id=?", (image_id,)).fetchone()
                                        if has_review_audit or row.get('expected_version') is not None else None)
                             actual_version = int(current['version']) if current is not None else 0
@@ -1222,6 +1603,15 @@ class AnnotationRepository:
                                     raise AnnotationConflictError(
                                         image_id, expected_version, actual_version
                                     )
+                            expected_digest = row.get("expected_content_digest")
+                            if expected_digest is not None:
+                                actual_digest = (current["content_digest"] if current is not None
+                                                 else self.record_digest(self._legacy_record(image_id)))
+                                if expected_version is None or actual_digest != expected_digest:
+                                    raise ValueError(f"formal GT content changed: {image_id}")
+                            if row.get('candidate_commit') and row.get('candidate_proof_only'):
+                                self._record_candidate_commit(db, row, image_id, current, expected_version)
+                                continue
                             # A batch absence review proves this exact GT revision.
                             # A later box edit must not silently carry that proof forward.
                             admitted_material = admitted.get(image_id) or {}
@@ -1256,7 +1646,7 @@ class AnnotationRepository:
                                        boxes_json=excluded.boxes_json,
                                        scope_json=excluded.scope_json,
                                        updated_at=excluded.updated_at
-                                   WHERE annotations.content_digest != excluded.content_digest""",
+                                   WHERE annotations.content_digest != excluded.content_digest OR ?""",
                                 (
                                     image_id,
                                     prepared['annotation_state'],
@@ -1265,6 +1655,7 @@ class AnnotationRepository:
                                     prepared['scope_payload'],
                                     now,
                                     now,
+                                    int(force_version_advance),
                                 ),
                             )
                             persisted = db.execute(
@@ -1275,8 +1666,17 @@ class AnnotationRepository:
                                 raise RuntimeError(
                                     "annotation upsert did not persist a row"
                                 )
+                            if force_version_advance and (
+                                persisted["image_id"] != image_id
+                                or persisted["version"] != expected_version + 1
+                                or persisted["content_digest"] != prepared["content_digest"]
+                            ):
+                                raise RuntimeError(f"protected formal GT write verification failed for {image_id}")
                             decoded = self._decode_persisted_row(persisted)
                             persisted_rows.append(decoded)
+                            if current is None or int(persisted["version"]) != int(current["version"]):
+                                changed_annotation_ids.append(image_id)
+                            self._record_candidate_commit(db, row, image_id, decoded, expected_version)
                             evidence = row.get('review_evidence')
                             if evidence:
                                 actor = str(evidence.get('actor_id') or '').strip()
@@ -1289,42 +1689,38 @@ class AnnotationRepository:
                                     source_content_sha256 TEXT NOT NULL, annotation_version INTEGER NOT NULL,
                                     annotation_digest TEXT NOT NULL, reviewed_at TEXT NOT NULL,
                                     PRIMARY KEY(image_id,source_version,actor_id,reviewed_scope_json,source_content_sha256))""")
+                                self._ensure_generation_objects(db)
                                 has_review_audit = True
-                                db.execute('INSERT OR IGNORE INTO annotation_negative_reviews VALUES(?,?,?,?,?,?,?,?)',
+                                review_cursor = db.execute('INSERT OR IGNORE INTO annotation_negative_reviews VALUES(?,?,?,?,?,?,?,?)',
                                     (image_id, expected_version, actor, json.dumps(labels),
                                      str(evidence.get('source_content_sha256') or ''), decoded['version'],
                                      decoded['content_digest'], now))
+                                if review_cursor.rowcount:
+                                    append_evidence_event(
+                                        db, "annotations", "annotation_negative_reviews",
+                                        {
+                                            "image_id": str(image_id),
+                                            "source_version": int(expected_version),
+                                            "actor_id": str(actor),
+                                            "reviewed_scope_json": json.dumps(labels),
+                                            "source_content_sha256": str(
+                                                evidence.get('source_content_sha256') or ''
+                                            ),
+                                            "annotation_version": int(decoded['version']),
+                                            "annotation_digest": str(decoded['content_digest']),
+                                            "reviewed_at": now,
+                                        },
+                                        project_id=self.project_path.name,
+                                    )
                             material = admitted.get(image_id) or {}
-                            projection = annotation_summary(
-                                decoded['boxes'], decoded['annotation_state'],
-                            )
-                            origin = str(row.get('annotation_origin') or '').strip()
-                            if origin:
-                                projection['annotation_origin'] = origin
-                            projection.update({
-                                'annotation_version': int(decoded.get('version') or 0),
-                                'annotation_scope': list(decoded.get('annotation_scope') or []),
-                                'annotation_hash': str(decoded.get('content_digest') or ''),
-                                'annotation_summary_at': str(decoded.get('updated_at') or now),
-                            })
-                            if decoded['annotation_state'] in {'annotated', 'confirmed_empty'}:
-                                projection.update(
-                                    processing_status='processed',
-                                    annotated_at=str(decoded.get('updated_at') or now),
-                                )
-                                source_hash = str(
-                                    material.get('content_sha256') or ''
-                                ).strip().lower()
-                                if source_hash:
-                                    projection['annotation_source_content_sha256'] = source_hash
-                                    if str(material.get('annotation_review_reason') or '') == 'SOURCE_CONTENT_CHANGED':
-                                        projection.update(
-                                            annotation_needs_review=False,
-                                            annotation_review_reason='',
-                                            needs_review=False,
-                                        )
+                            projection = self._material_projection(decoded, material, row.get('annotation_origin'), now)
                             projections[image_id] = projection
                             written.append(image_id)
+                        if changed_annotation_ids:
+                            append_annotation_events(
+                                db, changed_annotation_ids,
+                                project_id=self.project_path.name,
+                            )
                         db.execute('COMMIT')
                     except Exception:
                         db.execute('ROLLBACK')
@@ -1356,49 +1752,121 @@ class AnnotationRepository:
 
     def task_negative_confirmation_revision(self):
         with closing(self._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_negative_confirmations'").fetchone():
-                return 0
-            return int(db.execute('SELECT COUNT(*) FROM task_negative_confirmations').fetchone()[0])
+            try:
+                return int(db.execute(
+                    'SELECT COUNT(*) FROM task_negative_confirmations'
+                ).fetchone()[0])
+            except sqlite3.OperationalError as error:
+                if 'no such table' in str(error).lower():
+                    return 0
+                raise
+
+    def _generation(self, key: str) -> int:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT value FROM annotation_meta WHERE key=?", (key,)
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def task_negative_confirmation_generation(self) -> int:
+        """Owner-side monotonic version of the task negative receipt set."""
+        return self._generation(CONFIRMATION_GENERATION_KEY)
+
+    def evidence_generation(self) -> int:
+        """Owner-side monotonic version of every historical evidence table."""
+        return self._generation(EVIDENCE_GENERATION_KEY)
+
+    def evidence_structure(self) -> dict[str, object]:
+        """Persisted evidence-table lifecycle version and the recorded table set."""
+        with closing(self._connect()) as db:
+            generation = db.execute(
+                "SELECT value FROM annotation_meta WHERE key=?",
+                (EVIDENCE_STRUCTURE_GENERATION_KEY,),
+            ).fetchone()
+            recorded = db.execute(
+                "SELECT value FROM annotation_meta WHERE key=?",
+                (EVIDENCE_STRUCTURE_KEY,),
+            ).fetchone()
+        tables = None
+        if recorded is not None:
+            try:
+                tables = sorted(json.loads(recorded[0]))
+            except (TypeError, ValueError):
+                tables = None
+        return {
+            "generation": int(generation[0]) if generation is not None else 0,
+            "tables": tables,
+        }
 
     def task_negative_receipts(self, context_key, image_ids=None):
         """Read additive task evidence without migrating or changing formal GT."""
         with closing(self._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_negative_confirmations'").fetchone():
-                return []
             ids = list(dict.fromkeys(str(i) for i in image_ids or []))
             result = []
-            for offset in range(0, max(1, len(ids)), 500):
-                chunk = ids[offset:offset+500]
-                query = 'SELECT evidence_json FROM task_negative_confirmations WHERE context_key=?'
-                params = [context_key]
-                if chunk:
-                    query += " AND json_extract(evidence_json,'$.image_id') IN (" + ','.join('?' for _ in chunk) + ')'
-                    params.extend(chunk)
-                result.extend(json.loads(row[0]) for row in db.execute(query, params))
+            try:
+                for offset in range(0, max(1, len(ids)), 500):
+                    chunk = ids[offset:offset+500]
+                    query = 'SELECT evidence_json FROM task_negative_confirmations WHERE context_key=?'
+                    params = [context_key]
+                    if chunk:
+                        query += " AND json_extract(evidence_json,'$.image_id') IN (" + ','.join('?' for _ in chunk) + ')'
+                        params.extend(chunk)
+                    result.extend(json.loads(row[0]) for row in db.execute(query, params))
+            except sqlite3.OperationalError as error:
+                if 'no such table' in str(error).lower():
+                    return []
+                raise
             return result
 
     def confirm_task_negatives(self, context_key, evidences, actor):
-        with closing(self._connect()) as db:
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                db.execute("CREATE TABLE IF NOT EXISTS task_negative_confirmations (receipt_id TEXT PRIMARY KEY, context_key TEXT NOT NULL, evidence_json TEXT NOT NULL)")
-                db.execute("CREATE INDEX IF NOT EXISTS task_negative_context_idx ON task_negative_confirmations(context_key)")
-                current_by_id = {}
-                ids = [self._id(e['image_id']) for e in evidences]
-                for offset in range(0, len(ids), 500):
-                    chunk = ids[offset:offset+500]
-                    current_by_id.update({str(r['image_id']): r for r in db.execute(
-                        'SELECT * FROM annotations WHERE image_id IN (' + ','.join('?' for _ in chunk) + ')', chunk)})
-                for evidence in evidences:
-                    image_id = self._id(evidence['image_id'])
-                    current = current_by_id.get(image_id)
-                    record = self._decode_persisted_row(current) if current else self._legacy_record(image_id)
-                    if (int(record.get('version') or 0) != evidence['annotation_version'] or
-                            str(record.get('content_digest') or '') != evidence['annotation_hash']):
-                        raise ValueError('标注已变化，请重新检查并确认')
-                    value = dict(evidence, actor=actor, confirmed_at=datetime.now(timezone.utc).isoformat())
-                    db.execute('INSERT OR IGNORE INTO task_negative_confirmations VALUES(?,?,?)',
-                               (evidence['receipt_id'], context_key, json.dumps(value, ensure_ascii=False, sort_keys=True)))
+        from .material_repository import material_annotation_lifecycle_fence
+
+        # Same lifecycle fence the U3 shadow export holds: a confirmation can
+        # never land between the export's snapshot reads and its revision
+        # re-check. Lock order is fence -> SQLite, like every other formal GT and
+        # material write; nothing acquires them in the opposite order.
+        with material_annotation_lifecycle_fence(self.project_path):
+            with closing(self._connect()) as db:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("CREATE TABLE IF NOT EXISTS task_negative_confirmations (receipt_id TEXT PRIMARY KEY, context_key TEXT NOT NULL, evidence_json TEXT NOT NULL)")
+                    db.execute("CREATE INDEX IF NOT EXISTS task_negative_context_idx ON task_negative_confirmations(context_key)")
+                    # Created together with the table: the trigger exists before the
+                    # first receipt and bumps atomically with every row change.
+                    self._ensure_generation_objects(db)
+                    current_by_id = {}
+                    ids = [self._id(e['image_id']) for e in evidences]
+                    for offset in range(0, len(ids), 500):
+                        chunk = ids[offset:offset+500]
+                        current_by_id.update({str(r['image_id']): r for r in db.execute(
+                            'SELECT * FROM annotations WHERE image_id IN (' + ','.join('?' for _ in chunk) + ')', chunk)})
+                    for evidence in evidences:
+                        image_id = self._id(evidence['image_id'])
+                        current = current_by_id.get(image_id)
+                        record = self._decode_persisted_row(current) if current else self._legacy_record(image_id)
+                        if (int(record.get('version') or 0) != evidence['annotation_version'] or
+                                str(record.get('content_digest') or '') != evidence['annotation_hash']):
+                            raise ValueError('标注已变化，请重新检查并确认')
+                        value = dict(evidence, actor=actor, confirmed_at=datetime.now(timezone.utc).isoformat())
+                        marker = db.execute('INSERT OR IGNORE INTO task_negative_confirmations VALUES(?,?,?)',
+                                   (evidence['receipt_id'], context_key, json.dumps(value, ensure_ascii=False, sort_keys=True)))
+                        if marker.rowcount:
+                            append_confirmation_event(
+                                db, str(evidence['receipt_id']), str(context_key),
+                                value,
+                                project_id=self.project_path.name,
+                            )
+                            append_evidence_event(
+                                db, "annotations", "task_negative_confirmations",
+                                {
+                                    "receipt_id": str(evidence['receipt_id']),
+                                    "context_key": str(context_key),
+                                    "evidence_json": json.dumps(
+                                        value, ensure_ascii=False, sort_keys=True
+                                    ),
+                                },
+                                project_id=self.project_path.name,
+                            )
         return [e['receipt_id'] for e in evidences]
 
     def negative_review_evidence(self, image_id, source_version, actor_id, labels, source_hash):
@@ -1459,6 +1927,17 @@ class AnnotationRepository:
                     "SELECT COUNT(*) FROM annotation_delete_backup WHERE token=?",
                     (token,),
                 ).fetchone()[0])
+                append_evidence_events(
+                    db, "annotations",
+                    (
+                        ("annotation_delete_backup", dict(row))
+                        for row in db.execute(
+                            "SELECT * FROM annotation_delete_backup WHERE token=?",
+                            (token,),
+                        )
+                    ),
+                    project_id=self.project_path.name,
+                )
                 db.execute("COMMIT")
                 return count
             except Exception:
@@ -1491,6 +1970,15 @@ class AnnotationRepository:
                     raise RuntimeError(
                         "annotation changed during dataset deletion; refusing stale delete"
                     )
+                doomed = db.execute(
+                    """SELECT annotations.*
+                       FROM annotations
+                       JOIN annotation_delete_backup backup
+                         ON backup.image_id=annotations.image_id
+                        WHERE backup.token=?
+                          AND backup.content_digest=annotations.content_digest""",
+                    (token,),
+                ).fetchall()
                 cursor = db.execute(
                     """DELETE FROM annotations
                        WHERE EXISTS (
@@ -1502,6 +1990,11 @@ class AnnotationRepository:
                     (token,),
                 )
                 deleted = max(0, int(cursor.rowcount))
+                if doomed:
+                    append_annotation_deletes(
+                        db, doomed, reason="delete",
+                        project_id=self.project_path.name,
+                    )
                 db.execute("COMMIT")
                 return deleted
             except Exception:
@@ -1555,10 +2048,19 @@ class AnnotationRepository:
                             for row in rows
                         ),
                     )
+                    restored_ids = [
+                        str(row["image_id"]) for row in rows
+                        if row["existing_image_id"] is None
+                    ]
                     db.execute(
                         "DELETE FROM annotation_delete_backup WHERE token=?",
                         (token,),
                     )
+                    if restored_ids:
+                        append_annotation_events(
+                            db, restored_ids,
+                            project_id=self.project_path.name,
+                        )
                     db.execute("COMMIT")
                     return len(rows)
                 except Exception:
@@ -1568,14 +2070,85 @@ class AnnotationRepository:
     def complete_delete(self, token) -> int:
         token = self._delete_token(token)
         with closing(self._connect()) as db, db:
-            cursor = db.execute(
-                "DELETE FROM annotation_delete_backup WHERE token=?", (token,)
-            )
-            return max(0, int(cursor.rowcount))
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                removed = db.execute(
+                    "SELECT * FROM annotation_delete_backup WHERE token=?", (token,)
+                ).fetchall()
+                cursor = db.execute(
+                    "DELETE FROM annotation_delete_backup WHERE token=?", (token,)
+                )
+                if removed:
+                    append_evidence_events(
+                        db, "annotations",
+                        (
+                            ("annotation_delete_backup", dict(row))
+                            for row in removed
+                        ),
+                        event_kind="delete",
+                        project_id=self.project_path.name,
+                    )
+                db.execute("COMMIT")
+                return max(0, int(cursor.rowcount))
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
 
     def remove(self, image_ids):
+        ids = list(dict.fromkeys(self._id(value) for value in image_ids))
+        if not ids:
+            return
         with closing(self._connect()) as db, db:
+            placeholders = ",".join("?" for _ in ids)
+            removed = db.execute(
+                f"SELECT * FROM annotations WHERE image_id IN ({placeholders})",
+                ids,
+            ).fetchall()
             db.executemany(
                 'DELETE FROM annotations WHERE image_id=?',
-                ((self._id(i),) for i in image_ids),
+                ((image_id,) for image_id in ids),
             )
+            if removed:
+                append_annotation_deletes(
+                    db, removed, reason="remove",
+                    project_id=self.project_path.name,
+                )
+
+def open_annotation_repository(
+    project_path: str | Path,
+    *,
+    provider: str | None = None,
+    dsn: str | None = None,
+    environ: Mapping[str, str] | None = None,
+    allow_stale_sqlite: bool = False,
+):
+    """Open the authoritative formal-GT owner for one project.
+
+    SQLite stays the default. PostgreSQL is only opened with the project's U3
+    admission record and a matching DSN, and never falls back to SQLite.
+    """
+    from .material_repository import (
+        MaterialStoreProviderError,
+        material_store_admission,
+        resolve_material_store_provider,
+    )
+
+    environment = os.environ if environ is None else environ
+    selected = resolve_material_store_provider(provider, environ=environment)
+    admission = material_store_admission(project_path)
+    if selected == "sqlite":
+        if admission is not None and not allow_stale_sqlite:
+            raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_ACTIVE")
+        return AnnotationRepository(project_path)
+    resolved_dsn = str(dsn or environment.get("MC_MATERIAL_POSTGRES_DSN") or "").strip()
+    if not resolved_dsn:
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISSING")
+    if admission is None:
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_ADMISSION_REQUIRED")
+    if hashlib.sha256(resolved_dsn.encode("utf-8")).hexdigest() != str(admission.get("dsn_sha256") or ""):
+        raise MaterialStoreProviderError("MATERIAL_STORE_POSTGRES_DSN_MISMATCH")
+    from .annotation_postgres_repository import PostgresAnnotationRepository
+
+    return PostgresAnnotationRepository(
+        project_path, resolved_dsn, project_id=Path(project_path).name, admission=admission,
+    )

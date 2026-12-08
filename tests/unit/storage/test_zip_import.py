@@ -565,6 +565,34 @@ def test_untrusted_completed_record_is_reextracted(tmp_path, mismatch):
     assert report.members["a.txt"] == record("a.txt", data)
 
 
+def test_unrecorded_member_from_an_unpersisted_batch_is_reextracted(tmp_path, monkeypatch):
+    """Batch checkpointing persists every N members, so a crash can leave files
+    that were written but never recorded. A resumed run must trust only verified
+    records, re-extract the unrecorded members and still publish the full set."""
+    first, second, third = b"persisted before the batch", b"written but unrecorded", b"never written"
+    archive = make_zip(tmp_path, [("a.txt", first), ("b.txt", second), ("c.txt", third)])
+    root = tmp_path / "target"
+    payload = task_directory(root) / "payload"
+    payload.mkdir(parents=True)
+    (payload / "a.txt").write_bytes(first)
+    (payload / "b.txt").write_bytes(b"partial bytes from the interrupted batch")
+    opened = []
+    original_open = zipfile.ZipFile.open
+
+    def open_member(stream, member, *args, **kwargs):
+        opened.append(member.filename)
+        return original_open(stream, member, *args, **kwargs)
+
+    monkeypatch.setattr(zip_import.zipfile.ZipFile, "open", open_member)
+    report = run_extract(archive, root, completed={"a.txt": asdict(record("a.txt", first))})
+    assert opened == ["b.txt", "c.txt"]
+    assert report.published and report.extracted_files == 3
+    assert report.members["b.txt"] == record("b.txt", second)
+    assert (root / PREFIX / "b.txt").read_bytes() == second
+    assert (root / PREFIX / "a.txt").read_bytes() == first
+    assert not task_directory(root).exists()
+
+
 @pytest.mark.parametrize("crash_after_publish", [False, True])
 def test_process_death_can_recover_using_verified_records_and_owner_marker(tmp_path, monkeypatch, crash_after_publish):
     data = b"completed before process death"

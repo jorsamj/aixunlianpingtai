@@ -59,8 +59,10 @@ export function installTrainingCreateHydrationRuntime({
   let recommendationInflight = null;
   let optionsController = null;
   let recommendationController = null;
-  let commonLoadedAt = trainingOptionsHydrated(getState?.()?.targets) ? Date.now() : 0;
+  // Bootstrap targets are a snapshot, not evidence of a live hydration request.
+  let commonLoadedAt = 0;
   let commonProjectId = String(projectId?.()||'');
+  let commonAlgorithmId = '';
   let recommendationLoadedAt = 0;
   let activeOpening = null;
   let openEpoch = 0;
@@ -120,15 +122,19 @@ export function installTrainingCreateHydrationRuntime({
       recommendationController = null;
       optionsInflight = null;
       recommendationInflight = null;
+      commonAlgorithmId = '';
     }
     commonProjectId = projectKey;
     return {state, pid, projectKey};
   };
 
-  const hydrateOptions = async ({force = false, requireTrainable = true, revalidate = false, maxAgeMs = COMMON_INPUT_TTL_MS} = {}) => {
+  const hydrateOptions = async ({force = false, requireTrainable = true, revalidate = false, maxAgeMs = COMMON_INPUT_TTL_MS, algorithmId = ''} = {}) => {
     const {state, pid, projectKey} = projectContext();
+    const requestedAlgorithm = String(algorithmId || '');
+    const contextKey = projectKey + ':' + requestedAlgorithm;
     const age = Date.now() - Number(commonLoadedAt || 0);
-    const fresh = commonLoadedAt > 0 && age >= 0 && age < Math.max(0, Number(maxAgeMs) || 0);
+    const fresh = commonLoadedAt > 0 && age >= 0 && age < Math.max(0, Number(maxAgeMs) || 0)
+      && commonAlgorithmId === requestedAlgorithm;
     const usable = requireTrainable
       ? trainingOptionsHydrated(state.targets)
       : Array.isArray(state.targets) && state.targets.length > 0;
@@ -136,24 +142,52 @@ export function installTrainingCreateHydrationRuntime({
     // replace state.targets, and a previous response may contain only warning
     // / offline targets. Never cache that lack of training capability for 5m.
     if (!force && usable && trainingOptionsHydrated(state.targets)
+        && commonAlgorithmId === requestedAlgorithm
         && (fresh || (!revalidate && !commonLoadedAt))) {
       if(!commonLoadedAt)commonLoadedAt=Date.now();
       stage('resources',{status:'ready',cacheHit:true,error:''});
       return state.targets || [];
     }
-    if (optionsInflight?.projectKey === projectKey) return optionsInflight.promise;
+    // The project-wide public mother catalog is algorithm-independent. If it is
+    // already hydrated (or in flight) for the same project, an algorithm open
+    // must reuse it instead of issuing a second request; the authoritative base
+    // resolution still decides whether that algorithm may use a mother model.
+    if (!force && requestedAlgorithm && commonLoadedAt > 0 && commonAlgorithmId === ''
+        && trainingOptionsHydrated(state.targets)
+        && age >= 0 && age < Math.max(0, Number(maxAgeMs) || 0)) {
+      stage('resources',{status:'ready',cacheHit:true,error:''});
+      return state.targets || [];
+    }
+    if (requestedAlgorithm && optionsInflight?.algorithmId === '') {
+      return optionsInflight.promise;
+    }
+    if (optionsInflight?.contextKey === contextKey) return optionsInflight.promise;
 
     const started=clockNow();stage('resources',{status:'loading',error:'',cacheHit:false,url:'/api/training_options',requestCount:Number(state.trainingCreationLoading?.resources?.requestCount||0)+1});
     optionsController = new AbortController();
     const controller = optionsController;
-    const task = withRequestDeadline(signal=>request(`/api/training_options?project_id=${encodeURIComponent(pid)}`, {signal}),{timeoutMs:requestTimeoutMs,label:'训练资源准备',signal:controller.signal})
+    const optionsUrl = `/api/training_options?project_id=${encodeURIComponent(pid)}`
+      + (requestedAlgorithm ? `&algorithm_id=${encodeURIComponent(requestedAlgorithm)}` : '');
+    const task = withRequestDeadline(signal=>request(optionsUrl, {signal}),{timeoutMs:requestTimeoutMs,label:'训练资源准备',signal:controller.signal})
       .then(optionsResult => {
         if (destroyed || controller.signal.aborted || String(projectId?.() || '') !== projectKey) return getState?.()?.targets || [];
+        const liveDraftAlgorithm = String((getState?.() || {}).trainingDraft?.algorithmId || '');
+        const liveOpeningAlgorithm = String(activeOpening?.aid || '');
+        if (requestedAlgorithm && (
+          (liveDraftAlgorithm && liveDraftAlgorithm !== requestedAlgorithm)
+          || (liveOpeningAlgorithm && liveOpeningAlgorithm !== requestedAlgorithm)
+        )) return getState?.()?.targets || [];
+        if (!requestedAlgorithm && liveDraftAlgorithm && commonAlgorithmId === liveDraftAlgorithm) {
+          // A project-wide request was overtaken by the algorithm-specific
+          // response; do not replace the newer authoritative targets.
+          return getState?.()?.targets || [];
+        }
         const liveState = getState?.() || state;
         liveState.targets = Array.isArray(optionsResult?.targets) ? optionsResult.targets : [];
         const hydrated = trainingOptionsHydrated(liveState.targets);
         commonLoadedAt = hydrated ? Date.now() : 0;
         commonProjectId = projectKey;
+        commonAlgorithmId = requestedAlgorithm;
         if(liveOpening())window.applyTrainingCreationResources?.();
         stage('resources',{status:hydrated?'ready':'unavailable',durationMs:Math.round(clockNow()-started),jsonBytes:jsonSize(optionsResult),error:hydrated?'':trainingResourceUnavailableReason(liveState.targets)});
         return liveState.targets;
@@ -163,13 +197,13 @@ export function installTrainingCreateHydrationRuntime({
         if (optionsInflight?.promise === task) optionsInflight = null;
         if (optionsController === controller) optionsController = null;
       });
-    optionsInflight = {projectKey, promise: task};
+    optionsInflight = {projectKey, algorithmId: requestedAlgorithm, contextKey, promise: task};
     return task;
   };
 
   const hydrateRecommendation = async ({force = false} = {}) => {
     const {state, projectKey} = projectContext();
-    if (!force && state.rec != null && (!recommendationLoadedAt||Date.now()-recommendationLoadedAt<60000)){if(!recommendationLoadedAt)recommendationLoadedAt=Date.now();stage('recommendation',{status:'ready',cacheHit:true,error:''});return state.rec;}
+    if (!force && state.rec != null && recommendationLoadedAt>0 && Date.now()-recommendationLoadedAt<60000){if(!recommendationLoadedAt)recommendationLoadedAt=Date.now();stage('recommendation',{status:'ready',cacheHit:true,error:''});return state.rec;}
     if (recommendationInflight?.projectKey === projectKey) return recommendationInflight.promise;
 
     const started=clockNow();stage('recommendation',{status:'loading',error:'',cacheHit:false,url:'/api/system/recommendation',requestCount:Number(state.trainingCreationLoading?.recommendation?.requestCount||0)+1});
@@ -213,13 +247,15 @@ export function installTrainingCreateHydrationRuntime({
 
   const hydrateCommon = async ({force = false, maxAgeMs = COMMON_INPUT_TTL_MS} = {}) => {
     const {state, projectKey} = projectContext();
+    const algorithmId = String(activeOpening?.aid || state.trainingDraft?.algorithmId || '');
     const age = Date.now() - Number(commonLoadedAt || 0);
     if (!force && commonLoadedAt > 0 && commonProjectId === projectKey
+        && commonAlgorithmId === algorithmId
         && trainingOptionsHydrated(state.targets)
         && age >= 0 && age < Math.max(0, Number(maxAgeMs) || 0)) {
       return state;
     }
-    await hydrateOptions({force, requireTrainable: false, revalidate: !force, maxAgeMs});
+    await hydrateOptions({force, requireTrainable: false, revalidate: !force, maxAgeMs, algorithmId});
     if ((getState?.() || state).rec == null) void hydrateRecommendation().catch(() => {});
     return getState?.() || state;
   };
@@ -234,10 +270,10 @@ export function installTrainingCreateHydrationRuntime({
     const externalChangLian = Boolean(algorithm)
       && String(algorithm?.source_type || '').toUpperCase() === 'EXTERNAL'
       && ['CHANG_LIAN', 'CHANGLIAN'].includes(String(algorithm?.provider_type || '').toUpperCase());
-    const key = String(projectId?.()||'')+':'+(externalChangLian && includePreflight ? algorithmId : '__common__');
+    const key = String(projectId?.()||'')+':'+algorithmId+':'+(includePreflight?'with-preflight':'common');
     if (prewarmInflight.has(key)) return prewarmInflight.get(key);
     const task = (async () => {
-      const jobs = [hydrateOptions({requireTrainable:false,revalidate:true}), hydrateRecommendation()];
+      const jobs = [hydrateOptions({requireTrainable:false,revalidate:true,algorithmId}), hydrateRecommendation()];
       const externalPreflightFresh = externalChangLian
         && typeof preflightFresh === 'function'
         && preflightFresh(algorithmId) === true;
@@ -280,7 +316,7 @@ export function installTrainingCreateHydrationRuntime({
     stage('resources',{openedInMs:Math.round(clockNow()-started)});
     // Start independent loads after the real form has mounted. Neither recommendation
     // nor preflight success is invented; submission still uses its canonical checks.
-    void hydrateOptions({requireTrainable:false,revalidate:true}).catch(()=>{});
+    void hydrateOptions({requireTrainable:false,revalidate:true,algorithmId:aid}).catch(()=>{});
     void hydrateRecommendation().catch(()=>{});
     void hydratePreflight(aid).catch(()=>{});
     paintStages();return opened;
@@ -297,7 +333,29 @@ export function installTrainingCreateHydrationRuntime({
     retry,
     start,
     prewarm,
+    // Bootstrap snapshots are a cache, not the authority for training inputs.
+    // Tell the snapshot applier whether live resources already won for a project
+    // so a late snapshot cannot overwrite them with stale targets/recommendation.
+    authoritative(pid) {
+      const state = getState?.() || {};
+      const key = String(pid ?? projectId?.() ?? '');
+      const sameProject = commonProjectId === key;
+      return {
+        options: sameProject && commonLoadedAt > 0 && trainingOptionsHydrated(state.targets)
+          && (!String(state.trainingDraft?.algorithmId || '') || commonAlgorithmId === String(state.trainingDraft?.algorithmId || '')),
+        recommendation: sameProject && recommendationLoadedAt > 0 && state.rec != null,
+      };
+    },
     build: 'training-create-hydration-20261028',
+    invalidateOptions(project = null) {
+      if (project != null && String(project) !== String(projectId?.() || '')) return false;
+      commonLoadedAt = 0;
+      commonAlgorithmId = '';
+      optionsController?.abort?.('options-invalidated');
+      optionsController = null;
+      optionsInflight = null;
+      return true;
+    },
     destroy() {
       destroyed = true;
       openEpoch += 1;

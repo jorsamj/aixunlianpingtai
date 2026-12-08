@@ -1,3 +1,5 @@
+import platform_core.quality_analysis_service as quality_owner
+from platform_core.cleaning_management_service import CleaningManagementService
 import json
 from types import SimpleNamespace
 
@@ -114,7 +116,8 @@ def test_refreshed_bootstrap_counts_each_project_once_and_replaces_cache(monkeyp
     calls = []
     monkeypatch.setattr(app_module, "_V53_BOOTSTRAP_STATUS", {"status": "ready"})
     monkeypatch.setattr(app_module, "_V53_BOOTSTRAP_SNAPSHOT", {"project": {"id": "p1"}})
-    monkeypatch.setattr(app_module, "read_json", lambda *_args, **_kwargs: projects)
+    monkeypatch.setattr(app_module, "list_projects", lambda: projects)
+    monkeypatch.setattr(app_module, "ALLOW_MULTIPLE_PROJECTS_FOR_TESTS", True)
     monkeypatch.setattr(
         app_module,
         "_v53_project_counts",
@@ -220,10 +223,46 @@ def test_selected_batch_split_uses_indexed_patch_without_full_table_mutate(monke
     assert set(materials.patches[0]) == {"a", "b"}
     assert all(patch["split"] == "train" for patch in materials.patches[0].values())
 
-    source = inspect.getsource(app_module.v20_batch_image_split)
+    from platform_core.material_governance_service import MaterialGovernanceService
+    source = inspect.getsource(MaterialGovernanceService.v20_batch_image_split)
     filtered = source[source.index('if scope == "filtered"'):]
     assert "read_annotation(project_id" not in filtered
     assert "annotations.get_many(batch_ids)" in filtered
+
+
+def test_dataset_batch_split_uses_transactional_dataset_scope(monkeypatch):
+    import inspect
+    import app as app_module
+
+    class FakeMaterials:
+        def __init__(self):
+            self.calls = []
+
+        def mutate_dataset(self, dataset_id, callback):
+            self.calls.append(dataset_id)
+            return callback([
+                {"id": "a", "dataset_id": dataset_id, "split": "unassigned"},
+                {"id": "b", "dataset_id": "other", "split": "unassigned"},
+            ])
+
+        def mutate(self, _callback):
+            raise AssertionError("dataset split must not use the full-table mutate path")
+
+    materials = FakeMaterials()
+    monkeypatch.setattr(app_module, "get_project", lambda _project_id: {"id": "project-1"})
+    monkeypatch.setattr(app_module, "material_store", lambda _project_id: materials)
+    result = app_module.v20_batch_image_split(
+        "project-1",
+        app_module.BatchImageSplitReq(
+            split="test", dataset_id="target", scope="dataset", filter="all",
+        ),
+    )
+    assert result == {"ok": True, "changed": 1, "split": "test"}
+    assert materials.calls == ["target"]
+    from platform_core.material_governance_service import MaterialGovernanceService
+    source = inspect.getsource(MaterialGovernanceService.v20_batch_image_split)
+    assert "mutate_dataset(dataset_id" in source
+    assert "materials.mutate(apply_split)" in source
 
 
 def test_mark_ready_uses_bounded_indexed_patch_without_full_table_mutate(monkeypatch):
@@ -585,7 +624,7 @@ def test_selected_training_quality_uses_indexed_materials_batched_annotations_an
         lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError()),
     )
     monkeypatch.setattr(
-        app_module,
+        quality_owner,
         "compute_quality",
         lambda rows, **_kwargs: {
             "scores": {
@@ -646,19 +685,19 @@ def test_clean_confirmation_updates_only_frozen_selection_without_full_table_mut
         lambda _project_id, _kind, task_id: {"id": task_id, "status": "awaiting_confirmation"},
     )
     monkeypatch.setattr(
-        app_module,
+        CleaningManagementService,
         "_v47_durable_clean_results",
-        lambda *_args, **_kwargs: {"items": []},
+        staticmethod(lambda *_args, **_kwargs: {"items": []}),
     )
     monkeypatch.setattr(
-        app_module,
+        CleaningManagementService,
         "_v47_frozen_clean_selection_ids",
-        lambda _task_id: image_ids,
+        staticmethod(lambda _task_id: image_ids),
     )
     monkeypatch.setattr(
-        app_module,
+        CleaningManagementService,
         "_v47_validate_clean_confirmation",
-        lambda _project_id, _task_id: set(image_ids),
+        staticmethod(lambda _project_id, _task_id: set(image_ids)),
     )
     monkeypatch.setattr(app_module, "material_store", lambda _project_id: FakeMaterials())
     monkeypatch.setattr(app_module, "shared_task_artifacts", lambda: FakeArtifacts())

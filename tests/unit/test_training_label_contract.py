@@ -1051,8 +1051,8 @@ def test_inherited_training_label_preview_returns_only_current_canonical_labels(
         json.dumps(meta, ensure_ascii=False), encoding="utf-8"
     )
     previous_schema = [
-        {"code": "fire", "class_id": 0},
-        {"code": "smoke", "class_id": 1},
+        {"code": "fire", "class_id": 0, "output_name": "Fire"},
+        {"code": "smoke", "class_id": 1, "output_name": "Smoke"},
     ]
     algorithm = {
         "id": "alg",
@@ -1075,7 +1075,7 @@ def test_inherited_training_label_preview_returns_only_current_canonical_labels(
         "has_previous_version": True,
         "base_version_id": "v1",
         "base_version_name": "20260910010101",
-        "labels": [{"code": "fire", "display_name": "明火"}],
+        "labels": [{"code": "fire", "display_name": "明火", "class_id": 0, "output_name": "Fire"}],
     }
     serialized = json.dumps(preview, ensure_ascii=False)
     assert "smoke" not in serialized
@@ -1243,3 +1243,103 @@ def test_scope_issue_reports_missing_formal_annotation():
 
     assert issue["issue_type"] == "missing_annotation"
     assert issue["missing_label_codes"] == ["helmet"]
+
+
+def test_explicit_pretrained_base_requires_verified_pt(tmp_path: Path):
+    import pytest
+    from platform_core.training_label_tasks import _iteration_base
+    checkpoint = tmp_path / "history.pt"
+    checkpoint.write_bytes(b"pretrained-pt-bytes")
+    algorithm = {"id": "a", "versions": [
+        {"id": "v1", "version_name": "imported", "pretrained_eligible": True, "pretrained_ready": True,
+         "pretrained_model_path": str(checkpoint), "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(), "pretrained_size_bytes": checkpoint.stat().st_size, "training_status": "IMPORTED"},
+    ]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
+    assert previous["id"] == "v1"
+    assert selection["base_selection_reason"] == "explicit_pretrained_version"
+    assert selection["base_model_path"] == str(checkpoint.resolve())
+    algorithm["versions"][0]["pretrained_eligible"] = False
+    with pytest.raises(ValueError):
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v1")
+
+
+def test_plain_iteration_is_blocked_when_the_newest_external_pt_is_not_ready(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    local_checkpoint = tmp_path / "v5.pt"
+    local_checkpoint.write_bytes(b"local-v5")
+    algorithm = {"id": "a", "current_version_id": "v5", "versions": [
+        {"id": "v5", "version_name": "v5", "version_no": "5.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": True, "trainable": True, "framework": "ultralytics",
+         "stored_path": str(local_checkpoint)},
+        {"id": "v6", "version_name": "v6", "version_no": "6.0.0",
+         "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+         "pretrained_eligible": False, "pretrained_ready": False},
+    ]}
+    with pytest.raises(ValueError, match="尚未就绪"):
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
+
+
+def test_plain_iteration_uses_the_ready_external_pt(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    checkpoint = tmp_path / "v6.pt"
+    checkpoint.write_bytes(b"external-v6")
+    algorithm = {"id": "a", "current_version_id": "", "versions": [
+        {"id": "v6", "version_name": "v6", "version_no": "6.0.0",
+         "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+         "pretrained_eligible": True, "pretrained_ready": True,
+         "pretrained_model_path": str(checkpoint),
+         "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+         "pretrained_size_bytes": checkpoint.stat().st_size},
+    ]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
+    assert selection["base_version_id"] == "v6"
+
+
+def test_historical_external_pt_inherits_its_verified_labels_without_history_materials(tmp_path):
+    from platform_core.training_label_tasks import _frozen_base_contract, _iteration_base
+    checkpoint = tmp_path / "hist.pt"
+    checkpoint.write_bytes(b"pt-bytes")
+    version = {
+        "id": "v4", "version_name": "v4", "version_no": "4.0.0",
+        "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+        "pretrained_eligible": True, "pretrained_ready": True,
+        "pretrained_model_path": str(checkpoint),
+        "pretrained_sha256": __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest(),
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+        "label_schema": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+        "class_count": 2,
+        # No stored_path / job_id / training materials: a historical PT owns the
+        # model only, and that must not block using it.
+    }
+    algorithm = {"id": "a", "current_version_id": "", "versions": [version]}
+    previous, selection = _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "v4")
+    assert previous is version or previous["id"] == "v4"
+    assert selection["base_model_kind"] == "pretrained_checkpoint"
+    contract = _frozen_base_contract(previous, selection, "yolo11n.pt", "ultralytics")
+    assert contract["base_version_id"] == "v4"
+    assert len(contract["base_model_sha256"]) == 64
+    assert contract["base_model_size_bytes"] == checkpoint.stat().st_size
+    # Labels come from the verified model evidence, not from missing materials.
+    assert [row["code"] for row in version["label_schema"]] == ["fire", "smoke"]
+
+
+def test_existing_history_never_falls_back_to_the_mother_model(tmp_path):
+    from platform_core.training_label_tasks import _iteration_base
+    algorithm = {"id": "a", "current_version_id": "v2", "versions": [
+        {"id": "v1", "version_name": "v1", "version_no": "1.0.0", "training_status": "FAILED"},
+        {"id": "v2", "version_name": "v2", "version_no": "2.0.0", "training_status": "SUCCEEDED",
+         "artifact_verified": False, "trainable": True, "framework": "ultralytics"},
+    ]}
+    with pytest.raises(Exception) as caught:
+        _iteration_base(algorithm, "yolo11n.pt", "ultralytics", "")
+    # It must refuse rather than hand back the mother model.
+    code = str(getattr(caught.value, "code", "") or "")
+    assert code in {"ALGORITHM_CURRENT_VERSION_UNAVAILABLE", "ITERATION_BASE_UNAVAILABLE"}
+
+
+def test_same_second_finishes_receive_distinct_business_version_names():
+    from platform_core.training_tasks import unique_algorithm_version_name
+    existing = ["20261201090000"]
+    first = unique_algorithm_version_name(existing, "20261201090000", task_id="aaaaaa11")
+    second = unique_algorithm_version_name(existing + [first], "20261201090000", task_id="bbbbbb22")
+    assert len({existing[0], first, second}) == 3

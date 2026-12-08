@@ -1,4 +1,5 @@
 from __future__ import annotations
+from platform_core.storage_ingestion_service import StorageIngestionService
 
 import uuid
 
@@ -113,13 +114,13 @@ def test_storage_rescan_agent_creation_freezes_baseline_and_uses_portable_contra
     assert created.status_code == 201, created.text
 
     monkeypatch.setattr(
-        app_module,
+        StorageIngestionService,
         "_storage_rescan_agent_preflight",
-        lambda _project_id, _source_id: {
+        staticmethod(lambda _project_id, _source_id: {
             "agent_available": True,
             "reason": "",
             "eligible_nodes": [{"node_id": "material-agent-1", "display_name": "素材节点"}],
-        },
+        }),
     )
     calls = {}
 
@@ -181,3 +182,46 @@ def test_storage_rescan_agent_creation_freezes_baseline_and_uses_portable_contra
     store = RescanCandidateStore(manifest)
     assert store.meta("baseline_complete") is True
     assert store.meta("source_fingerprint")
+
+
+def test_storage_source_delete_rejects_an_operator_declaration_as_physical_proof(client, tmp_path):
+    from platform_core.storage.source_repository import storage_source_config_digest
+
+    source_id = "local_" + uuid.uuid4().hex[:8]
+    root = tmp_path / "manifest-source"
+    created = client.post("/api/v61/storage-sources", json={
+        "id": source_id, "name": "manifest source", "type": "local",
+        "config": {"root": str(root)}, "enabled": True,
+    })
+    assert created.status_code == 201, created.text
+    source = app_module.storage_source_repository().get(source_id)
+    manifest = {
+        "source_id": source_id,
+        "config_digest": storage_source_config_digest(source),
+        "objects": [{"object_key": "objects/empty", "status": "RETIRED"}],
+    }
+    deleted = client.request(
+        "DELETE", f"/api/v61/storage-sources/{source_id}",
+        json={"retirement_manifest": manifest},
+    )
+    assert deleted.status_code == 409, deleted.text
+    assert "退役证明" in deleted.text
+    assert app_module.storage_source_repository().get(source_id) is not None
+
+
+def test_remote_storage_source_delete_requires_a_retirement_proof(client):
+    source_id = "oss_" + uuid.uuid4().hex[:8]
+    created = client.post("/api/v61/storage-sources", json={
+        "id": source_id, "name": source_id, "type": "oss",
+        "config": {
+            "endpoint": "http://127.0.0.1:1",
+            "bucket": "unreachable-bucket",
+            "public_base_url": "https://unreachable-bucket.oss-cn-hangzhou.aliyuncs.com",
+            "timeout_seconds": 1,
+        },
+        "credentials": {"access_key_id": "invalid-id", "access_key_secret": "invalid-secret"},
+    })
+    assert created.status_code == 201, created.text
+    blocked = client.delete(f"/api/v61/storage-sources/{source_id}")
+    assert blocked.status_code == 409
+    assert "退役证明" in blocked.text

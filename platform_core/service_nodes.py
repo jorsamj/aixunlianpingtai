@@ -33,6 +33,7 @@ SUPPORTED_NODE_CAPABILITIES = (
     "deployment-test",
     "deployment-test.rknn",
     "model-upload",
+    "execution-slots:2",
 )
 HEARTBEAT_TTL_SECONDS = 45
 _NODE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -312,6 +313,7 @@ class ServiceNodeRepository:
         enabled = bool(row["enabled"])
         status = (
             "DISABLED" if not enabled else
+            "UNKNOWN" if heartbeat is None and row["last_heartbeat_at"] else
             "NEVER_CONNECTED" if heartbeat is None else
             "ONLINE" if reachable else
             "OFFLINE"
@@ -370,6 +372,16 @@ class ServiceNodeRepository:
             for row in rows
         ]
 
+    def get_execution_admission(self, node_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+        """Authenticated executor admission without unrelated Worker/task scans.
+
+        Capability, enablement and heartbeat truth come from the same canonical
+        service_nodes row as get_public. Worker projections are only needed
+        when rendering the node-management view, not on every Agent poll.
+        """
+        current = now or datetime.now(timezone.utc)
+        return self._public_row(self._require_row(node_id), now=current)
+
     def get_public(self, node_id: str, *, now: datetime | None = None) -> dict[str, Any]:
         current = now or datetime.now(timezone.utc)
         row = self._require_row(node_id)
@@ -400,8 +412,10 @@ class ServiceNodeRepository:
             heartbeat_message = "服务节点已停用"
         elif status == "NEVER_CONNECTED":
             heartbeat_message = "尚未建立过心跳连接"
-        else:
+        elif status == "OFFLINE":
             heartbeat_message = "Agent 心跳已超时"
+        else:
+            heartbeat_message = "Agent 心跳状态未知"
         return {
             "node_id": str(node.get("node_id") or ""),
             "connected": heartbeat_online,
@@ -409,6 +423,7 @@ class ServiceNodeRepository:
             "network_reachable": network.get("reachable"),
             "network_target": str(network.get("target") or ""),
             "network_error": str(network.get("error") or ""),
+            "authentication_status": "NOT_CHECKED",
             "heartbeat_online": heartbeat_online,
             "heartbeat_status": status,
             "status": status,

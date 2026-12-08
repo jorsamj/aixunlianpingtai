@@ -428,8 +428,8 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
   function shellHtml() {
     return `<section class="entity-page algorithm-list-page alg428-shell algorithm-card-page" data-algorithm-list-owner="AlgorithmListRuntime">
       <header class="algorithm-list-hero">
-        <div><span class="algorithm-list-eyebrow">ALGORITHM REGISTRY</span><h2>算法列表</h2><p>以算法为单位查看训练状态、当前版本和核心指标；点击卡片空白区域即可展开版本。</p></div>
-        <div class="entity-page-actions"><button class="btn" data-algorithm-sync hidden>同步畅联云</button><button class="btn primary" data-action="algorithm.create">＋ 新建本地算法</button></div>
+        <div><span class="algorithm-list-eyebrow">ALGORITHM REGISTRY</span><h2>算法库</h2><p>以算法为单位查看训练状态、当前版本和核心指标；点击卡片空白区域即可展开版本。</p></div>
+        <div class="entity-page-actions">${new URLSearchParams(window.location?.search||'').get('vue_algorithm_manage')==='1'?'<button class="btn" data-vue-model-assets>Vue 算法管理</button>':new URLSearchParams(window.location?.search||'').get('vue_model_assets')==='1'?'<button class="btn" data-vue-model-assets>Vue 模型资产</button>':''}${new URLSearchParams(window.location?.search||'').get('vue_training_tasks')==='1'?'<button class="btn" data-vue-training-tasks>Vue 训练任务中心</button>':''}${new URLSearchParams(window.location?.search||'').get('vue_material_library')==='1'?'<button class="btn" data-vue-material-library>Vue 素材库</button>':''}<button class="btn" data-algorithm-sync hidden>同步畅联云</button><button class="btn primary" data-action="algorithm.create">＋ 新建本地算法</button></div>
       </header>
       <section class="entity-query-surface algorithm-filter-surface">
         <div class="algorithm-filter-primary">
@@ -529,13 +529,15 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
     if(algorithm.versions_deferred)return '<div class="entity-empty compact">版本详情尚未读取，请等待当前刷新或重试。</div>';
     const versions = Array.isArray(algorithm?.versions) ? algorithm.versions : [];
     if (!versions.length) return '<div class="entity-empty compact">暂无版本，点击“训练”开始第一次迭代</div>';
+    const pid = encodeURIComponent(String(projectId?.() || ''));
     return versions.map(version => {
       const metric = algorithmVersionMap50(version);
       const current = String(algorithm.current_version_id || '') === String(version.id || '');
       const external = String(algorithm.source_type || '').toUpperCase() === 'EXTERNAL' && String(algorithm.provider_type || '').toUpperCase() === 'CHANG_LIAN';
+      const retirementQuery = new URLSearchParams({algorithm:String(algorithm.id), retirement:current?'status':String(version.id)});
+      const retirementLink = external ? `<a class="btn mini" href="/app/#/projects/${pid}/algorithms?${esc(retirementQuery.toString())}">${current?'外部退役诊断':'退役预检'}</a>` : '';
       const downloadable = Boolean(String(version.stored_path || '').trim());
-      const pid = encodeURIComponent(String(projectId?.() || ''));
-      return `<div class="alg428-version-row"><div><b>${esc(version.version_name || '-')} ${current ? '<em>当前版本</em>' : ''}</b><span>${dateText(version.finished_at || version.created_at)}</span></div><div><span>mAP50</span><b>${metric == null ? '-' : `${metric.toFixed(1)}%`}</b></div><div class="alg428-version-actions"><button class="btn mini" onclick="openVersionReport429('${esc(algorithm.id)}','${esc(version.id)}')">训练报告</button>${version.training_lineage ? `<button class="btn mini" onclick="openVersionLineage429('${esc(algorithm.id)}','${esc(version.id)}')">训练溯源</button>` : ''}${version.evaluation ? `<button class="btn mini" onclick="openVersionEvaluation429('${esc(algorithm.id)}','${esc(version.id)}')">独立评测</button>` : ''}<button class="btn mini" onclick="openVersionConvert428('${esc(algorithm.id)}','${esc(version.id)}')">转换</button>${downloadable ? `<a class="btn mini" href="/api/v12/projects/${pid}/algorithms/${encodeURIComponent(String(algorithm.id || ''))}/versions/${encodeURIComponent(String(version.id || ''))}/download">下载模型</a>` : ''}${external ? `<button class="btn mini" data-external-publish-action="${esc(algorithm.id)}:${esc(version.id)}" ${algorithm.external_deletion_status && algorithm.external_deletion_status !== 'NORMAL' ? 'disabled title="外部算法状态待核实或正在清理，新发布暂缓"' : ''} onclick="window.AlgorithmListRuntime.publishVersion('${esc(algorithm.id)}','${esc(version.id)}',this)"  title="查看新畅联模型交付状态或手动同步">新畅联交付</button>` : ''}${current ? '' : `<button class="btn mini" onclick="openVersionRollback('${esc(algorithm.id)}','${esc(version.id)}')">回退</button>`}</div></div>`;
+      return `<div class="alg428-version-row"><div><b>${esc(version.version_name || '-')} ${current ? '<em>当前版本</em>' : ''}</b><span>${dateText(version.finished_at || version.created_at)}</span></div><div><span>mAP50</span><b>${metric == null ? '-' : `${metric.toFixed(1)}%`}</b></div><div class="alg428-version-actions"><button class="btn mini" onclick="openVersionReport429('${esc(algorithm.id)}','${esc(version.id)}')">训练报告</button>${version.training_lineage ? `<button class="btn mini" onclick="openVersionLineage429('${esc(algorithm.id)}','${esc(version.id)}')">训练溯源</button>` : ''}${version.evaluation ? `<button class="btn mini" onclick="openVersionEvaluation429('${esc(algorithm.id)}','${esc(version.id)}')">独立评测</button>` : ''}<button class="btn mini" onclick="openVersionConvert428('${esc(algorithm.id)}','${esc(version.id)}')">转换</button>${['vue_model_assets','vue_algorithm_manage'].some(key=>new URLSearchParams(window.location?.search||'').get(key)==='1')?`<button class="btn mini" data-vue-version-history data-vue-algorithm="${esc(algorithm.id)}" data-vue-version="${esc(version.id)}">Vue 只读历史</button>`:''}${downloadable ? `<a class="btn mini" href="/api/v12/projects/${pid}/algorithms/${encodeURIComponent(String(algorithm.id || ''))}/versions/${encodeURIComponent(String(version.id || ''))}/download">下载模型</a>` : ''}${external ? `<button class="btn mini" data-external-publish-action="${esc(algorithm.id)}:${esc(version.id)}" ${algorithm.external_deletion_status && algorithm.external_deletion_status !== 'NORMAL' ? 'disabled title="外部算法状态待核实或正在清理，新发布暂缓"' : ''} onclick="window.AlgorithmListRuntime.publishVersion('${esc(algorithm.id)}','${esc(version.id)}',this)"  title="查看新畅联模型交付状态或手动同步">新畅联交付</button>` : ''}${retirementLink}${!current&&String(version.id)===String(algorithm.rollback_target_version_id||'')?`<button class="btn mini" onclick="openVersionRollback('${esc(algorithm.id)}','${esc(version.id)}')">回退</button>`:''}</div></div>`;
     }).join('');
   }
 
@@ -688,6 +690,10 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
       if (categoryCheck) return;
       const categoryRow = event.target.closest('[data-category-row]');
       if (categoryRow) return activateCategoryRow(categoryRow.dataset.categoryRow);
+      if(event.target.closest('[data-vue-training-tasks]'))return window.setPage?.('训练任务只读中心');
+      if(event.target.closest('[data-vue-material-library]'))return window.setPage?.('素材库正式浏览');
+      if(event.target.closest('[data-vue-model-assets]'))return window.setPage?.('模型资产只读浏览');
+      const vueHistory=event.target.closest('[data-vue-version-history]');if(vueHistory)return window.PlatformCore?.runtime?.catalogPreviewRuntime?.openHistory(vueHistory.dataset.vueAlgorithm,vueHistory.dataset.vueVersion);
       if (event.target.closest('[data-algorithm-sync]')) return void externalProvider?.sync?.();
       const card = event.target.closest('[data-algorithm-card]');
       if (card && !event.target.closest('button,a,input,select,textarea,label,details,summary')) return toggle(card.dataset.algorithmId);
@@ -731,7 +737,7 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
   toggle.__algorithmListOriginal = originalToggle412;
 
   async function refresh({render = true, minAgeMs = 0} = {}) {
-    if (destroyed) throw new Error('算法列表模块已销毁');
+    if (destroyed) throw new Error('算法库模块已销毁');
     const now = Date.now();
     if (minAgeMs > 0 && now - lastRefreshAt < minAgeMs) {
       if (render) renderPage();
@@ -791,7 +797,7 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
       return await task;
     } catch (error) {
       if (controller.signal.aborted) return {algorithms: state().algorithms || [], jobs: state().jobs || [], stale: true};
-      refreshError = String(error?.message || error || '算法列表刷新失败');
+      refreshError = String(error?.message || error || '算法库刷新失败');
       if (render && String(state().page || '') === ALGORITHM_PAGE) renderPage();
       throw error;
     } finally {
@@ -823,7 +829,7 @@ export function installAlgorithmListRuntime({getState, projectId, notify} = {}) 
     target.disabled = true;
     void refresh({render: true}).then(
       result => {
-        if (!result?.stale) notify?.('算法列表已刷新');
+        if (!result?.stale) notify?.('算法库已刷新');
       },
       error => notify?.(error?.message || error),
     ).finally(() => { target.disabled = false; });

@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 import requests
+from filelock import FileLock, Timeout
 
 from platform_core.build_identity import resolve_build_id
 from platform_core.node_agent_deployment_runtime import AgentDeploymentRunner
@@ -20,6 +21,12 @@ from platform_core.node_agent_executor_loop import (
 from platform_core.node_agent_executor_runtime import (
     AgentExecutionWorkdir,
     NodeExecutorClient,
+)
+from platform_core.node_agent_recovery import NodeRecoveryCoordinator
+from platform_core.node_agent_supervisor_gate import (
+    SupervisorExecutionBoundaryInvalid,
+    allowed_remote_capabilities,
+    execution_boundary_mode,
 )
 from platform_core.node_agent_runtime import (
     build_heartbeat_payload,
@@ -69,6 +76,44 @@ def _combined_error(heartbeat_error: str, executor: NodeAgentExecutorLoop | None
     if executor is not None:
         values.append(str(executor.last_error() or "").strip())
     return " | ".join(value for value in values if value)[:4000]
+
+
+_RECOVERY_EVIDENCE_GLOBS = (
+    "executions/*/*/process-identity.json",
+    "executions/*/*/process-launch-intent.json",
+)
+
+
+def _persistent_recovery_evidence(state_dir: Path) -> bool:
+    """True when this state directory may still own an unverified child process.
+
+    A persisted process identity, an unpaired launch intent, or a non-empty
+    dual-slot intent list all prove that a previous Agent process may have died
+    while its worker and central Hold were still live. An empty dual-slot intent
+    list is a clean shutdown and is *not* recovery evidence.
+    """
+    root = Path(state_dir)
+    for path in (
+        root / "dual-slot-intents.json",
+        root / "executor" / "dual-slot-intents.json",
+    ):
+        if path.is_symlink() or path.is_file():
+            try:
+                records = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                # Unreadable intent state is itself unsafe: recovery must run
+                # and fail closed instead of silently advertising capability.
+                return True
+            if not isinstance(records, list) or records:
+                return True
+    executor_root = root / "executor"
+    try:
+        for pattern in _RECOVERY_EVIDENCE_GLOBS:
+            if next(executor_root.glob(pattern), None) is not None:
+                return True
+    except OSError:
+        return True
+    return False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -145,6 +190,24 @@ def _restore_stop_handlers(previous) -> None:
             pass
 
 
+_NODE_EXECUTOR_LOCK: FileLock | None = None
+
+
+def _claim_node_executor_state(state_dir: Path) -> None:
+    """One Agent process per node state directory, enforced across processes."""
+    global _NODE_EXECUTOR_LOCK
+    if _NODE_EXECUTOR_LOCK is not None:
+        return
+    lock = FileLock(str(Path(state_dir) / "node-agent-executor.lock"))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout as error:
+        raise RuntimeError(
+            "another Node Agent process already owns this state directory"
+        ) from error
+    _NODE_EXECUTOR_LOCK = lock
+
+
 def _build_executor(
     *,
     control_plane: str,
@@ -155,8 +218,10 @@ def _build_executor(
     reported_capabilities: list[str],
     args,
 ) -> NodeAgentExecutorLoop | None:
-    if not reported_capabilities:
+    recovery_evidence = _persistent_recovery_evidence(state_dir)
+    if not reported_capabilities and not recovery_evidence:
         return None
+    _claim_node_executor_state(state_dir)
     client = NodeExecutorClient(control_plane, node_id, token)
     workdirs = AgentExecutionWorkdir(state_dir / "executor")
     ultralytics_python = str(args.ultralytics_python or "").strip() or str(
@@ -178,17 +243,26 @@ def _build_executor(
         heartbeat_interval=max(1.0, float(args.execution_heartbeat_interval)),
     )
     runners = {}
-    if {"conversion", "conversion.rknn"} & set(reported_capabilities):
-        from platform_core.node_agent_conversion_runtime import AgentConversionRunner
+    recovery = None
+    recovery_error = ""
+    slot_factory = None
+    slot_controller = None
+    runs_process_kinds = bool(
+        {"conversion", "conversion.rknn", "training"} & set(reported_capabilities)
+    )
+    if recovery_evidence or runs_process_kinds:
+        # Node-level recovery is required even when the requested capabilities
+        # no longer include training/conversion: a capability change (or a
+        # restart with different --capabilities) must not abandon a persisted
+        # worker/launch intent owned by a previous Agent process. One coordinator
+        # decides; runners only consume its verdict.
+        from platform_core.task_runtime.process_control import ProcessController
 
-        runners["MODEL_CONVERSION"] = AgentConversionRunner(
-            client,
-            workdirs,
-            runtime_root=Path(__file__).resolve().parent,
-            ultralytics_python=ultralytics_python,
-            rknn_python=rknn_python,
-            heartbeat_interval=max(1.0, float(args.execution_heartbeat_interval)),
+        recovery = NodeRecoveryCoordinator(
+            workdirs, ProcessController(), client=client,
+            intent_path=state_dir / "dual-slot-intents.json",
         )
+        recovery_error = recovery.prepare()
     if "training" in reported_capabilities:
         # Keep the training dependency surface lazy: a deployment-only node
         # must not require Pillow/YAML/training packages merely to heartbeat.
@@ -201,6 +275,36 @@ def _build_executor(
             ultralytics_python=ultralytics_python,
             mother_model_install_dir=str(args.mother_model_install_dir or ""),
             heartbeat_interval=max(1.0, float(args.execution_heartbeat_interval)),
+            recovery_coordinator=recovery,
+        )
+        if os.environ.get("DSH_AGENT_EXECUTION_SLOTS", "").strip() == "2":
+            from platform_core.task_runtime.process_control import ProcessController
+
+            slot_controller = ProcessController()
+
+            def slot_factory(kind, on_started, task_id=None):
+                return AgentTrainingRunner(
+                    client,
+                    workdirs,
+                    runtime_root=Path(__file__).resolve().parent,
+                    ultralytics_python=ultralytics_python,
+                    mother_model_install_dir=str(args.mother_model_install_dir or ""),
+                    heartbeat_interval=max(1.0, float(args.execution_heartbeat_interval)),
+                    recovery_coordinator=recovery,
+                    on_process_started=on_started,
+                    require_stop_proof=True,
+                )
+    if {"conversion", "conversion.rknn"} & set(reported_capabilities):
+        from platform_core.node_agent_conversion_runtime import AgentConversionRunner
+
+        runners["MODEL_CONVERSION"] = AgentConversionRunner(
+            client,
+            workdirs,
+            runtime_root=Path(__file__).resolve().parent,
+            ultralytics_python=ultralytics_python,
+            rknn_python=rknn_python,
+            heartbeat_interval=max(1.0, float(args.execution_heartbeat_interval)),
+            recovery_coordinator=recovery,
         )
     if "material-import" in reported_capabilities:
         from platform_core.node_agent_material_runtime import AgentMaterialImportRunner
@@ -226,17 +330,57 @@ def _build_executor(
             install_dir=str(args.mother_model_install_dir or ""),
             heartbeat_interval=max(1.0, float(args.execution_heartbeat_interval)),
         )
-    return NodeAgentExecutorLoop(
+    loop = NodeAgentExecutorLoop(
         client,
         deployment_runner,
         capabilities=reported_capabilities,
         runners=runners,
         poll_interval=max(0.5, float(args.executor_poll_interval)),
+        max_slots=2 if slot_factory is not None else 1,
+        slot_runner_factory=slot_factory,
+        slot_controller=slot_controller,
+        slot_intent_path=(state_dir / "dual-slot-intents.json") if slot_factory is not None else None,
+        recovery_error=recovery_error,
+        # Only the single node-wide coordinator may clear a transient verdict,
+        # and only by re-verifying the same durable evidence.
+        recovery_retry=recovery.prepare if recovery is not None else None,
+        recovery_retry_interval=_env_float("MC_NODE_RECOVERY_RETRY_SECONDS", 60.0),
     )
+    if not reported_capabilities and not recovery_error:
+        # Recovery evidence (if any) was adjudicated without a blocking error.
+        # With no requested remote capability keep the historical "no executor"
+        # heartbeat shape instead of advertising a disabled registered loop.
+        return None
+    return loop
+
+
+def _normalized_argv(argv=None) -> list[str]:
+    """Keep opaque option values that start with '-' out of argparse's parser.
+
+    Node Agent tokens come from ``secrets.token_urlsafe`` and may legitimately
+    begin with '-' (or '_'). Passed as a separate argv item, argparse treats
+    such a value as an option and aborts the Agent with exit code 2. Operators
+    and supervisors may keep using the documented ``--token <value>`` form, so
+    normalize only this value into ``--token=<value>`` before parsing.
+    """
+    values = list(sys.argv[1:] if argv is None else argv)
+    normalized: list[str] = []
+    index = 0
+    while index < len(values):
+        item = values[index]
+        if item == "--token" and index + 1 < len(values):
+            value = values[index + 1]
+            if value.startswith("-") and value != "-":
+                normalized.append("--token=" + value)
+                index += 2
+                continue
+        normalized.append(item)
+        index += 1
+    return normalized
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_normalized_argv(argv))
     data_dir = Path(args.data_dir).expanduser().resolve() if str(args.data_dir).strip() else None
     model_roots = list(args.mother_model_roots or [])
     if data_dir is not None and (data_dir / "models").is_dir():
@@ -254,7 +398,16 @@ def main(argv=None) -> int:
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
-    reported_capabilities = executable_agent_capabilities(requested_capabilities)
+    try:
+        boundary_mode = execution_boundary_mode()
+    except SupervisorExecutionBoundaryInvalid as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    # When a protected OS Supervisor is required but no launch-handle adapter
+    # exists yet, do not advertise the unprotected training, conversion or
+    # deployment-test inference runners. Other capabilities remain unchanged.
+    reported_capabilities = allowed_remote_capabilities(
+        executable_agent_capabilities(requested_capabilities))
     if "model-upload" in reported_capabilities:
         from platform_core.node_agent_model_install_runtime import AgentModelInstallRunner
         install_dir = str(args.mother_model_install_dir or "").strip()
@@ -321,6 +474,7 @@ def main(argv=None) -> int:
             },
             "executor": {
                 "enabled": bool(reported_capabilities),
+                "execution_boundary_mode": boundary_mode,
                 "supported_task_kinds": sorted(
                     kind
                     for kind in SUPPORTED_AGENT_TASK_KINDS

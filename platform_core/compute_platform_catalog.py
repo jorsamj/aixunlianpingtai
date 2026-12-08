@@ -16,6 +16,17 @@ def local_chip_key(value: Any) -> str:
     """Stable matching key: rk-3568 and RK3568 are the same local chip."""
     return re.sub(r"[^A-Za-z0-9]", "", str(value or "")).upper()
 
+
+def conversion_sdk_code(chip: Mapping[str, Any], target: str) -> str:
+    """Canonical SDK target code; RK3566/RK3588S share their family platform."""
+    value = str(chip.get("sdk_code") or "")
+    if target == "ascend":
+        return value
+    if target == "rockchip":
+        from .rknn_runtime import rknn_platform_code
+        return rknn_platform_code(value) or value.lower()
+    return value.lower()
+
 # SDK templates describe supported Adapter fields, never shell commands or business vendors.
 CONVERSION_TEMPLATES = (
     {"id":"rknn","name":"瑞芯微 RKNN","adapter":"rockchip","version":1,"implemented":True,"default_precision":"fp16"},
@@ -120,7 +131,7 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
                                "expired":"资源SDK检测证据已过期，请重新检测", "failed":"资源SDK检测失败，请查看检测回执"}[observed_state])
     if resource.get("kind")!=target or resource.get("status")!="ready" or target not in resource.get("targets",[]):
         return reject("service_unavailable","对应转换资源未就绪或服务不可用")
-    sdk=chip["sdk_code"].lower() if target!="ascend" else chip["sdk_code"]
+    sdk=conversion_sdk_code(chip,target)
     remote=resource.get("remote_health") or {}
     supported=resource.get("supported_chips",[]) if target!="ascend" else (
         resource.get("detected_soc_versions") or (remote.get("tools") or {}).get("soc_versions") or remote.get("soc_versions") or [])
@@ -160,7 +171,7 @@ def resolve_conversion_contract(catalog, *, vendor_id, chip_id, resource, versio
     result.update(ready=False,status="not_convertible")
     template=result["template"];target=template["adapter"]
     chip=next(c for c in catalog["chips"] if c["id"]==chip_id)
-    sdk=chip["sdk_code"].lower() if target!="ascend" else chip["sdk_code"]
+    sdk=conversion_sdk_code(chip,target)
     allowed=result["allowed_precisions"]
     def reject(status,message):
         result.update(status=status,errors=[message])
@@ -212,7 +223,10 @@ _CONVERSION_CHIP_SUGGESTIONS=(
     ("tpu-mlir","BM1688","bm1688","sophon-fp16-verified"),
     ("tpu-mlir","BM1684","bm1684","tpu-mlir-1.30.2"),
     ("rknn","RK3568","rk3568","rknn-verified"),
+    ("rknn","RK3566","rk3566","rknn-verified"),
     ("rknn","RK3576","rk3576","rknn-verified"),
+    ("rknn","RK3588","rk3588","rknn-verified"),
+    ("rknn","RK3588S","rk3588s","rknn-verified"),
 )
 
 

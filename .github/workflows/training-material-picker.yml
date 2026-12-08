@@ -15,7 +15,11 @@ on:
       - 'tests/performance/test_training_picker_workbench_scale.py'
       - 'platform_core/training_material_picker_api.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/model_evaluation_service.py'
+      - 'platform_core/model_identity.py'
+      - 'tests/api/test_evaluation_selection_bridge.py'
       - 'tests/unit/test_training_selection_reference.py'
+      - 'tests/unit/test_training_material_picker_history_sql.py'
       - 'static/modules/training-draft.js'
       - 'static/modules/training-draft-runtime.js'
       - 'static/modules/training-submit.js'
@@ -30,6 +34,7 @@ on:
       - 'static/modules/negative-pool-runtime.js'
       - 'static/modules/negative-pool.css'
       - 'tests/unit/test_negative_pool.py'
+      - 'tests/unit/test_model_evaluation.py'
       - 'tests/frontend/negative-pool-runtime.test.mjs'
       - 'tests/browser/target-negative-workflow.spec.mjs'
       - 'tests/browser/negative-pool-members.spec.mjs'
@@ -40,10 +45,13 @@ on:
       - 'static/main.mjs'
       - 'tests/api/test_training_negative_review.py'
       - 'tests/performance/test_training_compatibility_paging.py'
+      - 'tests/performance/test_picker_history_filters_scale.py'
+      - 'tests/performance/test_material_workbench_200k.py'
       - 'tests/unit/test_annotation_negative_review_evidence.py'
       - 'tests/unit/test_reviewed_negative_projection.py'
       - 'tests/frontend/training-material-picker-negative-review.test.mjs'
       - 'tests/api/test_training_material_picker_api.py'
+      - 'tests/api/test_training_request.py'
       - 'tests/api/test_training_material_selection_summary_api.py'
       - 'tests/api/test_runtime_router_app_mount.py'
       - 'tests/frontend/training-material-picker-runtime.test.mjs'
@@ -87,6 +95,16 @@ jobs:
           tests/api/test_training_material_selection_summary_api.py
           tests/api/test_runtime_router_app_mount.py
           tests/api/test_platform_performance_diagnostics.py
+      - name: Frozen 20k/30k HTTP freeze-summary-create-Worker timeline and real-GT small-cohort contract
+        run: >-
+          python -m pytest -q -s
+          tests/api/test_training_request.py::test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard
+          tests/api/test_training_request.py::test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu
+      - name: Model evaluation selection bridge and frozen identity contract
+        run: >-
+          python -m pytest -q
+          tests/api/test_evaluation_selection_bridge.py
+          tests/unit/test_model_evaluation.py
       - name: Isolated picker timing evidence (not production)
         env:
           MC_PERF_AUDIT_OUTPUT: ${{ runner.temp }}/picker-perf-report
@@ -201,6 +219,27 @@ jobs:
             echo 'training material picker must not be nested under recovery runtime' >&2
             exit 1
           fi
+          if grep -Fq 'model_identity(row, label_sets[0])' platform_core/training_material_picker_api.py; then
+            echo 'each evaluation target must bind its own ordered class mapping' >&2
+            exit 1
+          fi
+          if grep -Fq 'if frozen_identities:' platform_core/model_evaluation_service.py; then
+            echo 'missing frozen model identity must be refused, never skipped' >&2
+            exit 1
+          fi
+          grep -Fq 'EVALUATION_SELECTION_IDENTITY_INCOMPLETE' platform_core/model_evaluation_service.py
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          source = Path('platform_core/model_evaluation_tasks.py').read_text(encoding='utf-8')
+          # The Test observation must be written with the executing identity so the
+          # usage owner can fence stale generations inside its own transaction.
+          call = re.search(r'record_execution\((.*?)\n\s*\)', source, re.S)
+          if not call or 'owner=usage_owner(context)' not in call.group(1):
+              raise SystemExit('model evaluation Test exposure must carry its execution identity')
+          if 'index_health": "healthy' in source:
+              raise SystemExit('index health must come from the usage query, never be assumed')
+          PY
 
   real-chrome-picker:
     runs-on: ubuntu-24.04

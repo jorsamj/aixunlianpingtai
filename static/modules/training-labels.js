@@ -237,8 +237,32 @@ export function installTrainingLabelRuntime({
 
   const syncDraftLabels = (state, codes) => {
     if (!trainingDraftRuntime?.update) return;
-    try { trainingDraftRuntime.update({newLabelCodes: unique(codes)}); }
+    const config = {...(state?.trainingDraft?.config || {})};
+    // Keep only mappings that still point at a selected training label, drop
+    // duplicate targets and invalid source ids. The renderer stays read-only.
+    const previous = Array.isArray(config.base_label_mapping) ? config.base_label_mapping : [];
+    const allowed = new Set(unique(codes).map(String));
+    const seen = new Set();
+    const mapping = [];
+    for (const row of previous) {
+      const sourceId = Number(row?.source_class_id);
+      const target = String(row?.target_code || '');
+      if (!Number.isInteger(sourceId) || sourceId < 0 || !allowed.has(target) || seen.has(target)) continue;
+      seen.add(target);
+      mapping.push({source_class_id: sourceId, source_name: String(row?.source_name || ''), target_code: target});
+    }
+    if (mapping.length) config.base_label_mapping = mapping;
+    // Shallow draft merge keeps removed keys; null is the explicit clear.
+    else config.base_label_mapping = null;
+    // A mapping only applies to one-to-one same-count head reuse. When the label
+    // set now needs automatic class adaptation, drop it in the same commit.
+    const facts = window.baseLabelMappingFacts429?.(unique(codes));
+    if (facts && facts.names && facts.names.length && facts.relation !== 'same_count') {
+      config.base_label_mapping = null;
+    }
+    try { trainingDraftRuntime.update({newLabelCodes: unique(codes), config, advancedLabelConfig: []}); }
     catch (error) { notify?.(error?.message || error); }
+    window.renderBaseLabelMapping429?.();
   };
 
   const availableCodesFor = (state, ids) => {

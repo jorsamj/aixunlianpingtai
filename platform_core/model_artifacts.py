@@ -10,22 +10,80 @@ import requests
 import tempfile
 import uuid
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field
 
-from .algorithms import list_algorithms
+from .algorithm_repository import open_retirement_mutation_store
+from .algorithms import list_algorithms, resolve_current_version_id
+from .conversion import source_manifest_summary, verify_source_manifest_digest
 from .model_metadata import model_metadata
 from .errors import PlatformError
 from .secrets import SecretCredentialStore, KeyringSecretStore, secret_ref
 from .storage import (
-    StorageProviderFactory, StorageSourceRepository, storage_source_lifecycle_fence,
+    StorageProviderFactory, StorageSourceRepository, open_default_storage_source_repository,
+    storage_source_lifecycle_fence,
 )
+
+_active_model_delivery = ContextVar("active_model_delivery", default=None)
+
+
+def model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+    active = _active_model_delivery.get()
+    return bool(active and active[0] == (Path(data_dir).resolve(), project_id, algorithm_id, version_id))
+
+
+def apply_model_delivery_writeback(data_dir, project_id, algorithm_id, version_id, write):
+    if not model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+        raise PlatformError("RESERVATION_REQUIRED", "状态回写需要当前版本预约", version_id, "请通过正式业务入口重试。", 409)
+    _, reservation = _active_model_delivery.get()
+    path = Path(data_dir) / "projects" / project_id / "algorithms.json"
+    store, scope = open_retirement_mutation_store(path)
+    return store.apply_delivery_writeback(**scope, reservation=reservation, write=write)
+
+
+def authorize_model_delivery_effect(data_dir, project_id, algorithm_id, version_id, kind, natural_key, *, request_digest=""):
+    if not model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+        raise PlatformError(
+            "RESERVATION_REQUIRED", "副作用需要当前版本预约",
+            str(natural_key), "请通过正式业务入口重试。", 409,
+        )
+    _, reservation = _active_model_delivery.get()
+    path = Path(data_dir) / "projects" / project_id / "algorithms.json"
+    store, scope = open_retirement_mutation_store(path)
+    effect_id = uuid.uuid4().hex
+
+    def record(observation=None):
+        store.record_delivery_effect(
+            **scope, reservation=reservation, effect_id=effect_id,
+            kind=kind, natural_key=natural_key, request_digest=request_digest, observation=observation,
+        )
+
+    record()
+    return record
+
+
+@contextmanager
+def model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, reservation):
+    steps = reservation.get("steps") or reservation.get("steps_json") or []
+    if (
+        not reservation.get("reservation_id") or reservation.get("state") != "ACTIVE"
+        or reservation.get("project_id") != project_id or reservation.get("algorithm_id") != algorithm_id
+        or f"version:{version_id}" not in steps
+    ):
+        raise ValueError("Model delivery requires an active retirement reservation")
+    identity = (Path(data_dir).resolve(), project_id, algorithm_id, version_id)
+    marker = _active_model_delivery.set((identity, {**reservation, "version_id": version_id}))
+    try:
+        yield
+    finally:
+        _active_model_delivery.reset(marker)
 
 
 def conversion_completion_rank(metadata, job_id="", sha256=""):
@@ -73,6 +131,254 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _numeric_evidence_projection(
+    job: Mapping[str, Any] | None, *, project_id: str, algorithm_id: str, version_id: str,
+    job_id: str, artifact_sha: str, manifest_digest: str, source_sha: str,
+    onnx_sha: str,
+) -> dict[str, Any]:
+    """Bounded read-only projection of the conversion record's numeric evidence.
+
+    The conversion job stays the single Owner. Published evidence is promoted
+    only while its bound conversion identity still equals this artifact's
+    current identity; a stale binding is downgraded to explicit unavailable so
+    an old verdict is never presented as the current artifact's quality proof.
+    """
+    job = job if isinstance(job, Mapping) else {}
+    numeric_status = str(job.get("numeric_status") or "")
+    publication_status = str(job.get("publication_status") or "")
+    numeric = job.get("numeric_validation")
+    projection: dict[str, Any] = {}
+    binding_status = "unavailable"
+    if isinstance(numeric, Mapping):
+        projection = {key: numeric.get(key) for key in (
+            "verification_id", "request_verification_id", "status", "verdict", "raw_verdict",
+            "detection_status", "sample_count", "protocol", "hardware_verified", "ground_truth_used",
+            "completed_at", "result_ref", "evidence_ref", "content_digest", "identity_digest",
+            "identity_status", "binding_status",
+        ) if key in numeric}
+        bound = numeric.get("identity") if isinstance(numeric.get("identity"), Mapping) else None
+        if isinstance(bound, Mapping):
+            from .deployment.numeric_consistency import (
+                VERIFICATION_IDENTITY_FIELDS, compare_verification_identity,
+            )
+            current = {
+                "project_id": str(project_id or ""),
+                "algorithm_id": str(algorithm_id or ""),
+                "version_id": str(version_id or ""),
+                "conversion_job_id": str(job_id or ""),
+                "source_pt_sha256": str(source_sha or ""),
+                "onnx_sha256": str(onnx_sha or ""),
+                "target_artifact_sha256": str(artifact_sha or ""),
+                "manifest_digest": str(manifest_digest or ""),
+            }
+            current["status"] = "verified" if all(
+                str(current.get(key) or "") for key in VERIFICATION_IDENTITY_FIELDS) else "unavailable"
+            comparison = compare_verification_identity(bound, current)
+            binding_status = comparison["binding_status"]
+            projection["binding_status"] = binding_status
+            projection["identity_digest"] = str(numeric.get("identity_digest") or "")
+            if comparison["stale"]:
+                numeric_status = "unavailable"
+                publication_status = "blocked_numeric_stale"
+                projection["status"] = "stale"
+                projection["stale_reason"] = comparison["reason"][:512]
+        else:
+            projection["binding_status"] = "unavailable"
+    return {
+        "numeric_status": numeric_status,
+        "publication_status": publication_status,
+        "numeric_validation": projection,
+        "numeric_validation_binding_status": binding_status,
+    }
+
+
+# ---------------------------------------------------------------------------
+# N5.3: read-only delivery quality preflight for publish/activation consumers.
+# Model SHA, manifest digest, numeric evidence identity/summary, runtime and
+# hardware status are all consumed explicitly. Attachment delivery of a legal
+# but unverified model stays allowed, but it can never be presented as formal
+# activation or as an accepted hardware verification.
+# ---------------------------------------------------------------------------
+DELIVERY_QUALITY_SCHEMA = "delivery-quality-preflight-v1"
+_ORIGINAL_TARGETS = frozenset({"original", "training", "best", "last"})
+
+
+def _dry_run_operation_guard(
+    algorithm: Mapping[str, Any],
+    operation_id: str,
+    expected_current_version_id: str | None,
+    current_version_id: str,
+    *,
+    action: str,
+    target_version_id: str,
+) -> dict[str, Any]:
+    """Read-only operation_id / stale-request / duplicate guard for dry-runs."""
+    operations = algorithm.get("version_operations")
+    operations = operations if isinstance(operations, list) else []
+    existing = None
+    if str(operation_id or ""):
+        existing = next(
+            (row for row in operations
+             if isinstance(row, Mapping) and str(row.get("id") or "") == str(operation_id)),
+            None,
+        )
+    guard: dict[str, Any] = {
+        "already_applied": False, "operation_conflict": False,
+        "stale_request": False, "code": "", "reason": "",
+        "existing_operation_id": str(existing.get("id") or "") if isinstance(existing, Mapping) else "",
+    }
+    if (expected_current_version_id is not None
+            and str(expected_current_version_id) != str(current_version_id)):
+        guard.update(
+            stale_request=True, code="ALGORITHM_VERSION_CONFLICT",
+            reason="请求基于的当前版本已变化，迟到请求必须重新确认，不得按旧版本计划执行",
+        )
+        return guard
+    if isinstance(existing, Mapping):
+        same = (str(existing.get("action") or "") == action
+                and str(existing.get("to_version_id") or "") == str(target_version_id))
+        if same:
+            guard.update(
+                already_applied=True, code="OPERATION_ALREADY_APPLIED",
+                reason="同一 operation_id 已完成，重复请求不得再次变更状态",
+            )
+        else:
+            guard.update(
+                operation_conflict=True, code="OPERATION_ID_CONFLICT",
+                reason="operation_id 已用于其他操作，拒绝复用",
+            )
+    return guard
+
+
+def delivery_artifact_quality_preflight(
+    data_dir: str | Path, artifact: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Fail-closed, read-only delivery-quality preflight for one artifact row.
+
+    Never mutates state, never contacts a device or external platform. Returns
+    ``formal_activation_eligible`` only when every consumed identity (model
+    bytes SHA, conversion identity, manifest digest) and the immutable numeric
+    evidence are all readable, current and mutually bound; otherwise the row is
+    explicitly an ``UNVERIFIED_ATTACHMENT`` whose archive/download delivery
+    remains allowed.
+    """
+    artifact = artifact if isinstance(artifact, Mapping) else {}
+    metadata = artifact.get("metadata") if isinstance(artifact.get("metadata"), Mapping) else {}
+    target = str(artifact.get("target") or "").strip().lower()
+    original = target in _ORIGINAL_TARGETS
+    model_sha = str(artifact.get("sha256") or "").strip().lower()
+    manifest_digest = str(metadata.get("manifest_digest") or "").strip().lower()
+    integrity_status = str(metadata.get("manifest_integrity_status") or "unverified")
+    conversion_identity_verified = metadata.get("conversion_identity_verified") is True
+    runtime_verified = metadata.get("runtime_verified") is True
+    hardware_verified = metadata.get("hardware_verified") is True
+    numeric = metadata.get("numeric_validation") if isinstance(metadata.get("numeric_validation"), Mapping) else {}
+    numeric_status = str(metadata.get("numeric_status") or "unavailable")
+    reasons: list[str] = []
+    detail: dict[str, Any] = {}
+    model_present = False
+    model_sha_matches = False
+    try:
+        source_path = Path(str(artifact.get("source_path") or ""))
+        if str(artifact.get("source_path") or "").strip() and source_path.is_file() and model_sha:
+            model_present = True
+            model_sha_matches = _sha256(source_path) == model_sha
+    except (OSError, ValueError):
+        model_present = False
+    if not model_present:
+        reasons.append("MODEL_BYTES_MISSING")
+    elif not model_sha_matches:
+        reasons.append("MODEL_SHA_MISMATCH")
+    numeric_evidence: dict[str, Any] = {}
+    numeric_eligible = False
+    if not original:
+        if not conversion_identity_verified:
+            reasons.append("CONVERSION_IDENTITY_UNVERIFIED")
+        if integrity_status != "digest_verified" or not manifest_digest:
+            reasons.append("MANIFEST_DIGEST_UNVERIFIED")
+        evidence_ref = str(numeric.get("evidence_ref") or "").strip()
+        if not evidence_ref:
+            reasons.append("NUMERIC_EVIDENCE_MISSING")
+            if numeric_status == "consistent":
+                reasons.append("NUMERIC_STATUS_WITHOUT_EVIDENCE")
+        else:
+            try:
+                from .deployment.numeric_consistency import (
+                    assert_delivery_quality_eligibility, evidence_path_from_ref,
+                )
+                path = evidence_path_from_ref(data_dir, evidence_ref)
+                directory = path.parent.parent if path is not None else None
+                verdict = (assert_delivery_quality_eligibility(directory)
+                           if directory is not None else {
+                               "eligible": False, "code": "EVIDENCE_REF_UNSAFE",
+                               "reasons": ["证据引用路径越界"], "verification_id": "",
+                               "content_digest": "", "evidence_status": "unavailable"})
+                numeric_evidence = {
+                    "eligible": bool(verdict.get("eligible")),
+                    "code": str(verdict.get("code") or ""),
+                    "reasons": list(verdict.get("reasons") or [])[:8],
+                    "verification_id": str(verdict.get("verification_id") or ""),
+                    "content_digest": str(verdict.get("content_digest") or ""),
+                    "evidence_ref": evidence_ref,
+                    "verdict": str(verdict.get("verdict") or "unavailable"),
+                    "detection_status": str(verdict.get("detection_status") or "unavailable"),
+                    "sample_count": verdict.get("sample_count"),
+                    "binding_status": str(verdict.get("binding_status") or "unavailable"),
+                    "identity_status": str(verdict.get("identity_status") or "unavailable"),
+                    "manifest_digest": str(verdict.get("manifest_digest") or ""),
+                }
+                numeric_eligible = numeric_evidence["eligible"]
+                bound_id = str(numeric.get("verification_id") or "")
+                if numeric_evidence["verification_id"] and bound_id and \
+                        bound_id != numeric_evidence["verification_id"]:
+                    numeric_eligible = False
+                    reasons.append("PROJECTION_BINDING_MISMATCH")
+                bound_digest = str(numeric.get("content_digest") or "")
+                if numeric_evidence["content_digest"] and bound_digest and \
+                        bound_digest != numeric_evidence["content_digest"]:
+                    numeric_eligible = False
+                    reasons.append("PROJECTION_DIGEST_MISMATCH")
+                if not numeric_eligible and not numeric_evidence["reasons"]:
+                    reasons.append(str(numeric_evidence["code"] or "NUMERIC_EVIDENCE_NOT_ELIGIBLE"))
+            except Exception as error:  # noqa: BLE001 - preflight never breaks delivery
+                numeric_evidence = {"eligible": False, "code": "ELIGIBILITY_CHECK_FAILED",
+                                    "reasons": [f"{type(error).__name__}: {error}"[:300]]}
+                reasons.append("ELIGIBILITY_CHECK_FAILED")
+        if not runtime_verified:
+            reasons.append("RUNTIME_VERIFICATION_UNAVAILABLE")
+    formal_activation_eligible = not original and not reasons and numeric_eligible
+    if original:
+        formal_activation_eligible = not reasons
+    detail.update({
+        "schema": DELIVERY_QUALITY_SCHEMA,
+        "target": target,
+        "numeric_required": not original,
+        "model_sha256": model_sha,
+        "model_sha_matches": model_sha_matches,
+        "model_bytes_present": model_present,
+        "manifest_digest": manifest_digest,
+        "manifest_integrity_status": integrity_status,
+        "conversion_identity_verified": conversion_identity_verified,
+        "numeric_status": numeric_status,
+        "numeric_status_alone_is_sufficient": False,
+        "numeric_evidence": numeric_evidence,
+        "runtime_verified": runtime_verified,
+        "hardware_verified": hardware_verified,
+        "hardware_acceptance": "VERIFIED" if hardware_verified else "NOT_VERIFIED",
+        "present_as_hardware_accepted": bool(hardware_verified),
+        "formal_activation_eligible": bool(formal_activation_eligible),
+        "present_as_formal_activation": bool(formal_activation_eligible),
+        "attachment_delivery_allowed": bool(model_present),
+        "delivery_presentation": (
+            "FORMAL_ACTIVATION" if formal_activation_eligible else "UNVERIFIED_ATTACHMENT"
+        ),
+        "code": reasons[0] if reasons else "",
+        "reasons": list(dict.fromkeys(reasons)),
+    })
+    return detail
+
 
 
 def _safe_segment(value: Any, fallback: str = "item") -> str:
@@ -352,12 +658,15 @@ ON model_artifacts(storage_status, updated_at);
 
 
 class ModelArtifactRepository:
-    def __init__(self, data_dir: str | Path):
+    def __init__(self, data_dir: str | Path, *, read_only: bool = False):
         self.root = Path(data_dir) / "model_artifacts"
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
         self.db_path = self.root / "artifacts.sqlite3"
         self.config_path = self.root / "config.json"
         self.lock = FileLock(str(self.root / ".config.lock"), timeout=30)
+        if read_only:
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as database:
             database.executescript(_SCHEMA)
             self._migrate_schema(database)
@@ -414,6 +723,10 @@ class ModelArtifactRepository:
         )
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            database = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5, isolation_level=None)
+            database.row_factory = sqlite3.Row
+            return database
         database = sqlite3.connect(self.db_path, timeout=5, isolation_level=None)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA journal_mode=WAL")
@@ -577,6 +890,17 @@ class ModelArtifactRepository:
             temporary.replace(self.config_path)
         return self.config()
 
+    def version_display(self, project_id: str, algorithm_id: str, version_id: str) -> dict:
+        """Existing registrations only; no discovery, uploads, file hashing or probes."""
+        from .model_asset_views import filename, text
+        args=(str(project_id),str(algorithm_id),str(version_id))
+        with closing(self._connect()) as database:
+            database.execute('BEGIN')
+            total=database.execute('SELECT COUNT(*) FROM model_artifacts WHERE project_id=? AND algorithm_id=? AND version_id=?',args).fetchone()[0]
+            rows=database.execute('SELECT artifact_id,artifact_kind,target,chip_code,conversion_job_id,file_name,sha256,size_bytes,storage_source_id,storage_status,uploaded_at,created_at,updated_at FROM model_artifacts WHERE project_id=? AND algorithm_id=? AND version_id=? ORDER BY created_at DESC,artifact_id LIMIT 20',args).fetchall()
+            database.commit()
+        return {'items':[{**{key:text(value) for key,value in dict(row).items()},'file_name':filename(row['file_name'])} for row in rows],'total':total,'truncated':total>len(rows)}
+
     def get(self, artifact_id: str) -> dict[str, Any] | None:
         with closing(self._connect()) as database:
             row = database.execute("SELECT * FROM model_artifacts WHERE artifact_id = ?", (str(artifact_id),)).fetchone()
@@ -634,7 +958,63 @@ class ModelArtifactRepository:
             value["metadata"] = {}
         return value
 
+    def _refuse_retired_version(
+        self, project_id: str, algorithm_id: str, version_id: str,
+    ) -> None:
+        from .algorithm_repository import refuse_retired_version_mutation
+
+        json_path = self.root.parent / "projects" / str(project_id) / "algorithms.json"
+        refuse_retired_version_mutation(json_path, str(algorithm_id), str(version_id))
+
     def upsert(self, discovered: Mapping[str, Any]) -> dict[str, Any]:
+        return self._mutate_index(
+            str(discovered["project_id"]), str(discovered["algorithm_id"]), str(discovered["version_id"]),
+            str(discovered["artifact_id"]), lambda: self._upsert(discovered),
+        )
+
+    def _mutate_index(self, project_id: str, algorithm_id: str, version_id: str, natural_key: str, mutate):
+        from .version_retirement_store import issue_delivery_evidence
+
+        self._refuse_retired_version(project_id, algorithm_id, version_id)
+        def write_index():
+            observe = authorize_model_delivery_effect(
+                self.root.parent, project_id, algorithm_id, version_id, "artifact_index", natural_key,
+            )
+            result = mutate()
+            if result.get("artifact_id") and (
+                result["project_id"], result["algorithm_id"], result["version_id"],
+            ) == (project_id, algorithm_id, version_id):
+                observe({"artifact_id": result["artifact_id"], "sha256": result["sha256"],
+                         "storage_status": result["storage_status"]})
+            return result
+
+        if model_delivery_is_reserved(self.root.parent, project_id, algorithm_id, version_id):
+            return write_index()
+        path = self.root.parent / "projects" / project_id / "algorithms.json"
+        store, scope = open_retirement_mutation_store(path)
+        reservation = store.reserve(
+            **scope, algorithm_id=algorithm_id, version_id=version_id,
+            writer="model_artifact", kind="artifact_index", owner="model_artifact",
+            steps=["index", f"version:{version_id}"],
+        )
+        with model_delivery_reservation(self.root.parent, project_id, algorithm_id, version_id, reservation):
+            result = write_index()
+        persisted = self.get(str(result.get("artifact_id") or ""))
+        if persisted and persisted == result and (
+            persisted["project_id"], persisted["algorithm_id"], persisted["version_id"],
+        ) == (project_id, algorithm_id, version_id):
+            proof = {
+                "verdict": "done", "natural_key": persisted["artifact_id"],
+                "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+                "sha256": persisted["sha256"], "storage_status": persisted["storage_status"],
+            }
+            store.complete_reservation(
+                **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                evidence=issue_delivery_evidence(reservation, {"index": proof}),
+            )
+        return result
+
+    def _upsert(self, discovered: Mapping[str, Any]) -> dict[str, Any]:
         stamp = utc_now()
         metadata = dict(discovered.get("metadata") or {})
         chip_code = str(
@@ -683,6 +1063,22 @@ class ModelArtifactRepository:
             # Only the frozen model contract survives a sparse delivery/storage
             # refresh. Other task-owned metadata retains replacement semantics.
             previous = json.loads(existing["metadata_json"] or "{}") if existing is not None else {}
+            # External Weight identity may have multiple valid bindings to the
+            # same version-scoped physical asset. Each binding keeps its own
+            # source fields while the existing byte and storage identity stays unique.
+            external_weights = dict(previous.get("external_weight_bindings") or {})
+            for source in (previous, metadata):
+                if source.get("downloaded_from") != "changlian_external_weight" or not source.get("external_weight_id"):
+                    continue
+                binding = {key: str(source.get(key) or "") for key in (
+                    "cache_scope", "external_product_id", "external_version_id", "external_weight_id",
+                    "external_created_at", "external_updated_at", "external_file_name",
+                )}
+                identity = json.dumps([binding[key] for key in ("cache_scope", "external_version_id", "external_weight_id")])
+                external_weights[identity] = binding
+            if external_weights:
+                metadata["downloaded_from"] = "changlian_external_weight"
+                metadata["external_weight_bindings"] = external_weights
             for identity in ("local_vendor_id", "local_chip_id"):
                 if previous.get(identity) and metadata.get(identity) and previous[identity] != metadata[identity]:
                     raise PlatformError("MODEL_ARTIFACT_LOCAL_IDENTITY_CONFLICT", "相同文件身份携带冲突的本地厂商或芯片ID", identity,
@@ -693,7 +1089,13 @@ class ModelArtifactRepository:
                      "manifest_path", "sdk_name", "model_io", "model_validation_status",
                      "source_sha256", "validation_status", "conversion_status", "runtime_verified", "hardware_verified",
                      "snapshot_id", "task_id", "framework", "framework_version", "finished_at", "last_label_conflict", "training_precision", "class_count",
-                     "remote_training", "object_identity_verified", "execution_generation", "role", "conversion_identity_verified"}
+                     "remote_training", "object_identity_verified", "execution_generation", "role", "conversion_identity_verified",
+                     # Frozen source-manifest identity and its bounded projection:
+                     # a sparse delivery refresh must never erase them, and a later
+                     # conflicting identity is still rejected above.
+                     "manifest_digest", "manifest_integrity_status", "manifest_legacy", "source_manifest",
+                     "numeric_status", "publication_status", "numeric_validation",
+                     "numeric_validation_binding_status"}
             for key in owned:
                 if metadata.get(key) is None and key in previous:
                     metadata[key] = previous[key]
@@ -755,6 +1157,15 @@ class ModelArtifactRepository:
         values.setdefault("updated_at", utc_now())
         if not values:
             return self.get(artifact_id) or {}
+        owner = self.get(artifact_id)
+        if owner is None:
+            raise KeyError(artifact_id)
+        return self._mutate_index(
+            owner["project_id"], owner["algorithm_id"], owner["version_id"],
+            str(artifact_id), lambda: self._patch(artifact_id, values),
+        )
+
+    def _patch(self, artifact_id: str, values: Mapping[str, Any]) -> dict[str, Any]:
         sql = "UPDATE model_artifacts SET " + ", ".join(f"{key} = ?" for key in values) + " WHERE artifact_id = ?"
         with closing(self._connect()) as database:
             database.execute(sql, (*values.values(), str(artifact_id)))
@@ -792,6 +1203,156 @@ class ModelArtifactRepository:
         with closing(self._connect()) as database:
             rows = database.execute(sql, args).fetchall()
         return [self._public(row) for row in rows]
+
+    def version_artifacts(self, project_id: str, algorithm_id: str, version_id: str) -> list[dict[str, Any]]:
+        """Read every artifact in one exact version scope without display truncation."""
+        return self.retirement_version_artifacts(project_id, algorithm_id, version_id)
+
+    def retirement_version_artifacts(self, project_id: str, algorithm_id: str, version_id: str) -> list[dict[str, Any]]:
+        """Read all records in the exact version scope from one SQLite snapshot."""
+        if not all((project_id, algorithm_id, version_id)):
+            raise ValueError("retirement asset lookup requires a complete version identity")
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT * FROM model_artifacts
+                    WHERE project_id = ? AND algorithm_id = ? AND version_id = ?
+                    ORDER BY artifact_id""", (project_id, algorithm_id, version_id),
+            ).fetchall()
+        return [self._public(row) for row in rows]
+
+    def retirement_object_candidates(self, object_key: str, artifact_id: str) -> int:
+        """Count other catalog records with the same key, including storage aliases."""
+        if not object_key or not artifact_id:
+            raise ValueError("object reference lookup requires the stored key and artifact ID")
+        with closing(self._connect()) as database:
+            row = database.execute(
+                "SELECT COUNT(*) FROM model_artifacts WHERE object_key = ? AND artifact_id <> ?",
+                (object_key, artifact_id),
+            ).fetchone()
+        return int(row[0])
+
+    def retirement_object_reference_rows(
+        self, object_key: str, artifact_id: str, *, limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Bounded projection of the *other* records that share one object key.
+
+        ``retirement_object_candidates`` stays authoritative for "how many"; these
+        rows only let the retirement preflight show *why* an object is shared.
+        """
+        if not object_key or not artifact_id:
+            raise ValueError("object reference lookup requires the stored key and artifact ID")
+        fields = ("artifact_id", "project_id", "algorithm_id", "version_id",
+                  "storage_source_id", "bucket", "object_key")
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                f"SELECT {', '.join(fields)} FROM model_artifacts"
+                " WHERE object_key = ? AND artifact_id <> ? ORDER BY artifact_id LIMIT ?",
+                (object_key, artifact_id, max(1, min(200, int(limit)))),
+            ).fetchall()
+        return [{field: row[field] for field in fields} for row in rows]
+
+    def retirement_object_address_counts(self, addresses: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        """Count catalog rows at exact source and storage-relative key pairs."""
+        if not addresses:
+            return {}
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT a.storage_source_id, a.object_key, COUNT(*) AS total
+                     FROM model_artifacts a JOIN json_each(?) AS wanted
+                       ON a.storage_source_id=json_extract(wanted.value, '$[0]')
+                      AND a.object_key=json_extract(wanted.value, '$[1]')
+                    GROUP BY a.storage_source_id, a.object_key""",
+                (json.dumps(sorted(set(addresses))),),
+            ).fetchall()
+        return {(row["storage_source_id"], row["object_key"]):int(row["total"]) for row in rows}
+
+    def retirement_cache_candidates(self, project_id: str, file_paths: Sequence[str]) -> list[dict[str, Any]]:
+        """Read exact catalog references while keeping other project identities private."""
+        paths = tuple(dict.fromkeys(file_paths))
+        if not project_id or not paths:
+            return []
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """WITH matches AS (
+                       SELECT artifact_id, algorithm_id, version_id, project_id
+                         FROM model_artifacts WHERE source_path IN (SELECT value FROM json_each(?))
+                   )
+                   SELECT artifact_id, algorithm_id, version_id, NULL AS other_count
+                     FROM matches WHERE project_id = ?
+                   UNION ALL
+                   SELECT NULL, NULL, NULL, COUNT(*) FROM matches WHERE project_id <> ? HAVING COUNT(*) > 0
+                   ORDER BY artifact_id""", (json.dumps(paths), project_id, project_id),
+            ).fetchall()
+        return [
+            {"kind":"CROSS_PROJECT_ARTIFACT", "count":row["other_count"]} if row["other_count"] is not None else
+            {field: row[field] for field in ("artifact_id", "algorithm_id", "version_id")}
+            for row in rows
+        ]
+
+
+    def list_external_imports(
+        self,
+        *,
+        project_id: str,
+        algorithm_id: str = "",
+        version_id: str = "",
+        target: str = "",
+        chip_code: str = "",
+        marker: str = "changlian_external_weight",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Page imported external conversion artifacts with an authoritative total.
+
+        This is the ModelArtifact owner's own query: the import marker and the
+        conversion kind are filtered in SQL (not by truncating a fixed page in
+        memory), so a project with more rows than one page still reaches them all.
+        """
+        clauses = [
+            "project_id = ?",
+            "artifact_kind = 'conversion'",
+            "metadata_json LIKE ?",
+        ]
+        args: list[Any] = [str(project_id), f'%"downloaded_from": "{marker}"%']
+        if algorithm_id:
+            clauses.append("algorithm_id = ?")
+            args.append(str(algorithm_id))
+        if version_id:
+            clauses.append("version_id = ?")
+            args.append(str(version_id))
+        if target:
+            clauses.append("target = ?")
+            args.append(str(target))
+        if chip_code:
+            clauses.append("LOWER(chip_code) = ?")
+            args.append(str(chip_code).lower())
+        where = " AND ".join(clauses)
+        source = """model_artifacts
+            LEFT JOIN json_each(CASE WHEN json_valid(metadata_json)
+                THEN json_extract(metadata_json, '$.external_weight_bindings') ELSE NULL END) AS binding"""
+        bounded = max(1, min(500, int(limit)))
+        offset = max(0, int(offset))
+        with closing(self._connect()) as database:
+            total = int(database.execute(
+                f"SELECT COUNT(*) FROM {source} WHERE {where}", args,
+            ).fetchone()[0])
+            rows = database.execute(
+                f"SELECT model_artifacts.*, binding.key AS binding_key, binding.value AS binding_data FROM {source} WHERE {where} "
+                "ORDER BY created_at DESC, artifact_id DESC, binding.key LIMIT ? OFFSET ?",
+                (*args, bounded, offset),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = self._public(row)
+            binding_key = item.pop("binding_key")
+            binding_data = item.pop("binding_data")
+            if binding_key:
+                weight = json.loads(binding_data)
+                item["metadata"].update(weight)
+                item["file_name"] = weight.get("external_file_name") or item["file_name"]
+                item["external_import_identity"] = hashlib.sha256(str(binding_key).encode("utf-8")).hexdigest()[:16]
+            items.append(item)
+        return {"items": items, "total": total}
 
     def delete_version(
         self, project_id: str, algorithm_id: str, version_id: str,
@@ -1593,11 +2154,13 @@ class ModelArtifactService:
         version_id = str(version.get("id") or "")
         candidates: list[tuple[str, str, Path, str, dict[str, Any]]] = []
         frozen_metadata = model_metadata(self.data_dir, version, algorithm=algorithm)
+        conversion_jobs = self._conversion_jobs(project_id, algorithm_id, version_id)
+        jobs_by_id = {str(row.get("id") or ""): row for row in conversion_jobs if isinstance(row, dict)}
         for key in ("stored_path", "best_path", "last_path", "path"):
             raw = str(version.get(key) or "").strip()
             if raw:
                 candidates.append(("original", "original", Path(raw).expanduser(), "", {"version_field": key, **frozen_metadata}))
-        for job in self._conversion_jobs(project_id, algorithm_id, version_id):
+        for job in conversion_jobs:
             status = str(job.get("status") or "").strip().lower()
             if status and status not in SUCCESSFUL_CONVERSION_STATUSES:
                 continue
@@ -1671,8 +2234,56 @@ class ModelArtifactService:
                 matches = (len(outputs)==1 and outputs[0].get("sha256")==digest and outputs[0].get("size_bytes")==path.stat().st_size
                            and bool(manifest_job_id) and manifest_job_id in accepted_job_ids
                            and source_sha and (manifest.get("source") or {}).get("sha256")==source_sha)
+                integrity = verify_source_manifest_digest(manifest) if isinstance(manifest, dict) else {
+                    "present": False, "valid": False, "recorded": "", "reason": "manifest 不是 JSON object"}
+                if matches and integrity["present"] and not integrity["valid"]:
+                    # A recorded digest that no longer matches the immutable
+                    # fields means tampering/corruption: never trust its IO data.
+                    matches = False
+                    metadata["manifest_integrity_status"] = "digest_mismatch"
+                    metadata["manifest_digest"] = ""
+                elif matches and integrity["present"]:
+                    document = manifest.get("source_manifest")
+                    if not isinstance(document, Mapping) or document.get("schema_version") != 1:
+                        matches = False
+                        metadata["manifest_integrity_status"] = "source_manifest_missing"
+                        metadata["manifest_digest"] = ""
+                    else:
+                        documented_source = document.get("source") if isinstance(document.get("source"), Mapping) else {}
+                        if documented_source.get("sha256") != (manifest.get("source") or {}).get("sha256"):
+                            matches = False
+                            metadata["manifest_integrity_status"] = "source_manifest_sha_mismatch"
+                            metadata["manifest_digest"] = ""
                 if matches:
                     metadata["conversion_identity_verified"]=True
+                    metadata["manifest_digest"] = str(integrity.get("recorded") or "")
+                    # Missing digest is an explicit legacy state, never "verified".
+                    metadata["manifest_integrity_status"] = "digest_verified" if integrity["present"] else "legacy_unverified_digest"
+                    metadata["manifest_legacy"] = not integrity["present"]
+                    if integrity["present"]:
+                        metadata["source_manifest"] = source_manifest_summary(manifest)
+                    # Numeric/publication state is a bounded read-only projection of
+                    # the existing conversion job; the job remains the single Owner.
+                    # The projection is promoted only when the published evidence is
+                    # still bound to this exact artifact identity.
+                    onnx_sha = digest if target == "onnx" else str(
+                        (manifest.get("onnx") or {}).get("sha256")
+                        or next((row.get("sha256") for row in (manifest.get("outputs") or [])
+                                 if isinstance(row, Mapping)
+                                 and str(row.get("name") or "").lower().endswith(".onnx")), "")
+                    )
+                    projected_numeric = _numeric_evidence_projection(
+                        jobs_by_id.get(job_id) or job,
+                        project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+                        job_id=job_id, artifact_sha=digest,
+                        manifest_digest=str(integrity.get("recorded") or ""),
+                        source_sha=source_sha, onnx_sha=onnx_sha,
+                    )
+                    metadata["numeric_status"] = projected_numeric["numeric_status"]
+                    metadata["publication_status"] = projected_numeric["publication_status"]
+                    metadata["numeric_validation_binding_status"] = projected_numeric["numeric_validation_binding_status"]
+                    if projected_numeric["numeric_validation"]:
+                        metadata["numeric_validation"] = projected_numeric["numeric_validation"]
                     # Conversion worker emits its manifest after producing
                     # outputs; only its timezone-qualified timestamp is trusted.
                     # Never guess a zone for legacy job times or file mtimes.
@@ -1698,7 +2309,13 @@ class ModelArtifactService:
                                     manifest_metadata_error="")
                 else:
                     metadata["conversion_identity_verified"]=False
-                    metadata["manifest_metadata_error"]="Manifest与真实产物SHA/大小、任务或源模型不匹配，未采信其模型IO信息"
+                    metadata.setdefault("manifest_digest", "")
+                    metadata.setdefault("manifest_integrity_status", "unverified")
+                    metadata["manifest_metadata_error"] = (
+                        "Manifest与真实产物SHA/大小、任务或源模型不匹配，未采信其模型IO信息"
+                        if metadata.get("manifest_integrity_status") in {"unverified", ""}
+                        else "Manifest的不可变摘要或 source_manifest 与真实产物/源模型不匹配，未采信其模型IO信息"
+                    )
             chip_code = str(metadata.get("chip_code") or "").strip().lower()
             artifact_id = hashlib.sha256(
                 f"{project_id}:{algorithm_id}:{version_id}:{target}:{chip_code}:{digest}".encode("utf-8")
@@ -1773,6 +2390,48 @@ class ModelArtifactService:
         return rows
 
     def ensure_uploaded(self, discovered: Mapping[str, Any], *, force: bool = False) -> dict[str, Any]:
+        from .version_retirement_store import issue_delivery_evidence
+
+        project_id = str(discovered["project_id"])
+        algorithm_id = str(discovered["algorithm_id"])
+        version_id = str(discovered["version_id"])
+        if model_delivery_is_reserved(self.data_dir, project_id, algorithm_id, version_id):
+            return self._ensure_uploaded_reserved(discovered, force=force)
+        self.repository._refuse_retired_version(project_id, algorithm_id, version_id)
+        store, scope = open_retirement_mutation_store(self.algorithms_file(project_id))
+        reservation = store.reserve(
+            **scope, algorithm_id=algorithm_id, version_id=version_id,
+            writer="model_artifact", kind="artifact_upload", owner="model_artifact",
+            steps=["upload", f"version:{version_id}"], ttl_seconds=3600,
+        )
+        with model_delivery_reservation(self.data_dir, project_id, algorithm_id, version_id, reservation):
+            result = self._ensure_uploaded_reserved(discovered, force=force)
+        persisted = self.repository.get(str(result["artifact_id"]))
+        status = result.get("storage_status")
+        if (
+            persisted and status in ("UPLOADED", "PENDING")
+            and persisted.get("project_id") == project_id
+            and persisted.get("algorithm_id") == algorithm_id
+            and persisted.get("version_id") == version_id
+            and all(persisted.get(field) == result.get(field) for field in (
+                "sha256", "size_bytes", "object_key", "storage_source_id", "storage_status",
+            ))
+            and (status == "PENDING" or (persisted.get("object_key") and persisted.get("storage_source_id")))
+        ):
+            proof = {
+                "verdict": "done" if status == "UPLOADED" else "not_applied",
+                "natural_key": persisted["artifact_id"],
+                "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+                "sha256": persisted["sha256"], "object_key": persisted["object_key"],
+                "storage_source_id": persisted["storage_source_id"],
+            }
+            store.complete_reservation(
+                **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                evidence=issue_delivery_evidence(reservation, {"upload": proof}),
+            )
+        return result
+
+    def _ensure_uploaded_reserved(self, discovered: Mapping[str, Any], *, force: bool) -> dict[str, Any]:
         row = self.repository.upsert(discovered)
         config = self.repository.config()
         source_id = str(config.get("storage_source_id") or "").strip()
@@ -1806,6 +2465,7 @@ class ModelArtifactService:
             except Exception:
                 pass
         self.repository.patch(str(row["artifact_id"]), storage_source_id=source_id, object_key=object_key, storage_status="UPLOADING", storage_error="")
+        observe_upload = None
         try:
             if provider.exists(object_key):
                 meta = provider.stat(object_key)
@@ -1826,6 +2486,10 @@ class ModelArtifactService:
                     # yields SignatureDoesNotMatch. Use the canonical hyphenated
                     # header name instead: x-oss-meta-chip-code.
                     upload_metadata["chip-code"] = chip_code
+                observe_upload = authorize_model_delivery_effect(
+                    self.data_dir, str(row["project_id"]), str(row["algorithm_id"]), str(row["version_id"]),
+                    "storage_upload", f"{source_id}:{object_key}",
+                )
                 meta = provider.upload(
                     object_key,
                     source_path,
@@ -1848,6 +2512,9 @@ class ModelArtifactService:
         public_url = self.public_url(uploaded)
         if public_url:
             uploaded = self.repository.patch(str(row["artifact_id"]), public_url=public_url)
+        if observe_upload is not None:
+            observe_upload({"artifact_id": uploaded["artifact_id"], "sha256": uploaded["sha256"],
+                            "size_bytes": uploaded["size_bytes"], "object_key": object_key})
         return uploaded
 
     def register_verified_remote_artifact(
@@ -2065,11 +2732,30 @@ class ModelArtifactService:
                 # is purging this version. Never recreate a canonical row after
                 # the version delivery lifecycle has retired it.
                 return []
-            rows: list[dict[str, Any]] = []
-            for item in self.discover_version_artifacts(project_id, algorithm, version):
-                if str(item.get("conversion_job_id") or "") != conversion_job_id:
-                    continue
-                rows.append(self.repository.upsert(item))
+            matches = [item for item in self.discover_version_artifacts(project_id, algorithm, version)
+                       if str(item.get("conversion_job_id") or "") == conversion_job_id]
+            if not matches:
+                return []
+            if model_delivery_is_reserved(self.data_dir, project_id, algorithm_id, version_id):
+                return [self.repository.upsert(item) for item in matches]
+            from .version_retirement_store import issue_delivery_evidence
+
+            store, scope = open_retirement_mutation_store(self.algorithms_file(project_id))
+            reservation = store.reserve(
+                **scope, algorithm_id=algorithm_id, version_id=version_id, writer="conversion_archive",
+                kind="conversion_archive", owner=conversion_job_id, steps=["artifacts"],
+            )
+            with model_delivery_reservation(self.data_dir, project_id, algorithm_id, version_id, reservation):
+                rows = [self.repository.upsert(item) for item in matches]
+            persisted = [self.repository.get(row["artifact_id"]) for row in rows]
+            if all(row and row["conversion_job_id"] == conversion_job_id and row["sha256"] == original["sha256"]
+                   and (row["project_id"], row["algorithm_id"], row["version_id"]) == (project_id, algorithm_id, version_id)
+                   for row, original in zip(persisted, rows)):
+                proof = {"verdict": "done", "natural_key": conversion_job_id, "project_id": project_id,
+                         "algorithm_id": algorithm_id, "version_id": version_id,
+                         "artifact_ids": [row["artifact_id"] for row in rows]}
+                store.complete_reservation(**scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                                           evidence=issue_delivery_evidence(reservation, {"artifacts": proof}))
             return rows
 
     def ingest_version(self, project_id: str, algorithm: Mapping[str, Any], version: Mapping[str, Any]) -> dict[str, int]:
@@ -2362,6 +3048,230 @@ class ModelArtifactService:
             }
             return self.ensure_uploaded(discovered, force=True)
 
+    def deployment_activation_dry_run(
+        self,
+        project_id: str,
+        algorithm_id: str,
+        version_id: str,
+        *,
+        operation_id: str = "",
+        expected_current_version_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read-only deployment activation plan; never mutates state or calls devices.
+
+        Covers operation_id idempotency, duplicate/lost-response requests, late
+        requests bound to an obsolete current version and concurrency conflicts
+        (the observed current pointer is returned so a caller can pass it back as
+        ``expected_current_version_id``). No real device or external platform is
+        contacted; hardware acceptance is explicitly NOT_VERIFIED.
+        """
+        result: dict[str, Any] = {
+            "schema": "deployment-activation-dry-run-v1",
+            "dry_run": True,
+            "state_unchanged": True,
+            "would_change_state": False,
+            "operation_id": str(operation_id or ""),
+            "project_id": str(project_id or ""),
+            "algorithm_id": str(algorithm_id or ""),
+            "version_id": str(version_id or ""),
+            "current_version_id": "",
+            "expected_current_version_id": (
+                None if expected_current_version_id is None else str(expected_current_version_id)
+            ),
+            "already_current": False,
+            "idempotent": False,
+            "already_applied": False,
+            "stale_request": False,
+            "operation_conflict": False,
+            "activation_eligible": False,
+            "artifacts": [],
+            "formal_activation_artifacts": [],
+            "unverified_attachment_artifacts": [],
+            "hardware_acceptance": "NOT_VERIFIED",
+            "device_calls": False,
+            "external_platform_calls": False,
+            "dependency_check": "NOT_EVALUATED",
+            "blockers": [],
+            "code": "",
+            "side_effects": [],
+        }
+        try:
+            algorithm, version = self._current_version(project_id, algorithm_id, version_id)
+        except Exception as error:  # noqa: BLE001 - dry-run returns a plan, never crashes
+            result.update(code="PLAN_UNAVAILABLE",
+                          blockers=[f"{type(error).__name__}: {error}"[:300]])
+            return result
+        if algorithm is None:
+            result.update(code="ALGORITHM_NOT_FOUND", blockers=["算法不存在"])
+            return result
+        try:
+            current = resolve_current_version_id(algorithm) or ""
+        except Exception as error:  # noqa: BLE001
+            result.update(code="ALGORITHM_CURRENT_VERSION_INVALID",
+                          blockers=[f"{type(error).__name__}: {error}"[:300]])
+            return result
+        result["current_version_id"] = str(current)
+        guard = _dry_run_operation_guard(
+            algorithm, operation_id, expected_current_version_id, current,
+            action="activate", target_version_id=version_id,
+        )
+        result.update(
+            already_applied=guard["already_applied"],
+            stale_request=guard["stale_request"],
+            operation_conflict=guard["operation_conflict"],
+            code=guard["code"],
+        )
+        if guard["code"]:
+            result["idempotent"] = bool(guard["already_applied"])
+            result["blockers"].append(guard["reason"] or guard["code"])
+            return result
+        if version is None:
+            result.update(code="ALGORITHM_VERSION_NOT_FOUND", blockers=["版本不存在"])
+            return result
+        result["already_current"] = str(current) == str(version_id)
+        discovered = self.discover_version_artifacts(project_id, algorithm, version)
+        formal: list[str] = []
+        attachments: list[str] = []
+        for item in discovered:
+            preflight = delivery_artifact_quality_preflight(self.data_dir, item)
+            artifact_id = str(item.get("artifact_id") or "")
+            result["artifacts"].append({
+                "artifact_id": artifact_id,
+                "target": str(item.get("target") or ""),
+                "file_name": str(item.get("file_name") or ""),
+                "sha256": str(item.get("sha256") or ""),
+                "formal_activation_eligible": bool(preflight["formal_activation_eligible"]),
+                "attachment_delivery_allowed": bool(preflight["attachment_delivery_allowed"]),
+                "delivery_presentation": preflight["delivery_presentation"],
+                "hardware_acceptance": preflight["hardware_acceptance"],
+                "code": preflight["code"],
+                "reasons": list(preflight["reasons"])[:6],
+            })
+            if preflight["formal_activation_eligible"]:
+                formal.append(artifact_id)
+            elif preflight["attachment_delivery_allowed"]:
+                attachments.append(artifact_id)
+        result["formal_activation_artifacts"] = formal
+        result["unverified_attachment_artifacts"] = attachments
+        blockers = result["blockers"]
+        if not discovered:
+            blockers.append("NO_DELIVERABLE_ARTIFACTS")
+        original_ready = any(
+            row["formal_activation_eligible"] and row["target"] in _ORIGINAL_TARGETS
+            for row in result["artifacts"]
+        )
+        if discovered and not original_ready:
+            blockers.append("ORIGINAL_MODEL_NOT_DELIVERABLE")
+        result["activation_eligible"] = not blockers
+        if result["already_current"] and not blockers:
+            result["idempotent"] = True
+            result["code"] = "ALGORITHM_VERSION_ALREADY_CURRENT"
+        result["would_change_state"] = bool(result["activation_eligible"] and not result["already_current"])
+        return result
+
+    def rollback_dry_run(
+        self,
+        project_id: str,
+        algorithm_id: str,
+        target_version_id: str,
+        *,
+        operation_id: str = "",
+        expected_current_version_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read-only rollback plan (product invariant: rollback deletes current).
+
+        Returns the deletion/pointer plan and operation_id/concurrency guards
+        without changing the algorithm pointer, version rows, artifacts, remote
+        archives or any real device. ``state_unchanged`` is always True for the
+        dry-run itself; ``would_change_state`` describes the real operation.
+        """
+        result: dict[str, Any] = {
+            "schema": "deployment-rollback-dry-run-v1",
+            "dry_run": True,
+            "state_unchanged": True,
+            "would_change_state": False,
+            "operation_id": str(operation_id or ""),
+            "project_id": str(project_id or ""),
+            "algorithm_id": str(algorithm_id or ""),
+            "target_version_id": str(target_version_id or ""),
+            "current_version_id": "",
+            "expected_current_version_id": (
+                None if expected_current_version_id is None else str(expected_current_version_id)
+            ),
+            "idempotent": False,
+            "already_applied": False,
+            "stale_request": False,
+            "operation_conflict": False,
+            "deleted_version_id": "",
+            "deletion_artifacts": [],
+            "remote_delete": "DRY_RUN_NOT_PERFORMED",
+            "cleanup": "DRY_RUN_NOT_PERFORMED",
+            "hardware_acceptance": "NOT_VERIFIED",
+            "device_calls": False,
+            "external_platform_calls": False,
+            "dependency_check": "NOT_EVALUATED",
+            "blockers": [],
+            "code": "",
+            "side_effects": [],
+        }
+        try:
+            algorithm, _ = self._current_version(project_id, algorithm_id, target_version_id)
+        except Exception as error:  # noqa: BLE001
+            result.update(code="PLAN_UNAVAILABLE",
+                          blockers=[f"{type(error).__name__}: {error}"[:300]])
+            return result
+        if algorithm is None:
+            result.update(code="ALGORITHM_NOT_FOUND", blockers=["算法不存在"])
+            return result
+        try:
+            current = resolve_current_version_id(algorithm) or ""
+        except Exception as error:  # noqa: BLE001
+            result.update(code="ALGORITHM_CURRENT_VERSION_INVALID",
+                          blockers=[f"{type(error).__name__}: {error}"[:300]])
+            return result
+        result["current_version_id"] = str(current)
+        versions = [row for row in (algorithm.get("versions") or []) if isinstance(row, Mapping)]
+        target = next((row for row in versions if str(row.get("id") or "") == str(target_version_id)), None)
+        guard = _dry_run_operation_guard(
+            algorithm, operation_id, expected_current_version_id, current,
+            action="rollback_and_delete", target_version_id=target_version_id,
+        )
+        result.update(
+            already_applied=guard["already_applied"],
+            stale_request=guard["stale_request"],
+            operation_conflict=guard["operation_conflict"],
+            code=guard["code"],
+        )
+        if guard["code"]:
+            result["idempotent"] = bool(guard["already_applied"])
+            result["blockers"].append(guard["reason"] or guard["code"])
+            return result
+        if target is None:
+            result.update(code="ALGORITHM_VERSION_NOT_FOUND", blockers=["目标版本不存在"])
+            return result
+        if str(current) == str(target_version_id):
+            result.update(code="ALGORITHM_VERSION_ALREADY_CURRENT", idempotent=True,
+                          blockers=["目标版本已经是当前版本"])
+            return result
+        current_version = next(
+            (row for row in versions if str(row.get("id") or "") == str(current)), None,
+        )
+        if current_version is not None:
+            for item in self.discover_version_artifacts(
+                project_id, algorithm, dict(current_version),
+            ):
+                preflight = delivery_artifact_quality_preflight(self.data_dir, item)
+                result["deletion_artifacts"].append({
+                    "artifact_id": str(item.get("artifact_id") or ""),
+                    "target": str(item.get("target") or ""),
+                    "file_name": str(item.get("file_name") or ""),
+                    "sha256": str(item.get("sha256") or ""),
+                    "delivery_presentation": preflight["delivery_presentation"],
+                })
+        result["deleted_version_id"] = str(current)
+        result["would_change_state"] = True
+        return result
+
     def download(self, artifact_id: str):
         row = self.repository.get(artifact_id)
         if row is None or str(row.get("storage_status") or "").upper() != "UPLOADED":
@@ -2378,6 +3288,6 @@ def record_version_model_metadata(algorithms_path, algorithm_id, version_id):
     data_dir = path.parent.parent.parent
     service = ModelArtifactService(data_dir=data_dir, project_dir=lambda pid: data_dir / "projects" / pid,
         algorithms_file=lambda pid: data_dir / "projects" / pid / "algorithms.json",
-        storage_sources_factory=lambda: StorageSourceRepository(data_dir / "storage" / "storage_sources.sqlite3"),
+        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
         storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()))  # never accessed during metadata registration
     return service.register_version_metadata(path.parent.name, str(algorithm_id), str(version_id))

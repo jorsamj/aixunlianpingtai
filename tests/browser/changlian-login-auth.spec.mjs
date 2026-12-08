@@ -45,9 +45,12 @@ test('default local login works offline, persists across refresh and logs out', 
 test('refresh keeps optional ChangLian login session and logout closes it', async ({page, context}) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/login(?:\?|$)/);
-  await expect(page.getByRole('heading', {name: '欢迎回来'})).toBeVisible();
+  const loginForm = page.locator('form#changlianLoginForm');
+  await expect(loginForm.getByRole('heading', {name: '登录算法训练平台', exact: true, level: 2})).toBeVisible();
   await expect(page.locator('.company-brand-login .login-local-brand')).toHaveText('算法训练');
-  await page.locator('[data-login-provider="changlian"]').click();
+  const provider = loginForm.getByRole('group', {name: '登录方式'}).getByRole('button', {name: '畅联云登录', exact: true});
+  await provider.click();
+  await expect(provider).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#loginRemoteAdvanced')).toBeVisible();
 
   await page.locator('#loginUsername').fill('demo');

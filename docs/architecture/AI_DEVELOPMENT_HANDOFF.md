@@ -1,0 +1,2009 @@
+# AI 开发接续入口
+
+## 2026-12-08 · P0-LABEL-MAPPING-UI + 官方母模型免手动映射（当前接续点）
+
+**代码**：上一批次 `dfa324a0`（实时刷新、提示优先级、`base_label_mapping` 浅合并清除），本批次新增提交见下方报告。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+- 母模型兼容性改为按正式证据自动判定：`verification_method === 'official_release_sha256'` + `validation_status` + `trainable` + `public_mother_eligible`（复用服务端官方权重验证，不新增白名单、不复制 SHA、不按文件名/类别数量推断）。
+- 状态：A 未选标签（中性引导）；B 官方 + 类别数量不同（兼容性检查通过、自动适配、无映射表）；C 第三方同数量自动匹配/已确认；D 同数量需人工一一映射（含官方同数量语义不一致的受限提示，不伪造兼容）；E 第三方类别数量不同（支持训练、自动类别适配、无警告）；F 真实冲突给出具体原因（缺失/重复/失效）。
+- 映射只在同数量一一映射时存在：标签变化触发自动适配时在同一草稿提交内清除；`trainingDraftToRequest` 只提交完整、唯一且目标都在本次训练标签内的映射，过期映射不再进入正式请求。
+- 现有后端 `_resolve_base_model_label_mapping()`（`different_class_count`）与训练 Owner 未改动；官方同数量语义冲突仍要求显式映射，不绕过既有检测头安全合同。
+
+**验证（LOCALLY_VERIFIED）**：真实浏览器 `training-base-mapping.spec.mjs` 5 passed（官方 80 类 1/2/3 类免映射、第三方 2→1/2/3→2 实时切换、中文人工映射、重复拒绝、官方/第三方切换无旧映射、文件名伪装与 80 类第三方不被认官方、官方同数量语义冲突受限）；`training-advanced-labels.spec.mjs` 4 passed；前端单测 132 passed；后端 `test_mother_model_preinstall.py` 72 passed（含官方字段投影与伪装文件名）；`test_training_label_mapping.py` 13 passed；HTTP mapping/class-count 2 passed。真实 CPU Ultralytics 结构训练未执行（本机无官方权重且禁止下载；班级结构适配由 pinned Ultralytics 负责，后端关系合同已有测试）。**CI_PENDING**；生产 A800/新畅联/OSS 未操作。
+
+**接续**：按本批次推送 SHA 的真实 CI 失败项修复；不重开母模型管理、训练架构、高级标签专项。
+
+## 2026-12-08 · LAST-CONDITION-FIX（上一批次）
+
+**代码**：`089fbdabdbe2a8f448305d78f55ee8241fab090d`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+
+- **问题**：`_resolve_version_source()` 只在缺少 `expected_sha`/`expected_size` 时设置历史资格，未知来源但自带正确 SHA/大小的版本可跳过 `_legacy_local_qualification()` 取得本地转换资格。
+- **修复**：`_conversion_source_qualified()` 要求 `has_local_training_evidence()`（版本绑定的正式归档证据）或 `has_formal_archive_binding()`（任务、Snapshot、血缘、`artifact_verified`、所选归档行）；来源资格与摘要完整性独立，摘要正确但来源未证明 → `MODEL_SOURCE_UNPROVEN`。目录/预检与正式创建共用同一判断；文件自身错误码不变；外部 PT 安全资格不变；合法历史版本仍可兼容转换且不成为已验证来源。
+- **测试**：新增真实 HTTP 负向用例（未知来源 + 正确 SHA/大小 + 无归档证据 → 目录 blocked、创建 409、无 job）；单测覆盖该规则与补齐绑定后的正例；原同大小 SHA 变更用例补版本任务/Snapshot 证据；发布状态用例补真实归档绑定。
+
+**验证（LOCALLY_VERIFIED）**：新 CI step 24 passed（连续两次）；conversion/provenance 单测 147；external platform 170；external publish 211；portable/rollback/idempotency 55；dynamic catalog 35（本机 spawn 专测除外）；组合回归与合法历史兼容仍通过。**CI_PENDING**；生产、A800、真实新畅联/OSS 未执行。
+
+**接续**：只按 `089fbdab` 的真实 CI 失败项修复；CI 通过后再安排 A800 与真实新畅联验收；不重开其他专项。
+
+## 2026-12-08 · PROVENANCE-LAST-CHECK（上一批次）
+
+**代码**：`8f9ccab5e77aedcc2a40cf4d619d9a181efa6af2`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+
+- **真正旧版本历史修复**：组合模块历史用例改为旧系统真实形态——版本无 `model_origin_evidence`，`result.json` 无 `model_origin_evidence` 与 `version_id`，只保留正式训练结果、`verified_models`、`best_model_ref`/`last_model_ref`、Snapshot、`training_lineage` 与 canonical ModelArtifact；版本自身归档行顺序被反转。
+- 审计/修复改由 `model_provenance_audit._formal_result_artifact()` 从正式训练结果证明目标版本与所选原始产物身份，再与版本自身摘要交叉核对；证据缺失/冲突/无法对应所选产物不修复；修复后仍核对文件大小与 SHA；重复修复幂等；修复后可正式转换。
+- **未知来源兼容资格**：`model_provenance.has_formal_archive_binding()` 要求任务、Snapshot、血缘、`artifact_verified`、所选归档行同时成立；仅有文件路径的版本不再进入兼容转换分支，目录与正式创建统一 `MODEL_SOURCE_EVIDENCE_MISSING`（文件自身错误仍优先返回原错误码）。具备正式归档绑定的合法历史版本保留兼容转换，但不会成为已验证来源；外部 PT 安全资格不变。
+- 为此把只用于转换测试的“已训练版本”夹具补上真实归档绑定（rollback、dynamic catalog、旧外部 PT 单测），不改变被测行为。
+
+**验证（LOCALLY_VERIFIED）**：新 CI step 23 passed；provenance/退役单测 70；external platform 170；external publish 211；portable contract 36；rollback 13；conversion API 组 57。**CI_PENDING**。真实 A800/BM1688/新畅联/OSS、生产历史来源修复未执行（`UAT_NOT_VERIFIED` / `PRODUCTION_PENDING`）。
+
+**接续**：只按 `8f9ccab5` 的真实 CI 失败项修复；CI 通过后再安排 A800 现场与真实新畅联验收；不重开组合回归、Legacy UI、评测、高级标签、Sophon、训练创建恢复专项。
+
+## 2026-12-08 · FORMAL-COMBINED-REGRESSION（上一批次）
+
+**代码**：`190ae4081471cc10fd09ca7184399a2191700adc`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
+
+- 新增单一正式组合回归 `tests/api/test_formal_business_combined_regression.py::test_formal_combined_business_regression`：同一 Project/算法/版本，正式训练任务与结果（只模拟 GPU 计算）→ `TrainingHandler.recover()` 正式归档 → 算法 Repository 版本提交 → 正式 ModelArtifact 归档 → 模拟新畅联发布（仅模拟外部 HTTP）→ 正式 Publication Repository → 两次正式历史同步 → 本地训练来源与高级标签合同保持 → 正式转换 HTTP 创建 → 冻结转换源 SHA/大小等于所选原始训练归档产物（且不等于 last.pt）。
+- `_local_archive_identity()` 改为按实际选中的原始产物（`stored_path`→`best_path`→`last_path`）绑定 SHA/大小，best/last 摘要不同不再取首行；证据与所选产物冲突返回 `MODEL_SOURCE_EVIDENCE_CONFLICT`；无摘要历史行在来源目录与正式创建使用同一判断（不再出现目录可转换、创建时与空字符串比较失败）。
+- `has_local_training_evidence()` 要求证据与版本自身的任务/Snapshot 身份一致；审计历史摘要取所选产物，任务键覆盖 `task_id`，修复在投递锁内复核同一任务唯一版本归属与证据未变化，缺失/冲突/变化一律不写入，重复修复幂等。
+- 转换 `label_binding` 区分 canonical code 与 model output name，已验高级标签合同不再被误判 conflict。
+- 发布状态：Publication Repository 读取成功但无记录时，真正外部导入=“外部导入”，本平台训练=“未发布”，读取失败才“状态待核验”。
+- 负向证据：同大小换内容拒绝、外部 PT 未取得安全资格阻断、未知来源不能伪装可信本地来源、任务/版本不匹配不修复、同一任务两个版本不误修、锁内证据变化不写入、重复修复幂等、跨项目/跨算法隔离；SQLite 真实 Repository，PostgreSQL 走现有正式集成路径由 GitHub-hosted CI 执行。
+- CI：新测试与 provenance 单测已接入既有 `algorithm-sql-store.yml`（新增路径过滤与两个 step，不新增 Workflow）。
+
+**验证（LOCALLY_VERIFIED）**：新组合模块 10 passed；`test_model_provenance*`/标签 18；既有 audit/source API 7；portable contract 36；conversion API/unit 40；external publish 211。**CI_PENDING**。真实 A800/BM1688/新畅联/OSS、生产历史来源修复均未执行（`UAT_NOT_VERIFIED` / `PRODUCTION_PENDING`）。
+
+**接续**：只按 `190ae408` 的真实 CI 失败项修复；CI 通过后再安排 A800 现场与真实新畅联验收；不重开模型来源专项、不重设计架构、不重复已完成功能。
+
+## 2026-12-08 · P0-MODEL-PROVENANCE（历史批次）
+
+**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（Vue 来源/芯片 UI）、`1e884e0a`（正式归档证据、审计 CAS、复用 SHA、发布状态）、`92162f8a`（Legacy 转换来源事实）、`c98d082f`（归档 result 版本身份、审计产物 SHA/大小、完整来源证据 CAS）、`ec7caeb3`（本地转换归档 SHA/大小、发布状态、历史兼容证据、真实 SQLite CAS/HTTP 审计）。本地 HEAD `ec7caeb3`；已推送远端。
+
+- 新增 `model_provenance.py`：local_training 需正式训练任务 + Snapshot/血缘；external_import 仅在无更强本地证据时成立；pretrained_eligible 不等于来源。
+- 新畅联历史同步保留已证明的本地来源、训练状态、Snapshot、标签合同和产物证据；重复同步幂等。publication mapping 先解析本地版本。
+- 转换、退役、母模型、训练基座、标签继承、新畅联展示统一使用来源 Owner。
+- 新增来源审计/修复 API：GET audit（只读分页）、POST repair（正式权限、证据唯一、JSONL 审计、幂等）。
+- 本地资产复用校验发布映射/ModelArtifact/文件存在与大小；不授予外部 PT 安全资格；正式外部 PT 仍完整安全合同。
+- 转换 UI 分开展示来源、发布、完整性、资格；芯片显示真实名称而非内部 UUID。
+
+**验证**：provenance 3、sync 1、external platform 170、conversion 45、Legacy conversion browser 1、frontend `vue-tsc` 通过。**CI_PENDING**；未操作 A800/生产库/真实新畅联/OSS。正式训练归档来源写入及同步→转换源组合已覆盖；未在真实 A800/新畅联执行。
+
+## 2026-12-08 · P0-A-ADVANCED-FIX + 文档统一收口
+
+**基线**：`fa77325d3e8b0502448ff01a233f3d63fc76af3c`（VERSION `42.24.592`，PR #18 Open Draft）。工作区干净；远端同名。CI 对 `fa77325d` 为 `CI_PENDING`；前序 `bae8f813` 为 50 SUCCESS / 1 FAILURE / 1 SKIPPED，唯一失败是 `training-draft-direct-write.test.mjs` 的相邻字段静态断言，已在本轮修复。
+
+本轮完成六项高级标签配置补修：
+
+- `69cdb510`：高级标签后端合同、TrainReq/请求身份/admission_request/PREPARE/冻结合同/dataset YAML 接线。
+- `bae8f813`：高级标签 Legacy UI、draft/sessionStorage 与浏览器交互。
+- `04bc5694`：canonical code 与 output_name 分离；评测 class_id 映射；上一版本 output_name 继承；80→3 母模型自由排序；严格整数 class_id；conversion source manifest 身份。
+- `97befd27`：高级配置默认不自动提交；继承标签/跟随上一版本；跟随母模型；本地/继承顺序兼容性状态；真实浏览器覆盖。
+
+**验证边界**：定向测试 93 frontend、13 后端合同、3 HTTP→PREPARE、5 metadata/eval/conversion、8 recovery HTTP、4 Legacy browser、63 Sophon（2 skipped）、6 browser workspace/advanced。独立评测回归修复后 `test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例重复 3 passed。CI 对 `fa77325d` 为 `CI_PENDING`；A800/BM1688/新畅联/OSS/生产数据库未操作，生产未部署。
+
+**正式文档**：完整需求与当前状态以 `PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md` 为总入口；本文件只维护接续信息；验收状态以 `FINAL_PRODUCT_ACCEPTANCE_MATRIX.md` 为准。新会话顺序：README → PRODUCT_REQUIREMENTS_AND_CURRENT_STATE → 本文件 → 验收矩阵 → 相关专项。
+
+**接续方式**：Codex 与 DeepSeek 均可承担开发任务，不绑定专项；GPT 负责需求设计、独立源码审计、CI 核验和最终验收。新 Agent 先读上述四份文档，按需求 ID/Owner 定位代码，不重复读取全部历史。只有代码任务完成、必要定向测试通过、代码已提交推送，且仅剩 CI/生产/硬件验证时才停止；不得以文档更新代替开发，也不得把 CI_PENDING 写成通过。
+
+## 2026-12-07 · P0-BASE-MAPPING + 母模型来源资格补充
+
+**基线**：`aba76c280fb4259b5edd3f509705eb667e1c72c1`（VERSION `42.24.592`）。本轮继续修复 Legacy 基座映射、无版本公共母模型选择及历史摘要/来源资格。
+
+- **Legacy 正式基座**：`openTrainingCreateCanonical429` 打开时读取正式 `base-resolution`；`training-draft-runtime.baseFor` 优先使用该结果，版本 ID/继承/阻断与创建一致。有版本时只读显示真实版本号、文件名、大小、来源和安全状态；不能切换公共母模型或其他算法 PT。读取失败/PT 未就绪显示具体原因，不按首次训练处理。
+- **资源缓存按项目+算法**：`training-create-hydration` 的请求、生成中的请求和 TTL 缓存键均包含 `algorithm_id`；切换算法不能复用另一个算法的 `base_models`，`hydrateCommon` 使用当前打开/草稿算法。
+- **无版本自由选择**：本地与新畅联无版本都使用同一 `training_options` 公共母模型集合；Legacy 不显示外部特殊提示，用户选择只要仍在合法列表就保留。
+- **资格证据**：历史版本逐权重、逐产物独立判断。外部权重每条单独核对可信 SHA / 本地已核验精确字节数；任一权重缺证据即 pending，不被其他权重的 SHA 或大小掩盖；版本级 `pretrained_sha256` 不再自动复制到多个权重。persisted/ModelArtifact 不匹配也不会跳过同版本未知权重。真实文件大小不同、original ModelArtifact、失败/取消任务回执均按证据单元处理。
+- **摘要补齐**：本地只认 official `stored_path`（且必须位于该算法或该训练任务目录）或 original ModelArtifact；外部只认绑定到具体 `weight_id` 的 `pretrained_model_path`/`local_path`，只补 pretrained 与对应权重 `local_sha256/local_verified_size`，不写本地训练字段。不猜 best/last/继承基座；已有可信摘要不覆盖；稳定文件快照 + 版本锁 + 版本再读一致性检查。
+- **状态分离**：上传、安全校验、架构兼容、公共来源、节点可用性仍独立；pending 资产可保存但训练/安装禁用；已有资产通过 `public-eligibility?backfill=` 逐资产恢复，不重复上传、不批量置真。重新核验传递 `algorithm_scope`，在同一 SHA 身份锁内重读资产、重算资格并检查撤销标记，专属/冲突/撤销资产不能恢复公共资格。
+- **摘要补齐并发**：`algorithm_sql_store` 与 `algorithm_postgres_store` 的 `patch_version` 支持 `expected` 快照，在 SQLite `BEGIN IMMEDIATE` / PostgreSQL 写事务内比较后再更新；版本在补齐期间变化返回 `ALGORITHM_VERSION_CONFLICT`，旧摘要不能覆盖新版本。补齐仍使用稳定文件快照和版本锁作为第一道防护。
+
+- **FIX-04 正式基座**：`resolve_training_base.creation_base` 精确绑定实际 `version_id` 的文件/大小/来源/安全状态；Legacy 优先使用正式字段并以加载中/失败阻断，迟到响应按项目、算法、页面根节点和请求代次拒绝；hydration 的 prewarm 合并键包含算法，项目级迟到响应不能覆盖算法级结果。
+
+- **生产兼容与缓存收口**：外部权重 `local_path` 统一复用下载 Owner 的 `DATA_DIR` 相对路径规则；身份核验、补齐全使用同一解析。Legacy 公共母模型目录复用增加 TTL；上传、校验、重核/撤销通过 `TrainingCreateHydrationRuntime.invalidateOptions()` 失效，保留已选且仍合格模型。外部权重多可信摘要冲突时 backfill 拒绝，不用单一文件匹配覆盖。
+
+- **生产多原始PT**：公共资格通过 `ModelArtifactRepository.version_artifacts()` 读取版本内全部 original 产物，不再使用 LIMIT 20 的 `version_display()`；best/last 各自核验 SHA 与精确大小，转换产物排除。版本级摘要补齐只绑定 `metadata.version_field=stored_path` 的正式主权重，best/last 并存不再误报读取失败。Legacy 母模型管理在公共资格未通过时不再显示“可直接用于训练”。
+
+- **自定义母模型类别映射**：首次训练读取母模型 `names` 原始类别；同序/仅大小写空白/顺序不同且名称唯一对应时自动一一映射；名称不同时由 `base_label_mapping` 明确确认。训练有效 schema 按母模型原始 `class_id` 顺序重排，避免检测头错位；重复、缺失、歧义、类别数不同及完全语义不同且无确认继续阻断。Legacy 内联展示“原始类别 → 本次标签”并提交冻结合同。
+
+- **算能 TPU-MLIR 子进程环境**：新增 `sophon_subprocess_env()`，统一将配置解释器 bin 置 PATH 首位、清理继承的 PYTHONHOME/PYTHONPATH、支持官方 env_script、补充 SDK lib/LD_LIBRARY_PATH；`probe`/`build_sophon` 的 transform/deploy/model_tool 使用同一 env，不修改主进程环境。预检检查 tqdm/numpy、PATH python 及真实最小 NPZ compare；`--help` 不再作为 npz_tool 门槛。`run_cmd` 保留完整原始日志，失败摘要过滤 ANSI/退格/进度并优先 Traceback/ModuleNotFoundError；Legacy 日志弹窗默认清洗并提供复制完整原始日志。
+
+- **训练创建恢复**：新增 `GET /api/v62/projects/{project_id}/training-create-recovery/{task_id}`，正式核对 task、tombstone、TRAINING_PREPARE 子任务、training_admission 预约及算法归属；区分 created/deleted/not_created/in_progress/unknown。前端回执按 project+algorithm 作用域，POST/响应读取超时自动走恢复接口；删除任务清除待确认并生成新任务 ID，未创建可安全重提，活跃子任务/PREPARE 或无法核对时保持锁定。日志/状态不再无限转圈。
+
+- **CI 收口**：requirements 增加 `tqdm`，Sophon 预检区分工具可发现/编译器可运行/数值对照已验证；SDK 声明支持但 npz 预检失败时 build_sophon fail-closed，不静默跳过数值门槛；task query 路由合同更新 recovery GET/release POST，release 使用正式登录/项目授权；浏览器 recovery 夹具改为正式 GET/release；新增 Fire/Smoke→fire/smoke 的人工映射 HTTP→PREPARE 冻结算例，并投影实际 dataset YAML/YOLO class_id、中文 display_name 与冲突映射拒绝；训练配置新增高级标签配置（class_id、顺序、模型输出名称、大小写/恢复默认、会话持久化），经 TrainReq/请求身份/admission_request/PREPARE/冻结合同/dataset YAML 消费，母模型或上一版本不兼容重排在创建前拒绝。
+
+**验证**：母模型/注册/UAT/base 定向 102 passed；母模型 70 passed；hydration 16 passed；Legacy base mapping 5 passed；母模型前端 8 passed；类别映射 helper/contract 9 passed；真实 DetectionTrainer 初始化/head 1 passed；受影响训练/Prepare 24 passed；算能 env/日志 114 passed、2 skipped（POSIX-only 跳过）；训练创建恢复 HTTP 8 passed；TrainReq 映射字段 1 passed；映射 HTTP→PREPARE 1 passed；高级标签合同 13 passed；metadata/eval/conversion 5 passed；高级标签 HTTP→PREPARE 3 passed；draft/direct 25 passed；高级标签 Legacy browser 4 passed；前端 submit 68 passed；浏览器 lifecycle 35 passed；on-demand 17 passed；Legacy 真实浏览器继承/首次选择 2 passed。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+
+## 2026-12-07 · 公共母模型历史摘要与资格恢复 P0
+
+**基线**：`a72941cb6fa954b878ded23b3a761775b05a641b`（VERSION `42.24.592`）。真实 A800 上传自定义母模型曾被 `PUBLIC_ELIGIBILITY_UNPROVEN` 阻断。
+
+- **身份证据扩展**：eligibility 不再只看 `stored_path`/`sha256`；依次核对外部 `pretrained_sha256`/`external_weights` 摘要、正式版本 `ModelArtifact` 的 original 身份、`stored_path` 实际文件大小与 SHA、训练状态（失败/取消无产物不阻断）、外部无本地权重记录（不再误判为未知本地训练）。真实文件大小不同即可证明不同身份；目录不再作为模型文件。
+- **待核验资产**：仅 `PUBLIC_ELIGIBILITY_UNPROVEN` 时可保存为 pending 资产（`public_mother_eligible=false`，记录 `public_unproven_versions`），文件与校验状态保留；训练选项、`_ready`、PREPARE 均拒绝。已知外部/训练产物/专属冲突仍 409。
+- **摘要补齐与恢复**：新增 `backfill_version_artifact_digest`，优先使用 original ModelArtifact，其次真实文件，幂等写回 `sha256`/`model_sha256`/`size_bytes`/`size_mb`；新增 `POST /api/v63/base-models/assets/{id}/public-eligibility?backfill=` 逐资产重新核对，只按真实证据恢复，不批量置 true。
+- **UI**：母模型管理显示 `blocked_code`、具体算法/版本/模型名及“补齐历史摘要并重新核对”按钮；上传 pending 时明确提示已保存、不可训练及修复入口；公共资格未确认时安装/训练禁用。
+
+**验证**：母模型/注册/UAT 定向 73 passed；母模型单文件 42 passed（真实旧结构、外部无摘要、无产物、失败取消、ModelArtifact、真实文件大小不同、待核验恢复、backfill 幂等、同 SHA 改名）；前端母模型静态 24 passed；`py_compile`/`node --check` 通过。真实 A800 未操作，`UAT_NOT_VERIFIED`。
+
+## 2026-12-07 · CONVERSION-P0-RC（转换源与失败恢复收口）
+
+**基线**：`95c45c9a417d39c72605ddf69ccb1554bdfc6ed9`（VERSION `42.24.592`）。只修转换 P0 的三个已核实缺口。
+
+- **请求锁内补偿**：`v39_create_deploy_job` 的失败清理和孤儿恢复移入同一 `request_id` FileLock；重试必须等待前一次补偿结束，迟到的 `rmtree` 不可能删除 B 已取得所有权的准备目录。新增确定性顺序测试：A 复制失败且清理被阻塞 → B 重试无法进入 → 释放后 A 409、B 成功，B 的 job/任务/回执/源文件完整。
+- **全部源类型的持久效果保护**：`_recover_orphan_conversion_admission` 先检查 `job.json` 和 durable task，再按源类型查看预约；只有真实业务效果、任务及受理证据均不存在时才允许 `not_applied` 重建。预约的 algorithm/version 从持久化 `steps_json` 读取，不从新请求内容推断；已授权/已观察的存储、传输等非创建效果一律拒绝恢复。新增 project_model 有任务无 job.json 不清理、以及已授权 `storage_upload` 不被改写为 not_applied 的用例。
+- **外部 PT 安全资格**：复用 `version_retirement_preflight.external_pretrained_qualification` 作为正式 Owner；要求 `pretrained_security_status == VERIFIED`、`pretrained_eligible is True`、来源权重一致、ready、SHA/大小/文件一致；预检与创建再校验 SHA。安全状态缺失不再因 `ready=True` 放行，列表/预检/创建同一合同。新增缺失安全状态用例，保留合法外部 PT 转换。
+
+**验证**：转换/预检定向 129 passed；`test_conversion_portable_contract` 36 passed（含锁顺序、project_model 持久任务、授权存储效果）；`test_conversion_pretrained_source_api`/`imported_pt_run`/`unit` 通过。真实 A800/生产未操作，`UAT_NOT_VERIFIED`。
+
+## 2026-12-07 · FP-BASE-UI-FIX-RC2（真实 CI 回归与公共母模型归属）
+
+**基线**：`9443aa89cabc4c205d748760a98544ac8b095621`（在其上继续，不回退到生产旧 SHA）。VERSION `42.24.592`。
+
+- **RC2-01 Worker 夹具**：`test_training_task_worker.py` 新增隔离 `mother.pt`、真实大小/SHA、`initial_asset` 正式登记、`VERIFIED`/`trainable`/公共资格；payload 使用该绝对路径。两个参数化用例分别覆盖本地与新畅联无版本首次训练，真实 TRAINING_PREPARE/Handler、TaskRepository、READY 发布与恢复断言不变。
+- **RC2-02 Legacy 浏览器夹具**：`training-duplicate-conflicts` 与 `training-on-demand-admission` 在生成 `yolo11n.pt` 后登记正式公共资产，`training_options` 与直接 POST 使用 `asset:pt_...`；三个失败用例本地通过，未恢复裸 PT 训练，也未 mock 正式 GT/创建/持久化合同。
+- **RC2-03 统一归属**：`import_discovered_asset` 改走 `claim_discovered_mother_model_asset`；扫描与上传共用 `mother_model_identity_lock`，在锁内重新核对候选资格。扫描不能把已绑定其他算法的专属 PT 变公共，公共/专属不可互转，同 SHA 并发只有一个归属，幂等扫描追加 origin；失败只删除本次未发布文件。本地首次训练对 `algorithm_scope` 非空资产明确拒绝，不只看公共布尔。
+- **RC2-04 撤销闭环**：`invalidate_public_mother_model_identity` 使用同一身份锁和持久失效标记；外部同步在写业务 PT **之前**撤销，撤销失败返回 409 而不是 warning；创建、选项、PREPARE 都检查标记，陈旧公共布尔不能放行；重新校验在身份锁内复核标记，不能恢复并发撤销的资格。官方固定 SHA 在失效标记中显式豁免，文档/测试/实现一致。
+- **训练基座纠偏**：本地与新畅联无版本算法都使用同一公共母模型选择器；有版本时只继承正式有效版本；版本读取失败、最新不可用不降级。前端移除外部无版本专属 PT 面板，Legacy 仍走同一 `/api/training_options`。专属资产能力保留但只在所属算法内可用。
+
+**验证**：Worker 集成 4 passed；preinstall/身份归属/撤销定向 35 passed；base admission 与 Worker 14 passed；external platform 170 passed；两个 Legacy 浏览器失败用例 2 passed + on-demand 1 passed；`vue-tsc` 与前端定向静态测试通过。真实 A800/生产未操作，`UAT_NOT_VERIFIED`。
+
+## 2026-12-07 · P0 转换源解析与创建失败恢复
+
+**基线**：`a6fbf1b46518c2eee0db7bec40c01d018afcc567`（不是生产旧 SHA `4e0b5b0e`）。VERSION `42.24.592`。
+
+**根因**：`ConversionManagementService._version_model_path()` 在无有效模型路径时返回 `Path("")`（即当前目录 `.`）；`_deploy_source_models()` 与 `app._resolve_deploy_source()` 只调用 `exists()`，目录因此进入转换源。正式创建随后执行 `shutil.copy2(src, ...)` 抛出 `IsADirectoryError`（HTTP 500）。旧创建顺序先 `_begin_conversion_admission`、建准备目录，再复制模型；复制失败留下无 `job.json` 的目录和活动预约，原请求 ID 被 409 卡死。
+
+**修复**：
+- 统一 `_resolve_version_source()` / `_resolve_project_model_source()`：空路径、目录、符号链接、缺失、空文件、不支持后缀、外部 PT 未下载/未 VERIFIED/身份记录缺失、大小变化、SHA256 变化全部返回稳定 `blocked_code`、中文原因与下一步操作；列表、预检、正式创建共用。
+- 外部 PT 使用权威 `pretrained_model_path`、`pretrained_ready`、`pretrained_security_status`、`pretrained_sha256`、`pretrained_size_bytes`；预检与创建均校验 SHA256（列表只做 stat，避免每次 GET 哈希全部历史权重）。本地训练版本、项目模型、ONNX/Paddle/算能/瑞芯微转换共用同一解析。
+- 创建顺序改为：源解析/复制/SHA 校验 → 其它准备 → 受理预约 → job 回执/排队。复制失败清理本次准备目录并返回 409 `MODEL_COPY_FAILED`；失败不再产生受理预约。
+- 重放恢复：准备目录无 `job.json` 且无任务、只有活动 `conversion-admission` 时，以 `not_applied` 证据完成预约并安全重建；有真实 job/任务证据时仍 409，不删证据。
+- 源列表返回 `blocked` 数组；转换页显示具体阻断原因/操作入口；算法版本详情新增“创建转换”；源大小按实际文件 stat 计算，不再显示 0 MB。
+
+**验证**：转换定向套件 **65 passed**（含空路径、目录、缺失、未下载 PT、有效外部 PT、SHA 不匹配、复制失败清理、无预约孤儿重建、活动预约 `not_applied` 释放）；`vue-tsc` 通过；前端转换静态测试通过。真实 A800/生产未操作，仍 `UAT_NOT_VERIFIED`。
+
+## 2026-12-07 · FP-BASE-UI-FIX-RC（真实 CI 回归与来源资格收口，当前批次）
+
+**基线**：`d86633a7d44fa2c22da3bff5d260412aebd9404c`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修上一提交的真实 CI 回归（40 项 API + PostgreSQL + 前端旧断言）及来源资格/幂等缺口。
+
+**RC-01 运行环境共同根因**：测试夹具把预置权重登记为正式公共母模型后，创建入口进入原有 `check_ultralytics_train_runtime()` 分支；GitHub Runner 无本机 Torch 环境，返回 409 `TRAINING_LOCAL_RUNTIME_UNAVAILABLE`。只在 `test_training_request` 这一组不执行 YOLO 的 HTTP/冻结/SEL/PREPARE 用例内 mock 该探针；真实隔离 UAT（`test_uat_local_mother_model`）仍执行真实核验，生产准入未删除或改写。PostgreSQL `test_full_input_freeze_12_pg_handler_run` 同一根因同修。
+**RC-02 前端旧断言**：`tests/frontend/mother-model-preinstall.test.mjs` 更新为当前 `upload_preinstalled_base_model(file, project_id=..., algorithm_id=...)`，并新增“必须成对提供项目+算法、已有版本不能专属上传替换继承”的源码合同断言。
+**RC-03 来源资格失效**：外部新畅联写入业务 PT `pretrained_sha256` 后，由正式同步 Owner 调用 `invalidate_public_mother_model_identity()` 撤销同 SHA 旧公共资格；创建冻结、TRAINING_PREPARE 与训练选项只消费该持久资格，不在普通 GET 扫描/哈希全部历史 PT。官方固定 SHA 明确始终具有公共身份（按内容身份，不按文件名）；冲突资产重新上传/改名/直接请求均不能恢复公共资格。
+**RC-04 核对正确性**：项目根不存在（No such file）视为无项目；项目根读取异常/不可读则来源核对 UNPROVEN 并阻断。训练产物优先使用持久化 `sha256`/`model_sha256`；无持久摘要且文件缺失、按 `size_mb` 可能匹配时 fail-closed；有界上限保持，不靠扩大上限冒充性能。
+**RC-05 专属 PT 幂等/原子性**：新增 `mother_model_identity_lock`（线程锁+FileLock）与 `claim_mother_model_asset`：同一 project+algorithm 同 SHA 重复上传幂等返回原资产；其他算法、公共↔专属转换一律 409；失败只清理本次未复用的文件。补同 SHA 并发、同名不同内容不同算法定向用例。
+**RC-06 消费合同**：`training_options` 对指定算法已有版本或读取失败时不再返回任何母模型候选；本地与新畅联无版本首次训练都只使用合格公共母模型。TRAINING_PREPARE 在正式 `label_contract` 母模型模式下重新核对冻结路径对应的已登记资产、VERIFIED/trainable、公共资格或所属算法作用域。Legacy 入口仍走同一 `/api/training_options`，已有版本沿用当前 `best.pt` 且隐藏母模型选择。
+
+**本地验证**：`test_training_request.py` **85 passed / 5 skipped**（含改写后的同 ID 并发、子任务创建失败恢复、父任务插入崩溃恢复；不再依赖 class 级 Repository patch）；`test_mother_model_preinstall.py` **28 passed**（新增同 SHA 外部冲突撤回、幂等/并发/同名不同内容、项目根异常、持久摘要/缺失产物、恢复后重校验、prepare 复核）；`test_training_base_admission`、`test_mother_model_registry_isolated`、`test_uat_local_mother_model`、`test_model_configs`、前端静态测试与 `vue-tsc` 通过。真实 A800 现场仍 `UAT_NOT_VERIFIED`。
+
+## 2026-12-07 · FP-BASE-UI-FIX（训练基座自动继承与母模型来源隔离，当前批次）
+
+**基线**：`4e0b5b0ebf85e96f1674d1ed379b4f5cf1e66c86`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修训练基座产品行为、前后端基座合同及公共母模型/算法专属 PT 来源隔离。
+
+**训练基座**
+- `base-resolution` 新增只读 `creation_base`：由 `resolve_base_admission` 以空 `base_version_id` 计算，返回普通迭代实际会冻结的版本或 409 原因。前端不再自行推断基座，权威读、创建准入、草稿恢复使用同一身份。
+- 训练创建页删除“训练基座/历史 PT”下拉：有版本时显示只读信息卡（算法、来源、版本、模型文件、PT 状态、框架、继承标签、可展开版本/产品/权重 ID 与 SHA、算法库版本链接）；草稿中的旧版本在加载时被权威基座覆盖，不合法则清空。
+- 无正式版本时，本地与新畅联算法显示同一个公共母模型选择器；已有版本时只显示只读继承卡，不提供母模型/历史 PT 选择。基座读取失败、最新版未就绪、版本顺序未知等直接阻断，并保留算法库/训练环境/平台对接恢复入口。
+- `resolve_base_admission`：无版本时允许首次训练（本地与新畅联都使用合格公共母模型），请求指定不存在版本仍 409；已有版本但最新不可用仍 409，不降级。
+- 母模型冻结 Owner 接收算法：首次训练接受显式 `public_mother_eligible=true` 且 VERIFIED 的公共母模型；算法专属 PT 仅在其所属 project+algorithm 内可选用，本地或其他算法使用仍拒绝；裸路径/未登记文件拒绝。
+
+**公共母模型来源隔离**
+- `mother_model_assets` 新增公共资格核对：官方固定 SHA 直接合格；同 SHA 若命中任一项目的新畅联 `pretrained_sha256`、训练版本 `stored_path` 内容或其他算法的专属 PT，则拒绝为公共母模型；来源不是用户上传/本机登记或无法在有限范围内证明时 fail-closed。
+- 上传与扫描登记在落库前核对身份，冲突时拒绝并清理本次新写入文件；正式校验成功时重新核对并写入 `public_mother_eligible`/原因，供旧资产通过“重新校验”完成对账。
+- `training_options` 只返回合格的公共母模型；本地与新畅联无版本算法返回同一列表，已有版本时不返回母模型候选；专属 PT 不进入公共列表；环境目录扫描不再自动成为母模型候选。
+- 新增 `project_id`+`algorithm_id` 的专属 PT 上传（复用现有上传/安全校验/资产 Owner，文件存于 project 算法目录，不进入公共模型目录），专属资产永不进入公共候选。
+
+**验证**：`tests/unit/test_training_base_admission.py`（含 read API 与本地回退 current 一致性）、`tests/api/test_mother_model_preinstall.py`（同 SHA 外部 PT 拒绝、专属上传/作用域/公共母模型要求/已有版本拒绝）、`tests/api/test_mother_model_registry_isolated.py`、`test_uat_local_mother_model.py` 本地通过；浏览器 `native-training.spec.ts` 通过（external 三版本只读卡、基座读取失败阻断、无版本外部算法使用公共母模型选择器，更新旧历史 PT 断言），并输出 1440×900 证据：`training-base-inherited-1440x900.png`、`training-base-blocked-1440x900.png`、`training-base-external-first-1440x900.png`（`test-results/vue-catalog/`，随 frontend artifact 上传）；`vue-tsc` 通过。真实 A800 UI/UAT 仍待现场，不声称已生产验收。
+
+## 2026-12-07 · PT-SANDBOX-FIX（A800 部署兼容性，当前批次）
+
+**基线**：冻结候选 `12a5d663f36bb2e1db3e5ad1f4776fa7ad028f80`（VERSION `42.24.592`，PR #18 Open Draft）。本轮只修 A800 现场确认的 P0：`bwrap: Can't mkdir /workspace: Read-only file system`。
+
+**真实原因**：旧命令固定对 8 个敏感根 `--tmpfs`，但 bwrap 需在只读 `/` 上创建挂载点；`/workspace` 等目录不存在时 `mkdir` 返回 EROFS，整次校验失败。现场 root 预建 `/workspace` 只是绕过。
+
+**修复**（统一 Owner `platform_core/mother_model_assets.py::verify_checkpoint_in_sandbox`，母模型与外部新畅联 PT 共用）：
+- 新增 `_sandbox_mount_plan`：确认缺失的敏感根不再生成 `--tmpfs`（`--ro-bind / /` 不会暴露不存在的路径）；存在目录继续空 `tmpfs`；符号链接不跳过并同时屏蔽解析后的真实目标；悬空链接、非目录、不可读状态一律 fail-closed；`/tmp` 为必需项。
+- 新增启动前二次检查与签名比对（`PT_SANDBOX_MOUNT_STATE_CHANGED`）；`--unshare-all`、只读根、65534、clearenv、资源/超时/输出限制与解释器原路径语义全部保持。
+- 错误分类新增 `PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE/MISSING/UNSAFE`、`PT_SANDBOX_MOUNT_INSPECT_FAILED`、`PT_SANDBOX_MOUNT_FAILED`、`PT_SANDBOX_MOUNT_STATE_CHANGED`、`PT_SANDBOX_PYTHON_NOT_EXECUTABLE`；命名空间、依赖、模型、超时沿用原码。全部环境类错误保持 `SANDBOX_UNAVAILABLE` 且 `trainable=false`。
+- `verifier_environment_status` 增加廉价挂载前置检查（不加载 Torch）；`pretrained_bases` 增加有界 `security_detail`；Legacy 资源页、Vue 训练环境/母模型扫描/训练创建基座原因/外部权重状态改为可操作中文映射。部署前置五级说明见 `docs/MOTHER_MODEL_SANDBOX_VERIFIER_P0_2026_11_09.md`。
+
+**验证边界**：`tests/api/test_mother_model_registry_isolated.py` 定向用例（缺失/存在/符号链接/悬空/非目录/不可读/真实错误串/状态变化/外部 PT 共用/恢复后重校验）本地通过；真实 bwrap 用例仅在具备用户命名空间时运行，否则 skip。真实 A800 完整沙箱启动与真实 PT 加载仍 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`，不得声称现场 PT 已验证。
+
+**2026-12-07 RC 收口（真实 CI 回归）**：`f1965b4c` 的 75 项 CI 有 3 项失败，已修复：符号链接目标判断改用与 `_sandbox_mount_plan(root)` 相同的坐标系并按最终有效挂载集合判断覆盖（模拟根不再被宿主 `/tmp` 误判）；二次检查签名加入 dev/inode、真实目标身份与挂载集合，可发现缺失→存在、目录↔链接、目标变化与挂载集合变化；错误分类改为具体操作优先，带 `operation not permitted` 的挂载失败不再误报命名空间；`native-training.spec.ts` union-retry 断言改为中文原因并保留不可选/不降级/不切母模型约束。真实 bwrap 仍只在本机/CI 能力允许时运行（CI workflow 未安装 bubblewrap，已加 `-rs` 记录跳过原因），A800 现场 UAT 不变。
+
+## 2026-12-07 · FINAL-HANDOVER 候选收口（当前状态）
+
+**分支 / PR / VERSION**：`feature/external-algorithm-publishing`，PR #18 Open Draft，VERSION.txt `42.24.592`；未合并、未建 Release/Tag、未部署，A800 未获授权。
+
+**起始精确 SHA**：`5055de1d04fb675ac3c0bb05708248e69c90065e`（Tree `e9ac67bc3d712de6271f7c903314eafcb6dc001a`，工作区干净）。该 SHA 完整 CI：80 项 / 78 SUCCESS / 2 SKIPPED（未显式触发的 `u3-scale-postgres`）/ 0 FAILURE。本轮在此之上只做质量收口，功能与安全核心未改。
+
+**本轮实际修改（4 项）**
+- RSS 单位：`_peak_rss_mb` 拆出纯函数 `_rss_mb`，Linux/POSIX 按 KiB 除 1024 一次、macOS 按 bytes 除两次；报告新增 `peak_rss_scope=process_lifetime_max_rss`，明确不代表 Runner 或子进程合计。新增单位断言（256 MiB 两种平台等价）。
+- 失败日志有界化：代表性 harness 失败只输出状态、错误码/消息/摘要、阶段、已处理/总成员与字节、当前文件、检查点字节数、最多 5 条成员样例；完整 `result`+`checkpoint` 写入独立 `*-evidence.json`（CI artifact 一并上传），不再把数万条成员灌入日志。
+- 批量检查点恢复：新增 `test_unrecorded_member_from_an_unpersisted_batch_is_reextracted`，覆盖“检查点已保存部分记录 + 已写入但未记录的文件”混合恢复（只信任可校验记录、其余重解压、仍完整发布）。既有崩溃窗口/SHA/CRC/发布前后/取消/租约失效用例未改。
+- 正确性证据：代表性 harness 新增有界校验 `_verify_members`——整集聚合（成员数、object_key 口径、内容 SHA 唯一、非 fire 标签 0、fire 且 box_count=1、annotated 数、框总数、错误 label/class/坐标 0）+ 12 个确定性抽样成员逐项比对生成字节 SHA 与 0.4/0.6 框坐标。
+
+**本地定向验证（本轮）**：`tests/performance/test_zip_import_representative.py` = 3 passed / 1 skipped（无 `RUN_ZIP_IMPORT_SCALE` 时只跑单元断言）；`RUN_ZIP_IMPORT_SCALE=1 ZIP_IMPORT_IMAGES=6` 小规模 harness 通过（报告 2.3 KB，校验字段齐全，Windows 下 `peak_rss_mb=null` 属预期）；`tests/unit/storage/test_zip_import.py` = 122 passed / 1 skipped；`tests/integration/test_server_zip_import_worker.py` = 6 passed。本机未生成 10k 图或 1GB ZIP。
+
+**真实规模证据（起始 SHA，Run `47735471759`）**：`genuine-10k-processing`（HTTP 10k，Job `146354376205`，Artifact `16023359159`，41.85 s / 238.854 图秒）与 `representative-server-zip`（Job `146354376428`，Artifact `16024295051`，1241.27 MiB、189.33 s、52.82 图秒、终态 SUCCEEDED）两项 SUCCESS；口径不同，不可混用或外推生产/ A800 / OSS / NAS。
+
+**尚未验证（现场 UAT 清单，详见验收矩阵）**：A800/4070 真实训练与 PT 安全沙箱、新畅联真实同步/历史转换/PT 基座、Agent 现场安装认证心跳、母模型节点分发、多节点与多 OSS/NAS、真实浏览器 1GB/10k 上传、生产存储性能、真实推理/转换/板端、第 8 项上传待确认按钮复现、第 20 项 99.6% mAP 产物、低频 Legacy 等价。均保持 `UAT_NOT_VERIFIED` / `HARDWARE_PENDING`，不写成通过。
+
+**下一步**：仅候选冻结与现场 UAT，不继续扩充开发；若 CI 出现真实回归，只修本轮改动引发的问题。
+
+## 2026-12-06 · FINAL-CLOSE 最终状态（分支 feature/external-algorithm-publishing）
+
+**远端/本地 HEAD**：`8c19bd2b`（工作区干净）。FINAL-CLOSE 提交链：`d76ff349` CLOSE-01 池准入、`7df8d42f` CLOSE-02 基座一致、`9a58dfb0` CLOSE-03 可配置训练策略、`5c093c93` CLOSE-04 扫描完整性、`d33dd8f3` CLOSE-05/06、`91e3d9e3` 存储导入迁移、`9f8a5450` CI 修复、以及 `206c0c97`/`b20b237f`/`a79080f9`/`a8d4bbcc`/`c2bfe94e`/`b3044be9`/`e08a7c29`/`44844670`/`8c19bd2b` 文档与低风险提交。VERSION.txt = `42.24.592`，PR #18 Open Draft，四份保护文档哈希匹配。
+
+**CI_PASS（精确 SHA）**：`89ae3a05` 的 frontend / External Algorithm Platform；`b3044be9` 的 ZIP Import Durable Runtime / Training Input Integrity；`9f8a5450` 的 External Algorithm Platform；`d33dd8f3` 的 ZIP Import Durable Runtime；更早 `83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1`、`0a2e5a3c`、`43536f8d`、`0e402495`、`fbba84be`（frontend）与 `402f7217`（三个后端工作流）。
+**CI_PENDING**：`b20b237f`、`a8d4bbcc`、`b3044be9`、`e08a7c29`、`8c19bd2b` 的 frontend run 因运行器分片长期排队未执行；不外推为通过。
+
+**边界**：CLOSE-04 代表性 1GB/10k `NOT_EXECUTED`（历史；已被 2026-12-07 的 `5055de1d` 与 Run `47735471759` 取代）；CLOSE-06 第 8 项仍 `尚未核实`（定向源码核查无法复现，需现场路由/截图）；真实外部平台/PT 沙箱/多节点存储/mAP 99.6% 产物 `UAT_NOT_VERIFIED`。CLOSE-05 已核实：训练溯源与 ZIP 工作台已原生，存储导入已迁移，交付对话框共享 Vue presenter，未发现已核实的缺失能力。
+
+## 2026-12-06 · FINAL-PRODUCT FP-01～FP-04 连续批次（分支 feature/external-algorithm-publishing）
+
+**远端 HEAD**：`d33dd8f3`（FINAL-CLOSE 批次：CLOSE-01 池准入 `d76ff349`、CLOSE-02 基座一致 `7df8d42f`、CLOSE-03 可配置训练策略 `9a58dfb0`、CLOSE-04 扫描完整性 `5c093c93`、CLOSE-05/06 平台开关与矩阵 `d33dd8f3`）。此前 `fbba84be` 的 frontend run 已 success。VERSION.txt = `42.24.592`，PR #18 仍为 Open Draft，四份保护文档哈希匹配（本轮重新校验）。
+
+**最新 CI**：`d76ff349`～`d33dd8f3` 的新 run 尚未完成，记 **CI_PENDING**；不把排队写成通过。历史 CI_PASS：`83fe8583`、`d984b89b`、`0d56527d`、`c9b0f0b1`、`0a2e5a3c`、`43536f8d`、`0e402495`、`fbba84be`（frontend）与 `402f7217`（三个后端工作流）。
+
+**FINAL-CLOSE 未完成/边界**：CLOSE-04 代表性 1GB/10k 负载 **NOT_EXECUTED**（历史状态；AGENTS 禁止本机大批量生成，已由 2026-12-07 的 Run `47735471759` 在 GitHub-hosted CI 执行通过）；CLOSE-05 其余 Legacy 业务菜单（算法库/版本、转换交付、回退、归档）未逐项迁移；CLOSE-06 第 8 项仍 **尚未核实**（定向核查后无法复现，需现场路由与截图）。
+
+**已落地（代码 + 本地定向验证）**
+- FP-01：Train-only 池成员贯穿固定 ZIP/fallback/内容去重/freeze/PREPARE；负样本资格统一到 `training_label_tasks.confirmed_negative_ids`（正式 GT + 任务级回执）；真实 create→freeze→TRAINING_PREPARE→YOLO 数据集用例证明公共池与算法池负样本只进 Train 且标签为空；选材 UI 支持公共池↔算法池切换、仅 Train 提示，Test/评测不出现池入口（浏览器断言）。
+- FP-02：创建期基座准入（新算法仅母模型、本地迭代仅正式当前指针、外部算法仅最新有效 PT，缺失/未就绪 409 不降级）；创建页展示继承标签、映射冲突、平台缺失与参数来源；基座被阻断时链接到算法库/训练环境/平台对接三个真实 Owner。
+- FP-03：节点 `agent_url` 新增/编辑/展示；节点页提供基于真实 `node_agent.py` 参数的安装注册指引；训练环境页补齐母模型安装/取消（复用既有 `/base-models/assets/{id}/install`、`/installations/{id}/cancel`）与真实禁用原因；预设/手动资源档位互斥由浏览器用例固定。
+- FP-04（部分）：训练选材显示服务端 total 与已选数量；公共池改为服务端分页契约、最新意向胜出、失败不伪造 0/空态并标注过期，且新增分类侧边栏与统一分类管理弹窗；算法池分页以服务端 page 为准并展示算法归属；素材库挂载/翻页越界回落到最后一页。
+- FP-01.5（本地 `2efac66e`）：训练报告新增“指标可信度提示”，仅在 Val mAP50≥99% 时按真实报告事实提示小样本、缺少独立 Test、重复内容调整与核对清单，不伪造数据；现场 99.6% 产物缺失，根因仍 `UAT_NOT_VERIFIED`。
+
+**验证边界**：以上均为 `LOCALLY_VERIFIED`（vue-tsc/build + 定向 Playwright 与定向 pytest）；`402f7217` 的 Remote Training Runtime / Training Input Integrity / External Algorithm Platform 三工作流已 `CI_PASS`；其后 SHA 的 Frontend Runtime Stabilization 曾因评测选材仍走池来源失败，已在 `e2bcbdf8` 修复并本地跑通，等待该 SHA 的 CI 结果，不写成已通过。
+
+**未完成**：FP-02c 的逐版本 PT 状态展示与 e2e；FP-04 分类侧边栏已完成，素材库恢复页钳制已完成，剩余已选集清单；FP-05 服务端训练模板已完成（本地待推送）；FP-06 ZIP 分阶段耗时已具备，优化待真实数据；FP-07 Vue 收尾；FP-08 验收矩阵已建立（`docs/architecture/FINAL_PRODUCT_ACCEPTANCE_MATRIX.md`），待最终 CI/浏览器证据补全。真实 A800/远程 GPU/生产 OSS/NAS 与板端仍为 `UAT_NOT_VERIFIED`。
+
+## 2026-12-06 · 独立评测 RC-1～RC-5 安全整改（RC-5 余一项）
+
+**分支/SHA**：`feature/external-algorithm-publishing`；RC 起始 `4b072392`，批次提交
+`c2944967`(RC-1) → `7ccac42a`(RC-2) → `3f02b299`(RC-3) → `d25c32d0`(RC-4) →
+`9887d5fa`(RC-5 真实链路+请求契约) → `e4755149`(RC-5 三来源 SEL)。正式受理仍 409
+`MODEL_EVALUATION_ADMISSION_DISABLED`，VERSION.txt `42.24.592`、AGENTS.md 与四份保护文档未改。
+
+**已实现（代码 + 本地定向测试）**
+- RC-1：`_task_authority()` 以 Task 为唯一权威。正式成功需同时满足业务 SUCCEEDED、对应
+  MODEL_EVALUATION/同项目/同执行代次、Task 权威 SUCCEEDED、报告身份/摘要/计划/基准校验通过；
+  `effective_status` 新增 `UNVERIFIED`，`report_authority` 暴露 state/reasons，历史状态筛选按
+  权威有效状态（有界扫描 + `scan_truncated`），比较仅在 `formal_success` 时严格排名。
+- RC-2：回执恢复先于版本/资格/冻结读取（模型删除、冻结过期、GT 变化不阻断原回执）；请求身份
+  规范化并绑定 `preview_digest`；`bind_batch` 回读胜者；已有 Task 必须由持久 payload 证明
+  evaluation/plan/version/algorithm 一致，墓碑任务拒绝复活、只报告 `task_deleted`；补偿删除绑定
+  本请求 batch+plan。
+- RC-3：血缘解析改 DFS（真实环=当前路径、共享祖先合并、内容证明仅用于直接父级）；祖先必须由
+  Task/snapshot Owner 证明（存活或合法墓碑 + snapshot 匹配），拒绝原因逐节点记录；祖先暴露在
+  **预检阶段**即排除并计入历史排除；祖先证据写入计划与确认摘要；执行门传入真实父任务 ID；
+  `from-scratch（无祖先但证据完整）` 视为已证明而非未知。
+- RC-4：`report_content_digest` 升级 `model-evaluation-report-v2`，绑定项目/算法/版本/协议/
+  类别覆盖/弱标签/样本与框计数等；原图接口在服务前对有界实际字节做 SHA256 校验，字节变化返回
+  `EVALUATION_IMAGE_BYTES_CHANGED`。
+- RC-5：真实隔离全链路（真实 SEL→preview_digest→create→claim_next→真实 WorkerContext→
+  Handler（确定性预测器+真实 PNG/GT/权重）→Test 暴露→Task 权威成功→报告→严格比较（通过）→
+  原 UUID4 回执）；三来源真实 SEL（普通 + 项目公共池 + 算法池）验收；Vue 客户端请求体被真实
+  preview/create 端点接受、幂等重放、闸门关闭仍 409。
+
+**本地验证**：`124–126 passed`（桥接 / lineage / 评测单元 / usage / retirement API）；
+`app` 导入正常。**未验证**：真实 PT/GPU 推理（全部为确定性预测器，`HARDWARE_PENDING`）。
+
+**RC-5 真实后端浏览器链路（已补，FINAL-2）**：见下一节；原 4 个 `page.route` 模拟 API 场景保持不变，
+新场景不再模拟任何关键业务 API。
+
+**CI**：`3f02b299`(RC-3)、`9887d5fa`、`e4755149`、`b1c26a24`(FINAL-1) 的
+Training Material Picker 与 Frontend Runtime Stabilization 均 **success**。以准确 SHA 的 CI 为准，
+本文件不代替 CI。
+
+## 2026-12-06 · 独立评测 FINAL-1～FINAL-3 验收收口
+
+**FINAL-1（`b1c26a24`，两项 CI success）**
+- 祖先证据 fail-closed：缺少 Task 或 snapshot Owner 时血缘节点一律未证明；`app.py` 的
+  `task_lookup` 使用传入的祖先算法，要求父 Task 为本项目 TRAINING、其持久 payload 记录同一算法，
+  墓碑也必须具备同一 payload 证明；评测集合同时含父子版本时不再误报环（真实环仍由递归路径捕获）。
+- 幂等/补偿：回执恢复对已绑定 Task 校验持久 payload 身份；失败补偿只删除本请求自建且无 Task 的
+  业务行，相同 UUID4 并发请求已绑定的行/任务不被删除。
+- 正式报告：除摘要外新增 Task payload 意图、Task `result_ref` 与已发布产物（存在、digest 一致）；
+  缺产物或 result_ref 被清空即 `UNVERIFIED`，不进入严格排名。
+- 原图：改为向既有 catalog Owner 传入冻结 `expected_sha256`（Owner 自行校验代际并全程持有
+  source byte lease），端点自身有界字节哈希保留为纵深防御。
+- 本地：129 backend tests passed。
+
+**FINAL-2（`9a720f80`，CI_PENDING/queued）**
+- 新增 `tools/test_model_evaluation_server.py`（仅测试用、仅监听 127.0.0.1、临时目录、退出清理）：
+  12 张真实 PNG、正式 GT、项目池/算法池各 1 张 confirmed-empty、已注册算法版本与真实权重字节、
+  隔离 SQLite；挂载真实 picker/SEL、ModelEvaluationService、TaskRepository、Handler 与构建后 Vue。
+- 新增 `frontend/tests/model-evaluation-real-backend.spec.ts`：真实 UI 选版本→跨三来源勾选
+  8+1+1 张→真实 `selection-union` 冻结→资格预检与真实 `preview_digest`→隔离受理→
+  `claim_next`+真实 `WorkerContext`/Handler（确定性预测器）→Task 权威成功→真实历史→真实报告
+  （TP 7 / FP 3 / FN 1）→真实原图与 GT/预测框。并断言冻结成员恰好为勾选的 10 张（无 spare 混入）。
+  截图：`test-results/vue-catalog/real-backend-{picker,preview,history,report}.png`。
+- 真实链路暴露并修复 3 个前端缺陷：历史刷新把 DOM event 当 offset（`offset=NaN`→422/请求失败）、
+  报告样本只认归一化中心框而后端发布像素角框、已缓存/展开样本不触发 load 导致叠加为空。
+- CI：既有 frontend 浏览器 Job 增加 Python 3.12 与隔离后端依赖，同一 Chrome 运行启动真实服务。
+
+**FINAL-3**
+- 六层：L1 PASS（本机定向 + CI success）；L2 PASS（4 场景，本机 + CI）；L3 本机 PASS、CI_PENDING；
+  L4 PASS（真实 Owner + 确定性预测器）；L5 **NOT_VERIFIED**（仓库无合法小 PT 产物，不下载）；
+  L6 **HARDWARE_PENDING**。
+- 正式受理仍 409 `MODEL_EVALUATION_ADMISSION_DISABLED`（仅隔离测试服务显式开启）；VERSION
+  42.24.592、AGENTS.md 与四份保护文档未改；PR #18 Open Draft。
+
+**CI**：`3f02b299`、`9887d5fa`、`e4755149`、`b1c26a24` 的 picker/frontend 工作流 success；
+`9a720f80` 的 Frontend Runtime Stabilization 为 queued。以准确 SHA 为准，本文件不代替 CI。
+
+
+
+## 2026-12-06 · 独立评测 R/A1/A2/B1/B2/C 六批交付（D 部分验收）
+
+**分支/SHA**：`feature/external-algorithm-publishing`；本轮起 `20c905e0`，批次提交
+`5121efb0`(R1/R2) → `dd73b3d7`(R3) → `5823633d`(A1) → `dbbd91d0`(A2) → `f23e020d`(B1)
+→ `7b210d1f`(B2) → `37b74a3f`(C)。正式评测受理仍关闭（HTTP 409
+`MODEL_EVALUATION_ADMISSION_DISABLED`），VERSION 不变，四份受保护文档未改动。
+
+**已实现（代码）**
+- R：多版本各自真实类别映射（`model_identity`），缺失/不完整冻结身份拒绝
+  （`EVALUATION_SELECTION_IDENTITY_INCOMPLETE`）；SEL 桥接测试真正纳入
+  `training-material-picker` CI；训练工作台滚轮测试改为可重试手势（不改断言）。
+- A1：评测草稿作用域=项目+算法+操作者+用途+模型集合；`evaluationScope.ts` 统一
+  生成 Journal key，精确清理；刷新恢复名称/参数/素材/模型；重开选材不再把 union
+  引用当普通父引用；多版本负样本资格由服务端按目标模型类别解析
+  （`evaluation_scoped_body`），逐张 10 张即真实冻结 10 张。
+- A2：`preview_digest`（`confirmation_digest`）绑定成员/内容 SHA/正式 GT/
+  模型权重与有序类别身份/历史资格/协议参数/祖先证据；create 强制核验，缺失
+  `EVALUATION_PREVIEW_REQUIRED`、变化 `EVALUATION_PREVIEW_STALE`；已受理请求先
+  回执重放；前端 UUID4 绑定一次确认意图；预检面板显示真实数量、排除原因与身份。
+- B1：报告按 Evaluation ID 读取，含业务概况、真实整体/类别指标（微平均 F1 由真实
+  TP/FP/FN 计算）、`NativeReportCharts` 真实阈值采样与混淆矩阵、
+  `EvaluationSamplePreview` 原图 + GT/预测框（归一化框转像素角点），有界样本
+  截断如实说明；新增按评测身份校验内容 SHA 的原图读取接口。
+- B2：历史服务端名称/状态/版本筛选与分页；评测任务通过统一 Task 路由读取真实
+  状态/阶段/进度/日志并统一取消（训练 reader_view 对 MODEL_EVALUATION 返回 404，
+  旧入口无法定位任务）；比较超过 2 条不再静默替换，严格差异只在服务端
+  strict-rank 通过时计算。
+- C：`resolve_verified_model_ancestry` 递归祖先（多级/内容同源/循环/未知），
+  预检摘要绑定祖先证据；执行前按冻结祖先查询祖先算法暴露；索引健康来自真实查询
+  （删除硬编码 healthy）；Test 暴露写入携带执行身份（`usage_owner(context)`）；
+  报告绑定 plan/模型/基准/执行代次/Task 权威与内容摘要，恢复时校验，读取暴露
+  `report_authority`，比较拒绝非权威成功或摘要不符的记录；双连接证明预约随 Task
+  同事务提交/回滚；无 plan 的历史 MODEL_EVALUATION 任务不能执行。
+
+**已本地验证**：`tests/api/test_evaluation_selection_bridge.py` 29 项、
+`tests/unit/test_model_evaluation.py` 36 项、`tests/unit/test_model_evaluation_usage.py`、
+`tests/unit/test_training_material_usage.py` 25 项、`tests/api/test_retirement_evaluation_api.py`、
+`tests/api/test_training_material_picker_api.py`、`tests/unit/test_negative_pool.py`
+（合计 141+ 项）、`vue-tsc --noEmit`、`npm run build:app`。
+
+**浏览器验收**：`frontend/tests/model-evaluation-workspace.spec.ts` 针对构建后的真实
+Vue 应用，**4 个场景全部通过**（本地连续两次运行均 4/4）：
+1. 逐张勾选 10 张 → 服务端一次 union 冻结恰好 10 个成员 → 资格预检显示 9 张可评测并生成
+   确认摘要（含真实数字、排除原因、模型身份）；
+2. 评测历史名称/状态筛选命中真实服务端参数 → 统一任务面板显示真实状态/阶段/进度/日志 →
+   取消走统一接口；报告渲染真实微平均 F1、全部/已保留样本数与截断说明、原图 + GT 实线 /
+   预测虚线图例与预测框；
+3. 同基准比较的选择显式化：仅 1 条记录时按钮禁用、计数 0/2→1/2，不会与自身比较；
+4. 取消唯一目标模型 → 版本集合真实变化 → 冻结评测集与旧确认被丢弃，模型区域出现持久
+   「评测模型已变化，请重新选择并确认评测素材。」提示、提交按钮禁用、且没有发出任何 create
+   请求。该场景的失效原因由独立 `scopeNotice` 承载（不再复用提交错误，避免被后续
+   `preview()`/提交清空）。
+
+选择器交互使用**重试真实手势**（最多 3 次重新打开并点击选项），与训练工作台滚轮测试同一原则：
+重试动作、不放宽断言；若选择始终无法落地，最终断言仍会失败。断言（标签数、提示文本、按钮
+禁用、`creates` 为空、无 pageerror）均未削弱。截图写入 `test-results/vue-catalog/`（CI
+`frontend` Job artifact）。
+
+**CI**：`training-material-picker.yml` 新增「Model evaluation selection bridge」
+步骤与永久守卫（禁止 `label_sets[0]`、禁止 `if frozen_identities:`、要求执行身份
+owner、禁止硬编码索引健康）；Vue 规格由既有 `frontend` Job 的
+`npm run test:browser` 自动执行。真实 CI 结论以准确 SHA 为准，本文件不代替 CI。
+
+**下一步**：A) 为失败的三条浏览器场景建立独立 fixture 后补齐；B) 若要申请正式
+受理开放，需用户明确授权，并在隔离配置实跑一次 create→Worker→报告→比较全链路
+与真实 PT 权重（当前仅有模拟推理）。未验证 GPU/板端/外部平台能力仍为
+`HARDWARE_PENDING`。
+
+## 2026-12-05 · PERF-0～4 证据有效性与热路径审计
+
+**结论**：当前 SHA 未发现已复现的性能缺陷，本轮无业务代码修改。历史 20 万基线只能证明历史 SHA 的隔离环境，不能冒充当前 SHA 或生产。主要发现是**验收覆盖缺口**：全部浏览器性能脚本仍打开 Legacy `/`，没有覆盖正式 Vue `/app/`；SEL 多来源组合没有 20k/30k 实测。
+
+| 场景 | 历史证据（SHA/规模） | 历史指标 | 当前有效性 | 复测入口 |
+|---|---|---|---|---|
+| 素材首屏/深页 | `66ec7d70`，200k 素材/40k GT | 首屏 P95 11.88ms；深页 P95 45.06ms；固定 6 SQL | 历史隔离，当前 `NOT_VERIFIED` | `training-material-picker.yml` 规模 Job |
+| 20k 冻结（含历史） | 同上 | 801.74ms；241 SQL | 历史隔离；SEL 后未复测 | 同上 |
+| 20k 冻结（历史排除） | 同上 | 1,443.32ms；281 SQL | 历史隔离；SEL 后未复测 | 同上 |
+| 20k 摘要 | 同上 | P95 596.92ms；52 SQL | 历史隔离；SEL 后未复测 | 同上 |
+| 选材首页 | 同上 | P95 36.11ms | 历史隔离 | 同上 |
+| 20k/30k 多来源 union/补选 | 无 20k 数据；仅 `sel03` 小编排 | 无稳定指标 | `IMPLEMENTED` + 小夹具 | 需新增/触发规模专项 |
+| 110 算法/1,100 版本 | 同上 | 摘要 11.26ms；全量 22.34ms；无模型二进制打开 | 当前 task/query 代码有变化，`NOT_VERIFIED` | 既有 CI 性能 Job |
+| 1,160 任务 | 同上 | 列表 6.45ms；深页 6.31ms | 同上 | 既有 CI |
+| 报告 | 同上 | 4.37ms；固定 SQL | 同上 | 既有 CI |
+| 1,000 转换历史 | 同上 | 冷扫 4,673.97ms（I/O）；暖 3.94ms | 同上 | 既有 CI |
+| 20k AI 候选 | 同上 | 分页 P95 75.25ms；兼容 `all_items` 7.73MB | 生产消费者使用 `iter_items` | 既有 CI |
+| Vue `/app/` 页面 | 无 | 无 | `NOT_VERIFIED` | 需补 Vue 性能冒烟 |
+
+**代码变化**：`material_repository.py`、`training_material_picker_api.py`、`training_selection_reference.py`、`negative_pool.py`、`training_tasks.py`、`material_governance_service.py`、`quality_analysis_service.py`、`task_runtime` 在基线后均有变化，历史数字不能直接沿用。
+
+**定向源码核查未发现新 N+1**：负样本资格按 500 条批读；显式补选上限 2,000 且按批；冻结枚举仍为 5,000/页；AI 服务使用 `iter_items`；读路径不打开模型二进制。`replay_selection_request` 仅在重放时读取最终清单，TTL/大小/成员/摘要校验是完整性要求，不是正常热路径。
+
+**PERF-1 覆盖缺口**：`page-loading-performance`、`algorithm-list-performance`、`material-pagination-performance`、`report-first-paint-performance`、`algorithm-report-scroll-performance`、`training-material-picker-performance`、`training-task-performance` 均 `page.goto('/')`，只覆盖 Legacy；Vue 正确性有 `app-shell`/`lazy-pages`，但没有首屏/交互性能断言。未发现重复请求或轮询泄漏的源码证据，未做最小整改。
+
+**PERF-3 建议**：在现有 GitHub-hosted 规模 Job 上补测当前 SHA 的 20k 普通、项目池、算法池、多来源 union、补选及 TRAINING_PREPARE 分阶段；记录 SQL 次数、成员数、响应字节、RSS、写锁时间和冷/暖态。20k 摘要历史 P95 已接近提议的 500ms 参考，但该目标未经产品签认，不作为硬阈值，也不在本轮改语义。
+
+**PERF-5/6 最小方案**：先只读触发当前 SHA 的 20k/30k/200k 规模 Job 并保存原始 JSON；再补一个 Vue `/app/` 首屏/路由切换的性能冒烟；最后按同口径决定是否需要优化。未触发本轮规模 Job，当前规模结论保持 `NOT_VERIFIED`。
+
+## 2026-12-05 · UI-5G 全功能等价性最终收口
+
+- 菜单/路由：`app-shell` 8 项、`advanced-menu-integration` 10 项通过；保留原分组/顺序、“算法库”名称、素材库标注台入口、项目/算法/版本身份、深链/刷新/返回与未保存保护。
+- 标注台：`native-materials` 真实 Vue 流程覆盖查询、打开 `materials/annotate`、Annotorious 画框、类别过滤、草稿刷新恢复、保存响应丢失与“核对保存结果”回执；未替换编辑内核。
+- 视频切帧：`native-video-tasks` 2 项通过；现有 Worker 隔离证据保留，未重复真实抽帧。
+- 素材删除、AI 正式入库后重复审核、批量范围、ZIP 正负样本/无标注分组分别由 `native-material-delete-storage`、AI review、`native-zip-import-ownership` 既有证据覆盖。
+- 矩阵状态已更新：菜单/标注/视频转“已等价”；权限/成员仍“未验证（不适用）”；平台 vendor/chip 选择器与高级场景配置“合理保留 Legacy”。
+- 本轮所有批次未发现需要修改的业务代码缺陷；未新建 Owner，未改 SQLite/PG 权威、Scheduler、Worker、Agent、TaskRepository。
+
+**生产 UAT 清单（本轮不连接生产）**：A800 节点 8030 可达/心跳/安装按钮/隔离命名空间；真实新畅联登记后的 PT 唯一性与未登记列表刷新；真实厂商转换与板端；正式 OSS/NAS 发布/清理；权限/账号矩阵；生产迁移 cutover；20k/30k 规模性能另立专项。
+
+**下一阶段性能专项建议**：优先 picker 20k 跨页冻结/合并、素材分页与缩略图、算法列表 110 项、报告长列表滚动、节点轮询；只做只读基线与隔离数据，不混入功能等价整改。
+
+## 2026-12-05 · UI-5F 节点、资源、存储及系统管理验收
+
+- 服务节点页为既有只读总览：节点/Agent 列表、在线/离线、安装能力、资源探测、本地使用状态和安装任务回执均读取服务端；写操作与完整节点管理保留 Legacy 入口，未新建第二套节点 Owner。
+- 状态语义区分：在线但未具备安装能力、离线/不可达、探测无 GPU、资源使用未核验、安装回执未核验；前端不放宽服务端资格。
+- 存储源、AI 辅助配置、平台对接、迁移中心继续使用原 Owner；项目身份/登录/服务端授权未改，未新增 RBAC。
+- A800 历史问题（127.0.0.1:8030 不可达、心跳未建立、安装按钮灰色、Linux 隔离命名空间校验失败）仅做代码/状态语义核查；本轮不连接生产、不改变节点配置，列入 UAT。
+- 定向浏览器：`native-service-nodes`、`native-node-rotation-corrupt`、`service-nodes`、`native-material-delete-storage` 共 **7 passed**。未发现高优先级缺陷，无业务代码变更。
+
+## 2026-12-05 · UI-5E 转换、发布及新畅联验收
+
+- 转换环境、厂商/芯片/格式/精度、转换任务、执行节点、历史、失败原因和模型下载入口保留；转换记录与详情继续使用原转换 Owner。
+- 模型发布/外部交付/回执、新畅联算法同步、未登记列表、登记、PT 权重与历史转换记录沿用方案 B：只导入通用且符合资格的 PT，历史素材不回灌，已退役版本不被自动同步重新导入。
+- 生产反馈点复用既有权威证据：`test_history_sync_imports_versions_and_weights_idempotently`、`test_history_sync_preserves_surviving_versions...`、`test_second_pt_cannot_silently_replace_the_version_base`、`test_published_local_model_is_reused_without_downloading`、`test_external_imports_*`。未发现新的真实缺陷。
+- D12 禁用、HTTP 409、外部资产引用/退役保护未改；未访问真实新畅联/OSS/NAS，未执行真实转换、下载或删除。
+- 定向验证：前端 `native-conversion-history`、`native-model-delivery`、`native-external-migration`、`native-changlian-details` 共 **14 passed**；后端外部同步/转换导入/权重子集 **55 passed**。
+- 上游厂商硬件、板端与真实外部交付能力：`HARDWARE_PENDING`。厂商/芯片完整选择器继续保留 Legacy 合理入口。
+
+## 2026-12-05 · UI-5D 算法库、母模型、训练及报告验收
+
+- 算法库保持“算法库”名称、横向卡片和版本原位展开；版本详情、历史操作、当前/最新/实际继承基座身份、下载/安装/来源/资格原因、母模型管理与安装入口均保留原 Owner。
+- 训练创建保持项目/算法/版本预选、最新合格版本继承、参数与默认值、正式 GT/标签/负样本合同、Train/Test 分离、固定 ZIP 与首次纯负样本保护；未重新开发 SEL 能力。
+- 最长训练时长 `time=0` 在原合同中被规范为 `None`（不限制），随后才校验 `0.1~720` 小时；本轮核查源码，未改变产品定义。
+- “上一版本继承”沿用最新成功版本解析；既有 `test_iteration_base_endpoint_ignores_failed_attempt_and_uses_latest_success` 覆盖失败尝试不夺取继承权。
+- 训练任务状态、进度、日志、恢复/取消/删除仍由 task runtime 服务端回执驱动，前端不伪造停止/恢复/成功。
+- 报告保持五分区、深链、溯源、Val/独立 Test/最佳 Epoch/版本保存指标区分；独立评测继续只读冻结证据，P0-TRAIN-01/02 与 SEL-03 合同未变。
+- 定向浏览器：`catalog-management`、`native-training-report`、`native-training-actions` 共 **9 passed**。未发现需修改的高优先级缺陷。
+
+## 2026-12-05 · UI-5C AI 任务与审核等价核查
+
+- AI 创建、任务详情/状态/操作与审核工作台均使用原 AI task、CandidateStore、批量审核/转池和正式 GT Owner；未新建平行审核状态机或正式入库链路。
+- 定向浏览器回归：`native-ai-create`、`native-ai-tasks`、`native-ai-review-decision`、`native-ai-review-draft` 共 **4 passed**。
+- 审核页继续以任务身份进入，候选、草稿、回执与正式 GT 分离；已入库/正式锁定状态由原服务端合同阻断重复审核，前端不自行放宽。
+- 本轮未发现高优先级功能缺口，UI-5C 无业务代码变更；原 Legacy 审核工作台入口保留。
+
+## 2026-12-05 · UI-5B 素材治理与标注等价核查
+
+- 素材库、上传、ZIP、数据集、项目/算法负样本池、标签管理与标注台入口均存在并继续使用原 Owner；未新建平行上传、数据集、池或 GT 链路。
+- 定向浏览器回归：`native-materials`、`native-material-datasets`、`negative-pool`、`label-management`、`native-zip-import-ownership` 共 **10 passed**。
+- 标注台 Vue 页面保留 `FormalAnnotationEditor` 的 Annotorious、快捷键、undo/redo、草稿/待核回执与正式 GT API；完整深度交互未在本轮重新实测，原 Legacy 标注工作台保留，不宣称全量等价。
+- 本轮未发现需要修改的高优先级功能缺口，因此 UI-5B 无业务代码变更；不删除原入口、不改正式 GT Owner。
+
+## 2026-12-05 · UI-5A 功能与入口等价矩阵
+
+以 Legacy 实际能力、`EXISTING_FEATURE_PRESERVATION.md` 和当前 Vue 路由为基线，增量矩阵已写入台账。结论：
+
+- P0 入口（素材、ZIP、负样本池、标签、标注台、AI 创建/任务/审核、算法、训练、报告/评测、转换、发布、畅联、节点、存储）**未发现“菜单存在但无真实闭环”**；重点动作仍调用原 Owner。
+- 素材、标注、AI 范围无高优先级 Vue 缺失；现有 Vue 页面与 Legacy 完整工作台并存，未删除原入口。
+- 权限/成员管理在 Legacy 也无独立页面，属平台/账号边界；未新建平行 RBAC。
+- 平台 vendor/chip 完整字典选择器、高级场景评测配置继续保留 Legacy，列 P2；不在 UI-5B/C 强行重写。
+- 既有 UI-0～3、UX-G0～G6 成果保留；未做全站视觉重做。
+
+## 2026-12-05 · SEL-03B/C 验收与 SEL-F 收口
+
+### SEL-03B 永久训练暴露保护
+
+- 同一算法 Train/Val 实际暴露后，正式 Test 禁止由 `TrainingMaterialUsage` 在执行/评分阶段拒绝（`TRAINING_TEST_HISTORY_EXPOSURE`），不依赖版本、任务或模型产物仍存在。已确认负样本与正样本同权。
+- 版本退役只删除 `algorithm_versions` 记录，从不写入 usage authority；任务删除只删除任务行，`training_material_usage`/`training_usage_tokens` 保留。新增用例 `test_deleted_terminal_task_keeps_content_exposure_for_later_test` 证明删除终态任务后，同内容重新登记仍被 Test 排除。
+- 既有用例继续覆盖：同内容重命名/重新上传、衍生原图、不可拆来源组、祖先/外部权重血缘、Val 暴露、已观察 Test 反向隔离、活动预留与取消、部分观察、未知/可能/已用区分、其他算法合法复用。
+- 草稿仅“已选择未执行”不当作永久事实；失败/取消若已记录首批执行或 Test 观察则保留暴露。
+- 固定 ZIP、随机 Test、独立 Test、显式 ID、冻结/派生/组合引用最终都在同一 prepare/评分合同消费。
+
+### SEL-03C 正式评测可信度
+
+- `verified_independent` 才可进入严格独立排名与 Benchmark 复用；`assumed_unseen` 保留为健康索引下的显式未知合同，明确提示，不冒充 verified；`known_exposed`/`unavailable` 拒绝正式 Test 或降级不可信。
+- 索引异常（partial schema、查询失败、身份缺失）`fail-closed`；健康但不完整覆盖仍按 `assumed_unseen_v1` 准入并标记 `test_historical_independence_assumed`。
+- 严格排名 `evaluation_strict_rank_evidence` 要求 verified independence、benchmark identity、bundle binding 与 protocol；`compare_evaluations` 对 assumed 只作描述性比较，不能生成“同基准严格提升”。
+- Benchmark 复用要求 `verified_independent`、当前来源版本、bundle_verified scope 与 snapshot truth 一致；新增 `test_benchmark_reuse_rejects_assumed_unseen_history`。
+- 模型/任务/snapshot/GT/标签/protocol 绑定缺失时，`build_evaluation_truth` 与 `analyze_evaluation_trust` 拒绝或降级；不伪造可信结果。
+- 新畅联导入 PT 的缺失历史/外部权重血缘沿用 assumed/unknown 合同与 `unknown_parent_version_ids`，不视为 verified。
+- 独立评测页面/API 均为只读冻结结果（`training_evaluation_api` GET/report/trust/samples/review），没有“启动新评分”入口；未编造新入口。
+
+### SEL-F 收口
+
+- 发现并修复真实缺陷 1：多来源或旧版 union 已发布后响应丢失、来源引用随后过期，重放同一 UUID4 会在 `read_selection` 处 422。现由 `replay_selection_request` 先读取不可变请求 manifest，校验 context 与稳定 scope 后直接返回原回执；scope 变化仍 422。多来源与旧单引用 union 均覆盖。
+- 发现并修复真实缺陷 2：Legacy 在“另一来源已冻结、当前来源手工补选”时，确认按钮因当前 `reference` 为空而直接走显式提交，绕过 union。现只要存在冻结 journal 就交给既有 `confirmVue` 合并。
+- 新增 Legacy 独立浏览器用例：冻结普通素材 → 切项目池手工补选 → union 响应丢失 → 刷新 → 再次确认复用同一 UUID4，最终组合引用正确。
+- 验证分级：本批功能 `LOCALLY_VERIFIED`；`0b70c1ad` 已有 68 SUCCESS/0 FAILURE、2 IN_PROGRESS（独立核验），本轮新 SHA 待 CI；Windows Contract 精确重跑 `CI_PASS`（c731387c Job 级）；真实硬件 `HARDWARE_PENDING`；生产/全量 UI-5 `NOT_VERIFIED`。
+- 未完成：新 SHA CI、普通素材跨算法负样本产品政策、Legacy 其他旧交互的 UI-5 等价性。UI-5 建议：先做入口/能力矩阵与 Vue/Legacy 等价对照，小夹具验证冻结/补选/历史查询/错误恢复，不做全站美化或新 Owner。
+
+## 2026-12-04 · SEL-01/02 最终补缺与 SEL-03A 入口审计
+
+### SEL-01/02 最终补缺
+
+- `selection-union` 的 `source_refs` 现支持每个来源在冻结引用之外附带**有界显式补选**（`image_ids`，合计最多 2,000）。池来源补选必须属于声明项目/算法池并具备正式负样本资格；普通来源补选与显式选择一样走 Train 历史或独立 Test 正式 GT 资格；随后与引用成员合并、去重并返回各来源/请求/去重计数。
+- Vue 与 Legacy 在冻结范围存在时不再拒绝少量手工补选。每来源显式选择独立记录，确认时交给现有 union Owner；浏览器只提交引用和小补选，不下载整库 ID。
+- 最终 union 回执持久化：响应丢失、刷新或来源引用过期但组合引用仍有效时，按同一稳定范围复用原 UUID4 和回执；用户编辑范围后稳定范围变化，旧回执不会被静默采用。Vue/Legacy 复用同一 sessionStorage journal 机制，没有新增第二套状态 Owner。
+- 验证：union/source 28 项、训练请求选择 18 项、Node 63、前端浏览器 13、真实 Chrome picker 8。新增服务器用例覆盖补选去重、池成员、正式负样本、Train 历史、Test GT、来源过期后组合引用可消费；Vue 新增“冻结排除 + 池补选 + 响应丢失 + 刷新 + 同一 UUID4 + 回执复用”。
+
+### SEL-03A 正式评测入口只读审计（P0-TRAIN-01）
+
+以下只读审计基于当前源码，不启动 SEL-03B/C 代码整改。
+
+| 入口 | 实际 Owner | 历史暴露 | 内容/衍生 | 来源组 | 祖先/权重血缘 | 历史未知 | 最终消费/可信度 | 已有测试 | 真实缺口 |
+|---|---|---|---|---|---|---|---|---|---|
+| Vue 训练创建（训练/独立 Test/固定 ZIP/负样本池） | `TrainingCreate.vue` → `resolve_training_split` → prepare child | 选择时历史筛选 + prepare 复核 | 内容 SHA、标注摘要、重复诊断 | `group_id`/near-duplicate 组 | 版本/任务 lineage，不按素材来源继承权重 | `new_for_algorithm`/Test unknown fail-closed | 冻结 payload → TRAINING_PREPARE → 训练 | native 13、browser 13 | 无 |
+| Legacy 训练工作台 | `training-submit.js` + `training-material-picker-runtime.js` → 同一 API | 同左 | 同左 | 同左 | 同左 | 同左 | 同左 | training-picker 3 | 补选/回执恢复已实现，缺独立 Legacy 刷新用例 |
+| 显式 Train/Test ID | `training_create_service` | 提交/准备两阶段 | `assert_training_duplicate_safety` | 组件/近重复组 | 版本 lineage | 未知历史拒绝 | 冻结后准备 | `test_training_request.py` | 无 |
+| 随机 Test（同一池） | `training_splits.build_split_manifest` | 逐成员 | 组件保留、泄漏断言 | `_component_keys` | 版本 lineage | 未知历史 | 训练内 Test | `test_training_splits.py` | 无 |
+| 独立 Test | 选择引用/显式 + `resolve_training_selection` | Test 历史 + 正式 GT | 与 Train 内容冲突检查 | 组件 | 版本 lineage | 未知历史拒绝 | 训练内 Test | `test_training_request.py`、union 21 | 无 |
+| 固定 ZIP Test | `read_fixed_zip_references` + `current_source_proof` | 源证明 | ZIP 源摘要/三组引用 | ZIP 组件 | 版本 lineage | 源证据变化拒绝 | 固定三组训练 | `test_remote_training_prepare_task.py` | 无 |
+| 历史固定 Test 基准复用 | `remote_training_tasks._resolve_benchmark_reuse` | `historical_independence` 严格核验 | Benchmark scope 摘要 | 冻结 Test 组 | 来源版本 lineage | `assumed_unseen/known_exposed/unavailable` 拒绝 | 训练报告复用基准 | `test_remote_training_prepare_task.py` | 无 |
+| 冻结/派生/组合引用 | `training_selection_reference` + `selection-union` | source scope + context | 成员冻结、去重、来源复核 | 多来源 | 版本 lineage | 5 组 Revision | 准备阶段消费 | `test_selection_union_roles.py` | 无 |
+| Benchmark 快照 | `build_evaluation_benchmark_scope` | snapshot 冻结 | content/GT/label 摘要 | 冻结 Test | 版本 lineage | scope 缺失即不可信 | 评测可信度 | `test_training_evaluation.py` | 无 |
+| 正式评测结果发布/可信度 | `build_evaluation_truth` + `analyze_evaluation_trust` | 不替换历史 GT | 模型/任务/snapshot/protocol 绑定 | 冻结 Test | 版本 lineage | 绑定缺失/未知状态降级 | `trusted` 才参与准确率/对比 | `test_training_evaluation.py`、`test_evaluation_reader_views.py` | 无 |
+| 评测数据导入 | 未发现独立入口 | — | — | — | — | — | 评测样本只读，不可直接加入训练集 | `test_evaluation_reader_views.py` | 不编造入口 |
+| 直接 API | `training_create_api` + `selection-*` | 同服务端 Owner | 同左 | 同左 | 同左 | 同左 | 同左 | API 28+18 | 无 |
+
+**结论与最小 SEL-03B/C 方案**：
+
+1. **已证实无绕过**：Test/固定 ZIP/Benchmark 复用的最终消费都经过服务端冻结；固定 ZIP 禁止 Benchmark/补数据/删减；Benchmark 复用拒绝历史未知、来源版本变化和前端 Test 清单；评测可信度要求 model/task/snapshot/protocol 与冻结 benchmark scope。
+2. **待产品确认（不作为已证实安全缺口）**：普通素材来源是角色中性的；其他算法专属负样本若通过正式 GT/历史检查，可被当作普通 Train/Test 素材使用。负样本池来源合同本身不能被绕过（池成员/正式资格/标签均校验）。若产品要求“任何入口都禁止跨算法使用专属负样本”，需要新增正式政策与 Owner 决策；SEL-03B 最小方案是在普通来源冻结/显式补选处增加跨算法负样本成员拒绝，并保留合法对照；未获授权前不实施。
+3. **验证缺口（SEL-03C 可选）**：Legacy 补选/刷新恢复目前只有代码与 Node 覆盖，缺一项独立浏览器用例；不涉及新业务 Owner。
+
+## 2026-12-04 · SEL-FIX-01/02/03 CI 与多来源组合补缺
+
+SEL-FIX-01：修正 `test_u3_picker_business_postgres.py` 的旧夹具。目标算法现在有真实算法资产与标签合同，池浏览成员（目标正样本、未确认负样本）和正式冻结成员（仅已确认负样本）分开断言，其他算法专属负样本与显式组合非法项均被拒绝；SQLite/PostgreSQL 成员一致性保留。隔离 pgserver 下该文件 36/36 通过。
+
+SEL-FIX-02：`selection-union` 含负样本时必须提供训练标签；任何含负样本的引用标记为角色绑定，旧引用成员需重新通过正式负样本复核；`negative_ref` 的项目/算法来源对称绑定（无来源旧引用仅按算法兼容）；`positive_extra_ids` 补齐历史、活动预留与 Revision 预检。新增真实 TRAINING_PREPARE 跨角色 content-hash 重复用例，证明由既有 duplicate-safety Owner 拒绝，而非仅 ID 交集。
+
+SEL-FIX-03：`selection-union` 新增有界 `source_refs`（ordinary/project/algorithm，最多 3 个），逐引用校验来源、角色、项目、算法、标签、Revision 与 required_scope，池引用逐成员复核正式负样本资格，再真实合并去重并返回各来源计数、请求计数与去重计数；旧单引用字段和响应结构保持兼容。Vue 与 Legacy 每个来源使用独立冻结 journal，可分别冻结、排除、恢复并在确认时一次合并，切换来源不清空已冻结来源；浏览器只提交引用和小计数，不下载整库 ID。
+
+验证边界（LOCALLY_VERIFIED）：PG 业务套件 36 项；union/source/negative-review 29 项；训练请求选择子集 14 通过 3 跳过；多来源 TRAINING_PREPARE 精确成员；Node 63 项；前端浏览器 12 项（含 Vue/Legacy 多来源冻结与刷新恢复）；三档视口证据 `D:/lab/sel03-evidence/screenshots`（9 张）。全量 CI、生产与真实硬件待准确 SHA/独立证据。
+
+## 2026-12-04 · SEL-02C 选材来源 UI
+
+本段所在提交在 Vue 与 Legacy 训练选材工作台接入三类来源：普通素材、项目公共负样本池、当前算法专属负样本池。切换来源只改变筛选与分页，不清空已选；冻结范围固定来源身份后禁止静默改源。Vue 顶部汇总按来源显示已选数量、去重后数量与冻结排除数量，冻结范围标注来源；池来源只允许正式已确认负样本，角色列显示资格。Legacy 的素材范围下拉与请求参数同步携带 `negative_pool_scope`，计数行标注当前池来源。界面不展示底层引用、UUID 或 Revision。
+
+验证边界（LOCALLY_VERIFIED）：SPA/Catalog 构建与离线校验通过；`native-training` 8 项与 `training-picker` 2 项浏览器通过，新增来源切换断言与 33 张三档视口证据（`D:/lab/sel02c-evidence/screenshots`，含 Vue 项目池/组合选择与 Legacy 项目池/算法池）；Node 合同 63 项、来源合同 pytest 7 项通过。CI、生产与真实硬件待准确 SHA/独立证据。
+
+## 2026-12-04 · SEL-02B 同角色组合与 Train/Test 隔离
+
+本段所在提交把 `selection-union` 扩展到 Train 与独立 Test：同角色的普通素材与两类负样本池可合并，重复成员按身份去重，返回服务端真实冻结数量。Train 组合校验独立 Test 冻结引用或显式范围不重叠；Test 组合必须提供 Train 冻结引用或显式范围，并逐个成员执行正式 GT、历史暴露、活动预留与未知证据准入，合法 Test 组合不会被整体拒绝。派生引用可作为组合正样本来源，组合引用可被真实 TRAINING_PREPARE 消费；固定 ZIP 引用继续因 `required_scope` 被拒绝，响应保持 `selection_ref` + `count` 原结构。
+
+验证边界（LOCALLY_VERIFIED）：新增 `tests/api/test_selection_union_roles.py` 9 项（同角色去重与真实计数、跨角色显式/冻结冲突、Test 合法组合、缺失 Train 范围、未标注成员、其他算法专属负样本、固定 ZIP 引用、派生引用组合、历史暴露对照）；新增 `tests/api/test_training_request.py::test_sel02b_union_references_reach_real_prepare`，真实 Scheduler + TRAINING_PREPARE 冻结 Train/Test 联合引用并断言精确成员与角色不重叠；picker/source/summary/negative-review/w10 回归 133 项通过；训练请求选择子集 12 通过 3 跳过。浏览器与全量 CI 以准确提交为准；SEL-02C 待实施。
+
+## 2026-12-04 · SEL-02A 双负样本池来源合同
+
+本段所在提交在既有 `training_material_picker_api`、`negative_pool`、`training_selection_reference` Owner 内增加 `negative_pool_scope=project|algorithm`：项目公共池取项目成员但排除其他算法已认领素材，当前算法池沿用原算法关联；`negative_pool_only` 保持算法池兼容语义。冻结、派生、`selection-union` 与显式 ID 核验统一要求：必须属于声明来源，且正式 GT 或本算法上下文的负样本确认记录证明为已确认负样本；目标存在、未标注、待审核、待确认素材不进入正式负样本。冻结池来源强制 `sample_role=confirmed_negative`，派生对父母引用中的成员复核正式负样本资格；批量选择继续只解析筛选结果，由确认/冻结/组合环节按来源复核。Vue 的来源字段随身份传递，Test 公共池入口改为真正的 project 来源。
+
+验证边界（LOCALLY_VERIFIED）：新增 `tests/api/test_negative_pool_source_contract.py` 7 项（项目/算法池合法与非法对照、待审核成员拒绝、外部算法专属负样本拒绝、目标存在成员拒绝、正式确认记录通过、陈旧 Revision、未知标签、Test 冻结/派生）；`tests/api/test_training_material_picker_api.py`、`tests/unit/test_training_material_picker_pool_filters.py`、`tests/unit/test_training_selection_reference.py`、`tests/api/test_training_material_selection_summary_api.py`、`tests/api/test_training_negative_review.py` 共 102 项通过；训练请求 selection/negative 子集 10 通过 3 跳过；SPA 构建与 native-training 8 项、training-picker 1 项浏览器通过。PG 只读投影一致性与全量 CI 以准确提交为准；SEL-02B/C 待实施。
+
+## 2026-12-04 · SEL-01B 冻结选材跨页排除与 Train/Test 独立引用
+
+本段所在提交把 SEL-01A 的 `selection-derive` 接入 Vue 与 Legacy 选材：服务端冻结范围、跨页排除/恢复/清空排除、UUID4 幂等回执、刷新恢复，Train 与独立 Test 分别保存引用和数量。父引用过期时只复用与当前排除列表精确匹配的回执；仍有等待回执时按原请求身份重放；过期且存在未确认修改时明确阻断，不再静默退回旧的较宽回执（Vue、独立 Vue 选择器、Legacy 三处一致，规则收敛在 `static/modules/training-draft.js`）。Legacy 冻结确认也走同一服务端回执复核（读取 revision 与 `selection-summary`），原真实 Chrome 冻结用例补齐对应隔离 mock。`selection-summary` 接受与 `role=test` 匹配的 `test_selection_ref`，混用双向引用或角色不符返回 422；Test 冻结要求正式 GT，Train 既有范围不变。
+
+验证边界（LOCALLY_VERIFIED）：`tests/frontend/training-frozen-edit.test.mjs` 4 项加原 58 项 Node 合同全部通过；`native training: sel01b` 与 `training-picker` 两项隔离浏览器通过；`tests/api/test_training_request.py -k sel01b` 走真实 SQLite TRAINING_PREPARE，Train 8→7、Test 3→2 精确成员；`tests/api/test_training_material_selection_summary_api.py` 与 `tests/unit/test_training_selection_reference.py` 24 项通过；SPA/Catalog 构建及离线校验通过；真实 Chrome 冻结浏览器文件 8 项通过。全量 CI 以准确提交为准，生产与真实硬件待验；SEL-02A/B/C 待实施。
+
+## 2026-12-04 · SEL-01A 冻结范围派生
+
+本段所在提交增加 `selection-derive`。部署与前端接入待后续授权。原父引用加完整排除列表可恢复成员，确认时一次冻结，复用现有 Revision、引用配额和 UUID4 幂等回执。隔离 SQLite 定向覆盖 8→7→8、并发重放、陈旧 Revision、固定 ZIP 和独立 Test 的 GT/历史资格。SEL-01B、SEL-02、SEL-03 待实施。
+
+## 2026-12-04 · UX-G2 至 UX-G6 全局推广
+
+G2 `2b55ebee` / `d8181acb`、G3 `816ac30e`、G4 `f95f74e3`；标题断言回归 `c6947e04` 的 Frontend、三个 Browser Navigation 分片和 P1Z 通过。G5 `65722919` 聚焦总览、质量、场景检测及正式管理页面。G6 见本段所在提交，复验 AI 创建和审核、独立评测、双负样本池、母模型资格、Legacy 菜单键盘与刷新恢复，以及真实隔离视频的 5 抽帧、1 排除、4 入库。
+
+交付证据见 `D:/lab/aixunlian-ux-evidence/global/UX-G2-G6-visual-review.zip` 和同目录覆盖清单。按场景区分模拟 API 与隔离真实后端；CI 看准确提交。设计目标待产品统一核验，生产和硬件待验。SEL-01/02/03 未实施，原完整选材与评测入口保留。
+
+## 2026-12-04 · 五个视觉样板定向精修
+
+公共主题沿用 UX-G0/G1。旧样板 A/B 为 `70a9dd0d`，旧样板 C/D/E 的工作区证据与 `594bfcd4` 的 Diff 一致。UX-S1 `6cfdd48d` 调整任务详情首屏，UX-S2 `1668406f` 整理训练配置与摘要，UX-S3 `9fb36c96` 精修算法卡片和素材批量操作。转换弹窗精修见本次提交。隔离浏览器证据位于 `D:/lab/aixunlian-ux-evidence/UX-S-visual-review.zip`，清单记录各场景的提交和视口。
+
+统一视觉复验待确认。完整 CI 以各准确提交为准，生产与真实硬件待验。SEL-01/02/03 及 UX-G2 至 UX-G6 不在本轮实施范围。
+
+## 2026-12-04 · UI-3D / UI-3E 报告与模型交付
+
+UI-3D 7676fc08 与任务报告指标补缺 1377f52f 已推送。报告概况和训练溯源复用已绑定版本的详情读取，正式独立评测全入口矩阵待验。UI-3E 保留转换参数解析、受控下载和交付回执 Owner，增加交付确认弹窗、选项身份与资格信息。证据目录 D:/lab/aixunlian-ui-3e-evidence/。隔离浏览器使用合成转换和交付响应；真实硬件状态待核验。
+
+## 2026-12-04 · UI-2D 视频切帧
+
+基线 `8c67d64fb47440b8bd6474a11a477b26e05f9e1e`。Vue 切帧沿用 v33 任务、暂存帧和原入库回执。隔离 Chrome 经 Legacy 上传并真实生成 5 帧，Vue 全选后排除 1 帧，丢失响应并刷新后核对原任务，Worker 实际入库 4 帧。三档截图交付目录 `D:/lab/aixunlian-ui-2d-evidence/`。现有上传任务和 Legacy 入口继续保留。
+
+## 2026-12-03 · UI-2C 与素材/标注收尾
+
+基线 `4e6e3f5420a3fd3f125d2614f9548841abc41a48`。原 detached 提交和旧分支提交分别归档于 `refs/archive/ui2c-entry-detached` 和 `refs/archive/ui2c-entry-original-local`，继续使用正式研发分支。AI 素材范围先冻结当前筛选，再用原摘要、创建接口应用排除项。实际素材清洗继承原选择合同并按预检版本提交。确认无需清洗复用现有筛选排除项、预检 Revision、冻结和 Worker 回执。8 张排除 1 张后仅 7 张进入无需清洗状态，旧 Revision 和全排除提交继续阻断。素材预览解码后才显示 GT，正式标注待核请求版本未变化时继续锁定重复保存。AI 审核原正式入库 Owner 不变。三档截图及记录位于 `test-results/ui-audit/ui-2c/`。止于 UI-2C。
+
+## 2026-12-03 · UI-2A / UI-2B 素材与标注
+
+基线 `37ecde991c6d18830b7dab62ffded9f1026a7283`。本地旧候选 `db2ab3cc` 的前端、静态资源和测试与基线一致，远端增加的 P0-TRAIN-01 / 02 正文完整保留。素材库继续以 v61 分页、正式 GT 读取、v62 历史和既有范围治理为准。Vue 标注沿用原画布内核及正式保存接口，同标签页草稿绑定账号、项目、素材、哈希和版本，刷新先核对待定回执。标签和两类负样本池保留原写入与恢复合同。三档隔离截图及清单位于 `test-results/ui-audit/ui-2/`。止于 UI-2B。
+
+## 2026-12-03 · UI-1C 样板精修
+
+基线 6d40663d288b76bdd8b8f6a111778c67112b46e1。在隔离浏览器中延迟暂停请求，复现旧 Uppy 界面先显示恢复操作而任务仍上报上传中的窗口。Vue 上传面板改用同一 Adapter/Core 的逐文件投影，按会话区分暂停待确认和服务端记录待同步。保留 Legacy 完整工作台、恢复原会话和原导入合同。
+
+算法卡片沿用全宽和原位版本展开，新增身份、备注和更新时间层级。编辑抽屉使用统一底栏，版本抽屉区分常用资料和展开诊断。标签统一用不同比例的合成厂区图及其测试标注验证红框位置。三档隔离截图在 test-results/ui-audit/ui-1c/candidate/，候选 SHA、视口和场景见同目录清单。完整回归以准确 SHA 的 GitHub CI 为准。PR #18 保持 Draft，止于 UI-1C。
+
+回归收尾以 `681b5643f85d07d884cff9d2e61810421d815a1a` 的 frontend 作业失败为基线。质量指标分组常显，资产和权重移回业务区，迁移页保留单一标题，节点工作台保留两种独立入口，ZIP 进度复用 Runtime 服务端投影。六个 Vue 测试文件按实际菜单、路由和业务合同验证。第 2 导航分片的图片上传和宿主生命周期用例改用当前入口，保留原入库和清理断言。补采截图和原 42 张分目录归档，最终 SHA 与 CI 见当轮证据。
+
+## 2026-12-03 · UI 审计收尾
+
+基线 `112fd96a51250827a4dfbdf70d69cb3aed49e55e`。修复旧 ZIP 文案断言，运行时保持逐行映射、原标签和正式确认。Vue 上传采用 Uppy 的逐文件控制。ZIP 两端使用同一数字分页，搜索与分页常显，Vue 支持把明确输入的编码加入待创建摘要。隔离浏览器验证映射入库、混合用途、空 TXT、关闭重开与原身份续传。工作台修复五个子路由页头，采用已锁版 Element Plus 图标。Legacy 的完整工作台继续提供旧上传降级和历史任务中心；同项目返回在实际页头验证。
+
+截图包为本地 `test-results/ui-audit/UI-0_UI-1A_UI-1B_audit_evidence_20261203.zip`。后续 CI 按本次推送 SHA 检查 browser-navigation 和 P1Z。保持 PR #18 Draft，止于 UI-1B。
+
+## 2026-12-03 · UI/UX 产品化（UI-0、UI-1A、UI-1B）
+
+| 阶段 | 实际交付 |
+|---|---|
+| UI-0 | `22ddc036`。专项规范确认原系统蓝 `#2563EB`、全宽横向算法卡片和本轮实施范围。统一语义 Token、Element Plus 映射、兼容变量及常用控件样式落地。 |
+| UI-1A | `0860aae6`、`d2546183`。菜单图标、收起展开、所选模块和项目切换。算法卡片内展开版本，高频操作直接展示，低频操作在菜单内。旧业务入口的返回按钮进入页头，同项目的算法和筛选可恢复。 |
+| UI-1B | `2fd78445`、`8bdf5064`。素材库合并上传和 ZIP 入口，保留标注台。ZIP 采用紧凑上传区与单一导入任务表，扫描与任务编号按需展开。Vue 和 Legacy 共用标签确认样式及既有 Runtime。 |
+
+起始 SHA `c1537a7abe224b127ddf570aa157f52e2319e3f0`，业务代码 SHA `8bdf5064ef58e23e17d88368dce55819b9f4b190`。分支为 `feature/external-algorithm-publishing`。完整 CI 按本提交链的远端 HEAD 核验。
+
+### 本地验收与接续边界
+
+- 使用真实隔离应用和 Chrome，对照 1280×720、1440×900、1920×1080。证据在本地 `test-results/ui-audit/comparison/baseline/` 和 `test-results/ui-audit/comparison/after/`。包含算法库、卡片展开、创建抽屉、素材库、ZIP 上传和无标注标签确认的前后对照，另有含两个版本的算法卡片、版本详情、带 GT 的标签映射及暂停续传截图。
+- 定向验证覆盖 Node 24 的 Vue 类型检查、Vite 构建和离线资源检查；85 项前端测试；33 项 Legacy 浏览器回归（其中五项修正后定向复测）；5 项 Vue ZIP 浏览器场景（含真实入库、原会话恢复、多任务和截图采集）；菜单、项目切换、版本身份和返回筛选的独立实机检查。
+- 跨工作台的转换、交付、外部同步、训练溯源和报告仍保留可用兼容入口。完整双端业务等价、生产 UAT 和真实硬件均待核实。专项止于 UI-1B。
+- 本轮只使用隔离测试数据。VERSION 为 `42.24.592`，AGENTS.md 和四份保护文件保持原校验结果。
+
+## 2026-12-02 · 剩余产品功能集中研发
+
+起点 `f2caf3e8`。顺序为 G0 → W1 → W2 → W3 → W4 → W5。各包沿正式入口核对 Owner，依次完成服务、Legacy/Vue（适用时）、真实隔离回归、聚焦提交与准确 SHA 核验。可独立推进的工作无需等待 CI。
+
+| 工作包 | 当前状态 | 候选与证据 | 下一步 |
+|---|---|---|---|
+| G0 当前 CI | CI_PENDING | `96883841`。基线 136 成功、5 失败、2 跳过；定向浏览器 8 通过，SQLite/清洗 API/存储诊断通过 | Linux 生命周期与完整矩阵由对应 SHA 的 CI 确认 |
+| W1 UAT-03/08 | LOCALLY_VERIFIED | 有界扫描 `a1b02bfc`，归属确认与批量登记 `8f9ef859`。已登记待校验分页、批量校验、登记并校验、失败重试均通过定向 HTTP/Worker 验证。Legacy 登记及 Vue 校验已通过真实浏览器 | 对应 SHA 的 CI 与生产部署证据待核实。批量一次最多 64 项，超出范围经服务端拒绝 |
+| W2 UAT-04 | LOCALLY_VERIFIED | YOLO 和原图 ZIP 使用同一标签统一弹窗。原始标签、分组用途与来源摘要冻结，实际 SQLite 入库、正负混合、重复及已有 GT 验证通过。Legacy 与 Vue 定向浏览器通过 | COCO/VOC 继续使用既有确认入口，对应 SHA 的 CI 与规模回归待核实 |
+| W3 UAT-06 | LOCALLY_VERIFIED | 有界暂存 `5530f1f1`。实际 AVI、分页预览和下载、冻结选择与排除、用途确认、部分失败恢复、素材筛选、旧自动入库均完成定向验证。Legacy/Vue 真实浏览器通过 | 对应 SHA 完整 CI 待核实。暂存预览上限 5,000 帧 |
+| W4 EXT-01 | LOCALLY_VERIFIED | 本包提交 | 平台对接迁移页、现有同步与 Weight Worker、范围预检、部分完成继续。Fake 新畅联和本地 HTTP 验证复用、变化重验、转换记录和退役保护。正式归档依赖既有存储配置，远端生产联调尚未核实 |
+| W5 P0-D | PARTIAL / LOCALLY_VERIFIED | `96fac8de` 及隔离清单加固提交 | SQLite 与隔离 PostgreSQL 完成逐项清理及持久回执。隔离 OSS 清单与目录核对对象位置、大小、摘要和共享判定。只读预检与状态入口、冻结任务引用、CAS 冲突和普通转换半提交恢复已验证。正式 OSS／缓存／线上部署缺完整权威事实，PREPARED 继续阻断。保留 D12 禁用、HTTP 409 和 RETIREMENT_STATE_PRESENT |
+
+`176ad8a1` 的 CI 暴露 Legacy 外部版本行项目 ID 初始化顺序问题，以及 ZIP 用途确认变更后遗留的标签映射断言。修复后通过 4 项定向真浏览器测试和 38 项相关 ZIP 前端测试。
+
+正式预检使用与 PREPARED 一致的 UTC 时钟。隔离相邻回退完成后，实际训练 API 受理并由 TRAINING_PREPARE 冻结存续版本、路径和摘要。未运行 GPU 训练。
+
+下载缓存预检读取制品目录和已登记项目的 Weight 目录，核对同路径引用及已知下载锁。另按目标版本和 Weight 查询持久化的下载授权，分别显示当前有效授权与已经过期或待核对的授权。锁文件与授权均不能单独证明正在写入具体缓存文件。Weight 计数排除待退役版本本身，跨项目仅返回数量。训练任务从不可变 Task 载荷及 TRAINING_PREPARE 冻结文件核对路径、摘要和大小。本项目活动引用全量分页，跨项目与历史引用诊断最多读取最近 50 条训练任务，每条载荷与冻结文件分别限 1 MiB 和 4 MiB。完整冻结引用索引、路径别名及传输目标绑定仍缺证据，缓存状态继续为 UNKNOWN。
+
+重新打开退役诊断时，按项目和算法读取未完成操作或最近一条已保存的终态回执。刷新继续查询当前显示的操作 ID。隔离清理进度按已持久化决定显示已删除、已保留、等待删除读回及待处理数量。
+
+隔离发送适配器在副作用前再次核对操作、阶段和执行租约。已验证 Worker 暂停并被接管时拒绝迟到发送。真实新畅联接收端的租约栅栏能力仍未确认。
+
+已登记对象按存储源和对象键批量核对其他版本的历史发布引用候选。预检还按当前 OSS 端点、桶和有效键识别跨存储源别名，只返回制品与历史发布候选计数。历史配置、对象代际和线上部署仍缺权威证明，正式对象引用保持 UNKNOWN。
+
+Legacy 与 Vue 共用的退役诊断已显示同址 OSS 候选、Weight 和冻结任务引用，以及下载有效授权和待核对授权。诊断继续展示服务端的 UNKNOWN 状态和正式执行禁用提示。
+
+正式预检通过线上反馈仓库的只读查询核对待复核引用，新项目预检无需初始化反馈库。待复核反馈继续阻断对应版本的退役。线上部署仍需要独立权威来源。
+
+隔离资产清理只在同一请求明确未执行时发出条件删除。首次授权落库后再核对身份和独占引用。转换文件变化或新增共享引用时保留资产，隔离任务保留待清理结果和错误码，恢复继续使用原操作。
+
+隔离清理的阻断原因随已栅栏保护的操作回执持久化。状态 API 和 Legacy/Vue 共用诊断只显示代码和说明，继续处理或完成后退出当前阻断展示。
+
+新写入的隔离清理回执保留原请求和资产身份、代际、摘要、大小及读回状态，双库在同一事务内核对回执与清单。既有已记录阶段继续可恢复。清理恢复对历史终态回执重新读回真实状态后才可进入 CLEANED/COMPLETED；阶段标签本身不构成证据，读回未知时保留未收敛并禁止重复删除。
+
+算法库回退唯一目标由服务端投影 rollback_target_version_id（相邻存活版本，缺口合法），Legacy 与 Vue 仅在该行展示回退；服务端仍独立强制相邻规则。
+
+隔离清理终态要求每项资产在决策之后存在真实读回证明（决策自身携带 observation 或后续 VERIFIED 记录），仅有阶段标签会被拒绝；CLEANED 恢复重新读回后才可 COMPLETED，持久阻断不会被旧标签掩盖。待处理模型列表支持兼容分页（旧调用保持原响应，Legacy 以服务端分页读取），视频 API 7 项合同进入独立轻量 CI Job。
+
+发布候选前置（只读核对，不部署）：SQLite Schema 5 与 PG Schema 5；旧库原地升级、结构缺失即失败、更高版本拒绝。快照支持 V1/V2/V3，恢复拒绝复活 Tombstone 与覆盖既有退役历史，恢复后内容摘要一致。权威切换对退役状态保持 RETIREMENT_STATE_PRESENT 阻断，正式 PREPARED 仍需真实 OSS/部署证据（PRODUCTION_BLOCKED）。依赖按 requirements.txt 固定（torch 2.12.1、torchvision 0.27.1、ultralytics 8.4.127），安装脚本已对齐固定版本；离线 wheel 源仍待现场核实（NOT_VERIFIED）。A800/4070 仅做脚本静态核对，无真实板端证据，保持 HARDWARE_PENDING。
+
+上线阻断清单（候选审计用）：真实 OSS 对象、跨存储源共享引用与线上部署引用无权威证据，正式 PREPARED 阻断（PRODUCTION_BLOCKED）；新畅联真实指纹、远端删除幂等与外部接口语义待生产联调（NOT_VERIFIED）；离线 wheel 源未核验（NOT_VERIFIED）；A800/4070 无板端证据（HARDWARE_PENDING）；当前候选 SHA 的 CI 受队列积压影响（CI_PENDING）；D12 保持禁用，HTTP 409 与 RETIREMENT_STATE_PRESENT 不变。
+
+隔离清单在预检、首次远端授权及恢复资产清理时拒绝重复声明的资产身份。相同本地身份不能通过切换缓存或转换分组、填写另一代际取得第二个清理决定。同一已声明 OSS 对象身份的同一代际也不能跨存储源重复处理，不同且可独立寻址的 OSS 代际仍可分别验证。
+
+隔离 Scheduler 可按已签发 PREPARED 的请求指纹登记唯一任务。执行与恢复都核对 Task 租约和退役租约。若 PREPARED 已落库、Task 尚未提交，隔离扫描在首个租约到期后按同一操作、Task ID 和载荷指纹补登，保留已删除 Task 的墓碑。SQLite 与隔离 PostgreSQL 均覆盖补登并执行的路径。退役或清理读回未知时，隔离恢复扫描在原租约到期后重新排队同一任务，再查询原操作回执。原退役扫描跳过已分配到 Task 的操作。隔离 Handler 没有注册到正式 Worker 或 HTTP。
+
+## 2026-12-02 · UAT-02 CI 收口与 UAT-05 / UAT-07
+
+- 基线 `a1131df2`，本轮代码候选 `a0de5986`。五类 CI 回归已定向修复。转换历史服务分别传递本地页和外部页，训练血缘共用无 Web 依赖的 Weight 分类，真实 PostgreSQL Job 补齐现有运行依赖，下载取消以持久 checkpoint 区分进度和完成，Legacy 母模型回归覆盖实际下拉行为。
+- UAT-02 保留历史归档。外部 Weight 缺失、内容变化或摘要不足时，版本转换记录显示相应历史或未核验状态。共享资产的 Weight 绑定独立判定。真实新畅联指纹语义继续待生产联调。
+- UAT-05/07 使用同一素材筛选合同。标注状态 all 去除该维度限制。旧显式选择和新 selection_spec 兼容校验，冲突、空范围及过期预检阻断，清洗 Worker 消费实际 SQLite/PG Owner 冻结的同一清单。Legacy 和 Vue 保留现有入口，筛选计数异步返回，查询失败与零值有独立显示。
+- 本轮验证涵盖实际 HTTP、SQLite 与真实隔离 PostgreSQL、Worker 及三项 Vue 定向浏览器用例。完整 CI 按最终远端 SHA 核验。P0-D 维持 PARTIAL，D3/D9 为 ISOLATED_IMPLEMENTED 并止于 ASSET_CLEANUP_PENDING，正式 PREPARED、HTTP 409、RETIREMENT_STATE_PRESENT 和 D12 禁用保持。UAT-03、04、06、08、EXT-01、D5–D7、D10/D11 保留。
+
+## 2026-12-02 · UAT-01 收尾与 UAT-02
+
+- 基线 `81f1042c`，本轮代码候选 `9aa8e47c`。基线 CI 为 145 项成功、1 项跳过。UAT-01 旧文件名及绝对路径必须走已登记资产的资格校验。历史未登记预置兼容限于平台既有母模型目录。Legacy 和 Vue 训练入口使用本机环境和资产可用性事实。
+- UAT-02 沿现有同步、下载需求、外部下载 Task、Worker、ModelArtifact 和 PT 资格链路运转。远端指纹失效或多 PT 无法确定训练角色时暂停版本资格。训练准备分别冻结外部 Weight 身份及摘要、归档 CAS 当前指针。缺失外部训练历史保留为未知，沿用现有 Test 隔离口径。
+- 隔离验证包含真实 SQLite、PostgreSQL 回写、回环下载、现有任务与资产归档、520 条分页和实际训练受理及 TRAINING_PREPARE 合同阶段。远端 API 用 Fake，PT 资格使用测试摘要白名单及结构校验。生产新畅联、真实 PT 加载、GPU、A800 Agent 和生产命名空间仍待各自环境验收，完整 CI 按最终远端 SHA 查询。
+- P0-D 保持 `PARTIAL`，D3/D9 为 `ISOLATED_IMPLEMENTED` 并止于 `ASSET_CLEANUP_PENDING`。正式 PREPARED 的 OSS 共享对象、冻结、缓存和部署引用证据缺口继续保留。HTTP 409、`RETIREMENT_STATE_PRESENT` 和 D12 禁用保持。UAT-03～08、EXT-01、D5–D7、D10/D11 继续保留。
+
+## 2026-12-02 · P0-D 阶段收口与 UAT-01
+
+- D3/D9 为 `ISOLATED_IMPLEMENTED`。SQLite 和真实隔离 PostgreSQL 已验证至 `ASSET_CLEANUP_PENDING`，正式安全验收仍为 `PARTIAL`。内部执行器未接正式 HTTP 或真实远端。HTTP 409、`RETIREMENT_STATE_PRESENT` 和 D12 禁用保持。
+- 正式 PREPARED 仍缺 OSS 共享对象、冻结、下载缓存、线上部署引用的完整证据。资产达到 500 条时暂按证据不完整阻断，留待完整分页或权威精确查询，与 D5–D7 一并收口。
+- 待核验发送授权后旧 Worker 暂停和接管的真实远端合同、远端已退役而本地 CAS 冲突的诊断与恢复、无 Task 且预约过期的半提交、正式退役 Worker 调度和恢复扫描，以及真实新畅联删除、级联、幂等与明确未执行语义。D5–D7、D10/D11 和 D12 保留后续。
+- UAT-01 代码候选 `9f0b1f29`。已登记母模型的本机使用取决于文件、摘要、安全资格和本机运行时。远程分发仍由现有 `MODEL_INSTALL` 受理。Legacy 和 Vue 使用相同的心跳时间格式及本机资产状态。A800 Agent 启动和 Linux 命名空间权限仍需部署环境证据。
+
+> **2026-12-02 / P0-D 双库与隔离执行**：基线 `d53c5f1c`，代码候选 `596fde48`。四个已知 CI 失败用例、本轮定向 PostgreSQL 合同和多 Weight 恢复通过本地验证。SQLite 和真实隔离 PostgreSQL 经可信 Fake 回执推进至 `ASSET_CLEANUP_PENDING`，通过租约接管、迟到拒绝及本地权威切换验证。正式预检已读取目录、活动 Task、资产、发布、未完成退役、revision 和预约水位。正式对象、冻结引用、缓存和部署证据仍缺完整来源，正式 PREPARED 继续阻断。普通耐久转换支持在有效原租约内恢复已冻结且尚未落 Task 的请求。真实远端未执行语义、其他无 Task 半提交分支和 D5–D7 保持待办。HTTP 409、`RETIREMENT_STATE_PRESENT` 和 D12 禁用保持。
+
+> **2026-12-02 / P0-D 最终安全收口接续**：基线 `6f91b4ae`，代码候选 `4150d9d9`。SQLite 通过版本创建与 Weight 新增/编辑的 Fake 读回、旧预约释放、二次接管和迟到写入拒绝。真实隔离 PostgreSQL 通过恢复租约、证据绑定、释放及迟到归档拒绝的定向验证。训练、普通/旧远程转换、板端和外部 Weight 下载已接入现有预约，新预检在隔离测试中能识别尚未落 Task 的预约和已落 Task 的活动引用。跨 Store 正式预检来源、只能证明未执行的远端语义、无 Task 半提交的收敛及部分归档入口仍待核验。D3/D9 未启用，D12 继续禁用。
+
+> **2026-12-02 / P0-D G0-R2 与 R-FINAL 接续**：基线 `37ce745d`，代码候选 `34a868b2`。原 9 个 CI 失败用例已补权威夹具，另修复中间 SHA 上两个共享夹具重复建目录事实的回归。发布、资产与数值验证新增权威发送授权、回执和接管租约。PREPARED 同事务校验预约水位。待接续独立 Weight/远端 UNKNOWN 恢复、危险阶段证据校验和剩余任务受理；D3/D9 尚未启动。HTTP 409 与正式 Cutover 阻断保持。见 [专项证据](P0D_VERSION_RETIREMENT_DESIGN_20261202.md#20-g0-r2-与-r-final-接续2026-12-02)。
+
+> **2026-12-02 / P0-D 独立审计接续**：基线 `4451da65`。G0 `d9d5078f` 两个 Control Plane Job 各 505 项通过。交付、资产、已签发 PREPARED、证据和历史同步代码基线 `a021c46b`，并有 SQLite、API、真实隔离 PostgreSQL 的定向证据。剩余重点是独立 Weight/主动核对、跨存储引用和危险阶段证据、训练和转换受理。D3/D9 暂未达到启动门槛。详见 [P0-D 独立审计整改](P0D_VERSION_RETIREMENT_DESIGN_20261202.md#19-独立审计整改接续2026-12-02)。
+
+> **2026-12-02 / P0-D Codex 接续**：从 `07187ea5` 增量修复权威 Provider、PREPARED revision 和有效期、目录防复活以及 Gate/Lease。代码验证基线为 `8a1f5efc`，SQLite 和真实隔离 PostgreSQL 已有定向证据。R1–R6 仍待最终验收，D3/D9 继续等安全门槛。下一批优先收拢全程发布/资产预约与可验证证据，再封闭旧 PREPARED 入口。HTTP 409、D12 禁用和 Cutover 阻断保持。入口及缺口见 [P0-D 专项接续](P0D_VERSION_RETIREMENT_DESIGN_20261202.md#18-codex-接续验证2026-12-02)。
+
+
+> **2026-12-02 / 第四轮最小补缺**：旧版 `job.json` 归档入口补齐 CAS 三态 fail-closed（缺失/非法拒绝、
+> 显式空串走 NULL CAS、幂等短路保留，且在建目录/复制前判断）；publish 工作流补 `pyyaml` 并把三个
+> 新增测试纳入触发与执行清单；转换历史 `search()` 重置导入分页，520 条 SQL 测试改为全页遍历。
+> **P0-D 未启动、HTTP 409 保持**；CI 待按准确 SHA 核验。
+
+> **2026-12-02 / P0-B/P0-C 第三轮精确整改（本批）**：B1 CAS 身份统一到**持久化** `current_version_id`
+> （创建 reference 与归档前检查都不再用 `resolve_current_version_id()` 推断；旧版 fixed-version 归档
+> 改用 `reference_version_id`）；修复 `test_scenario_model_eligibility` 夹具（补 `reference_version_id`）；
+> B3 恢复草稿后按 `authoritative/blocked/mother` 三态**无条件**重置基座，新增 NO_HISTORY Playwright 用例；
+> C4 本地与导入**独立分页**（`import_page/import_page_size`）+ `imported` 状态选项 + 520 条真实 SQLite
+> SQL 验证；B4 文档 `versionNo=string`；D0 修正 `revision()` 为 Store 级、明确 D1–D12 前需设计算法级
+> fence。**P0-D 未启动、HTTP 409 保持**；CI 待按准确 SHA 核验。
+
+> **2026-12-02 / P0-B/P0-C 验收补缺（本批）**：B1 归档 CAS 改为**只比较指针**（三态：有值/空/缺失），
+> 缺失 `reference_version_id` 的历史任务 fail-closed（不再用 `base_version_id` 猜测），SQLite 与
+> PostgreSQL 同合同；`native-training` Playwright 夹具补 `base-resolution`（NO_HISTORY）并断言页面消费；
+> 训练页恢复旧草稿后重新断言权威基座；转换历史外部导入改为 **SQL 分页 + 权威 total + 错误/完整性四态**；
+> 核实 versionNo 合同（可选字段，歧义 fail-closed，不发明规则）；D0 补并发 fence/epoch 设计。
+> P0-B 矩阵 15/15（本地）、P0-C 14/14；**P0-D 仍未开始，HTTP 409 保持**；CI 待按准确 SHA 核验；
+> 真实新畅联/OSS/GPU/生产 NOT_VERIFIED。
+
+> **2026-12-01 / P0-A 第六轮收口**：修复 Remote Conversion Runtime 的 imported-PT fixture（补真实
+> SHA/size）；新增 `verify_checkpoint_bytes()` 并让训练与转换共用同一字节安全合同；归档 lane 也按
+> 内容身份失败次数排序，budget=1 时按持久化 `lane_turn` 在下载/归档间交替；Handler 恢复证据对
+> 新格式要求 request 摘要与 demand revision 严格相等，仅无这两个字段的旧结果走 legacy 兼容。
+> 定向 213 passed。CI 待核验；真实环境未验证；P0-B/C/D 未启动。
+
+> **2026-12-01 / G0-G2 收口（本批）**：纠正 `746253a4` 误提交的三份受保护文档（`git rm
+> --cached` + `.gitignore` 精确规则，历史保留不重写）；修复 G1 的过时测试注入（
+> `open_annotation_repository`）；G2-1 同步保留全部本地资产证据并在内容变化时失效旧资格、
+> G2-2 训练准入按 SHA/size 绑定已验证 PT、G2-4 复用/补登记/重试统一远端身份 CAS。
+> **未完成**：G2-3 下载公平性排序、G2-5 回执水位恢复。代码 `bf2a141f`。真实新畅联/OSS/GPU/
+> 生产未验证，P0-B/C/D 未启动。详见 [专项 §8](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)。
+
+> **2026-12-01 / P0-A 整改 R01–R07（本批，代码 `1d1b6ed3`）**：外部 PT 改为安全优先
+> （可信官方字节或 OS 沙箱，沙箱结果直接提供类别，不再普通加载），训练与转换准入要求
+> `pretrained_ready`；批次推进与失败重试额度分离（1,200 权重 60 轮不耗尽）；完成判定
+> 绑定 Artifact 全身份与文件 mtime/size 指纹；缺登记可补登记且 OSS 成功后收敛
+> `pretrained_ready`；新增「已发布本地模型零下载复用」；demand 带 revision 并可从同步回执
+> 补建，`recover()` 拒绝伪造/窜改结果；下载期间远端身份变化不再被旧快照覆盖。定向测试
+> 173 + 43 passed。文档已按整改修正；真实新畅联/OSS/GPU/生产未验证，P0-B/C/D 未启动。
+> 详见 [P0-A 专项 §7](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)。
+> **2026-12-01 / P0-A 新畅联权重下载与资产闭环（本批，CI_PENDING）**：修复下载任务
+> 永不成功（Handler 返回 dict，Scheduler 解包 `(status, result_ref)`；且无 `recover()`），
+> 改为正式元组契约 + 真实 `result.json` + 身份校验恢复；下载/校验/Artifact/OSS/PT 资格
+> 五个事实分离，OSS 失败只重试归档（复用 `ModelArtifactService.retry`）；本地缓存改为
+> `(连接范围, weight_id, 内容摘要)` 内容寻址，远端 SHA 变化不再覆盖或删除旧文件，旧单路径
+> 缓存仅在内容一致时复用；按现有正式 target 分类（pt→original、onnx→onnx、rknn→rockchip
+> 且缺芯片不猜、bmodel→sophon、om→ascend，`.engine`/未知角色只留元数据）；同步提交回执后
+> 先落下载需求再入队，与手动接口、Worker 心跳补偿共用唯一创建 Owner（跨进程锁 + 活动任务
+> 判重 + 退避/6 次上限）；同版本并发写走既有 `model_delivery_version_fence`。外部 PT 仅在
+> 远端摘要、子进程检查、OSS 归档、既有 mother-model 可信/沙箱验证全部通过后
+> `pretrained_ready=true`。P0-B/C/D 未启动，外部版本回退 409 保留。定向测试 319 passed /
+> 1 skipped；真实新畅联、OSS、GPU、生产未验证。详见
+> [P0-A 专项](EXTERNAL_ALGORITHM_P0A_WEIGHT_ASSET_20261201.md)。
+>
+> **2026-11-30 / 最终交付第 1 轮（本批）**：修复最新 9 项 CI 的共同根因：
+> RKNN 传输合同（rk3566/rk3568/rk3576/rk3588，rk3588s→rk3588，未知芯片与
+> fp32/动态/batch 仍拒绝）、训练默认断言 250/800/12/yolo11n、OSS SDK 依赖与
+> 权威 `open_default_storage_source_repository`（外部权重、模型资产、素材批处理、
+> 远程生命周期/训练、场景准备、转换任务统一走 Provider 选择）、发布芯片身份
+> 规范化（含 RK3578 历史编码、BM1684、RK3588S 不合并）。迁移中心改为运维
+> allowlist（`MC_MIGRATION_CENTER_OPERATORS`）、全项目枚举（不再受 500 扫描上限）、
+> 失败项目事务回滚、CLI 与 Worker 共享迁移锁。转换创建页先选目标格式（ONNX /
+> Paddle / TensorRT 不依赖厂商字典；RKNN/BModel/OM 再选厂商芯片）。升级工具
+> 从候选 SHA 的 detached worktree 运行迁移，新增 `--build-frontend` 重建 Vue 并
+> 校验离线回执。**未完成**：U3 仍无 PG 写入 Owner / cutover（`u3_shadow` 只有
+> 导入对账、Picker 只有只读 Provider、`u3_deployment_preflight` 的
+> `read_switch_enabled=False`）；U1/U2 cutover 机制已存在但未接入升级编排。
+> 定向验证：transport 63、scheduler 8、external platform 129、publish 208、
+> storage 13、model artifacts 98、migration/upgrade 29；前端类型检查与构建通过。
+> CI：`916708b8` 已推送待观察。硬件/生产仍未验证。
+>
+> **2026-11-30 / 接续第 1–3 轮（本批）**：A800 升级流程新增
+> `--run-history-migration`：在已验证备份与停服空闲探测之后、ff-only 切换之前
+> 调用迁移中心导入 U1/U2/U3，DSN 缺失/非法、导入器不可用或有失败项目即拒绝升级且
+> 旧代码继续运行，报告落在备份目录。训练报告新增“训练计时”面板，区分自然经过、
+> 有效训练（含完整性）、最近一次执行与计时核验状态，缺证据显示未记录。A800 就绪
+> 报告新增有序替换步骤（预检→排空→备份→迁移→切换→回滚）与逐步阻断原因。迁移
+> 中心支持从上次检查点继续（只保留已完成项目、失败项重试、成功时清除旧失败），
+> 取消或失败后页面提供“继续迁移”。定向验证：升级 54、报告/计时 27、reader-view
+> 20、A800 9、迁移 17 项通过；前端类型检查与完整构建通过。CI：`3501ac01` 待观察，
+> 之前 SHA 均 queued。硬件 HARDWARE_PENDING。
+>
+> **2026-11-30 / 第 4–5 轮补充**：新畅联历史游标绑定连接/租户指纹（base_url +
+> access_key 的 SHA-256，不存凭据），换租户即从第一个产品重跑；跨租户用例与 129 项
+> 外部平台测试通过。链路核验：算法、标注、素材、训练控制、转换任务/数值验证、
+> 外部权重、新畅联权重详情、交付质量共 348 项 API 测试通过（2 skip）。确认检测级
+> PT/ONNX 对比已在正式产品内（numeric-validations → Worker → 页面），不是仅 CLI。
+> 主菜单全部指向原生 Vue 路由，无“原系统”主入口。正式 PG 权威切换、真实 A800
+> 升级、芯片实机验证均需用户授权/真实环境，保持 PRODUCTION_NOT_VERIFIED 与
+> HARDWARE_PENDING；CI 仍 queued。
+>
+> **2026-11-30 / 国产芯片、下载、同步、迁移、对接与 PT 收口（本批）**：
+> 瑞芯微统一到 `rknn_runtime.py` 的单一平台表（rk3568/rk3576/rk3588，RK3566 与
+> RK3588S 为别名），字典能力解析、后端准入、Agent prepare/confirm、板端识别、
+> RKNNLite 执行器与发布芯片映射全部改用该表；真实支持仍由节点 RKNN-Toolkit2 的
+> `rknn.config(target_platform=...)` 决定。权重下载改为对象身份绑定：持久化
+> checkpoint（URL 哈希、ETag、总量）、If-Range、Content-Range 起点/总量校验、
+> 200 时从头重下、损坏部分丢弃、单权重互斥锁、原子提交。新畅联历史同步增加按
+> provider+project 的持久游标，跨调用续跑且只在整轮完成后清除；单版本权重不拆分。
+> 迁移中心增加项目范围校验、并发互斥（MIGRATION_ALREADY_RUNNING）、原子检查点、
+> 检查点归属校验，失败项目使任务如实 FAILED。平台对接芯片绑定改为本地芯片→算力
+> 环境选择器（JSON 仅作高级诊断）。历史 PT 检查在临时目录 + 净化环境（-E -B）执行。
+> 定向验证：rknn/catalog 42、Agent 转换 27、部署/便携合同 47、下载 8、外部平台
+> 128、迁移/A800 20、PT 检查 3 项通过；`vue-tsc --noEmit` 与完整前端构建通过。
+> 硬件 HARDWARE_PENDING；A800 未部署。
+>
+> **2026-11-28 / D/E 继续（本批）**：真实 TRAINING_PREPARE 引用夹具通过；新增冻结
+> 正样本引用 + ≤2000 补充正样本的服务端 union 能力并在 Vue 合并请求传
+> `positive_extra_ids`；训练耗时增加未来开始时间保护。D2 前端来源补数仍未接入，
+> E2/F 未完成。
+>
+> **2026-11-28 / D/E 定向推进（本批）**：复跑 training selection-reference 8 项通过；
+> 现有前端 ref/merge/verify 与后端 TRAINING_PREPARE 读取链保留，未发现需改的引用
+> 丢失。训练任务耗时增加未来开始时间保护，不显示负数。D2/E2/F1/F2/F3 未完成。
+>
+> **2026-11-28 / R + 删除恢复收尾（本批）**：1001 张删除用例恢复通过；FILTERED 范围
+> 规范化、全活动范围清空授权、完整摘要/数量恢复校验、损坏记录阻断及终态全选清理。
+> D1/D2 仅核对现有 selection-reference，E1/E2/F1/F2/F3 未实现。
+>
+> **2026-11-28 / R 收尾（本批）**：1001 张删除测试改用合法清空项目授权；FILTERED
+> 过滤条件按空数组/空值/顺序规范化；任何覆盖全部活动素材的 FILTERED 范围强制清空
+> 授权；恢复记录校验 filtered 摘要及正整数；loadSource merge 后补 epoch。D/E/F 未完成。
+>
+> **2026-11-28 / A2/B2/C2 闭环（本批）**：FILTERED 删除恢复识别 single/selected/
+> filtered，校验筛选/排除/数量/摘要并拒绝未授权全项目清空；AI 批量正式入库所有终态
+> 立即失效冻结范围；训练创建把 algorithm/benchmark/source/ready 纳入同一 epoch。
+> 已用隔离 API 证明 FILTERED 任务实际执行且排除素材保留。D/E/F 未完成。
+>
+> **2026-11-28 / A/B/C 产品功能包（本批）**：素材库新增服务端 FILTERED 全选删除与
+> 手工排除，预检冻结真实 ID 摘要；AI 审核正式入库后冻结选择失效；训练创建增加
+> 请求 epoch，旧算法/选项/设备响应不能覆盖新选择。A 定向 API 1 项、素材 Playwright
+> 1 项、前端构建通过。大规模 20k 全选删除的实际任务执行、AI 审核深层批量、训练任务
+> 详情仍待验证。
+>
+> **2026-11-28 / 素材库统计收口（本批）**：删除成功后只移除当前可见行，total/has_next
+> 保持服务端值并标记“统计待刷新”，不再用跨筛选删除集合伪造总数。既有
+> `MaterialBatchGovernance`/`MaterialDatasets` 的 SELECTED/FILTERED 服务端选择未被重写；
+> AI 审核、训练创建/任务、M1/M2/M4、完整 L1/L2 仍未完成。
+>
+> **2026-11-28 / L1 按场景分段 + 素材上下文 + 并发隔离（本批）**：P4_PROFILE 现在
+> 按 base_label/combo_source/deep_page/deferred 独立记录 evaluate/history；素材列表
+> 绑定查询上下文，筛选/页码变化失效旧页，删除后先移除已确认 ID；BusinessReadProvider
+> 对默认 usage 使用请求级实例，同一 Provider 并发不再互相拒绝，Task 固定读事务保留。
+> P2 26 项通过；AI 审核、训练创建/任务、M1/M2/M4、L2 未完成。
+>
+> **2026-11-28 / 产品修复 + L1 分段诊断（本批）**：素材库刷新失败不再清空已有页面，
+> 保留上次结果并显示刷新态；训练报告切换任务时重置 history/evaluation/class 偏移；
+> Service Nodes 测试等待 fixtureReady；新增 `P4_PROFILE=1` 分段计时，小规模实测
+> evaluate 为主要成本、history 占约 20–26%。L 完整 SQL/GT/回执/READY 分段、M 非空角色/
+> 三方差分、O AI 审核、P 训练创建/任务仍未完成。
+>
+> **2026-11-28 / 批次 I–N（本批）**：修复 exact count 外层提前退出；sync runner 绑定真实
+> `data_dir/projects/<id>`、批次总上限、共享时间预算、stop event 及项目隔离；Change Log
+> 治理补 HWM 缺失/固定读事务/物理库去重；部署预检改为 SQLite `query_only` + PG 只读事务并
+> 检查完整 U3/owner 表；Service Nodes Playwright 在 setPage 前等待既有 `fixtureReady`，
+> 失败用例定向通过。L 分段性能诊断、M 非空角色/三方差分、O/P 产品功能仍未完成。
+>
+> **2026-11-28 / 批次 A/B/E/F/H 连续交付（本批）**：转换支持 trusted codes-only
+> 类别合同及字符串 class_id 规范化；count-only 在无稳定 created_at 时回退完整计数。
+> 新增 `u3_sync_runner.py`（默认 disabled、项目/批次/时间边界、有限重试、永久冲突
+> 停止）、`u3_change_log_governance.py`（只读容量清单 + safe_to_delete=false 的 dry-run）
+> 及 `u3_deployment_preflight.py`（PG/SQLite/盘容量只读预检，回退准备）。
+> C 分段诊断、D 非空角色/正式冻结三方差分、G 额外模块化尚未完成；P4 200k 复测仍
+> CI_PENDING。硬件 HARDWARE_PENDING。
+>
+> **2026-11-28 / 转换最后收口 + P4-B 第二轮（本批）**：转换侧补齐 mapping/schema 摘要
+> 真实重算、schema 按 class_id 规范化、验证请求使用 label_binding/output_contract，
+> 非 verified 绑定、不可比布局失败关闭。P4-B 基于第二次 200k artifact（exact 约
+> 4–6s、deferred 50/99ms、增量 35.24s）：exact 页面填满后改为 count-only 游标续算，
+> 跳过仅页面对象需要的 PG GT 水合物化；GT/回执/history/Task/角色与精确总数不变。
+> 真实 PG 定向 24 项通过；20 万级集中复测待 CI。硬件 HARDWARE_PENDING。
+>
+> **2026-11-28 / 转换合同执行链 + P4-B 首批优化（本批）**：A 批次把
+> preprocessing_contract/output_contract 接入真实 Worker manifest，verified label_binding
+> 校验 class_ids/source SHA/算法/版本，未验证历史 label_codes 在 manifest 边界丢弃，
+> 新合同仅在存在时进入验证身份摘要。B 批次基于真实 200k artifact：exact 约 6–7s、
+> deferred 约 69/116ms；候选 payload 复用避免 exact 每批重复水合，GT/回执/history/
+> Task 判定不变。P2 24 项通过；优化后 200k 复测待 `[p4-scale]` CI。硬件
+> HARDWARE_PENDING，未改 U3 同步/性能核心。
+>
+> **2026-11-28 / 模型转换 Q1–Q3 质量整改（本批）**：Q1 将源模型冻结类别
+> `label_binding` 从仅 Sophon 扩展到所有可取得类别信息的转换目标，并冻结
+> class_id/order/code/schema/source SHA；manifest 保留 label/preprocessing/output 合同。
+> Q2 将 preprocessing_contract/output_contract 纳入转换证据，继续复用 canonical RGB
+> LetterBox、compare_tensors、compare_yolo_detections；非 canonical/不支持布局仍不可比。
+> Q3 在 `assert_delivery_quality_eligibility` 中新增 label_identity_status 与
+> label_contract_required：新转换冻结类别合同时 unknown/mismatch/conflict 一律拒绝
+> （`LABEL_IDENTITY_UNVERIFIED`），历史无类别合同保持 unknown、不伪补证。
+> 定向测试：conversion matrix 5 passed + numeric consistency 48 passed。硬件仍
+> HARDWARE_PENDING；未操作板卡、生产或 U3/P4 代码。VERSION 42.24.592。
+>
+> **2026-11-28 / U3-P4-A 测量能力（本批）**：新增
+> `tests/performance/test_u3_p4_scale.py`，复用既有 200k 确定性夹具并补充负池、确认回执、
+> Test 预留、退役证据；对 SQLite/PG BusinessReadProvider、正式 `/page` 基线、cursor、
+> exact/deferred、深分页、history/role 及增量/完整导入做同源比较。新增
+> `.github/workflows/u3-p4-scale.yml`（仅 workflow_dispatch，默认 200k/40k/15 样本）。
+> 本地 1,200/300 小规模烟测通过：9 场景一致、正式基线与 SQLite 一致、增量 reconcile same。
+> **200k 真实数据尚未测量**，P4-A 不能宣称验收；P4-B/C 未开始，P5 为 NOT_VERIFIED。
+> VERSION 42.24.592。
+>
+> **2026-11-28 / U3-P3-B3/B4 增量闭环与审计收口（本批）**：
+> B3 在 `export_project_snapshot` 同一 SQLite 读事务内加入各流 high-water mark、
+> `change_log_present` 与 `baseline_id`；全量导入在同一 PG 事务写入
+> `u3_projection_baseline`、游标（HWM）与 READY；无日志老项目以 HWM 0 建立可信基线。
+> B2 消费要求 baseline，Owner HWM 与事件读取同事务，日志尾部缺失/游标超前失败关闭；
+> 增量、全量导入、发布、重建共享 `u3_import:{project_id}` advisory lock，游标不回退，
+> applied 凭据 insert-only。`publish_ready` 在生命周期围栏内重新导出并 reconcile
+> 投影/证据/确认回执，同一 PG 事务发布新 READY 身份。B4 提供 `synchronize_project`、
+> `rebuild_project`（全量导入 STALE → 增量衔接 → READY）及 `diagnose_project`。
+> 审计收口：证据 row_key 复用 P0 真实主键哈希；事件 schema_version 2 增加信封
+> `event_digest`（v1 兼容只读）；B2 校验实体/证据身份，拒绝未知事件类型；证据表首次
+> 出现补 table_state。真实 PostgreSQL 定向 **12 passed / 0 skipped**；P0 回归
+> **40 passed**。未启动 Worker/队列/自动重建/生产读取，VERSION 42.24.592。
+>
+> **2026-11-28 / U3-P3-B1 事务内变更日志（a8421f41）**：新增 `u3_owner_change_log.py`，
+> `materials.sqlite3` 内 `materials`/`negative_pool` 两流、`annotations.sqlite3` 内
+> `annotations` 流各自单调 sequence；业务写、完整投影事件、摘要与 sequence 同事务提交，
+> 删除/退役/关系移除写 tombstone，旧库幂等补建且不改 P0 证据结构。覆盖 Material
+> upsert/patch/批量 transform/删除/退役/存储对账/证据、NegativePool members/category/
+> restore、Annotation upsert/确认回执/删除恢复/证据。定向 **5 passed**，历史 schema5
+> 兼容 **3 passed**。未改 VERSION、未启 Worker/生产读取。
+>
+> **2026-11-28 / U3-P3-B2 PostgreSQL 增量消费核心（本批）**：新增
+> `u3_incremental_sync.py`，按流有界读取、校验摘要/项目/schema/连续性，在一个 PG 事务内
+> 应用业务/关联/证据/确认回执，写 `u3_applied_owner_event` 并推进
+> `u3_projection_cursor`；READY 同事务置 STALE；重复消费幂等、摘要冲突/缺口/应用后失败
+> 均失败关闭且不改 Owner。真实 PostgreSQL 定向 **5 passed / 0 skipped**。B3 基线衔接/
+> READY 发布与 B4 恢复重建仍未实现；未启用生产 Picker 读取，VERSION 保持 42.24.592。
+>
+> **2026-11-28 / U3-P3-B0 借用原子性（9a9d85a8）**：`TrainingMaterialUsage` 增加 borrow 锁，
+> `_borrow_tasks/_release_tasks` 在锁内检查与赋值；PG 上下文仅在成功进入后退出。定向
+> **24 passed / 0 skipped**。**P3-B1–B4（Change Log、增量消费、基线衔接、恢复）本轮未实现**，
+> 未写任何同步代码；P3-A 设计保持已验收。未改 VERSION、未启 P3-B Worker。
+
+> **2026-11-28 / U3-P2 会话生命周期修补（f792fa75）**：Task 连接借用改为独占 token（重叠会话
+> 显式拒绝、正常/异常释放）；PG 快照身份取自 `inner.snapshot`；最终复核在同一新事务内读取
+> revision+活跃 Task 摘要；`read_session` 拒绝 `verify_owner=False`。定向 **23 passed / 0 skipped**；
+> P3-A 设计已验收不变。未切换生产、未改 VERSION、未启动 P3-B/P4/P5。
+
+> **2026-11-28 / U3-P2 固定读取事务收口（fbf44541）**：`read_session` 在中央 Task 库持有
+> 单个只读事务，所有批次复用（`TrainingMaterialUsage` 仅新增借用连接），初始 revision/活跃 Task
+> 摘要同事务获取；批次结束关闭事务并用新连接复核当前版本后才发布；snapshot 身份取自会话捕获
+> 的 picker 上下文；正式候选流与冻结比较禁止 `verify_owner=False`。定向 **22 passed / 0 skipped**；
+> P3-A 设计已验收不变。未切换生产、未改 VERSION、未启动 P3-B/P4/P5。
+
+> **2026-11-28 / U3-P2 第三轮收口（952d559e）**：历史一致性改为 usage revision + 活跃 Task
+> 身份摘要（`(task_id,status)` 有界查询），不再用按状态计数、不累积候选事实、不逐素材查 Task；
+> `iter_candidates` 消费业务 cursor；浏览模式保留权威回执角色；`verify_owner=False` 仅诊断；
+> SQLite 回执同事务结构认证；`compare_candidate_sets` 证明两端共享 owner 版本/usage/Task 证据。
+> 定向 **19 passed / 0 skipped**（P2），P1 41 项未改未重跑。P3-A 文档补齐不可变事件与 READY
+> 原子发布边界。未切换生产、未改 VERSION、未启动 P3-B/P4/P5。
+> 合同见 [P2 业务读取](U3_PICKER_P2_BUSINESS_READ_CONTRACT.md)。
+
+> **2026-11-28 / U3-P2 审计整改（667635b0）**：保留 P2 架构，仅做定向修复：
+> ① 显式 `BusinessReadProvider.read_session()` 统一候选流/GT/回执/快照，deferred 提前退出仍执行
+> 最终校验；② 新增 Task 状态证据摘要与逐 Task 前后比较，usage revision 不再是唯一依据；
+> ③ Task Owner 恢复为中央 `<DATA_DIR>/task_runtime/tasks.sqlite3`，禁止项目级第二任务库；
+> ④ 正式选择恢复原历史/Test 排除，浏览模式才展示 used/test_reserved，`include_history` 语义不变；
+> ⑤ 移除 partial-scope 无回执升正样本，回执校验外层字段+重算身份+当前 GT/素材，真实回执链路用
+> 原 `confirm_task_negatives` 隔离验证；⑥ 移除普通扫描 50k 上限，cursor+exact 显式拒绝，冻结等价
+> 对照原 `training_selection_reference` 的 ID/数量/摘要/手工排除。
+> 定向：真实 PostgreSQL 16 + SQLite **55 passed / 0 skipped**（P1 41 + P2 14）；CI 三阶段门禁不变。
+> 未切换生产、未改 VERSION 42.24.592、未启动 P3-B/P4/P5。
+> 合同见 [P2 业务读取](U3_PICKER_P2_BUSINESS_READ_CONTRACT.md)、
+> [P3-A 准备](U3_PICKER_P3_INCREMENTAL_SYNC_PREPARATION.md)。
+
+> **2026-11-28 / U3-P2 业务读取合同 + P3-A 前置准备（8650e203）**：新增
+> `platform_core/training_material_business_read.py`，在 P1 Read Provider 之上组合 SQLite 权威
+> 训练历史（`TrainingMaterialUsage.query_filter`）、样本角色（`training_material_role`）、
+> 训练用途（`usage_role`/`eval_only`/`test_reserved`）与任务级确认回执，形成可执行的业务读取
+> 合同：候选流有界、最终分页/计数在全部业务条件之后、exact 全流累计不重复 COUNT、
+> deferred `total=None`、cursor 绑定查询指纹+P1 快照+usage revision。
+> P2-0 收口：`PickerReadSession.candidates` 消费 cursor 并拒绝 page；确认结构版本/认证/表集合
+> 与 `annotations_evidence`、`table_state.present`、顶层 revision/generation 交叉核验；
+> SQLite 回执 generation/存在/行单事务读取；CI paths 覆盖 Picker/P2 模块。
+> 定向：真实 PostgreSQL 16 + SQLite Owner **48 passed / 0 skipped**（P1 41 + P2 7）；
+> CI 拆 P0/P1/P2 三个步骤并分别设 JUnit 门槛。未切换生产、未改 VERSION 42.24.592、
+> 未新增 Schema V5、未启动 P3-B。
+> 合同见 [P2 业务读取合同](U3_PICKER_P2_BUSINESS_READ_CONTRACT.md) 与
+> [P3-A 增量同步准备](U3_PICKER_P3_INCREMENTAL_SYNC_PREPARATION.md)。
+
+> **2026-11-28 / U3-P1 收口：项目身份、Owner 等价失败关闭、候选流与会话（1877c768）**：：项目身份、Owner 等价失败关闭、候选流与会话（1877c768）**：
+> 只修 P1 合同问题，不重写 Provider、不动 P0/DDL/VERSION。
+> ① **项目身份**：`SQLitePickerReadProvider(project_path, project_id=...)` 显式绑定并在所有
+> 公开方法核验；`sqlite_owner_revision_source(project_path, project_id)` 绑定项目且返回的
+> `OwnerRevisionVector` 携带 `project_id`，Provider 再核对；跨项目一律 `PICKER_PROJECT_MISMATCH`
+> （相同 revision / 相同素材 ID 不再可能互相证明）。② **Owner 等价失败关闭**：每个 SQLite DB
+> 一个只读事务读取 revision/generation/structure/presence；缺失、负数、布尔、非整数一律
+> `PICKER_OWNER_UNVERIFIABLE`；PG 快照缺流/空向量/结构未认证/顶层列与向量不一致一律
+> `PICKER_SNAPSHOT_STALE`；确认表从未创建时的 generation=0 兼容仅在“表确实 absent”时应用。
+> ③ **候选流**：默认 batch 可用（内部页 ≤120）、不重复 COUNT、支持绑定快照 cursor 续读、
+> 拒绝 page 模式；④ **JSONB 生命周期**与 SQLite `json_extract` 的 NULL 语义对齐；
+> 日期仅声明 ISO-8601；⑤ **回执公共 DTO**：absent/present_empty/present 三态、`owner_equivalent`、
+> 必须显式 `image_ids`；⑥ **read_session**：ONE RR READ ONLY 事务组合 page/count/annotations/
+> 池/回执，关闭时 Owner 后置复核。
+> 定向：真实 PostgreSQL **39 passed / 0 skipped**；CI 拆 P0（≥50）/P1（≥20）两个步骤分别
+> 证明执行；P1 依赖补 `Pillow`/`starlette`/`psutil`。未改 VERSION 42.24.592、未启 P2。
+> 合同见 [U3 Picker P1 Read Provider](U3_PICKER_P1_READ_PROVIDER_20261127.md)。
+
+> **2026-11-27 / U3-P1 Picker PostgreSQL 只读读取层（38204b17）**：新增
+> `platform_core/training_material_picker_read.py`（Provider 合同 + `SQLitePickerReadProvider`
+> 基准 + `PostgresPickerReadProvider` 独立 SQL），`training_material_picker_api.py` 与
+> `u3_shadow.py` **零改动**，现有 Picker 路由/前端/训练链路未切换。
+> P1 已支持：项目隔离、processed 状态、文件名 ASCII 大小写搜索、存储源、创建时间、标签
+> ANY/ALL、正式 GT/确认空、显式 ID、负样本池成员/分类/算法、`(created_at,id)` 稳定排序、
+> 页码与 keyset cursor、exact/deferred 计数、有界批量读取、池关系、任务级回执权威性。
+> 一致性：页面/COUNT/GT 在同一 `REPEATABLE READ, READ ONLY` 事务；READY 之外还要求 Owner
+> revision/generation/structure 与当前 SQLite 一致（只读 meta，不导出数据），否则
+> `PICKER_SNAPSHOT_STALE` / `PICKER_OWNER_UNVERIFIABLE`；不支持的条件显式报错，legacy GT
+> 内容不可证明时返回 `unproven_legacy_ids`，不伪造 GT。
+> 定向用例：真实 PostgreSQL 16 **23 passed / 0 skipped**（P0 57 项未重跑）；CI 的
+> `Storage Cache Governance` U3 步骤已纳入该文件，JUnit 门禁改为跨 suite 汇总（<70 视为缺测）。
+> 未新增 Schema V5、未改 VERSION 42.24.592、未启用生产读取、未启动 P2。
+> 合同见 [U3 Picker P1 Read Provider](U3_PICKER_P1_READ_PROVIDER_20261127.md)。
+
+> **2026-11-27 / U3 P0 负样本池证据版本收口（e0de1c83）**：只修两个问题，不重写 U3、
+> 不新增 V5、不改历史 DDL/checksum、VERSION 仍 42.24.592。
+> ① `negative_pool_operations` 纳入 materials evidence generation 触发器覆盖：两次合法
+> `NegativePool.members()` 回执操作会产生不同回执但结构不变，generation 必须前进，否则会被
+> “同结构、同 generation、不同摘要”误判为 `U3_SNAPSHOT_REVISION_DIVERGED`；懒建表在
+> `negative_pool._mutate` 同一事务安装触发器，已有库由快速探针“现有证据表是否都已有 insert
+> 触发器”强制进入 `_initialize` 补装；`negative_pool_meta.revision` 语义不变。
+> ② 导出结束复核补齐 **materials** structure generation（此前只比较 annotations 的版本）。
+> 定向用例：真实 PostgreSQL **57 passed / 0 skipped**（schema 17 + material/GT 40），
+> 另有 negative_pool/schema5 定向 40、w10 定向 22 passed。P1 Provider 未启动。
+> 合同见 [U3 Picker P0 Schema V4](U3_PICKER_P0_SCHEMA_V4_20261127.md)。
+
+> **2026-11-27 / U3 P0 结构生命周期整改（d72153a5）**：只修独立审计发现的“结构变化后旧快照
+> 回放”漏洞，不新增 Schema V5、不改历史 DDL/checksum、VERSION 仍 42.24.592。
+> Owner 侧新增持久化结构版本（`annotation_meta`/`material_meta` 的 `evidence_structure` +
+> `evidence_structure_generation`）：首次观察为基线 0，之后表创建/删除/重建都 +1；
+> 触发器安装入口与懒建表同步认证，另提供显式 `reconcile_evidence_structure()`；绕过 Owner 的
+> 原始 DDL 未认证时**导出失败关闭**（`U3_OWNER_STRUCTURE_UNVERIFIED`）。
+> 快照 `evidence_streams` 增加 `structure_generation`/`structure_certified` 并进入
+> `snapshot_id`/`revision_vector`；导入侧结构版本更低拒绝（`U3_SNAPSHOT_STRUCTURE_REGRESSION`），
+> 同版本不同表集合或无法证明时拒绝（`U3_SNAPSHOT_STRUCTURE_UNVERIFIED`），之后才比较行
+> generation 与摘要。确认投影与证据行同进退（缺表两者都保留，空表清空）。V4 结构核验补上
+> `u3_shadow_import` 主键与 CHECK 允许值集合严格相等。
+> 定向用例：真实 PostgreSQL **55 passed / 0 skipped**（schema 17 + material/GT 38），
+> 另有受影响单元/API 定向 **186 passed**。P1 Provider 未启动；远端未推送（按要求）。
+> 合同见 [U3 Picker P0 Schema V4](U3_PICKER_P0_SCHEMA_V4_20261127.md)。
+
+> **2026-11-27 / U3 Picker P0 审计整改（293543be）**：按独立审计只修三项，不新增 Schema V5。
+> ① **Owner 侧单调 generation**：`annotations.sqlite3` 新增 `task_negative_confirmation_generation`
+> 与 `evidence_generation`，`materials.sqlite3` 新增 `evidence_generation`，由同事务 SQLite
+> Trigger 覆盖 INSERT/UPDATE/DELETE，旧库打开时原地补装（不升 user_version）；
+> `confirm_task_negatives()` 与导出共用 `material_annotation_lifecycle_fence`（锁序统一为
+> 生命周期锁 → SQLite），导出读取并复核 generation。快照 `evidence_streams`（generation +
+> 重算摘要 + 表结构）进入 `snapshot_id`/`revision_vector`；低 generation 或同 generation
+> 不同摘要一律拒绝，`negative_confirmation_revision` 仍是 COUNT 兼容语义。
+> ② **full 导入前置完整性**：普通项目也必须在任何写入前通过 contract/project/lifecycle/
+> 必需表/十张证据表/table_state/counts/digests/content_digest/三项 revision/snapshot_id
+> 校验，否则 `U3_SNAPSHOT_INCOMPLETE`（pending 保留原错误码）。
+> ③ **V4 结构核验补强**：四张 V4 表真实主键、列类型、NOT NULL、status/outcome CHECK、
+> 索引所属表与列顺序全部对 catalog 校验，篡改一律 `U3_SCHEMA_STRUCTURE_INVALID`，不自动修复。
+> 定向用例：真实 PostgreSQL **50 passed / 0 skipped**（schema 17 + material/GT 33）。
+> V1–V3 历史 DDL/checksum、VERSION 42.24.592 未改；P1 Provider 未启动。
+> 合同见 [U3 Picker P0 Schema V4](U3_PICKER_P0_SCHEMA_V4_20261127.md)。
+
+## 统一剩余任务台账（架构阶段）
+
+| 状态 | 单元 | 说明 |
+|---|---|---|
+| 已完成代码 | U2 完整性（SIGKILL/回滚/删除证据） | 真实子进程终止三窗口；反向回滚含切后 create/update/delete；删除需完整跨域证据（收集器仅实现素材侧） |
+| 已完成代码 | 素材热点（C） | v12/v20/v44/video 改为 id 快照 + 500 批 GT/素材读取；合成 1201 行 v12 GT 快照 4271ms→15ms |
+| 已完成代码 | 转换 BMODEL 门禁（D） | BMODEL 交付要求 ONNX↔BMODEL 数值/检测均 consistent，否则 `BMODEL_EVIDENCE_NOT_ELIGIBLE`；L0–L5 矩阵文档 |
+| 已完成代码 | U3 证据/约束/升级修复 | 证据按 (project,store,table) 同步、真实主键身份；池唯一名+双外键；必需字段 fail-closed；v1→v2 校验 |
+| 已完成代码 | U3 目标一致性 | read_target_snapshot 显式 REPEATABLE READ/READ ONLY，拒绝调用方事务；并发中途提交不可见（实测） |
+| 已完成代码 | U5 readiness 修正 | 用真实 stage（cancelling/recovery_blocked_*）、真实 UTC now、租约三类、SQL 失败 fail-closed |
+| 已完成代码 | SmartAudit 写锁 | create/review/cancel/retry 统一在 finally 释放；复核后锁外刷新；新增前端合同测试 |
+| 已完成代码 | U3 快照/证据/完整导入 | 生命周期栅栏+修订复核；必需表 fail-closed；10 张历史证据表逐行为证据；full 快照删除；schema v2 校验 |
+| 已完成代码 | U5 只读 readiness | 只读诊断权威库/版本/租约/停止未证明/GPU 预留/阻断原因 |
+| 未开发 | U3 Picker PG 等价读 | Provider/查询/历史过滤未实现；P0（V4 快照身份、revision 保护、台账、投影、索引）已落地，见 `U3_PICKER_P0_SCHEMA_V4_20261127.md` |
+| 未开发 | 模型转换 G1 | 类别身份与 BMODEL 证据绑定仍未实现 |
+| 未开发 | Vue 母模型管理 | v63 安装/取消/登记页面未实现 |
+| 已完成代码 | U3 影子迁移（核心） | `u3_shadow.py`：materials/GT/负样本池 Schema + 确定性快照 + 单事务幂等导入 + 对账 + CLI；真实 PG 3 项合同 |
+| 已完成代码 | U2 身份链 | finish/abort 全身份核验 + 条件化 UPDATE；删除证据绑定 scope/source/config/operation |
+| 已完成代码 | 素材缓存 | materialize 冷启动单次哈希；取消/中断不再遗留 .part 临时文件 |
+| 已完成代码 | Vue 原生 | 质量中心智能审计面板（真实 v62 接口）；深链带返回路径；`view=iteration`、`?back=` 生效 |
+| 未开发 | 转换（本轮） | 仅完成门禁调用者审计，未改代码；类别身份/硬件合同未实现 |
+| 未开发 | U5 前置 | 未实施 Provider 可观测/readiness 诊断 |
+| 未开发 | U3 ATTACH 替代 | 未实现 Picker 的 PG 等价读合同 |
+| 设计完成 | U5 ADR / U3 清单（F/B1） | 十问答案 + Owner 图 + 状态机 + 事务边界 + 迁移/回滚 + 测试矩阵；U3 逐表清单与三个 ATTACH 合同 |
+| 未开发 | U3 影子迁移工具（B2/B3） | 仅有清单与设计；未实现导出/导入/对账代码 |
+| 未开发 | Vue 业务补齐（E） | 本轮未开工；等待与后端接口能力一起排期 |
+| 未开发 | 跨域删除证据来源（A3 剩余） | 产物引用 Owner、NAS/OSS/S3 退役探测未实现，生产删除仍阻断 |
+| 安全设计阻塞 | U2 生产切换/回滚演练 | 需授权与隔离真实部署；`STORAGE_SOURCE_PROVIDER` 仍默认 sqlite |
+| 已完成代码 | U2 CI 覆盖 | storage 单元 Job 装 psycopg[binary]；新增 `storage-source-postgres` Job（PG16 service，10 项真实 PG 合同，JUnit+无 skip 守卫） |
+| 已完成代码 | U2 切换锁统一 | `storage_source_switch_lock_path` 统一 DB/记录/标记三种入参为同一锁；写者、admit、finish、abort 共享 |
+| 已完成代码 | U2 顶层事务 | admit 要求 IDLE 连接、单事务内 advisory 锁+generation+import+reconcile+cutover_state；COMMIT 后校验 IDLE 才写准入记录 |
+| 已完成代码 | U2 恢复语义 | 提交前失败移除标记；提交后失败保留标记，finish（已发布）/abort（未发布）恢复；损坏/未知状态 fail-closed |
+| 已完成代码 | 准入 Provider 严格校验 | 缺失/未知 Provider 视为无效记录：写者拒绝、`cutover_status` 报 INCONSISTENT；合法 sqlite/postgresql 不变 |
+| 已完成代码 | U1 revision 证明 | `require_revision_token`：revision 不可用即证据不完整（409），不再以 None==None 证明稳定 |
+| 已完成代码 | 素材旧数据补查 | 命中 200 行上限即 `MaterialEvidenceIncomplete`（409），不再当作"不存在" |
+| 未完成开发 | U3 素材+GT+负样本池 | 需联合边界设计（batch ATTACH、rescan manifest、picker usage/GT，ATTACH、负样本池同库事务），未开始 |
+| 未完成开发 | 训练准备与缓存 | Prepare/Cache 复用依据、取消回收与磁盘占用仍需治理 |
+| 未完成开发 | 转换 L0–L5 | 数值/检测/板端合同补齐与算能 BModel 误检根因待现场证据 |
+| 未完成开发 | 任务执行架构 | 正式 Runner、进程句柄、恢复与 Legacy 退役条件 |
+| 安全设计阻塞 | U5 任务库迁移 | 必须与执行权威、Lease、资源预留、恢复联合设计 |
+| 安全设计阻塞 | 存储源回滚（rollback） | 反向切换需目标侧新写后的回滚证据，当前只阻断不自动回滚 |
+| 安全设计阻塞 | 存储源跨域删除 | 需素材引用证据与存储退役证明，Provider 已声明能力缺口并对普通配置放行 |
+| 安全设计阻塞 | 整算法删除/凭据轮换/发布回退 | 缺原引用与持有者证明，保持原保护 |
+| CI 待确认 | 本轮业务提交 | 推送后单次查询 |
+| 真实环境待验证 | 20 万素材、2 万批选、NAS/OSS | 需生产级隔离环境，未执行 |
+| 真实环境待验证 | BModel/RKNN/昇腾 实机 | 无授权硬件，未执行 |
+| 用户授权待确认 | 生产库切换、默认入口切换、supervisor-required | 均未启用 |
+
+## 第十四批：evidence 命名空间校验下沉到导入边界（2026-11-27，本批）
+
+- 起始 `19265f18f50c8c5fa82e763cc058cd36ec40ae3a`。VERSION 42.24.592 未改。
+- 原全局检查只在 `pending_clear_eligible()`（pending + full）中执行，普通 full / incremental 仍可写入未知 evidence 命名空间。现提取 `evidence_namespace_error(snapshot)`，在 `import_project_snapshot()` 的 advisory lock 之后、任何 DELETE/INSERT/UPDATE 之前对所有模式与所有项目执行：允许集合严格为 `EVIDENCE_TABLES` 十张表的 `store.evidence.table`；`counts`/`digests` 中任何集合外 `*.evidence.*` 键拒绝；stores 中未知 store 携带 `evidence`（含空字典）拒绝；已知 store 的 evidence 必须是 dict、值必须是 list；非字典 store payload 不被静默跳过。pending 项目抛 `U3_PENDING_IMPORT_INCOMPLETE`，其他项目抛 `U3_EVIDENCE_NAMESPACE_INVALID`；未知 evidence 无法进入 `evidence_row`。十张表的 absent 保留/empty 清空语义不变。
+- 新增真实 PostgreSQL 矩阵用例：pending 与非 pending × full 与 incremental，覆盖未知 store 携带证据、未知 store 的 `evidence={}`、非字典 store payload；每次拒绝后 stores/table_state/revisions（及 pending 标记）完全不变；合法快照在两种模式下仍正常导入。
+- 验证：`test_u3_schema_upgrade_postgres.py` 10 项 + `test_u3_material_gt_postgres.py` 16 项 = **26 passed**（真实 PostgreSQL，0 skip）。
+
+## 第十三批：全局 evidence 命名空间校验（2026-11-27，本批）
+
+- 起始 `d9c0e5d6d55337c1a965cc69c382a59714305972`。VERSION 42.24.592 未改。
+- 原检查只遍历 `EVIDENCE_TABLES` 的 materials/annotations，`other.evidence.unknown_table` 形式或未知 store 携带 evidence 可绕过。现建立允许集合 `store.evidence.table`（10 张历史证据表），对 `counts`/`digests` 中所有含 `.evidence.` 的键做全局比对（任何集合外键即拒绝），并扫描 `stores` 中所有 store 的 `evidence` 子结构（未知 store 或未知 evidence 表拒绝）。十张正常证据表与 absent 保留/empty 清空语义不变。
+- 定向用例在同一 pending 场景下再增三种非法快照（未知 store 的 counts 键、未知 store 的 digests 键、未知 store 携带 evidence 数据），均重算 `content_digest` 后仍被 `U3_PENDING_IMPORT_INCOMPLETE` 拒绝，且每次拒绝前后 stores/evidence/table_state/revisions/pending 完全一致；原始完整快照随后正常清除标记。
+- 验证：`test_u3_schema_upgrade_postgres.py` 10 项 + `test_u3_material_gt_postgres.py` 15 项 = **25 passed**（真实 PostgreSQL，0 skip）。
+
+## 第十二批：evidence absent 状态严格校验（2026-11-27，本批）
+
+- 起始 `f3e08978119f5ab3a9e9661cc2dc5ef3f1384859`。VERSION 42.24.592 未改。
+- `pending_clear_eligible()` 收紧 evidence 合同：`table_state.present` 必须严格为 bool（`None`/`1` 拒绝）；absent 时 `row_count` 必须实际存在、为 int（非 bool）、值为 0；`stores.evidence` 中不得出现该表键（即使值为 `None`），`counts`/`digests` 也不得出现该表键；未知 evidence 表除 `stores.evidence` 外，还覆盖 `counts`/`digests` 中 `*.evidence.*` 的未知键。absent 保留历史、empty 清空的既有语义不变。
+- 新增真实 PostgreSQL 用例：10 种非法快照（present=None/int、absent 缺 row_count、row_count=bool/1、evidence 值为 None、counts/digests 残留键、counts/digests 未知 evidence 键）在 pending 项目上全部 `U3_PENDING_IMPORT_INCOMPLETE` 拒绝，且每次拒绝后 `stores`/`table_state`/`revisions`/pending 标记与拒绝前完全一致；随后原始完整快照正常清除标记。
+- 验证：`test_u3_schema_upgrade_postgres.py` 10 项 + `test_u3_material_gt_postgres.py` 15 项 = **25 passed**（真实 PostgreSQL，0 skip）。
+
+## 第十一批：证据表逐表校验、revision 完整性与外键有效性（2026-11-27，本批）
+
+- 起始 `5a6a5e5ab02173a93f0ce44d871d58ce708b8a0c`。VERSION 42.24.592 未改。
+- P1-1：`pending_clear_eligible()` 原先只遍历快照中已存在的 evidence 项，整张表连同 counts/digests 一起缺失仍可能通过。现在遍历 `EVIDENCE_TABLES` 全部 10 张：每张必须有 `table_state`；present=True 时 evidence 键存在、为 list、counts==长度、digests==重算摘要、`table_state.row_count`==长度；present=False 时 `row_count` 必须为 0，且不得出现伪造的 evidence/counts/digests 键；未知 evidence 表直接拒绝。absent/empty 业务语义未变。
+- P1-2：新增真实 pending+evidence 回归（先导入真实 evidence 行→设 pending→删一张表的数据/table_state/counts/digests 并重算 content_digest→full 导入被 `U3_PENDING_IMPORT_INCOMPLETE` 拒绝，前后 stores/table_state/revisions/pending 完全一致；原始完整快照随后成功并清除标记）；另加 pending 下"源表 absent"合法用例：present=False 不阻断，目标历史 evidence 保留、reconcile 报 `retained_target_evidence` 且 same=true。
+- P2-1：revision 要求 `materials`/`annotations`/`negative_pool` 三项均存在且为非负整数；新增缺 `negative_pool` 的拒绝用例。
+- P2-2：外键校验读取 `pg_constraint.convalidated`，列映射正确但 `NOT VALID` 的外键同样 `U3_SCHEMA_STRUCTURE_INVALID`；新增真实 PostgreSQL 用例。
+- 验证：`test_u3_schema_upgrade_postgres.py` 10 项 + `test_u3_material_gt_postgres.py` 14 项 = **24 passed**（真实 PostgreSQL，0 skip）。
+
+## 第十批：pending 前置门槛、来源信任边界与结构补强（2026-11-27，本批）
+
+- 起始 `5d2df928564c8fbca39abc0459eff9f9f586e1dd`。VERSION 42.24.592 未改。
+- P1-1：pending 项目的 full 导入此前先删后判，可能留下"标记还在、数据已被部分覆盖"。现在在 advisory lock 之后、任何 DELETE/INSERT/UPDATE 之前检查 `legacy_reference_pending_import`：若存在且 `pending_clear_eligible()` 不成立，抛 `U3_PENDING_IMPORT_INCOMPLETE`，事务内不修改该项目的业务行、`table_state`、revision、evidence（测试用前后 `read_target_snapshot` 全量对比 `stores/table_state/revisions/pending` 证明）。合格快照仍按原 full 语义导入并在同一事务清除标记；incremental 永不清除；非 pending 项目的 full 语义未变。
+- P1-2：明确区分"完整性"与"来源真实性"。`pending_clear_eligible()` 现已按数据内容核对 evidence（列表类型、counts、逐表 digest），不再只看键存在。CLI `command_import` 明确记录信任边界：文件按原样读取，import 只能证明结构完整与内容自洽，不能证明来源；该入口是内部受控运维路径，快照应来自 `u3_shadow_cli export`，本构建没有签名/密钥管理，也不宣称密码学保证。
+- P2 结构校验：`_assert_target_structure()` 增加 `annotation_label_reference` 主键列顺序必须为 `(project_id,image_id,label_code)`、`project_id` 列存在，以及 `negative_pool_link` 两个外键的**本地列→远端列映射**（member：project_id,material_id→project_id,material_id；category：project_id,category_id→project_id,id）与 `ON DELETE CASCADE`；不匹配即 `U3_SCHEMA_STRUCTURE_INVALID`。新增"缺主键"和"存在外键但列映射错误（NOT VALID 构造）"两种定向用例。
+- P2 测试数据：`test_u3_schema_upgrade_postgres.py` 的 `scope_ref=2` 改为业务语义允许的 `1`，全文仅 0/1。
+- 验证：`test_u3_schema_upgrade_postgres.py` 9 项 + `test_u3_material_gt_postgres.py` 11 项 = **20 passed**（真实 PostgreSQL，0 skip）。
+
+## 第九批：pending 清除条件、历史错误结构识别与测试真实性（2026-11-27，本批）
+
+- 起始 `468636d8c64cbbcaf81876c5aa5425e1f630a816`。VERSION 42.24.592 未改。
+- pending 标记：原实现仅在 `mode="full"` 时无条件清除，手工构造的不完整 Mapping 也能清除。现新增 `pending_clear_eligible()`：要求 contract_version/project_id 匹配、`consistency` 来自生命周期栅栏导出、必需表的 `table_state.present=True`、typed 数据键为列表且 `counts`/`digests` 与内容逐表一致、evidence 计数/摘要存在、`content_digest` 等于按表摘要重算值、revisions 含 materials/annotations；满足才清除，否则记录 `legacy_pending_cleared=0` 与 `legacy_pending_retained=<原因>`。incremental 永不清除；清除与导入同一事务。可信调用链明确为 `export_project_snapshot`（SQLite Owner + 生命周期栅栏 + revision 复核）→ `import_project_snapshot`；自报摘要只证明内容一致，不单独证明来源可信。
+- 历史错误结构：`ensure_schema` 现在每次打开都执行 `_assert_target_structure()`（同一事务内），用 `information_schema.columns` 核对 `annotation_label_reference` 七字段、用 `pg_constraint` 核对 `negative_pool_link` 的成员/分类双外键且均 CASCADE；不满足即 `U3_SCHEMA_STRUCTURE_INVALID`，detail 明确要求从权威 SQLite 导出重建 w3_material_gt，不自动修复、不删旧数据、不新增 v4、不改历史 DDL/checksum。
+- 测试真实性：legacy JSON 用例改为真实 `AnnotationRepository.rebuild_reference_index()` 生成投影（m1 正式 GT 优先、m2 legacy JSON 有框按 owner 规则得 fire 3/1 与 smoke 1/1、m3 无框不产生行），`scope_ref` 仅 0/1；并断言 pending 时 `reconcile.same=false` 且含 `legacy_reference_pending_import`、不完整 full 快照不清除、真实完整快照清除后 same=true；升级用例构造"已记录 v3 但缺 source_kind"和"缺分类外键"两种历史坏结构，均被 `U3_SCHEMA_STRUCTURE_INVALID` 阻断（detail 含缺失项与重建指令）。
+- 验证：`test_u3_schema_upgrade_postgres.py` 8 项 + `test_u3_material_gt_postgres.py` 11 项 = **19 passed**（真实 PostgreSQL，无跳过）。v1/v2/v3 checksum 未变。
+
+## 第八批：v1 升级后 source_kind 合同修复（2026-11-27，本批）
+
+- 起始 `e078b451876c1b01ca1d6d87b02731a0d1ce2dfd`。VERSION 42.24.592 未改。
+- 根因：v1→v2 的临时表 `annotation_label_reference_v2` 漏了 `source_kind`，而 `_SCHEMA_V2`、`REQUIRED_COLUMNS`、`import_project_snapshot`、`read_target_snapshot` 都要求该字段；`CREATE TABLE IF NOT EXISTS` 无法修补已存在但缺列的表，于是升级后正式表无法导入/读取（测试只查行数，未走真实读写 SQL）。
+- 修复：临时表增加 `source_kind TEXT NOT NULL`，从 `annotation_label_reference_legacy` 原样复制；`source_kind` 不进入主键、不参与冲突去重，仍保留为正式业务字段；多 source_kind 冲突检测与 `U3_UPGRADE_REFERENCE_CONFLICT` 不变。迁移后新增 `information_schema.columns` 实际列校验（缺任一 REQUIRED_COLUMNS 即 `U3_UPGRADE_REFERENCE_SCHEMA_INVALID` 并回滚），不再依赖 DDL 的 IF NOT EXISTS。
+- P1 legacy JSON 语义：v1 的 `box_count/scope_ref=0` 与 `COALESCE(annotation_state,'unannotated')` 只能作为过渡默认值，不能声称等于 SQLite 真值。现升级后写入 `store_revision(project_id,'legacy_reference_pending_import')` 标记，`read_target_snapshot` 暴露 `legacy_reference_pending_import`，`reconcile` 将其列为阻断（目标未完成）；只有 authoritative 全量导入（`mode="full"`，来自 SQLite 导出，含 `_reference_rows()` 计算的正式/legacy JSON 投影）才清除标记并返回 `legacy_pending_cleared=1`。未新增第二套 legacy JSON 解析或迁移机制。
+- 验证：`test_u3_schema_upgrade_postgres.py` 6 项（真实 v1→v3 后 source_kind 列与值一致、升级后 `read_target_snapshot`/`import_project_snapshot` 走真实业务 SQL、导入前后 box_count/scope_ref/state/source_kind 一致、全量导入清除 pending 标记、重复 ensure_schema 幂等、原有冲突/悬空/双外键/级联/篡改/更高版本保留）；`test_u3_material_gt_postgres.py` 11 项（新增 legacy JSON 投影测试：正式 GT 优先、legacy JSON 有 boxes 计算 3/1、无 boxes 不伪造行；导入后逐字段一致且 reconcile same）。共 **17 passed**（真实 PostgreSQL，无跳过）。v1/v2/v3 checksum 未变。
+- 未完成（不在本轮范围）：U3 Picker PostgreSQL 等价读、U5 实际迁移、Vue、模型转换；U5 仍 DESIGN_ONLY / NOT_IMPLEMENTED / NOT_VERIFIED。
+
+## 第七批：v1→v2 数据保真迁移与 stop_proof 可信性（2026-11-27，本批）
+
+- 起始 `933dfe8d34ba691736914bfa9fc050738c784c23`。VERSION 42.24.592 未改。
+- P0-1A annotation_label_reference：原 v1→v2 直接 `DROP TABLE ... CASCADE` 后重建，v1 的 (project,image,label,source_kind) 行被整体丢弃。现迁移为：①把 v1 行原样写入 `annotation_label_reference_legacy`（保留 source_kind 与完整主键）；②建立 v2 typed 表；③按 (project,image) 关联正式 `annotation` 取可信 `annotation_state`（无 GT 时用 `unannotated`，为明文历史兼容规则），`box_count/scope_ref` 取 v1 从未持久化的历史默认 0；④同一 (image,label) 在 v1 存了多个 source_kind 时，唯一主键冲突被转换为稳定错误码 `U3_UPGRADE_REFERENCE_CONFLICT` 并整体回滚（不静默去重/丢弃）；⑤迁移后比对 legacy 与 typed 行数，不一致即 `U3_UPGRADE_REFERENCE_LOSS`。
+- P0-1B negative_pool_link：原迁移仅 `CREATE TABLE IF NOT EXISTS`，旧表的外键不会被修改。现 v1→v2 建立 `negative_pool_link_v2`（成员 + 分类两组外键，均 ON DELETE CASCADE），复制旧关联，校验通过后替换旧表；存在悬空分类引用时外键冲突转为 `U3_UPGRADE_LINK_ORPHAN` 并回滚，不静默删除关联。v2→v3 保持 v3 唯一索引（`lower(name COLLATE "C")`）并为 v2 直建库补建 legacy 表。
+- 版本与 checksum 不变：v1 `20eadb1b13ca742a5f2665975156d46812f27f66509f78dfd5ed3d971604b1ed`（9628234e）、v2 `20f294c74be4a2aeaf4ab8ff6046034a49dcd564bcd6e19b62d6404cde2e6923`（c6a94215）、v3 `f7d563f684b3b3c5b26b2fdb3183c8377f7455db6fe2b0f8145bc48a07344735`（当前 DDL，未因本轮改动而变化，legacy 表仅由迁移创建）。
+- P0-2 stop_proof：仓库只有**按任务**的远端 Agent 停止证明（`node_agent_settlement.stop_proof_digests` / `STOP_VERIFIED`），不能证明所有 Worker 服务与节点已排空；`claim_next` 只收 worker_id，未登记 Worker 仍可领取。因此 readiness 不再接受调用者传入的任意字典/字符串（原先 `workers_stopped=true` + 任意文本即可放行）：`stop_proof_status` 只有 `MISSING` / `UNVERIFIED` 两种，分别阻断 `external_worker_stop_proof_required` / `external_worker_stop_proof_unverified`；本轮**没有**可信验证器，所以即使 tasks/租约/GPU/Worker 全空，`ready_for_cutover` 也恒为 false。未来证明合同已写入常量：nodes、worker_services、process_identities、observed_at、expires_at、source、verifier_signature。
+- 定向验证：`test_u3_schema_upgrade_postgres.py` 5 项（真实 v1→v3 保真：legacy 保留两种 source_kind、typed 计数为零默认值+GT 状态；v1 冲突/悬空分类分别拒绝并回滚；真实 v2→v3 两组外键、删分类/删素材级联；v1/v2/v3 篡改与更高版本拒绝；重复执行幂等）、`test_u3_material_gt_postgres.py` 10 项、`test_task_store_readiness.py` 12 项 = **27 passed**。未跑全仓 pytest / Playwright。
+- 未完成（不在本轮范围）：U3 Picker PostgreSQL 等价读、U5 实际迁移、Vue、模型转换；U5 ADR 仍为 DESIGN_ONLY / NOT_IMPLEMENTED / NOT_VERIFIED，readiness 通过不等于具备真实切换条件。
+
+## 第六批：U5 readiness fail-closed、U3 Schema v3 与证据读取区分（2026-11-27，本批）
+
+- 起始 `cbf0bfb188705dea9375e3a7ef415598ee45718c`（25/25 CI 通过）。VERSION 42.24.592 未改。
+- P0-1 readiness fail-closed：删除 `_scalar()`/`_columns()` 把 `sqlite3.Error` 变成 0/空集合的兜底；任何 SQLite 查询或 PRAGMA 异常都向外传播并包装为 `TaskStoreReadinessError`。`tasks`、`worker_instances`、`gpu_reservations` 现在都是**必要表**（分别来自基础任务 Schema 与 `ensure_gpu_runtime_schema`），缺失或关键字段缺失返回结构阻断（`<table>_table_missing` / `<table>_incomplete:...`）并 `ready_for_cutover=false`；未知状态不再可能被报告为可切换。
+- Worker 注册合同（只读核实）：`TaskRepository.claim_next(worker_id, ...)` 只接受一个 `worker_id` 字符串，**不要求** `worker_instances` 中存在对应实例；因此"数据库里没有活动实例"不能证明所有 Worker 已停止。readiness 新增 `external_stop_proof` 入参（需 `{workers_stopped: true, evidence: <非空>}`），未提供即阻断 `external_worker_stop_proof_required`，并把切换前置条件明确为"外部服务停止/节点排空证明 + 无活动/未知租约 + 无未证明停止 + 无 GPU 预留"。
+- P0-2 Schema v3：`SCHEMA_VERSION=3`。v1/v2 的 DDL 现为**真实历史字面量**并各自保留 checksum：v1 取自 `9628234e`（3326 字符，`20eadb1b13ca…`）、v2 取自 `c6a94215`（4212 字符，`20f294c74be4…`）、v3 为当前含 `lower(name COLLATE "C")` 的唯一索引（4526 字符，`f7d563f684b3…`）。新增显式 v2→v3 迁移（仅重建唯一索引），v1→v3 按 v1→v2→v3 路径执行；每个已执行版本都以**自身** checksum 写入迁移行，历史行按各自版本校验（不再动态用当前 DDL 覆盖）。删除历史迁移行规避校验仍会被缺版本/校验失败拒绝。
+- P1-3 证据表读取异常：`_sqlite_columns()` 不再把 `sqlite3.Error` 当作空集合；表不存在仍由空列集合表示（PRAGMA 对缺失表不报错），元数据读取异常则经外层包装为 `U3_OWNER_UNREADABLE` 失败关闭，不会被误判为"表不存在→保留证据"。十张证据表的主键身份、摘要、重放与项目隔离合同未改。
+- 定向验证：`tests/integration/test_u3_material_gt_postgres.py` 10 项（含元数据异常 fail-closed）、`tests/integration/test_u3_schema_upgrade_postgres.py` 3 项（真实 v1→v3、真实 v2→v3、篡改 v1/v2/v3 与更高版本拒绝，升级后素材/标签/GT/负样本关联完整、索引为 C collation、ASCII 冲突拒绝而非 ASCII 不折叠）、`tests/unit/test_task_store_readiness.py` 12 项（含 tasks 查询失败、worker/gpu 表缺失与字段缺失、PRAGMA 异常、stop proof 缺失/存在）= **25 passed**。未跑全仓 pytest / Playwright。
+- 未完成（不在本轮范围）：U3 Picker PostgreSQL 等价读、模型转换 G1、Vue 母模型管理；真实环境验收均未执行。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改。
+
+## 第五批：第四批交付的五项定向核验与最小修复（2026-11-27，本批）
+
+- 起始 `c6a942159fcb72f828a7385f2c5e0cf448270911`（CI_PASS）。VERSION 42.24.592 未改。本轮先只读核验，再只修真实缺陷。
+- 核验 1（NOCASE 等价）：SQLite `name COLLATE NOCASE` 只折叠 ASCII A–Z；PostgreSQL `lower()` 跟随集群 locale，在 UTF-8 集群上会连非 ASCII 一起折叠 → **不与 SQLite 等价**（会拒绝 SQLite 允许的名字）。修复：唯一索引改为 `(project_id, lower(name COLLATE "C"))`（C collation 仅 ASCII 折叠，与集群 locale 无关）。实测：`FIRE`/`fire` 冲突被拒；`Ä`/`ä` 两行都允许；业务名（如「火焰」）不受影响。注意此改动改变 shadow v2 DDL 与 checksum（无任何部署依赖，升级测试动态取 checksum）。
+- 核验 2（十张证据表）：原测试只覆盖 4 张。现按真实 DDL 构造并覆盖全部 10 张（material_migrations / material_storage_audit / material_retirements / material_cleanup_deferred / material_assignment_receipts(WITHOUT ROWID) / negative_pool_operations / annotation_delete_backup / annotation_negative_reviews / annotation_candidate_commits / task_negative_confirmations），逐表核对读取、写入、主键身份（同内容不同主键不合并）、部分删除、摘要对账与重放幂等。**源表存在但为空** → 该表目标清空；**源表不存在** → 保留目标历史（`retained_target_evidence` 非阻断，显式保留合同），两种情形分别断言。
+- 核验 3（v1 真实性）：发现上一轮的 `_SCHEMA_V1` 是从当前代码派生的（3327 字符，checksum `dbde9fcf…`），并非历史版本。真实 v1 取自首次引入 U3 的提交 `9628234e`（3326 字符，checksum `20eadb1b…`），已以字面量内嵌；升级测试用该真实 v1 建库、升到 v2 并校验篡改/更高版本拒绝。
+- 核验 4（活动 Worker 阻断）：活动 Worker 仍可领取 SQLite 任务、续租、写状态与结果；项目没有 OS 级隔离合同可用于切换期间冻结它们。因此 readiness 新增 `active_worker_instances_require_drain` 阻断（活动与过期实例分别报告），切换前置条件明确为"worker 实例全部停止/过期 + 无活动租约 + 无未证明停止"。另外发现 `tests/unit/test_task_store_readiness.py` **未在**任何 workflow 中执行：已加入 `task-runtime-truth.yml` 的 pytest 列表与 paths（`platform_core/task_store_readiness.py`、该测试文件），未新建测试体系。
+- 核验 5：本轮只运行修改涉及的定向测试；未跑全仓 pytest / Playwright / 完整构建。
+- 验证：U3 真实 PostgreSQL 11 项（主文件 9 + 升级 2）+ U5 单测 8 项 = **19 passed**；两个 workflow YAML 解析通过。
+- 未完成（不在本轮范围）：U3 Picker PostgreSQL 等价读、模型转换 G1/BMODEL 证据绑定、Vue 母模型管理。真实环境（20 万素材、2 万批选、缓存磁盘、NAS/OSS/S3、BM 系列/RKNN/昇腾、U2 生产切换演练、U3 真实项目对账）均未验证。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改。
+
+## 第四批：U3 证据/Schema/快照与 U5 readiness 复核整改（2026-11-27，本批）
+
+- 起始 `78379728cd3f8d006d816f9c3fd9aab715aff101`。VERSION 42.24.592 未改；未启用 PostgreSQL 生产 Provider、未迁移真实数据、未连接 4070/A800。提交：`f2c16994`（U3）、`36af96b7`（U5）、本文档。
+- 证据导入缺陷（已修）：原逻辑用 `(store, table_name)` 作 keep 键、却拿 `row_key` 与 `k1` 比较，多张证据表连续导入时会把先前表清空。现在每 `(project_id, store, table_name)` 只同步自己的行：源表存在→按行集合删除不在快照中的行并 upsert；源表存在但为空→清空该表；源表不存在→保留目标已有行（显式历史保留合同，不伪装为空）。证据身份改为**真实主键**（无主键表才用整体内容），相同 payload 不同主键仍是两行；两侧证据列表按该身份排序，摘要稳定。
+- 池约束（已修）：`negative_pool_category` 增加 `(project_id, lower(name))` 唯一索引（等价 SQLite `COLLATE NOCASE`）；`negative_pool_link` 同时具备成员外键与分类外键且均为 `ON DELETE CASCADE`；实测大小写冲突被拒绝、删分类级联删关联、删素材级联删成员/关联/算法成员。
+- Owner 字段合同（已修）：每张必需表声明必需字段（materials.id/storage_source_id/object_key/content_sha256/payload_json、annotations.image_id/annotation_state/version/content_digest/boxes_json、material_labels.material_id/label_code、annotation_label_references 六字段等），缺字段即 `U3_OWNER_INCOMPLETE`；源端 schema 版本按支持范围校验（素材 5–8、GT 3）；必需表为空是合法空数据，结构异常不是。
+- v1→v2 升级（已修）：历史迁移行按**其自身版本**的预期 checksum 校验（新增 `schema_checksum_for(version)` 与真实 v1 DDL 常量），不再用 v2 checksum 校验 v1；真实 v1 Schema 可升级到 v2（新表/新字段/唯一索引齐全，旧素材行保留），篡改 checksum 与更高版本均被拒绝。CI U3 步骤现跑两份文件（10 项，守卫 ≥10、0 skip、0 fail）。
+- 目标快照一致性（已修）：`read_target_snapshot` 要求空闲连接、显式 `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`，多表读取同一快照，并在结果中记录 `snapshot={isolation,read_only,identity}`；调用方已开事务时拒绝（`U3_TARGET_SNAPSHOT_TRANSACTION_BUSY`）。并发实测：读取中途另一连接提交的新 label 不出现在本次快照，下一次读取才可见。
+- U5 readiness（已修）：`cancelling_unverified`/`recovery_blocked_*` 实为**stage** 而非 TaskStatus，改查 `status='CANCEL_REQUESTED'`+`stage='cancelling'` 与 `stage LIKE 'recovery_blocked%'`/`process_cleanup_blocked`/`lease_expired_process_alive`；时间默认真实 UTC（可注入）；活动/过期/缺失租约三类分别报告，RUNNING/CANCEL_REQUESTED 无到期时间计为 `unproven_lease_window` 阻断；校验任务库 schema 版本（仅 8）与必需列；SQL 读取失败抛 `TaskStoreReadinessError` 而不是返回 0；过期 worker 实例报告并阻断，活动实例仅报告；不修改任何任务状态。
+- 验证：U3 真实 PostgreSQL **10 项**（8 主 + 2 升级）、U5 单测 **7 项**、SmartAudit 合同 **2 项**（上批，保留）；`py_compile`、`git diff --check` 通过。未跑全仓 pytest/Playwright/完整构建。
+- 未完成（本轮明确不做）：U3 Picker PG 等价读、模型转换 G1/BMODEL 证据绑定、Vue 母模型管理。真实环境（20 万素材、2 万批选、缓存磁盘、NAS/OSS/S3、BM 系列/RKNN/昇腾、U2 生产切换演练、U3 真实项目对账）均未验证。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改。
+
+## 第三批：SmartAudit 写锁、U3 正确性收口、U5 只读诊断（2026-11-27，本批）
+
+- 起始 `9628234e79f8f06147c8d5dca013e334b9320e1e`。VERSION 42.24.592 未改；未启用 PostgreSQL 生产 Provider、未迁移真实数据、未连接 4070/A800。提交：`f942bf26`（SmartAudit）、`5e2f0198`（U3）、`edc74183`（U5 readiness）、本文档。
+- SmartAudit：`writeBusy` 此前在 create/review/cancel/retry 设置后无人释放（异常/未知结果后整页永久 busy），且复核回调在仍持锁时调用 `loadFindings()`，刷新被 `writeBusy` 直接短路丢弃。现统一 `writeOnce()`：设置锁 → `reads.run` → `finally` 清锁；复核刷新改到**成功后且锁已释放**的钩子。create/cancel/retry 的错误经 `reads.errors` 展示，原 `request_id`/`generation`/`review_token` 回执与“未知结果保留原 request_id”不变。新增 `tests/frontend/smart-audit-write-lock.test.mjs`（2 项，源码合同：统一包装 + 锁外刷新）。
+- U3 快照一致性（重要修正）：导出改为在 `material_annotation_lifecycle_fence` 内进行，两个 SQLite 库各自单读事务，导出后**重新读取**素材/负池/GT 的 revision 高水位，任一变化即 `U3_SNAPSHOT_SOURCE_CHANGED`；快照显式声明 `consistency=MATERIAL_ANNOTATION_LIFECYCLE_FENCE+REVISION_RECHECK`，不再宣称"两个读事务=全局原子快照"。未加该栅栏的写入者由 revision 复核检测而非静默混入。
+- U3 Owner 完整性：必需表按 store 强制（缺失即 `U3_OWNER_INCOMPLETE`），每张表记录 present/schema_version/row_count；`annotation_label_reference` 恢复 `box_count/scope_ref/annotation_state/source_kind` 与 `PRIMARY KEY(image_id,label_code)`；10 张历史证据表（material_migrations、material_storage_audit、material_retirements、material_cleanup_deferred、material_assignment_receipts、negative_pool_operations、annotation_delete_backup、annotation_negative_reviews、annotation_candidate_commits、task_negative_confirmations）以 verbatim 行进入 `evidence_row`（rowid 表按 rowid、WITHOUT ROWID 表按复合主键分页），`table_state` 记录存在性与版本；对账验证必需表与表存在性。
+- U3 完整快照导入：`import_project_snapshot(mode="full"|"incremental")`，默认 full 在单事务内先删后写（子表先于父表、仅当前 `project_id`），replay 幂等、失败整体回滚、非法规模式拒绝；标注/标注引用/素材/标签/作用域/负池链接/成员/分类均覆盖删除场景。Shadow schema 升至 v2，校验已应用版本的 checksum、拒绝高于工具的版本、提供显式升级路径。
+- U5 只读前置：`platform_core/task_store_readiness.py`（`PRAGMA query_only=ON`）报告权威库、schema user_version、任务/排队数、活动与过期租约、停止未证明（`CANCEL_REQUESTED`/`cancelling_unverified`）、`recovery_blocked`、GPU 预留、worker 实例与明确 blocker 列表；不写、不领、不改租约、不切换 Provider。3 项单测（缺失库、只读不变、未证明停止阻断）。
+- 验证：U3 真实 PG **4 项**、U5 单测 **3 项**、前端合同 **2 项**（node --test）、`vue-tsc --noEmit` 0 错误、SmartAudit SFC 编译通过、`py_compile` 与 `git diff --check` 通过。未跑全仓 pytest/Playwright/完整构建/规模测试。
+- 未完成（本轮明确）：U3 Picker 的 PostgreSQL 等价读（ATTACH 替代）未实现；模型转换 G1 类别身份与 BMODEL 证据绑定未改代码；Vue 母模型管理（v63 安装/取消/登记）未实现。原因：均需与对应 Owner 合同一并设计，且本轮优先级给了 P0 正确性；不把审计当实现。
+- 真实环境待验证：20 万素材、2 万批选、缓存冷热/磁盘回收、NAS/OSS/S3、BM 系列/RKNN/昇腾实机、U2 生产切换与回滚、U3 真实项目数据对账。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改。
+
+## 第二批多工作流：U2 身份链、U3 影子迁移、缓存与 Vue（2026-11-27，本批）
+
+- 起始 `6a3d7463d1946cee7e74ee1b97e5cfdf383ec631`（31/31 CI SUCCESS）。VERSION 42.24.592 未改；未启用 PostgreSQL 生产 Provider、未迁移真实数据、未操作 NAS/OSS/S3、未连接 4070/A800。提交：`68faa189`（U2 身份链）、`2ae5f3ea`（缓存）、`397e1d7d`（Vue），U3 与本文档为后续提交。
+- U2 身份链：`finish_cutover` 不再只凭目标摘要恢复——marker 的 scope/operation_id/direction/previous_admission_id/generation、durable 行、准入记录形成可验证链；rollback 恢复必须同时满足"marker 属于该 durable 操作"且"本地记录是该操作的前驱或已发布结果"，否则 `STORAGE_SOURCE_CUTOVER_STATE_UNKNOWN`。所有 durable `UPDATE` 都带 `scope+admission_id+generation+phase` 条件并校验 rowcount；`abort` 按相位判定（已发布 forward 需 rollback；冻结 rollback 需连接恢复 `POSTGRES_ACTIVE`；未发布尝试直接释放 marker）。真实 PG 合同 22 项（新增错误 operation_id / 错误 scope / 错误前驱 / 错误 generation / 方向不符 / 重复 finish、abort / `SQLite→PG→SQLite→PG` 第二轮正向中断恢复）。
+- U2 删除证据身份：证据新增 `scope/source_id/config_digest/operation_id`，Provider 逐项比对当前行（含配置摘要），跨 scope/跨源证据一律 `EVIDENCE_STALE`；收集器拒绝空/不可证明的项目集合与不存在的项目目录。产物引用 Owner 与 NAS/OSS/S3 退役探测仍未实现 → 生产删除继续阻断。
+- U3（本轮主交付，`platform_core/u3_shadow.py` + `u3_shadow_cli.py`）：PostgreSQL schema `w3_material_gt`（material / material_label / material_annotation_scope / annotation / annotation_label_reference / negative_pool_* / store_revision，负样本成员对 material 为真实 `ON DELETE CASCADE`）；导出在**单个 SQLite 读事务**内按键集分页（复合键，页 ≤500），保留 NULL/''/0/false、JSON 原样、GT version 与 content_digest、素材与负池 revision 高水位；导入在**一个 PostgreSQL 事务**内 upsert（重放不改变任何行），失败整体回滚；对账比较表计数、ID 集合、逐表摘要、revision 高水位，并交叉检查（负池成员必须有素材、算法成员必须在池内；GT 无素材只报告不阻断，符合既有历史状态）。CLI：`status/export/import/report`。真实 PG 合同 3 项：确定性导出、导入+对账+重放、源变更检测、FK 级联、完整性失败整批回滚。**未实现** Picker 的 PG 等价读合同（ATTACH 替代）。
+- 素材缓存：`MaterialCache.materialize` 冷启动只做一次内容哈希（原子 rename 后只校验长度），取消/中断（`BaseException`）不再遗留 `.part-*.tmp`；新增 3 项单测。训练准备重复 materialize/Bundle 经审计未发现，`training_workspace_lifecycle` 未改，RKNN 校准快照与 v20 无 dataset 全表写保留（会改变选择/摘要或缺少原子仓库 API）。
+- Vue：质量中心新增"智能审计"面板，复用 `platform_core/smart_material_audit` 的真实 v62 接口（status/estimate/create/findings/review/retry，服务端分页 25，`request_id` 持久回执，无伪造进度）；问题行链接人工标注（`?back=`）与素材详情；训练行链接 FP/FN 真实样本子页与困难样本迭代面板；`NativeEvaluation` 支持 `?view=iteration`，`FormalAnnotations` 支持 `?back=`。`vue-tsc --noEmit` 0 错误，四个改动/新增 SFC 全部通过 `@vue/compiler-sfc` 编译；仅导航，不移动样本、不把 Test 样本送入训练。
+- 未完成：转换（只完成"门禁唯一执行路径 `model_artifacts.delivery_artifact_quality_preflight` 及其调用者"审计，未改代码；类别顺序 G1 与硬件证据合同仍未实现）；U5 前置（Provider 可观测/readiness 诊断）未实施；U3 ATTACH 替代未实施；母模型管理（E1）未实施；批量暂停/恢复/停止确认**无**服务端批量 API，未做前端假批量。
+- 验证：定向 46 项（U2 PG 22 + U2 unit 18 + U3 PG 3 + 缓存 3）；`vue-tsc` 0 错误 + 4 SFC 编译通过；`py_compile`、`git diff --check` 通过。未跑全仓 pytest/Playwright/完整构建/20 万压力测试。
+- CI：`storage-cache-governance.yml` 的 PostgreSQL Job 增加 U3 合同步骤（JUnit 守卫 ≥3、0 skip、0 failure），paths 增加 `platform_core/u3_*.py` 与该测试文件。
+- 真实环境待验证：20 万素材、2 万批选、缓存冷热与磁盘回收、NAS/OSS/S3、BM 系列/RKNN/昇腾实机、U2 生产切换与回滚演练、U3 真实项目数据对账。
+
+## 多工作流批次：U2 完整性、素材热点、转换门禁、U3/U5 设计（2026-11-26/27，当前）
+
+- 起始 `2bc8a01f40339924830b5563c4c73517abad7008`（该 SHA CI 24/24 SUCCESS）。VERSION 42.24.592 未改；未启用 PostgreSQL Provider、未迁移真实数据、未操作 NAS/OSS/S3、未连接 4070/A800。
+- 提交边界：`5bb49655`（A1/A2/A3 合同与 SIGKILL/回滚）、`dada39ac`（A3 删除证据收集器）、`afd4fc8d`（D 门禁 + 矩阵）、`9b0928dc`（F/B1 设计文档）、`bbc6066b`（C 热点），本记录为文档提交。
+- U2（A）：
+  - A1 真实 SIGKILL：新增 `tests/integration/_storage_source_crash_probe.py`（子进程在三个协议点自终止，POSIX=SIGKILL、Windows=TerminateProcess），父进程用全新连接验证 durable 行、marker、准入记录、两侧写权限、generation 单调与"重新准入不重复导入"。三项测试 `test_sigkill_*`。
+  - A2 反向回滚：`rollback_cutover` 冻结 PostgreSQL（advisory 锁 + `FOR UPDATE` + `SWITCHING`），独立只读事务导出当前权威快照，`import_snapshot_sqlite` 单事务 upsert/删除缺失行/原子切换默认源并拒绝"SQLite 行更新"，重新对账后发布 `ROLLBACK_APPLIED`（generation+1）、再写 SQLite 准入、最后删 marker；发布前失败恢复 `POSTGRES_ACTIVE`，发布后失败保留 marker 由 `finish_cutover` 按 durable 相位分派恢复；`abort_cutover` 在 durable 冻结时必须提供连接，否则拒绝。**所有 PostgreSQL 读取都放在各自事务内**，避免后续 `transaction()` 退化为 SAVEPOINT。CI 真实 PG 合同从 10 项增至 **18 项**（Job 守卫要求 ≥18、0 skip、0 failure）。
+  - A3 删除证据：Provider 要求"当前 revision + 素材引用 0 + 产物引用 0 + 物理退役 RETIRED proof"；新增 `storage_source_delete_evidence.collect_delete_evidence` 用真实 `MaterialRepository.reference_count` 按有界项目列表统计素材引用。**产物引用与 NAS/OSS/S3 退役探测未实现**，因此生产删除仍阻断；零引用不等于对象已退役。
+- C（素材热点）：`material_governance_service` 的 v12 自动划分与 v20 filtered、`quality_analysis_service` 的 v44 补数候选、`video_tasks` 幂等检查改为"id 快照 + 500 条批量 GT/素材读取"，有 dataset 作用域时写走 `mutate_dataset`；无 dataset 的 filtered 路径保留原全表事务（回调必须重算全库），v44 写事务与 Bundle 合同未动。合成 1201 行：v12 GT 快照 4270/4690ms→15/18ms（P50/P95），video 9.7ms→4.5ms；**合成数据不代表生产规模**。新增 `tests/unit/test_material_hot_paths_scale.py`（7 项）与 `docs/performance/MATERIAL_HOT_PATH_REMEDIATION_20261126.md`。
+- D（转换）：`assert_delivery_quality_eligibility` 对 BMODEL 交付物（`bmodel_expected` 或 target 为 sophon/bmodel）新增硬门禁：ONNX↔BMODEL 数值与检测必须均 `consistent`，否则 `BMODEL_EVIDENCE_NOT_ELIGIBLE`（此前只看 PT↔ONNX 即放行）。证据文件/指标/产物仍可读，未改比较算法与容差；历史证据不被重写，恢复方式是到有离线 BMODEL 运行器的节点重跑。新增 L0–L5 证据矩阵（`CONVERSION_L0_L5_EVIDENCE_MATRIX_20261126.md`），逐级标注真实 Owner、错误码、证据位置、CI 与 **HARDWARE_PENDING**。
+- F/B1（设计）：`U5_TASK_DB_MIGRATION_ADR_20261126.md`（十问、Owner 图、状态机、事务边界、迁移/回滚、测试矩阵）与 `U3_MATERIAL_GT_NEGATIVE_POOL_MIGRATION_INVENTORY_20261126.md`（逐表 Owner/键/revision/事务/索引/删除恢复、三个 ATTACH 的 PG 等价合同、影子迁移设计与未实现清单）。两份均为 `DESIGN_ONLY`，未落地任何表或代码。
+- 未开工：B2/B3（U3 影子迁移工具——只有清单与设计，没有导出/导入/对账代码）、E（Vue 业务补齐）。
+- 验证（本轮定向）：U2 真实 PG 18 项 + U2 unit 18 项；C 新测试 7 项 + 关联 28/35 项；D 新测试 4 项 + `test_conversion_numeric_consistency`/`test_model_artifacts` 145 项 + 转换 API 62 项 + 真实 PT→ONNX→准入 1 项；`py_compile`、`git diff --check` 通过。未跑全仓 pytest/Playwright/前端构建/20 万压力测试。
+- 真实环境待验证：20 万素材与 2 万批选、训练准备冷热缓存、NAS/OSS/S3、BM1684/BM1684X/BM1688、RKNN 板端、昇腾运行期、生产切换与回滚演练。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改；未连接 4070/A800。
+
+## 5074e795 收口：U2 PostgreSQL Job 的 requests 依赖（2026-11-26，当前）
+
+- 起始 `5074e7951c06660880a4871acdd0309ab0db83b1`。两个 Storage Cache Governance 失败（push 45845036597 / PR 45845050654）根因：`ModuleNotFoundError: No module named 'requests'`。
+- 调用链：`tests/integration/test_storage_source_postgres.py → platform_core.storage.source_repository → platform_core/storage/__init__.py → platform_core/storage/remote.py → import requests`（OSS/S3 SDK 为惰性导入，故只缺 requests）。
+- 修复：仅在 `storage-source-postgres` Job 的 `Install U2 PostgreSQL contract dependencies` 追加 `requests` 并注释依赖链；未改生产代码、未改 SQLite 逻辑、未 mock/skip/删断言、未扩大依赖集合。
+- 本地验证：`tests/integration/test_storage_source_postgres.py` + `tests/unit/storage/test_storage_source_provider.py` + `test_source_repository.py` 共 39 项通过（含 10 项真实 PostgreSQL）。
+- U2 状态不变：`PROVIDER_SCHEMA_MIGRATION_IMPLEMENTED + CUTOVER_PROTOCOL_IMPLEMENTED / CUTOVER_NOT_READY`；未启用 PostgreSQL 模式、未做真实迁移。
+
+## 062553d6 CI 收尾：Storage Cache Governance 与 U2 真实 PostgreSQL 覆盖（2026-11-26，当前）
+
+- 起始本地及远端 `062553d61381b2aad0ce7a2e62451b0499cee5a0`。VERSION 42.24.592 未改。状态 `CODE_COMPLETE（CI 收尾与证据修正）/ CI_PENDING / U2: PROVIDER_SCHEMA_MIGRATION_IMPLEMENTED + CUTOVER_PROTOCOL_IMPLEMENTED + CUTOVER_NOT_READY`。
+- Storage Cache Governance 两个失败（根因与修复）：`tests/unit/storage/test_storage_source_provider.py` 的准入事务用例导入 `psycopg.pq.TransactionStatus`（真实的 idle/INTRANS 枚举），而该 focused Job 未安装驱动。仅在 focused 依赖中追加 `"psycopg[binary]"`，未改生产依赖、未 skip/mock/删断言、SQLite 业务逻辑未动。
+- U2 PostgreSQL 集成测试进入 CI：`storage-cache-governance.yml` 新增独立 Job `storage-source-postgres`（`postgres:16` service + healthcheck、最小依赖 pytest/psycopg[binary]/filelock、`MC_TEST_POSTGRES_DSN`、`MC_REQUIRE_POSTGRES=1`、`--confcutdir=tests/integration`、只跑 `tests/integration/test_storage_source_postgres.py`、`--junitxml` 并**拒绝任何 skip/失败、要求至少 10 项**、上传报告）；paths 触发补 `platform_core/storage_source_*.py` 与 `tests/integration/test_storage_source_postgres.py`（push 与 PR 两侧）。
+- 并发证据修正：原 `test_admit_waits_for_an_in_flight_writer_and_sees_its_commit` 是测试外部**手动持锁**再等待，且 `owner.create()` 已返回——只证明"持锁等待"，未证明"未提交写入"。现改为 `test_admit_cannot_pass_an_uncommitted_repository_write`：用仓库自身写路径中的时间戳辅助函数作**窄屏障**，让真实 `repository.create` 在**仍持 switch 锁、SQLite 事务尚未 COMMIT** 时暂停；此时启动 `admit_cutover`，断言 0.5s 内未返回；释放后断言写入已提交且准入目标**包含该行**。屏障位于仓库内部，未在测试外部加锁。
+- 崩溃恢复表述修正：三个中断用例改为异常注入命名与文档（`test_import_failure_before_commit_rolls_back_and_releases_the_marker`、`test_exception_after_commit_before_record_is_recovered_by_abort`、`test_exception_after_record_is_recovered_by_finish_cutover`），明确指出**不是 SIGKILL 实测**：提交前异常由代码清理移除 marker（真实进程终止则保留 marker，属同一状态的 fail-closed 变体，由 abort 恢复）；提交后/记录前与记录后/marker 前两种窗口下，标记与记录顺序保证真实进程终止留下相同的磁盘状态，恢复分别由 abort 与 finish 完成。`abort_cutover` 文档明确：abort **不是** PostgreSQL 数据回滚，目标侧可能保留未准入的行（无本地准入记录时 Provider 拒绝一切写，后续准入会重新导入并对账）。
+- 验证（本轮）：`tests/integration/test_storage_source_postgres.py` 10 项真实 PostgreSQL 通过；`tests/unit/storage/test_storage_source_provider.py` + `test_source_repository.py` 29 项通过；`py_compile` 与 `git diff --check` 通过。未跑全仓 pytest/Playwright/前端构建/20 万素材压力测试。
+- 未启用：`STORAGE_SOURCE_PROVIDER` 仍默认 sqlite；未做生产切换/迁移，未操作 NAS/OSS/S3；未启动 U3/U5。U2 = **CUTOVER_NOT_READY**（CI 通过不等于生产就绪）。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改；未连接 4070/A800。
+
+## 141026b1 安全复审整改：切换锁、PG 顶层事务、Provider 与 revision fail-closed（2026-11-26，当前）
+
+- 起始本地及远端 `141026b1ef9f6190d6d51ada9108637c131ac163`（上一轮 51/51 CI SUCCESS）。VERSION 42.24.592 未改。状态 `CODE_COMPLETE（本轮四项）/ CI_PENDING / U2: PROVIDER_SCHEMA_MIGRATION_IMPLEMENTED + CUTOVER_PROTOCOL_IMPLEMENTED + CUTOVER_NOT_READY / PRODUCTION_NOT_VERIFIED`。
+- P0-1 切换锁路径不一致（根因与修复）：`storage_source_switch_lock` 原按传入路径的 **parent** 建锁——SQLite 写者传 `storage_sources.sqlite3`（锁在 `storage/`），而 admit/finish/abort 传准入记录（锁在 `storage/storage_source_migration/`），两侧根本不是同一把锁，切换无法等待已通过 authority check 的写者。新增 `storage_source_switch_lock_path()` 作为**唯一**锁身份解析：数据库文件、准入记录、转换标记、锁文件本身都归一到 `<storage>/.storage-source-switch.lock`；写者与 admit/finish/abort 现在共享同一把 FileLock；保留同线程重入、跨进程互斥、lifecycle→switch 顺序，普通 SQLite 业务行为不变。
+- P0-2 PostgreSQL 事务边界（根因与修复）：`admit_cutover` 原在 `connection.transaction()` **之前** 调 `_durable_generation()`，该 SELECT 在非 autocommit 连接上开启隐式事务，使随后的 `transaction()` 变成 SAVEPOINT；于是本地准入记录与 marker 删除可能发生在 PostgreSQL 真正 COMMIT 之前。现在：入口 `require_idle_connection`（已开启事务直接 `STORAGE_SOURCE_CUTOVER_TRANSACTION_BUSY`，不接管调用者事务）；`_lock_cutover_scope`（`pg_advisory_xact_lock`）→ `_next_generation`（同一事务内读 durable generation，`max(本地, durable)+1`）→ import → reconcile → cutover_state 全在**一个顶层事务**；事务退出后再次校验 `transaction_status == IDLE` 才原子写准入记录，记录成功后才重写/删除 marker。CLI `_ensure_schema` 以只读 `rollback` 回到 IDLE。失败清理按阶段区分：提交前失败移除标记（SQLite 恢复可写）；提交后失败**保留**标记（两侧阻断，需 finish/abort）。
+- P1 准入 Provider 严格校验：`load_storage_source_admission_record` 仅接受 `sqlite`/`postgresql`，缺失或未知即 `STORAGE_SOURCE_ADMISSION_RECORD_INVALID`；`_refuse_stale_sqlite` 不再对未知 Provider 放行；`cutover_status` 捕获该错误并报告 `INCONSISTENT`（`admission_error` 随附）；合法 SQLite 权限模式与合法 PostgreSQL 准入模式不变。
+- P1 revision 证明：新增 `require_revision_token`（revision 为 None 即 `ALGORITHM_HISTORY_REVISION_UNAVAILABLE`）；转换目录引用投影改用该严格形式，扫描前后各取一次，变化或不可用均 → 409 `CATALOG_REFERENCE_CHECK_FAILED`；5000 条上限、键集分页与原匹配逻辑不变。
+- 验证（本轮新增定向，未跑全仓）：`tests/integration/test_storage_source_postgres.py` **10 项真实 PostgreSQL**——锁身份一致、admit 等待持锁写者且快照包含其提交、admit 返回时 `IDLE`、第二连接在准入记录发布前已读到 `POSTGRES_ACTIVE` durable 行且 marker 仍在、提交前中断无 durable 行、提交后/记录前中断为 SWITCHING 且两侧阻断（finish 拒绝、abort 恢复、Provider 无准入不可写）、记录后/marker 前中断由 finish 恢复、generation 单调；`test_storage_source_provider.py` 16 项（含 BUSY 事务、未知 Provider、INCONSISTENT、锁重入/互斥）；`test_algorithm_provider_boundary.py` 24 项（含 revision 不可用）；路由守卫 13 项；受影响 storage-owner 与素材查找 37 项。`git diff --check` 干净，`py_compile` 通过；本轮无 SFC 变更。
+- 未启用：`STORAGE_SOURCE_PROVIDER` 仍默认 sqlite；未做生产切换、未操作 NAS/OSS/S3。U2 仍为 **CUTOVER_NOT_READY**（需真实部署演练与用户授权）。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改；未连接 4070/A800。
+
+## 80514712 审计整改：CI、U2 准入安全、U1 引用一致性与素材证据（2026-11-26，上一批）
+
+- 起始本地及远端 `805147121db7693c1f736d56b80359673c65ac36`（业务 `271d807a`，文档 `80514712`）。VERSION 42.24.592 未改。状态 `CODE_COMPLETE（本轮缺陷）/ CI_PENDING / U2: PROVIDER_SCHEMA_MIGRATION_IMPLEMENTED + CUTOVER_PROTOCOL_IMPLEMENTED / CUTOVER_NOT_READY（未在任何真实部署启用）/ PRODUCTION_NOT_VERIFIED`。
+- CI 四项根因与修复：
+  1. `algorithm_postgres_store.py` 中 `PostgresAlgorithmRepository.capabilities()` 被重复定义（历史证据方法旁边的第二个定义遮蔽第一个），Ruff F811。删除旧定义、保留含 `CORE_OPERATIONS + _PORTED_PRESENTATION + HISTORY_EVIDENCE_OPERATIONS` 的单一实现；AST 扫描全仓改动类无重复方法。
+  2. `algorithm-postgres-runtime.yml` 的 focused 依赖缺少 `psutil`（转换目录引用投影经 `performance_diagnostics` 间接导入）。补依赖，未跳过测试、未 mock。
+  3. `tests/api/test_core_productization_views.py` 仍断言路由数为 2；实际为 `tasks`、`tasks/summary`（起始 SHA 即存在）、`tasks/{task_id}` 三条合法 GET。改为按路径+方法精确断言的三条集合，未删除 summary、未改接口。
+  4. ZIP 失败用例 `one ZIP session failure stays visible and the next queued file still uploads`：注入的 503 以"第一个 POST"为目标，但双槽 FIFO 会并发创建前两个文件的会话，"第一个请求"不是稳定身份（失败现象正是 503 落到第二个文件：第二个缺失、第三个存在）。本地单用例连续 5 次通过，CI 失败日志同构；改为按 `file_name===filenames[0]` 注入，未加 timeout、未删断言、未跳过。
+- U2 准入安全（新增 `storage_source_cutover.py`，扩展 schema v2）：共享切换锁 `storage_source_switch_lock`（**所有** SQLite 写者——含构造时的默认源引导与 `record_health`——在"准入检查→写入"全程持有；与既有 lifecycle fence 固定顺序 lifecycle→switch；跨线程互斥、同线程可重入）；PostgreSQL `_write` 在同一事务内 `FOR UPDATE` 校验 `w4_storage_source.cutover_state`（admission_id/generation/phase），并在写前拒绝转换标记；`admit_cutover` 在锁内重导当前 SQLite（非操作者旧快照，可用 `expected_source_digest` 拒绝源变化）→ 单事务 import+对账+写 durable cutover_state → 原子写准入记录（`os.replace`，含 source/target/content 摘要、`operation_id`、`previous_admission_id`）→ 移除标记；`finish_cutover` 仅在已发布准入时，校验 durable 行、目标摘要、冻结源摘要后释放标记；`abort_cutover` 仅在未发布准入时移除标记（SQLite 恢复可写，PostgreSQL 因缺本地准入记录仍不可写）；`writer_generation` = max(本地记录, durable 行)+1 单调；损坏标记/标记+记录并存一律 fail-closed。CLI 新增 `finish`/`abort`，`admit` 走上述协议，`status` 输出 `STEADY_SQLITE/STEADY_POSTGRES/SWITCHING/INCONSISTENT`。
+- U1 引用一致性（`conversion_catalog_references.py`）：每个项目的分页扫描前后各取一次权威 `revision_token`，不一致抛 `ALGORITHM_HISTORY_CHANGED_DURING_SCAN` 并转 409（detail 带 Provider 错误码），绝不再以"扫描了一部分"为无引用；5000 条上限与原有匹配逻辑不变。
+- 素材旧数据补查（`material_repository.py`）：legacy 补查命中 200 行上限时抛 `MaterialEvidenceIncomplete`（`MATERIAL_STORED_NAME_EVIDENCE_INCOMPLETE`），业务文件解析映射为 409 而非 404；低于上限的未命中仍是完整证据（空结果）。索引与有界查询不变，未恢复 `read()`，未做启动全表回填。
+- 验证（本地定向，未跑全仓）：`test_algorithm_provider_boundary.py` 23 项（含新增 revision 变化）、`test_material_history_index.py`、`test_training_material_usage.py`、`test_conversion_catalog_crud.py`、`test_core_productization_views.py` 13 项、storage provider 14 项、素材查找 10 项、业务文件 27 项、`tests/integration/test_storage_source_postgres.py` **4 项真实 PostgreSQL**（含准入→双写者阻断→崩溃恢复 finish/abort→单调 generation→源变化拒绝→损坏标记）。ZIP 单用例本地 5 次通过。前端无 SFC 变更，故未重跑编译。
+- 已知本地环境差异：`tests/unit/test_algorithm_repository_readiness.py::test_barrier_uses_the_same_switch_lock_as_a_custom_admission` 断言"锁文件在释放后仍存在"，本机 filelock 3.29.3 会在释放时删除锁文件（CI 为 4.3.1，该用例在 80514712 的 CI 中未失败）。本轮未修改该用例，行为合同（同一锁身份）未变。
+- 未启用：`STORAGE_SOURCE_PROVIDER` 仍默认 sqlite；未在生产切换、未操作 NAS/OSS/S3、未做真实迁移。U2 = **PROVIDER_SCHEMA_MIGRATION_IMPLEMENTED / CUTOVER_PROTOCOL_IMPLEMENTED，CUTOVER_NOT_READY**（仍需真实部署演练与用户授权）。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改；未连接 4070/A800。
+
+## A/B/C/D 批次：前端安全、U1 兼容、U2 迁移与素材热点（2026-11-26，上一批）
+
+- 起始本地及远端 `99f9ba26895bf657e8a5f60a5c35a6afba39e410`。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592（未改）。状态 `CODE_COMPLETE（A/B/C/D 首批）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / HARDWARE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。**本批仅为授权范围内首批，不代表平台完成。**
+- A 前端数据安全（`NegativePoolCategories.vue`、`AlgorithmNegativePool.vue`、`NativeTrainingReport.vue`、`NativeEvaluation.vue`）：未知写入的待核记录改为结构化 `{operation,targetId,targetName,submitted,at}`，存在未核记录时拒绝再次提交，读取错误与写入错误分列（父级 `categoryError` 作为 `readError` 传入），只有“写入之后成功完成的一次读取”才启用“已核对分类列表”，`enabled` 回执按显式值（兼容 SQLite 的 1/0）判定而非缺失即启用。报告溯源以 `algorithmId/versionId` 作用域存储、切换即清除、迟到响应按 token+作用域丢弃；版本路由复用已取回的版本详情不重复请求；`?tab=trace` 深链自动触发一次有界读取；样本诊断改为 TP/FP/FN 直达 `?tab=evaluation&view=samples&issue=…`（保留 `back`）。未新增组件/依赖，未改 API。
+- B U1 三个旧读取者真正 Provider 化：新增 `platform_core/algorithm_history_evidence.py`（`open_history_repository`、`revision_token`、`iter_history_payloads`），并由 `SqliteAlgorithmStore` 与 `PostgresAlgorithmRepository` 提供等价合同——只读 revision（不初始化目录）、三态存在性探针（`None`=无法证明为空）、按 id 键集分页的 payload（每页 ≤500，总量 ≤5000，超限 `ALGORITHM_HISTORY_EVIDENCE_UNBOUNDED`）。`material_history_index` 的签名改由 Provider 的 `(provider, revision)` 组成；`training_material_usage._empty_project_history` 用 Provider 存在性探针且失败即“不新鲜”；`conversion_catalog_references` 用 Provider 分页读取并把 `AlgorithmRepositoryError` 纳入原 409 `CATALOG_REFERENCE_CHECK_FAILED`（此前 `AlgorithmSqliteAttachRefused` 会逃逸为 500）。`HISTORY_EVIDENCE_OPERATIONS` 已纳入 `_KNOWN_READ_OPERATIONS`、`capabilities()` 与切换准入记录的 capabilities 列表。旧 `require_authoritative_sqlite` 守卫保留。
+- C U2 存储源元数据实际迁移：新增 `storage_source_postgres_schema.py`（`w4_storage_source`，v1；`(scope,id)` 主键、名称唯一、`WHERE is_default` 部分唯一索引、revision≥1 约束）、`storage_source_postgres_store.py`（`list/get/default/create/update/set_default/record_health/migration_status` 与 SQLite 同合同；scope 级 advisory 事务锁；`default_local` 幂等引导；`A→B→A` 仍 bump `runtime_revision`，仅改名不 bump；健康消息走 `redact_storage_error`；唯一冲突翻译为 `StorageSourceConflictError`（ValueError 子类，API 维持 409））、`storage_source_migration.py`（确定性导出、幂等导入、逐行更新而非全表写、目标更新代次更新时拒绝回退、对账区分身份差异与健康证据）、`storage_source_migration_cli.py`（status/export/import/report/admit，`admit` 仅在目标完全对账时写准入记录）。`storage/source_repository.py` 新增 Provider 选择、准入记录与 `open_storage_source_repository`；**所有 SQLite 写路径（含构造时的默认源引导）在准入后 fail-closed**，转换标记阻断两侧。`StorageManager` 与 `app.py::storage_source_repository` 已切换到工厂。跨域删除保持阻断（`STORAGE_SOURCE_DELETE_REQUIRES_CROSS_DOMAIN_EVIDENCE`），普通配置读写可用；凭据仍只在 SecretStore。
+- D 素材热点首个闭环：`MaterialRepository.find_by_stored_name` + schema 8（新增 `ix_materials_stored_name` 表达式索引，`MATERIAL_READ_SCHEMA_VERSIONS` 增 8，`_REQUIRED_OBJECTS` 纳入该索引）；`app.py::_business_material_by_name` 由“全量 `read()` 后按名过滤”改为有界索引查找（`limit=2`，≥2 仍判定不唯一）。无 `stored_name` 的旧行通过一次有界补查（≤200 行，超出即视为不存在，绝不返回错误行）。本地合成实测：217,000 行时 `read()` 中位 1485.1ms，`find_by_stored_name` 命中 0.9ms／未命中 0.8ms；50,000 行 311.3ms → 2.1ms／0.8ms；查询计划使用 `ix_materials_stored_name`。
+- 验证（本地定向，未跑全仓）：`tests/unit/test_algorithm_provider_boundary.py` + `test_material_history_index.py` 24 项；`test_training_material_usage.py` 相关 24 项；`tests/unit/test_conversion_catalog_crud.py` 47 项；`tests/unit/storage/test_source_repository.py`+`test_manager.py` 18 项；`tests/unit/storage/test_storage_source_provider.py` 10 项；`tests/api/test_storage_sources.py`+`test_storage_source_lifecycle.py` 11 项；`tests/integration/test_storage_source_postgres.py` 2 项（**真实 PostgreSQL**，pgserver）；素材仓库/业务文件 45 项；素材 schema 与查找 18 项；治理/交付/NAS 17 项；`vue-tsc --noEmit` 0 错误，四个改动 SFC 均通过 `@vue/compiler-sfc` 模板编译；`git diff --check` 干净。CI 侧新增：`storage-cache-governance.yml` 加 `test_storage_source_provider.py`，`algorithm-sql-store.yml` 的 PG 步骤加 `test_storage_source_postgres.py`（仅新增测试路径，未改触发/并发）。
+- 未完成/下一步：U3 联合迁移设计；U5 任务库；训练准备与缓存治理；转换 L0–L5 与实机；任务执行架构；Smart Audit；VLM 参考图；剩余生命周期能力（整算法删除、凭据轮换、发布回退、存储源跨域删除证据）。存储源 Provider 尚未在生产启用（`STORAGE_SOURCE_PROVIDER` 默认 sqlite，未授权切换）。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档未改；未连接 4070/A800，未改真实数据库，未切换生产 Provider。
+
+
+## 架构阶段开工：CI 修复与 U1 Provider 边界收口（2026-11-26，当前）
+
+- 起始本地及远端 `bdb705b2ea072a593014d5eb30c4ee86e2417a69`。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592（未改）。业务候选 `4dafd1f8`、`245be439`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE（部分单元）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / HARDWARE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。**本阶段仅局部推进，不代表平台开发完成。**
+- 开工 CI（`bdb705b2`）：Frontend Runtime Stabilization 失败，`Build opt-in Vue catalog preview` 与三个 `Build standalone Vue app` 同因。根因是 `NegativePoolCategories.vue` 待核验行的 `@click="pendingWrite=''"` 单引号在被脚本化替换时丢失，表达式截断（`Unterminated string constant`），`vue-tsc` 与单文件 SFC 编译检查当时未覆盖该行。已改为具名处理器 `clearPending`，并对其余改动 SFC 全部执行 `@vue/compiler-sfc` 编译检查；本机 `npm run build:app` 复现通过（99 个本地资源校验）。
+- U1（算法域）本轮实际收口：审计发现三个读投影仍以 SQL `ATTACH` 直接打开项目 `algorithms.sqlite3`（`material_history_index`、`training_material_usage`、`conversion_catalog_references`），绕过 `open_algorithm_repository` 的 Provider 边界，切换后可能读到过期 SQLite 行。新增 `algorithm_repository.require_authoritative_sqlite()` 与 `AlgorithmSqliteAttachRefused`，复用既有 transition marker、authority barrier 与 admission record 判定，使这些读取在 PostgreSQL 权威下 fail-closed；并以此作为相关项目进入切换的准入前提。回归测试覆盖“无记录 / 已准入 / 已撤销”三种情形，`tests/unit/test_algorithm_provider_boundary.py` 18 项通过。
+- 已确认无需重做的能力：`algorithm_cutover` 已含 admission、maintenance freeze/verify/switch/resume、recovery、rollback 评估与 transition/barrier；`algorithm_migration` 已含 v2 快照、内容摘要、自然键、目标侧回执保留与清理行；`open_algorithm_repository` 在 PG 准入下拒绝过期 SQLite 且不回退。本轮未重写这些模块。
+- 未开始（本阶段后续单元）：U2 存储源元数据 PostgreSQL Provider/Schema/迁移；U3 素材+正式GT+负样本池联合迁移设计与代码；素材全量读取/写入热点整改；训练准备与缓存治理；转换 L0–L5 合同补齐与算能 BModel 误检根因；任务执行架构与生命周期收口。以上均需独立设计或真实环境，未在本轮冒称完成。
+- 验证：受影响 Python 文件 AST 与导入通过；provider 边界专项 18 项通过；三个改动 SFC 编译检查通过；`npm run build:app` 本地通过。未运行全仓 pytest/Playwright，未做 20 万素材压力测试。
+- 保护边界：VERSION、AGENTS.md、vendor、四份未跟踪保护文档与用户文件未改；未连接 4070/A800，未切换生产数据库，未改远端。
+
+## 训练报告工作台与状态计数口径（2026-11-26，上一批）
+
+- 起始本地及远端 `bacf4f10e384baee341f33f77436f70670d54e24`。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。业务候选 `add2bf9e`、`60f31ea8`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE（部分单元）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 负样本分类：父级共享来源保留；新增写入排队刷新（读取进行中不再丢弃刷新）、创建/编辑核验真实 ID 与请求字段、未知结果保留待核记录并回读不重试、读取失败与上次成功列表分别提示；项目级成员分类仍走公共池 v2 合同，算法级不新增分类关系。
+- 训练报告：`NativeTrainingReport` 扩为五个分区——训练概况（原概况内容保留）、训练过程（原曲线/分页）、独立评测（原 NativeEvaluation）、**样本诊断**（已记录失败/警告/质量门禁 + 指向真实 FP/FN 与困难样本入口，明确“无 Test 评测则无 Test 侧证据”、正式 Test 不被困难样本回流）、**训练溯源**（打开时一次有界版本详情读取，父/基础版本按 ID 直达其报告，冻结数据/评测基准/转换/交付深链；未记录时显示未记录，不按名称推断）。Tab 仍走 `?tab=`，返回与深链合同未变。
+- 状态计数口径：`tasks/summary` 现分列训练任务与准备任务（`counts`/`total` 与 `prepare_counts`/`prepare_total`），总览与质量中心文案改为“近 7 天训练任务 N 条（另有准备任务 M 条，不计入训练次数）”并说明只统计仍在任务表中、created_at 在窗口内的记录，已删除任务不计入；不冒充历史趋势。
+- 未完成：质量中心异常样本联动与检查结果详情、Smart Audit 专项；P2 母模型安装/取消/发现登记、训练批量暂停/恢复/停止、算法卡片可信最佳评测摘要。
+- 验证：`vue-tsc --noEmit` 0 错误；`NativeTrainingReport.vue` `@vue/compiler-sfc` 模板编译通过；`tests/api/test_training_job_visibility.py` 12 项通过（含 summary 路由）。未运行全仓 pytest/Playwright，未重复构建。
+- 视觉 `VISUAL_PENDING`；四份保护文档、AGENTS.md、VERSION、vendor 与用户文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再做质量中心联动与 P2 批量/安装能力。
+
+## 分类来源、血缘与有界统计（2026-11-26，上一批）
+
+- 起始本地及远端 `7e702bc526d4ba8f126fac71d5d8381e53ac3637`。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。业务候选 `4195fe7b`、`4c2c2bf1`、`4270683e`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE（部分单元）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 负样本分类：`NegativePoolCategories` 原来写入时复用 loading 标志，自身 reload 被短路导致不刷新；现拆分为 saving/loading，写成功后实际刷新。分类列表上移到工作台父级（`AlgorithmNegativePool.vue`）单一来源，管理面板与成员筛选共用，改名/启停后筛选器同步；独立 legacy 挂载仍保留有界回退。写入区分明确拒绝（400/404/409/422）与未知：未知时回读分类状态、不自动重试；名称唯一性仍由服务端判定。分类删除保留原引用保护未暴露。
+- 成员分类调整证据：`negative_pool.members` 对带 `algorithm_id` 的算法级成员操作显式拒绝 `categories/categories_only`（仅项目级 `negative_pool.members.v2` 允许 action=set + categories_only），因此算法级页不提供该操作；项目公共池 `PublicNegativePool.vue` 已有 `categories/assign` 成员分类设置，200 张上限与正式 GT/训练资格分离合同未变。
+- 算法血缘：版本详情按真实 `base_version_id`/`parent_version_id` 在展开时最多两次有界读取解析名称，解析失败保留“未在当前页或未提供”，不按名称推断；详情新增训练报告、独立评测、转换记录、交付记录四个深链，各自沿用原路由与 Owner。
+- 有界统计：`TaskRepository.summary()` 对单项目、`created_at` 窗口内的训练/训练准备任务做一次 GROUP BY，经 `GET /api/v62/projects/{p}/tasks/summary?days=1..30` 暴露；总览与质量中心展示近 7 天真实状态计数并标注范围，不扫描历史报告或全量任务。
+- 未完成：训练报告深层分析的新增分区（现有概况/训练过程/独立评测/FP-FN 诊断已具备，本轮未扩展）；质量中心异常样本联动与 Smart Audit 仍独立；P2 母模型安装/取消/登记、训练批量暂停/恢复/停止、算法卡片可信最佳评测摘要未实施（仅 batch-delete 有批量端点；最佳评测需同基准同协议+独立性证据的有界方案）。
+- 验证：`vue-tsc --noEmit` 0 错误；`Algorithms.vue`、`ModelVersionDetails.vue` `@vue/compiler-sfc` 模板编译通过；`tests/api/test_training_job_visibility.py` 12 项通过（含新路由后 OpenAPI 守卫）。未运行全仓 pytest/Playwright，未重复构建。
+- 视觉 `VISUAL_PENDING`；四份保护文档、AGENTS.md、VERSION、vendor 与用户文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再推进训练报告分区、质量中心联动与 P2 批量生命周期。
+
+## CI 精准修复与负样本分类、血缘落地（2026-11-26，上一批）
+
+- 起始本地及远端 `dd9b93dded153a364db1ac58102100842b9b9c33`。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。业务候选 `92359c91`、`fae64321`、`0e1f732b`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE（部分单元）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- StorageRescan 编译失败根因：上一轮插入的返回素材库链接含字面反引号且插在 `v-if`/`v-else-if` 之间，破坏相邻结构。已恢复原链，链接改为链结束后的独立 `v-if="collected"`，仅在 `SUCCEEDED/PARTIAL_SUCCESS` 且实际应用了图片或标注（`applied`/`annotation_applied` > 0）时显示；失败与取消不再表达为导入成功。用 `@vue/compiler-sfc` 对受影响 SFC 做最小编译检查通过。
+- 批量删除收口：恢复双向互斥（批量写前检查单任务生命周期/停止/恢复是否进行中）；单任务删除只与覆盖该任务的待核批量冲突；核对捕获操作者、项目、待核身份，账号或作用域变化后旧响应不写入新作用域；操作者切换清理旧核对结果；结束核验必须有可信逐项结果 + 明确确认 + 持久清除成功，否则保持保护；`writePendingBatch(null)` 失败不再冒充解除。
+- 负样本分类：新增 `NegativePoolCategories.vue` 挂载在算法级负样本池页，复用 v61 categories 的 GET/POST/PATCH 完成列表（含引用数量）、新增、改名、启停；分类删除保留原引用保护，未暴露。项目公共池原分类管理与成员分类设置保持，200 条成员写入限制未变。
+- 算法血缘：版本详情新增“版本关联与血缘”，父/基础版本名称由已加载的版本页解析（不在当前页时显示原始 ID 或“未在当前页”），显式声明血缘、冻结快照、独立评测、困难样本与转换/交付为独立证据链并指向版本行入口；服务端未记录血缘时显示“未记录”，不按名称推断父子关系。
+- 未完成（含证据）：质量中心与总览的补充分析（本轮未实施）；负样本成员分类调整在算法级页仍走公共池入口、审核为只读投影（v61 无池级审核写入端点）；母模型安装/取消/发现登记、训练批量暂停/恢复/停止、算法卡片最佳评测投影仍待专项（仅 batch-delete 存在批量端点）。
+- 验证：`vue-tsc --noEmit` 0 错误；三个改动 SFC 的 `@vue/compiler-sfc` 模板编译通过；改动 Python 文件未涉及（本轮无后端改动）。未运行全仓 pytest/Playwright，未重复构建。
+- 视觉 `VISUAL_PENDING`；四份保护文档、AGENTS.md、VERSION、vendor 与用户文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再推进质量中心/总览与安装、批量生命周期专项。
+
+## 回执合同整改与普通业务原生化（2026-11-26，上一批）
+
+- 起始本地及远端 `c781334607e6533e05d6d2cc267a7636f3c76e26`。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。业务候选 `3bda1731`、`30beb6ca`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE（部分单元）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 批量删除回执：不再过滤非法 ID；四类集合各自唯一、两两互斥、并集等于原提交集合、`audit_retained_ids ⊆ deleted_ids`、数量与明细一致，任一异常进入“结果待核验”。只读核对逐项校验 job_id、状态枚举、唯一性、完整范围与汇总一致，不再凭 `counts.deleted` 解锁。待核记录在提交前写入，写入失败即拒绝提交；记录绑定已确认操作者与项目，异步回执只更新本作用域；核验后可显式“结束本次核验”，保留未确认明细且不宣称全部删除成功，不自动重试。仅 `batch-delete` 的 400/404/422 视为明确未执行；恢复校验等写操作按记录归属互斥，未知批量删除不再永久阻塞整个工作台。
+- 训练环境合同：节点清单改读真实 `items`；母模型状态使用真实枚举（UNVERIFIED/CHECKING/VERIFIED/INVALID/INCOMPATIBLE/SANDBOX_UNAVAILABLE/FAILED/INTERRUPTED）；校验按 `accepted/asset_id/validation_status` 验证，未知时读取原资产而不重复提交；上传按 `asset_id/sha256/reused/validation_status` 呈现，官方固定摘要可直接校验通过，其余仍须校验；安装任务接入 `next_cursor` 有界分页并展示同代回执；不展示服务器物理路径。
+- 负样本分类：确认 `/api/v61/projects/{p}/negative-pool/categories`（GET/POST/PATCH）与 `/categories/assign` 已存在，算法级负样本池的分类筛选改为按名称选择并显示引用数量与停用状态，不再输入裸 ID。项目公共池原有分类管理保持。未开放分类删除。
+- 存储：核对 `StorageRescan` 已覆盖扫描创建（images/YOLO/COCO/VOC 标注确认）、执行资源预检、任务进度、计数、确认应用、取消与未知处理；本轮补充“返回素材库查看归集结果”。未新建导入引擎。
+- 算法卡片：SQLite 与 PostgreSQL 的算法库查询新增有界 `latest_created_version`（`created_at DESC, sort_index, id` 与版本分页一致），卡片展示“最新创建版本”，不逐卡读取 v49。
+- 证据：标签快捷预设原能力不存在（旧前端仅有颜色鲁棒性与节点预设，后端 `presets` 属 CSC/鲁棒性），未虚构；批量暂停/恢复/停止无批量 API（仅 batch-delete），未用浏览器循环；算法血缘深层只读、总览历史趋势、最佳评测投影仍待后续专项。
+- 验证：`vue-tsc --noEmit` 0 错误；改动 Python 文件 AST 通过；定向 pytest 4 项通过（算法库投影 3 项 + 既有版本分页断言）。未运行全仓 pytest/Playwright，未重复构建。
+- 视觉 `VISUAL_PENDING`；四份保护文档、AGENTS.md、VERSION、vendor 与用户文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再做血缘深层只读、总览趋势与批量生命周期（需先证明批量服务端合同）。
+
+## 训练批量删除安全收口与训练环境原生化（2026-11-26，上一批）
+
+- 起始本地及远端 `645fdd6725c06420b69b779b7713c0d8d2181801`（业务代码 `1247dd01`）。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。本轮业务代码候选见 `c9f9cd73`、`e6a58ef5`、`b5c0d063`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE（部分业务单元）/ CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 开工 CI（`645fdd67`）：GPT 核验 30 成功、0 失败、1 运行中；未重复整改历史已通过项。
+- 批量删除：前端按所选集合校验回执（`requested`、`deleted/skipped/missing/failed` 与 id 集合、类别互斥、`audit_retained_ids ⊆ deleted_ids`），按“记录删除 / 按原证据保留 / 跳过执行中 / 未找到 / 失败”分列，不再承诺全部产物保留。提交前写入待核验记录（项目、操作者、任务 ID），4xx 明确拒绝即清除，网络/5xx/未知保留；新增只读 `GET /api/v48/projects/{p}/jobs/deletion-status?job_ids=`（≤200，不删除不重试）用于核对，全部 `deleted` 才确认，其余保留未知并允许人工重试。批量与单项生命周期写操作互斥，选择只含 `TRAINING` 终态记录（准备任务不入批）。浏览器 abort 不代表服务端撤销。
+- 评测收尾：`compare_evaluations` 复用共享身份投影且历史独立性规则不变，原因码由断言锁定；严格排名要求 `verified_independent`；单个合格版本显示“唯一合格版本，未进行多版本比较”；v49 最新创建改为与版本分页 Owner 相同的 `created_at DESC, sort_index, id` 口径。
+- 节点：中央持久任务与 Agent 上报任务分别计数，不再合并为精确执行总数；GPU 使用、中央预留与调度资格仍分开。
+- 训练环境原生化：新增 `TrainingEnvironments.vue`（路由 `/projects/:projectId/nodes/environments`，节点页入口，菜单未改）。训练解释器探测只在点击“读取训练环境”时执行；母模型资产列表含身份/大小/来源/校验状态/SHA256，支持既有安全校验与显式 `.pt` 上传登记；节点已发现权重与安装任务只读展示，均标注“未校验/不代表可训练”。
+- 未完成（含证据）：标签快捷预设与负样本分类/审核无对应 HTTP API（`negative_pool.py` 有分类能力但仅 v61 列表/回执端点暴露）；训练批量暂停/恢复/停止无批量服务端 API（仅 `batch-delete`），按纪律未用浏览器逐任务循环；存储扫描导入创建、算法血缘深层只读、总览历史趋势、算法卡片最新/最佳投影未实施。
+- 验证：`vue-tsc --noEmit` 0 错误；改动 Python 文件 AST 通过；定向 pytest 6 项通过（批量删除与只读核对、保留证据、严格排名与历史原因码、既有比较）。未运行全仓 pytest/Playwright，未重复构建。
+- 视觉 `VISUAL_PENDING`；四份保护文档、AGENTS.md、VERSION、vendor 与用户未跟踪文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再推进存储扫描导入与负样本分类（需先补最小只读/写入端点）及算法卡片投影。
+
+## 评测语义收尾、工作台专业化与批量原生（2026-11-26，上一批）
+
+- 起始本地及远端 `e976a646e5455874d09e4d04036fa05fb96a6c86`（业务代码 `2f8ff419`）。目录 `D:\lab\p2b2-backend`（上一节写作 `D:\p2b2-backend` 系笔误，实际 Git Root、origin 与分支均未变）。分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。本轮业务代码候选见 `0bfa4c5b`、`7eaa841f`、`33c6e91d`、`1247dd01`，含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE / CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 开工 CI（`e976a646`）：GPT 核验 16 成功、0 失败、9 运行中（Algorithm SQL Store、Online Feedback Runtime push 已成功）。未重复整改历史 Schema 7、AI 单图审核与训练报告问题。
+- A 版本身份与可比性：`training_evaluation.evaluation_benchmark_identity` 统一投影五项基准摘要与 `bundle_verified` 输入绑定；`evaluation_strict_rank_evidence` 追加“verified_independent 历史独立性 + 协议 + 类别身份不歧义”才给排名 key，并把协议并入 key；`compare_evaluations` 复用同一身份投影但保留原历史独立性规则（旧比较行为不变）。v49 报告改为调用该共享函数，不再自持一份规则。算法库与算法报告的“当前/最新创建”改为两个独立条件，可同时显示。最新创建版本身份改由版本分页 Owner（SQLite `asset_versions` 与 PostgreSQL Provider）以单行有界查询返回 `latest_created_version`，翻页不再触发完整报告读取。
+- B 语义整改：节点任务统计按 `task_id` 去重中央持久任务与 Agent 上报，无身份时分别计数，不推断可调度；视频切帧概览改为互斥业务分类（取消请求计入“正在停止”而非失败/已停止）；标签概览区分未读取与真实 0。
+- C 工作台：AI 创建第一步显示实际已选、冻结引用、手动排除与当前页/筛选总数；清洗工作台新增互斥任务概览、状态标签、选中任务待处理数量、返回素材库入口并令牌化面板样式。
+- D 转换：创建与详情改用工作区令牌（去除蓝色/石板色与 12px 卡片），详情明确“转换结果 → 结构验证 → 张量与检测框一致性 → 板端验证 → 交付准入”证据分层。
+- E 原生补齐：训练任务墙新增基于既有 v48 `/jobs/batch-delete` 的批量删除（≤200 条、服务端跳过执行中、保留算法版本与产物、回执分列删除/跳过/未找到/失败），选择项沿用原资格投影。
+- 未完成：算法卡片列表的“最新创建/最佳评测”有界投影（需在 SQLite 与 PostgreSQL 两个 Owner 同步增加相关子查询）；标签快捷预设（后端无该 API，需先产品确认，未新建）；节点训练环境/母模型/诊断的完整原生入口；有界历史趋势。AiCreate/NativeCleaning 未重建任何引擎，参考图多图入模仍属独立专项。
+- 验证：`vue-tsc --noEmit` 0 错误；四个改动 Python 文件 AST 通过；定向 pytest 4 项通过（新增严格排名回归、两个既有比较回归、版本分页投影断言）。未运行全仓 pytest/Playwright，未重复构建。
+- 视觉 `VISUAL_PENDING`。四份保护文档、AGENTS.md、VERSION、vendor 与用户未跟踪文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再做算法卡片投影与节点环境原生入口。
+
+## 算法版本身份与评测可比性收口（2026-11-26，上一批）
+
+- 起始本地及远端 `38c0ea534c6fc397416cdc7e1b70b0f7e97a6228`（GPT 独立核验 23/23 workflow 成功：PR 22/22、push 1/1，Frontend Runtime Stabilization run 45774436074 全 6 Job 成功，P1Z Job 139757446845 成功）。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。本轮业务代码候选见提交 `Algorithms`/`AlgorithmReport`/`training_evaluation_service` 的提交；含本记录的最终 HEAD 为其后的文档提交。状态 `CODE_COMPLETE / CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 算法报告可比性：`TrainingEvaluationService._v49_evaluation_comparability` 复用 `compare_evaluations` 的严格口径（五项 benchmark_scope 摘要 + `bundle_verified` 绑定 + 历史独立性 + `evaluation_protocol_id`）生成同口径 key，无法证明时返回原因码；v49 轻量报告的 `version_quality` 行新增 `evaluation_id/benchmark_scope_id/evaluation_protocol_id/comparability_key/comparability_reason`，仍是同一 40 版本有界窗口，无新增扫描。
+- `AlgorithmReport.vue`：移除跨全部近期版本的单一 `highestTest`，改为按同口径 key 分组、组内取最高并在界面标注“基准 + 协议 + 该口径版本数”；不可比的成功 Test 按原因计数提示；明确窗口“仅最近 N/M 个版本，不是全历史最佳”；版本表新增“可比性”列。不新建最佳版本权威，不跨基准排名，不填 0。
+- `Algorithms.vue`：删除“分页第一条即最新创建”的错误标记，改为展开时读取现有 v49 轻量报告的 `latest_created_version`（全算法服务端身份），当前版本与最新创建各自独立、可同时成立；读取失败时只提示不显示标签，不影响版本表。
+- 未做：算法卡片列表的“最新创建/最佳评测”投影（需在 `AlgorithmSqlStore`/Postgres 两个 Owner 增加有界相关子查询，属下一轮，避免 N+1 与跨基准排名）；AiCreate/NativeCleaning 的页面级专项优化本轮未实施，既有三步表单、冻结选材、试跑、范围预检、后台执行、停止/重试、逐图处理与确认链路未改。
+- 静态检查：`vue-tsc --noEmit` 0 错误；Python AST 通过；新增可比性投影用脚本逐项验证（有效→key、缺协议/缺绑定/历史独立性未验/缺基准证据/评测未成功→对应原因码、key 稳定、协议变化改变 key）。未运行全仓 pytest/Playwright，运行期交给 CI。
+- 视觉 `VISUAL_PENDING`（本机无 GitHub 令牌，制品 15096021961、15095377753、15095019996、15096530190、15095119973 未下载）。四份保护文档、AGENTS.md、VERSION、vendor 与用户未跟踪文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再做算法卡片有界投影与 AiCreate/NativeCleaning 工作台优化。
+
+## 资源与交付工作台产品化及审核状态定位（2026-11-26，上一批）
+
+- 起始本地及远端 `8b98878b0c0ca52f6cccb88464656534610708fd`，工作区仅有四份未跟踪保护文档。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。代码候选见本记录提交前的 `git rev-parse HEAD`，验收以含本记录的远端最终 HEAD 为准。状态 `CODE_COMPLETE / CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 开工 CI（`8b98878b`）：Frontend Runtime Stabilization run 45770839855 唯一失败为 P1Z isolated real-entry acceptance Job 139745204550 的 “Native AI single-image review against the real API”，其余 Job（frontend、browser-navigation 1/2/3）成功；Material Annotation Atomicity 在 `d3075b56` 已成功。
+- 审核状态定位根因：`tests/browser/native-ai-review-decision.spec.mjs` 用 `inspector.getByRole('heading',{level:4})` 读取审核状态，而上一轮 UI 已把图片名放入 h4、状态移入 `.review-inspector-state`。修复给状态元素加 `role="status" aria-label="审核状态"`（真实业务语义、可访问、稳定），测试改用 `inspector.getByRole('status',{name:'审核状态'})`，并一次性替换该文件全部 6 处状态断言，保留原请求 ID、单图范围、刷新恢复、未知结果、原回执、候选隔离、GT 不提前写入、请求次数与防重复提交断言。未恢复旧标题结构，未改审核状态机。
+- 局部问题：`TaskStatusTag` 的 `PARTIAL_SUCCESS` 改为 warning 语义；训练任务耗时改为只依据服务端 `started_at/finished_at/status`：终态有结束时间为“终态 X”，运行中为“自然 X”（标注含等待与暂停、非有效训练时长），排队为“尚未开始”，终态缺结束时间显示“缺少结束时间”而不再用 `Date.now()` 推算；抽屉附口径说明，无新增轮询。算法版本面板新增“最新创建”标签（服务端按创建时间倒序）与“最佳评测版本不在列表内跨基准比较”的说明，未新增后端投影，未跨基准排名。
+- 六页产品化：算力与节点新增机群概览（节点/在线/心跳超 5 分钟/已上报 GPU/CUDA 可用/执行中）与节点卡摘要（心跳时长、CUDA、GPU 占用、Worker、执行中），明确“在线与心跳不等于可调度”；模型转换环境新增检测汇总、厂商/检测状态筛选、卡片“环境与工具链/检测证据”分组及“检测通过→转换成功→数值一致→硬件验证→交付资格”证据层级；存储管理新增存储源概览、健康状态标签、逻辑占用/清理任务分组与“逻辑量不等于物理释放”说明；平台对接新增对接状态条、连接配置与业务执行分组、同步结果四态标签与“未知结果先核对原任务”说明，并把 API 路径从标题移入高级说明；畅联云数据新增当前浏览层级与权重本地筛选（仍为 int64 字符串身份、分层读取）；AI 辅助配置新增模型概览与验证状态标签。
+- 其余页面：标签管理新增标签概览（有效/历史停用/当前筛选/引用统计）并令牌化样式；视频切帧新增本页任务概览、状态语义标签与“切帧成功≠素材正式入库”说明；AI 标注任务状态改用语义标签；AI 审核三栏压缩左侧筛选宽度、扩大右侧检查区（`clamp(320px,29vw,560px)`），状态改为可视标签样式。
+- 未做页面级专项优化：自动标注及清洗（AiCreate/NativeCleaning 仅复核未改）、转换创建/详情、算法报告深层归因。算法卡片“最佳评测版本”仍需一处有界列表投影（按评测基准分组），本轮仅按证据边界如实显示，未虚假排名。
+- 静态检查：`vue-tsc --noEmit` 通过（0 错误）；`.vue` 已按 `.gitattributes` 保持 LF；`git diff --check` 通过。本轮未运行全仓 pytest、Playwright 或大型构建，运行期交给 CI；P0 为浏览器用例定位修改，需 CI 的 “Native AI single-image review against the real API” 复核。
+- 视觉仍为 `VISUAL_PENDING`（本机无 GitHub 令牌，制品 15094506447、15094935118 未下载）。四份保护文档、AGENTS.md、VERSION、vendor 与用户未跟踪文件未改；无生产环境操作。下一轮先按最终 SHA 核对 CI，再推进自动标注创建/清洗与转换创建详情页。
+
+## 核心生产链路工作台与 CI 精准收口（2026-11-26，上一批）
+
+- 起始本地及远端 `b186bc237bb09e1bb890bd79c5dbc0daf07295a3`，与上一轮核验 HEAD 一致，工作区仅有四份未跟踪保护文档。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`，VERSION 42.24.592。本轮代码候选见本记录提交前的 `git rev-parse HEAD`；实际验收以含本记录的远端最终 HEAD 为准，状态 `CODE_COMPLETE / CI_PENDING / VISUAL_PENDING / UAT_PENDING / SCALE_NOT_VERIFIED / PRODUCTION_NOT_VERIFIED`。
+- 开工 CI 快照（`b186bc23`）：PR 工作流全部成功，push 两条失败。Material Annotation Atomicity run 45765652516 / Job 139725807382 为 215 通过、1 失败、1 跳过；Frontend Runtime Stabilization run 45765652529 / Job 139725895513 为 84 通过、1 失败。
+- Schema 7 根因（本轮定位）：`platform_core/__init__.py` 导入 `material_repository_batch`，其 `_install_repository_initialization_cache` 把 `MaterialRepository.__init__` 换成进程级就绪缓存。测试先在 193 行成功构造同一项目，随后删表再构造时命中 `_MATERIAL_INIT_READY` 快路径，`_initialize` 与注入的 `_SCHEMA` 从未执行，故未抛异常。诊断脚本确认 `cached: True`、`_read_schema_version_fast() is None`、构造不抛错。生产实现无缺陷：缓存按模块注释仅保证进程内首次构造权威，进程重启即重新校验；同文件其它用例已用 `_MATERIAL_INIT_READY.discard(...)` 模拟新进程。修复只在夹具丢弃该路径的缓存并注释原因，保留 DDL 回滚、旧素材与修订号、原图 SHA256、回执补建及再次打开幂等断言。单项 pytest 通过（1 passed）。
+- 训练报告旧入口断言（本轮定位）：`23e1797c` 已把第一处 `/继续训练.*LEGACY_BRIDGE/` 换成原生入口，第二处（第 96 行，`back=` 场景）漏改。源码核对：继续训练已由 `TrainingIteration.openTraining` + `readTrainingSource` 校验动作身份、评测身份、模型摘要与固定任务 ID，并带 `algorithm/source_version/evaluation/action/supplement` 进入 `TrainingCreate`，后者再次读取来源并保留固定 Test 基准；原高级评测桥仍携带 `return_to`。用例改为断言原生“困难样本与继续训练”入口存在，并沿用原高级评测桥的 `return_to` 等于来源，保留返回来源、身份不一致与版本对比断言。
+- 核心生产链路 UI：全局样式把历史算法库硬编码灰阶（`#ddd/#eee/#333/#777/#888`）与 10px 圆角改为 `--workspace-*` 令牌、8px 圆角及 4/8/12/16 间距。算法库卡片明确“当前版本 mAP50”口径并新增基准不可比提示，卡片主操作改为 `primary`，版本行原流程链接降级为次级样式。素材库把 11 个并列按钮拆为常用动作组与次级链接组，保留全部入口与名称。训练任务新增算法/版本、运行设备、已运行与失败原因，状态改用共享语义标签。总览新增有界“待处理失败任务”（`status=FAILED`、limit 5）并说明不代表全量。质量中心明确本页检查范围与结果张数，训练与评测页签改用共享状态标签。
+- 新增公共组件 `frontend/src/components/TaskStatusTag.vue`，统一总览、质量中心与训练任务的状态用词和语义色（仅成功/警告/失败着色），未引入第二套主题或状态机。
+- 仅继承公共主题而未做页面级专项优化的菜单：算力与节点、模型转换环境、AI 辅助配置、存储管理、平台对接、畅联云数据、标签管理、视频切帧、自动标注及清洗。本轮未改其业务代码。
+- 静态检查：`vue-tsc --noEmit` 仅报本机缺少 `@noble/hashes/sha2.js`（package.json 已声明 2.0.1，属本机依赖缺失，非本轮改动）；`git diff --check` 通过。补齐本机前端依赖后 `npm run build:app` 构建成功（95 个本地资源校验通过），并定向运行受影响的 6 个 Vue 用例（`app-shell`、`training-tasks-native`、`native-materials`、`native-material-datasets`、`native-ai-create`、`native-training-report`）共 16 项全部通过。未运行全仓 pytest 或其他 Playwright 集合。
+- 本机无法下载 CI 制品（无 GitHub 令牌），截图未核对，视觉保持 `VISUAL_PENDING`。四份保护文档、AGENTS.md、VERSION、vendor 与用户未跟踪文件均未改动；未进行任何生产环境操作。下一轮先按最终 SHA 单次查询 CI，确认两条失败是否关闭，再继续资源与交付页面（算力与节点、存储、平台对接、转换环境、畅联云数据）的专项优化。
+
+## Schema 7 与审核入库定向收口（2026-11-26，上一批）
+
+- 起始本地及远端 `041f91d714d3eb104fce0e045b22cca177082ee6`。代码候选 `cc59bc0c272cf94fa547dc9349ae3f5e8598e0b0`。工作目录、分支及 VERSION 沿用下节记录。验收以含本记录的远端最终 HEAD 为准。
+- 基线最后一次定向快照为 28 成功、1 失败、2 运行，当前仅已确认 Material Annotation Atomicity Job 139722844359 的 Schema 7 补建用例未触发预期异常。夹具显式提交删表，用独立连接校验 DDL 缺失、Schema 7 和快路径拒绝，并在初始化函数实际使用的模块中注入特定错误。覆盖 DDL 回滚、旧素材和修订、原图摘要、回执补建与再次打开。Schema 5 夹具与生产迁移原样保留。
+- 入库弹窗用当前标签与数字分别验证 29、1 和其他既有范围。运行和结束后的弹窗只显示适用动作。原排除、请求编号、执行去重与 GT 断言保留。未修改业务执行。
+- Python AST、JS 语法、Vue SFC 及 Git 差异检查通过。运行期仍由 CI 验证。继续保留 `CI_PENDING / VISUAL_PENDING`，按最终 SHA 单次查询。
+
+## 全平台视觉收口与基线 CI 修复（2026-11-26，上一批）
+
+- 畅联云使用 FastAPI 模块化单体、SQLite 与独立 Vue 应用。目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`。起始 `1893e2ee93108d62341be8cbdef4c6b63bc55771`，代码候选 `8ba383fa8691dac3243d830b7dfdaa0531796fe7`。实际验收以含本记录的远端最终 HEAD 为准，状态 `CI_PENDING / VISUAL_PENDING / PRODUCTION_NOT_VERIFIED`。
+- 起始 CI 最终 43 成功、7 失败。修复提交 `23e1797c2b2db41918a2f3a9636df3983562efaf`。素材 Schema 5/7 DDL、数据升级及版本号同事务，保留全库旧数据比较、注入中断和备份恢复断言，成功后额外验证新回执表。板端未领取恢复改读真实任务租约到期字段及进程身份。相关 Jobs 139706970567、139706994573、139706995054、139706971949、139706970779。训练创建 Job 139706970987 的测试生存期内预取真实算法目录，评测 Job 139708321093 验证当前入口和原评测身份。该 Job 的数据集选择改由键盘打开原控件，原写入及回执断言保留。
+- 共用主题、侧栏和项目页头、Element Plus 控件、表单、表格与弹窗使用 [前端设计规范](../FRONTEND_DESIGN_SYSTEM.md)。AI 审核三栏、素材图库、算法卡片、人工标注、训练表单与报告已做定向视觉调整。入库进度仅以已核验结果显示。图像预览按原比例显示，编辑器、GT、选择冻结和任务权威沿用。
+- 本轮视觉优先，业务覆盖维持 [14 菜单矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md) 的 2 完整、12 部分。未扩展可选功能。继续暂缓算法/资源生命周期、凭据轮换与撤销、已领取硬件及转换恢复、PostgreSQL、Smart Audit 规模重构、参考图推理及真实部署。
+- 本机 Vue 类型、Vue SFC/CSS/JS/TS、Python AST 与 Git 差异检查通过。运行期留给现有 CI。截图采集复用审核、素材、算法、人工标注和训练用例，当前 SHA 尚未人工确认渲染结果。下一轮先核对实际 CI 与三档桌面截图。默认入口、VERSION 42.24.592、AGENTS、四份保护文档及 vendor 已保留。
+
+## 大规模素材治理、后台消歧与原任务回执（2026-11-26，上一批）
+
+- 畅联云算法训练平台采用 FastAPI 模块化单体、SQLite 权威及独立 Vue `/app/`。工作目录 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`。起始本地及远端 `c942abc864923504b6083a692b8d5ebfcd2fec77`。代码候选 `75e41e0d3fea764ca16ba55ab370ddf1746dda6c`，含交接记录的最终 HEAD 为其后的文档提交，实际 PR 和 push 工作流以远端最终 HEAD 的一次性快照为准。验收状态 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。
+- 基线最终 PR 21 成功 / 1 失败，push 26 成功 / 2 失败。AI Annotation Recovery 的 push run 45755428664、Job 139692828963 为 213 通过 / 1 失败。OpenAPI 守卫补入已有的可选 `confirmed_drafts`、50,000 条上限、项模型及非必填证据，保留原断言，提交 `530e7e1498de62538e47a050683cc8e31a54b5a8`。Frontend Runtime Stabilization 的 push run 45755428783、Job 139694443335 在 Node 合同阶段为 1,838 通过 / 7 失败，测试用 data URI 无法解析新增的训练迭代相对导入。测试装载器改用真实模块及原请求替身，提交 `82858af5920bccfec7928b607a9b47296a15bd28`。
+- A `76a348572e09ac94fc5776e18d88b7f8ffb42d72`。数据集保留单归属，移出专用数据集回到默认归属。用途仍为原未分配、训练、验证、评测。两项共用 v62 MaterialBatch、现有数据集锁与 MaterialRepository，支持显式跨页和筛选全选后有界排除。服务端按操作者及请求冻结范围、目标修订及素材证据。每批最多 500 张，素材字段变更与回执同库事务，Worker 续跑从原回执对账。Vue 停用旧逐图 PATCH 和同步用途入口，提供预检、刷新回执、取消、续跑及结果分页，局部刷新当前素材页。已冻结训练快照保持原 Owner。
+- B `c6b54871b5688662e2d39c249035660addf5a8c3`，Windows 对照用例补充 `d62780620582a349c3811a4abb000d4f3c6979e9`。v60 单独创建后台预检和草稿保存两项现有 MaterialBatch Worker 任务，使用原审核快照、排除、CandidateStore、草稿 CAS、同操作者和源 SHA。保留旧 IoU/链式冲突/置信策略，并用原 JS 作 CI 对照。浏览器只读汇总、样例和任务身份。人工策略保存后，服务端读取成功回执并复核当前资格，交原 C2-B 预检和正式提交。自动草稿须人工复核。正式人工标注已经在 Vue 由现有 Annotorious 和 GT API 实现，视觉及真实规模仍待验。
+- C1 `f2730be96c92c61e6db6765e0f570b3b2b5fda42`。困难样本使用有界素材游标和任务历史，排除冻结 Test ID 及相同 SHA，训练提交检查当前评测及决策，中央准备独立复核补数 Test 范围。C2 `55e6058032262ecd41fff25748d9215994c9ae19`。正式 Vue 素材入口复用算法级负池组件与原 v1 操作回执，公共 v2 支持跨页明确选择。原单操作 200 张上限和服务端训练资格保留。标签预设、重复冲突/Smart Audit 证据复核、深层报告和训练批量管理继续由现有入口承担。
+- D2 `4fbb97f7ad94b9319889258f59e62ecedd886f2d`、`75e41e0d3fea764ca16ba55ab370ddf1746dda6c`。RKNN 首次验证绑定原请求、原版本、转换产物/样本 SHA、输入尺寸、精度、芯片和可调度板卡证据。远端文件准备在版本锁外，任务发布前重新进入原版本生命周期锁核对。Vue 刷新精确查询原任务，用户可明确选择原图后重放同一请求。只允许原任务在零领取情况下经版本生命周期锁恢复，通用 v61 retry 拒绝板端 Agent 任务。已领取板端任务和转换终态仍缺经原运行时验证的按 attempt 停止及资源释放重试合同。历史无版本的板端记录可读取原结果，新增身份化验证须有正式转换版本。
+- D3 引用准入核对。首训和迭代经 `app.py::_enqueue_explicit_training` 进入 `_algorithm_version_reference_fence`，无版本时提前返回。训练准备/版本发布经 RemoteTrainingPreparer 及 AlgorithmRepository，转换和板端经 ConversionManagementService，外发经 ExternalPublicationRepository，反馈经 OnlineFeedbackRepository，负池经 v61/NegativePool。已有版本锁并未覆盖所有算法级写入和外部未知状态。整算法 DELETE 保持 409，包含空算法。下一步先统一算法级短时准入锁及引用登记，确认与版本锁的顺序后再验证空算法移除。历史算法退役仍待产品批准。
+- E1 凭据源码清点。v35 模型配置保存 `secret_ref`，原 SecretStore 持有实际凭据。AnnotationRuntime 准备阶段把引用和 `inference_account_identity` 放入冻结配置，Worker 恢复及重试时按冻结引用解析和比对，缺失或变化拒绝。排队、执行、恢复和可重试历史都属于持有者。远程传输使用原存储凭据引用，独立于 AI 模型凭据。只有不可重试且无需执行的历史记录可进入无引用判定，当前缺统一持有者索引及跨任务发布窗口的删除证明。建议新凭据使用新引用并沿原 SecretStore 持有，旧引用按既定保留和撤销规则治理。保留期限、紧急撤销、原任务停止或恢复及冻结替换须另行确认，现有 v35 拒绝保留。
+- E2 `c747450dd221c2084ff744bb705bb95b13dc4c0f`。视频和数值验证使用现有 Web Crypto 或同包离线锁版 SHA‑256 实现，视频按 4 MiB 读取，保留原 request ID 与服务端真实字节核验。无摘要历史请求仍只能查回执。F5 `0ea4e2a4db151296d495017814f404e9ecfb9211` 增加畅联云权重详情、标签分页补读、int64 字符串核对及证据复制。F2 `c5fce17a4b6e374a58e09162ffbeebc847aa29b4` 增加显式本机批量检测。原资源删除未证明活跃转换、历史重试与 SecretStore 引用保护，本轮保留原入口。其他剩余菜单见 [功能矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md)。
+- 本机只执行 Vue 类型核验、受影响文件语法和 Git 差异检查。未执行应用、浏览器、运行期测试或大型构建。20 万素材、2 万级批选择、真实板端、现场离线、三档视觉及生产尚未验证。VERSION 42.24.592、AGENTS、四份保护文档及 vendor 保留。下一批优先按准确 SHA 的真实失败收口，再接入原 Smart Audit 审核与大库边界、转换终态安全恢复及算法/资源生命周期。
+
+## 训练来源、正式入库、交付与关键回执（2026-11-26，上一批）
+
+- 畅联云算法训练平台，FastAPI 模块化单体、SQLite 权威、独立 Vue `/app/`。唯一目录 `D:\lab\p2b2-backend`，唯一分支 `feature/external-algorithm-publishing`，起始本地及远端 `9989e3ebf07144b5f8f7b3383e60397018c66e90`。代码候选 `1cd6323069a5070efeb85ea91f462fc8346f09d5`，含本记录的最终 HEAD 为其后的交接提交。推送后一次性查询准确 SHA，当前 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。
+- A `18bd3113c951552eab1ea9cadcce4404d165efc3`。基线 22 个 PR 已成功，Node Agent Executor 双槽通过。28 个 push 中 27 成功，前端 run 45752895038 的 frontend Job 139686422893 唯一失败，80 通过、1 超时。失败制品 15086782881 确认强制点击已创建并完成 29 张入库，竞争的首个 locator 仍等待消失的按钮。先等实际确认按钮稳定，再对同一按钮触发两次事件，原封存排除、唯一创建、待核验进度、29 张入库与下一笔新身份断言保留。
+- B `8bb6e15735725d73f4a172485ff57ee0729099c0`。NativeEvaluation 的困难样本与继续训练接入 v12 分段评测真值、原决策确认、v64 限额非 Test 矿选、v60 任务和人工审核、v12 已审核采纳、v63 补数冻结。发起和重放按原模型、素材摘要及请求核验。正式 GT 与样本角色由原 CandidateStore、AnnotationRepository、OnlineFeedbackRepository 证明。TrainingCreate 子流程在提交前重新读取源动作和当前版本，传入原继续训练动作及固定任务 ID，或显式选中的原候选集；可用的原版本固定 Test 基准保留。原默认设置沿用。历史素材入训仍受原资格与冻结拒绝。困难样本多任务历史、报告深层归因及训练批量管理仍有旧入口。
+- C `729ea6910c15b66bf2a7ff4f6f72c11f7f311e70`。IoU 页按原算法有界预览，图框逐页读取，继续以 25 张一批保存候选草稿。人工指定标签并再次确认后，根据相同操作者、草稿修订和素材 SHA 精确冻结：仅已证明保存且合格的草稿交 C2-B 原封存与后台执行。保留实际确认、正式 GT 屏障、已入库排除、进度、取消和恢复。自动策略只保存候选草稿。C 的素材 `286343ce5ccfc4372f997c82e2d14fe75ecab935` 沿用 v12 数据集锁，支持最多 100 个显式跨页成员移入目标或移回默认数据集，首个失败或不确定请求后停发并读取当前素材核验。现有 v62 没有数据集批量操作或该用途的筛选排除合同，大范围需先补原冻结与回执；分类、算法级负池、标签预设及 Smart Audit 仍走原流程。
+- D/E `e443d9e3bfa03b989a2fdad036af0b3a10d873bf`。ConversionDetail 接入原 v39 RK3568/RK3576 手动验证，按原板卡调度与 v62 任务投影查看状态，恢复已知任务 ID，按原报告显示板卡、模型、样本摘要与执行代数，并提供原 JSON 下载。归档下载、数值验证、硬件、正式发布独立分层。ConversionManagement 没有冻结的原转换终态重试 API；v61 通用硬件 retry 缺与版本生命周期共用的 fence，原生入口未开启。首次板端 POST 无稳定请求 ID，响应丢失保留待核验。ExternalPublish 接通 v64 用户确认发布及原规则许可的失败重试，查版本持久记录；权重选取继续由后端自动选择。PlatformIntegration 接通 v63 显式连接测试、联调诊断、手动同步与原操作查询。映射写入、实际对账和发布回退仍由原入口。
+- E 数值验证在原请求中绑定顺序化样本 SHA256 和阈值，原回执缺失时允许用户在支持 Web Crypto 的浏览器按原图片内容及顺序重试，原 ID 不变，无自动重发。服务端保留原转换冻结与孤立目录保护。视频 `1cd6323069a5070efeb85ea91f462fc8346f09d5` 基于 v33/ArtifactStore/TaskRepository 识别在途、未登记、暂存、已受理、终态和退役；先写原冻结参数后发布文件，重放核对已发布 SHA。浏览器只持久保存参数与摘要，旧无摘要标记、历史无参数孤立文件或无 Web Crypto 时不能验证刷新重选，仍可查原回执或由原 Owner 核查。
+- E 凭据 `36c92ae7bbe1624d9c0ec7e8f84fcf26fe679bfa`。原 v35 PUT/DELETE 对既有 secret_ref 保守拒绝原地换密或删凭据，配置可停用，给新任务的新凭据由新配置与原 SecretStore 持有。冻结 Worker 仍比对 inference_account_identity。现有接口没有覆盖排队、恢复及历史重试的可信引用清点，原地换密和清除策略、显式紧急撤销需独立产品与安全决策。整算法仍为 409，无基版本首训在 app.py 的原 `_algorithm_version_reference_fence` 分支未锁住算法级身份，仍缺跨任务、绑定、转换、外部、反馈和负池的共享生命周期。
+- [14 菜单矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md) 维持 1 完整、13 部分。五个试用入口与原 14 菜单不变。本机仅 Vue 类型、Python AST、JS/TS 用例语法及 Git 差异检查。新 SHA 需要运行期 CI，三档视觉、20 万素材、2 万冻结选择、离线部署和生产硬件均待验。VERSION、AGENTS、四份保护文档和 vendor 未改。下一阶段优先补真正的有界批量治理、标签 Smart Audit、原任务重试的版本保护、外部对账与配置安全引用清点。
+
+## 五菜单原生预览及关键写入回执（2026-11-26，上一批）
+
+- 畅联云算法训练平台使用 FastAPI 模块化单体、既有 SQLite 持久化权威及独立 Vue `/app/`。唯一路径 `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`。本地与远端起始 `7954e1b3b8f4e381b29b0fa78c141ea42bbcad82`。代码候选 `4b932ccd0913dbf670b9a26f83eb800f55ad4e2a`，最终 HEAD 是代码候选之后的本交接提交。推送后一次性查询含本记录的实际远端 SHA。当前状态 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。
+- A `c612fdc2da6fb0b9dde062d1ea543b7d1e8f7d41`。开工准确基线 21/22 PR 成功，push 27 成功、前端运行中。随后基线前端 run 45750211962 的 6 个 Job 全成功，前批 Annotorious 已有框、真实绘制、正式保存及切换和清洗的修复随该回归关闭。其余已知失败为 Node Agent Executor Ubuntu 139675913253，1 失败、1076 通过、5 跳过。实际失败在双槽两份停止证明落库后第三任务未获分配；老诊断引用不存在的字段。修正诊断列，并对测试 GPU 快照可能被真实 Agent 心跳覆盖的窗口做有界重采样，保留实际中央分配、GPU、Hold 和停止证明断言。等待新 SHA 复验。
+- B `4684707c0ebacc1669b3dc73bb9dadb401047129`。五个菜单都有实质性原生操作，通过原菜单的明确试用链接进入，原完整入口保留。质量中心使用 v53 摘要、有界 v61 素材列表、v44 显式检查当前批明示 ID、离线 ECharts、v62 训练报告导航。原全局检查涉及全量读取，场景实测和高级评测仍走原流程。模型转换环境读 v39 缓存，以原共享检测读取和显式启动，编辑资源并管理厂商/芯片版本化字典。批量本机检测及资源删除保留原流程。
+- B 的 AI 辅助配置经 v35/原 SecretStore 管理模型、新增编辑、启停、默认设置、Prompt CRUD 及预览，原接口主动测试与样本验证保留。已知 API Key 在原诊断输出和失败证据中脱敏。冻结任务仍持有原 secret_ref，跨任务引用保护与清除、删除留原流程或后续安全设计。存储管理保留 v61 配置、真实凭据与扫描 Owner，提供存储源创建、安全编辑、连接试验、项目引用、生命周期与最近审计读取，以及中央/Agent 扫描、终止、结果及纯图片确认。路径身份修改、删除、导入、归档写入及标注扫描确认由旧流程承担。
+- B 的畅联云数据沿原 v63 provider 合同，只在用户点读取后取产品、按选中的产品取版本、按版本取权重，详情保留 int64、来源、SHA 和直接下载。同步设置与操作留平台对接原权威，旧 data 页的标签分页兜底、原始对账与复制细项留原流程。五个菜单确有功能缺口，整体开发分类 1 项 `NATIVE_COMPLETE`、13 项 `NATIVE_PARTIAL`，仍存在旧正式入口。见 [14 菜单矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md)。
+- C 整算法删除继续返回 409。缺口在 app.py 的训练准备发布（`_algorithm_version_reference_fence` 调用约 L7055）与 AlgorithmCatalogService 同名实现中，空基版本不锁定算法，且版本提交、转换、外部发布、反馈、负池属于不同写入权威。恢复空算法删除以前，需将同项目算法的新增引用入口统一纳入共同的跨进程生命周期保护，事务内重新核验所有已登记引用与真实外部权威状态，并保证失败恢复。没有安全证明前保留拒绝。有历史算法的停用、归档或退役操作仍待产品确认。本批沿用原版本操作历史、CAS 与产物清理。D 只补质量中心进入已有报告再返回的路径，困难样本、补数及带来源继续训练留下一阶段。
+- E `5fd6bb98e338f16bc2b827283a829d5a7e8277f9`。数值验证按当前操作者、项目与转换任务保存会话级原请求 ID 与可算出的验证 ID，刷新或重开工作台先 GET 原持久任务。受限浏览器由新增 v39 by-request 按原映射核验。图片仅在当前表单内存中，查不到回执仍待核验，刷新不发起 POST。转换恢复、硬件验证、正式交付写入与外部发布回退仍有原入口。
+- G `4b932ccd0913dbf670b9a26f83eb800f55ad4e2a`。v33 视频上传新增可选 request_id，服务端用认证提供方/操作者、项目及请求导出稳定任务 ID。输入先暂存，再在原 ArtifactStore 下跨进程锁内发布完整视频及参数到原 TaskRepository；相同请求以实际 SHA、大小和原采样参数确认重放，身份漂移拒绝。Vue 刷新 GET 精确回执，列表缺失不解除锁；已知同样的提交只允许在原视频尚在内存时显式按同一请求重试。旧客户端无 request_id 仍使用原合同，原 VIDEO_FRAMES Worker 保持。历史待核标记若无请求 ID，只能人工核对，无法追溯成精确回执。
+- F 本批沿用既有清洗排除、正式 GT、AI 审核和标签审计。下一批重点是冻结困难样本到带来源训练、审核入库和标签 Smart Audit、转换恢复与交付证据，以及五个菜单的旧操作补齐。算法安全退役、默认入口及旧系统退役分别受安全或产品决策约束。
+- 本机 Vue 类型、Python AST、TS 用例静态解析及 Git 差异检查通过。新增/扩展第二阶段测试包含上传内容/参数冲突、视频与数值页面刷新只读回执、AI 诊断凭据及畅联云主动读取。未执行本地运行期、浏览器或服务。三档视觉、真实 20 万素材及 2 万选择、离线部署和生产硬件待验。VERSION、AGENTS、四份保护文档和 vendor 均保留。
+
+## 算法删除保护、核心闭环及菜单迁移（2026-11-26，上一批）
+
+- 畅联云算法训练平台采用 FastAPI 模块化单体、现有 SQLite 数据权威及独立 Vue `/app/`。工作目录 `D:\lab\p2b2-backend`，唯一分支 `feature/external-algorithm-publishing`，初始本地与远端 `5aa1c4e624cd8d50e84ff4a5a698e7eb68f7600c`。代码候选 `77035375bac317eadb39d8c18449a471c375ccd0`。含本记录的最终 HEAD 为该候选之后的交接提交，推送后按远端实际 SHA 单独查询。当前记录状态 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。
+- A 基线准确 CI 为 22 项 PR 成功，push 5 成功、1 失败。Frontend Runtime Stabilization run 45746361114 / job 139663396266 为 74 通过、2 失败。制品 15084255152 显示正式框 `existing` 已出现在 32×32 图中，实际失败发生于新拖动恰在 Annotorious 快速画框面积阈值。调整真实画框手势并保留原框、尺寸、切图、正式保存断言（`99df0f5b7c612f38853e3605f057b3bacb98f4de`）。清洗改用有名称的范围选择器宿主，原组合框输入被 Element Plus 占位覆盖；附入 F 提交，原范围断言保留。ZIP、启动快照和 Benchmark 既有整改沿用。
+- B/C `be306c18e19e14bf8b82639204cc3dc221f6301f`。原 DELETE 与 Vue 预检统一由 AlgorithmCatalogService 判定。对外部主数据保留原只读错误；对本地算法有版本或操作历史时明确拒绝，无明显历史时也拒绝。首训无基版本时原 version fence 空放行，未覆盖算法级任务准备、历史、负池、反馈、转换、发布及线上关系的并发准入。恢复删除须先建立共同生命周期边界并证明引用检查与退役原子一致。版本操作从原 AlgorithmRepository 持久回执读取，按原 operation_id 显式重试清理。算法卡片接入原 v49 轻量报告，区分当前版本、最新创建、近期有证据的最高 Test 版本；深层历史、标签与血缘报告保留旧入口。
+- C/D `eb99eb4a0e495bd8825c39e0eae3f98122475d45`。版本新旧字段取自原评测服务，冻结 Test 单图复核沿用原 POST，按同一评测、图像及 SHA 读取 OnlineFeedbackRepository 原持久回执。未知结果不自动重发，正式 GT、Test 和训练数据保持原业务权威。训练任务管理、创建和报告保留已有实现；困难样本挖掘/补数、诊断深链、批量管理和带来源继续训练仍由原流程。
+- E `69f10ac3cda6448f1257b166ce7129195e3742b1`。ConversionDetail 接入原 v39 停止及 PT/PTH→ONNX 数值验证，批量文件和阈值走原 API。停止复核原任务状态，数值未知优先读原验证 ID，验证记录、硬件验收与交付资格独立。转换恢复、硬件验证、发布确认/回退及外部同步保留对应原入口。
+- A/F `99ba156a959105dd9ee371b571257268542809f0`。NativeCleaning 在按筛选跨页全选后允许有界排除 500 个图像 ID，原 v47 按库修订预检，原 v62 MaterialBatch 真正冻结同一范围。远程资源可用性只计算纳入范围，冻结前拒绝素材代际漂移。初始建议剔除 ID 仍随建议数增长。素材批量分类/目录成员、算法负池、C2-B 消歧后正式入库、标签预设及 Smart Audit 仍走原流程；AI 参考图实际入模继续留待原 Provider 能力。
+- G `77035375bac317eadb39d8c18449a471c375ccd0`。视频切帧的三种采样、上传、列表、详情及停止进入 Vue，仍由 v33 和原 VIDEO_FRAMES worker 执行，响应以项目及任务身份核对。原 v33 没有按请求回执，结果未知时保留同操作者标签页标记，先查实际任务。总览接入 v53 核心快照与有界近期训练、标注，历史趋势及资源诊断保留原入口。当前 [14 菜单矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md) 为 1 原生完整、8 部分、5 旧交接。
+- Python AST、JS/TS 语法、Vue 类型与 Git 差异检查通过。实际运行由准确 SHA 的 PR 和 push 工作流验证。未在本机启动应用或运行浏览器。未验证三档视觉、真实 20 万素材/2 万选择、离线安装或生产硬件。VERSION 42.24.592、AGENTS、四份保护文档及离线 vendor 保持原样。下一步按最终 SHA 核对浏览器制品和失败 Job，再接续困难样本、交付写入、素材/标签剩余操作及 5 个旧菜单。整算法恢复删除、默认入口切换及旧系统退役需各自满足原安全及产品条件。
+
+## 数据治理收口与版本、评测、转换（2026-11-26，上一批）
+
+- 畅联云算法训练平台。FastAPI 模块化单体、既有 SQLite 权威及独立 Vue `/app/`。目录 `D:\lab\p2b2-backend`，唯一分支 `feature/external-algorithm-publishing`。起始本地、远端 `c299d0a056439b9874f51f46f67cffaec5519714`。代码候选 `414d0186cf9ff16b10361869927675f768e83c84`，含文档的最终 HEAD 另核。
+- 起始准确 CI 为 22 项 PR 成功、15 项 push 中 14 成功、1 失败。前端 run 45742042032 已复验 ZIP 守卫及启动快照（浏览器分片 3），关闭这两条旧问题。新失败为 139650046750 的 AI 选择框遮挡、Web Locks 选项互斥、Annotorious 辅助图形被误计，以及 139650046973 上传成功后两端选区键不一致。A `0534762eca94b2f83ffd3d5e868823ee613ce49e` 修复选区键和浏览器定位，B 修复互斥。最终候选运行期复验待 CI。
+- B/C `b0379740f5c0594621b605fa059e12c53dd1cc13`：AiCreate 明示参考素材只记录，通用与 WeVisOne 当前均没有参考图入模冻结合同。NativeReviewTransfer 读取 v60 同操作者服务端历史、逐项回执，已确认的部分结果可结束本地恢复而保留历史；明确素材或 GT 身份冲突与可重试失败分开。回执文件和 CandidateStore 仍是唯一权威。NativeReviewAmbiguity 预检只保留 ID、草稿版本和素材 SHA，按原冻结顺序逐页重读，最多 100 张框数据在本页、25 张一批用原 CAS 保存，正式入库继续走原屏障。
+- 同一 B/C 候选在 NativeCleaning 接通原 SQLite 结果分页、问题筛选和按需标注审计。旧 v47 默认响应保持。首批仅额外读取建议剔除 ID，长度仍随建议数增长。清洗删除登记前及确认其余素材时核对原 DELETE_INDEX 计划、准确成员、清洗结果素材 SHA；呈现登记、已删及失败数，清洗确认不标记排除项。Materials 的数据集目录按现有元数据读取，避免全库统计，单张成员变更走原数据集锁与读取核对。
+- D `9211e56ca83d9a9db3522ce933aaa7aa9ebf0b95`：算法卡片/版本列表接通历史版本删除、删除当前版本并回退、未知记录核验、未完成产物清理重试以及授权下载。原版本服务提供引用检查和 `expected_current_version_id`。整算法删除尚缺训练、任务及版本引用保护；训练溯源深层视图及算法级报告仍有旧入口。
+- E `41f9230728f1112115ad7d40efe70d54bcb52445`：独立 Test 样本按原评测 ID、图片 ID、SHA 和尺寸读取，复用几何适配只读对比 GT 与预测，缺失历史证据保留提示。F `414d0186cf9ff16b10361869927675f768e83c84`：ConversionDetail 显示冻结源身份和按需读取最近 20 条原数值验证。验证、硬件与交付各呈现原证据，转换任务写操作及发布继续原流程。
+- [14 菜单矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md) 维持 7 项 NATIVE_PARTIAL、7 项 LEGACY_BRIDGE。下一批先核对准确最终 SHA 的浏览器证据，再在 CLEAN 原 TaskRuntime 设计冻结排除，补素材批量分类/成员、算法级负池、标签预设和 Smart Audit。批量消歧后正式入库需要原 C2-B 人工确认合同；整算法删除先补服务端引用保护。继续训练、困难样本补数、转换恢复和交付写入分阶段接入原 Owner。
+- 本机 Python AST、JS/TS 语法、Vue 类型和差异检查通过。增量合同覆盖转池部分回执、清洗删除成员错绑、回退 CAS、冻结评测框和转换历史错绑。最终候选标记 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。无运行期本地执行，真实性能、三档渲染、离线安装、生产及硬件待验。VERSION 42.24.592、AGENTS、保护文档和 vendor 保留；默认入口切换及旧系统退役继续由产品确认。
+
+## AI 审核、清洗及数据治理（2026-11-26）
+
+- 畅联云算法训练平台，FastAPI 模块化单体、既有 SQLite 数据 Owner、独立 Vue 3 应用 `/app/`。工作目录 `D:\lab\p2b2-backend`，唯一分支 `feature/external-algorithm-publishing`。本轮起始本地及远端 `a05c2a905eeccedf66e40016803fb009ad1b801b`，代码候选 `559499596c9b2df481e22cba31299d2e4fb85e7f`。含本记录的最终 HEAD 单独核验。
+- 基线开工快照 22 项 PR（18 成功、4 运行）及前端 push 运行中。定向取得前端 run 45738702659 的失败 Job。139638190368 的 ZIP 静态守卫依赖字段旧顺序，已改为核对实际声明。139638190429 的启动用例在缓存交互已就绪时读取尚未完成的后台请求，已等到核心快照性能条目再核对唯一请求，另保留交互耗时。修复 `1baa6d5aed7b25c6e29b4aec4173943dcf8a5ddc`。浏览器分片 1、2 通过，分片 3 待新 SHA 复验。上一轮正式画框及标签统一复验继续以对应 Vue 制品为准。
+- `8fce8f623b366d15c8848e104d693407be3bb55e` 接通 AI 创建与单图试跑的参考图 ID、覆盖策略及现有脱敏模型配置。素材库从原选区传入同项目、同操作者的路由状态，URL 仅记录进入方式。跨新旧页回执继续读原请求 GET，未知结果不自动重发；支持 Web Locks 时更新跨标签页记录串行。旧记录没有操作者字段，仍可按原项目及请求恢复。推理适配器仍只把目标图传给模型，多图参考真实推理待单独支持。
+- `ff6bf7b72264b71dd513579df4242c32a7e9c8f1` 在原三栏接通 v60 转池预检、执行、有界回执和撤销。绑定 Task、actor、review_revision、选择冻结、手动排除和原 request_id；预检仅新增服务端冲突原因汇总。读证据后可按原请求续批，撤销仍由原负池与正式 GT 校验。支持 Web Locks 的环境保存该作用域最近一笔浏览器记录，其余环境保存至当前标签页会话。IoU 共享原冲突算法，v60 每批最多 25 张保存候选草稿，需逐图审核。原批量消歧后直接正式入库入口仍由旧工作台承担。高级单图对比复用原 Annotorious 试跑、临时人工基准、v60 compare 与 JSON 导出。
+- `0fc3600fe3397460d19d4d4fb37afccc9f7879cb` 接通原 v47 清洗范围预检、创建、任务进度、诊断、停止、重试、图像结果审核与标注审计。选中剔除先按 v62 DELETE_INDEX 完成原预检和任务登记，然后 v47 确认只向 `skip_image_ids` 传入原范围。未知创建使用任务列表核查，选中删除按原计划 ID 恢复。CLEAN 采用原规则扫描配置，当前规范筛选请求支持按条件在创建时冻结，未提供筛选全选后的排除引用；旧 v47 图片结果响应仍整批返回，Vue 分页为展示分页。
+- `559499596c9b2df481e22cba31299d2e4fb85e7f` 接通素材已选用途调整（v20）与免清洗（v62 MARK_CLEAN_SKIPPED），后者按预检库版本冻结已选或当前支持的筛选范围。LabelAudit 接通原 v54 标签完整性诊断、历史样例、映射及投影修复，并用 v62 读取状态、日志和重试。标签历史快照用于确认影响，实际正式 GT 变更由 AnnotationRepository 与原服务重新核验。
+- 三个菜单仍为 `NATIVE_PARTIAL`。下一批优先用最终 SHA 的 PR、push 及 Vue 制品验证新合同。随后补齐筛选后排除、素材分类与数据集成员、算法负池细项、旧 IoU 正式批量操作与标签 Smart Audit 等剩余操作。完整功能和验证依据见 [迁移矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md) 与 [功能保留台账](EXISTING_FEATURE_PRESERVATION.md)。
+- 本机 Vue 类型、改动 JS 与用例语法、Python AST 及差异空白通过。新增隔离浏览器场景核对转池丢响应、原冻结及撤销，以及清洗删除计划与排除确认。此记录提交时新 SHA 尚待推送后一次性查询，标记 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。真实三档布局、性能、离线安装及生产仍待验。默认入口切换和旧系统退役需产品批准，VERSION 维持 42.24.592。
+
+## 数据治理与 AI 创建接续（2026-11-26）
+
+- 分支 `feature/external-algorithm-publishing`，目录 `D:\lab\p2b2-backend`。起始本地及远端 `b38104f98bf7e4ac78593b9bb68eed97eb901fdd`。首次准确快照 22 项 PR（20 成功、2 运行）、7 项 push（6 成功、前端运行）。随后单次定向取得前端 Job 139631497564 和制品 15079836704。构建及离线校验通过，浏览器 70 通过、2 失败。最终 HEAD 的运行和验收以推送后快照为准。
+- 上一批历史 CI 遗留已验证关闭：Training Create First Open（Linux、Windows、真实 Chrome）、Material Annotation Atomicity、ZIP Import Durable Runtime、Remote Conversion Runtime push。Benchmark 的历史触发因果仍无独立证据，当前夹具复验通过。上一节列表保留作历史记录。
+- 前端 Chrome 两项修复待复验：标签统一 fixture 点击 Element Plus 隐藏 input 超时，改用可见标签并保留选中/请求/取消断言（`49f5ba238dde8f0cbf9dc9417caededaa85eab35`）。人工标注制品明确报视口 scale 只读，按原 AI 编辑器复制冻结快照（`abecbcec4d91ac30f285e962b89beaa218697fcd`）。
+- 人工标注候选 `abecbcec4d91ac30f285e962b89beaa218697fcd`。确认保存或只读核对成功后刷新服务端队列，当前离开筛选时优先定位仍符合条件的后继。越界用原 v61 响应定位有效页。队列减少到零时退出当前图片。项目及图片共同参与离开确认，减少重复返回按钮。素材库批删后的多页缩减复用同一有界读取，删除预检与回执继续由原任务服务负责。正式 GT 服务与 Annotorious vendor、几何适配保持。
+- AI 创建候选 `f0bf343adb6a735a16e4a5d534e779833f30dfba`。复用 AiAnnotationCreate 三步布局及新增 Vue 原生控件，正常入口为 AI 任务列表、素材库 AI 预标注、已完成的 ZIP 批次。v35 脱敏模型、模板、正式标签；v61 48 条页；v60 冻结、身份成员、排除、服务端汇总、显式单图试跑、创建和原请求 GET。文件 `frontend/src/app/AiCreate.vue`、`frontend/src/api/ai-annotation-create.ts`、`frontend/src/composables/useAiCreateMaterials.ts`。原 localStorage 项目级回执键跨新旧页面共享，超时或 404 未明状态保持核验，不自动重发创建。同一表单保留普通失败配置，实际成功进入任务列表。原试跑叠加基准编辑/导出保留在旧入口，原生提供候选只读预览。冻结接口仅支持名称、标签及标注状态，额外来源或质量条件保留逐张/本页选择，确保全选范围与原服务端过滤一致。ZIP 模式由原报告认定未标注范围。候选不直接写 GT。
+- Vue 类型、合同脚本语法、浏览器用例 TS 语法及 diff 静态验证通过。真实画框和页缩减复用 native-materials 用例。AI 创建用隔离 API 夹具覆盖 20001 张冻结、排除一张后的精确范围、主动试跑及刷新只读核对，GitHub 实际运行待验。三档渲染、离线产物及生产环境按准确 SHA 和现场证据验收。
+- AI 审核维持现有三栏、候选草稿及 C2-B。优先下一批：从原 negative-transfer preview/receipt/undo 接通转池及恢复，AI IoU 批量操作、清洗、标签审计修复及素材批量用途仍有明确旧入口。14 菜单分类见现有功能矩阵。默认入口切换和正式退役继续依产品授权。
+
+## 正式人工标注接续（2026-11-26）
+
+- `D:\lab\p2b2-backend`，分支 `feature/external-algorithm-publishing`。起始本地及远端 `981922f81357ea39ca7e53c0ab4b8d4d1b32cabb`。基线独立验收提供 24 项（22 成功、2 失败）；历史 11bec617 为 50 项 42 成功、8 失败，83b489a5 为 30 项 24 成功、6 失败。触发不足的工作流不能仅凭后续 SHA 关闭。
+- 正式人工标注候选 `7368dd46afc26de5c4a67fd7a39bfe8615b876c3`。素材库按钮、卡片与详情进原生工作台，原标注台保留明确回退。队列按同项目及继承筛选查询 48 张一页，支持名称/标注状态、逐图与跨页切换、保存并继续；返回保留进入前列表查询。工作台使用原 AnnotationEditor、Annotorious 3.9.5、几何适配和原 payload builder。正式 GT 读写用原 annotations endpoint，保留完整框和元数据。原图增加可选代际绑定，写前 flush、正式版本 CAS、实际审核范围、确认无目标、只读未知回执核验、冲突后需显式重新加载。数据权威是 AnnotationRepository。
+- AI 候选候选码 `eafa898c3974888e70eed19cce37eb85dd1e4da8`。候选编辑的几何错误阻止新草稿提交，原持久请求仍可核验。AiReview 三栏、筛选/冻结、C2-B 与正式入库继续使用原 CandidateStore/服务。AI 创建、清洗及其余转池等流程未在本批迁移。标签审计修复及素材批量治理仍有旧交接，数据库和训练迁移本批未推进。
+- 静态验证通过：修改 Python AST、JS/TS 语法、Vue 类型和 diff 检查。既有 Vue Chrome 用例改为真实离线 Annotorious 画框，核对原像素、已有隐藏框、保存响应丢失后只读回查、切图及卸载。接口 fixture 与实画行为分开，CI 另走原正式 GT 接口及媒体代际合同。视觉、完整移动/调整尺寸产品链、实机、生产待验。
+- 最终含文档 HEAD 以本节所在提交及推送后准确 SHA 快照为准。下一轮先核对下表各 Job 和准确 SHA 前端制品，再处理标签审计及修复、AI 原生创建和审核剩余能力。原在线默认入口及退役决策仍需产品授权。
+
+|未关闭验证项|已知失败 Job|实际根因 / 候选|
+|---|---|---|
+|Remote Conversion Runtime|139355141231|探测替身缺 force 参数，保留逐资源次数与 SDK 证据|
+|Frontend Runtime Stabilization|139355271582|母模型原子替换守卫落在旧 app.py，改查 RuntimeCatalogService、路由委派、SHA 与原子替换|
+|ZIP Import Durable Runtime / Material Annotation Atomicity|139350843668 / 139350844545|守卫按旧函数边界读源码，移到实际 worker，保留委派、冻结选择传递及无第二复制入口的断言|
+|Training Create First Open|139350843575|未发提交 POST；源码确认延迟算法目录可覆盖一次性版本注入。夹具已对齐启动与刷新版本，历史因果待 Chrome 验证，失败时保留定向诊断、截图及 trace|
+
+四组候选均见 `ef02e2e4cba3982f2b7a9e7338ba63dc1049a21e`。启动前仅有基线/历史结果，新候选未通过运行验收。未触发的相关 workflow 继续列为待验证。
+
+## 第二阶段素材库增量（2026-11-26）
+
+- 工作目录 `D:\lab\p2b2-backend`，唯一分支 `feature/external-algorithm-publishing`。起始本地与远端均为 `83b489a530513932ee3c9a3c3e9633e1d3edeb3f`。开工快照 21 项 PR、8 项 push，合计 18 排队、11 运行、0 完成，前端 push run 45655471943 排队。该快照没有可整改的失败 Job。
+- A/C 候选 `68aca9a67663a218d80178e8d7a2f9f8ba25b892`。素材卡片可直接打开指定图片的原人工标注工作台，保留身份验证及返回查询。改名由原 v47 路由和 MaterialGovernanceService 写入，持有匹配素材 ID 的回执后局部更新。名称筛选打开时读取原分页重算集合，未知回执只读核对。修正末页全删后的越界请求。素材库菜单 `NATIVE_PARTIAL`，人工 GT 编辑仍由原工作台负责。
+- B 候选 `534b249f241a27f4b40db4524c6ada096b05b732`。原 reader_view 先执行一遍 public_material 再覆盖结果，现只执行 reader 投影，有界页逐行省一次旧投影（标准 48 条满页省 48 次）。删除回执集合匹配从逐项线性查找改为 Set，处理已选 ID 的时间随集合大小线性增长。SQLite 分页仍同一快照计算精确总数、旧 API 数据形态及媒体权限保持。未测大规模真实延迟。
+- D 先处理核心前端能力。保留算法 U1 原 Provider、Schema、迁移及隔离验证资产，正式清理和算法库读投影的切换门槛见 [U1 记录](T8_ALGORITHM_DOMAIN_PROVIDER_AND_CUTOVER_20261124.md) 与 [数据 Owner 清单](P2_DATA_OWNERS_AND_POSTGRESQL_PREPARATION_20261117.md)。素材与负池同库，正式 GT、候选、任务、产物、发布和配置仍由各原存储负责；下一数据库单元尚未实施。
+- E 复核现有 Frontend Runtime 构建及制品链、verify_vue_app_offline.mjs、package_vue_offline.py 与 production_upgrade.py 的离线收录路径。本批组件随现有 Vite 构建纳入，安装/升级/回退与三档桌面渲染仍待证据。验收需先在独立 4070 环境核对素材、标注、AI 审核、训练资源和恢复、报告评测、转换发布及离线备份/回退，再安排生产验收。
+- 本机 Python AST、TS 语法、Vue 类型与 diff 静态检查通过。API 原投影和浏览器改名丢响应的合同由现有 CI 执行，当前代码候选的验收为 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`。最终含文档 HEAD 按本提交和远端分支核对，交付后只取一次准确 SHA CI 快照。
+- 下一步核实准确 SHA 的失败 Job 和浏览器制品，随后完成正式人工标注的原生编辑、空标注确认和冲突闭环，或标签审计/修复独立单元。默认入口切换及旧前端退役仍为待产品确认项。
+
+项目：畅联云算法训练平台；仓库 `jorsamj/aixunlianpingtai`；唯一分支 `feature/external-algorithm-publishing`。
+
+## 当前接续摘要（2026-11-26，Vue 产品化增量）
+
+- 目录 `D:\lab\p2b2-backend`；分支 `feature/external-algorithm-publishing`；FastAPI 模块化单体、既有 SQLite/Repository、同工程独立 Vue `/app/`；旧 `/` 保留。当前任务为后端准确 CI 收口与 Vue 全面产品化，历史阶段停止条款不限制本次明确授权。
+- 起始代码 `11bec61774dd903f01729c82350170eac1512c7b`；CI 修复提交 `89d492f8eada11ff2df3344e5ad1ee63ce5cf1f4`。本批代码候选 `53f413cd7343763aaf0bfeb08a060e6af6417735`；后续三份记录提交只维护文档，含文档最终 HEAD 以本记录所在提交及远端 SHA 为准。整个 Vue 迁移仍 `IN_PROGRESS`，不得据旧结果标作验收通过。
+- 基线完整快照含 48 个 PR/push workflow：37 SUCCESS、7 FAILURE、4 IN_PROGRESS。PR 包装器仅返回 22 项，不能代替 push 前端验收。失败来自 Remote Conversion、Training Create First Open、Release Regression、Algorithm SQL Store、Material Annotation Atomicity、ZIP Import（转换在 PR/push 各一条）。准确失败 Job 已读取，修复测试注入/守卫与独立 Job fixture 范围，未放宽生产合同。其余运行中结果本次未持续等待。
+- 本批实现 `FUNCTIONAL_COMPLETE`：原生标签目录维护与后台统一标签两个关联单元（既有引用预检/正式 GT/MaterialBatch Owner）；源文件 `frontend/src/app/Labels.vue`、`frontend/src/components/LabelEditor.vue`、`frontend/src/components/LabelUnify.vue`、`frontend/src/api/label-management.ts`。原菜单名/顺序及素材库标签按钮位置保持，自动配色默认保留。原预设、标签审计/修复继续明确跳转旧 Owner，所以整个标签菜单为 `NATIVE_PARTIAL`。
+- 静态验证：6 个 A 包修改 Python 文件 AST、两个 Node 守卫语法、Vue `vue-tsc --noEmit`、新增浏览器用例 TS 语法、`git diff --check` 通过。未执行本机测试、应用、浏览器或构建。新增3个 Playwright 合同覆盖目录CRUD/引用拒绝、精确来源/目标/取消/刷新恢复、未知创建及错误任务拒绝；复用现有 Vue CI，不新增 workflow。三档目录与统一面板截图由同 Job 产出，当前尚无本轮渲染证据。验收 `CI_PENDING / UAT_PENDING / PRODUCTION_NOT_VERIFIED`，不是 CI_PASS。
+- 工作区保留四份用户未跟踪保护文档，未纳入提交；VERSION42.24.592、AGENTS 不改。无生产、GPU、数据、执行模式或数据库切换操作。
+- 当前 CI 记录：上段为真实基线快照；新代码和含文档 HEAD 的准确 PR/push 状态在统一推送后仅取一次，交付消息报告具体最终 SHA，不持续等待。未取得结果前不能写 CI_PASS，当前无新候选运行验收结论。
+- 下一阶段可直接执行：按最终 SHA 一次核查实际失败 Job（特别 Frontend Runtime 的类型/双构建/离线/浏览器及截图制品）；通过后取得本轮实际渲染证据，再推进标签审计/修复或完整人工标注/AI创建中的独立单元。前者仍旧 Owner，后者不得把旧 DOM/全局 app.js 借入 `/app/`。完整14菜单及具体未完成动作见[功能矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md)，历史产品问题及状态见[保护台账](EXISTING_FEATURE_PRESERVATION.md)。本批不继续后端机械拆分，不重复执行恢复/资源调度/GT 专项。
+- 产品确认：本批未改变菜单分组/名称、核心流程或删除能力，无新增待产品经理批准项；后续重大调整仍须明确确认。
+
+以下为历史阶段证据和决策索引，不代表当前候选验收状态。
+
+## 当前阶段与准确提交
+
+D2B2-C2B-F1 已实现专用正式 GT 写入屏障与取消后只读对账。详细实现、隔离验证和自动续批接入条件见 [审核工作台](../AI_REVIEW_WORKBENCH_2026_11_06.md#d2b2-c2b-f1-正式-gt-写入屏障与取消对账)。F1 以 `54e35ddb32346e368125f96a886e125f7015cd92` 为基线，最终提交及 CI 状态见交付记录。
+
+
+此前 M4-D1-D2A 已实现原生 AI 跨页选择与服务端冻结，功能与 CI 分开验收。M4-D0 的范围及故障恢复见[审核工作台](../AI_REVIEW_WORKBENCH_2026_11_06.md#m4-d0-审核数据恢复与操作范围)。M4-A1 基线 `a8aedf39f455630115511605f74b00dfa3f4fa94` 的 43 项 Actions 已通过。本轮验收以交付消息中准确 SHA 的 Actions 快照为准。
+
+- M2 起点（已核对远端）：`4c7a6d1f31c275311156fb0ab1a7a5cd9d47d7f8`，保留 M1 的数字缓存键修复与未知写入刷新保护。
+- M2-A：`280ed4cfb21f80e0980c03ace18aa70877a41706`，原 AlgorithmSqlStore 新增 opt-in 全局算法库只读投影及正式版本备注写入的轻量回执。
+- M2-B/C 实现：`c83c114230873f57ae9d0f9a348ffc17f9cc4307`，完整 Vue 列表/版本 UI、备注编辑、受控操作入口及定向回归；最后仅补本入口、矩阵、功能保护与当前 AGENTS 阶段说明。
+- M1 原 `65ae81372555786b78284a1bc62608703c1c40d6` 的 GPT 审计结果是50工作流48成功、2失败（Frontend Runtime Stabilization 44344576655、Material Upload Chunking 44344576624），不是验收通过；已在4c7a6d1f修复。该修复 SHA 的最终 CI 本轮未查询，不借旧结果验收新代码。
+
+## 2026-11-21 状态摘要与正式审计文档入口
+
+- 基线：分支 `feature/external-algorithm-publishing`，HEAD 与远端一致，均为 `1fa5119b84e8721e2dc4810903471a2e37b6e862`。该 SHA 的 **48 项 check-suite 已成功**；但这只代表该提交能通过现有 workflow，**不等于每项功能都有对应覆盖，也不等于已验收**。工作区当时不干净（8 个已修改 + 5 个未跟踪）。
+- C2-B（冻结选择后的后台分批正式 GT 入库）为**本地未提交候选实现**：唯一执行任务、不可变绑定、执行/查询/取消 API、CPU Handler、100 张续批、取消对账、终态与进度均已写出，但未提交、未 CI、未验收。已确认缺陷/待定项：D1 取消对账 `completed_batches` 多算并漏报最后一批准入批；D2 `unproven` 无有界重试与阻断态；D3 QUEUED 取消语义待定；D4 重复测试函数；D5 final audit 与 publish 锁域/成功语义待确认（事实已确认，风险等级 `TBD`，未定为 P0）；D6 进度含推算值。异常来源与终态可达性仍需定向核验。详见[架构审计](PLATFORM_ARCHITECTURE_AUDIT_20261121.md)第 8 节。
+- 20 万素材已有**隔离**证据（200k 元数据分页、稀疏 GT、20k/30k 冻结链路、任务只读批量队列位置），**生产性能与真实图片/GT/OSS 负载全部 `NOT VERIFIED`**。历史报告中部分 `p95_ms` 实为 7 次最大值，引用时须保留该口径。
+- 当前无任何阶段为 `ACCEPTED`；Vue 原生化覆盖 8 条具名业务路由（复用 7 个页面组件），其余菜单仍进入原系统。数据库仍为 SQLite，无迁移授权、无迁移动作。
+- 正式文档（本轮落库，待独立审阅）：
+  [架构与性能深度审计](PLATFORM_ARCHITECTURE_AUDIT_20261121.md)、
+  [20 万级素材性能验收规范](../performance/PLATFORM_SCALE_ACCEPTANCE_20261121.md)、
+  [架构演进路线与阶段验收](PLATFORM_EVOLUTION_ROADMAP_20261121.md)。
+- 下一步：A（C2-B 安全收口）优先，但**不阻塞 B（旧接口只读性能核验）**；C 以 B 的实测证据为前置，D 按各自业务链条件分别验收，E1（AI 批量 GT 的 Vue 入口）依赖 A，E2–E6 与 F 可按独立风险推进。除"正式 GT 写入依赖 A"这一安全前置外，不设统一串联门槛。
+
+## 架构与唯一 Owner
+
+业务目标是素材/GT、算法训练评测、转换交付、外部平台与算力管理。当前 FastAPI 模块化单体 + SQLite，各既有 Repository 拥有领域数据；ArtifactStore保存不可变证据；Scheduler/Worker、中央Assignment、Agent Execution Lease、Supervisor负责执行。新Vue只读写原同源Session/API，不取得执行权。
+
+最终目标为完整独立 Vue 3 / TS / Vite / Router / Pinia / Element Plus，逐步退役旧前端；当前同一frontend工程保留库构建并新增独立 `/app/#/projects/{projectId}/algorithms`，原 `/` 仍可用。新应用不加载app.js、不调用window.setPage、不移入旧DOM表单。其他工作台暂以整页交给唯一原Owner，不能宣称原生迁移完成。
+
+## M2 已完成及接口
+
+- 算法卡片：名称/ID、来源、行业类型、说明、当前版本、版本数、训练状态/可训练性、成功训练次数、当前mAP50、更新时间、外部产品/品目/状态；点击展开/收起不重读列表，选中项不在筛选页时仍保留独立版本详情区。
+- 搜索名称/ID；来源、行业、类型、训练状态、仅可训练、多级官方品目叶子选择；组合、标签移除、重置、分页；URL为当前条件，sessionStorage按项目保存重入条件，不跨项目混用。
+- 综合/最近更新/训练次数/mAP50全局排序：新 `library_view=true&asset_view=true&summary_only=true` 的v12 GET在SQL过滤排序后LIMIT/OFFSET，新App显式请求10、服务端最大50；HTTP未带page_size仍保留v12原20默认。旧asset_view的status及原默认响应行为不改，新训练语义使用training_state，浏览器不拉全算法或全历史。
+- 统计从 `_training_history_context` 一次读取既有历史上下文，`_successful_training_counts`保持成功/证据/去重口径，Durable状态覆盖旧job状态；综合用旧activeJob集合，训练筛选沿原provider集合。它们存在不同的原状态集合，未擅自合并。没有新统计存储/任务权威。
+- 当前指标按精确current_version_id关联，不把最新创建版本当当前；保留原指标字段优先序、比例/百分数转换，缺失/布尔/非数值不伪造0，真实0保留。
+- 普通详情复用原basic_only，外部主数据只读；补充产品/品目/分析ID、同步时间/摘要等只读字段；写后GET核验、局部更新。
+- 历史版本分页、当前指针、训练任务关联、配置/指标/血缘与登记产物详情；版本只可编辑原API允许的remark，版本号不变。PUT新增asset_view=true只返回确认，原默认响应不改，再用身份验证的GET核对；备注返回业务原文，不把脱敏显示值写回。
+- 新建/编辑/版本备注共用原按项目sessionStorage待核格式，版本操作增versionId与remark；写前记录，确认拒绝或GET一致才清除。未知结果跨刷新/重入阻止重复写；没有创建回执ID则人工核对ID后GET，不按名字猜测。仅覆盖本标签页会话，不提供跨设备/跨会话后端幂等。
+- 原Owner整页动作：训练、算法/版本报告、已有独立评测、溯源、转换、授权下载、交付、算法/版本删除、回退。先GET核验项目/算法/版本，再进入原确认；回退仍由原Owner提交expected_current_version_id并执行引用保护。外部算法删除/主数据编辑禁用；版本退役限制准确保留EXTERNAL + CHANG_LIAN，未扩大到其他提供方。交付待清理状态拦截，下载标记仅代表原stored_path记录，真实文件由下载API核验。
+- 外部同步去原“平台对接”页，不自动触发同步。旧页保留“返回新版算法库”，刷新不重放交接动作。旧canonical项目限制不变，不伪造项目切换。
+
+## 必要验证与 CI
+
+本地 Node24.21.0 / Python3.12 / Chrome：
+
+- `python -m pytest tests/api/test_model_asset_views.py -q`：初始5项通过；新增备注用例后仅`-k library`3项通过、3项未选。后续只对补充只读字段/原文备注分别补测受影响项，均通过。覆盖25个算法全局分页/排序、当前与较新版本区分、品目/状态组合、一次历史读取、旧asset响应兼容、真实备注PUT/GET与版本身份不变；不调用全算法hydration。
+- `node --test tests/frontend/vue-app-handoff.test.mjs`：23/23，覆盖真实函数分发、项目/版本身份、外部限制、回退目标、清理状态、下载及缺Owner失败。未实际删除训练/模型或调用外部发布。
+- `node node_modules/@playwright/test/cli.js test tests/app-shell.spec.ts --grep "independent cards|unknown algorithm writes|library filters"`（frontend目录）：M1 CRUD及未知恢复2项通过；M2单项修正ElementPlus选中标签的定位后通过。最终M2单项5.0秒含启动，含无列表重读、精确参数、备注核验、刷新重置与外部禁用。未全量跑Playwright。
+- `node frontend/node_modules/vue-tsc/bin/vue-tsc.js --noEmit -p frontend/tsconfig.json`；`npm run build --prefix frontend`（双构建）及后续受影响SPA构建：通过；旧30、新6资源闭包。原Node缓存键失败用例2/2通过；语法、Python编译与`git diff --check`通过。构建大chunk警告仍存在，不冒称首屏性能验收。
+- 新最终SHA只查询一次现有Actions；未完成时CI_PENDING，不新增Workflow/Job、不手动重跑、不持续等待。正式官方制品下载、现场离线安装、生产/GPU及真实删除/回退/外部交付端到端本轮未验。
+
+## 未完成、实际风险与下一步
+
+|项目|影响/优先级|下一步与确认边界|
+|---|---|---|
+|训练/评测/转换/交付等仍LEGACY_BRIDGE|尚非全平台Vue原生，P1|GPT复核M2后建议M3完整训练创建/标签选材/全参数/准备取消/报告；先按矩阵定位，不重审全仓，不缩减模式或默认值|
+|精确历史统计仍有历史规模成本|每请求一次既有历史上下文，不逐卡扫描；SQL卡片/版本输出有界，但全历史聚合不是固定成本，P2|若真实数据证明慢，后续专项设计正式Owner上的增量投影，不能用窗口估计或新计数真相替代|
+|旧canonical项目限制|非canonical旧项目交接会明确拒绝，P2|保留原政策，改变项目策略先确认|
+|初始共享JS约1.08MB未压缩|首次下载成本，尚无生产P95，P2|后续有实测再按需拆包，不本轮扩大性能架构|
+|待核保护只在当前标签页会话内|无ID/记录改变时须人工核对|保持明确提示，不自动重发、不过期解除保护；后端幂等另行批准|
+
+算法库列表/版本页面开发FUNCTIONAL_COMPLETE、验收CI_PENDING；其他业务域NOT_STARTED或原试点覆盖，均不冒称ACCEPTED。原 `/` 可回退，新SPA尚不接管默认入口。保留三份原未提交Payload设计、VERSION42.24.592及所有训练/GT/lease/attempt/fencing/CAS/不可变Payload/执行锚点/删除/发布安全；不操作A800/4070/生产，不强推/合并/Release，不自动开始M3。
+
+实际协作：gpt-6.1-sol有界核对旧动作并实现受控交接、只读复核SQL；gpt-6.2-sol实现指定Vue/API类型文件。主模型决定语义/事务边界，独立审查实际Diff，修正外部限制、当前版本/只读详情/备注原文及待核行为，统一验证、Git和交付。
+
+## 按需必读
+
+- [功能/API迁移矩阵与历史阶段](VUE_M0_FUNCTION_API_MATRIX_20261118.md)
+- [功能保留与差异](EXISTING_FEATURE_PRESERVATION.md)
+- [整体技术架构/历史实施](../TECH_FOUNDATION_P2_20261117.md)
+- [原前端Owner地图](../FRONTEND_OWNER_MAP_V42_25.md)
+- [专业组件复用合同](../FRONTEND_THIRD_PARTY_REUSE_POLICY.md)
+- [Payload协议与边界](P2B_4A_2B_CONTINUOUS_DELIVERY_20261118.md)
+
+## M2 CI收尾 / M3-A开始（2026-11-19）
+
+起点e51c30c9：GPT核查50工作流48成功2失败。A修复4个资源测试文件的历史缓存硬编码，改为实际index版本的数字格式、三资源一致性与顺序检查（定向17通过）；首次预加载修正bootstrap资源/推荐被误判实时缓存的新鲜度，指定hard refresh浏览器1通过（16.5秒含服务启动），hydration合同15通过。后者缓存复用用例先执行真实prewarm再断言后续零请求，未削弱预加载。无timeout/默认参数变更。A提交后立即开始M3-A，不等CI，未宣称CI成功。三份原设计及VERSION保留。
+
+## M3-A 原生训练创建（2026-11-19 当前）
+
+阶段SHA：A `3e8e229185c0cc802f1216e24aab243074dec14a`（缓存合同/首次预加载）与 `d635fd1f7cdbea3e741b6d7df10dc18bb24d65f2`（严格点分数字断言）均已先推送；然后实施B，代码 `07b98d236f8dc3b45856c945938e72f98d64e8d8`。最后仅更新接续文档/矩阵/保护台账与AGENTS阶段说明，最终HEAD为包含这些文档的提交，完整SHA和一次CI快照见交付消息。A/B的CI尚未本轮终验，不能继承其他SHA成功。
+
+入口 `/app/#/projects/{projectId}/training/create?algorithm={id}`；可从原生算法卡片“训练”或“训练任务”桥接页的原生创建入口进入。不加载app.js/main.mjs、不移入旧表单DOM。新增src/app/TrainingCreate.vue、TrainingMaterials.vue、training-api.ts及类型声明；原views/TrainingCreate.vue和TrainingMaterialPicker.vue保留服务旧试点，不冒称它们已原生化。Task列表/执行/恢复/完整报告仍LEGACY_BRIDGE。
+
+- 普通首次/当前版本迭代创建、分页搜索算法；四种训练模式、母模型、设备/资源/profile、优先级、精度、Epochs/imgsz/Batch/Workers、学习率与优化器、增强/早停/评测等全部原参数、自动转换选项和任务级robustness配置。版本与模型归属由正式API决定，迭代仍锁定当前版本/引擎编辑。
+- 将旧baseCfg428原样提取为trainingConfigurationDefaults纯函数，旧表单通过原PlatformCore命名空间调用相同工厂；曾用git旧工厂与新返回对象严格比较，完全相同。复用既有createTrainingDraft、trainingInheritedDefaults、trainingModePreset、buildTrainingStartPayload、trainingDraftToRequest，未创造新训练默认值。缓存仅数字版本42.25.628，VERSION42.24.592不改。
+- 素材v62服务端40条分页，图片lazy、标签/标注状态过滤，跨页Set选择，按项目+算法session草稿保存IDs/冻结引用/资源配置。显式选择沿API上限2000，冻结Train走selection-reference，22,015张例中只传引用；请求ID同范围重试保留，成员查询每批≤100；Test与训练范围重叠阻断。
+- 选择确认与创建前复核五项revision；只取正式selection-summary正样本标签，未知GT/候选框不变成训练标签。Train/Val/Test原默认随机20/20及独立Test规则保持，切换模式复用canonical归一化；历史复用、可信固定Test基准和输入冻结交给原服务。
+- 正式素材诊断、服务端RESOLVE_SELECTION+二次人工确认排除，复用removeResolvedTrainingMaterials保留原Train/Test范围、排除IDs和证据修订，不改素材库/GT；泄漏不以快捷排除掩盖。显式负样本预览/人工proof确认；冻结范围不误用仅支持显式IDs的负样本计划，必须明确同意后台核验；显式范围仍先检查硬GT/重复冲突。
+- 正式POST `/api/v12/projects/{p}/train/start`，先生成并保存train_随机身份，最终预览后草稿变化使确认失效；正式准入后再写。回执 `training-create-pending:{p}` 存储失败不POST；明确拒绝清除，IN_PROGRESS/5xx/丢包/非法回执保留，刷新后只GET `/api/v62/projects/{p}/tasks/{t}?reader_view=true` 核验项目/任务/算法身份，不自动重发。后端TaskRepository/Worker/调度/freeze/Payload均未改。
+- 成功后保留正式task_id并提供原训练任务入口。算法/项目切换会重建页面及取消读请求，提交回执按原项目保留。
+
+验证命令与结果（本机隔离或HTTP夹具，不是生产训练）：
+
+1. A四个资源合同测试文件：17通过；hydration合同15通过；指定 `tests/browser/training-create-first-open.spec.mjs --grep "hard refresh algorithm list prewarms"` 1通过，提取默认工厂后补测1通过（11.6秒含启动）。没有提高timeout或修改默认参数。
+2. `node --test tests/frontend/native-training-create.test.mjs`：7通过，覆盖正式body/身份、刷新未知GET恢复、资源/草稿变化、22,015引用、存储失败、硬GT冲突、权限拒绝/IN_PROGRESS、审计排除及过期证据。
+3. 原纯草稿/提交合同85通过；复用的training-material-summary-runtime仅排除/跨页相关5通过。未跑全部Node测试。
+4. `python -m pytest tests/api/test_training_material_selection_summary_api.py -q -k "opt_in_selection_validation or summary_only_avoids or accepts_final_training_submit_payload or resolves_current_scope" --disable-warnings`：4通过，10未选；临时FastAPI/SQLite，不是真实GPU任务。
+5. 原生Chrome `frontend/tests/native-training.spec.ts`：1通过（4.4秒含启动），跨两页选材、正式标签、完整默认body、最终确认、正式Task回执；断言不加载旧app.js/main.mjs。首次仅因ElementPlus隐藏input定位失败，改点其实际可见label并保留checked断言，未放宽等待。
+6. Vue类型、双Vite构建（旧30、新8资源闭包）、JS语法、git diff --check通过。共享大chunk警告仍在，未声称首屏性能专项完成。没有全仓pytest/完整Playwright，也没有真实GPU训练、生产数据、A800或4070操作。
+
+验收边界：普通原生创建/选择/配置/提交开发完成，CI_PENDING。固定基准、负样本和robustness手工子集已接入原合同，但未逐组合进行浏览器端到端穷举；等待CI和GPT复核。已确认评测决策带来源身份的继续训练/反馈补数入口仍在原评测Owner，不能把它们改造成无来源普通创建；全局robustness默认策略编辑仍保留在原完整训练表单，未新建全局配置Owner。本轮未迁移任务列表/执行恢复/完整报告，也未验证真实Worker训练结果。
+
+下一阶段：先按最终SHA处理已知CI失败（若有）；GPT审计通过后M3-B只做训练任务列表、队列/状态/取消/日志与原Task读取合同，不重写执行器。M3-C再处理完整报告和评测决策入口。保留三份原未提交设计、唯一分支、VERSION、全部冻结/GT/lease/attempt/fencing安全，不自动扩展。
+
+实际分工：gpt-6.1-sol做受影响测试、原生UI与素材控件；gpt-6.2-sol做有界API合同定位和适配器；主模型独立检查实际Diff、修正身份/缓存/回执/准入/快照与默认值边界、测试并统一Git。无代理推送/部署。
+
+Task reader_view若因证据缺失/大小限制不能提供算法身份，原生回查保留待核状态，不把普通HTTP成功当作身份确认，也不自动重发；需在原任务工作台核对证据后专项处理。
+
+## M3-A 冻结请求审计修复
+
+基线 37ea27a95bb3319512edb7198824592d0d990ce0。TrainingMaterials 使用 getRandomValues、UUIDv4 版本位及 RFC4122 variant 位，保留同范围失败重试身份。明确清除选择后可开始下一次冻结。隔离 FastAPI 正式冻结与同请求回执复用、selection-summary 验证 1 项通过。Chrome 夹具验证标准 UUID、失败重试、刷新恢复和 22,015 张训练仅提交引用，1 项通过。训练参数、GT、角色隔离及未知任务 GET 合同沿已有实现。CI 异步验收。
+
+## M3-B 原生训练任务
+
+开始基线为 `37ea27a95bb3319512edb7198824592d0d990ce0`。M3-A 冻结整改单独推送 `f71aae79260052fc26cdf399cea49416076934a9`，随后交付 M3-B。最终精确 SHA 和一次 GitHub Actions 快照见交付消息，可用 `git rev-parse HEAD` 核对包含本段的提交。
+
+- `/app/#/projects/{projectId}/training/tasks` 接管新 SPA 的“训练任务”，创建成功可直接打开相应任务。通过 URL 保存搜索、持久状态、类型、当前游标与详情。以 v62 Task reader_view 每页最多 20 条查询，详情不重读列表。TaskRepository 提供有效状态和进度，100% 不推断终态。准备与正式任务通过原有任务身份关联，项目/类型校验在现有只读路由内执行。
+- 详情显示阶段、起止时间、资源键、等待原因、Worker、执行记录和失败信息。读取不可变 Payload 由原 SHA256 校验读取器完成，继续执行列表 32 KiB 与详情 512 KiB 上限。训练日志复用原日志 GET，只显示有界文本。准备任务经关联入口进入正式训练日志。列表、详情及日志手动刷新，复用读取取消机制，无额外轮询器。
+- 停止与恢复属于 LEGACY_BRIDGE。整页交接核验项目、Task ID、类型及停机准入，再由原 stopTrain428 或 openTrainingRecoveryDetail 执行原确认、恢复门禁和回执。新页不将取消请求当作安全停止。暂停、继续、提权和历史记录管理保留在原完整任务页。报告仍由原工作台承担。
+- 局部验证：冻结 API 1 项及 Chrome 1 项，任务读 API/不可变读取 2 项，交接 Node 24 项，原生任务 Chrome 1 项，Vue 类型与双构建、JS/Python 语法与 diff 检查。浏览器业务请求使用隔离夹具，未运行实际停止、恢复或 GPU 训练。
+- 下一阶段 M3-C 在独立审计后迁移训练报告、指标与有来源评测决策入口。训练执行、GT、租约、调度、Payload 发布、数据库 Schema 与 VERSION 合同沿原 Owner。三份未提交设计文档继续保留。
+
+- M3-A 的 GitHub Actions 快照为 22 成功、1 失败。前端失败来自三处旧数字缓存断言、Node 用例早于 Vue 依赖安装，以及旧训练弹窗的 1920×1080 滚轮用例。已补齐前三处断言的版本格式及一致性检查并调整原工作流安装顺序，定向 Node 18 项通过，YAML 解析通过。旧弹窗用例本地 1 项通过，CI 复现差异仍待最终 SHA 验证。
+
+模型分工。GPT-6.1 Terra（Low）实现原生任务页初稿。GPT-6.2 Sol 负责 UUID 修复、读取与旧操作身份边界、整合、审查、定向验证及 Git。当前运行环境未提供 GPT-6 Luna。
+
+## M3-C 原生训练报告与独立评测
+
+- 任务列表、任务详情、历史版本及版本详情可打开报告。任务 ID 或算法与版本 ID 保存在正式路由，返回仅接受同项目的训练列表或算法库路由，保留 URL 筛选、版本页及详情身份。报告内容每次从 API 读取。
+- v44 `report?reader_view=true` 保持 100 条历史一页，独立显示 Val、Test、最佳和最终 Epoch、实际参数、完成原因及质量告警。配置使用既有 SHA256 核验和 512 KiB 展示边界。无任务绑定的旧版本仅展示已保存的版本证据。现有离线 ECharts 在首次打开有数据的曲线区域时模块化加载，切页和离开时释放图表及观察器。
+- v12 分段评测和对比使用原版本身份与可比性规则，类别、样本和对比每页 20 条。样本预览使用同源历史证据端点，同时核验冻结评测 ID、图片 ID 与 SHA256。缺少身份时明确标记记录限制。原工作台仍处理 GT/预测的交互叠加、深度诊断、继续训练、困难样本挖掘和反馈补数。交接在旧页面加载后复核已知评测 ID，原 Owner 继续维护决策、快照和回执。
+- Windows Node Agent CI **UNRESOLVED**。运行 `44450248821` 的 Windows Job `135312124779` 日志为 860 passed、1 failed、7 skipped。失败断言只打印 FAILED，没有 `outcome.error` 或进程诊断。本机定向用例通过。该测试直接构造 deployment lease，走下载和校验，不调用 M3-B 改动的 `read_payload_version(max_bytes=…)`。新增原样断言失败时显示错误原因，待同类 Runner 给出证据。
+- 本地验证为报告/评测投影与 API（含 Windows 单项）20 项、旧入口和静态合同 Node 28 项、Chrome 2 项，以及 SPA 类型检查、双构建、离线闭包、Python 编译和 Diff 检查。没有提交实际训练、评测或发布任务。CI 异步验收。
+- 下一步先独立审计本批导航、冻结证据及旧操作边界，按新 SHA 判断 Windows 回归。如需迁移评测决策写操作，先核对原 decision、benchmark、candidate set 和回执合同。
+
+### M3-C 独立审计整改
+
+- 审计基线 `d822ec1f4e01a90bbbb841f1b24506069a25f1d5`。Windows PR Run `44457940238` 的合同 Job `135337448930` 报 `NoSuchProcess`。本地强制子进程在身份采样前退出，复现于 `launch_process()` 的 `psutil.Process(pid)`。Windows 现由 Popen 持有的原始进程句柄读取内核创建时间，POSIX 和后续 PID、创建时间、命令摘要三项核验沿用原逻辑。
+- Frontend Run `44457931106` 的 Job `135337505431` 制品 `14499331406` 显示 POST 和读取均返回目标配置，失败画面仍在等待列表渲染。用例现在等待目标行出现，再清空内存缓存验证原编辑回退。模型配置业务代码保留。
+- v44 报告将请求配置、实际执行参数和来源未标注的历史参数分别呈现，缺失显示未提供，0 保留。旧报告和评测工作台返回新版时恢复同项目算法筛选、分页与已核验的版本详情。交接动作仍由原 Owner 一次性消费。现有冻结图片端点的评测 ID、图片 ID、Snapshot 归属及内容摘要校验保留。
+- 本轮完成定向本地验证。发布与验收以交付消息中的最终 SHA 和 Actions 快照为准。M3-C 待复审和 CI 验收，不启动 M4。
+
+## M4-A1 原生素材库
+
+- `/app/#/projects/{projectId}/materials` 接入“素材库”菜单，复用 MaterialLibrary、MaterialPreview、v61 分页和原标注详情。列表每页 48 张，使用缩略图和有界框预览，详情按需读取。使用记录沿用 v62 的只读 history 查询。
+- URL 保存筛选、页码、布局及详情。浏览器会话按账号和项目保存显式选中的 ID，过滤或翻页保留选择，可逐项移除或清空。实际批量治理在原工作台确认范围。
+- 图片上传、ZIP 数据集导入、人工标注、AI 预标注、清洗、负样本池、标签管理、批量治理和删除审核保留 `LEGACY_BRIDGE`。单素材标注进入前核对项目和素材身份。返回新版时恢复浏览 URL 与项目会话选择。
+- 后续采用项目公共负样本池及分类，训练使用仍须核验目标标签、正式 GT、处理状态及人工确认凭证。历史算法关联表继续保留。ZIP 文件夹归集、标注映射、Train/Val/Test 的执行核验与训练负样本选材属于后续阶段。
+- 本阶段功能为 `FUNCTIONAL_COMPLETE`，现场和生产验收另行核实。停止在 M4-A1，等待 GPT 独立复审。
+
+### M4-A1 独立审计整改
+
+- 基线 `e41db45e` 的 Actions 为 42 项成功、1 项失败。前端 Job 的 5 项失败来自启动快照新增的项目参数及其 `URLSearchParams` 依赖。原启动请求已恢复，服务端继续决定旧页当前项目。Job 在单元测试失败后跳过构建，制品上传随之失败。
+- 旧工作台当前项目与请求项目不一致时，素材交接明确拒绝。当前交接只支持服务端已选中的项目。主动打开操作需要原入口就绪，缺失时提示错误并保留新版返回链接。
+- 本地验证覆盖三个启动测试文件、素材交接、原生及试点素材浏览与离线构建。最终 CI 状态以交付消息的准确 SHA 为准。
+
+## M4-B1 项目公共负样本池
+
+- 素材库进入项目公共池，支持分页搜索、分类和审核状态筛选、入池、替换分类和移出。成员写入采用 `negative_pool.members.v2`，复用现有事务修订号和回执表，按项目与操作身份查询未知结果。原算法级 v1 及历史关联保留。
+- 新训练选材的公共池过滤使用项目成员表和分类。算法仍用于训练标签、版本、历史策略与准入。一批待移出素材如仍有历史算法关联，事务拒绝整批，保留关联和成员。
+- 原生训练草稿分别保存正负样本组。显式选择去重后交给原准入。有范围引用时，现有冻结服务校验来源后生成一个 Train 引用。负样本筛选冻结只纳入当前目标下已确认的负样本。原人工确认端点仍核验身份、证据和确认摘要，正式 GT 由原 Owner 维护。
+- 独立 Test 可按公共池筛选，仍执行原准入。报告只对可核验且在读取边界内的冻结快照展示正负样本分布。隔离准备夹具验证角色计数、标签文件及原 GT，实际训练和生产待现场确认。
+- 本地定向验证覆盖普通池和历史回执、正式确认后的引用重绑、浏览器失联恢复、训练正负样本的两种选择顺序，以及两个 Vue 构建的离线资源。隔离夹具从冻结快照读得 Train 正 1 / 负 1、Val 正 1 / 负 1、Test 正 1 / 负 0，负样本标签文件为空。CI 以本轮交付中的远端 SHA 为准。
+- 独立复审先核对真实任务准备证据及兼容边界。M4-C 的 ZIP 划分继续等待独立安排，保持现有 ZIP 上传、确认与导入 Owner。
+- 独立审计整改以 `71e9531b229d5bbb70d97b585bdaa9b1c9b3c348` 为基线。冻结合并按账号、项目和算法保存最近一笔 UUIDv4，完整范围及五类修订一致时通过原服务端冻结接口重试。公共池回执按已验证账号和项目恢复，项目切换重新挂载并取消旧读取。旧项目级缓存键因无账号归属不自动恢复。
+- 独立审计整改本地通过 2 项 Python 定向用例及 6 项 Chrome 用例，覆盖同范围重试、改范围冲突、过期证据拒绝、账号隔离和项目切换。Vue 类型检查及新旧构建离线闭包通过。新 SHA 的 CI 以交付快照为准。
+
+
+## M4-C1 ZIP 文件夹归集与标签确认
+
+- 基线 `7f0a01771abd12d2e37919f13efa33481c71d871`。SPA 素材库沿用旧工作台 v19 ZIP 入口。新版普通上传明确启用文件夹确认，未启用的旧客户端、历史任务及旧算法池入口保留原合同。
+- `GET /api/v19/projects/{project_id}/import/jobs/{job_id}/folders` 分页返回真实图片目录、用途建议和标注汇总。识别完整中英文目录名。未知、术语需复核及冲突目录等待用户确认。确认同时复用原外部标签映射。外部类别或来源路径有冲突时需修正或拆包。
+- 原 job.json 冻结实际 ZIP SHA256、扫描清单摘要、项目、任务、选择范围、文件夹规则和外部映射。正式素材内 `zip_folder_source` 保存完整来源路径、用途、摘要与归集状态。该证据随 MaterialRepository 保留，新版来源用途不写成旧 `split`。成功解析节点直接提交素材 ID 的来源证据，包含 COCO/VOC 未引用原图分支。
+- 目标标签只写待标注意图。已入库外部 GT 保留原映射与正式标注权威。负样本直接进入项目公共池，分类和素材归集状态在同一事务提交。失败回执保留待归集范围，可通过原任务重试，或者在素材治理中处理。运行状态异常或归集分类已失效时应先核验任务或修复分类。正式训练、GPU 和生产仍待现场验证。
+- M4-C2 需先为 `platform_core/training_splits.py` 的 `SplitRequest` 和 `build_split_manifest()` 设计明确的固定 Val 及跨角色冲突合同，再衔接 `platform_core/remote_training_tasks.py` 的 `_freeze_request_contract()` 与 `platform_core/training_tasks.py` 的 `resolve_training_input_freeze()`。用途意图仅作为来源证据，正式 GT 和隔离准入仍由现有 Owner 校验。
+- 定向验证通过 ZIP API 与分类 Python 用例 23 项、ZIP Node 53 项、Chrome ZIP 路径 41 项，以及 Vue 类型、构建和离线资源核验。以交付消息记录最终提交 SHA 与对应 CI。
+
+
+## M4-C2 按 ZIP 来源固定训练划分
+
+- 基线 `535ec5497245ecea3ad43e05a1b6120c66e40209`。独立 Vue 训练创建页新增 `fixed_zip_train_val_test`，携带显式 Validation 引用和两个空随机比例。旧随机划分与独立 Test 保留默认行为。
+- v62 选材接口分页列出具有持久化 C1 素材来源的 ZIP。预览从 MaterialRepository 和 AnnotationRepository 读取真实用途中已入库的成员，排除未指定，显示资格和泄漏问题。三组引用用同一确认 UUID 派生三个稳定身份，复用原选择清单的角色、修订、配额及摘要核验。草稿、冻结请求和待核验创建记录按登录账号、项目及算法隔离。旧浏览器记录因缺少账号归属不自动恢复。
+- `/train/start` 校验来源、完整引用与组合限制。原 TrainingPrepare 在队列后复核引用、正式 GT、源内容身份和历史隔离，任一固定成员失效时拒绝整批。固定 Val/Test 使用正式评测 GT；Train 可使用原任务级确认。固定模式拒绝 Benchmark 复用、补数据、样本上限和会增加成员的颜色增强。
+- `SplitRequest.validation_image_ids` 和 `build_split_manifest()` 保留三组固定成员，阻断 ID、内容、来源和派生关系的跨组重叠，同角色内容重复也拒绝。冻结可选字段绑定角色、来源清单摘要及原 GT，历史冻结摘要兼容。中央、Node Agent、远程结果和使用索引维护共用固定输入重放合同。
+- 实际打包输出 Train/Val/Test 各自图片目录，Test 标签留在独立评测真值目录，未写进训练 YAML。报告核验冻结摘要和快照后显示实际数量及来源规则，超出摘要读取预算时明确显示证据不可用。
+- 隔离验证覆盖实际 v19 导入到 v12 任务请求、中央准备、不可变冻结、精确目录、负样本空标签、Test 隔离、使用记录和只读报告。未执行真实 epochs 或 A800/4070 验收。CI 以交付消息所列准确 SHA 为准，后续等待独立复审。
+- 本地通过训练核心、引用、报告、历史和准备定向 Python 用例，以及真实 ZIP 创建请求、Node Agent 冻结重放和远程结果验证。前端 41 项 Node、7 项 Chrome、Vue 类型检查和离线构建通过。
+
+## M4-D0 AI 标注与审核安全加固
+
+- 基线 `a4f9b4e40dd4d2522dd0a90f520119c8f21c8edf`，开发状态 `M4-D0_IMPLEMENTED`。本节所在唯一 M4-D0 提交的完整 SHA 与 Actions 快照见交付消息。
+- 部分 GT 恢复、逐图补审、负样本转池和撤销复用各自正式 Owner。旧工作台与 Vue 审核投影共用选择 Owner 和服务端资格。正式 GT、训练及任务运行边界见[审核工作台](../AI_REVIEW_WORKBENCH_2026_11_06.md#m4-d0-审核数据恢复与操作范围)。
+- 本地验证包括隔离 GT/转池中断、外部 GT 修改、选择排除和跨操作者拒绝；运行与实际改动相关的 Node 校验、Vue 双构建和 Python 编译。相关现有 GitHub Actions 异步验收。未操作生产或启动真实推理。
+- 下一步仅复核本次准确 SHA 的 AI Annotation Recovery 与 Frontend Runtime Stabilization，按证据处理相关失败，独立复审完成后再安排 M4-D1。
+
+
+## M4-D1-B 原生 AI 审核只读试点
+
+基线 `fb9f66ac202876196d1077ff3a870798b69606b1`，该基线 22 项 Actions 成功。D1-B 试点地址为 `/app/#/projects/:projectId/ai/tasks/:taskId/review`。经现有 Session、项目列表和 v60 任务详情核验后，单一 Pinia Store 读取每页 24 张候选。切换范围或离页取消请求；切图同时取消原图详情和诊断读取。原工作台继续承接编辑、采用、拒绝、冻结、消歧、正式入库、转池、撤销和回执恢复。
+
+新页面使用 v61 正式素材读取和既有候选框预览组件。验证使用隔离 Chrome 夹具，覆盖任务身份、20k 总量下的有界分页、图片和诊断按需读取、三个指定视口、原入口回退及读取取消。Vue 类型检查、独立 SPA 构建及离线资源检查见本阶段交付记录。准确提交 SHA 及 Actions 快照见交付消息；独立架构验收后再安排 D1-C。
+
+
+## M4-D1-C 原生 AI 单图候选草稿
+
+基线 `e0f1761187e6c8c3b4e0bde3259101dae1fbc161`，22 个基线 Actions 成功。审核试点使用相同显式路径。当前单图编辑复用 `AnnotationEditor.vue`、原 Annotorious 3.9.5 内核及正式项目标签。编辑会话记录未确认请求及其原始请求体，按账号、项目、任务、图片隔离。在 v60 草稿 PUT 中原样重放，已有 CandidateStore 完成 CAS、幂等和持久化。确认保存后重读候选及当前分页；版本冲突保留本地编辑，用户确认后采用服务端草稿。
+
+图像取 v61 正式原图，交互与图像共享原图像素坐标。浏览器按 EXIF 显示；历史服务端尺寸与实际显示方向或尺寸不一致时，本页阻止编辑。完整处理该类素材需另行对齐服务端原图坐标合同。独立验收前仍从原入口执行正式采用、GT 入库、批量审核、转池、消歧、撤销及回执流程。准确 SHA 与 Actions 快照见交付消息。D1-D 需独立审计及后续授权。
+
+
+### M4-D1-C1 草稿恢复收口
+
+基线 `9c0bdd77b091f7e770cf2345eb154063e595c49e` 的 22 项 Actions 均成功。C1 为已有会话恢复记录校验身份、原请求和框数据，兼容同一作用域存储键中原有的未确认记录。原请求未核验时，即使工作副本与服务端一致也触发离开保护。收到成功回执后仅重读服务端，读取失败时保留已确认标记及重读入口。跨作用域取消请求时继续保留未确认身份。无效记录保留，不能进入编辑器或发送请求。
+
+隔离 Chrome 对真实 v60 接口验证响应丢失、原请求重放、确认后重读失败、无本地差异仍提示离开、身份错配记录拒绝、409 保护和正式 GT 保持原样。C1 独立提交；准确 SHA 的 CI 通过前暂停 D1-D1，继续由原工作台提供采用与拒绝。
+
+
+### M4-D1-D1A 单图审核决定合同
+
+基线 `a7048c781c3b982d687c9b698c4f70d747359bf7` 的 22 项 Actions 均成功。原 v60 decisions 路由新增显式 `single_candidate=true`。调用必须给一张候选、稳定 `request_id` 和权威 `review_revision`，关闭两种未提及处理和正式入库开关，且不提交框或全局映射。旧请求不含该开关时保持原行为和历史回执摘要。
+
+单图资格、标签和逐图范围核对后，在 CandidateStore 同一 SQLite 写事务中完成候选、修订和 `review_events` 持久证据。回执查询按原项目、任务、操作者、请求摘要和单图结果匹配。缺少可信事件时保持 pending，不从后续 accepted 状态推断。拒绝不声明审核范围；逐图补审采用需要显式冻结范围；未人工解歧不得采用。
+
+实际验证比较了未选候选数据库行、正式 GT 内容和版本，并验证回执写入前后的中断、同号重放、修订冲突及旧批量、正式入库和草稿合同。A 阶段准确提交 `d4d0be1086b0f73a74546c46712cbbbde307ad68` 的 Push 26 成功、1 失败，PR 21 成功。两个 AI Annotation Recovery 批次、Material Annotation Atomicity 和 Frontend Runtime Stabilization 均成功。ZIP Import Durable Runtime 的 `real-chrome-refresh` 在 `zip-import-refresh-recovery.spec.mjs:440` 等待第二个 v19 ZIP 队列项失败，原单项在本地复跑通过。A 的改动触及 v60 与 CandidateStore，目前没有因果证据指向 A。按修正放行规则继续 B，保留 GitHub 失败记录。[ZIP 工作流](https://github.com/jorsamj/aixunlianpingtai/actions/runs/44670825120)
+
+### M4-D1-D1B 原生单图采用和拒绝
+
+沿用 `/app/#/projects/:projectId/ai/tasks/:taskId/review`。Pinia 从候选详情保留权威 `review_revision`，操作前复读同一候选以核对显示快照。POST 只包含单图及明确人工选择的冻结补审范围，关闭正式入库和未提及处理开关。按账号、项目、任务、图片隔离单图决定回执。未知结果仅查原请求，404 和 202 继续保留，409 刷新候选后等待用户作下一次决定。已完成回执遇到读回失败时重读详情和当前页统计，保留筛选和检查图。
+
+现有 Frontend Runtime Stabilization 的真实入口 Job 复用该 SHA 已构建的资源运行单图决定与草稿 Chrome 用例。本地验证、准确 SHA 和 CI 快照见阶段交付。跨页冻结、批量决定、批量消歧、正式 GT 入库、转池和撤销继续由原工作台提供，原菜单入口保留。D1-D1B 分页收口基线 `dbfd4b60134f83be3b99bf532d27492cbf0274a2` 的 22 项 Actions 均成功。
+
+### M4-D1-D2A 跨页选择与冻结
+
+原生工作台支持显式跨页选择和 `gt` 服务端筛选快照。显式状态只保存所选 ID；冻结状态只保存数量、资格排除、快照身份和手动排除 ID。每页至多读取 24 张，使用 `selection_member` 显示成员资格。修订不一致、快照过期或找不到时丢弃冻结并要求重新选择；旧工作台需重新选择。已有真实 Chrome Job 验证跨页、空快照、身份隔离和草稿回归。D2B 的正式 GT 提交协议待独立设计。
+
+## 2026-11-21 接续入口（C2-B 与性能阶段）
+
+- 最新已推送 HEAD 见 `git log -1`；本阶段关键提交：`43aaa14e`（封存恢复必须幂等重放证明）、`6134bfb5`（真实批量 GT 回执/坐标/批次证据与 Worker 日志）、`b74766b9`（标签编辑仅刷新标签）。
+- 真实浏览器批量证据：`tests/browser/real-bulk-formal.spec.mjs` + `tests/browser/helpers/bulk_review_worker.py`（隔离 uvicorn + 独立测试 Worker 进程，205→201 三批、跨页排除 4 张、第二笔 4 张）。
+- 仍未验证：生产 Worker 监督/重启/租约重领、真实 20 万图片与存储 I/O、生产 P95、FTS5 搜索方案。
+
+## 2026-11-21 性能与恢复分类收口（本阶段）
+
+- C2-B 恢复证明：只有 409 摘要冲突进入 `bulkConflict`；503/超时/网络失败进入未知锁定态，保留原 request_id 与 execution_attempted。
+- legacy GT：空 `annotations/` 目录不再逐图 `is_file`；隔离 20 万合成、无持久 GT 下 `/projects` 4.65s→1.75s，`/datasets` 6.5s→3.63s，`/images` 仍约 2.15s/106MB。
+- 标签：正式标签页 Owner 为 `renderLabelManagement414` / `saveLabel414` / `refreshLabels414`，已具备局部刷新；`b74766b9` 的 `refreshLabelsOnly` 属历史路径，本阶段仅补项目切换与失败保护。
+- 未实施：`/images` 有界化、`/datasets` 聚合重构、FTS5、生产 Worker 生命周期验收。
+
+## 2026-11-25 P0-01C 最终定向收口
+
+实现 SHA：`b8c61ec6d0218ee1958aee82ec9aeafec015b9e7`（起点 `8d2c7fe9486f547c6758491e8997f68959aa9707`）。开发 `FUNCTIONAL_COMPLETE` / 验收 `CI_PENDING`；本机只做语法/静态/Git 核验，运行期和生产未验。中央单槽恢复绑定原节点、Assignment、attempt、worker、GPU/CPU、ProcessIdentity；Runner 未启动证明与身份未知分开，未知不得 finish；中央结算使用单一事务快照。测试合同与边界见 [本轮记录](P0_01C_FINAL_TARGETED_CLOSEOUT_20261125.md)。准确最终 SHA 与一次性 CI 快照见交付消息。无已知源码阻断，下一步交 GPT 独立审计；本轮到此停止。
+
+## 2026-11-25 资源准入与安全 Requeue
+
+P0-01C 已结束：用户独立核验基线 aaeebd06c608ab58b2317767dacff2351556606b 的 22 个 PR workflow 全部 SUCCESS。新实现 13a5cecf79d3ca677929e0f77c356cab19c56e0a 补齐资源规划→Agent 未启动证明→中央原子退回→原 Assignment 幂等回执→按节点等待/其他节点选择。保留原 TaskRuntime attempt、Owner、Hold 和 job.json 栅栏，无新 schema。开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING；本机仅源码/语法/静态/Git 检查通过，运行期/生产未验。准确最终 SHA 和一次性 CI 快照见交付消息。[合同、测试及网络未知边界](RESOURCE_ADMISSION_SAFE_REQUEUE_20261125.md)。完成后停止，交 GPT 独立审计。
+
+## 2026-11-25 资源等待重启恢复与后端模块化
+
+基线 21fb70de23c3be40006cb27579a031ca487abf60 的 22/22 PR workflow SUCCESS 为用户独立核验结论，P0-01C/准入不重做。A：dd8ee530924e79b87ed876d309b4dc0017d650bc，原 Coordinator 消费资源等待持久请求，先查旧 Assignment 回执，明确 404 才按原 lease/attempt 精确重放，未知保留证据；见[资源记录](RESOURCE_ADMISSION_SAFE_REQUEUE_20261125.md)。
+
+B：da45ae7a46458cad0c8ce469f6083ae6c4613c21，算法库目录与版本生命周期 14 个接口和约 900 行业务/辅助逻辑迁到 Router/Contracts/Service，原 Repository/事务/锁/权限/Owner 保持。app.py 29,124→28,264 行，直接 HTTP 330→316+新 Router 14；静态有序合同逐项一致，运行时/OpenAPI 交 CI。新模块不 import app，不复制全局状态；原 bootstrap Owner、必要兼容入口保留。开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING，准确最终 SHA 和一次性 CI 快照见交付消息。[模块边界、证据、剩余域与依赖](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)。本轮停止，交 GPT 独立审计，不自动扩展下一域。
+
+## 2026-11-25 算法守卫收口与素材目录模块化
+
+后续接续（2026-11-25）：基线已推进至 6111b541d617def129ac8ed51b1841782417ee8f（用户核验 22/22 SUCCESS）。本轮 A e3764889 完成素材成员/用途/状态及旧删除准入 8 接口迁移；B 完成标签 CRUD/引用/重映射/统一和人工标注读取/保存 10 接口及关联业务迁移。原 MaterialRepository、AnnotationRepository、GT write_annotation、数据集锁、标签锁和 material_batches 回执 Owner 保留。app.py 28,001→27,303 行、直接 HTTP 304→286，原序列与模型 AST 保持。相关源码守卫转向真实 Service/Contracts，未弱化断言。开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING；只做语法/AST/符号/Git 检查，运行期交既有 CI。B/最终实现 SHA 与一次性准确 CI 快照见交付消息及提交记录；详情见[模块化记录](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)末节。下一边界是 AI 创建/清洗/审核的完整候选 CAS、冻结、GT 屏障和 C2-B 回执编排，本轮不拆散迁移；停止等待独立审计。
+
+基线 c183ab3d49b82346ce2866468a92fd1bb4a2b8d3 开工一次查询：22 个 PR workflow，20 SUCCESS/2 FAILURE，无其他失败；资源恢复不重复整改。A：832e168d，两项实际静态守卫跟随算法 Router/Service，保留本地创建无外部授权、LOCAL 来源、原创建调用和标签合同。
+
+B：327023ff399263e93b261c68cf08f5c534622bfc，完成素材浏览、数据集目录管理及只读标签/质量投影单元，12 接口迁到 material_catalog_api/contracts/service，原 MaterialRepository/AnnotationRepository、StorageManager、索引生命周期及数据集元数据访问器保持。删除/引用保护、标签写入/合并、人工 GT、AI 审核和既有 material_batches/Picker/负池留原 Owner，未声称全素材域完成。app.py 28,264→28,001 行；直接 HTTP 316→304+新 Router 12，有序静态合同与 13 个业务体比对一致。开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING；本机仅语法/定向静态/Git 检查，运行期交现有 CI。准确最终 SHA/一次性 CI 快照见交付消息，详见[模块化记录](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)。本轮停止，交独立审计。
+
+## 2026-11-25 路由合同、AI 审核与训练业务接续
+
+基线 47b7900b4b1dffc9594b14bff9f7e392269d132b，用户核验 22 个 PR workflow 为 21 SUCCESS / 1 FAILURE。A f68fa3669609304cad0b2a48174d372bac814ef7：两处唯一性测试使用 FastAPI iter_route_contexts，有旧版扁平路由回退；唯一注册、真实 endpoint、OpenAPI、请求模型及私有审核字段断言保留。B 7044815c295777ab335da4526c0f16ba271ca423：AI 创建/查询/草稿/冻结/审核/正式入库/转池/C2-B 33 接口及清洗全生命周期 7 接口迁入两个业务模块。C/最终实现 SHA 见本节所在提交及交付消息：训练管理 11 接口、评测/对比/意见/难样本/补充数据冻结/算法报告 14 接口迁入 training_management 与 training_evaluation。
+
+原 CandidateStore、AnnotationRepository、TaskRuntime、Worker、冻结、GT 屏障、幂等及取消对账 Owner 保留；无新任务体系或数据库。app.py 27,303→23,708 行、直接 HTTP 286→221；112 个业务/辅助函数及 19 个模型 AST、接口有序签名与两个同名选择模型绑定保持。旧守卫和故障注入定位至真实 Owner。开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING；仅语法/符号/AST/装配/Git 检查，运行期和新增 65 接口有效路由合同交既有 CI。前端、VERSION、AGENTS、四份保护文档和生产未动。剩余与验证边界见[模块记录](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)末节。统一推送后一次准确完整 SHA CI 快照，停止等待独立审计。
+
+## 2026-11-25 剩余后端业务集中迁移
+
+起点 4d98b1f7bc7de3f7ed55f2e566017532db78517b；开工准确 SHA 的 22 项 PR CI 快照为 2 SUCCESS / 20 QUEUED，无已完成失败，未据此宣称验收。A 1c5f6de615254137a6326a81c7f37fd02869bb69：转换管理/交付 27 接口、部署验证 7 接口。B 4492a17d2518a5bf0bf66107902093b4fb546332：统一素材/ZIP/上传导入 25、存储扫描/确认 10、视频 4、检测批次 3 接口。C/最终 SHA 见本节所在提交及交付消息：项目 5、存储配置 6、AI 模型/Prompt/旧服务配置 19、运行资源目录与配置 37 接口。
+
+累计迁出 143 个接口、198 个业务/辅助函数和 30 个模型；app.py 23,708→18,503 行，直接 HTTP 221→78。原 URL/Method/operationId 输入、参数/默认值/响应、顺序、鉴权和事务保持。转换器、Worker、TaskRuntime、发布仓储、GT、ZIP 引擎、SecretStore、缓存/锁及 Session 唯一 Owner 继续复用，未新增执行模式。select_ultralytics_env 因原全局环境生命周期写入留在应用根；认证、后台恢复和共享文件/仓储访问器亦保留。迁入母模型沙箱探测的历史未绑定 logger 依赖接到原 logging，未改验证器。
+
+开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING。本机仅语法/符号/AST/装配/守卫/Git 检查，143 接口有效路由与既有运行期合同全部交现有 CI；保护文档、VERSION、AGENTS、产品前端与生产不变。尚余旧推理/数据集构建导出、v42 编排、bootstrap、认证及生命周期等原根职责；旧 v12_test_models 的历史未定义 artifact 兼容符号仍需定向核验，不掩盖为本轮完成。详见[本批真实范围与边界](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)末节。统一推送后只查一次最终完整 SHA CI，停止交独立审计。
+
+## 2026-11-26 后端集中收尾与已知 CI 整改
+
+起点 92022115750d8354e88a431416abd1c94916f980。用户独立核验：4d98b1f7 为 20 SUCCESS/2 FAILURE，92022115 为 19 SUCCESS/3 FAILURE，22 workflows 均结束。本轮直接读取三个实际失败 Job 139311756414/139311755167/139311754146，没有重查无关绿色 Job。
+
+A dd8254b8ef00c8974a2384cc0146ecabed3f8f3b：30 项失败逐组收口（3 个 AI prepare 替身、1 个旧源码守卫；19 个评测素材 Repo 替身、1 个难样本 GT Repo/版本写入替身、2 个投影 summary 签名；4 个目录关键字委派）。保留全部原断言，生产只修兼容入口/API 的 detect_missing 关键字传递，不改模型准入或转换器。B b3b419ee347f468fd8f91df8ddc2d966039e0377：确认旧 test_models 仍被前端调用，将真实 artifact Reader 从原 Router 提为同模块共享函数，原 Router 与兼容入口共用；消除被旧 try/except 吞掉的未定义符号和产物漏项，原授权/过滤/返回字段与错误处理保持。
+
+C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出 6、活动旧 v42 编排 17、质量分析/辅助归因/补充素材 5、复用素材治理的显示名编辑 1，共迁出 35 接口、49 函数、8 模型。app.py 18,503→17,657 行，直接路由 78→43；累计 330→43（迁出 287），不以此宣称所有辅助函数均已迁出。根 43 路由完整分类及各共享 Owner 见[模块记录](BACKEND_ALGORITHM_CATALOG_MODULARIZATION_20261125.md)末节；认证、Session、文件授权、生命周期、bootstrap 与兼容拒绝不强拆，旧入口未删除或重新启用。
+
+开发 FUNCTIONAL_COMPLETE / 验收 CI_PENDING。本机仅语法、符号、AST/接口/装配/守卫及 Git 检查，未运行 pytest、应用、服务、浏览器或构建；35 接口有效路由与原业务合同交现有 CI。VERSION/AGENTS/四份保护文档、前端和生产未改，无 Vue/正式 PostgreSQL 扩展。统一推送后只取一次完整最终 SHA CI 快照即停止，交 GPT 独立审计。
+
+## 2026-12-01 U3 PostgreSQL 正式 Owner 与 A800 切换编排接续
+
+基线 `c2de63f3`，当前实现 SHA 见本节所在提交与交付消息。VERSION 仍为 `42.24.592`，四份保护文档未动。
+
+**已落地（本地定向验证，未获取新的 CI 通过证据）**
+- PG 素材 Owner `material_postgres_repository.py`：修订、读、有界过滤查询、CRUD、标签索引、`patch_annotation_projections`、admission/DSN 门禁；合同测试 `tests/integration/test_u3_material_owner_postgres.py`。
+- PG 正式 GT Owner `annotation_postgres_repository.py`：get/get_many、版本 CAS、内容摘要、标签引用、删除、负审核证据、候选提交回执、素材准入（FOR SHARE）、GT→素材投影联动；合同测试 `tests/integration/test_u3_annotation_owner_postgres.py`。
+- 工厂 `open_material_repository`、`open_annotation_repository`：默认 SQLite；PG 需 `material_store_admission.json` + DSN 指纹；有准入时拒绝旧 SQLite。
+- 迁移中心：续跑绑定目标指纹 + 源修订，并在跳过前用 `target_still_matches()` 重新对账源/目标。
+- 切换编排 `authority_cutover.py`：U1/U2/U3 就绪预检（只读）、U3 apply/revoke 与证据、U1/U2 顺序切换、U3 回滚保护（比较 `store_revision` 基线，防止丢弃 PG 新写入）。
+- 升级工具 `production_upgrade.py --run-authority-preflight`：迁移后、切码前重算并阻断未就绪切换；A800 预检 `a800_replacement_check.py` 新增 GPU/CUDA/torch/Ultralytics/ONNX/ORT/PG/systemd/node 盘点与 `--require-runtime`。
+
+**验证边界**
+- 本地 `pgserver` 隔离实例通过素材与 GT 合同（含准入拒绝、回滚阻断）；迁移 22 项、预检/准入 13 项、升级 22 项、annotation API 34 项通过。
+- GitHub CI 仅证明 `c2de63f3` 之前/该 SHA 的既有 Workflow；本轮新 SHA 的 Storage Cache Governance U3-A/U3-B stage 为 `CI_PENDING`，不得写成 `CI_PASS`。
+
+**未完成**
+- 负样本、数据集、Picker/训练冻结的正式 PG Owner；Picker API 仍直接构造 `MaterialRepository`。
+- U1/U2/U3 联合切换的端到端演练（真实 PG、备份、回滚）只能交真实 A800 前的隔离演练，当前 `NOT_VERIFIED`。
+- 新 PG Owner 的 20k/200k 规模专项未执行，旧 SQLite/影子 PG 证据不适用。
+- 迁移中心全量扫描与迁移任务的一致性锁未新增专项验证。
+
+**下一步**
+1. 在 GitHub-hosted PostgreSQL 上取得本 SHA 的 U3-A/U3-B stage 结果并按真实日志修正。
+2. 负样本/数据集 PG Owner 与 Picker 读取接管。
+3. 真实 A800 前的隔离演练：迁移→预检→U1/U2/U3 准入→备份→回滚。
+
+## 2026-12-01 数据库业务接管阶段收口（预算 35+30）
+
+基线 `34c7e49e`（用户独立核验 24/24 SUCCESS）；本阶段上限 65 轮，`roundsStarted` 已到 55。VERSION 与四份保护文档未动。
+
+**已推送并本地验证**
+- GT/素材同事务：`apply_annotation_projections` 共享 cursor 级实现；GT 写入与素材投影同一事务；准入改为素材行 `FOR UPDATE`，双线程 `expected_version=0` 仅一成功。
+- PG 负样本 Owner：类别/成员/算法成员/候选/快照/回滚/回执/查询/上传意图；`open_negative_pool` 工厂接入 app、AI 标注、导入、Picker。
+- PG 数据集变更：`mutate_ids`/`mutate_dataset`（行锁、身份校验、标签/范围索引、修订）。
+- Picker PG：`/page` 页面引擎（标签/GT、dataset/split/quality/batch、历史排除、keyset 游标）、`/ids`、`/selection-summary`、`/selection-reference` 上下文、`/selection-union` 负样本校验、`/history`、`/bulk-selection`；Picker API 内素材/GT 全部走 Provider 工厂；任务负样本确认与证据代次已 PG 化。
+- 切换准入：`business_capability_report` 反射真实 Provider；Picker 未完成时 `--apply` 拒绝；升级流程 `--run-authority-cutover` 先校验业务能力与 Web/Worker 单元环境，再依次 U1/U2、U3，落证据。
+- 回滚 fail-closed：无当前修订/无基线拒绝；新 PG 写入阻断回滚。
+- 迁移中心：已切 PG 项目不得回灌；扫描区分 NO_OWNER/UNREADABLE 与迁移状态；续跑前源/目标重新对账。
+
+**仍未完成**
+- Picker 精确计数/索引路径（`_cached_role_index`）、审核范围计划、ZIP 固定切分仍 SQLite 专用；`picker_authority` 保持 False。
+- GitHub CI 对新 stage（U3-B/C）结果仍 `CI_PENDING`（run 46562101039 queued）；20k/200k 规模与联合切换演练未执行。
+- A800 真实升级/回滚只能现场验证。
+
+**接续点**
+1. 查询 `65135572` 的 Storage Cache Governance 真实结果并修正。
+2. 完成其余 Picker SQLite 专用路径后解除能力门禁。
+3. 在 CI 执行 20k/200k 规模与联合切换演练；A800 按 `production_upgrade.py --run-authority-preflight/--run-authority-cutover` 流程现场执行。
+
+### 2026-12-01 本阶段最终状态（SHA a1a1d37b）
+
+- 代码/合同：素材/GT/负样本/数据集 PG Owner；Picker 页面、ID、角色、汇总、冻结、成员、选择合并、ZIP 来源的 PG 路径；Picker API 素材/GT 全部经 Provider；任务负样本确认与证据代次。
+- 安全边界：GT/素材同事务；素材行 `FOR UPDATE` 并发 CAS；切换预检 + 业务能力门禁 + Web/Worker Provider 校验 + U1/U2→U3 编排 + fail-closed 回滚；迁移中心禁止已切 PG 回灌。
+- 本地证据：6 个真实 PG 合同文件 **10 passed**；关键单测/API **86 passed, 1 skipped**；SQLite 回归 **95 passed**。
+- GitHub CI：`65135572` 的 Storage Cache Governance 仍 `queued`；本 SHA（a1a1d37b）刚推送，状态 `CI_PENDING`，无通过证据。
+- 未完成：审核范围计划/部分审核端点的 PG HTTP 验证；`picker_authority=False`，正式 `--apply` 保持关闭；20k/200k 规模与联合切换演练、A800 现场升级/回滚为 `NOT_VERIFIED` / `HARDWARE_PENDING`。
+
+### 2026-12-01 PG 业务闭环整改（第二轮预算，起点 6c2a8b5e）
+
+已推送：`78839a1c`（训练兼容/负样本/迁移整改）、`7a0bbe7b`（联合切换阶段状态）、`b39e1ae6`（Provider 身份）、`a15c1179`（候选 SHA 执行 cutover）、`c01ef8a4`（训练准备/冻结/标签 Provider）。
+
+- 训练兼容性、训练标签、训练准备/冻结、Picker API 的素材/GT/负样本构造已全部走 Provider 工厂；负样本池成员变更按项目 revision 行串行化；迁移对 corrupt/unknown 权威 fail-closed 且检查 U1/U2；升级联合切换阶段持久化、失败不再仅凭 Git 重启旧服务、Web/Worker 校验同一目标库指纹、cutover 使用候选 worktree 实现、cutover 前补 post-stop 最终备份。
+- Picker PG：image_ids 与 usage_image_ids 为独立 AND（空集=无素材），role_page 仅保留 id/role/created_at 并按可见页水合。
+- 本地证据：训练请求 API **74 passed/2 skipped**；production upgrade **32 passed/1 skipped**；迁移 27 passed；PG 合同 10 passed（含 HTTP page/ids/labels/summary/freeze/membership）。
+- CI：`6c2a8b5e` 的 Storage Cache Governance 已由用户核验通过；本阶段新 SHA 的 CI 未查询（`CI_PENDING`）。
+- 未开放：`picker_authority=False`（审核范围计划/ZIP 固定切分尚未 HTTP 级 PG 验证）；20k/30k 与 200k 规模、U1/U2/U3 联合切换演练未执行。
+
+### 2026-12-01 规模合同与 CI 专项（0f3d59cd）
+
+- 新增 `tests/integration/test_u3_scale_postgres.py`：默认跳过，`MC_U3_SCALE_COUNT=20000|200000` 时运行；小前缀经正式 Owner 写入，其余 COPY 播种；测量 picker 首页/深页、20k 精确角色、20k 选择汇总与 RSS，并断言真实总数。
+- Storage Cache Governance 新增 `workflow_dispatch` 专用 job `u3-scale-postgres`（20k 与 200k 两次，真实 PG service，40 分钟超时），PR 流程不承担该成本。
+- 本地 1,200 行冒烟通过（总数、分页、角色、汇总、指标 JSON）；20k/200k 结果待手动 dispatch CI，状态 `CI_PENDING`。
+
+### 2026-12-01 第二轮收口：Picker HTTP/联合切换/规模合同（ee7d05f7）
+
+- 推送：`e754028e`（联合合同+迁移事务修复）、`2fbbcb16`/`a2b84885`/`e8aee0b3`/`310325e7`/`0d1304f0`/`ee7d05f7`（Picker HTTP 合同：page/ids/role/summary/freeze/membership/ZIP sources+preview+freeze、negative-preview、review-negative、review-scopes、compatibility）。
+- 能力标志 `PICKER_PG_CAPABILITIES`：除 compatibility 外均已在本地真实 PG HTTP 合同中验证；compatibility 合同本地通过但标记保持 False，待 CI 验证后开启。
+- 本地最终验证：7 个真实 PG 集成文件 **13 passed**；关键单测/API **83 passed, 1 skipped**。
+- CI：Storage Cache Governance 的 U3-B/C stage 现含 picker HTTP 与联合切换（下限 10）；规模 job `u3-scale-postgres` 需手动 dispatch；新 SHA 结果 `CI_PENDING`。
+- 未开放：`--apply` 仍关闭（compatibility 标志未开 + CI 未验证）；20k/200k 规模与 A800 现场升级/回滚未执行。
+
+### 2026-12-01 第三轮收口：Picker 全端点 HTTP 合同（a252a91e）
+
+- 新增/更新：`review-scope-plans` 创建+执行（PG 正式 GT 补审）、`review-scopes`、`review-negative`、`compatibility` 的 HTTP 合同；`PICKER_PG_CAPABILITIES` 除 `compatibility` 外全部 True（compatibility 本地合同通过，等待 CI 后开启）。
+- 本地最终回归：7 个真实 PG 集成文件 **13 passed**；cutover 17、升级 40、迁移 27、训练请求 74/2 等已分别通过。
+- CI：`a252a91e` 的 Storage Cache Governance（run 46579491571）仍 queued；20k/200k 规模 job 待手动 dispatch。
+- 正式准入：`--apply` 保持关闭（compatibility 标志 + CI 证据未完成），符合“CI_PENDING 时保持门禁关闭”。
+
+### 2026-12-01 真实 CI 失败整改与联合/规模合同（ff7a23cc）
+
+- CI 根因：联合 U3 合同复用 p1 与同容器 P0 shadow 冲突（改为 joint-p1）；Portable Deployment 未装 psycopg（补 psycopg[binary]）。
+- P0-B：`authority_cutover_started`、损坏/异目标状态一律不重启旧服务；状态记录目标库指纹；候选 cutover 先过服务身份/业务门禁/预检。
+- P0-C：删除 `acknowledge_newer_pg_writes` 绕过；证据先于准入落盘；重复准入拒绝；联合合同覆盖“无新写入可回滚、有新写入拒绝回滚且 PG 权威保持”。
+- P0-D：联合合同真实创建算法/存储源，迁移断言 u1_verified/storage_verified，经真实 Owner 完成 U1/U2 准入与 U2 失败不执行 U1。
+- P0-E：规模合同覆盖正式标签/GT/切分、exact/deferred 分页、深页、role_page、20k/30k Train/Val/Test 真实冻结与身份回读、200k 指标、最近秩 P95；dispatch 增加 30k。
+- 本地：upgrade+cutover 50 passed/1 skipped；joint+picker+negative 5 passed；2k scale smoke（含冻结）通过。CI for ff7a23cc：CI_PENDING。
+
+### 2026-12-01 CI 证据与正式准入开启（b4105b75 之后）
+
+- ff7a23cc 的 Storage Cache Governance（run 46585785293）与 Portable Deployment（run 46585777940）均 **success**：U3-B/C（picker HTTP、compatibility、review/zip、联合切换、2k scale）与升级安全测试通过，两项真实 CI 失败已修复。
+- 依据该 CI 证据，`PICKER_PG_CAPABILITIES.compatibility` 置 True，`business_capability_report().ready == True`，正式准入能力开启；实际生产 apply 仍需操作者、预检、备份与现场授权，A800 单独待验收。
+- 20k/30k/200k 规模专项仍未 dispatch（本会话无 workflow dispatch 权限）。
+
+### 2026-12-05 P0-D 退役收口与独立模型评测接续（起点 2d7a62c4）
+
+- 基线：`2d7a62c4`（VERSION 42.24.592，四份保护文档哈希一致）。本阶段只新增独立模块，未改 TaskRepository/Scheduler/Node Agent/Supervisor 安全核心。
+- RET-01：新增 `version_retirement_asset_evidence`（`ReferenceIndexEvidence`/`ProductionBlockedReference`/世代身份分类）、`version_retirement_deployment_evidence`（平台部署记录完整枚举 + `EDGE_BOARD_DEPLOYMENTS` PRODUCTION_BLOCKED）、`ModelArtifactRepository.retirement_object_reference_rows`；预检输出 `evidence_scope` 与 `production_blocked_references`，不完整索引一律 UNKNOWN。
+- RET-02：新增 `external_retirement_adapter`（冻结连接指纹/产品/分析/版本/Weight，完整分页核对，不假设 Weight 级联，单次不重试删除）。仅隔离注入，生产未接线。
+- RET-03：`execute_prepared_retirement` 记录派发回执（FAILED/UNPROVEN），仍存在→`MANUAL_INTERVENTION_REQUIRED`/`REMOTE_RETIRE_NOT_EFFECTED`，Weight 残留→`REMOTE_WEIGHT_RESIDUE`；恢复扫描永不重发已授权删除。
+- RET-04：新增 `version_retirement_admission` 服务与路由；服务端重新签发预检并比对 digest，生产工厂返回 None → 保持 HTTP 409 / D12 关闭。
+- RET-05：`AlgorithmRetirementDiagnostics.vue` 重做为业务语言 Drawer（目标/资产影响/检查结果/操作状态），新增 `api/version-retirement.ts` 与 `useVersionRetirement`；入口未变，执行按钮显式不可用。
+- EVAL-01/02：新增 `model_evaluation`（资格/冻结计划/基准身份）、`model_evaluation_store`（仅独立评测记录）、`model_evaluation_service`（批次幂等 + 每版本一个 Task）、`model_evaluation_tasks`（复用 `evaluate_blind_detection`/`build_evaluation_truth`），`TaskKind.MODEL_EVALUATION` 经 `worker_registry` 的 `model-evaluation` 角色注册；不写训练报告/版本/指针。
+- EVAL-03：新增 `ModelEvaluationWorkspace.vue` 与 `useModelEvaluationWorkspace`，入口挂在既有 `NativeEvaluation.vue`，未新增顶层菜单。
+- 验证：本地 `tests/unit/test_retirement_asset_evidence.py`（22）与 `tests/unit/test_model_evaluation.py`（11）通过；退役相关 172 项与评测相关 51 项通过；`vue-tsc` 干净；前端合同测试 1821 通过（10 项为 Node 20 无法导入 .ts 的环境性失败）。CI：**CI_PENDING**，真实新畅联/OSS/板端部署与 A800 仍 NOT_VERIFIED / PRODUCTION_BLOCKED。
+

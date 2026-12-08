@@ -8,8 +8,21 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REMOTE_RKNN_CHIPS = ("rk3568", "rk3576")
+# Product-requestable Rockchip NPU chips. RKNN-Toolkit2 platform codes are the
+# canonical identity: RK3566 builds as the RK3568 platform and RK3588S as RK3588.
+RKNN_CHIP_PLATFORM_ALIASES = {"rk3566": "rk3568", "rk3588s": "rk3588"}
+RKNN_PLATFORM_CHIPS = ("rk3568", "rk3576", "rk3588")
+RKNN_SUPPORTED_CHIPS = ("rk3566", "rk3568", "rk3576", "rk3588", "rk3588s")
+REMOTE_RKNN_CHIPS = RKNN_PLATFORM_CHIPS
 RKNN_ONNX_DEPENDENCY_CODE = "RKNN_ONNX_DEPENDENCY_INCOMPATIBLE"
+
+
+def rknn_platform_code(chip: str | None) -> str:
+    """Canonical RKNN target_platform for a product chip, or "" when unsupported."""
+    value = str(chip or "").strip().lower()
+    if value in RKNN_CHIP_PLATFORM_ALIASES:
+        return RKNN_CHIP_PLATFORM_ALIASES[value]
+    return value if value in RKNN_PLATFORM_CHIPS else ""
 
 
 def rknn_onnx_dependency_error(onnx_version: str, mapping_available: bool) -> str:
@@ -34,7 +47,10 @@ def probe_rknn_toolkit(
     timeout: float = 20.0,
     target_chips: list[str] | None = None,
 ) -> dict[str, Any]:
-    candidates=list(dict.fromkeys(target_chips if target_chips is not None else REMOTE_RKNN_CHIPS))
+    candidates=list(dict.fromkeys(
+        rknn_platform_code(chip) or str(chip).strip().lower()
+        for chip in (target_chips if target_chips is not None else REMOTE_RKNN_CHIPS)
+    ))
     if any(not re.fullmatch(r"rk\d{4}",chip) for chip in candidates):
         raise ValueError("RKNN目标编码非法")
     candidate = Path(str(python_path or sys.executable).strip()).expanduser()
@@ -130,8 +146,8 @@ print(json.dumps({
     if not chips:
         result["version"] = version
         result["error"] = (
-            "RKNN-Toolkit2 imported but neither rk3568 nor rk3576 "
-            "passed target_platform config probing"
+            "RKNN-Toolkit2 imported but no requested target platform "
+            f"({', '.join(candidates)}) passed target_platform config probing"
         )
         return result
     result.update(
@@ -143,4 +159,13 @@ print(json.dumps({
     return result
 
 
-__all__ = ["REMOTE_RKNN_CHIPS", "RKNN_ONNX_DEPENDENCY_CODE", "rknn_onnx_dependency_error", "probe_rknn_toolkit"]
+__all__ = [
+    "REMOTE_RKNN_CHIPS",
+    "RKNN_CHIP_PLATFORM_ALIASES",
+    "RKNN_ONNX_DEPENDENCY_CODE",
+    "RKNN_PLATFORM_CHIPS",
+    "RKNN_SUPPORTED_CHIPS",
+    "probe_rknn_toolkit",
+    "rknn_onnx_dependency_error",
+    "rknn_platform_code",
+]

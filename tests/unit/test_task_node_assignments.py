@@ -445,12 +445,74 @@ def test_multi_gpu_node_assigns_distinct_gpus_then_queues_next_task(tmp_path):
 
 def test_material_batch_operation_maps_to_real_node_capability(tmp_path):
     repository, artifacts = runtime(tmp_path)
-    clean = create_task(repository, artifacts, "batch-clean", TaskKind.MATERIAL_BATCH, {"operation": "CLEAN"})
-    annotate = create_task(repository, artifacts, "batch-ai", TaskKind.MATERIAL_BATCH, {"operation": "AI_ANNOTATE"})
-    default = create_task(repository, artifacts, "batch-import", TaskKind.MATERIAL_BATCH, {"operation": "MOVE"})
+    clean = create_task(
+        repository, artifacts, "batch-clean", TaskKind.MATERIAL_BATCH,
+        {
+            "operation": "CLEAN", "execution_mode": "agent",
+            "remote_execution": {
+                "version": 1, "task_kind": "MATERIAL_BATCH",
+                "transport": "object-storage-v1",
+            },
+        },
+    )
     assert task_node_capability(clean, artifacts) == "cleaning"
-    assert task_node_capability(annotate, artifacts) == "annotation"
-    assert task_node_capability(default, artifacts) == "material-import"
+
+
+@pytest.mark.parametrize("kind, operation", [
+    (TaskKind.AI_ANNOTATION, None),
+    (TaskKind.VIDEO_FRAMES, None),
+    (TaskKind.CLEANING, None),
+    (TaskKind.MATERIAL_BATCH, "AI_ANNOTATE"),
+    (TaskKind.MATERIAL_BATCH, "SMART_AUDIT"),
+    (TaskKind.MATERIAL_BATCH, "AUDIT_MATERIAL_INTEGRITY"),
+    (TaskKind.MATERIAL_BATCH, "AUDIT_LABEL_INTEGRITY"),
+    (TaskKind.MATERIAL_BATCH, "REMAP_ANNOTATION_LABELS"),
+    (TaskKind.MATERIAL_BATCH, "REPAIR_ANNOTATION_PROJECTIONS"),
+    (TaskKind.MATERIAL_BATCH, "DELETE_INDEX"),
+    (TaskKind.MATERIAL_BATCH, "MOVE"),
+    (TaskKind.MATERIAL_BATCH, "CLEAN"),
+])
+def test_unsupported_remote_operations_remain_unassigned_and_local_worker_can_claim(
+    tmp_path, kind, operation,
+):
+    repository, artifacts = runtime(tmp_path)
+    payload = {
+        "remote_execution": {
+            "version": 1, "task_kind": kind.value,
+            "transport": "agent-artifact-v1",
+        },
+    }
+    if operation:
+        payload["operation"] = operation
+    # CLEAN without explicit agent mode remains a local MaterialBatch operation.
+    task = create_task(repository, artifacts, "local-owner", kind, payload)
+    create_online_node(
+        repository, "local-node",
+        ["annotation", "video", "cleaning", "material-import"],
+        connection_mode="local",
+    )
+    create_online_node(
+        repository, "remote-node",
+        ["annotation", "video", "cleaning", "material-import"],
+        connection_mode="agent",
+    )
+    assert task_node_capability(task, artifacts) is None
+    assert CentralTaskAllocator(repository, artifacts).assign_next() is None
+    worker = AssignmentAwareFencedTaskRepository(repository.path)
+    lease = worker.claim_next("existing-worker", (kind,), (), lease_seconds=30)
+    assert lease is not None
+    assert lease.task.task_id == task.task_id
+
+
+def test_explicit_agent_clean_without_portable_contract_cannot_assign_local_node(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    task = create_task(
+        repository, artifacts, "agent-clean-unprepared", TaskKind.MATERIAL_BATCH,
+        {"operation": "CLEAN", "execution_mode": "agent"},
+    )
+    create_online_node(repository, "local-node", ["cleaning"], connection_mode="local")
+    assert task_node_capability(task, artifacts) == "cleaning"
+    assert CentralTaskAllocator(repository, artifacts).assign_next() is None
 
 
 def test_clean_manual_node_affinity_never_spills_to_another_eligible_agent(tmp_path):
@@ -1110,6 +1172,205 @@ def test_invalid_remote_execution_contracts_fail_closed(tmp_path, contract):
     assert task_remote_execution_contract(task, artifacts) is None
 
 
+def test_agent_only_auto_assignment_fences_local_queue_and_requires_portable_intent(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    local = create_task(
+        repository, artifacts, "train-local-first", TaskKind.TRAINING,
+        {
+            "epochs": 10,
+            # Portable metadata alone cannot turn a local training task remote.
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        },
+        priority=1,
+    )
+    create_task(
+        repository, artifacts, "train-remote-second", TaskKind.TRAINING,
+        {
+            "target": "remote", "epochs": 10,
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        },
+        priority=50,
+    )
+    create_online_node(
+        repository, "a800-local", ["training"], connection_mode="local",
+        resources=training_resources(free0=30 * 1024**3),
+    )
+    create_online_node(
+        repository, "gpu-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+
+    allocator = CentralTaskAllocator(repository, artifacts)
+    assignment = allocator.assign_next(agent_only=True)
+    assert assignment is not None
+    assert assignment["task_id"] == "train-remote-second"
+    assert assignment["node_id"] == "gpu-agent"
+    assert assignment["resolved_execution_config"]["connection_mode"] == "agent"
+    assert allocator.assign_next(agent_only=True) is None
+    assert [item["task_id"] for item in allocator.list(active_only=True)] == [
+        "train-remote-second"
+    ]
+    local_worker = AssignmentAwareFencedTaskRepository(repository.path)
+    lease = local_worker.claim_next(
+        "local-training-worker", [TaskKind.TRAINING], [], lease_seconds=30
+    )
+    assert lease is not None
+    assert lease.task.task_id == local.task_id
+
+
+def test_agent_auto_preflight_does_not_hold_writer_lock_while_reading_local_payload(tmp_path, monkeypatch):
+    repository, artifacts = runtime(tmp_path)
+    local = create_task(
+        repository, artifacts, "local-payload-probe", TaskKind.TRAINING,
+        {"epochs": 10}, priority=1,
+    )
+    create_task(
+        repository, artifacts, "remote-after-local", TaskKind.TRAINING,
+        {
+            "target": "remote",
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        },
+        priority=50,
+    )
+    create_online_node(
+        repository, "gpu-remote", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    original_read_json = artifacts.read_json
+
+    def read_json_and_check_writer_not_held(task_id, *args, **kwargs):
+        if task_id == local.task_id:
+            # Local task inspection must not monopolize the SQLite writer.
+            # Simulate another Web/Worker request needing a write transaction.
+            with sqlite3.connect(
+                repository.path, timeout=0.05, isolation_level=None,
+            ) as other:
+                other.execute("BEGIN IMMEDIATE")
+                other.rollback()
+        return original_read_json(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "read_json", read_json_and_check_writer_not_held)
+    allocator = CentralTaskAllocator(repository, artifacts)
+    assigned = allocator.assign_next(agent_only=True)
+    assert assigned is not None
+    assert assigned["task_id"] == "remote-after-local"
+    assert repository.get(local.task_id).status is TaskStatus.QUEUED
+
+
+def test_agent_auto_discovers_remote_task_behind_large_local_queue(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    local = create_task(
+        repository, artifacts, "bulk-local-example", TaskKind.TRAINING,
+        {"epochs": 10}, priority=1,
+    )
+    remote = create_task(
+        repository, artifacts, "bulk-remote-last", TaskKind.TRAINING,
+        {
+            "target": "remote",
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        },
+        priority=50,
+    )
+    # Generate isolated SQLite metadata, not thousands of fake train inputs
+    # or browser requests. All local rows have no matching remote payload,
+    # like a training queue that is irrelevant to an Agent.
+    with repository._connect() as database:
+        database.execute("BEGIN IMMEDIATE")
+        template = database.execute(
+            "SELECT * FROM tasks WHERE task_id=?", (local.task_id,),
+        ).fetchone()
+        columns = list(template.keys())
+        variables = ",".join("?" for _ in columns)
+        statement = (
+            f"INSERT INTO tasks ({','.join(columns)}) VALUES ({variables})"
+        )
+        positions = {name: index for index, name in enumerate(columns)}
+        base = tuple(template[name] for name in columns)
+        rows = []
+        for index in range(1500):
+            values = list(base)
+            values[positions["task_id"]] = f"bulk-local-{index:05d}"
+            rows.append(tuple(values))
+        database.executemany(statement, rows)
+        database.commit()
+    create_online_node(
+        repository, "remote-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    assignment = CentralTaskAllocator(repository, artifacts).assign_next(agent_only=True)
+    assert assignment is not None
+    assert assignment["task_id"] == remote.task_id
+    assert repository.get(local.task_id).status is TaskStatus.QUEUED
+    assert len(CentralTaskAllocator(repository, artifacts).list(active_only=True)) == 1
+
+
+def test_agent_only_auto_assignment_has_one_real_executor_slot(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    for task_id in ("remote-first", "remote-second"):
+        create_task(
+            repository, artifacts, task_id, TaskKind.TRAINING,
+            {
+                "target": "remote",
+                "remote_execution": {
+                    "version": 1, "task_kind": "TRAINING",
+                    "transport": "object-storage-v1",
+                },
+            },
+        )
+    create_online_node(
+        repository, "two-gpu-serial-agent", ["training"],
+        connection_mode="agent",
+        resources=training_resources(
+            free0=25 * 1024**3, free1=24 * 1024**3
+        ),
+    )
+    allocator = CentralTaskAllocator(repository, artifacts)
+    first = allocator.assign_next(agent_only=True)
+    assert first is not None
+    # The existing Agent executor is sequential, even with two GPUs. Do not
+    # pre-reserve a second task on a node unable to execute it concurrently.
+    assert allocator.assign_next(agent_only=True) is None
+    assert len(allocator.list(active_only=True)) == 1
+    allocator.release(first["task_id"], "test-release")
+    # Released but still queued work can be selected again; no false claim
+    # that the second task started merely because another GPU exists.
+    assert allocator.assign_next(agent_only=True) is not None
+
+
+def test_agent_only_auto_assignment_respects_strict_manual_node_pin(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    create_task(
+        repository, artifacts, "remote-pinned-offline", TaskKind.TRAINING,
+        {
+            "target": "remote",
+            "scheduling": {"mode": "node", "node_id": "offline-pinned"},
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        },
+    )
+    create_online_node(
+        repository, "other-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    allocator = CentralTaskAllocator(repository, artifacts)
+    assert allocator.assign_next(agent_only=True) is None
+    assert allocator.list(active_only=True) == []
+
+
 def test_repeated_and_concurrent_allocate_next_create_only_one_active_assignment(tmp_path):
     repository, artifacts = runtime(tmp_path)
     create_task(repository, artifacts, "train-once", TaskKind.TRAINING)
@@ -1183,6 +1444,42 @@ def test_release_allows_new_generation_assignment(tmp_path):
     assert released["release_reason"] == "manual-test"
     assert second["generation"] == 2
     assert len(allocator.list(active_only=True)) == 1
+
+
+def test_local_worker_never_claims_remote_training_before_agent_assignment(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    remote_task = create_task(
+        repository, artifacts, "train-remote-owned", TaskKind.TRAINING,
+        {
+            "target": "remote",
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        },
+        priority=1,
+    )
+    # The preparation owner publishes this resource_key when remote inputs
+    # become ready. It must not be claimed by the A800/local training Worker,
+    # even while an Agent is offline or before auto assignment is enabled.
+    with repository._connect() as database:
+        database.execute(
+            "UPDATE tasks SET resource_key=? WHERE task_id=?",
+            ("training:remote:scheduler", remote_task.task_id),
+        )
+    local_task = create_task(
+        repository, artifacts, "train-existing-local", TaskKind.TRAINING,
+        {"epochs": 3},
+        priority=50,
+    )
+    worker = AssignmentAwareFencedTaskRepository(repository.path)
+    claimed = worker.claim_next(
+        "a800-local-worker", [TaskKind.TRAINING], [], lease_seconds=30,
+    )
+    assert claimed is not None
+    assert claimed.task.task_id == local_task.task_id
+    assert repository.get(remote_task.task_id).status is TaskStatus.QUEUED
+    assert CentralTaskAllocator(repository, artifacts).list(active_only=True) == []
 
 
 def test_central_assignment_fences_legacy_worker_until_release(tmp_path):
@@ -1384,21 +1681,30 @@ def test_running_agent_still_excludes_its_gpu_after_assignment_release():
     database.row_factory = sqlite3.Row
     try:
         database.execute(
-            "CREATE TABLE tasks (task_id TEXT PRIMARY KEY, status TEXT, worker_id TEXT)"
+            "CREATE TABLE tasks (task_id TEXT PRIMARY KEY, status TEXT, worker_id TEXT, attempt INTEGER)"
         )
         database.execute(
             "CREATE TABLE task_node_assignments "
-            "(task_id TEXT, node_id TEXT, state TEXT, resolved_execution_config TEXT)"
+            "(task_id TEXT, generation INTEGER, node_id TEXT, state TEXT, "
+            "release_reason TEXT, resolved_execution_config TEXT)"
         )
         database.execute(
-            "INSERT INTO tasks VALUES (?, ?, ?)",
-            ("training-active", "RUNNING", "agent:gpu-node"),
+            "CREATE TABLE execution_resource_holds "
+            "(task_id TEXT PRIMARY KEY, node_id TEXT, assignment_generation INTEGER, "
+            "execution_attempt INTEGER, gpu_uuid TEXT, state TEXT, proof_sha256 TEXT, updated_at TEXT)"
         )
         database.execute(
-            "INSERT INTO task_node_assignments VALUES (?, ?, ?, ?)",
+            "INSERT INTO tasks VALUES (?, ?, ?, ?)",
+            ("training-active", "RUNNING", "agent:gpu-node", 1),
+        )
+        database.execute(
+            "INSERT INTO task_node_assignments VALUES (?, ?, ?, ?, ?, ?)",
             (
-                "training-active", "gpu-node", "RELEASED",
-                json.dumps({"selected_gpu": {"id": "cuda:0"}}),
+                "training-active", 1, "gpu-node", "RELEASED", "execution_started",
+                json.dumps({
+                    "selected_gpu": {"id": "cuda:0"},
+                    "execution_attempt": 1,
+                }),
             ),
         )
         assert _assigned_gpu_ids(database, "gpu-node") == {"cuda:0"}
@@ -1408,3 +1714,304 @@ def test_running_agent_still_excludes_its_gpu_after_assignment_release():
         assert _assigned_gpu_ids(database, "gpu-node") == set()
     finally:
         database.close()
+
+
+# P0-01A performance RED: Agent-only polling must not turn a huge local or
+# already-unschedulable queue into unbounded JSON reads. No production data.
+def test_agent_auto_skips_canonical_local_training_queue_without_payload_scan(tmp_path, monkeypatch):
+    repository, artifacts = runtime(tmp_path)
+    local_ids = []
+    for index in range(48):
+        task = create_task(
+            repository, artifacts, f"local-auto-{index:03d}", TaskKind.TRAINING,
+            {"epochs": 2}, priority=1,
+        )
+        local_ids.append(task.task_id)
+    with repository._connect() as database:
+        database.executemany(
+            "UPDATE tasks SET resource_key='training:auto' WHERE task_id=?",
+            [(task_id,) for task_id in local_ids],
+        )
+    create_task(
+        repository, artifacts, "remote-after-auto", TaskKind.TRAINING,
+        {
+            "target": "remote",
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        }, priority=50,
+    )
+    create_online_node(
+        repository, "available-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    read_ids = []
+    read_json = artifacts.read_json
+
+    def track_reads(task_id, *args, **kwargs):
+        read_ids.append(task_id)
+        return read_json(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "read_json", track_reads)
+    selected = CentralTaskAllocator(repository, artifacts).assign_next(agent_only=True)
+    assert selected is not None and selected["task_id"] == "remote-after-auto"
+    assert not set(local_ids).intersection(read_ids), (
+        "Canonical local-only training:auto tasks must not require JSON reads"
+    )
+
+
+def test_agent_auto_eligible_remote_head_does_not_read_entire_queue(tmp_path, monkeypatch):
+    repository, artifacts = runtime(tmp_path)
+    for index in range(64):
+        create_task(
+            repository, artifacts, f"eligible-remote-{index:03d}",
+            TaskKind.TRAINING, {
+                "target": "remote",
+                "remote_execution": {
+                    "version": 1, "task_kind": "TRAINING",
+                    "transport": "object-storage-v1",
+                },
+            },
+        )
+    create_online_node(
+        repository, "free-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    reads = []
+    read_json = artifacts.read_json
+
+    def track_reads(task_id, *args, **kwargs):
+        reads.append(task_id)
+        return read_json(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "read_json", track_reads)
+    selected = CentralTaskAllocator(repository, artifacts).assign_next(agent_only=True)
+    assert selected is not None
+    assert len(set(reads)) <= 16, (
+        "An immediately runnable head must not pre-read every remote payload"
+    )
+
+
+def test_agent_auto_scans_past_many_offline_pins_to_later_eligible_task(tmp_path):
+    repository, artifacts = runtime(tmp_path)
+    remote_contract = {
+        "version": 1, "task_kind": "TRAINING", "transport": "object-storage-v1",
+    }
+    for index in range(72):
+        create_task(
+            repository, artifacts, f"strict-offline-{index:03d}",
+            TaskKind.TRAINING, {
+                "target": "remote",
+                "scheduling": {"mode": "node", "node_id": "missing-agent"},
+                "remote_execution": remote_contract,
+            }, priority=1,
+        )
+    create_task(
+        repository, artifacts, "unblocked-after-pins", TaskKind.TRAINING, {
+            "target": "remote", "remote_execution": remote_contract,
+        }, priority=50,
+    )
+    create_online_node(
+        repository, "live-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    selected = CentralTaskAllocator(repository, artifacts).assign_next(agent_only=True)
+    assert selected is not None
+    assert selected["task_id"] == "unblocked-after-pins"
+    assert selected["node_id"] == "live-agent"
+
+
+def test_agent_auto_full_agent_has_zero_candidate_payload_reads(tmp_path, monkeypatch):
+    repository, artifacts = runtime(tmp_path)
+    remote_contract = {
+        "version": 1, "task_kind": "TRAINING", "transport": "object-storage-v1",
+    }
+    for index in range(40):
+        create_task(
+            repository, artifacts, f"busy-remote-{index:03d}", TaskKind.TRAINING,
+            {"target": "remote", "remote_execution": remote_contract},
+        )
+    create_online_node(
+        repository, "single-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    allocator = CentralTaskAllocator(repository, artifacts)
+    assert allocator.assign_next(agent_only=True) is not None
+    reads = []
+    read_json = artifacts.read_json
+
+    def track_reads(task_id, *args, **kwargs):
+        reads.append(task_id)
+        return read_json(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "read_json", track_reads)
+    assert allocator.assign_next(agent_only=True) is None
+    assert not reads, "A fully occupied Agent should short-circuit without JSON I/O"
+
+
+def test_legacy_training_auto_fallback_scan_is_bounded_and_advances(tmp_path, monkeypatch):
+    """Legacy payload-only remote intent must eventually be found without
+    reading the entire canonical local training:auto queue on every poll.
+    The cursor is an optimization hint across *new allocator instances*, not
+    an ownership or task-status source of truth.
+    """
+    repository, artifacts = runtime(tmp_path)
+    local_ids = []
+    for index in range(96):
+        task = create_task(
+            repository, artifacts, f"fallback-local-{index:03d}",
+            TaskKind.TRAINING, {"epochs": 2}, priority=1,
+        )
+        local_ids.append(task.task_id)
+    legacy_remote = create_task(
+        repository, artifacts, "fallback-legacy-remote",
+        TaskKind.TRAINING, {
+            "target": "remote",
+            "remote_execution": {
+                "version": 1, "task_kind": "TRAINING",
+                "transport": "object-storage-v1",
+            },
+        }, priority=50,
+    )
+    with repository._connect() as database:
+        database.executemany(
+            "UPDATE tasks SET resource_key='training:auto' WHERE task_id=?",
+            [(task_id,) for task_id in (*local_ids, legacy_remote.task_id)],
+        )
+    create_online_node(
+        repository, "fallback-agent", ["training"], connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    real_read_json = artifacts.read_json
+    reads = []
+
+    def tracked_read(task_id, *args, **kwargs):
+        reads.append(task_id)
+        return real_read_json(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "read_json", tracked_read)
+    selected = None
+    for _ in range(4):
+        reads.clear()
+        # Emulate FastAPI per-request allocator reconstruction.
+        selected = CentralTaskAllocator(repository, artifacts).assign_next(agent_only=True)
+        assert len(set(local_ids).intersection(reads)) <= 64, (
+            "Compatibility scan must be bounded per Agent polling request"
+        )
+        if selected is not None:
+            break
+    assert selected is not None, "Keyset fallback must not permanently starve legacy remote tasks"
+    assert selected["task_id"] == legacy_remote.task_id
+    assert selected["node_id"] == "fallback-agent"
+
+
+def test_empty_agent_claim_bypasses_writer_without_assignment_or_pending_preemption(tmp_path):
+    """Empty authenticated polls should not serialize SQLite writers.
+    This is a RED test for claim_for_node's unconditional BEGIN IMMEDIATE.
+    """
+    repository, artifacts = runtime(tmp_path, TracedRepository)
+    create_online_node(
+        repository, "idle-claim-agent", ["training"],
+        connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    allocator = CentralTaskAllocator(repository, artifacts)
+    repository.sql_trace.clear()
+    assert allocator.claim_for_node("idle-claim-agent") is None
+    statements = [statement.strip().upper() for statement in repository.sql_trace]
+    assert not any(statement.startswith("BEGIN IMMEDIATE") for statement in statements), (
+        "No assignment and no pending preemption must not acquire the SQLite writer"
+    )
+
+
+def test_empty_agent_claim_preserves_ready_preemption_recovery(tmp_path):
+    """Skipping an empty writer is permitted only when no CLEAN recovery
+    can be driven by this claim; existing durable preemptions still resume.
+    """
+    repository, artifacts = runtime(tmp_path)
+    create_task(
+        repository, artifacts, "preempted-victim", TaskKind.MATERIAL_BATCH,
+        {"operation": "CLEAN", "execution_mode": "agent"},
+    )
+    create_task(
+        repository, artifacts, "finished-preemptor", TaskKind.MATERIAL_BATCH,
+        {"operation": "CLEAN", "execution_mode": "agent"},
+    )
+    allocator = CentralTaskAllocator(repository, artifacts)
+    now = datetime.now(timezone.utc).isoformat()
+    with repository._connect() as database:
+        database.execute(
+            "UPDATE tasks SET status='CANCELLED' WHERE task_id='preempted-victim'"
+        )
+        database.execute(
+            "UPDATE tasks SET status='SUCCEEDED' WHERE task_id='finished-preemptor'"
+        )
+        database.execute(
+            """INSERT INTO task_preemptions
+               (incoming_task_id, victim_task_id, node_id, state, created_at)
+               VALUES (?, ?, ?, 'WAITING_CANCEL', ?)""",
+            ("finished-preemptor", "preempted-victim", "agent-clean", now),
+        )
+    assert allocator.claim_for_node("unrelated-idle-agent") is None
+    assert repository.get("preempted-victim").status is TaskStatus.QUEUED
+    assert allocator.list_preemptions(incoming_task_id="finished-preemptor")[0]["state"] == "RESUMED"
+
+
+def test_agent_auto_stale_scan_exits_when_last_agent_slot_was_reserved(tmp_path, monkeypatch):
+    """An Agent can become busy *after* a concurrent allocator has started
+    inspecting candidates. Once the authoritative writer sees no idle Agent,
+    it must stop rather than repeatedly locking SQLite and reading payloads
+    for the rest of a large remote queue.
+    """
+    repository, artifacts = runtime(tmp_path)
+    remote = {
+        "target": "remote",
+        "remote_execution": {
+            "version": 1, "task_kind": "TRAINING",
+            "transport": "object-storage-v1",
+        },
+    }
+    create_task(
+        repository, artifacts, "remote-already-reserved",
+        TaskKind.TRAINING, remote, priority=1,
+    )
+    candidate = create_task(
+        repository, artifacts, "remote-after-capacity",
+        TaskKind.TRAINING, remote, priority=50,
+    )
+    create_online_node(
+        repository, "serial-only-agent", ["training"],
+        connection_mode="agent",
+        resources=training_resources(free0=20 * 1024**3),
+    )
+    first = CentralTaskAllocator(repository, artifacts).assign_next(agent_only=True)
+    assert first is not None and first["task_id"] == "remote-already-reserved"
+
+    allocator = CentralTaskAllocator(repository, artifacts)
+    yield_count = []
+    def stale_preflight():
+        # Deliberately emulate the prior scan's now-stale idle-node snapshot.
+        # Multiple pages have already been prepared, but none can actually
+        # execute because another request reserved the only executor slot.
+        for index in range(24):
+            yield_count.append(index)
+            yield (candidate.task_id,)
+
+    monkeypatch.setattr(allocator, "_iter_agent_candidate_batches", stale_preflight)
+    reads = []
+    original_read = artifacts.read_json
+
+    def count_read(task_id, *args, **kwargs):
+        reads.append(task_id)
+        return original_read(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "read_json", count_read)
+    assert allocator.assign_next(agent_only=True) is None
+    assert len(yield_count) == 1, (
+        "The first stale batch must stop scanning when no Agent has capacity"
+    )
+    assert not reads, (
+        "No payload IO is needed once the writer confirms no free Agent slot"
+    )
+    assert repository.get(candidate.task_id).status is TaskStatus.QUEUED

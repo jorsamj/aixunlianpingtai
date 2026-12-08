@@ -152,7 +152,7 @@ test('training dialog exposes iteration base, stacked quality charts, and report
   await selectIsolatedTestProject(page, project.id, '算法列表');
   await page.goto('/');
   await waitForCanonicalApp(page);
-  await page.getByRole('button', {name: /算法列表/}).click();
+  await page.getByRole('button', {name: /算法库/}).click();
   const algorithmCard = page.locator('[data-algorithm-card]', {hasText: '烟火迭代算法'});
   await expect(algorithmCard.getByRole('button', {name: '报告', exact: true})).toBeVisible({timeout: 20_000});
   await algorithmCard.getByRole('button', {name: '训练'}).click();
@@ -220,7 +220,7 @@ test('training submit sends the selected candidate pool and configured experimen
   await selectIsolatedTestProject(page, project.id, '算法列表');
   await page.goto('/');
   await waitForCanonicalApp(page);
-  await page.getByRole('button', {name: /算法列表/}).click();
+  await page.getByRole('button', {name: /算法库/}).click();
   const card = page.locator('[data-algorithm-card]', {hasText: '烟火迭代算法'});
   await card.getByRole('button', {name: '训练'}).click();
   const dialog = page.getByRole('dialog', {name: '创建训练任务'});
@@ -282,7 +282,7 @@ test('training material selection does not depend on dataset groups and supports
   await selectIsolatedTestProject(page, project.id, '算法列表');
   await page.goto('/');
   await waitForCanonicalApp(page);
-  await page.getByRole('button', {name: /算法列表/}).click();
+  await page.getByRole('button', {name: /算法库/}).click();
   await page.evaluate(async algorithmId => {
     state.datasets = [];
     await window.startAlgorithmTraining429(algorithmId);
@@ -356,6 +356,15 @@ test('versioned training locks the latest version and projects the current rando
         : item),
     }});
   });
+  await page.route(`**/algorithms/${algorithm.id}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithm.id, external: false,
+      creation_base: {allowed: true, version_id: latestVersion.id,
+        version_name: latestVersion.version_name, file_name: latestVersion.model_name,
+        path: latestVersion.stored_path, size_bytes: 2048,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: latestVersion.id, version_name: latestVersion.version_name}},
+  }));
   await routeReadyTrainingRuntime(page);
   await page.route(`**/api/v54/projects/${project.id}/algorithms/${algorithm.id}/iteration-base?framework=ultralytics`, async route => {
     await new Promise(resolve => setTimeout(resolve, 1200));
@@ -380,7 +389,7 @@ test('versioned training locks the latest version and projects the current rando
   });
   await page.goto('/');
   await waitForCanonicalApp(page);
-  await page.getByRole('button', {name: /算法列表/}).click();
+  await page.getByRole('button', {name: /算法库/}).click();
   const card = page.locator('[data-algorithm-card]', {hasText: '烟火迭代算法'});
   await card.getByRole('button', {name: '训练'}).click();
   const dialog = page.getByRole('dialog', {name: '创建训练任务'});
@@ -392,7 +401,7 @@ test('versioned training locks the latest version and projects the current rando
   await expect(dialog.locator('#trainBaseModeLabelV3')).toContainText('继承当前有效模型版本');
   const motherModel = dialog.locator('#tr429MotherModel');
   await expect(motherModel).toBeDisabled();
-  await expect(motherModel).toHaveText('从当前有效算法版本的 best.pt 继续训练');
+  await expect(motherModel).toContainText('latest-best.pt');
   await expect(motherModel).toHaveValue('');
   expect(await motherModel.evaluate(select => select.selectedIndex)).toBe(0);
   // The historical draft can still carry its original pretrained name. A
@@ -401,11 +410,13 @@ test('versioned training locks the latest version and projects the current rando
     window.TrainingDraftRuntime.update({config: {model: 'yolo11n.pt'}});
     window.applyTrainingCreationResources();
   });
-  await expect(motherModel).toHaveText('从当前有效算法版本的 best.pt 继续训练');
+  await expect(motherModel).toContainText('latest-best.pt');
   await expect(motherModel).toHaveValue('');
   expect(await motherModel.evaluate(select => select.selectedIndex)).toBe(0);
   await dialog.locator('button[data-training-step="2"]').click();
-  await expect(dialog.locator('#trainModeBriefV3')).toContainText('80 Epoch');
+  // Full mode is the dialog default and the product contract is 250 epochs / 800 px.
+  await expect(dialog.locator('#trainModeBriefV3')).toContainText('250 Epoch');
+  await expect(dialog.locator('#trainModeBriefV3')).toContainText('800 px');
   await expect(dialog.locator('.train-v3-summary')).toContainText('随机抽取');
   const settings = await openTrainingSettings(page, dialog);
   await expect(settings.locator('#ts428Model')).toHaveCount(0);
@@ -528,6 +539,7 @@ test('training precision remains visible and canonical across all four modes',as
     expect(await page.evaluate(()=>state.trainingDraft.config.amp)).toBe(false);
   }
   await expect(precision.locator('option')).toHaveText(['自动 AMP（推荐）','FP16 AMP','FP32 全精度']);
+  await expect(precision.locator('option[value=bf16]')).toHaveCount(0);
   await precision.scrollIntoViewIfNeeded();
   await page.screenshot({path:testInfo.outputPath('training-precision.png')});
 });

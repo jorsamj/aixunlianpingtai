@@ -1,7 +1,12 @@
+from platform_core.conversion_management_service import ConversionManagementService
 import pytest
 import app as api
 from fastapi import HTTPException
 from tests.unit.test_dynamic_conversion_catalog import catalog, live as _live
+
+
+def catalog_endpoint(name):
+    return next(route.endpoint for route in api._conversion_catalog_api_router.routes if route.name == name)
 
 
 def live():
@@ -33,7 +38,7 @@ def test_job_cannot_bypass_dictionary_with_disabled_chip(tmp_path,monkeypatch):
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"kind":"imported","path":str(source)})
     monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
-    monkeypatch.setattr(api,"_deploy_job_dir",lambda *a:pytest.fail("invalid job must fail before staging"))
+    monkeypatch.setattr(ConversionManagementService,"_deploy_job_dir",staticmethod(lambda *a:pytest.fail("invalid job must fail before staging")))
     with pytest.raises(HTTPException) as e:
         api._v39_create_deploy_job_under_version_fence("p",api.DeployJobReq(source_id="s",target="sophon",resource_id="s",
             params={"chip":"bm1684","precision":"fp32","constraint_id":"tpu-mlir-1.30.2","local_vendor_id":"local-s","local_chip_id":"chip-84"}))
@@ -52,7 +57,7 @@ def test_auto_conversion_can_resolve_unique_local_bm1684_without_fp16_override(t
     monkeypatch.setattr(api,"_detect_remote_deploy_resource",lambda r:r)
     monkeypatch.setattr(api,"_v48_quality_reached",lambda j:True)
     submissions=[]
-    monkeypatch.setattr(api,"v39_create_deploy_job",lambda p,b:submissions.append(b) or {"job":{"id":"auto"}})
+    monkeypatch.setattr(ConversionManagementService,"v39_create_deploy_job",staticmethod(lambda p,b:submissions.append(b) or {"job":{"id":"auto"}}))
     result=api._v48_auto_convert_version("p","a",{"id":"v","stored_path":"best.pt"},{"auto_convert_targets":["sophon"]})
     assert not result["errors"] and len(submissions)==1
     assert submissions[0].params["chip"]=="bm1684" and submissions[0].params["precision"]=="fp32"
@@ -96,19 +101,19 @@ def test_existing_onnx_shape_is_the_default_input_contract(tmp_path,monkeypatch)
 def test_catalog_management_metadata_does_not_change_saved_identities_or_external_config(tmp_path,monkeypatch):
     from platform_core.model_artifacts import ModelArtifactRepository
     monkeypatch.setattr(api,"DATA_DIR",tmp_path)
-    monkeypatch.setattr(api,"v39_list_deploy_resources",lambda **_:{"items":[live()]})
+    monkeypatch.setattr(ConversionManagementService,"v39_list_deploy_resources",staticmethod(lambda **_:{"items":[live()]}))
     repo=ModelArtifactRepository(tmp_path);repo.save_conversion_catalog(catalog(),expected_revision=0)
     external=tmp_path/"external_algorithm_publish"/"config.json"
     external.parent.mkdir();external.write_text('{"keep":"mapping"}')
     before=repo.conversion_catalog()
-    result=api.v39_conversion_catalog()
+    result=catalog_endpoint("v39_conversion_catalog")()
     assert result["chip_suggestions"] and result["chip_capabilities"]["chip-84"]["sdk_ready"]
     assert repo.conversion_catalog()==before
     changed={**before,"chips":[{**c,"name":"renamed"} if c["id"]=="chip-84" else c for c in before["chips"]]}
-    saved=api.v39_save_conversion_catalog({**changed,"expected_revision":before["revision"]})
+    saved=catalog_endpoint("v39_save_conversion_catalog")({**changed,"expected_revision":before["revision"]})
     assert saved["chips"][0]["id"]=="chip-84" and saved["chips"][0]["sdk_code"]=="bm1684"
     with pytest.raises(HTTPException) as error:
-        api.v39_save_conversion_catalog({**before,"expected_revision":before["revision"]})
+        catalog_endpoint("v39_save_conversion_catalog")({**before,"expected_revision":before["revision"]})
     assert error.value.status_code==409 and "刷新" in str(error.value.detail)
     assert external.read_text()=='{"keep":"mapping"}'
 
@@ -126,25 +131,40 @@ def test_catalog_management_never_admits_jobs_without_verified_sdk_evidence(tmp_
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"kind":"imported","path":str(source)})
     monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:resource)
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
-    monkeypatch.setattr(api,"_deploy_job_dir",lambda *a:pytest.fail("unverified dictionary must never stage a conversion"))
+    monkeypatch.setattr(ConversionManagementService,"_deploy_job_dir",staticmethod(lambda *a:pytest.fail("unverified dictionary must never stage a conversion")))
     with pytest.raises(HTTPException) as error:
         api._v39_create_deploy_job_under_version_fence("p",api.DeployJobReq(source_id="s",target="sophon",resource_id="s",
             params={"local_vendor_id":"local-s","local_chip_id":"chip-84"}))
     assert error.value.status_code==400
 
 
+def test_catalog_observe_only_reads_never_trigger_resource_detection(tmp_path, monkeypatch):
+    from platform_core.model_artifacts import ModelArtifactRepository
+    monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+    ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(), expected_revision=0)
+    calls = []
+    def resources(*, detect_missing=True):
+        calls.append(detect_missing)
+        assert detect_missing is False
+        return {"items": []}
+    monkeypatch.setattr(ConversionManagementService, "v39_list_deploy_resources", staticmethod(resources))
+    assert catalog_endpoint("v39_catalog_records")(entity="chips", observe_only=True)["items"]
+    assert catalog_endpoint("v39_catalog_record")("chips", "chip-84", observe_only=True)["item"]["id"] == "chip-84"
+    assert calls == [False, False]
+
+
 def test_catalog_crud_api_uses_one_record_operations_and_authoritative_query(tmp_path,monkeypatch):
     monkeypatch.setattr(api,"DATA_DIR",tmp_path)
-    monkeypatch.setattr(api,"v39_list_deploy_resources",lambda:{"items":[]})
+    monkeypatch.setattr(ConversionManagementService,"v39_list_deploy_resources",staticmethod(lambda:{"items":[]}))
     body={"entity":"vendors","action":"create","operation_id":"api-create","expected_revision":0,"record":{"name":"vendor","template_id":"rknn"}}
-    result=api.v39_catalog_operation(body)
-    replay=api.v39_catalog_operation(body)
+    result=catalog_endpoint("v39_catalog_operation")(body)
+    replay=catalog_endpoint("v39_catalog_operation")(body)
     assert result["id"]==replay["id"] and replay["replayed"]
-    page=api.v39_catalog_records(entity="vendors",query="vendor",template_id="rknn",enabled="true",page=1,page_size=10,sort="name",vendor_id="")
+    page=catalog_endpoint("v39_catalog_records")(entity="vendors",query="vendor",template_id="rknn",enabled="true",page=1,page_size=10,sort="name",vendor_id="")
     assert page["total"]==1 and page["items"][0]["chip_count"]==0
-    detail=api.v39_catalog_record("vendors",result["id"])
+    detail=catalog_endpoint("v39_catalog_record")("vendors",result["id"])
     assert detail["references"]["can_delete"]
-    assert api.v39_catalog_operation_result("api-create")["after"]["id"]==result["id"]
+    assert catalog_endpoint("v39_catalog_operation_result")("api-create")["after"]["id"]==result["id"]
 
 
 def test_original_conversion_admission_holds_catalog_fence_until_durable_acceptance(tmp_path,monkeypatch):
@@ -157,7 +177,7 @@ def test_original_conversion_admission_holds_catalog_fence_until_durable_accepta
         with pytest.raises(Timeout):
             FileLock(str(tmp_path/"model_artifacts"/".conversion-catalog.lock")).acquire(timeout=0)
         return {"accepted":True}
-    monkeypatch.setattr(api,"_v39_create_deploy_job_under_version_fence",admitted)
+    monkeypatch.setattr(ConversionManagementService,"_v39_create_deploy_job_under_version_fence",staticmethod(admitted))
     assert api.v39_create_deploy_job("p",api.DeployJobReq(source_id="s",target="sophon",resource_id="r"))["accepted"]
 
 
@@ -169,22 +189,22 @@ def test_chip_detection_reuses_resource_owner_once_and_keeps_each_sdk_fact(tmp_p
     good={**live(),"id":"good","name":"remote good","mode":"remote"}
     bad={**live(),"id":"bad","name":"local invalid","mode":"local","status":"missing","message":"API Key 鉴权失败","targets":[],"supported_chips":[],"sophon_probe":{"available":False,"version":"1.29.0","error":"authentication failed"}}
     resources=[good,bad];seen=[]
-    monkeypatch.setattr(api,"v39_list_deploy_resources",lambda:{"items":resources})
-    def detect(identity):
-        seen.append(identity);return next(r for r in resources if r["id"]==identity)
-    monkeypatch.setattr(api,"v39_detect_deploy_resource",detect)
-    result=api.v39_catalog_detect_chip("chip-84",{})
-    assert seen==["good","bad"] and result["capability"]["sdk_ready"]
+    monkeypatch.setattr(ConversionManagementService,"v39_list_deploy_resources",staticmethod(lambda **_kwargs:{"items":resources}))
+    def detect(identity, force=True):
+        seen.append((identity, force));return next(r for r in resources if r["id"]==identity)
+    monkeypatch.setattr(ConversionManagementService,"v39_detect_deploy_resource",staticmethod(detect))
+    result=catalog_endpoint("v39_catalog_detect_chip")("chip-84",{})
+    assert seen==[("good",True),("bad",True)] and result["capability"]["sdk_ready"]
     facts={f["resource_id"]:f for f in result["capability"]["resources"]}
     assert facts["good"]["ready"] and not facts["bad"]["ready"]
     assert facts["good"]["mode"]=="remote" and facts["bad"]["mode"]=="local"
     assert facts["bad"]["message"]==bad["message"]
     assert facts["good"]["sdk_version"]!=facts["bad"]["sdk_version"]
-    seen.clear();api.v39_catalog_detect_chip("chip-84",{"resource_ids":["good","good"]});assert seen==["good"]
-    with pytest.raises(PlatformError) as error: api.v39_catalog_detect_chip("chip-84",{"resource_ids":["missing"]})
+    seen.clear();catalog_endpoint("v39_catalog_detect_chip")("chip-84",{"resource_ids":["good","good"]});assert seen==[("good",True)]
+    with pytest.raises(PlatformError) as error: catalog_endpoint("v39_catalog_detect_chip")("chip-84",{"resource_ids":["missing"]})
     assert error.value.code=="CATALOG_RESOURCE_MISMATCH"
     resources.clear()
-    with pytest.raises(PlatformError) as error: api.v39_catalog_detect_chip("chip-84",{})
+    with pytest.raises(PlatformError) as error: catalog_endpoint("v39_catalog_detect_chip")("chip-84",{})
     assert error.value.code=="CATALOG_RESOURCE_UNAVAILABLE"
 
 
@@ -192,7 +212,7 @@ def test_missing_job_record_http_allows_rename_and_toggle_but_never_identity_or_
     from fastapi.testclient import TestClient
     from platform_core.model_artifacts import ModelArtifactRepository
     from tests.unit.test_conversion_catalog_crud import seed,missing_job_task
-    monkeypatch.setattr(api,"DATA_DIR",tmp_path);monkeypatch.setattr(api,"v39_list_deploy_resources",lambda:{"items":[]})
+    monkeypatch.setattr(api,"DATA_DIR",tmp_path);monkeypatch.setattr(ConversionManagementService,"v39_list_deploy_resources",staticmethod(lambda:{"items":[]}))
     repo=ModelArtifactRepository(tmp_path);vendor,chip=seed(repo);missing_job_task(tmp_path)
     client=TestClient(api.app)
     client.cookies.set(api.SESSION_COOKIE_NAME,api._CHANGLIAN_AUTH_SESSIONS.issue('isolated-catalog-user'))
@@ -229,14 +249,14 @@ def test_onnx_admission_records_requested_options_and_only_marks_actual_reuse(tm
     monkeypatch.setattr(api,"get_active_ultralytics_env",lambda:{})
     monkeypatch.setattr(api,"get_active_paddle_env",lambda:{})
     monkeypatch.setattr(api,"project_dir",lambda *a:tmp_path)
-    monkeypatch.setattr(api,"_deploy_job_dir",lambda p,j:tmp_path/"jobs"/j)
+    monkeypatch.setattr(ConversionManagementService,"_deploy_job_dir",staticmethod(lambda p,j:tmp_path/"jobs"/j))
     monkeypatch.setattr(api,"_storage_source_fence",lambda:nullcontext())
     jobs=[];staged=[]
     def stage(**kwargs):
         staged.append(kwargs)
         return {"params":RemoteExecutionTransportService._portable_conversion_params("onnx",kwargs["params"])}
     monkeypatch.setattr(api,"_remote_execution_transport_service",lambda:SimpleNamespace(stage_model_conversion=stage))
-    monkeypatch.setattr(api,"_write_deploy_job",lambda p,j:jobs.append(j))
+    monkeypatch.setattr(ConversionManagementService,"_write_deploy_job",staticmethod(lambda p,j:jobs.append(j)))
     monkeypatch.setattr(api,"shared_task_repository",lambda:SimpleNamespace(create=lambda t:None))
     monkeypatch.setattr(api,"shared_task_artifacts",lambda:SimpleNamespace(atomic_write_json=lambda *a:None))
     requested={"precision":"fp32","opset":17,"dynamic":True,"simplify":True,"onnx_source_reused":True}
@@ -281,7 +301,14 @@ def test_version_resolve_reads_only_selected_sql_algorithm_not_project_history(t
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(), expected_revision=0)
     source = tmp_path / 'model.pt'; source.write_bytes(b'isolated model')
     version = {'id':'v2','version_name':'second','stored_path':str(source),
-               'model_name':'model.pt','report':{'framework':'ultralytics'}}
+               'model_name':'model.pt','report':{'framework':'ultralytics'},
+               # A trained version carries its formal archive binding.
+               'task_id':'train-v2','job_id':'train-v2','training_job_id':'train-v2',
+               'snapshot_id':'snapshot-v2','artifact_verified':True,
+               'training_lineage':{'task_id':'train-v2','snapshot_id':'snapshot-v2'},
+               'verified_models':[{'ref':'outputs/00_model.pt',
+                   'sha256':__import__('hashlib').sha256(source.read_bytes()).hexdigest(),
+                   'size_bytes':source.stat().st_size}]}
     calls = []
     def one(self, algorithm_id):
         calls.append(algorithm_id)
@@ -289,7 +316,7 @@ def test_version_resolve_reads_only_selected_sql_algorithm_not_project_history(t
                 'versions':[{'id':'v1','stored_path':str(source)},version]}
     monkeypatch.setattr(AlgorithmSqlStore, 'read_one', one)
     monkeypatch.setattr(api, 'get_project', lambda *_:{'id':'p'})
-    monkeypatch.setattr(api, '_deploy_source_models', lambda *_:pytest.fail('version lookup must not browse entire project'))
+    monkeypatch.setattr(ConversionManagementService, '_deploy_source_models', staticmethod(lambda *_:pytest.fail('version lookup must not browse entire project')))
     monkeypatch.setattr(api, 'list_algorithms_internal', lambda *_:pytest.fail('no second full algorithm list'))
     monkeypatch.setattr(api, 'list_models_internal', lambda *_:pytest.fail('no training job.json scan'))
     monkeypatch.setattr(api, '_deploy_resource_by_id', lambda *_:live())
@@ -641,8 +668,9 @@ def test_version_history_paginates_its_full_legacy_scope_without_global_truncati
         (root/'job.json').write_text(json.dumps({'id':str(index),'status':'done','source_meta':{'algorithm_id':'a','version_id':'old'},
             'target':'onnx','created_at':'2026-10-28T10:00:00Z','params':{'csc':{'preset':'bt709_full'}} if index<5 else {},
             'execution_evidence':{'csc':{'applied':False,'device_observed':'unknown'}},'outputs':[]}))
-    result=api.v423_version_deployments('p','a','old',page=2,page_size=2,csc='bt709_full')
+    result=api.v423_version_deployments('p','a','old',page=2,page_size=2,csc='bt709_full',import_page=3,import_page_size=1)
     assert result['total']==5 and result['total_pages']==3 and len(result['items'])==2
+    assert result['external_imports']['page']==3 and result['external_imports']['page_size']==1
     assert calls==[('p','a',True)]
     assert result['version']['stored_path']=='/safe/source.onnx'
     assert result['version']['size_mb']==2.5
@@ -653,3 +681,39 @@ def test_version_history_paginates_its_full_legacy_scope_without_global_truncati
     assert result['items'][0]['execution_evidence']['csc']['applied'] is False
     legacy=api.v423_version_deployments('p','a','old',csc='legacy_unknown')
     assert legacy['total']==2
+
+
+def test_catalog_router_http_and_original_auth_guard(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(api, "_auth_test_bypass_enabled", lambda: False)
+    monkeypatch.setattr(api, "_verify_browser_session", lambda token: None)
+    client = TestClient(api.app, follow_redirects=False)
+    try:
+        response = client.get("/api/v39/deploy/catalog/records?observe_only=true")
+        assert response.status_code == 401
+        monkeypatch.setattr(api, "_verify_browser_session", lambda token: {"username": "isolated"})
+        monkeypatch.setattr(ConversionManagementService, "v39_list_deploy_resources", staticmethod(lambda **kwargs: {"items": []}))
+        response = client.get("/api/v39/deploy/catalog/records?entity=chips&observe_only=true&page_size=2")
+        assert response.status_code == 200
+        assert len(response.json()["items"]) <= 2
+        invalid = client.get("/api/v39/deploy/catalog/records?entity=unknown")
+        assert invalid.status_code == 422
+        assert invalid.json()["code"] == "CATALOG_INVALID_QUERY"
+        invalid_body = client.post("/api/v39/deploy/catalog/operations", json=[])
+        assert invalid_body.status_code == 422
+    finally:
+        client.close()
+
+
+def test_catalog_factory_is_independent_and_registers_original_seven_routes():
+    from platform_core.deployment.catalog_api import create_conversion_catalog_router
+    router = create_conversion_catalog_router(lambda: None, lambda **kwargs: {"items": []}, lambda identity: {})
+    assert {(next(iter(route.methods)), route.path) for route in router.routes} == {
+        ("GET", "/api/v39/deploy/catalog"), ("PUT", "/api/v39/deploy/catalog"),
+        ("GET", "/api/v39/deploy/catalog/records"),
+        ("GET", "/api/v39/deploy/catalog/records/{entity}/{identity}"),
+        ("POST", "/api/v39/deploy/catalog/operations"),
+        ("GET", "/api/v39/deploy/catalog/operations/{operation_id}"),
+        ("POST", "/api/v39/deploy/catalog/chips/{identity}/detect"),
+    }

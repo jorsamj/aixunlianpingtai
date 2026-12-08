@@ -192,13 +192,18 @@ def test_training_request_rejects_fake_shared_gpu_policy():
     assert caught.value.status_code == 400
 
 
-def test_training_api_defaults_to_exclusive_high_performance_and_150_epochs():
+def test_training_api_defaults_to_exclusive_high_performance_and_250_epochs():
     request = app_module.TrainReq()
-    assert request.epochs == 150
+    assert request.epochs == 250
+    assert request.imgsz == 800
+    assert request.workers == 12
+    assert request.model == "yolo11n.pt"
     assert request.resource_strategy == "auto"
     assert request.resource_profile == "performance"
     assert request.gpu_policy == "exclusive"
     assert request.early_stopping_enabled is False
+    # An explicit user size always wins over the product default.
+    assert app_module.TrainReq(imgsz=640).imgsz == 640
 
 
 def test_training_mode_is_validated_without_disabling_existing_label_contract():

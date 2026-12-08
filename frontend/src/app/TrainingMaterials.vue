@@ -1,0 +1,458 @@
+<script setup lang="ts">
+import {computed,ref,onBeforeUnmount} from 'vue';
+import {request} from './http';
+import {legacyUrl} from './navigation';
+import {trainingMaterialRevision,verifyTrainingSelection,selectionMembership,listTrainingMaterials,trainingSelectionRequestId} from './training-api';
+import {changeFrozenExclusions,confirmFrozenEdit,confirmedFrozenExclusions,frozenEdit,frozenEditError,frozenEditKey,frozenRevisionKeys,readFrozenEdit,settledFrozenEdit} from '../../../static/modules/training-draft.js';
+const props=defineProps<{projectId:string;draftScope:string;identity:Record<string,any>;role:'train'|'test';allowedReference?:string;allowedIds?:string[];explicitOnly?:boolean;hideFullWorkbench?:boolean;poolOnly?:boolean;positiveOnly?:boolean;trainScope?:{reference?:string;ids?:string[];count?:number};initial?:{ids:string[];reference?:string;count:number};selectionPurpose?:'model_evaluation';evaluationModelVersionIds?:string[]}>();
+const fullWorkbench=computed(()=>props.identity.algorithm_asset_id&&!props.explicitOnly&&!props.hideFullWorkbench
+  ?legacyUrl(props.projectId,'算法列表',props.identity.algorithm_asset_id,'','train'):'');
+const emit=defineEmits<{confirm:[value:any];cancel:[]}>();
+type SourceKind='ordinary'|'project'|'algorithm';
+const SOURCE_KINDS:SourceKind[]=['ordinary','project','algorithm'];
+const selected=ref(new Set(props.initial?.ids||[])),reference=ref(props.initial?.reference||''),count=ref(props.initial?.count||0),rows=ref<any[]>([]),page=ref(1),hasNext=ref(false),total=ref<number|null>(null),query=ref(''),sort=ref('newest'),busy=ref(false),error=ref(''),summary=ref<any>(null),revision=ref<any>({}),members=ref<string[]>([]);
+const source=ref<SourceKind>(props.poolOnly?'algorithm':'ordinary');
+// Explicit-selection review: names are only known for the current page, so an
+// off-page member is shown by id and counted honestly instead of being invented.
+const selectedPanel=ref(false);
+const selectedRows=computed(()=>{
+  const byId=new Map(rows.value.map((row:any)=>[String(row.id),row]));
+  return [...selected.value].map(id=>{
+    const known=byId.get(String(id));
+    return known
+      ?{...known,id:String(id),source:provenance.value.get(id)||source.value}
+      :{id:String(id),filename:'',source:provenance.value.get(id)||source.value};
+  });
+});
+const unknownSelectedCount=computed(()=>selectedRows.value.filter(row=>!row.filename).length);
+// Pool negatives are Train-only: a Test / independent-evaluation picker must not
+// offer the pool entrance at all (the server refuses it anyway).
+const poolAllowed=computed(()=>props.role==='train'&&props.selectionPurpose!=='model_evaluation');
+const poolScope=computed(()=>{
+  if(!poolAllowed.value)return '';
+  if(source.value==='ordinary')return props.poolOnly?'algorithm':'';
+  return source.value;
+});
+const sourceLabel=(value:string)=>value==='project'?'项目公共负样本池':value==='algorithm'?'当前算法负样本池':'普通素材';
+// The training-history policy is one draft-level contract; the picker only makes
+// it visible (including for pool negatives) instead of introducing a second one.
+const historyPolicyLabel=computed(()=>String(props.identity.history_policy||'new_for_algorithm')==='include_history'
+  ?'包含历史训练素材':'仅本算法未训练素材');
+const journalKeyFor=(kind:string)=>frozenEditKey(props.draftScope,props.projectId,props.identity,props.role,props.poolOnly?'pool':kind);
+const journalKey=()=>journalKeyFor(source.value);
+const edit=ref<any>(props.explicitOnly?null:readFrozenEdit(sessionStorage,journalKey()));
+const parentExpired=ref(false),membershipReady=ref(false);
+let ownerKey=journalKey();
+const frozenSources=ref<Record<string,{reference:string;count:number;excluded:number}>>({});
+const frozenEntries=computed(()=>Object.entries(frozenSources.value) as [SourceKind,{reference:string;count:number;excluded:number}][]);
+const frozenSum=computed(()=>frozenEntries.value.reduce((total,[,info])=>total+info.count,0));
+function refreshFrozenSources(){
+  const next:Record<string,{reference:string;count:number;excluded:number}>={};
+  for(const kind of SOURCE_KINDS){
+    if(props.poolOnly&&kind!=='algorithm'&&kind!=='project')continue;
+    const journal=readFrozenEdit(sessionStorage,journalKeyFor(kind));
+    if(journal)next[kind]={reference:journal.confirmed?.receipt.selection_ref||journal.parent.selection_ref,count:journal.parent.count-journal.excluded.length,excluded:journal.excluded.length};
+  }
+  frozenSources.value=next;
+}
+refreshFrozenSources();
+if(edit.value&&reference.value&&![edit.value.parent.selection_ref,edit.value.confirmed?.receipt.selection_ref].includes(reference.value))edit.value=null;
+if(edit.value){
+  reference.value=edit.value.confirmed?.receipt.selection_ref||edit.value.parent.selection_ref;
+  count.value=edit.value.parent.count-edit.value.excluded.length;
+}
+function restoreSourceState(value:SourceKind=source.value){
+  const journal=props.explicitOnly?null:readFrozenEdit(sessionStorage,journalKeyFor(value));
+  edit.value=journal;
+  parentExpired.value=false;membershipReady.value=false;members.value=[];summary.value=null;
+  reference.value=journal?(journal.confirmed?.receipt.selection_ref||journal.parent.selection_ref):'';
+  count.value=journal?journal.parent.count-journal.excluded.length:0;
+  if(!journal&&value==='ordinary'&&props.initial?.reference){reference.value=props.initial.reference;count.value=props.initial.count;}
+}
+function saveEdit(value:any){
+  if(controller.signal.aborted||ownerKey!==journalKey())throw new Error('选材窗口已变化。重新打开后可核验原确认。');
+  sessionStorage.setItem(ownerKey,JSON.stringify(value));
+  edit.value=value;
+  count.value=value.parent.count-value.excluded.length;
+  summary.value=null;
+  refreshFrozenSources();
+}
+const labelFilter=ref(''),annotationFilter=ref(props.positiveOnly?'annotated':''),poolCategory=ref('');
+const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'正式确认零框',partial:'范围不完整',needs_review:'待审核'};
+const roleLabels:Record<string,string>={positive:'正样本',confirmed_negative:'已确认负样本',pending_negative:'待确认负样本',pending_review:'待审核',ineligible:'资格不足'};
+const categories=ref<{id:string;name:string;enabled:boolean}[]>([]);
+let freezeAttempt:{key:string;id:string}|null=null;
+function freezeRequestId(scope: Record<string, unknown>) {
+  const key = JSON.stringify(scope);
+  if (freezeAttempt?.key === key) return freezeAttempt.id;
+
+  const id = trainingSelectionRequestId();
+  freezeAttempt = {key, id};
+  return id;
+}
+function clearSelection() {
+  sessionStorage.removeItem(ownerKey);
+  sessionStorage.removeItem(explicitStorageKey());
+  ownerKey=journalKey();
+  edit.value=null;
+  parentExpired.value=false;
+  membershipReady.value=false;
+  selected.value = new Set();
+  provenance.value = new Map();
+  reference.value = '';
+  count.value = 0;
+  summary.value = null;
+  freezeAttempt = null;
+  refreshFrozenSources();
+}
+function clearAllSources(){
+  for(const kind of SOURCE_KINDS)sessionStorage.removeItem(journalKeyFor(kind));
+  clearUnionJournal();
+  clearSelection();
+}
+const allowedMembers=ref(new Set<string>());
+const controller=new AbortController();
+async function allowed(ids:string[]){if(props.allowedReference){const found:string[]=[];for(let offset=0;offset<ids.length;offset+=100){const response=await selectionMembership(props.projectId,{...identity(),selection_ref:props.allowedReference,image_ids:ids.slice(offset,offset+100)},controller.signal);found.push(...response.items);}return new Set(found);}return new Set(props.allowedIds||ids);}onBeforeUnmount(()=>controller.abort());
+const base=`/api/v62/projects/${encodeURIComponent(props.projectId)}/training-materials`;
+// A source freeze is not the purpose-bound cohort itself: it declares the target
+// model set (so the server resolves the real class scope) but never borrows the
+// model_evaluation purpose, which belongs to the combined cohort only.
+const identity=()=>({...props.identity,role:props.role,...(poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value}:{}),...(props.selectionPurpose==='model_evaluation'?{evaluation_model_version_ids:[...(props.evaluationModelVersionIds||[])]}:{})});
+// An independent evaluation chooses models, not labels: with several targets there is
+// neither a base version nor a client label list. The server resolves the real class
+// scope from the model owner, so the negative-pool views stay usable rather than
+// silently disappearing when more than one version is selected.
+const hasTargetLabels=computed(()=>Boolean(props.identity.base_version_id||props.identity.train_labels?.length||(props.selectionPurpose==='model_evaluation'&&props.evaluationModelVersionIds?.length)));
+// The primary action says what it will actually do: an evaluation confirmation is a
+// freeze of the ticked members, not a training label read.
+const confirmLabel=computed(()=>props.selectionPurpose==='model_evaluation'
+  ?`确认评测素材（冻结 ${count.value} 张）`
+  :props.poolOnly?'应用负样本选择':'读取正式标签并核验选择');
+const provenance=ref(new Map<string,string>());
+const explicitStorageKey=()=>'training-explicit:'+JSON.stringify([props.draftScope,props.projectId,props.role,props.identity.algorithm_asset_id||'',props.poolOnly?'negative':'selection']);
+function persistExplicit(){
+  if(props.explicitOnly)return;
+  const sources:Record<string,string>={};
+  for(const id of selected.value){
+    const recorded=provenance.value.get(id);
+    if(!recorded&&props.selectionPurpose)continue;
+    sources[id]=String(recorded||source.value);
+  }
+  try{sessionStorage.setItem(explicitStorageKey(),JSON.stringify({ids:[...selected.value],sources}))}catch{}
+}
+function restoreExplicit(){
+  if(props.explicitOnly)return;
+  try{
+    const raw=JSON.parse(sessionStorage.getItem(explicitStorageKey())||'null');
+    if(!raw)return;
+    const storedIds=(Array.isArray(raw.ids)?raw.ids:[]).filter((id:unknown)=>typeof id==='string');
+    const sources=new Map(Object.entries(raw.sources||{}) as [string,string][]);
+    if(props.initial?.ids?.length){
+      // Re-opening seeds the ticked members; each one's real pool source must come
+      // from the recorded provenance. A member without evidence is never guessed -
+      // the confirm path refuses it instead of silently losing the source.
+      for(const id of props.initial.ids){const recorded=sources.get(id);if(recorded)provenance.value.set(id,recorded);}
+      return;
+    }
+    selected.value=new Set(storedIds);
+    provenance.value=sources;
+    if(!reference.value)count.value=selected.value.size;
+  }catch{}
+}
+restoreExplicit();
+const sourceCounts=computed(()=>{const counts={ordinary:0,project:0,algorithm:0};for(const id of selected.value){const value=provenance.value.get(id);counts[value==='project'?'project':value==='algorithm'?'algorithm':'ordinary']++;}return counts;});
+const dedupCount=computed(()=>selected.value.size);
+const editSource=computed(()=>String(edit.value?.source||''));
+const scopeSummary=computed(()=>reference.value
+  ?`已选 ${count.value} 张 · 已排除 ${edit.value?.excluded.length||0} 张${editSource.value?' · 来源 '+sourceLabel(editSource.value):''}${selected.value.size?` · 另选 ${selected.value.size} 张待合并`:''}`
+  :frozenEntries.value.length
+    ?`已冻结来源合计 ${frozenSum.value} 张 · ${frozenEntries.value.map(([kind,info])=>`${sourceLabel(kind)} ${info.count} 张`).join(' · ')}${selected.value.size?` · 另选 ${selected.value.size} 张待合并`:''}`
+    :`已选 ${dedupCount.value} 张 · 普通素材 ${sourceCounts.value.ordinary} 张 · 项目公共负样本池 ${sourceCounts.value.project} 张 · 当前算法负样本池 ${sourceCounts.value.algorithm} 张 · 去重后 ${dedupCount.value} 张`);
+const settledCount=computed(()=>settledFrozenEdit(edit.value)?.count||0);
+const confirmedCount=computed(()=>edit.value?.confirmed?.receipt.count||0);
+const unconfirmedEdit=computed(()=>Boolean(confirmedCount.value)&&!settledCount.value);
+function useConfirmedRange(){
+  const excluded=confirmedFrozenExclusions(edit.value);
+  if(!excluded||ownerKey!==journalKey())return;
+  try{saveEdit({...edit.value,excluded});error.value='';}catch(cause){error.value=(cause as Error).message;}
+}
+async function run(action:()=>Promise<void>){busy.value=true;error.value='';try{await action()}catch(e){if(!controller.signal.aborted)error.value=frozenEditError(e,edit.value)}finally{busy.value=false}}
+async function loadCategories(){
+ if(categories.value.length)return;
+ try{const value=await request<{items:typeof categories.value}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`,{signal:controller.signal});categories.value=value.items;}
+ catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message;}
+}
+const poolFilters=()=>poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value,negative_category_ids:poolCategory.value?[poolCategory.value]:[]}:{};
+async function loadMembership(ids:string[]){
+  membershipReady.value=false;
+  parentExpired.value=false;
+  const original=edit.value?.parent.selection_ref||reference.value;
+  if(!original){members.value=[];return;}
+  try{
+    members.value=(await selectionMembership(props.projectId,{...identity(),selection_ref:original,image_ids:ids},controller.signal)).items;
+    membershipReady.value=true;
+  }catch(cause){
+    const message=(cause as Error).message;
+    if(!edit.value||!/(过期|失效|no longer exists)/.test(message))throw cause;
+    parentExpired.value=true;
+    members.value=[];
+    const confirmed=edit.value.confirmed?.receipt;
+    if(confirmed){
+      members.value=(await selectionMembership(props.projectId,{...identity(),selection_ref:confirmed.selection_ref,image_ids:ids},controller.signal)).items;
+    }
+  }
+}
+async function load(){
+  await run(async()=>{
+    const result=await listTrainingMaterials(props.projectId,{...identity(),...poolFilters(),role_view:!!poolScope.value&&hasTargetLabels.value,defer_role_counts:true,page:page.value,page_size:40,query:query.value,sort_order:sort.value,count_mode:'deferred',labels:labelFilter.value?labelFilter.value.split(',').map(v=>v.trim()).filter(Boolean):[],annotation_state:annotationFilter.value},controller.signal);
+    if(controller.signal.aborted)return;
+    const pageRevision=await trainingMaterialRevision(props.projectId,props.identity.algorithm_asset_id,controller.signal);
+    if(frozenRevisionKeys.some(key=>(result as any)[key]!=null&&String((result as any)[key])!==String(pageRevision[key as keyof typeof pageRevision])))throw new Error('素材列表证据已变化，请刷新列表后重新选择');
+    const incoming=result.items||[];
+    allowedMembers.value=await allowed(incoming.map((row:any)=>row.id));
+    if(controller.signal.aborted)return;
+    rows.value=incoming.map((row:any)=>({...row,selectable:row.selectable!==false&&allowedMembers.value.has(row.id)&&(!poolScope.value||!row.sample_role||row.sample_role==='confirmed_negative')}));
+    if(poolScope.value&&props.selectionPurpose!=='model_evaluation'){for(const row of rows.value){if(row.selectable===false)continue;const current=provenance.value.get(row.id);const rank=(value?:string)=>value==='algorithm'?2:value==='project'?1:0;if(!current||rank(poolScope.value)>rank(current))provenance.value.set(row.id,poolScope.value);}}
+    revision.value=pageRevision;
+    hasNext.value=Boolean(result.has_next);
+    // The server total is shown only when the owner returned one; the page never
+    // invents a count from the current page length.
+    const serverTotal=(result as any).total;
+    total.value=serverTotal===null||serverTotal===undefined||!Number.isFinite(Number(serverTotal))
+      ?null:Number(serverTotal);
+    await loadMembership(rows.value.map(row=>row.id));
+  });
+}
+function changeExclusions(ids:string[]){
+  if(!edit.value||!membershipReady.value||ownerKey!==journalKey())return;
+  try{
+    saveEdit(changeFrozenExclusions(edit.value,ids));
+    error.value='';
+  }catch(cause){error.value=(cause as Error).message;}
+}
+function isSelected(id:string){
+  return reference.value?members.value.includes(id)&&(parentExpired.value||!edit.value?.excluded.includes(id)):selected.value.has(id);
+}
+function toggle(id:string){
+  if(reference.value){
+    if(!edit.value||!members.value.includes(id))return;
+    const exclusions=new Set<string>(edit.value.excluded);
+    if(exclusions.has(id))exclusions.delete(id);else exclusions.add(id);
+    changeExclusions([...exclusions]);
+    return;
+  }
+  if(!allowedMembers.value.has(id))return;
+  const next=new Set(selected.value);
+  if(next.has(id)){next.delete(id);provenance.value.delete(id);}
+  else if(next.size<2000){next.add(id);provenance.value.set(id,poolScope.value||'ordinary');}
+  else{error.value='逐张选择最多 2,000 张，请缩小范围或使用服务器冻结。';return;}
+  selected.value=next;
+  count.value=next.size;
+  summary.value=null;
+  persistExplicit();
+}
+function changeSource(value:SourceKind){
+  // Switching the source keeps every other source's frozen journal and the
+  // verified explicit selection; only the visible page scope changes.
+  if(value===source.value)return;
+  refreshFrozenSources();
+  source.value=value;
+  ownerKey=journalKey();
+  restoreSourceState(value);
+  page.value=1;
+  error.value='';
+  if(poolScope.value)void loadCategories();
+  void load();
+}
+async function freeze(){
+  if(props.explicitOnly)return;
+  await run(async()=>{
+    if(selected.value.size)throw new Error('请先清除逐张选择，再冻结筛选范围');
+    const scope={...identity(),...poolFilters(),query:query.value,labels:labelFilter.value?labelFilter.value.split(',').map(v=>v.trim()).filter(Boolean):[],annotation_state:annotationFilter.value,sort_order:sort.value,sample_role:poolScope.value?'confirmed_negative':''};
+    const before=await trainingMaterialRevision(props.projectId,props.identity.algorithm_asset_id,controller.signal);
+    const result=await request<{selection_ref:string;count:number}>(base+'/selection-reference',{method:'POST',signal:controller.signal,body:JSON.stringify({...scope,request_id:freezeRequestId(scope)})});
+    if(controller.signal.aborted)return;
+    ownerKey=journalKey();
+    saveEdit({...frozenEdit(result,before),source:poolScope.value});
+    reference.value=result.selection_ref;
+    await loadMembership(rows.value.map(row=>row.id));
+  });
+}
+const unionStorageKey=()=>'training-union:'+JSON.stringify([props.draftScope,props.projectId,props.role,props.identity.algorithm_asset_id||'']);
+function readUnionJournal(){try{return JSON.parse(sessionStorage.getItem(unionStorageKey())||'null')}catch{return null}}
+function writeUnionJournal(value:any){try{sessionStorage.setItem(unionStorageKey(),JSON.stringify(value))}catch{}}
+function clearUnionJournal(){sessionStorage.removeItem(unionStorageKey())}
+function explicitByKind(){
+  const grouped:Record<string,string[]>={};
+  for(const id of selected.value){
+    const recorded=provenance.value.get(id);
+    if(!recorded&&props.selectionPurpose)throw new Error('素材来源证据缺失，请重新选择这些素材');
+    const kind=String(recorded||source.value);
+    (grouped[kind]||=[]).push(id);
+  }
+  for(const kind of Object.keys(grouped))grouped[kind]=[...new Set(grouped[kind])].sort();
+  return grouped;
+}
+async function confirm(){
+  await run(async()=>{
+    refreshFrozenSources();
+    if(props.allowedReference||props.allowedIds){
+      const membership=await allowed([...selected.value]);
+      if([...selected.value].some(id=>!membership.has(id)))throw new Error('增强原图已不在训练选择范围，请重新选择');
+    }
+    const baseIdentity={...props.identity,role:props.role};
+    const grouped=explicitByKind();
+    const explicitKinds=Object.keys(grouped).filter(kind=>grouped[kind].length);
+    const singleCurrent=frozenEntries.value.length===1
+      &&frozenEntries.value[0][0]===source.value
+      &&explicitKinds.length===0
+      &&frozenEntries.value[0][1].reference===reference.value;
+    const multiSource=props.selectionPurpose==='model_evaluation'
+      ? (frozenEntries.value.length>0||explicitKinds.length>0)
+      : (!singleCurrent&&(frozenEntries.value.length>0||explicitKinds.length>1
+        ||(explicitKinds.length===1&&explicitKinds[0]!==source.value)));
+    if(multiSource){
+      const sourceStates=frozenEntries.value.map(([kind])=>({kind,journal:readFrozenEdit(sessionStorage,journalKeyFor(kind))}));
+      const stableScope:any={...baseIdentity,
+        sources:sourceStates.filter(row=>row.journal).map(({kind,journal})=>({kind,parent_ref:journal!.parent.selection_ref,excluded:[...journal!.excluded].sort()})),
+        explicit:Object.fromEntries(explicitKinds.map(kind=>[kind,grouped[kind]])),
+        revisions:revision.value,
+        ...(props.selectionPurpose==='model_evaluation'?{
+          selection_purpose:'model_evaluation',
+          evaluation_model_version_ids:[...(props.evaluationModelVersionIds||[])],
+        }:{}),
+      };
+      if(props.role==='test'&&props.selectionPurpose!=='model_evaluation')stableScope.train=props.trainScope?.reference?{reference:props.trainScope.reference}:{ids:[...(props.trainScope?.ids||[])].sort()};
+      const stableKey=JSON.stringify(stableScope);
+      const journal=readUnionJournal();
+      let combined=journal?.stableKey===stableKey&&journal.receipt?journal.receipt:null;
+      if(!combined){
+        const sourceRefs:{kind:string;selection_ref?:string;image_ids?:string[]}[]=[];
+        for(const {kind,journal:sourceJournal} of sourceStates){
+          if(!sourceJournal)continue;
+          const sourceIdentity={...props.identity,role:props.role,...(kind!=='ordinary'?{negative_pool_only:true,negative_pool_scope:kind}:{})};
+          const receipt=await confirmFrozenEdit(sourceJournal,sourceIdentity,{
+            requestId:trainingSelectionRequestId,
+            write:value=>{sessionStorage.setItem(journalKeyFor(kind),JSON.stringify(value));if(kind===source.value){edit.value=value;count.value=value.parent.count-value.excluded.length;}},
+            parentExpired:kind===source.value?parentExpired.value:false,
+            derive:body=>request(base+'/selection-derive',{method:'POST',signal:controller.signal,body:JSON.stringify(body)}),
+          });
+          if(controller.signal.aborted)return;
+          const excluded=new Set(sourceJournal.excluded);
+          const supplements=(grouped[kind]||[]).filter(id=>!excluded.has(id));
+          sourceRefs.push({kind,selection_ref:receipt.selection_ref,...(supplements.length?{image_ids:supplements}:{})});
+        }
+        for(const kind of explicitKinds){
+          if(sourceStates.some(row=>row.kind===kind&&row.journal))continue;
+          sourceRefs.push({kind,image_ids:grouped[kind]});
+        }
+        const scope:any={...baseIdentity,role:props.role,source_refs:sourceRefs,expected_revisions:revision.value};
+        if(props.selectionPurpose==='model_evaluation'){
+          scope.selection_purpose='model_evaluation';
+          scope.evaluation_model_version_ids=[...(props.evaluationModelVersionIds||[])];
+        }
+        if(props.role==='test'&&props.selectionPurpose!=='model_evaluation'){
+          if(props.trainScope?.reference)scope.train_selection_ref=props.trainScope.reference;
+          else scope.train_image_ids=[...(props.trainScope?.ids||[])];
+        }
+        const key=JSON.stringify(scope);
+        const id=journal?.stableKey===stableKey&&journal.id?journal.id:trainingSelectionRequestId();
+        writeUnionJournal({stableKey,key,id,receipt:null});
+        combined=await request<any>(base+'/selection-union',{method:'POST',signal:controller.signal,body:JSON.stringify({...scope,request_id:id})});
+        if(controller.signal.aborted)return;
+        writeUnionJournal({stableKey,key,id,receipt:combined});
+      }
+      const expected=revision.value;
+      if(props.selectionPurpose==='model_evaluation'){
+        const receiptSummary={evaluation_ready:true,count:combined.count,sources:combined.sources,
+          requested_count:combined.requested_count,deduplicated_count:combined.deduplicated_count};
+        summary.value=receiptSummary;
+        emit('confirm',{ids:[],reference:combined.selection_ref,count:combined.count,
+          summary:receiptSummary,revision:expected});
+        return;
+      }
+      const result=await verifyTrainingSelection(props.projectId,{
+        ...identity(),algorithm_asset_id:props.identity.algorithm_asset_id,
+        ...(props.role==='test'?{test_selection_ref:combined.selection_ref}:{train_selection_ref:combined.selection_ref}),
+      },expected,combined.count,controller.signal);
+      if(controller.signal.aborted)return;
+      summary.value={...result,sources:combined.sources,requested_count:combined.requested_count,deduplicated_count:combined.deduplicated_count};
+      emit('confirm',{ids:[],reference:combined.selection_ref,count:combined.count,summary:summary.value,revision:expected});
+      return;
+    }
+    if(!count.value&&!props.poolOnly&&!props.positiveOnly)throw new Error('请选择素材');
+    if(!count.value&&!props.poolOnly&&!props.positiveOnly)throw new Error('请选择素材');
+    let finalRef=reference.value;
+    let finalCount=count.value;
+    if(edit.value){
+      const receipt=await confirmFrozenEdit(edit.value,identity(),{
+        requestId:trainingSelectionRequestId,write:saveEdit,parentExpired:parentExpired.value,
+        derive:body=>request(base+'/selection-derive',{method:'POST',signal:controller.signal,body:JSON.stringify(body)}),
+      });
+      if(controller.signal.aborted)return;
+      finalRef=receipt.selection_ref;
+      finalCount=receipt.count;
+    }
+    const expected=edit.value?.revision||revision.value;
+    if(props.poolOnly||!finalCount){
+      if(!props.explicitOnly)sessionStorage.removeItem(explicitStorageKey());
+      emit('confirm',{ids:[...selected.value],reference:finalRef,count:finalCount,revision:expected});
+      return;
+    }
+    const result=await verifyTrainingSelection(props.projectId,{
+      ...identity(),algorithm_asset_id:props.identity.algorithm_asset_id,
+      ...(finalRef?(props.role==='test'?{test_selection_ref:finalRef}:{train_selection_ref:finalRef}):{image_ids:[...selected.value]}),
+    },expected,finalCount,controller.signal);
+    if(controller.signal.aborted)return;
+    summary.value=result;
+    emit('confirm',{ids:[...selected.value],reference:finalRef,count:finalCount,summary:result,revision:expected});
+  });
+}
+if(poolScope.value)void loadCategories();
+void load();
+</script>
+<template><section class="training-materials"><header><h2>{{poolScope?sourceLabel(poolScope):role==='train'?'训练素材':'独立 Test 素材'}}</h2><p class="scope-summary">{{scopeSummary}} · 训练历史筛选：{{historyPolicyLabel}}<template v-if="poolScope">（负样本与普通素材使用同一策略）</template></p><p v-if="poolScope" class="train-only-note">负样本池素材仅用于 Train：不会进入 Val/Test，也不会参与独立评测。</p><a v-if="fullWorkbench" :href="fullWorkbench">完整训练选材工作台</a></header><el-alert v-if="error" :title="error" type="error" :closable="false"/><form @submit.prevent="page=1;load()"><el-input v-model="query" aria-label="图片名称" placeholder="搜索图片名称" :disabled="busy"/><el-select v-model="sort" aria-label="素材排序"><el-option value="newest" label="最近加入"/><el-option value="oldest" label="最早加入"/></el-select><el-input v-model="labelFilter" aria-label="标签编码" placeholder="标签编码，逗号分隔"/><el-select v-model="annotationFilter" aria-label="标注状态"><el-option value="" label="全部标注状态"/><el-option value="annotated" label="已标注"/><el-option value="confirmed_empty" label="正式确认零框"/><el-option value="unannotated" label="未标注"/></el-select><el-select v-if="poolAllowed" :model-value="source" aria-label="素材来源" :disabled="busy" @change="changeSource"><el-option v-if="!poolOnly" value="ordinary" label="普通素材"/><el-option value="project" label="项目公共负样本池"/><el-option value="algorithm" label="当前算法负样本池"/></el-select><el-select v-if="poolScope" v-model="poolCategory" aria-label="负样本分类"><el-option value="" label="全部分类"/><el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id"/></el-select><el-button native-type="submit" :disabled="busy">搜索</el-button></form><div class="actions bulk-actions"><span>当前第 {{page}} 页 · 本页 {{rows.length}} 条<template v-if="total!==null"> · 共 {{total}} 条</template><template v-if="selected.size"> · 已选 {{selected.size}} 张</template></span><el-button :disabled="busy||!!reference" @click="rows.filter(r=>r.selectable!==false).forEach(r=>{if(!selected.has(r.id))toggle(r.id)})">选择本页</el-button><el-button v-if="!explicitOnly" :disabled="busy||!!selected.size||(!!poolScope&&!hasTargetLabels)" @click="freeze">{{poolScope?'冻结筛选中的正式负样本':'冻结全部筛选结果'}}</el-button><el-button :disabled="busy" @click="clearSelection">清除选择</el-button><el-button :disabled="busy||!selected.size||!!reference" @click="selectedPanel=true">查看已选 {{selected.size}}</el-button></div><div v-if="reference" class="frozen-range" aria-live="polite">
+  <strong>{{parentExpired?'原冻结范围已过期':`已冻结 ${edit?.parent.count ?? count} 张`}}{{editSource&&!parentExpired?' · '+sourceLabel(editSource):''}}</strong>
+  <span v-if="parentExpired&&unconfirmedEdit">已确认 {{confirmedCount}} 张；当前 {{count}} 张的排除修改尚未确认，原范围过期后无法提交。</span>
+  <span v-else-if="parentExpired&&confirmedCount">已确认 {{confirmedCount}} 张，可继续使用。重新编辑请先重新冻结。</span>
+  <span v-else-if="parentExpired">原范围尚未确认，过期后无法继续确认，请重新冻结。</span>
+  <span v-else-if="edit">已选 {{count}} 张 · 已排除 {{edit.excluded.length}} 张</span>
+  <span v-else>已确认 {{count}} 张。重新编辑请先重新冻结。</span>
+  <el-button v-if="parentExpired&&unconfirmedEdit" link type="primary" :disabled="busy" @click="useConfirmedRange">改用已确认的 {{confirmedCount}} 张</el-button>
+  <el-button v-if="edit?.excluded.length&&!parentExpired" link type="primary" :disabled="busy||!membershipReady" @click="changeExclusions([])">清空排除</el-button>
+</div><div v-if="frozenEntries.length>1||(frozenEntries.length===1&&frozenEntries[0][0]!==source)" class="frozen-sources" aria-live="polite">
+  <strong>已冻结来源</strong>
+  <span v-for="[kind,info] in frozenEntries" :key="kind">{{sourceLabel(kind)}} {{info.count}} 张<template v-if="info.excluded"> · 排除 {{info.excluded}}</template></span>
+  <span>合计 {{frozenSum}} 张 · 去重以合并核验为准</span>
+  <el-button link type="primary" :disabled="busy" @click="clearAllSources">清除全部来源</el-button>
+</div><el-table :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column v-if="poolScope" label="资格说明" prop="sample_role_issue_type"/><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small></template></el-table-column></el-table><div class="actions"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></div><footer><el-button :disabled="busy" @click="emit('cancel')">取消</el-button><el-button type="primary" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel" title="已选素材" width="min(680px,95vw)" append-to-body>
+  <p v-if="!selected.size" class="selected-empty">尚未选择素材。</p>
+  <template v-else>
+   <p class="selected-summary">共 {{selected.size}} 张<template v-if="unknownSelectedCount">，其中 {{unknownSelectedCount}} 张不在当前页（不在此处逐张展示）</template>。</p>
+   <el-table :data="selectedRows" row-key="id" size="small" max-height="360" empty-text="尚未选择素材">
+    <el-table-column label="素材" min-width="220"><template #default="{row}">{{row.filename||row.id}}</template></el-table-column>
+    <el-table-column label="来源" width="150"><template #default="{row}">{{sourceLabel(row.source)}}</template></el-table-column>
+    <el-table-column label="操作" width="90"><template #default="{row}"><el-button link type="danger" :disabled="busy||!!reference" @click="toggle(row.id)">移除</el-button></template></el-table-column>
+   </el-table>
+  </template>
+  <template #footer><el-button @click="selectedPanel=false">关闭</el-button></template>
+ </el-dialog>
+</section></template>
+<style scoped>.training-materials{padding:20px}.training-materials header a{font-size:13px}.history-block{display:block;color:var(--el-color-warning-dark-2)}.train-only-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:var(--workspace-muted,#52525b)}
+.selected-summary,.selected-empty{margin:0 0 8px;font-size:13px;color:var(--workspace-muted,#52525b)}.scope-summary{
+color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}form .el-input{width:220px;max-width:100%}form .el-select{width:160px;max-width:100%}.bulk-actions{padding:10px 12px;background:var(--el-fill-color-light);border-radius:var(--el-border-radius-base)}.bulk-actions span{color:var(--el-text-color-secondary);font-size:13px}footer{justify-content:flex-end}@media(max-width:600px){.training-materials{padding:12px}form .el-input,form .el-select{width:100%}}</style>
+
+<style scoped>
+.training-materials { min-width:0; }
+.training-materials header { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; padding-bottom:12px; border-bottom:1px solid var(--el-border-color-light); }
+.training-materials header h2 { margin:0; font-size:18px; }
+.scope-summary { margin:0; font-size:13px; line-height:1.6; }
+.training-materials form { gap:8px; padding:12px; margin:12px 0; border:1px solid var(--el-border-color-light); border-radius:var(--el-border-radius-base); background:var(--el-fill-color-lighter); }
+.training-materials .actions { gap:8px; margin:12px 0; }
+.training-materials :deep(.el-button + .el-button) { margin-left:0; }
+.training-materials :deep(.el-table th.el-table__cell) { background:var(--el-fill-color-light); }
+.training-materials :deep(.el-table .cell) { line-height:1.5; overflow-wrap:anywhere; }
+.frozen-range { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; padding:var(--ui-space-3); border:1px solid var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--workspace-page); }
+.frozen-sources { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; margin-top:var(--ui-space-2); padding:var(--ui-space-3); border:1px dashed var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--el-fill-color-lighter); font-size:13px; }
+.training-materials footer { margin-bottom:0; padding-top:12px; border-top:1px solid var(--el-border-color-light); }
+</style>

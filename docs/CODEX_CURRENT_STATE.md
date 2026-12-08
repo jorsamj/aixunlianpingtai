@@ -1,3 +1,45 @@
+> **2026-11-17 P2B-2 本地定向验证完成 / 本次准确 SHA CI 待异步核验**：基线 c81460a8 已独立核实36/36 Actions成功，素材已证实缺陷收口，历史其他表现仍未全解释。仅将 v62 项目任务列表/详情两条 GET 迁至 task_runtime/query_api.py 工厂，原 Repository/产物/投影/Session/权限与同步HTTP合同不变，执行写路由留原位。候选比较、调用关系、5项定向测试、AST及注册唯一性、回退与未验边界见[本阶段记录](TECH_FOUNDATION_P2_20261117.md#p2b-2v62-任务只读边界2026-11-17)。既有其他工作树未提交工作保留，本次不含素材诊断工具，不部署/改版本/Schema。推送后只查一次CI状态并停止。下方为历史记录。
+
+> **当前优先：既有功能保护与导航一致性（2026-11-17 用户确认）**。P1Z 的替代别名/工作台联动开关局部修复：原菜单分组顺序、正式业务入口及 AlgorithmListRuntime 卡片保留，用户可见“算法库”/内部算法列表；素材页直接 openAnnotation/原 Annotorious/GT 保留。工作台只启用自身，快捷卡片到原完整页，其他 Vue 页独立显式试点。P2A/P2B 成果保留，未改训练/GT/任务/数据库/Worker/生产；准确修复 SHA CI 待核。长期规则见根 AGENTS.md，范围/Owner/已知差异/验收/审批/回退见[功能保留台账](architecture/EXISTING_FEATURE_PRESERVATION.md)。未授权产品变化须 AWAITING_USER_APPROVAL；完成本轮后停止。下方 P1/P2 条目是历史快照，不能覆盖当前约束。
+
+> **2026-11-17 P2A/P2B 技术底座（准确新 SHA CI 待核）**：18 页动态 Chunk/取消后不挂载、单页直接挂载而不建立重复导航；离线 manifest+逐文件 SHA/完整 CI 资产组合工具。v39 catalog 七端点迁至 platform_core/deployment/catalog_api.py，原 Repository/资源函数 DI，Session middleware/URL/SDK 显式检测/revision/幂等回执不变。P2C/P2D 仅设计，不添加 PostgreSQL/驱动/新硬件适配。VERSION/默认入口/生产 A800 与 4070 未改。[实施与回退](TECH_FOUNDATION_P2_20261117.md) · [数据迁移准备](architecture/P2_DATA_OWNERS_AND_POSTGRESQL_PREPARATION_20261117.md) · [异构基线](architecture/P2_HETEROGENEOUS_RUNTIME_BASELINE_20261117.md)。本轮完成后停止。
+
+> 2026-11-17 P1Z收尾：vue_workbench=1统一原导航元数据/当前项目工作台，近期任务各服务端5条、刷新报告身份/退出取消/原导航回退。**用户最新要求：优先现有GitHub CI，不反复本地浏览器/截图/全量测试。**仅追加一个P1Z定向Job复用同SHA构建；准确CI与未验边界见[专项](PRODUCTIZATION_P1Z_20261117.md)。不默认替换旧入口，不自动扩展新开发。
+
+> 2026-11-17 P1Y：节点有效/可调度证据分离，统一配置9个可信原入口，原AdvancedNavigation/SecretStore/资源Owner保留。opt-in vue_configuration=1；隔离节点/Prompt/存储/旧管理已验，配置写入/探测0；准确CI/离线与未验见[专项](PRODUCTIZATION_P1Y_20261117.md)。下一P1Z最后整合。
+
+> 2026-11-17 P1X：Vue AI创建三步、原选择/Provider/确认/Submit独占节点，project/request_id-only UNKNOWN恢复、原by-request GET。opt-in vue_ai_create=1；隔离125冻结/唯一拦截POST/刷新GET/原回退已验，真实推理/GT0。准确CI与P1V/W旧用例收尾见[专项](PRODUCTIZATION_P1X_20261117.md)。下一P1Y。
+
+> 2026-11-17 P1W：Vue素材上传与治理、原Uppy6.0.5/ZIP/确认/任务Owner复用；原TaskCenter订阅，不加轮询。opt-in vue_material_import=1，旧素材源管理保留。隔离真实图片上传1、ZIP界面及回退已验，ZIP导入/治理执行未验；准确CI/离线范围见[专项](PRODUCTIZATION_P1W_20261117.md)。下一P1X。
+
+> 2026-11-17 P1V：单版本Vue模型交付展示、原预检/显式确认/UNKNOWN持久读回、原配置及交付回退；opt-in vue_model_delivery=1。无真实外部/OSS操作；准确CI与离线范围见[专项](PRODUCTIZATION_P1V_20261117.md)。S/T/U旧本地截图丢失已如实记录，CI制品准确SHA恢复。下一P1W继续。
+
+> 2026-11-17 P1U：Vue转换创建外层接入，原完整动态参数/字典SDK合同/持久请求与原任务日志验证Owner保留，opt-in vue_conversion_create=1；UNKNOWN恢复只释放原owned层，零真实SDK/转换。代码、隔离证据和准确CI边界见[专项](PRODUCTIZATION_P1U_20261117.md)。旧默认及回退保留，下一P1V。
+
+> 2026-11-17 P1T：原报告Owner有界只读投影、Vue详细Tab、原ECharts/Panzoom复用；P1S准确e83a60c已36/36 CI成功，BF16仍受固定运行时阻断。报告实际证据及未验范围见[专项](PRODUCTIZATION_P1T_20261117.md)；P1U尚待开发，旧默认不变。
+
+> 2026-11-17 P1S–P1Z新授权：从P1S接续，历史“完成后停止”由新授权取代。P1S新增Vue三步展示，原Draft/Label/Picker/Submit子树单一DOM归属，opt-in vue_training_create=1，旧默认及回退保留。当前代码/隔离验收与准确SHA CI状态见[专项](PRODUCTIZATION_P1S_20261117.md)。
+
+> 2026-11-17 P1O–P1R：Vue AI任务/审核与Annotorious薄适配已交付代码；原CandidateStore/GT/负样本/任务Owner保持，旧页默认，使用vue_ai_tasks=1及vue_ai_review=1按需启用。第三方优先复用规则见[规范](FRONTEND_THIRD_PARTY_REUSE_POLICY.md)，业务/API/验收边界见[本轮交接](PRODUCTIZATION_P1O_P1R_20261117.md)。准确SHA CI与制品核验以本轮交付回执为准，生产未部署。
+
+> **2026-11-17 P1K–P1N 本地交付，准确提交CI/制品待核**：Vue素材分页/详情、算法级负池普通成员CAS/同库回执、原Picker展示适配和原Draft集成；GT审核/训练提交/Worker保持原Owner，默认旧页面。开关vue_material_library / vue_negative_pool / vue_training_picker。隔离真实入口125图、两张跨页与冻结引用→原Submit请求体，原20k HTTP/Prepare guard定向通过，无GPU/生产部署。Test大引用/不安全并集明确拒绝；未来异构约束保留。见[本轮合同、证据、离线方式与限制](PRODUCTIZATION_P1K_P1N_20261117.md)。完成后停止。
+
+> **2026-11-17 P1H–P1J 本地交付 / 准确收尾SHA CI待核对**：复用ModelAssets增量实现本地算法新增/基本编辑和写后GET核验；v62训练任务只读游标列表/详情、v44 finalized优先报告摘要（Val/Test独立），复杂报告回原Owner。新开关vue_algorithm_manage / vue_training_tasks / vue_training_report；旧默认保留。仅原算法POST/PUT，无新执行写端点/调度/GT/schema改动。Python41、Node77、Vue Chrome14及真实入口临时库/桌面平板已验；生产/硬件/完整离线安装未验。入口缓存612，VERSION保持。见[本轮合同、写入边界、证据及后端拆分建议](PRODUCTIZATION_P1H_P1J_20261117.md)。完成后停止。
+
+> **2026-11-17 P1E–P1G 本地交付 / 准确修正SHA CI待核对**：模型资产/版本与转换历史只读页已接通，vue_model_assets opt-in；原v12/v42新增asset_view有界安全投影，复用AlgorithmSqlStore/ModelArtifact/历史及durable Owner，原默认响应/执行/GT不变。类型构建、Python36/Node73/Chrome11、真实入口临时库及桌面平板已验；未生产/SDK/数值/硬件/现场离线验收。版本号42.24.592保持，入口缓存609。见[本轮合同、入口、测试、证据与离线方式](PRODUCTIZATION_P1E_P1G_20261117.md)。本轮结束停止。
+
+> **2026-11-17 P1B–P1D 本地完成 / 准确SHA CI待推送核验**：Vue正式字典CRUD及节点只读总览，默认旧页面；开关vue_catalog_manage / vue_service_nodes。复用原API/revision/operation_id/回执/导航，全局未知packet跨项目与刷新保留；原Repository/调度/后端业务不变。真实临时库入口验收、Node/Chrome及构建已验；未部署/真实SDK/离线现场。见[本轮交付、入口、证据和后端建议](PRODUCTIZATION_P1B_P1D_20261116.md)。
+
+> **2026-11-16 P0/P1 精准收尾**：入口三资源统一缓存607，状态复用后端status/label；44项定向Node、3项Chrome及真实入口隔离冒烟通过。准确新SHA CI/上传制品推送后核对；真实离线部署未验证，不进入P2。见[收尾证据与离线打包方法](PRODUCTIZATION_P0_P1_CLOSEOUT_20261116.md)。
+
+> **2026-11-16 产品化 P0/P1（本批精确 SHA CI 待核）**：用户已授权 Vue3/TS/Vite + Element Plus 厂商/芯片只读预览，原登录/API/导航/Task/GT Owner 保留。默认关闭，`?vue_catalog_preview=1` 可进入；已有GET新增 `observe_only` 避免SDK检测，旧管理完整保留。VERSION.txt 实际42.24.592保持，不按旧文档回退42.24.0。详见[本批范围、20域索引、测试与回退](PRODUCTIZATION_P0_P1_20261116.md)。未生产部署，历史“不改Vue”仅为旧阶段限制。
+
+> **2026-11-13｜13C-04F 代码/CI 验收已关闭；新会话转入 P0 训练素材正式闭环**：写本次接续记录前的唯一长期分支 HEAD `4b1f48327b1fd8d38ec1294692cf419405a900d3`，该**仅文档**提交的准确 GitHub Actions **21/21 全部成功**；最近一次有业务/测试代码改动的提交 `3aecc232b607913973a4ed53a30fbea870643d89` 亦 **21/21 工作流成功**（前端单测 1662/1662、Chrome 382/382，包含转换监听 30 次无关 DOM 变化零新增所测全局扫描）。13C-04D 质量中心懒加载、04E 组件检测懒加载、04F-01 转换主逻辑只读审计、04F-02 MutationObserver 变更范围收敛都已按**代码与隔离测试**收尾，不能称真实生产 P95 或正式 GT 已验收。**下一会话优先 P0：20k–30k 训练素材冻结 → 草稿 → POST → TRAINING_PREPARE Worker 引用和正式 GT 数量/标签核验；其次 200k 素材性能、报告/弹窗 P95；暂不再拆 v39/v41 或改 Vue/MySQL/Redis。** 完整新进度快照：[PROJECT_NEXT_SESSION_HANDOFF_2026-11-13.md](performance/PROJECT_NEXT_SESSION_HANDOFF_2026-11-13.md)；可复制新会话提示词：[NEW_CHAT_PROMPT_2026-11-13.md](performance/NEW_CHAT_PROMPT_2026-11-13.md)。本次只补文档，不修改业务/测试代码、GT、数据库、Worker 或生产服务器。**本次新文档提交自己的准确 CI 应重新查询，不预写通过。**
+
+> **2026-11-13｜13C-04D → 13C-04E 更新（旧记录保留为历史快照）**：唯一长期分支 `feature/external-algorithm-publishing`；本轮最后业务/测试代码提交 `c61e82d20d398652dad1724ba2af58df02db7b63`。13C-04D 质量中心场景实测改为按需加载，准确代码 `5f19d231` 的 Frontend Runtime Stabilization 4/4 Job 成功，隔离 Chrome 首屏解码 JS 约减 108 KB（3.4%，不等于生产提速）。13C-04E 将组件检测 v40 从经典 `static/app.js` 迁出并首次进入按需 import，原 Owner、API、缓存、PollRegistry 保留；`app.js` 从 1,394,659 B 减至 1,386,275 B，减少 8,384 B（0.60%）。`a58bda75` Frontend Runtime Stabilization 4/4 Job 成功、单测 1661/1661 和 Chrome 3/3 分片成功。历史 Online Feedback Runtime 两项 Chrome 失败在 13C-04D 基线已存在，`c61e82d` 只修测试等待异步 Workbench 就绪，准确提交对应两组 Online Feedback Runtime 均成功。已核验 `c61e82d20d398652dad1724ba2af58df02db7b63` 准确提交对应全仓 GitHub Actions **22/22 工作流成功**（其中 Frontend Runtime Stabilization 4/4 Job、两组 Online Feedback Runtime 均成功）；验证不代表生产现场达标。原 A～E / T01～T10、正式 GT 20k/200k、A800/4070、Safari 和离线部署现场验收仍未关闭。下一轮仅审计 13C-04F 部署转换代码依赖，不允许整块迁移或扩大业务范围。
+
+> **2026-11-13｜13C-03 最终 CI 更正（仅文档，无代码改动）**：准确业务代码 SHA `a0997c98` 的 GitHub Actions **36/37 成功、1 失败**；Chrome 三个分片成功，唯一失败在 Frontend Runtime Stabilization 的前端单元测试 `tests/frontend/lazy-advanced-evaluation-owner.test.mjs:39`，硬编码预期 `main.mjs?v=42.25.599`，实际 HTML 已更新至 `42.25.600`。需只同步测试缓存键断言并核新 SHA CI，不能将原 36/37 运行中快照当最终结论。详见 [当前进度台账](performance/FRONTEND_GOVERNANCE_CURRENT.md)。\n\n> **2026-11-13｜前后端性能优化 13B 收尾 / 13C-01～03 接续（提交与 CI 严格区分）**：本次写文档前远端长期分支 HEAD `a0997c98d30dc4d9d63ba91092e7b27a23185ced`。13B-01 `143fa906` 的准确 CI 36/36，13B-02 `1cd5136` 41/41，13B-03 修订后 `a740338` 21/21；13C-01 `bd0e5fb` 37/37，13C-02 `77c49b6` 37/37。13C-03 `a0997c98` **36/37 工作流成功、1 失败（2026-11-13 最终结果；Frontend Runtime Stabilization 单元测试旧缓存键断言；禁止部署）**。各提交只涉及指定前端组件/生命周期/懒加载，未完成生产或20k正式GT全链路验收；完整台账与13C-04 `app.js` 依赖审计/单项迁移计划见 [当前进度单一入口](performance/FRONTEND_GOVERNANCE_CURRENT.md)。严禁先拆主文件再回头修 CI；不合并 main/force push/release/部署A800或4070。
+
 > **2026-11-11 / 42.24.587 训练批量选择慢请求 P0**：首屏 `count_mode=deferred` 导致 total 未知，train 全选错误进入 `bulk-selection` 2000 ID 探测，超限后才使用已有服务器冻结引用。改为未知总数且明确跨页时直接冻引用；不修改 GT/Worker/独立 Test/手工合并合同。Chrome 30.02 秒 Initial connection 未有服务端证据，真实 4070 与准确 CI 仍待验证。见 [专项](TRAIN_PICKER_UNKNOWN_TOTAL_BULK_P0_2026_11_11.md)。
 
 > **2026-11-10 / 42.24.570 官方 YOLO11 母模型可信哈希快通道**：原 v63 上传/校验/资产和训练资格保留，仅对官方 release `v8.4.0` 实际文件的 SHA256、大小及 PyTorch ZIP 结构全部一致时自动 `VERIFIED`；未识别模型继续要求真实隔离校验，绝不以文件名放行。训练创建原基础模型下拉显示上传但尚未校验的禁用项及原因，复用已有训练资源刷新；来源标签证据区分 SHA 官方与 sandbox。前端/语法及合成容器哈希定向通过，真实 4070/完整 Python API/官方二进制与准确 CI 待验，未部署。见 [专项记录](MOTHER_MODEL_OFFICIAL_SHA256_GATE_2026_11_10.md)。

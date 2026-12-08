@@ -1,12 +1,19 @@
+import {installProductWorkbenchRuntime} from './modules/product-workbench-runtime.js?v=20261117p2preserve1';
+import {createNavigationPresentation} from './modules/navigation-presentation.js?v=20261117p1z1';
 import {installMaterialPresentation} from './modules/material-presentation.js?v=42.24.549';
 import {installNegativePoolRuntime} from './modules/negative-pool-runtime.js?v=42.25.562';
 import {ADVANCED_MENUS, advancedPageInfo, installAdvancedNavigation} from './modules/advanced-navigation.js?v=20261024';
-import {installQualityDetectionWorkbench} from './modules/quality-detection-workbench.js?v=42.24.525';
-import {installAdvancedEvaluation} from './modules/advanced-evaluation.js?v=20261102-history';
-import {renderLegacyMaterialCompatibility} from './modules/legacy-material-compatibility.js?v=20261023fullscan';
+import {installLazyQualityDetectionWorkbench} from './modules/lazy-quality-detection-workbench.js?v=20261113-13c04d';
+import {installLazyAdvancedEvaluation} from './modules/lazy-advanced-evaluation.js?v=20261113-13c02';
 import {createAnnotoriousEditor} from './modules/annotorious-editor.js?v=20261022a';
 import {annotationColor,withLegacyBoxIdentities} from './modules/annotation-geometry-adapter.js?v=20261022a';
-import {installConversionCatalogRuntime} from './modules/conversion-catalog-runtime.js?v=3';
+import {installConversionCatalogRuntime,catalogOperationId} from './modules/conversion-catalog-runtime.js?v=6';
+import {installAiCreateVueRuntime} from './modules/ai-create-vue-runtime.js?v=20261117p1x1';
+import {installMaterialImportVueRuntime} from './modules/material-import-vue-runtime.js?v=20261117p1w1';
+import {installConversionCreateVueRuntime} from './modules/conversion-create-vue-runtime.js?v=20261117p1u1';
+import {installTrainingCreateVueRuntime} from './modules/training-create-vue-runtime.js?v=20261117p1s1';
+import {installAiReviewVueRuntime} from './modules/ai-review-vue-runtime.js?v=20261119m4d0';
+import {installCatalogPreview} from './modules/catalog-preview-runtime.js?v=20261117p2preserve1';
 import {renderPrisonNightInspectionPage} from './modules/prison-night-inspection-entry.mjs?v=20261010g';
 import {actionRegistry, invokeAction, registerAction} from './modules/actions.js?v=421800';
 import {installRowActionMenu} from './modules/row-action-menu.js?v=4226385';
@@ -16,25 +23,25 @@ import {annotationPreviewFromBoxes, applyAnnotationResult} from './modules/annot
 import {installNegativeSampleRuntime} from './modules/negative-samples.js?v=20261022a';
 import {installTrainingLabelRuntime} from './modules/training-labels.js?v=42.25.582';
 import {installNavigationStability} from './modules/navigation-stability.js?v=20261102-lifecycle491';
-import {persistUiState} from './modules/ui-state.js?v=422500';
+import {persistUiState} from './modules/ui-state.js?v=20261117p1z1';
 import {installPageRequestScope, isPageNavigationCancelled} from './modules/page-request-scope.js?v=20261031-p0body';
 import {installPollRegistry} from './modules/poll-registry.js?v=422522';
-import {installAlgorithmListRuntime} from './modules/algorithm-list-runtime.js?v=42.25.573';
+import {installAlgorithmListRuntime} from './modules/algorithm-list-runtime.js?v=42.25.624';
 import {installExternalAlgorithmPlatformRuntime} from './modules/external-algorithm-platform.js?v=63026';
-import {installChangLianDataBrowserRuntime} from './modules/changlian-data-browser.js?v=63002';
-import {installExternalAlgorithmPublishRuntime} from './modules/external-algorithm-publish.js?v=42.24.536';
+import {installLazyChangLianDataBrowserRuntime} from './modules/lazy-changlian-data-browser.js?v=20261113-13c03';
+import {installExternalAlgorithmPublishRuntime} from './modules/external-algorithm-publish.js?v=20261117p1x1';
 import {installModelArtifactRuntime} from './modules/model-artifact-runtime.js?v=65009';
 import {installTrainingRecoveryRuntime} from './modules/training-recovery-runtime.js?v=4226511';
-import {installTrainingMaterialPickerRuntime} from './modules/training-material-picker-runtime.js?v=42.25.587';
+import {installTrainingMaterialPickerRuntime} from './modules/training-material-picker-runtime.js?v=42.25.613';
 import {installTrainingMaterialSummaryRuntime} from './modules/training-material-summary-runtime.js?v=42.25.582';
 import {installTrainingTaskRuntime} from './modules/training-task-runtime.js?v=42.25.571';
-import {installTrainingTaskVisibilityRuntime} from './modules/training-task-visibility-runtime.js?v=4226386-timing';
+import {installTrainingTaskVisibilityRuntime} from './modules/training-task-visibility-runtime.js?v=4226386-eta-stale';
 import {installTrainingProgressStream} from './modules/training-progress-stream.js?v=422570';
-import {createTrainingDraft, trainingDraftToRequest, trainingBaseVersionFromAlgorithm, trainingInheritedDefaults} from './modules/training-draft.js?v=42.25.582';
+import {createTrainingDraft, trainingDraftToRequest, trainingBaseVersionFromAlgorithm, trainingInheritedDefaults, trainingConfigurationDefaults} from './modules/training-draft.js?v=42.25.628';
 import {installTrainingDraftRuntime} from './modules/training-draft-runtime.js?v=422520';
 import {TRAINING_DRAFT_CONTROL_IDS, installTrainingDraftControls} from './modules/training-draft-controls.js?v=422502';
 import {benchmarkReuseContext, buildTrainingEngineParameters, buildTrainingStartPayload, installTrainingSubmitRuntime, trainingSubmitReadiness, validateTrainingDevice} from './modules/training-submit.js?v=42.25.592';
-import {installTrainingCreateHydrationRuntime} from './modules/training-create-hydration.js?v=4226518';
+import {installTrainingCreateHydrationRuntime} from './modules/training-create-hydration.js?v=42.25.635';
 import {installAutoLabelPollRuntime} from './modules/auto-label-poll-runtime.js?v=422503';
 import {annotationReviewView, annotationSavePayload, createAnnotationWorkbench, queueWindow} from './modules/annotation-workbench.js?v=422595';
 import {createTaskPoller, isTaskActive, taskProgress, waitForTaskTerminal} from './modules/task-poller.js?v=422002';
@@ -48,18 +55,18 @@ import {uploadBatchFromResponse} from './modules/upload.js?v=421800';
 import {unwrapAlgorithmResponse} from './modules/algorithms.js?v=421800';
 import {applyMaterialSelection, buildTrainingPayload, filterTrainingMaterials, iterationBasePresentation, projectedRandomSplit} from './modules/training.js?v=422101';
 import {qualityChartModel} from './modules/quality.js?v=421800';
-import {reportPresentation, metricChart, trainingCharts, formatPercentagePointDelta, metricCredibilityHtml, chatGPTAnalysisMaterial, trainingReportHtml, mountTrainingReport, mountReportCharts, evaluationChartGroups, mountEvaluationCharts, disposeReportViews, lineageReportHtml} from './modules/reports.js?v=20261110a';
-import {isActiveVideoTask, normalizeVideoTask, videoTaskFormValues} from './modules/video-tasks.js?v=421900';
+import {reportPresentation, metricChart, trainingCharts, formatPercentagePointDelta, metricCredibilityHtml, chatGPTAnalysisMaterial, trainingReportHtml, mountTrainingReport, mountReportCharts, evaluationChartGroups, mountEvaluationCharts, disposeReportViews, lineageReportHtml, algorithmReportHtml, mountAlgorithmReport} from './modules/reports.js?v=42.25.594';
+import {isActiveVideoTask, mountVideoStage, normalizeVideoTask, videoTaskFormValues} from './modules/video-tasks.js?v=421900';
 import {buildStorageSourcePayload, defaultStorageSource, enabledStorageSources, sourceMatches, storageSourceLabel} from './modules/storage.js?v=422202';
 import {buildMaterialQuery, installMaterialPaginationRuntime, requiresFullMaterialPool} from './modules/material-pagination-runtime.js?v=42.25.568';
 import {installStorageImportProgressRuntime, storageImportProgressText} from './modules/storage-import-progress.js?v=422525';
-import {installUploadTaskCenter} from './modules/upload-task-center.js?v=66014';
+import {installUploadTaskCenter} from './modules/upload-task-center.js?v=20261117p1w1';
 import {buildServerImportRequest, buildImportConfirmation, serverImportView} from './modules/server-material-import.js?v=422526';
 import {applyExactLabelCodeMatches, bulkSetLabelMapping, buildManualLabelMapping, createLabelMappingReview, filterCanonicalLabels, labelMappingReviewPage, labelMappingReviewSummary, labelSampleOverlay, reconcileLabelMappingReview, setLabelMapping, setLabelMappingReviewPage, setLabelMappingReviewSearch, setLabelMappingSelected, setLabelMappingTargetSearch} from './modules/label-mapping-review.js?v=4226353';
 import {installResourceDiscoveryRuntime} from './modules/resource-discovery.js?v=4226570';
-import {installServiceNodeRuntime} from './modules/service-node-runtime.js?v=422550';
+import {installServiceNodeRuntime} from './modules/service-node-runtime.js?v=422551';
 import {installOverviewTabsRuntime} from './modules/overview-tabs.js?v=4226491';
-import {installMaterialBatchRuntime} from './modules/material-batches.js?v=422411';
+import {installMaterialBatchRuntime} from './modules/material-batches.js?v=20261117callback1';
 import {installSmartMaterialAudit} from './modules/smart-material-audit.js?v=20261026';
 import {mountPagination, normalizePagination, paginationPageSizes, paginationTokens, renderPagination, validatePageInput} from './modules/pagination.js?v=4226509';
 
@@ -67,6 +74,13 @@ const UI_BUILD_VERSION = '42.25.0-dev';
 const modalStack = createModalStack();
 installRowActionMenu();
 const modalPresentation = installModalPresentation();
+
+const vueProductFlags=new URLSearchParams(location.search);
+const vueFeatureEnabled=name=>vueProductFlags.get(name)==='1';
+const vueTrialPages=[['vue_catalog_preview','厂商芯片只读预览'],['vue_catalog_manage','厂商芯片正式管理'],['vue_service_nodes','服务节点只读总览'],['vue_configuration','统一配置中心'],['vue_model_assets','模型资产只读浏览'],['vue_model_assets','版本转换只读历史'],['vue_algorithm_manage','模型资产只读浏览'],['vue_training_tasks','训练任务只读中心'],['vue_training_report','训练报告只读阅读'],['vue_material_library','素材库正式浏览'],['vue_material_import','素材上传与治理'],['vue_negative_pool','算法负样本池正式管理'],['vue_ai_tasks','AI标注任务正式浏览']].filter(([flag])=>vueFeatureEnabled(flag)).map(([,page])=>page);
+const productWorkbenchRuntime=installProductWorkbenchRuntime({enabled:vueProductFlags.get('vue_workbench')==='1',trialPages:vueTrialPages});
+window.ProductWorkbenchRuntime=productWorkbenchRuntime;
+if(productWorkbenchRuntime)window.PlatformCore.navigation.knownPages=Object.freeze([...new Set([...(window.PlatformCore.navigation.knownPages||[]),...productWorkbenchRuntime.knownPages])]);
 
 function fallbackToast(message) {
   const element = document.getElementById('toast');
@@ -136,11 +150,11 @@ window.PlatformCore = {
   upload: {uploadBatchFromResponse},
   algorithms: {unwrapAlgorithmResponse},
   training: {applyMaterialSelection, buildTrainingPayload, filterTrainingMaterials, iterationBasePresentation, projectedRandomSplit},
-  trainingDraft: {createTrainingDraft, trainingDraftToRequest, trainingBaseVersionFromAlgorithm, trainingInheritedDefaults},
+  trainingDraft: {createTrainingDraft, trainingDraftToRequest, trainingBaseVersionFromAlgorithm, trainingInheritedDefaults, trainingConfigurationDefaults},
   trainingSubmit: {buildTrainingEngineParameters, buildTrainingStartPayload, trainingSubmitReadiness, validateTrainingDevice},
   quality: {qualityChartModel},
-  reports: {reportPresentation, metricChart, trainingCharts, formatPercentagePointDelta, metricCredibilityHtml, chatGPTAnalysisMaterial, trainingReportHtml, mountTrainingReport, mountReportCharts, evaluationChartGroups, mountEvaluationCharts, disposeReportViews, lineageReportHtml},
-  video: {isActiveVideoTask, normalizeVideoTask, videoTaskFormValues},
+  reports: {reportPresentation, metricChart, trainingCharts, formatPercentagePointDelta, metricCredibilityHtml, chatGPTAnalysisMaterial, trainingReportHtml, mountTrainingReport, mountReportCharts, evaluationChartGroups, mountEvaluationCharts, disposeReportViews, lineageReportHtml, algorithmReportHtml, mountAlgorithmReport},
+  video: {isActiveVideoTask, mountVideoStage, normalizeVideoTask, videoTaskFormValues},
   storage: {buildStorageSourcePayload, defaultStorageSource, enabledStorageSources, sourceMatches, storageSourceLabel},
   materialPaging: {buildMaterialQuery, requiresFullMaterialPool},
   pagination: {mountPagination, normalizePagination, paginationPageSizes, paginationTokens, renderPagination, validatePageInput},
@@ -189,7 +203,7 @@ const externalAlgorithmPlatformRuntime = installExternalAlgorithmPlatformRuntime
 });
 window.PlatformCore.runtime.externalAlgorithmPlatformRuntime = externalAlgorithmPlatformRuntime;
 
-const changLianDataBrowserRuntime = installChangLianDataBrowserRuntime({
+const changLianDataBrowserRuntime = installLazyChangLianDataBrowserRuntime({
   modal: (...args) => modal(...args),
   closeModal: () => closeModal(),
   getState: () => state,
@@ -198,9 +212,9 @@ const changLianDataBrowserRuntime = installChangLianDataBrowserRuntime({
 });
 window.PlatformCore.runtime.changLianDataBrowserRuntime = changLianDataBrowserRuntime;
 
-const qualityDetectionWorkbench=installQualityDetectionWorkbench({getState:()=>state,api,toast:notify,modal,closeModal,esc});
+const qualityDetectionWorkbench=installLazyQualityDetectionWorkbench({getState:()=>state,api,toast:notify,modal,closeModal,esc});
 window.QualityDetectionWorkbenchRuntime=qualityDetectionWorkbench;
-const advancedEvaluation=installAdvancedEvaluation({getState:()=>state,api});
+const advancedEvaluation=installLazyAdvancedEvaluation({getState:()=>state,api});
 window.AdvancedEvaluationRuntime=advancedEvaluation;
 
 const conversionCatalogRuntime = installConversionCatalogRuntime({api,getState:()=>state,modal:(...args)=>modal(...args),closeModal:()=>closeModal()});
@@ -369,7 +383,7 @@ const uploadTaskCenterRuntime = installUploadTaskCenter({
   projectId: () => state.project?.id,
   notify,
   pollRegistry,
-  ownerPages: window.PlatformCore?.navigation?.knownPages || [],
+  ownerPages: [...(window.PlatformCore?.navigation?.knownPages || []),...(vueFeatureEnabled('vue_material_import')?['素材上传与治理']:[])],
 });
 window.PlatformCore.runtime.uploadTaskCenterRuntime = uploadTaskCenterRuntime;
 const storageImportProgressRuntime = installStorageImportProgressRuntime({pollRegistry, getState: () => state});
@@ -379,25 +393,9 @@ window.PlatformCore.runtime.resourceDiscoveryRuntime = resourceDiscoveryRuntime;
 
 const advancedNavigation = installAdvancedNavigation({getState:()=>state,navigate:page=>window.setPage(page)});
 Object.assign(window.PlatformCore.navigation,{advancedMenus:ADVANCED_MENUS,advancedPageInfo,selectAdvancedSection:advancedNavigation.select});
+if(productWorkbenchRuntime)window.renderNav?.();
 
-function renderNavigationChrome() {
-  const nav = document.getElementById('nav');
-  const buttons = nav ? [...nav.querySelectorAll('.nav-btn')] : [];
-  if (!nav || !buttons.length) {
-    window.renderNav?.();
-  } else {
-    const currentPage = String(state.page || '');
-    buttons.forEach(button => {
-      const label = String(button.querySelector('.nav-left b')?.textContent || '').trim();
-      button.classList.toggle('active', label === (advancedPageInfo(currentPage)?.title || currentPage));
-    });
-    const version = nav.querySelector('.nav-footer b');
-    if (version) version.textContent = `v${String(state.versionInfo?.version || '—')}`;
-  }
-  window.renderTop?.();
-  window.renderSummary?.();
-  advancedNavigation.render();
-}
+const navigationPresentation = createNavigationPresentation({getState:()=>state,advancedPageInfo,advancedNavigation});
 
 function applyPostRenderNormalization(page) {
   if (String(state.page || '') !== String(page || '')) return;
@@ -406,7 +404,7 @@ function applyPostRenderNormalization(page) {
 
 function renderCanonicalOwner(page, {source = 'canonical-router'} = {}) {
   const normalizedPage = String(page || state.page || '');
-  renderNavigationChrome();
+  navigationPresentation.renderChrome();
   const result = navigationStabilityRuntime.renderPage(normalizedPage, {source});
   if (result && typeof result.then === 'function') {
     return result.finally(() => applyPostRenderNormalization(normalizedPage));
@@ -415,13 +413,6 @@ function renderCanonicalOwner(page, {source = 'canonical-router'} = {}) {
   return result;
 }
 
-function renderUnknownPage(page) {
-  renderNavigationChrome();
-  const summary = document.getElementById('summary');
-  const view = document.getElementById('view');
-  if (summary) summary.innerHTML = '';
-  if (view) view.innerHTML = `<section class="empty" data-unknown-page="${String(page || '').replace(/[&<>"']/g, '')}">当前页面不存在或已下线</section>`;
-}
 
 const PAGE_EXTRAS_CACHE_TTL_MS = 5 * 60 * 1000;
 const pageExtrasLoadedAt = new Map();
@@ -517,7 +508,7 @@ const navigationStabilityRuntime = installNavigationStability({
   notify,
   requestScope: pageRequestScope,
   pollRegistry,
-  persistNavigationState: currentState => persistUiState(currentState),
+  persistNavigationState: currentState => persistUiState(currentState,{vueNavigation:catalogPreviewRuntime?.navigationContext?.()}),
   waitForNavigationReady: () => {
     if (!state.uiReady && window.__v53InitPromise) return Promise.resolve(window.__v53InitPromise).then(() => state.uiReady === true);
     return null;
@@ -526,6 +517,8 @@ const navigationStabilityRuntime = installNavigationStability({
   beforeInvokeNavigation: page => {window.toggleMobileSidebarV37?.(false);if(page!=='质量中心')qualityDetectionWorkbench.deactivate();if(page!=='质量中心')advancedEvaluation.deactivate();},
   knownPages: window.PlatformCore?.navigation?.knownPages || [],
   performNavigation: page => {
+    window.MaterialImportVueRuntime?.leave();
+    catalogPreviewRuntime?.leave();
     conversionCatalogRuntime.leave();
     changLianDataBrowserRuntime.leave();
     window.NegativePoolRuntime?.beforeNavigate?.(page);
@@ -539,7 +532,7 @@ const navigationStabilityRuntime = installNavigationStability({
     } else if (navigationStabilityRuntime.isKnownPage(page)) {
       renderResult = render();
     } else {
-      renderResult = renderUnknownPage(page);
+      renderResult = navigationPresentation.renderUnknown(page);
     }
     window.MaterialPaginationRuntime61?.afterNavigate?.(page, materialNavigation);
     refreshCurrentPageOwner(page);
@@ -547,6 +540,37 @@ const navigationStabilityRuntime = installNavigationStability({
   },
 });
 window.PlatformCore.runtime.navigationStabilityRuntime = navigationStabilityRuntime;
+const catalogPreviewRuntime = installCatalogPreview({
+  enabled: vueFeatureEnabled('vue_catalog_preview'),
+  managementEnabled: vueFeatureEnabled('vue_catalog_manage'),
+  nodesEnabled: vueFeatureEnabled('vue_service_nodes'),
+  configurationEnabled: vueFeatureEnabled('vue_configuration'),
+  workbenchEnabled: vueProductFlags.get('vue_workbench')==='1',
+  assetsEnabled: vueFeatureEnabled('vue_model_assets'),
+  algorithmEnabled: vueFeatureEnabled('vue_algorithm_manage'),
+  tasksEnabled: vueFeatureEnabled('vue_training_tasks'),
+  reportsEnabled: vueFeatureEnabled('vue_training_report'),
+  materialsEnabled: vueFeatureEnabled('vue_material_library'),
+  importsEnabled: vueFeatureEnabled('vue_material_import'),
+  poolEnabled: vueFeatureEnabled('vue_negative_pool'),
+  aiTasksEnabled: vueFeatureEnabled('vue_ai_tasks'),
+  createOperationId: () => catalogOperationId(window.crypto),
+  navigation: navigationStabilityRuntime, getState: () => state, request: api, deadline: withRequestDeadline,
+});
+window.PlatformCore.runtime.catalogPreviewRuntime = catalogPreviewRuntime;
+window.MaterialImportVueRuntime=installMaterialImportVueRuntime({enabled:vueFeatureEnabled('vue_material_import'),getState:()=>state,projectId:()=>state.project?.id,load:(host,context)=>catalogPreviewRuntime.mountMaterialImportGovernance(host,context)});
+if(vueFeatureEnabled('vue_material_import'))navigationStabilityRuntime.registerPageOwner('素材上传与治理',()=>{const view=document.getElementById('view');if(!view)return false;const host=document.createElement('div');view.replaceChildren(host);return window.MaterialImportVueRuntime.render(host)});
+window.addEventListener('pagehide',()=>window.MaterialImportVueRuntime?.leave());
+window.AiCreateVueRuntime=installAiCreateVueRuntime({enabled:vueFeatureEnabled('vue_ai_create'),getState:()=>state,projectId:()=>state.project?.id,load:(host,context)=>catalogPreviewRuntime.mountAiAnnotationCreate(host,context)});
+window.addEventListener('pagehide',()=>window.AiCreateVueRuntime?.leave());
+if(vueFeatureEnabled('vue_model_delivery'))externalAlgorithmPublishRuntime.setDeliveryPresenter((host,context)=>catalogPreviewRuntime.mountModelDelivery(host,context));
+if(vueFeatureEnabled('vue_training_picker'))window.TrainingMaterialPickerRuntime?.setVuePresenter((host,context)=>catalogPreviewRuntime.mountTrainingPicker(host,context));
+window.addEventListener('pagehide', () => {persistUiState(state,{vueNavigation:catalogPreviewRuntime.navigationContext()});catalogPreviewRuntime.leave()});
+window.ConversionCreateVueRuntime=installConversionCreateVueRuntime({enabled:vueFeatureEnabled('vue_conversion_create'),getState:()=>state,projectId:()=>state.project?.id,load:(host,context)=>catalogPreviewRuntime.mountConversionCreate(host,context)});
+window.addEventListener('pagehide',()=>window.ConversionCreateVueRuntime?.leave());
+window.TrainingCreateVueRuntime=installTrainingCreateVueRuntime({enabled:vueFeatureEnabled('vue_training_create'),getState:()=>state,projectId:()=>state.project?.id,load:(host,context)=>catalogPreviewRuntime.mountTrainingCreate(host,context)});
+window.addEventListener('pagehide',()=>window.TrainingCreateVueRuntime?.leave());
+window.AiReviewVueRuntime=installAiReviewVueRuntime({enabled:vueFeatureEnabled('vue_ai_review'),getState:()=>state,projectId:()=>state.project?.id,load:(host,context)=>catalogPreviewRuntime.mountAiReview(host,context)});
 window.AiReviewRouteRuntime = installAiReviewRoute({
   getReview: () => state.ai60Review,
   open: (id, options) => window.reviewAiLabel427?.(id, options),
@@ -574,7 +598,36 @@ const canonicalWindowPageOwners = [...canonicalWindowPageRenderers].map(([page, 
     return renderer();
   })
 ));
-const unregisterLegacyMaterialCompatibility = navigationStabilityRuntime.registerPageOwner('旧素材兼容迁移', () => renderLegacyMaterialCompatibility({projectId:()=>state.project?.id, notify}));
+// 13C-01: the compatibility migration UI is rarely opened. Keep its existing
+// scan/preview/apply owner intact, but load its 15 KB module on first navigation.
+let legacyCompatibilityModule = null;
+let legacyCompatibilityRenderSequence = 0;
+function renderLegacyCompatibilityOnDemand(){
+  const sequence = ++legacyCompatibilityRenderSequence;
+  const owner = navigationStabilityRuntime.action('旧素材兼容迁移');
+  const projectId = String(state.project?.id || '');
+  const current = () => sequence === legacyCompatibilityRenderSequence
+    && owner.isCurrent() && String(state.project?.id || '') === projectId;
+  const renderLoaded = module => {
+    if(!current())return false;
+    return module.renderLegacyMaterialCompatibility({projectId:()=>state.project?.id,notify});
+  };
+  if(legacyCompatibilityModule)return renderLoaded(legacyCompatibilityModule);
+  const view=document.getElementById('view');
+  if(view)view.innerHTML='<section class="panel"><p class="muted-line" role="status">正在打开旧素材兼容迁移…</p></section>';
+  return import('./modules/legacy-material-compatibility.js?v=20261023fullscan').then(module=>{
+    legacyCompatibilityModule=module;
+    return renderLoaded(module);
+  }).catch(()=>{
+    if(!current())return false;
+    const live=document.getElementById('view');
+    if(!live)return false;
+    live.innerHTML='<section class="panel"><h3>旧素材兼容迁移暂不可用</h3><p class="muted-line">页面模块加载失败，请重试。</p><button type="button" class="btn" data-compat-load-retry>重试</button></section>';
+    live.querySelector('[data-compat-load-retry]')?.addEventListener('click',()=>{void window.setPage('旧素材兼容迁移')},{once:true});
+    return false;
+  });
+}
+const unregisterLegacyMaterialCompatibility = navigationStabilityRuntime.registerPageOwner('旧素材兼容迁移', renderLegacyCompatibilityOnDemand);
 // Dedicated isolated demo page owner; no Training/Material/Agent/Task owner reuse.
 const unregisterPrisonNightPageOwner = navigationStabilityRuntime.registerPageOwner(
   'AI算法底座', () => renderPrisonNightInspectionPage()
@@ -617,9 +670,53 @@ window.PlatformCore.runtime.changLianDataBrowserPageOwner = {
 
 // Component detection is a canonical business page. Own it directly instead of
 // depending on the historical app.js render override chain racing with navigation.
-const unregisterComponentPageOwner = navigationStabilityRuntime.registerPageOwner('组件检测', () => (
-  window.renderComponentCheckV40?.()
-));
+// 13C-04E: reuse the one canonical navigation owner, loading component scan
+// only when requested. The old HTTP, cache and PollRegistry contracts remain.
+let componentScanRuntime = null;
+let componentScanModule = null;
+let componentScanPending = null;
+let componentScanAttempt = 0;
+let componentScanRenderSequence = 0;
+function renderComponentScanOnDemand() {
+  const sequence = ++componentScanRenderSequence;
+  const owner = navigationStabilityRuntime.action('组件检测');
+  const projectId = String(state.project?.id || '');
+  const current = () => sequence === componentScanRenderSequence
+    && state.page === '组件检测'
+    && String(state.project?.id || '') === projectId && owner.isCurrent();
+  const mount = module => {
+    if (!current()) return false;
+    if (!componentScanRuntime) componentScanRuntime = module.installComponentScanRuntime({
+      state, api, safe, toast: notify, esc,
+    });
+    return componentScanRuntime.render();
+  };
+  if (componentScanRuntime) return current() ? componentScanRuntime.render() : false;
+  if (componentScanModule) return mount(componentScanModule);
+  const view = document.getElementById('view');
+  if (view) view.innerHTML = '<section class="panel"><div class="panel-body" role="status">正在打开组件检测…</div></section>';
+  if (!componentScanPending) {
+    componentScanPending = import('./modules/component-scan-runtime.js?v=20261113-13c04e&attempt=' + (++componentScanAttempt))
+      .then(module => {
+        if (typeof module.installComponentScanRuntime !== 'function') throw new Error('组件检测模块缺少初始化入口');
+        componentScanModule = module;
+        return module;
+      }).finally(() => { componentScanPending = null; });
+  }
+  return componentScanPending.then(mount).catch(() => {
+    if (!current()) return false;
+    const live = document.getElementById('view');
+    if (!live) return false;
+    live.innerHTML = '<section class="panel"><div class="panel-body"><h3>组件检测暂不可用</h3><p class="muted-line">页面模块加载失败，请重试。</p><button type="button" class="btn" data-component-scan-retry>重试</button></div></section>';
+    live.querySelector('[data-component-scan-retry]')?.addEventListener('click', () => {
+      if (current()) void renderComponentScanOnDemand();
+    }, {once:true});
+    return false;
+  });
+}
+const unregisterComponentPageOwner = navigationStabilityRuntime.registerPageOwner(
+  '组件检测', renderComponentScanOnDemand
+);
 window.PlatformCore.runtime.componentPageOwner = {
   destroy() { unregisterComponentPageOwner?.(); },
 };
@@ -658,10 +755,15 @@ window.PlatformCore.runtime.renderRouter = {
 
 const algorithmStartupBeganAt = Date.now();
 const canonicalStartupPromise = window.__clInit?.();
+let vueHandoffStarted = false;
 function finishCanonicalStartup() {
   // __clInit handles failure locally so that its retry UI remains actionable.
   // A resolved promise is not evidence that the core snapshot succeeded.
   if (state.uiReady !== true || !state.__startupCanonicalPainted) return;
+  if(!vueHandoffStarted&&new URLSearchParams(location.search).get('spa_handoff')==='1'){
+    vueHandoffStarted=true;
+    void import('./modules/vue-app-handoff.js?v=42.25.633').then(module=>module.resumeVueHandoff({state,navigate:page=>window.setPage(page),request:api})).catch(error=>window.toast(error.message));
+  }
   const owner=window.__v53SnapshotSequence||1;
   if(state.__startupExtrasOwner===owner)return;state.__startupExtrasOwner=owner;
   // The task center is installed before bootstrap project truth is available.

@@ -2,6 +2,8 @@ import {canonicalTaskPhase, canonicalTaskStatus, isCanonicalTaskActive} from './
 
 const SUCCESS_TASK_STATUSES = new Set(['SUCCEEDED', 'PARTIAL_SUCCESS']);
 const RESOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MOTHER_SCAN_TASK_KEY = 'mother-model-scan-task';
+const MOTHER_REGISTRATION_TASK_KEY = 'mother-model-registration-task';
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -46,6 +48,13 @@ const MOTHER_MODEL_VERIFY_ERRORS = {
   PT_VERIFY_PYTHON_NOT_CONFIGURED:'独立校验 Python 不存在或不可执行，请管理员检查运行环境',
   PT_PYTHON_RUNTIME_NOT_ISOLATABLE:'当前 Python 位于隔离屏蔽目录，请配置受控的独立校验环境',
   PT_SANDBOX_NOT_EXECUTABLE:'Linux 隔离命名空间无法启动，请管理员核查服务器权限',
+  PT_SANDBOX_MOUNT_TARGET_UNAVAILABLE:'PT安全校验环境启动失败：服务器隔离挂载目录无法创建（只读文件系统）。请检查部署前置条件后重新校验',
+  PT_SANDBOX_MOUNT_TARGET_MISSING:'PT安全校验环境启动失败：隔离挂载目标不存在。请检查部署前置条件后重新校验',
+  PT_SANDBOX_MOUNT_TARGET_UNSAFE:'PT安全校验环境启动失败：隔离挂载目标不是普通目录。请管理员核查服务器目录后重新校验',
+  PT_SANDBOX_MOUNT_INSPECT_FAILED:'PT安全校验环境启动失败：无法确认隔离挂载目录状态。请管理员核查目录权限后重新校验',
+  PT_SANDBOX_MOUNT_FAILED:'PT安全校验环境挂载失败。请管理员核查 bwrap 挂载配置后重新校验',
+  PT_SANDBOX_MOUNT_STATE_CHANGED:'PT安全校验环境在启动期间发生变化，已安全中止；请稍后重新校验',
+  PT_SANDBOX_PYTHON_NOT_EXECUTABLE:'PT安全校验环境启动失败：校验 Python 无法执行。请管理员核查解释器路径后重新校验',
   PT_VERIFY_DEPENDENCY_MISSING:'隔离校验环境缺少 PyTorch/Ultralytics 依赖',
   PT_VERIFY_TIMEOUT:'本次模型校验超时；文件已保留，可稍后重试',
   PT_VERIFY_OUTPUT_LIMIT:'模型校验产生异常大量输出，已安全中止',
@@ -134,6 +143,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
   const notify = dependencies.notify || (() => {});
   const showModal = dependencies.modal;
   const refreshApplication = dependencies.refresh || (async () => {});
+  const invalidateTrainingOptions = () => window.TrainingCreateHydrationRuntime?.invalidateOptions?.();
   const getPage = dependencies.getPage || (() => '');
   const registry = dependencies.pollRegistry || window.PollRegistryRuntime;
   if (typeof request !== 'function' || typeof showModal !== 'function' || !registry?.startTimeout || !registry?.clear) return null;
@@ -205,31 +215,44 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     const verifier=runtime.verificationEnvironment||{};
     const envConfigured=status(verifier.status)==='CONFIGURED';
     const verifierNotice=`<div class="mother-model-verifier-status" role="status"><span class="pill ${envConfigured?'ok':'warn'}">${envConfigured?'校验运行环境已配置':'自定义模型校验环境待配置'}</span><span>官方可信 YOLO11n/s/m 权重按发布 SHA256 自动校验；其他 .pt 仍须隔离校验。${envConfigured?'现有 Python 与隔离工具已定位。':escapeHtml(motherModelVerifyReason(verifier.code||'PT_SANDBOX_NOT_CONFIGURED'))}</span></div>`;
-    const nodes=(runtime.nodeInventories||[]).filter(node=>node.install_available===true);
+    const inventory=runtime.nodeInventories||[];
+    const nodes=inventory.filter(node=>node.install_available===true);
+    const distributionReason=!inventory.length?'没有配置远程分发节点':!inventory.some(node=>node.online===true)?'远程 Agent 均不在线':'在线 Agent 未启用模型安装能力';
     const installRows=runtime.installations||[];
     const items=rows.map(row=>{
-      const ready=status(row.validation_status)==='VERIFIED'&&row.trainable===true;
+      const publicReady=row.public_mother_eligible===true;
+      const ready=publicReady&&status(row.validation_status)==='VERIFIED'&&row.trainable===true&&!String(row.local_usage?.status||'').startsWith('FILE_');
       const names=Array.isArray(row.names)?row.names:[];
       const preview=names.slice(0,8).map((name,index)=>`<span><b>${index}</b> ${escapeHtml(name)}</span>`).join('');
       const currentStatus=status(row.validation_status);
-      const state=ready?(row.verification_method==='official_release_sha256'?'官方哈希已核对 · 可训练':'已验证 · 可训练'):currentStatus==='CHECKING'?'正在隔离校验':currentStatus==='SANDBOX_UNAVAILABLE'?'校验环境不可用':currentStatus==='INTERRUPTED'?'校验已中断':currentStatus==='FAILED'?'校验未完成':currentStatus==='INCOMPATIBLE'?'模型类型不兼容':currentStatus==='INVALID'?'模型校验失败':'等待校验';
+      const state=!publicReady?(row.public_mother_code==='PUBLIC_ELIGIBILITY_UNPROVEN'?'公共资格待核验':'未取得公共资格'):currentStatus==='VERIFIED'?(row.verification_method==='official_release_sha256'?'官方哈希已核对':'安全校验通过'):currentStatus==='CHECKING'?'正在隔离校验':currentStatus==='SANDBOX_UNAVAILABLE'?'校验环境不可用':currentStatus==='INTERRUPTED'?'校验已中断':currentStatus==='FAILED'?'校验失败':currentStatus==='INCOMPATIBLE'?'模型类型不兼容':currentStatus==='INVALID'?'模型校验失败':'文件已登记 · 待校验';
       const installs=installRows.filter(item=>item.asset_id===row.asset_id);
       const installed=installs.filter(item=>item.installed);
       const pending=installs.find(item=>['QUEUED','RUNNING','CANCEL_REQUESTED'].includes(status(item.status)));
-      const installText=pending?`节点 ${escapeHtml(pending.node_id)} · ${escapeHtml(status(pending.status))} · ${Math.round(Number(pending.progress)||0)}%`:installed.length?`已安装到 ${installed.length} 个节点（Agent SHA256 已核对）`:'尚未安装到远程节点';
+      const failed=installs.find(item=>status(item.status)==='FAILED');
+      const installText=pending?`远程分发中 · 节点 ${escapeHtml(pending.node_id)} · ${Math.round(Number(pending.progress)||0)}%`:installed.length?`已分发到 ${installed.length} 个节点（Agent SHA256 已核对）`:failed?`远程分发失败 · ${escapeHtml(failed.error||failed.node_id||'')}`:'尚未分发到远程节点';
+      const disabledReason=!publicReady?'公共资格尚未确认，不能安装或参与训练':!ready?(row.local_usage?.status?.startsWith('FILE_')?row.local_usage.message:'模型尚未通过安全校验'):!nodes.length?distributionReason:'';
+      const localMessage=!publicReady
+        ? (String(row.local_usage?.status||'').startsWith('FILE_')?row.local_usage.message:'文件本机存在；公共资格未通过，不能直接用于训练')
+        : !ready
+          ? (String(row.local_usage?.status||'').startsWith('FILE_')?row.local_usage.message:'安全校验或训练兼容性未通过，不能直接用于训练')
+          : (row.local_usage?.message||'本机使用状态未核验');
       const select=nodes.map(node=>`<option value="${escapeHtml(node.node_id)}">${escapeHtml(node.display_name||node.node_id)}</option>`).join('');
+      const unproven=(row.public_unproven_versions||[]).slice(0,3).map(item=>`${item.algorithm_name||item.algorithm_id||'算法'} / ${item.version_name||item.version_id||'版本'}${item.model_name?` / ${item.model_name}`:''}`).join('、');
+      const publicBlock=!publicReady&&row.public_mother_code?`<div class="mother-model-public-block"><b>${escapeHtml(row.public_mother_code)}</b><p>${escapeHtml(row.public_mother_detail||'公共资格暂不可确认')}</p>${unproven?`<small>涉及：${escapeHtml(unproven)}</small>`:''}<button class="btn mini" data-asset-id="${escapeHtml(row.asset_id)}" onclick="recheckResourceMotherPublic(this)">补齐历史摘要并重新核对</button></div>`:'';
       return `<article class="mother-model-row"><div class="mother-model-row-head"><div><strong>${escapeHtml(row.name)}</strong><small>${bytes(row.size_bytes)} · SHA256 ${escapeHtml(String(row.sha256||'').slice(0,16))}… · 管理端</small></div><span class="pill ${ready?'ok':'warn'}">${escapeHtml(state)}</span></div>
         <div class="mother-model-categories">${preview||'<span>原始类别尚未验证</span>'}${names.length>8?`<small>等 ${names.length} 类</small>`:''}</div>
         <div class="mother-model-row-foot"><span>${escapeHtml(row.validation_error?motherModelVerifyReason(row.validation_error):`${row.framework||'未验证框架'} · ${row.task||'未验证任务类型'}`)}${row.validation_error?` <small>(${escapeHtml(row.validation_error)})</small>`:''}</span><button class="btn mini" ${currentStatus==='CHECKING'?'disabled':''} onclick="verifyResourceMotherModel('${escapeHtml(row.asset_id)}')">${ready?'重新验证':'安全校验'}</button></div>
-        <div class="mother-model-install"><span>${installText}</span><div><select aria-label="安装目标服务器" ${!ready||!nodes.length?'disabled':''}>${select||'<option value="">无可安装的在线节点</option>'}</select><button class="btn mini primary" data-asset-id="${escapeHtml(row.asset_id)}" onclick="installResourceMotherModel(this)" ${!ready||!nodes.length?'disabled':''}>安装至节点</button>${pending?`<button class="btn mini" data-task-id="${escapeHtml(pending.task_id)}" onclick="cancelResourceMotherInstall(this)">取消当前安装</button>`:''}</div></div></article>`;
+        <p>${escapeHtml(localMessage)}</p>${publicBlock}
+        <div class="mother-model-install"><span>${installText}${disabledReason?` · ${escapeHtml(disabledReason)}`:''}</span><div><select aria-label="安装目标服务器" ${disabledReason?'disabled':''}>${select||'<option value="">无可用远程分发目标</option>'}</select><button class="btn mini primary" data-asset-id="${escapeHtml(row.asset_id)}" onclick="installResourceMotherModel(this)" ${disabledReason?'disabled':''}>安装至节点</button>${pending?`<button class="btn mini" data-task-id="${escapeHtml(pending.task_id)}" onclick="cancelResourceMotherInstall(this)">取消当前安装</button>`:''}</div></div></article>`;
     }).join('');
     const remoteNodes=(runtime.nodeInventories||[]).map(node=>{
       const online=node.online===true;
-      const pending=String(node.status||'')==='SCANNING';
       const discovered=Array.isArray(node.items)?node.items:[];
       const models=discovered.map(model=>`<div class="mother-model-node-file"><div><b>${escapeHtml(model.name||'')}</b><small title="${escapeHtml(model.path||'')}">${escapeHtml(model.path||'')}</small></div><span>${bytes(model.size_bytes)}</span><span class="pill warn">待验证</span></div>`).join('');
-      const message=!online?'节点离线，显示最近一次发现结果':pending?'正在后台扫描授权目录':node.status==='NOT_CONFIGURED'?'节点尚未配置模型扫描目录':node.status==='NOT_REPORTED'?'节点 Agent 尚未上报模型清单':discovered.length?'扫描完成 · 当前发现结果仅供登记参考':'扫描完成 · 授权目录中暂无 .pt';
-      return `<article class="mother-model-node"><header><div><strong>${escapeHtml(node.display_name||node.node_id)}</strong><small>${escapeHtml(node.node_id||'')} · ${escapeHtml(node.scanned_at||'未扫描')}</small></div><span class="pill ${online?'ok':'warn'}">${online?'在线':'离线'}</span></header><p>${escapeHtml(message)}${node.truncated?' · 结果达到安全扫描上限':''}</p>${models?`<div class="mother-model-node-files">${models}</div>`:''}</article>`;
+      const message=node.status_message||'扫描状态未知';
+      const diagnostics=(node.diagnostics||[]).map(row=>`<li>${escapeHtml(row.message)}${row.path?` · ${escapeHtml(row.path)}`:''}</li>`).join('');
+      return `<article class="mother-model-node"><header><div><strong>${escapeHtml(node.display_name||node.node_id)}</strong><small>Agent · ${escapeHtml(node.node_id||'')} · ${escapeHtml(node.scanned_at||'未扫描')}</small></div><span class="pill ${online?'ok':'warn'}">${online?'在线':'离线'}</span></header><p>${escapeHtml(message)}${node.truncated?' · 清单已截断':''}${node.skipped_entries>0?` · 跳过 ${escapeHtml(String(node.skipped_entries))} 项`:''}</p>${diagnostics?`<ul>${diagnostics}</ul>`:''}${models?`<div class="mother-model-node-files">${models}</div>`:''}</article>`;
     }).join('');
     const localDiscovered=(runtime.models||[]).filter(row=>String(row.format||'').toLowerCase()==='pt').slice(0,12);
     const controllerDiscovery=localDiscovered.map(row=>`<div class="mother-model-node-file"><div><b>${escapeHtml(row.name||'')}</b><small title="${escapeHtml(row.path||'')}">${escapeHtml(row.path||'')}</small></div><span>${bytes(row.size_bytes)}</span><button class="btn mini" data-model-path="${escapeHtml(row.path||'')}" onclick="registerDiscoveredResourceModel(this)">登记</button></div>`).join('');
@@ -237,6 +260,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       <div class="mother-model-summary"><strong>${rows.length} <small>个已登记模型</small></strong><span>隔离检验不会在 Web 进程执行不可信 PyTorch 反序列化；不同哈希不会覆盖同名权重。</span></div>
       ${verifierNotice}<div class="mother-model-list">${items||'<div class="empty">尚无已登记的母模型。点击右上角上传已有 YOLO .pt；上传后先安全校验，再在算法首次训练选择。</div>'}</div>
       <div class="mother-model-discovery"><b>管理端已发现</b><span>仅展示上次目录扫描缓存中的 .pt，手动登记后进入上述资产列表；检测不会自动上传。</span></div>
+      <button class="btn mini" onclick="openResourceMotherScan()">本机母模型扫描</button>
       <div class="mother-model-node-files">${controllerDiscovery||'<div class="empty">当前页暂无发现的 .pt。可在训练资源的本机模型区域扫描指定目录。</div>'}</div>
       <div class="mother-model-discovery"><b>节点模型发现</b><span>管理端可在“训练环境”使用已有目录检测。远程 Agent 仅后台扫描它被授权的模型目录，发现不代表安装或可训练。</span></div>
       <div class="mother-model-node-list">${remoteNodes||'<div class="empty">还没有已登记的远程 Agent 节点。请先在“算力与节点”配置服务器。</div>'}</div></section>`;
@@ -430,8 +454,9 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       if (result?.ok !== true || result?.model_status !== 'FOUND') throw new Error('服务器未确认母模型预置成功');
       runtime.cacheLoadedAt = 0;
       await refreshCache(true, {force:true});
+      invalidateTrainingOptions();
       await refreshApplication();
-      notify(result.validation_status==='VERIFIED'?`母模型 ${result.name} 已匹配官方可信 SHA256，校验通过；首次训练可直接选择`:`母模型 ${result.name} 已入库；请点击“安全校验”，通过后才能用于首次训练`);
+      if(result.pending_public)notify(`母模型 ${result.name} 已保存为待核验资产：${result.public_mother_detail||'历史版本摘要不足'}。请点击“补齐历史摘要并重新核对”，确认公共资格后才能训练`);else notify(result.validation_status==='VERIFIED'?`母模型 ${result.name} 已匹配官方可信 SHA256，校验通过；首次训练可直接选择`:`母模型 ${result.name} 已入库；请点击“安全校验”，通过后才能用于首次训练`);
       return result;
     } catch (error) {
       notify(error?.message || '上传母模型失败');
@@ -454,11 +479,32 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       let count=0;
       const poll=async()=>{
         if(getPage()!=='训练资源'||++count>40)return;
-        try{const response=await request('/api/v63/base-models/assets');runtime.assetModels=response?.items||[];runtime.verificationEnvironment=response?.verification_environment||{};renderCachePanel();const row=runtime.assetModels.find(item=>item.asset_id===key);if(row&&status(row.validation_status)!=='CHECKING'){if(status(row.validation_status)==='VERIFIED')await refreshApplication();return notify(status(row.validation_status)==='VERIFIED'?'母模型校验通过，首次训练时可选':`校验未通过：${motherModelVerifyReason(row.validation_error||row.validation_status)}`)}}catch(_){return}
+        try{const response=await request('/api/v63/base-models/assets');runtime.assetModels=response?.items||[];runtime.verificationEnvironment=response?.verification_environment||{};renderCachePanel();const row=runtime.assetModels.find(item=>item.asset_id===key);if(row&&status(row.validation_status)!=='CHECKING'){if(status(row.validation_status)==='VERIFIED'){invalidateTrainingOptions();await refreshApplication()}return notify(status(row.validation_status)==='VERIFIED'?'母模型校验通过，首次训练时可选':`校验未通过：${motherModelVerifyReason(row.validation_error||row.validation_status)}`)}}catch(_){return}
         registry.startTimeout(`mother-model-${key}`,['训练资源'],poll,1100);
       };
       registry.startTimeout(`mother-model-${key}`,['训练资源'],poll,1100);
     }catch(error){notify(error.message||'母模型校验提交失败')}
+  };
+
+  window.recheckResourceMotherPublic = async button => {
+    const assetId=String(button?.dataset?.assetId||'');
+    if(!/^pt_[0-9a-f]{24}$/.test(assetId))return notify('母模型资产身份无效');
+    button.disabled=true;
+    try{
+      notify('正在按已有 ModelArtifact / 真实文件补齐历史摘要并重新核对公共资格');
+      const result=await request(`/api/v63/base-models/assets/${encodeURIComponent(assetId)}/public-eligibility?backfill=true`,{method:'POST'});
+      runtime.cacheLoadedAt=0;
+      await refreshCache(false,{force:true});
+      invalidateTrainingOptions();
+      if(result?.public_mother_eligible===true){
+        await refreshApplication();
+        notify('公共资格已恢复；请继续完成安全校验后再用于训练');
+      }else{
+        const failed=(result?.backfill_failures||[]).length;
+        notify(`公共资格仍未确认：${result?.detail||'历史版本摘要不足'}${failed?`；${failed} 个版本无法从已有产物补齐`:''}`);
+      }
+    }catch(error){notify(error.message||'公共资格重新核对失败')}
+    finally{button.disabled=false}
   };
 
   window.installResourceMotherModel = async button => {
@@ -530,6 +576,180 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     return runtime.scanModels({scope: 'directory', roots: [root]});
   };
   window.scanAllModels = () => runtime.scanModels({scope: 'full'});
+  const motherSelection = {ids:new Set(), filtered:false, query:'', validationStatus:'', pending:false, page:1, admission:'', fingerprint:''};
+  function resetMotherSelection() {
+    motherSelection.ids.clear();
+    motherSelection.filtered = false;
+  }
+  function renderMotherSelection(modal) {
+    const summary = modal.querySelector('[data-mother-selection]');
+    if (!summary) return;
+    const {ids, filtered} = motherSelection;
+    summary.textContent = filtered ? `筛选结果，排除 ${ids.size} 项` : `已选择 ${ids.size} 项`;
+    modal.querySelectorAll('[data-mother-candidate]').forEach(input => {
+      input.checked = filtered !== ids.has(input.dataset.motherCandidate);
+    });
+    const approved = motherSelection.pending || modal.querySelector('[data-mother-confirm]')?.checked;
+    modal.querySelectorAll('[data-mother-register]').forEach(button => { button.disabled = !approved || !(filtered || ids.size); });
+  }
+  window.openResourceMotherScan = () => {
+    showModal('本机母模型扫描', `<div id="resourceMotherScan"><div class="row"><input aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录"><button class="btn primary" onclick="createResourceMotherScan(this)">扫描授权目录</button><button class="btn" onclick="switchResourceMotherCandidates(false)">扫描候选</button><button class="btn" onclick="switchResourceMotherCandidates(true)">已登记待校验</button><button class="btn" onclick="readResourceMotherScan(1)">刷新扫描结果</button></div><div data-scan-result role="status"></div><div data-mother-operation></div></div>`, true);
+    if (sessionStorage.getItem(MOTHER_SCAN_TASK_KEY)) void window.readResourceMotherScan(1);
+    if (sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) void window.readResourceMotherRegistration();
+  };
+  window.createResourceMotherScan = async button => {
+    const modal = button.closest('#resourceMotherScan');
+    const output = modal?.querySelector('[data-scan-result]');
+    if (!output || button.disabled) return;
+    const root = modal.querySelector('input')?.value.trim() || '';
+    button.disabled = true;
+    try {
+      const scan = await request('/api/v63/base-models/discovered/scan', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({roots: root ? [root] : []}),
+      });
+      if (!scan.task_id) throw new Error('服务端未返回扫描任务编号');
+      sessionStorage.setItem(MOTHER_SCAN_TASK_KEY, scan.task_id);
+      resetMotherSelection();
+      motherSelection.query = '';
+      motherSelection.pending = false;
+      if (output.isConnected) await window.readResourceMotherScan(1);
+    } catch (error) {
+      output.textContent = error.message || '扫描受理结果未知';
+    } finally {
+      button.disabled = false;
+    }
+  };
+  window.readResourceMotherScan = async page => {
+    page = Number(page) || 1;
+    const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
+    const pending = motherSelection.pending;
+    const output = document.querySelector('#resourceMotherScan [data-scan-result]');
+    if (!output) return;
+    if (!id && !pending) { output.textContent = '尚未提交本机母模型扫描'; return; }
+    const readId = String(Number(output.dataset.readId || 0) + 1);
+    output.dataset.readId = readId;
+    const isCurrent = () => output.isConnected && output.dataset.readId === readId
+      && id === sessionStorage.getItem(MOTHER_SCAN_TASK_KEY) && pending === motherSelection.pending;
+    const key = encodeURIComponent(id || '');
+    try {
+      const task = pending ? null : await request(`/api/resource-discovery/tasks/${key}`);
+      if (!isCurrent()) return;
+      const state = task ? canonicalTaskStatus(task) : '';
+      const labels = {QUEUED:'等待中心 Worker',RUNNING:'中心 Worker 扫描中',SUCCEEDED:'扫描完成',PARTIAL_SUCCESS:'扫描部分完成',FAILED:'扫描失败',CANCELLED:'扫描已取消',CANCEL_REQUESTED:'正在取消'};
+      const label = labels[state] || state || '状态未知';
+      if (task) output.textContent = `中心 Worker · ${label}`;
+      if (!pending && !task?.result) return;
+      const endpoint = pending ? '/api/v63/base-models/pending-assets' : `/api/v63/base-models/discovered/scans/${key}/items`;
+      const query = new URLSearchParams({page:String(page),q:motherSelection.query});
+      if (pending) query.set('status',motherSelection.validationStatus);
+      const candidates = await request(`${endpoint}?${query}`);
+      if (!isCurrent()) return;
+      motherSelection.page = page;
+      const diagnostics = (task?.result?.diagnostics || []).map(row => `<li>${escapeHtml(row.message)}${row.path ? ` · ${escapeHtml(row.path)}` : ''}</li>`).join('');
+      const models = candidates.items.map(row => {
+        const key = row.asset_id || row.candidate_id;
+        const evidence = pending ? ` · ${escapeHtml(row.source)} · ${escapeHtml(row.sha256?.slice(0,12))} · ${escapeHtml(row.validation_status)}${row.validation_error?` · ${escapeHtml(row.validation_error)}`:''}` : '';
+        return `<li><label>${key ? `<input type="checkbox" data-mother-candidate="${escapeHtml(key)}" onchange="changeResourceMotherSelection(this)"> ` : ''}${escapeHtml(row.name)} · ${bytes(row.size_bytes)}${evidence}</label></li>`;
+      }).join('');
+      const statuses = [['','全部待处理状态'],['UNVERIFIED','待校验'],['FAILED','校验失败'],['INVALID','权重无效'],['INTERRUPTED','校验中断']];
+      const statusFilter = pending ? `<select data-mother-validation aria-label="校验状态">${statuses.map(([value,text])=>`<option value="${value}" ${value===motherSelection.validationStatus?'selected':''}>${text}</option>`).join('')}</select>` : '';
+      const actions = pending
+        ? '<button class="btn primary" data-mother-register disabled onclick="registerResourceMotherCandidates(this,\'verify\')">安全校验所选模型</button>'
+        : '<label><input type="checkbox" data-mother-confirm onchange="changeResourceMotherSelection(this)"> 确认所选权重属于通用母模型</label><button class="btn primary" data-mother-register disabled onclick="registerResourceMotherCandidates(this,\'register\')">登记所选模型</button><button class="btn" data-mother-register disabled onclick="registerResourceMotherCandidates(this,\'register_and_verify\')">登记并安全校验</button>';
+      output.innerHTML = `${task?`<p>中心 Worker · ${escapeHtml(label)}${task.result.skipped_entries > 0 ? ` · 跳过 ${escapeHtml(task.result.skipped_entries)} 项` : ''}</p>`:''}${diagnostics ? `<ul>${diagnostics}</ul>` : ''}
+        <h3>待处理模型</h3><div class="row"><input data-mother-query maxlength="160" aria-label="查找待处理模型" value="${escapeHtml(motherSelection.query)}" placeholder="文件名">${statusFilter}<button class="btn" onclick="filterResourceMotherCandidates(this)">查询</button></div>
+        <p>当前有 ${escapeHtml(candidates.total)} 个${pending?'已登记待校验模型。':'未登记候选。候选归属和安全资格待确认。'}</p>${models ? `<ul>${models}</ul>` : ''}${page > 1 ? `<button class="btn" onclick="readResourceMotherScan(${page-1})">上一页</button>` : ''}${candidates.has_next ? `<button class="btn" onclick="readResourceMotherScan(${page+1})">下一页</button>` : ''}
+        ${candidates.total ? `<div class="row"><button class="btn" onclick="selectResourceMotherCandidates(this,1)">选择本页</button><button class="btn" onclick="selectResourceMotherCandidates(this,2)">选择筛选结果</button><button class="btn" onclick="selectResourceMotherCandidates(this,0)">清除选择</button><span data-mother-selection></span></div><div class="row">${actions}</div>` : ''}`;
+      renderMotherSelection(output);
+    } catch (error) {
+      if (isCurrent()) output.textContent = error.message || '读取扫描结果失败';
+    }
+  };
+  window.switchResourceMotherCandidates = pending => {
+    motherSelection.pending = pending;
+    motherSelection.query = '';
+    motherSelection.validationStatus = '';
+    resetMotherSelection();
+    void window.readResourceMotherScan(1);
+  };
+  window.filterResourceMotherCandidates = button => {
+    const modal = button.closest('#resourceMotherScan');
+    motherSelection.query = modal.querySelector('[data-mother-query]').value.trim();
+    motherSelection.validationStatus = modal.querySelector('[data-mother-validation]')?.value || '';
+    resetMotherSelection();
+    void window.readResourceMotherScan(1);
+  };
+  window.changeResourceMotherSelection = input => {
+    const key = input.dataset.motherCandidate;
+    if (key) {
+      if (motherSelection.filtered !== input.checked) motherSelection.ids.add(key);
+      else motherSelection.ids.delete(key);
+    }
+    renderMotherSelection(input.closest('#resourceMotherScan'));
+  };
+  window.selectResourceMotherCandidates = (button, mode) => {
+    const modal = button.closest('#resourceMotherScan');
+    if (mode === 1) {
+      modal.querySelectorAll('[data-mother-candidate]').forEach(input => {
+        if (motherSelection.filtered) motherSelection.ids.delete(input.dataset.motherCandidate);
+        else motherSelection.ids.add(input.dataset.motherCandidate);
+      });
+    } else {
+      resetMotherSelection();
+      motherSelection.filtered = mode === 2;
+    }
+    const confirmation = modal.querySelector('[data-mother-confirm]');
+    if (confirmation) confirmation.checked = false;
+    renderMotherSelection(modal);
+  };
+  window.registerResourceMotherCandidates = async (button, action) => {
+    const modal = button.closest('#resourceMotherScan');
+    const output = modal.querySelector('[data-mother-operation]');
+    const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
+    const verify = action === 'verify';
+    if (button.disabled || (!verify && (!id || !modal.querySelector('[data-mother-confirm]')?.checked))) return;
+    const keys = [...motherSelection.ids].sort();
+    const selected = motherSelection.filtered ? [] : keys;
+    const payload = {selection:motherSelection.filtered?'filtered':'explicit',excluded_ids:motherSelection.filtered?keys:[],query:motherSelection.query,
+      ...(verify?{asset_ids:selected,status:motherSelection.validationStatus}:{ownership:'mother_model',candidate_ids:selected,action})};
+    const endpoint = verify ? '/api/v63/base-models/pending-assets/verify' : `/api/v63/base-models/discovered/scans/${encodeURIComponent(id)}/register`;
+    const fingerprint = JSON.stringify([endpoint,payload]);
+    if (motherSelection.fingerprint !== fingerprint) {
+      motherSelection.fingerprint = fingerprint;
+      motherSelection.admission = Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8,'0')).join('');
+    }
+    button.disabled = true;
+    try {
+      const task = await request(endpoint, {
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,idempotency_key:motherSelection.admission}),
+      });
+      if (!task.task_id) throw new Error('服务端未返回登记任务编号');
+      sessionStorage.setItem(MOTHER_REGISTRATION_TASK_KEY,task.task_id);
+      resetMotherSelection();
+      if (output.isConnected) await window.readResourceMotherRegistration();
+    } catch (error) {
+      output.textContent = error.message || '登记受理结果未知';
+    } finally {
+      renderMotherSelection(modal);
+    }
+  };
+  window.readResourceMotherRegistration = async (reloadCandidates=false) => {
+    const id = sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY);
+    const output = document.querySelector('#resourceMotherScan [data-mother-operation]');
+    if (!id || !output) return;
+    try {
+      const task = await request(`/api/resource-discovery/tasks/${encodeURIComponent(id)}`);
+      if (!output.isConnected || id !== sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) return;
+      const result = task.result || task.operation;
+      if (task.result) motherSelection.fingerprint = '';
+      const label = task.operation_type === 'mother_model_verification' ? '校验' : '登记';
+      const details = (result?.items || []).map(row => `<li>${escapeHtml(row.name)} · ${escapeHtml(row.reason || (row.status==='SUCCEEDED'?'已登记':row.status))}</li>`).join('');
+      output.innerHTML = `<button class="btn" onclick="readResourceMotherRegistration(true)">刷新${label}结果</button>${result ? `<p>${label}成功 ${escapeHtml(result.succeeded)}，失败 ${escapeHtml(result.failed)}，跳过 ${escapeHtml(result.skipped)}，待处理 ${escapeHtml(result.pending)}</p>` : ''}${details ? `<ul>${details}</ul>` : ''}`;
+      if (reloadCandidates) await window.readResourceMotherScan(motherSelection.page);
+    } catch (error) {
+      if (output.isConnected && id === sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) output.textContent = error.message;
+    }
+  };
   window.refreshResourceDiscoveryCache = () => refreshCache(true, {force: true});
   window.selectResourceEnvironment = async index => {
     const candidate = runtime.environments[Number(index)];

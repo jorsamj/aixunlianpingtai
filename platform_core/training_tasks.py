@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -27,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFile, ImageOps, ImageStat, UnidentifiedIm
 
 from .annotations import atomic_write_json
 from .errors import PlatformError
-from .annotation_repository import AnnotationRepository
+from .annotation_repository import AnnotationRepository, open_annotation_repository
 from .algorithms import (
     attach_version,
     attach_version_if_current,
@@ -35,7 +36,7 @@ from .algorithms import (
     list_algorithms,
     resolve_current_version_id,
 )
-from .material_repository import MaterialRepository
+from .material_repository import MaterialRepository, open_material_repository
 from .secrets import KeyringSecretStore, SecretCredentialStore
 from .snapshots import (
     build_snapshot,
@@ -43,6 +44,7 @@ from .snapshots import (
     ensure_dataset_revision,
     is_training_ground_truth,
     persist_dataset_revision,
+    persist_snapshot,
 )
 from .storage import StorageManager
 from .task_runtime import ProcessController, TaskKind, TaskStatus, launch_process
@@ -62,6 +64,10 @@ TRAINING_PROJECTION_POLICY = "redact_excluded_objects_v2_preserve_selected"
 TRAINING_PROJECTION_POLICY_V3 = "reviewed_negative_original_v3_preserve_selected"
 _TRAINING_BUNDLE_COPY_PREFIX = ".training-bundle-copy."
 TRAINING_COMPLETION_GRACE_SECONDS = 5.0
+TRAINING_CANCEL_VERIFICATION_GRACE_ENV = "TRAINING_CANCEL_VERIFICATION_GRACE_SECONDS"
+DEFAULT_TRAINING_CANCEL_VERIFICATION_GRACE_SECONDS = 60.0
+CANCEL_STAGE_VERIFYING = "cancelling"
+CANCEL_STAGE_UNVERIFIED = "cancelling_unverified"
 TRAINING_PROJECTION_POLICY_V4 = "target_confirmation_original_v4"
 
 TRAINING_INPUT_POLICY = "ultralytics_jpeg_repair_v1"
@@ -75,6 +81,20 @@ _SUCCESSFUL_TRAINING_OUTCOMES = {
     # verified checkpoint, but the result recommends another iteration.
     "needs_optimization",
 }
+
+
+class TrainingAdmissionError(ValueError):
+    """A training admission refusal with a stable machine-readable code.
+
+    The original Chinese message stays the exception text so existing callers
+    and assertions keep working; ``code`` is consumed by remote preparation
+    evidence and the synchronous create API. Only the two first/negative-only
+    admission rules raise this type.
+    """
+
+    def __init__(self, code: str, message: str):
+        self.code = str(code)
+        super().__init__(str(message))
 
 
 def _request_external_publish_after_training(**kwargs) -> bool:
@@ -644,7 +664,8 @@ def materialize_portable_dataset(
         key=lambda item: (int(item.get("class_id", 10**9)), str(item.get("code"))),
     )
     class_ids = {str(item["code"]): int(item.get("class_id", index)) for index, item in enumerate(schema)}
-    names = {class_id: code for code, class_id in class_ids.items()}
+    names = {int(item.get("class_id", index)): str(item.get("output_name") or item["code"])
+             for index, item in enumerate(schema)}
     snapshot_records = {str(row.get("image_id")): row for row in snapshot.get("images") or []}
     planned: list[dict[str, Any]] = []
     for role in ("train", "validation", "test"):
@@ -843,7 +864,7 @@ def _verify_portable_training_yaml(path: Path, manifest: Mapping[str, Any], snap
     if not isinstance(data, Mapping):
         raise ValueError("portable training YAML must be a mapping")
     schema = snapshot.get("label_schema") or []
-    names = {int(row["class_id"]): str(row["code"]) for row in schema}
+    names = {int(row["class_id"]): str(row.get("output_name") or row["code"]) for row in schema}
     if not names or len(names) != len(schema) or data.get("names") != names:
         raise ValueError("portable training YAML names differ from frozen snapshot")
     if any(data.get(key) != value for key, value in (
@@ -1019,6 +1040,66 @@ def _json(path: Path, default: Any) -> Any:
         return default
 
 
+def training_cancel_verification_grace_seconds() -> float:
+    """How long cancellation may wait for verified process cleanup before
+    surfacing an explicit unverified state (GPU stays reserved either way)."""
+    raw = str(os.environ.get(TRAINING_CANCEL_VERIFICATION_GRACE_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_TRAINING_CANCEL_VERIFICATION_GRACE_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_TRAINING_CANCEL_VERIFICATION_GRACE_SECONDS
+    return value if value > 0 else DEFAULT_TRAINING_CANCEL_VERIFICATION_GRACE_SECONDS
+
+
+def _record_cancel_wait_diagnostic(
+    context,
+    job_file: Path,
+    *,
+    stage: str,
+    attempts: int,
+    elapsed_seconds: float,
+    last_error: str,
+) -> None:
+    """Persist bounded cancellation diagnostics; never publish a terminal state.
+
+    The job is still owned by the running Worker, so this only records why the
+    cancellation cannot be certified yet. Task status, lease and GPU stay
+    untouched until a verified stop proof is available.
+
+    The Worker writes progress to the same record, so this diagnostic must use
+    the one shared lock contract (``<job.json>.lock``) and re-read inside it;
+    an unlocked read-modify-write silently dropped a just-published progress
+    tick (or was itself dropped by the Worker).
+    """
+    from filelock import FileLock
+
+    from .training_timing import JOB_RECORD_LOCK_SUFFIX, _read_job_record
+
+    with FileLock(str(job_file) + JOB_RECORD_LOCK_SUFFIX, timeout=10, thread_local=False):
+        job = _read_job_record(Path(job_file))
+        if (
+            not isinstance(job, dict)
+            or str(job.get("task_id") or job.get("id") or "") != str(context.task.task_id)
+        ):
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        job.update(
+            cancel_requested_at=str(job.get("cancel_requested_at") or now_iso),
+            cancel_stop_state=(
+                "unverified" if stage == CANCEL_STAGE_UNVERIFIED else "waiting_verified_stop"
+            ),
+            cancel_stop_attempts=int(attempts),
+            cancel_wait_seconds=round(max(0.0, float(elapsed_seconds)), 3),
+            cancel_stop_last_error=str(last_error or "")[:500],
+            cancel_diagnostic_at=now_iso,
+            cancel_stage=str(stage),
+        )
+        atomic_write_json(job_file, job)
+
+
+
 def _indexed_content_identity_ready(images: Sequence[Mapping[str, Any]]) -> bool:
     """Return true only when the durable material index can reproduce the Snapshot ID without source reads."""
     if not images:
@@ -1042,12 +1123,19 @@ def revalidate_queued_training_selection(materials: MaterialRepository, split: S
     Called under the existing lifecycle fence, before formal GT/split admission.
     It is not allowed to rewrite an already-bound input freeze.
     """
-    requested = tuple(dict.fromkeys((*split.train_image_ids, *split.test_image_ids)))
+    requested = tuple(dict.fromkeys(split.image_ids))
     found = set()
     for offset in range(0, len(requested), 500):
         found.update(str(row['id']) for row in materials.get_many(requested[offset:offset + 500]))
     train = tuple(key for key in split.train_image_ids if key in found)
     test = tuple(key for key in split.test_image_ids if key in found)
+    if split.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+        if set(requested) != found:
+            raise ValueError('TRAINING_FIXED_SELECTION_CHANGED: 固定 Train/Val/Test 素材已缺失，不能补选')
+        return split, {'removed_image_ids': [], 'requested_train_count': len(train),
+                       'requested_validation_count': len(split.validation_image_ids), 'requested_test_count': len(test),
+                       'remaining_train_count': len(train), 'remaining_validation_count': len(split.validation_image_ids),
+                       'remaining_test_count': len(test)}
     if len(train) < 2:
         raise ValueError('TRAINING_SELECTION_INSUFFICIENT: 原请求范围内有效训练素材不足2张，请重新选择素材')
     if split.mode is SplitMode.INDEPENDENT_TEST_SET and not test:
@@ -1078,7 +1166,7 @@ def _selected_project_images(
         raise ValueError(f"所选素材不存在: {', '.join(missing[:5])}")
     by_id = {str(row.get("id")): row for row in rows}
     result = []
-    annotations = AnnotationRepository(project)
+    annotations = open_annotation_repository(project)
     annotation_by_id: dict[str, dict[str, Any]] = {}
     for offset in range(0, len(wanted), 500):
         annotation_by_id.update(annotations.get_many(wanted[offset:offset + 500]))
@@ -1161,11 +1249,12 @@ def resolve_training_selection(
     converted into an empty YOLO label. Independent test material remains
     Ground-Truth-only because evaluation without labels is meaningless.
     """
-    materials = MaterialRepository(project)
-    annotations = AnnotationRepository(project)
+    materials = open_material_repository(project)
+    annotations = open_annotation_repository(project)
     material_revision = materials.current_revision()
     annotation_revision = annotations.current_revision()
-    image_ids = (*split_request.train_image_ids, *split_request.test_image_ids)
+    fixed = split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST
+    image_ids = split_request.image_ids
     images = _selected_project_images(materials, project, image_ids)
     by_id = {str(row.get("id") or ""): row for row in images}
 
@@ -1187,6 +1276,8 @@ def resolve_training_selection(
         else:
             invalid_train.append(str(image_id))
 
+    if fixed and pending_annotation:
+        invalid_train.extend(pending_annotation)
     if invalid_train:
         raise ValueError(
             "训练候选包含尚未清洗完成或标注状态不一致的素材: "
@@ -1194,8 +1285,11 @@ def resolve_training_selection(
         )
 
     invalid_test: list[str] = []
-    for image_id in split_request.test_image_ids:
+    for image_id in (*split_request.validation_image_ids, *split_request.test_image_ids):
         row = by_id[str(image_id)]
+        if fixed and label_contract and training_material_role(row, {**label_contract, 'task_negative_confirmations': []})['role'] not in {'positive', 'confirmed_negative'}:
+            invalid_test.append(str(image_id))
+            continue
         if not is_training_ground_truth(
             row.get("annotation_state"),
             list(row.get("boxes") or []),
@@ -1203,7 +1297,8 @@ def resolve_training_selection(
             invalid_test.append(str(image_id))
     if invalid_test:
         raise ValueError(
-            "独立试验素材必须具备正式 Ground Truth，以下素材仍待标注: "
+            ("固定 Val/Test 素材必须具备当前目标的正式 Ground Truth: " if fixed else
+             "独立试验素材必须具备正式 Ground Truth，以下素材仍待标注: ")
             + ", ".join(invalid_test[:5])
         )
 
@@ -1213,14 +1308,23 @@ def resolve_training_selection(
             "请先完成至少一部分人工标注或 AI 标注审核确认"
         )
 
+    effective_train_set = set(effective_train)
     effective_split = SplitRequest(
         mode=split_request.mode,
         train_image_ids=tuple(effective_train),
         test_image_ids=tuple(split_request.test_image_ids),
         experiment_percent=split_request.experiment_percent,
         validation_percent=split_request.validation_percent,
+        validation_image_ids=split_request.validation_image_ids,
+        # Train-only pool negatives keep their identity through the effective
+        # selection: losing it here would let the freeze/dataset materialize them
+        # as ordinary rows and would break the frozen submit/execute contract.
+        train_only_image_ids=tuple(
+            image_id for image_id in split_request.train_only_image_ids
+            if image_id in effective_train_set
+        ),
     )
-    effective_ids = set((*effective_split.train_image_ids, *effective_split.test_image_ids))
+    effective_ids = set(effective_split.image_ids)
     effective_images = tuple(
         row for row in images if str(row.get("id") or "") in effective_ids
     )
@@ -1307,6 +1411,50 @@ def _training_input_freeze_digest(value: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def read_training_input_freeze(
+    artifacts,
+    task_id: str,
+    payload: Mapping[str, Any] | None,
+    *,
+    default: Any = None,
+) -> Any:
+    """Read one Task's frozen training input contract.
+
+    New durable tasks bind a content-addressed ``input_freeze_ref`` in the Task
+    payload and never write the mutable legacy path.  Historical tasks refer to
+    the same document as ``input-freeze.json``.  A declared reference is
+    authoritative: only its absence falls back to the legacy file so an
+    already-frozen or executed task never switches evidence sources.  A corrupt
+    declared reference is therefore raised to the caller, never hidden behind a
+    different document.
+    """
+    document_payload = payload if isinstance(payload, Mapping) else {}
+    ref = str(document_payload.get("input_freeze_ref") or "").strip()
+    if ref:
+        return artifacts.read_json(task_id, ref, default=default)
+    return artifacts.read_json(task_id, "input-freeze.json", default=default)
+
+
+_REQUESTED_TRAIN_PARAM_FIELDS = (
+    "epochs", "imgsz", "batch", "workers", "cache", "precision", "device",
+)
+
+
+def requested_train_parameters(payload: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Persist the verifiable requested subset beside the execution result.
+
+    This is the same comparable subset exposed by report_display(); it lets a
+    later reader compare requested versus actual runtime parameters without
+    trusting a mutable job file.
+    """
+    document = payload if isinstance(payload, Mapping) else {}
+    return {
+        key: document[key]
+        for key in _REQUESTED_TRAIN_PARAM_FIELDS
+        if key in document and document[key] is not None
+    }
+
+
 def _frozen_training_row(row: Mapping[str, Any]) -> dict[str, Any]:
     frozen = {
         key: row.get(key)
@@ -1374,9 +1522,15 @@ def _training_split_quality(
         and role_box_counts["train"] <= 0
     )
     if negative_only_iteration and _requested_new_training_labels(label_contract):
-        raise ValueError("纯负样本继续训练只能使用已有模型继承的标签，不允许在没有正样本时新增目标类别")
+        raise TrainingAdmissionError(
+            "TRAINING_NEGATIVE_ONLY_NEW_LABEL_FORBIDDEN",
+            "纯负样本继续训练只能使用已有模型继承的标签，不允许在没有正样本时新增目标类别",
+        )
     if role_box_counts["train"] <= 0 and not negative_only_iteration:
-        raise ValueError("训练集没有任何正样本标注框；confirmed_empty 可作为负样本，但不能单独训练检测模型")
+        raise TrainingAdmissionError(
+            "TRAINING_FIRST_TRAINING_REQUIRES_POSITIVE",
+            "训练集没有任何正样本标注框；confirmed_empty 可作为负样本，但不能单独训练检测模型",
+        )
     acknowledged_scope = bool((label_contract or {}).get("task_negative_confirmations"))
     if role_box_counts["validation"] <= 0 and not (negative_only_iteration or acknowledged_scope):
         raise ValueError("验证集没有任何正样本标注框，无法得到有意义的检测指标；请增加正样本或调整划分")
@@ -1789,6 +1943,71 @@ def _training_source_projection_admission(
     }
 
 
+def _assert_negative_algorithm_attribution(
+    project: Path,
+    label_contract: Mapping[str, Any] | None,
+    rows: Sequence[Mapping[str, Any]],
+) -> None:
+    """Explicit formal negatives must prove membership of the target algorithm.
+
+    A training request that declares ``algorithm_asset_id`` may only submit
+    ``confirmed_empty`` formal Ground Truth when that material is proven to
+    belong to the same algorithm. Exactly two existing read-only proofs are
+    accepted, never a new table or a second Ground-Truth owner:
+
+    * algorithm-tier ``NegativePool`` membership
+      (``negative_pool_algorithm_members`` via the pool's read-only method), or
+    * a current task negative receipt bound to this algorithm and effective
+      label context (``task_negative_confirmations`` via
+      ``AnnotationRepository.task_negative_receipts``).
+
+    Historical/ordinary requests without a declared algorithm keep the previous
+    behaviour. A request that proves neither path fails closed instead of
+    silently borrowing another algorithm's negative material.
+    """
+    algorithm_id = str((label_contract or {}).get("algorithm_id") or "").strip()
+    if not algorithm_id:
+        return
+    negatives = [
+        row for row in rows
+        if str(row.get("annotation_state") or "").strip() == "confirmed_empty"
+        and not list(row.get("boxes") or [])
+    ]
+    if not negatives:
+        return
+    from .negative_pool import NegativePool, open_negative_pool
+    from .training_label_tasks import task_negative_context, task_negative_identity
+
+    contract = dict(label_contract or {})
+    negative_ids = [str(row.get("id") or "") for row in negatives]
+    receipts = open_annotation_repository(project).task_negative_receipts(
+        task_negative_context(contract), negative_ids,
+    )
+    receipt_ids = {str(item.get("receipt_id") or "") for item in receipts}
+    unexplained = [
+        row for row in negatives
+        if task_negative_identity(row, contract)["receipt_id"] not in receipt_ids
+    ]
+    if not unexplained:
+        return
+    algorithm_members = set(
+        open_negative_pool(open_material_repository(project)).candidate_ids(
+            algorithm_id=algorithm_id,
+        )
+    )
+    unattributed = [
+        str(row.get("id") or "") for row in unexplained
+        if str(row.get("id") or "") not in algorithm_members
+    ]
+    if unattributed:
+        raise TrainingAdmissionError(
+            "TRAINING_NEGATIVE_ALGORITHM_ATTRIBUTION_MISSING",
+            "以下显式提交的正式负样本无法证明属于目标算法: "
+            + ", ".join(unattributed[:5])
+            + "；请先在目标算法负样本池确认归属，或通过该算法上下文的负样本审核生成任务级回执后再训练",
+        )
+
+
 def freeze_training_inputs(
     project: Path,
     split_request: SplitRequest,
@@ -1805,17 +2024,17 @@ def freeze_training_inputs(
 ) -> dict[str, Any]:
     """Freeze formal DB truth at submit time without reading/copying source bytes."""
     if selection_resolution is None:
-        original_images = _selected_project_images(MaterialRepository(project), project,
-            (*split_request.train_image_ids, *split_request.test_image_ids))
+        original_images = _selected_project_images(open_material_repository(project), project,
+            split_request.image_ids)
         assert_training_duplicate_safety(original_images,
-            split_request.train_image_ids, split_request.test_image_ids)
+            (*split_request.train_image_ids, *split_request.validation_image_ids), split_request.test_image_ids)
     resolution = selection_resolution or resolve_training_selection(project, split_request)
     if resolution.requested_split != split_request:
         raise ValueError("training selection resolution does not match the requested split")
     if ((resolution.material_revision is not None and
-            MaterialRepository(project).current_revision() != resolution.material_revision)
+            open_material_repository(project).current_revision() != resolution.material_revision)
             or (resolution.annotation_revision is not None and
-            AnnotationRepository(project).current_revision() != resolution.annotation_revision)):
+            open_annotation_repository(project).current_revision() != resolution.annotation_revision)):
         raise ValueError("training selection changed before input freeze; repeat preflight")
     if duplicate_review:
         from .training_compatibility import validate_duplicate_review
@@ -1825,13 +2044,13 @@ def freeze_training_inputs(
     derivative_parent_ids = {str(row[key]) for row in source_images
         for key in ('source_root_id', 'derived_from_image_id') if row.get(key)}
     if derivative_parent_ids:
-        existing_parent_ids = {str(row['id']) for row in MaterialRepository(project).get_many(derivative_parent_ids)}
+        existing_parent_ids = {str(row['id']) for row in open_material_repository(project).get_many(derivative_parent_ids)}
         if derivative_parent_ids - existing_parent_ids:
             raise ValueError('TRAINING_DERIVATIVE_PARENT_UNKNOWN: derivative parent is missing from this project; independent split cannot be certified')
     # Original formal GT must be checked before task-label projection can hide
     # an out-of-scope category, empty-state, or coordinate disagreement.
     assert_training_duplicate_safety(
-        source_images, effective_split.train_image_ids, effective_split.test_image_ids,
+        source_images, (*effective_split.train_image_ids, *effective_split.validation_image_ids), effective_split.test_image_ids,
     )
     images = (
         [dict(row) for row in effective_images]
@@ -1866,11 +2085,16 @@ def freeze_training_inputs(
         project, source_images, images, label_schema, label_contract,
     )
     annotation_admission = _training_annotation_admission(images, label_schema)
+    # Explicit formal negatives must be provably owned by the declared target
+    # algorithm before any snapshot/split is frozen. This runs after the
+    # original/projection/GT audits so invalid annotations keep their own codes.
+    _assert_negative_algorithm_attribution(project, label_contract, source_images)
     manifest = build_split_manifest(
         images,
         effective_split,
         seed=int(seed),
-        required_train_labels=_required_positive_training_labels(label_contract, images),
+        required_train_labels=(_requested_new_training_labels(label_contract) if effective_split.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST
+                               else _required_positive_training_labels(label_contract, images)),
         split_strategy="multilabel_grouped_v2",
         forbidden_test_image_ids=(history_admission or {}).get('forbidden_test_image_ids', ()),
     )
@@ -1884,6 +2108,8 @@ def freeze_training_inputs(
     from .training_robustness import resolve_policy, select_train_ids
     frozen_robustness = resolve_policy(project.parent.parent, robustness_policy) if robustness_policy is not None else None
     if frozen_robustness and frozen_robustness['enabled']:
+        if effective_split.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+            raise ValueError('固定 ZIP 划分不能生成额外增强样本，请关闭本任务跨设备颜色鲁棒性')
         select_train_ids(manifest.ids['train'], frozen_robustness)
     snapshot = build_snapshot(
         images,
@@ -1896,6 +2122,8 @@ def freeze_training_inputs(
         "mode": effective_split.mode.value,
         "train_image_ids": list(effective_split.train_image_ids),
         "test_image_ids": list(effective_split.test_image_ids),
+        **({"train_only_image_ids": list(effective_split.train_only_image_ids)}
+           if effective_split.train_only_image_ids else {}),
         "experiment_percent": effective_split.experiment_percent,
         "validation_percent": effective_split.validation_percent,
         "seed": int(seed),
@@ -1931,13 +2159,20 @@ def freeze_training_inputs(
         ),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    if effective_split.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+        from .zip_fixed_training import source_proof
+        split_truth['validation_image_ids'] = list(effective_split.validation_image_ids)
+        value['zip_source_proof'] = source_proof(source_images, effective_split)
+        for source, frozen in zip(source_images, value['images']):
+            for field in ('zip_folder_source', 'import_batch_id', 'source_task_id'):
+                frozen[field] = source[field]
     value["input_freeze_id"] = _training_input_freeze_digest(value)
     # Material index writers can advance a revision during split/snapshot work.
     # Validate the same original selection again at the freeze publication point.
     if ((resolution.material_revision is not None and
-            MaterialRepository(project).current_revision() != resolution.material_revision)
+            open_material_repository(project).current_revision() != resolution.material_revision)
             or (resolution.annotation_revision is not None and
-            AnnotationRepository(project).current_revision() != resolution.annotation_revision)):
+            open_annotation_repository(project).current_revision() != resolution.annotation_revision)):
         raise ValueError("training selection changed while building input freeze; repeat preflight")
     return value
 
@@ -1960,21 +2195,38 @@ def resolve_training_input_freeze(
         "mode": split_request.mode.value,
         "train_image_ids": list(split_request.train_image_ids),
         "test_image_ids": list(split_request.test_image_ids),
+        **({"train_only_image_ids": list(split_request.train_only_image_ids)}
+           if split_request.train_only_image_ids else {}),
         "experiment_percent": split_request.experiment_percent,
         "validation_percent": split_request.validation_percent,
         "seed": int(seed),
     }
-    if dict(value.get("split") or {}) != expected_split:
-        raise ValueError("training payload no longer matches its frozen input selection")
+    if split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+        expected_split['validation_image_ids'] = list(split_request.validation_image_ids)
+        if not value.get('zip_source_proof'):
+            raise ValueError('固定 ZIP 划分缺少冻结来源证明')
+    frozen_split = dict(value.get("split") or {})
+    if frozen_split != expected_split:
+        differing = sorted(
+            key for key in set(frozen_split) | set(expected_split)
+            if frozen_split.get(key) != expected_split.get(key)
+        )
+        raise ValueError(
+            "training payload no longer matches its frozen input selection: "
+            + ", ".join(differing[:8]))
     images = [dict(row) for row in (value.get("images") or []) if isinstance(row, Mapping)]
     expected_ids = tuple(dict.fromkeys(
         str(item).strip()
-        for item in (*split_request.train_image_ids, *split_request.test_image_ids)
+        for item in split_request.image_ids
         if str(item).strip()
     ))
     actual_ids = tuple(str(row.get("id") or "") for row in images)
     if actual_ids != expected_ids:
         raise ValueError("training input freeze image identity/order mismatch")
+    if split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST:
+        from .zip_fixed_training import source_proof
+        if source_proof(images, split_request) != value['zip_source_proof']:
+            raise ValueError('固定 ZIP 划分的冻结来源证明不一致')
     if not _indexed_content_identity_ready(images):
         raise ValueError("training input freeze contains invalid content identity")
     label_schema = [
@@ -1995,9 +2247,8 @@ def resolve_training_input_freeze(
         images,
         split_request,
         seed=int(seed),
-        required_train_labels=_required_positive_training_labels(
-            frozen_contract if isinstance(frozen_contract, Mapping) else None, images
-        ),
+        required_train_labels=(_requested_new_training_labels(frozen_contract) if split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST
+                               else _required_positive_training_labels(frozen_contract if isinstance(frozen_contract, Mapping) else None, images)),
         # Pre-v2 freezes carry no marker: replay the historical split exactly.
         split_strategy=str(value.get("split_strategy") or "legacy_v1"),
         forbidden_test_image_ids=(value.get('history_admission') or {}).get('forbidden_test_image_ids', ()),
@@ -2295,7 +2546,8 @@ def _run_training_process(context, argv: Sequence[str], job_file: Path) -> dict[
     artifact_log.parent.mkdir(parents=True, exist_ok=True)
     log_path = job_file.parent / "train.log"
     root = Path(__file__).resolve().parent.parent
-    snapshot = context.artifacts.read_json(context.task.task_id, "snapshot.json", default={})
+    snapshot = context.artifacts.read_json(context.task.task_id,
+        (context.artifacts.read_json(context.task.task_id,context.task.payload_ref,default={}) or {}).get('snapshot_ref') or 'snapshot.json',default={})
     expected_snapshot_id = (
         str(snapshot.get("snapshot_id") or "").strip()
         if isinstance(snapshot, Mapping)
@@ -2317,22 +2569,70 @@ def _run_training_process(context, argv: Sequence[str], job_file: Path) -> dict[
             next_metrics = 0.0
             completion_seen_at = None
             usage_evidence_level = 0
+            cancel_wait_started = None
+            cancel_attempts = 0
+            cancel_next_retry = 0.0
+            cancel_last_error = ""
             while launched.process.poll() is None:
                 if context.cancel_requested():
-                    try:
-                        controller.terminate_tree(launched.identity)
-                    except PermissionError as error:
-                        # Do not release the task/GPU lease while the exact
-                        # process tree cannot be proven stopped. Keep managing
-                        # the cancellation and retry instead of publishing a
-                        # false CANCELLED terminal state.
-                        context.heartbeat(
-                            stage="cancelling",
-                            current_item=f"waiting for verified process cleanup: {error}",
+                    now = time.monotonic()
+                    if cancel_wait_started is None:
+                        cancel_wait_started = now
+                        _record_cancel_wait_diagnostic(
+                            context, job_file, stage=CANCEL_STAGE_VERIFYING,
+                            attempts=0, elapsed_seconds=0.0, last_error="",
                         )
-                        time.sleep(0.25)
-                        continue
-                    raise InterruptedError("training cancelled")
+                    if now >= cancel_next_retry:
+                        try:
+                            controller.terminate_tree(launched.identity)
+                        except PermissionError as error:
+                            # Do not release the task/GPU lease while the exact
+                            # process tree cannot be proven stopped. Keep managing
+                            # the cancellation and retry instead of publishing a
+                            # false CANCELLED terminal state.
+                            cancel_attempts += 1
+                            cancel_last_error = f"{type(error).__name__}: {error}"
+                            elapsed = now - cancel_wait_started
+                            stage = (
+                                CANCEL_STAGE_UNVERIFIED
+                                if elapsed > training_cancel_verification_grace_seconds()
+                                else CANCEL_STAGE_VERIFYING
+                            )
+                            # Bounded exponential backoff: never hammer the OS
+                            # with unverified terminate attempts.
+                            delay = min(5.0, 0.25 * (2 ** min(cancel_attempts - 1, 5)))
+                            cancel_next_retry = now + delay
+                            _record_cancel_wait_diagnostic(
+                                context, job_file, stage=stage,
+                                attempts=cancel_attempts,
+                                elapsed_seconds=elapsed,
+                                last_error=cancel_last_error,
+                            )
+                            context.heartbeat(
+                                stage=stage,
+                                current_item=(
+                                    f"waiting for verified process cleanup: {error}"
+                                    if stage == CANCEL_STAGE_VERIFYING
+                                    else "cancel requested; process stop is not verified, "
+                                         "task lease and GPU are kept for safety"
+                                ),
+                            )
+                            time.sleep(min(delay, 0.25))
+                            continue
+                        raise InterruptedError("training cancelled")
+                    # Waiting for the next bounded retry window; keep the lease
+                    # alive without repeating the terminate attempt.
+                    context.heartbeat(
+                        stage=(
+                            CANCEL_STAGE_UNVERIFIED
+                            if (now - cancel_wait_started)
+                            > training_cancel_verification_grace_seconds()
+                            else CANCEL_STAGE_VERIFYING
+                        ),
+                        current_item="cancel requested; waiting for the next verified stop attempt",
+                    )
+                    time.sleep(0.1)
+                    continue
                 job = _json(job_file, {})
                 if _training_completion_error(
                     job,
@@ -2469,6 +2769,45 @@ def _training_completion_metadata(job: Mapping[str, Any], payload: Mapping[str, 
     }
 
 
+def _assert_prepare_mother_model_identity(
+    data_dir: Path, *, payload: Mapping[str, Any], algorithm: Mapping[str, Any], model_path: str,
+) -> None:
+    """Re-check the registered asset and its source scope at execution time."""
+    from .mother_model_assets import list_assets, public_mother_model_identity_conflict
+
+    target = Path(str(model_path or "")).expanduser()
+    try:
+        target = target.resolve(strict=True)
+    except OSError as error:
+        raise ValueError("frozen mother model file is not readable") from error
+    asset = next((row for row in list_assets(data_dir)
+                  if row.get("path") and Path(str(row["path"])).resolve() == target), None)
+    if not isinstance(asset, Mapping):
+        raise ValueError("frozen mother model is not a registered asset")
+    if asset.get("validation_status") != "VERIFIED" or asset.get("trainable") is not True:
+        raise ValueError("frozen mother model is no longer verified")
+    source_type = str(algorithm.get("source_type") or "").strip().upper()
+    provider_type = str(algorithm.get("provider_type") or "").strip().upper()
+    external = source_type in {"EXTERNAL", "EXTERNAL_IMPORT"} or provider_type in {
+        "EXTERNAL", "CHANGLIAN", "XINCHANGLIAN",
+    }
+    scope = asset.get("algorithm_scope")
+    if scope:
+        if not external or (
+            str(scope.get("project_id") or "") != str(payload.get("project_id") or "")
+            or str(scope.get("algorithm_id") or "") != str(algorithm.get("id") or "")
+        ):
+            raise ValueError("frozen algorithm-scoped PT is not owned by this algorithm")
+        return
+    if asset.get("public_mother_eligible") is not True:
+        raise ValueError("frozen mother model has no public licence")
+    conflict = public_mother_model_identity_conflict(
+        data_dir, str(asset.get("sha256") or ""),
+    )
+    if conflict:
+        raise ValueError("frozen mother model public licence was revoked")
+
+
 def resolve_frozen_training_base(
     payload: Mapping[str, Any],
 ) -> dict[str, Any] | None:
@@ -2548,12 +2887,57 @@ def resolve_frozen_training_base(
     }
 
 
+
+
+def unique_algorithm_version_name(
+    existing_names: Iterable[Any], base: str, *, task_id: str = "",
+) -> str:
+    """A business version name that is unique inside one algorithm.
+
+    The archive name is a UTC timestamp, which is unique in practice but not by
+    construction: two trainings of one algorithm can finish inside the same second.
+    Repeating a name would make the external publish mapping ambiguous, so a
+    deterministic suffix is added instead of silently reusing the name.
+    """
+    taken = {str(name or "").strip() for name in existing_names if str(name or "").strip()}
+    candidate = str(base or "").strip()
+    if candidate not in taken:
+        return candidate
+    suffix = str(task_id or "")[:6] or "r"
+    for attempt in range(1, 1000):
+        attempt_suffix = suffix if attempt == 1 else f"{suffix}{attempt}"
+        candidate = f"{base}-{attempt_suffix}"
+        if candidate not in taken:
+            return candidate
+    raise RuntimeError("cannot allocate a unique algorithm version name")
+
+
+def finalization_cas_state(
+    payload: Mapping[str, Any], job: Mapping[str, Any],
+) -> tuple[str, str | None]:
+    """The CAS expectation of one archive, with its evidence state.
+
+    ``explicit`` means the creation-time fence really recorded
+    ``reference_version_id`` (``None`` = "the algorithm had no current version at
+    creation"). ``absent`` means the payload predates the fence: there is no
+    evidence of what the algorithm looked like, so the archive must fail closed
+    instead of guessing from ``base_version_id``.
+    """
+    if "reference_version_id" in payload:
+        reference = payload.get("reference_version_id")
+        if isinstance(reference, str):
+            return "explicit", reference.strip() or None
+        return "absent", None
+    return "absent", None
+
+
 def _training_finalization_existing_version(
     algorithm: Mapping[str, Any],
     *,
     task_id: str,
     expected_base_version_id: str | None,
     framework: str,
+    cas_evidence: str = "explicit",
 ) -> Mapping[str, Any] | None:
     """Fence stale local iteration commits and make post-attach recovery idempotent."""
     task_value = str(task_id or "").strip()
@@ -2568,14 +2952,18 @@ def _training_finalization_existing_version(
     if existing is not None:
         return existing
 
-    expected = str(expected_base_version_id or "").strip()
-    current = str(
-        resolve_current_version_id(
-            algorithm,
-            framework=str(framework or "ultralytics").strip().lower(),
+    if cas_evidence != "explicit":
+        # A legacy task body may still be archived idempotently (handled above by
+        # the task-id short circuit), but a new commit must not guess a pointer.
+        raise RuntimeError(
+            "TRAINING_CAS_EVIDENCE_MISSING: task predates the reference fence; "
+            "the archive cannot prove which current version it was based on"
         )
-        or ""
-    )
+    expected = str(expected_base_version_id or "").strip()
+    from .algorithms import persisted_current_version_id
+    # The precheck mirrors the authoritative Repository CAS, so it must read the
+    # same fact: the stored pointer, never an inferred latest trainable version.
+    current = persisted_current_version_id(algorithm)
     if expected:
         if current != expected:
             raise RuntimeError(
@@ -2627,7 +3015,8 @@ class TrainingHandler:
         *,
         recovered: bool = False,
     ):
-        snapshot = context.artifacts.read_json(context.task.task_id, "snapshot.json", default={})
+        snapshot = context.artifacts.read_json(context.task.task_id,
+        (context.artifacts.read_json(context.task.task_id,context.task.payload_ref,default={}) or {}).get('snapshot_ref') or 'snapshot.json',default={})
         if not isinstance(snapshot, dict) or not str(snapshot.get("snapshot_id") or ""):
             raise RuntimeError("completed training is missing its durable dataset snapshot")
         snapshot_id = str(snapshot["snapshot_id"])
@@ -2703,14 +3092,14 @@ class TrainingHandler:
         if algorithm is None:
             raise RuntimeError("completed training algorithm no longer exists")
         framework = str(payload.get("framework") or "ultralytics").strip().lower()
-        expected_base_version_id = str(
-            job.get("base_version_id") or payload.get("base_version_id") or ""
-        ).strip()
+        # CAS identity is the creation-time reference, not the training base.
+        cas_evidence, cas_expectation = finalization_cas_state(payload, job)
         existing_task_version = _training_finalization_existing_version(
             algorithm,
             task_id=context.task.task_id,
-            expected_base_version_id=expected_base_version_id,
+            expected_base_version_id=cas_expectation,
             framework=framework,
+            cas_evidence=cas_evidence,
         )
         if existing_task_version is not None:
             existing_snapshot_id = str(existing_task_version.get("snapshot_id") or "").strip()
@@ -2725,6 +3114,11 @@ class TrainingHandler:
                 raise RuntimeError(
                     "TRAINING_VERSION_RECOVERY_MISMATCH: existing task version has another dataset revision"
                 )
+        else:
+            from .algorithm_repository import refuse_retired_version_mutation
+
+            for identity in {str(cas_expectation or ""), str(job.get("base_version_id") or "").strip()} - {""}:
+                refuse_retired_version_mutation(algorithms_path, algorithm_id, identity)
 
         source_values = list(job.get("verified_models") or [])
         if not source_values:
@@ -2817,6 +3211,7 @@ class TrainingHandler:
             "device_evidence": job.get("device_evidence"),
             "device_validation": job.get("device_evidence") or job.get("device_validation") or {},
             "actual_train_params": job.get("actual_train_params"),
+            "requested_train_params": requested_train_parameters(payload),
             "amp_preflight": job.get("amp_preflight"),
             "amp_check_method": job.get("amp_check_method"),
             "amp_check_result": job.get("amp_check_result"),
@@ -2940,7 +3335,11 @@ class TrainingHandler:
             "iteration_decision": iteration_decision,
         })
         context.artifacts.atomic_write_json(context.task.task_id, "result.json", result)
-        version_name = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        version_name = unique_algorithm_version_name(
+            [row.get("version_name") for row in algorithm.get("versions") or []],
+            datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"),
+            task_id=context.task.task_id,
+        )
         committed_version_id = (
             str(existing_task_version.get("id") or "")
             if isinstance(existing_task_version, Mapping)
@@ -2965,12 +3364,25 @@ class TrainingHandler:
                         "training_outcome": job.get("training_outcome"),
                         "completion_reason": job.get("completion_reason"),
                         "base_version_id": job.get("base_version_id"),
+                        "parent_version_id": job.get("base_version_id") or None,
                         "base_version_name": job.get("base_version_name"),
                         "base_selection_reason": job.get("base_selection_reason"),
                         "metrics": training_report.get("metrics") or {},
                         "artifact_verified": True,
                         "trainable": True,
                         "framework": "ultralytics",
+                        "model_origin": "local_training",
+                        "model_origin_evidence": {
+                            "schema_version": 1,
+                            "source": "formal_training_archive",
+                            "project_id": str(context.task.project_id),
+                            "algorithm_id": str(algorithm.get("id") or ""),
+                            "task_id": str(context.task.task_id),
+                            "snapshot_id": str(snapshot_id),
+                            "artifact_sha256": model_sha256,
+                            "artifact_size_bytes": model_size_bytes,
+                            "training_lineage_present": bool(training_lineage),
+                        },
                         "label_schema": frozen_label_schema,
                         "label_codes": frozen_label_codes,
                         "label_contract": frozen_label_contract,
@@ -2980,6 +3392,11 @@ class TrainingHandler:
                         "snapshot_id": snapshot_id,
                         "dataset_revision_id": dataset_revision_id,
                         "training_lineage": training_lineage,
+                        # Durable requested/actual comparable subset. The
+                        # lineage already records both mappings; this keeps the
+                        # version object self-describing for report readers.
+                        "requested_train_params": result["requested_train_params"],
+                        "actual_train_params": result["actual_train_params"] or {},
                         "evaluation": evaluation,
                         "metric_credibility": metric_credibility,
                         "iteration_decision": iteration_decision,
@@ -2989,9 +3406,7 @@ class TrainingHandler:
                         "created_at": finished_at,
                         "finished_at": finished_at,
                     },
-                    expected_current_version_id=(
-                        expected_base_version_id or None
-                    ),
+                    expected_current_version_id=cas_expectation,
                 )
             except PlatformError as error:
                 if error.code == "ALGORITHM_VERSION_CONFLICT":
@@ -2999,6 +3414,19 @@ class TrainingHandler:
                         "TRAINING_BASE_VERSION_STALE: " + error.detail
                     ) from error
                 raise
+
+        result["version_id"] = str(committed_version_id)
+        result["model_origin_evidence"] = {
+            "schema_version": 1, "source": "formal_training_archive",
+            "project_id": str(context.task.project_id),
+            "algorithm_id": str(algorithm.get("id") or ""),
+            "task_id": str(context.task.task_id),
+            "snapshot_id": str(snapshot_id),
+            "artifact_sha256": str(model_sha256),
+            "artifact_size_bytes": int(model_size_bytes),
+            "training_lineage_present": bool(training_lineage),
+        }
+        context.artifacts.atomic_write_json(context.task.task_id, "result.json", result)
 
         external_publish_requested = _request_external_publish_after_training(
             data_dir=self.data_dir,
@@ -3053,6 +3481,8 @@ class TrainingHandler:
         payload = context.artifacts.read_json(context.task.task_id, context.task.payload_ref, default={})
         if not isinstance(payload, dict):
             raise ValueError("training payload is invalid")
+        from .training_execution_inputs import anchor_execution
+        execution_anchor_ref = anchor_execution(context,payload)
         if str(payload.get("training_input_state") or "").upper() != "READY":
             raise ValueError("TRAINING_PREPARE_REQUIRED: training input is not ready")
         deferred_resource_resolution = payload.get("resource_resolution_deferred") is True
@@ -3092,10 +3522,10 @@ class TrainingHandler:
                 str(payload.get("resource_strategy") or "auto").strip().lower() != "auto"
                 or normalize_training_device(
                     payload.get("requested_device", payload.get("device"))
-                ) != "auto"
+                ) == "cpu"
             ):
                 raise ValueError(
-                    "RESOURCE_DEFERRED_STRATEGY_INVALID: only local AUTO device/AUTO resources may defer resolution"
+                    "RESOURCE_DEFERRED_STRATEGY_INVALID: only local GPU/AUTO resources may defer resolution"
                 )
             prepared_resources = {}
         if str(payload.get("target") or "local").lower() != "local":
@@ -3122,7 +3552,7 @@ class TrainingHandler:
         )
         device_evidence = validate_training_device(python_executable, assigned_device)
         if assigned_device.startswith("cuda:"):
-            with context.repository._connect() as database:
+            with closing(context.repository._connect()) as database:
                 reservation = database.execute(
                     "SELECT gpu_uuid FROM gpu_reservations WHERE task_id=? AND lease_token=? AND expires_at>?",
                     (context.task.task_id, context.lease.lease_token, datetime.now(timezone.utc).isoformat()),
@@ -3148,16 +3578,12 @@ class TrainingHandler:
         test_image_ids = tuple(payload.get("test_image_ids") or ())
         if payload.get("train_dataset_ids") or payload.get("test_dataset_ids"):
             raise ValueError("训练任务只接受 train_image_ids/test_image_ids，禁止数据集分组回退")
-        materials = MaterialRepository(project)
-        split_request = SplitRequest(
-            mode=SplitMode(str(payload.get("split_mode"))),
-            train_image_ids=train_image_ids,
-            test_image_ids=test_image_ids,
-            experiment_percent=payload.get("experiment_percent"),
-            validation_percent=float(payload.get("validation_percent") or 20),
-        )
+        materials = open_material_repository(project)
+        split_request = SplitRequest.from_payload(payload)
         seed = int(payload.get("seed") or 0)
         freeze_ref = str(payload.get("input_freeze_ref") or "").strip()
+        if split_request.mode is SplitMode.FIXED_ZIP_TRAIN_VAL_TEST and not freeze_ref:
+            raise ValueError('固定 ZIP 训练缺少正式输入冻结')
         if freeze_ref:
             frozen = context.artifacts.read_json(
                 context.task.task_id,
@@ -3257,6 +3683,9 @@ class TrainingHandler:
         revision = dataset_revision_document(snapshot)
         persist_dataset_revision(project / "dataset_revisions", snapshot)
         context.artifacts.atomic_write_json(context.task.task_id, "snapshot.json", snapshot)
+        # The read-only frozen Test preview resolves this immutable project-level
+        # identity; keeping only the task copy makes all post-training previews 409.
+        persist_snapshot(project / "snapshots", snapshot)
         from .training_material_usage import record_context_snapshot
         context.run_owned(lambda: record_context_snapshot(context, context.task, payload, snapshot))
         context.artifacts.atomic_write_json(
@@ -3372,6 +3801,11 @@ class TrainingHandler:
         mother = str(payload.get("model") or "").strip()
         framework = str(payload.get("framework") or "ultralytics").strip().lower()
         base = resolve_frozen_training_base(payload)
+        if base is not None and str(base.get("base_training_mode") or "") == "mother_model_init":
+            _assert_prepare_mother_model_identity(
+                self.data_dir, payload=payload, algorithm=algorithm,
+                model_path=str(base.get("base_model_path") or mother),
+            )
         if base is None:
             # Compatibility for tasks created before submit-time base freezing.
             base = choose_algorithm_iteration_base(
@@ -3384,7 +3818,7 @@ class TrainingHandler:
         model = str(base.get("base_model_path") or mother)
         assignment_node = str(assignment.get("node_id") or "").strip()
         active_at = datetime.now(timezone.utc).isoformat()
-        with context.repository._connect() as database:
+        with closing(context.repository._connect()) as database:
             if assignment_node:
                 reservations = database.execute(
                     "SELECT * FROM gpu_reservations WHERE node_id=? AND expires_at>?",
@@ -3522,6 +3956,9 @@ class TrainingHandler:
             model,
             python_executable=python_executable,
         )
+        if execution_anchor_ref:
+            argv.extend(['--execution-attempt',str(context.task.attempt),
+                '--execution-payload-ref',context.task.payload_ref,'--execution-anchor-ref',execution_anchor_ref])
         context.heartbeat(
             progress=20,
             stage="starting_trainer",

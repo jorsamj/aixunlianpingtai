@@ -240,3 +240,353 @@ def test_no_match_positive_role_skips_python_projection(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks,'training_material_role',lambda *a: (_ for _ in ()).throw(AssertionError('no target must not classify entire pool')))
     result=_role_material_page(repo,gt,{'effective_label_codes':['person']},sample_role='positive',limit=10,count_mode='deferred')
     assert result['items']==[] and result['has_next'] is False
+
+
+def test_deferred_role_deep_page_uses_forward_cursor_not_repeated_offsets(tmp_path, monkeypatch):
+    """Page 27 must keep the exact role contract without re-reading earlier offsets."""
+    import platform_core.training_material_picker_api as api
+    repo = MaterialRepository(tmp_path / 'data' / 'projects' / 'deep-role')
+    repo.upsert_many([{
+        'id': f'm{i:04d}', 'filename': f'{i:04d}.jpg',
+        'processing_status': 'processed', 'created_at': '2026-11-01T00:00:00+00:00',
+        'content_sha256': f'{i+1:064x}',
+    } for i in range(360)])
+    annotations = AnnotationRepository(repo.project_path)
+    contract = {'effective_label_codes': ['person']}
+    original_page = api._gt_material_filter_page
+    for order in ('oldest', 'newest'):
+        expected = api._role_material_page(repo, annotations, contract,
+            sample_role='pending_negative', page=27, limit=10,
+            sort_order=order, include_payload=False, count_mode='exact')
+        observed_calls = []
+        def track_gt_page(*args, **kwargs):
+            observed_calls.append((kwargs.get('page'), kwargs.get('cursor')))
+            return original_page(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(api, '_gt_material_filter_page', track_gt_page)
+            actual = api._role_material_page(repo, annotations, contract,
+                sample_role='pending_negative', page=27, limit=10,
+                sort_order=order, include_payload=True, count_mode='deferred')
+        assert [row['id'] for row in actual['items']] == [row['id'] for row in expected['items']]
+        assert len(actual['items']) == 10
+        assert actual['has_next'] is True
+        assert len(observed_calls) >= 3, observed_calls
+        assert observed_calls[0] == (1, None), observed_calls
+        assert all(page is None and cursor for page, cursor in observed_calls[1:]), observed_calls
+        assert len(set(cursor for _, cursor in observed_calls[1:])) == len(observed_calls) - 1
+
+
+def test_empty_indexed_history_shortcuts_do_not_scan_material_pool(tmp_path, monkeypatch):
+    """Unknown coverage is not proof of unused; empty project tokens need no 200k scan."""
+    from platform_core.task_runtime.repository import TaskRepository
+    import platform_core.training_material_picker_api as api
+    repo = MaterialRepository(tmp_path / "data" / "projects" / "empty-project-index")
+    repo.upsert_many([{"id": f"img-{i:04d}", "filename": f"{i:04d}.jpg",
+                      "processing_status": "processed"} for i in range(500)])
+    task_path = repo.project_path.parent.parent / "task_runtime" / "tasks.sqlite3"
+    TaskRepository(task_path)
+    usage = TrainingMaterialUsage(task_path)
+    usage.mark_coverage("empty-project-index", "alg", complete=False)
+    gt = AnnotationRepository(repo.project_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_cached_usage_pool", lambda *a: (_ for _ in ()).throw(
+            AssertionError("empty history must not hydrate the entire material pool")))
+        for state, total in (("unknown", 500), ("unused", 0), ("selected", 0),
+                             ("eval_only", 0), ("test_reserved", 0)):
+            filters, facts = api._usage_filters(repo, {
+                "algorithm_asset_id": "alg", "usage_state": state, "browse_only": True})
+            page = api._gt_material_filter_page(repo, gt, filters=filters, limit=60)
+            assert page["total"] == total, state
+            assert facts["coverage"] == "unknown"
+        scoped, _ = api._usage_filters(repo, {
+            "algorithm_asset_id": "alg", "history_scope": "other_only", "browse_only": True})
+        assert api._gt_material_filter_page(repo, gt, filters=scoped, limit=60)["total"] == 0
+    usage.mark_coverage("empty-project-index", "alg", complete=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_cached_usage_pool", lambda *a: (_ for _ in ()).throw(
+            AssertionError("complete empty history must not hydrate the material pool")))
+        for state, total in (("unused", 500), ("unknown", 0), ("selected", 0)):
+            filters, facts = api._usage_filters(repo, {
+                "algorithm_asset_id": "alg", "usage_state": state, "browse_only": True})
+            assert api._gt_material_filter_page(repo, gt, filters=filters, limit=60)["total"] == total
+            assert facts["coverage"] == "complete"
+
+
+def test_unknown_coverage_cannot_qualify_any_unused_material_even_with_history(tmp_path, monkeypatch):
+    """A recorded training exposure does not change the meaning of unknown coverage."""
+    from platform_core.task_runtime.repository import TaskRepository
+    import platform_core.training_material_picker_api as api
+    repo = MaterialRepository(tmp_path / "data" / "projects" / "incomplete-history")
+    repo.upsert_many([{"id": "x", "filename": "x.jpg",
+                      "content_sha256": "a" * 64, "processing_status": "processed"},
+                      {"id": "y", "filename": "y.jpg",
+                      "content_sha256": "b" * 64, "processing_status": "processed"}])
+    task_path = repo.project_path.parent.parent / "task_runtime" / "tasks.sqlite3"
+    TaskRepository(task_path)
+    usage = TrainingMaterialUsage(task_path)
+    row = repo.get("x")
+    usage.record_selected("incomplete-history", "alg", "task-x",
+        {"snapshot_id": "task-x", "images": [{"image_id": "x", "role": "train",
+                                           "content_sha256": row["content_sha256"]}]},
+        source_images=[row])
+    usage.record_execution("task-x", completed_epoch=True)
+    gt = AnnotationRepository(repo.project_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_cached_usage_pool", lambda *a: (_ for _ in ()).throw(
+            AssertionError("unused remains impossible under incomplete coverage")))
+        filters, facts = api._usage_filters(repo, {
+            "algorithm_asset_id": "alg", "usage_state": "unused", "browse_only": True})
+        assert api._gt_material_filter_page(repo, gt, filters=filters, limit=60)["total"] == 0
+        assert facts["coverage"] == "unknown"
+    # Real project tokens cannot use the empty-index shortcut: the existing
+    # per-material history evaluator remains authoritative, including all
+    # exposure and exclusion policies.
+    original_pool = api._cached_usage_pool
+    calls = []
+    def tracked_pool(*args):
+        calls.append(args)
+        return original_pool(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_cached_usage_pool", tracked_pool)
+        selected, facts = api._usage_filters(repo, {
+            "algorithm_asset_id": "alg", "usage_state": "used",
+            "history_policy": "include_history", "browse_only": False})
+    assert len(calls) == 1
+    assert facts["revision"] == usage.read_revision()
+    assert "usage_image_ids" in selected
+
+
+def test_test_reserved_browse_is_token_indexed_and_equivalent_to_usage_projection(tmp_path, monkeypatch):
+    """Train Test reservations include identical SHA descendants, never other algorithms."""
+    from platform_core.task_runtime.repository import TaskRepository
+    from platform_core.training_material_picker_api import _picker_filter_sql, _attach_usage_exclusion
+    import platform_core.training_material_picker_api as api
+    import sqlite3
+    repo = MaterialRepository(tmp_path/'data'/'projects'/'rknn-history')
+    rows = [
+        {'id':'test-original', 'filename':'test.jpg', 'processing_status':'processed', 'content_sha256':'a'*64},
+        {'id':'same-hash', 'filename':'same.jpg', 'processing_status':'processed', 'content_sha256':'a'*64},
+        {'id':'train-only', 'filename':'train.jpg', 'processing_status':'processed', 'content_sha256':'b'*64},
+        {'id':'other-test', 'filename':'other.jpg', 'processing_status':'processed', 'content_sha256':'c'*64},
+    ]
+    repo.upsert_many(rows)
+    task_path=repo.project_path.parent.parent/'task_runtime'/'tasks.sqlite3'
+    TaskRepository(task_path)
+    usage=TrainingMaterialUsage(task_path)
+    for image_id, algorithm, role in (
+        ('test-original','a','test'),('train-only','a','train'),('other-test','b','test')):
+        row=repo.get(image_id)
+        task='task-'+image_id
+        usage.record_selected('rknn-history',algorithm,task,{'snapshot_id':task,
+            'images':[{'image_id':image_id,'role':role,'content_sha256':row['content_sha256']}]},
+            source_images=[row])
+        usage.record_execution(task,completed_epoch=role=='train',test_observed=role=='test')
+    _cached_usage_pool.cache_clear()
+    expected=_cached_usage_pool(str(repo.project_path),str(task_path),repo.current_revision(),
+        'a',usage.read_revision(),'train',True)
+    expected_ids={image_id for image_id,fact in expected['by_image_id'].items()
+                  if fact['state']=='test_reserved'}
+    assert expected_ids=={'test-original','same-hash'}
+    gt=AnnotationRepository(repo.project_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(api,'_cached_usage_pool',lambda *a: (_ for _ in ()).throw(
+            AssertionError('test_reserved browsing must not scan full material pool')))
+        filters,_=api._usage_filters(repo,{'algorithm_asset_id':'a','usage_state':'test_reserved',
+            'role':'train','browse_only':True})
+        assert filters['__usage_sql_exclusion']['scope_only']=='test_reserved'
+        result=api._gt_material_filter_page(repo,gt,filters=filters,include_payload=False,limit=60)
+        assert result['total']==len(expected_ids)
+        assert set(result['items'])==expected_ids
+        clauses,params=_picker_filter_sql(filters)
+        with sqlite3.connect(repo.path.resolve().as_uri(), uri=True) as db:
+            _attach_usage_exclusion(db,filters)
+            plan=[row[3] for row in db.execute(
+                'EXPLAIN QUERY PLAN SELECT m.id FROM materials m WHERE '+ ' AND '.join(clauses),params)]
+        assert any('SEARCH t USING COVERING INDEX' in item for item in plan), plan
+    test_filters,_=api._usage_filters(repo,{'algorithm_asset_id':'a','usage_state':'test_reserved',
+        'role':'test','browse_only':True})
+    assert '__usage_sql_exclusion' not in test_filters
+
+
+def test_unknown_and_unused_history_filters_use_indexed_antijoin(tmp_path, monkeypatch):
+    """Complete coverage is required for unused, not for unknown; other algorithms stay independent."""
+    from platform_core.task_runtime.repository import TaskRepository
+    import platform_core.training_material_picker_api as api
+    import sqlite3
+    repo = MaterialRepository(tmp_path/'data'/'projects'/'history-unmatched')
+    repo.upsert_many([
+        {'id':'used','filename':'used.jpg','content_sha256':'a'*64,'processing_status':'processed'},
+        {'id':'same-hash','filename':'same.jpg','content_sha256':'a'*64,'processing_status':'processed'},
+        {'id':'other-alg','filename':'other.jpg','content_sha256':'b'*64,'processing_status':'processed'},
+        {'id':'fresh','filename':'fresh.jpg','content_sha256':'c'*64,'processing_status':'processed'},
+    ])
+    task_path=repo.project_path.parent.parent/'task_runtime'/'tasks.sqlite3'
+    TaskRepository(task_path)
+    usage=TrainingMaterialUsage(task_path)
+    for image_id, algorithm in [('used','a'),('other-alg','b')]:
+        row=repo.get(image_id)
+        task='job-'+image_id
+        usage.record_selected('history-unmatched',algorithm,task,{
+            'snapshot_id':task,'images':[{'image_id':image_id,'role':'train',
+                'content_sha256':row['content_sha256']}]},source_images=[row])
+        usage.record_execution(task,completed_epoch=True)
+    gt=AnnotationRepository(repo.project_path)
+    for complete, wanted in [(False,'unknown'),(True,'unused')]:
+        usage.mark_coverage('history-unmatched','a',complete=complete)
+        api._cached_usage_pool.cache_clear()
+        canonical=api._cached_usage_pool(str(repo.project_path),str(task_path),repo.current_revision(),
+            'a',usage.read_revision(),'train',True)
+        expected={key for key,fact in canonical['by_image_id'].items() if fact['state']==wanted}
+        expected.update(canonical['state_ids'][wanted])
+        assert expected=={'other-alg','fresh'}
+        with monkeypatch.context() as patch:
+            patch.setattr(api,'_cached_usage_pool',lambda *a: (_ for _ in ()).throw(
+                AssertionError('unknown/unused may not scan every project material')))
+            filters, facts=api._usage_filters(repo,{'algorithm_asset_id':'a',
+                'usage_state':wanted,'browse_only':True})
+            assert filters['__usage_sql_exclusion']['scope_only']=='history_unmatched'
+            page=api._gt_material_filter_page(repo,gt,filters=filters,include_payload=False,limit=60)
+            assert page['total']==len(expected)
+            assert set(page['items'])==expected
+            clauses,params=api._picker_filter_sql(filters)
+            with sqlite3.connect(repo.path) as db:
+                api._attach_usage_exclusion(db,filters)
+                plan=[r[3] for r in db.execute('EXPLAIN QUERY PLAN SELECT m.id FROM materials m WHERE '
+                    +' AND '.join(clauses),params)]
+            assert any('SEARCH t USING COVERING INDEX' in detail for detail in plan),plan
+        opposite='unused' if wanted=='unknown' else 'unknown'
+        with monkeypatch.context() as patch:
+            patch.setattr(api,'_cached_usage_pool',lambda *a: (_ for _ in ()).throw(
+                AssertionError('impossible state must not scan the full pool')))
+            impossible,_=api._usage_filters(repo,{'algorithm_asset_id':'a',
+                'usage_state':opposite,'browse_only':True})
+            assert api._gt_material_filter_page(repo,gt,filters=impossible,limit=60)['total']==0
+
+
+
+def test_rare_positive_gt_first_preserves_filters_pages_cursors_and_usage(tmp_path, monkeypatch):
+    """Compare the new low-frequency GT driver to the original material driver."""
+    import platform_core.training_material_picker_api as api
+    from platform_core.task_runtime.repository import TaskRepository
+
+    repo = MaterialRepository(tmp_path / "data" / "projects" / "rare-gt")
+    repo.upsert_many([
+        {"id": f"i{i:04d}", "filename": f"camera-{i:04d}.jpg",
+         "object_key": f"images/{i:04d}.jpg",
+         "created_at": "2026-11-01T00:00:00+00:00",
+         "storage_source_id": "nas" if i % 2 else "local",
+         "content_sha256": f"{i+1:064x}", "processing_status": "processed"}
+        for i in range(340)
+    ])
+    gt = AnnotationRepository(repo.project_path)
+    gt.upsert_many([
+        {"image_id": f"i{i:04d}", "annotation_state": "annotated",
+         "boxes": [{"label": label, "x1": 1, "y1": 1, "x2": 3, "y2": 3}
+                   for label in (["person", "fire"] if i % 3 == 0 else ["person"])]}
+        for i in range(316, 340)
+    ])
+    task_path = repo.project_path.parent.parent / "task_runtime" / "tasks.sqlite3"
+    TaskRepository(task_path)
+    usage = TrainingMaterialUsage(task_path)
+    excluded = repo.get("i0323")
+    usage.record_selected("rare-gt", "alg", "training-323", {
+        "snapshot_id": "training-323",
+        "images": [{"image_id": excluded["id"], "role": "train",
+                    "content_sha256": excluded["content_sha256"]}],
+    }, source_images=[excluded])
+    usage.record_execution("training-323", completed_epoch=True)
+    filters, _ = _usage_filters(repo, {"algorithm_asset_id": "alg"})
+    assert "__usage_sql_exclusion" in filters
+    filters = {**filters, "storage_source_ids": ["nas"],
+               "__role_target": {"labels": ["person"], "negative": False}}
+    cases = [
+        {"page": 1, "limit": 4, "sort_order": "oldest"},
+        {"page": 2, "limit": 4, "sort_order": "oldest"},
+        {"page": 1, "limit": 4, "sort_order": "newest"},
+        {"page": 1, "limit": 4, "sort_order": "oldest",
+         "labels": ("fire",), "query": "camera", "filters": {**filters, "label_mode": "all"}},
+    ]
+    original_decision = api._sparse_positive_gt_label
+    calls = []
+    for kwargs in cases:
+        request = {"filters": filters, "include_payload": True, "count_mode": "deferred",
+                   **kwargs}
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "_sparse_positive_gt_label",
+                          lambda *args, **opts: None)
+            original = _gt_material_filter_page(repo, gt, **request)
+        with monkeypatch.context() as patch:
+            def trace_decision(*args, **opts):
+                label = original_decision(*args, **opts)
+                calls.append(label)
+                return label
+            patch.setattr(api, "_sparse_positive_gt_label", trace_decision)
+            optimized = _gt_material_filter_page(repo, gt, **request)
+        assert [item["id"] for item in optimized["items"]] == [
+            item["id"] for item in original["items"]]
+        assert optimized["next_cursor"] == original["next_cursor"]
+        assert optimized["has_next"] == original["has_next"]
+        assert optimized["total"] == original["total"] is None
+    assert calls == ["person"] * len(cases)
+    assert "i0323" not in [item["id"] for item in optimized["items"]]
+
+    for sort_order in ("oldest", "newest"):
+        request = {"filters": filters, "include_payload": True, "count_mode": "deferred",
+                   "limit": 4, "sort_order": sort_order}
+        first = _gt_material_filter_page(repo, gt, **request)
+        assert first["next_cursor"]
+        request["cursor"] = first["next_cursor"]
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "_sparse_positive_gt_label",
+                          lambda *args, **opts: None)
+            baseline = _gt_material_filter_page(repo, gt, **request)
+        follow = _gt_material_filter_page(repo, gt, **request)
+        assert [x["id"] for x in follow["items"]] == [
+            x["id"] for x in baseline["items"]]
+        assert follow["next_cursor"] == baseline["next_cursor"]
+
+    no_match = _role_material_page(
+        repo, gt, {"effective_label_codes": ["missing"]},
+        sample_role="positive", limit=4, count_mode="deferred")
+    assert not no_match["items"] and no_match["has_next"] is False
+
+
+def test_common_gt_positive_keeps_existing_sql_plan(tmp_path, monkeypatch):
+    """Do not turn hundreds of common-label matches into an expensive GT sort."""
+    import platform_core.training_material_picker_api as api
+
+    repo = MaterialRepository(tmp_path / "data" / "projects" / "common-gt")
+    repo.upsert_many([
+        {"id": f"img-{i:04d}", "filename": f"{i}.jpg",
+         "processing_status": "processed"} for i in range(320)
+    ])
+    gt = AnnotationRepository(repo.project_path)
+    gt.upsert_many([
+        {"image_id": f"img-{i:04d}", "annotation_state": "annotated",
+         "boxes": [{"label": "person", "x1": 1, "y1": 1, "x2": 2, "y2": 2}]}
+        for i in range(300)
+    ])
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_sparse_positive_gt_page_sql",
+                      lambda *args, **kwargs: (_ for _ in ()).throw(
+                          AssertionError("common label must retain material-first SQL")))
+        result = _role_material_page(
+            repo, gt, {"effective_label_codes": ["person"]},
+            sample_role="positive", limit=10, count_mode="deferred")
+    assert len(result["items"]) == 10
+    assert result["has_next"] is True
+    # Exact-count mode, multi-label and negative role must skip the
+    # sparse-positive decision. Validate the decision function directly.
+    import sqlite3
+    with sqlite3.connect(repo.path) as db:
+        db.execute("ATTACH DATABASE ? AS annotation_gt", (str(gt.path),))
+        for filters, mode in [
+            ({"__role_target": {"labels": ["person"], "negative": True}}, "deferred"),
+            ({"__role_target": {"labels": ["person", "other"], "negative": False}}, "deferred"),
+            ({"__role_target": {"labels": ["person"], "negative": False}}, "exact"),
+        ]:
+            assert api._sparse_positive_gt_label(
+                db, filters, count_mode=mode, include_payload=True) is None
+        assert api._sparse_positive_gt_label(
+            db, {"__role_target": {"labels": ["person"], "negative": False}},
+            count_mode="deferred", include_payload=True) is None

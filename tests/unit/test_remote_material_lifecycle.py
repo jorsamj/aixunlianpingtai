@@ -1087,6 +1087,9 @@ def _conversion_local_orphan_fixture(
     )
     model_artifacts = ModelArtifactRepository(tmp_path)
     if canonical:
+        from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+        seed_artifact_owner(tmp_path, project_id, algorithm_id, version_id)
         model_artifacts.upsert({
             "artifact_id": "canonical-conversion-orphan",
             "project_id": project_id,

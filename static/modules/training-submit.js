@@ -73,9 +73,75 @@ export function trainingModePreset(mode, hasPrevious = false) {
   switch (String(mode || 'full')) {
     case 'quick': return {epochs: iteration ? 20 : 30, imgsz: 640};
     case 'complex': return {epochs: iteration ? 150 : 250, imgsz: 800};
-    case 'full': return {epochs: iteration ? 80 : 150, imgsz: 640};
+    case 'full': return {epochs: 250, imgsz: 800, workers: 12};
     default: return null;
   }
+}
+
+/**
+ * FP-05: platform presets are owned by the server (`/api/training_options`).
+ * Prefer the server value when it is complete, otherwise fall back to the local
+ * policy so an older platform build still creates a valid task. A partial or
+ * non-numeric server preset is never applied.
+ */
+export function trainingModePresetFrom(mode, hasPrevious = false, serverPresets = null) {
+  const modes = serverPresets && typeof serverPresets === 'object' ? serverPresets.modes : null;
+  const entry = modes && typeof modes === 'object' ? modes[String(mode || 'full')] : null;
+  const candidate = entry && typeof entry === 'object' ? entry[hasPrevious ? 'iteration' : 'first'] : null;
+  if (candidate && typeof candidate === 'object') {
+    const epochs = Number(candidate.epochs);
+    const imgsz = Number(candidate.imgsz);
+    if (Number.isInteger(epochs) && epochs > 0 && Number.isInteger(imgsz) && imgsz > 0) {
+      const preset = {epochs, imgsz};
+      const workers = Number(candidate.workers);
+      if (candidate.workers !== undefined && Number.isInteger(workers) && workers >= 0) preset.workers = workers;
+      const resource = entry && typeof entry === 'object' ? entry.resource : null;
+      if (resource && typeof resource === 'object'
+          && ['balanced', 'performance', 'stability'].includes(String(resource.profile || ''))) {
+        preset.resourceProfile = String(resource.profile);
+      }
+      return {...preset, ...presetExtras(candidate)};
+    }
+  }
+  return trainingModePreset(mode, hasPrevious);
+}
+
+/**
+ * CLOSE-03: copy the supported template fields of one preset stage. Only
+ * values the training request already accepts are copied; a malformed value is
+ * dropped instead of being submitted, so the platform default still applies.
+ */
+function presetExtras(candidate) {
+  const extra = {};
+  const bounded = {patience: [1, 500], lr0: [0, 1], weight_decay: [0, 1],
+    mosaic: [0, 1], fliplr: [0, 1], hsv_s: [0, 1], degrees: [0, 180]};
+  for (const [key, [low, high]] of Object.entries(bounded)) {
+    const value = Number(candidate[key]);
+    if (candidate[key] !== undefined && Number.isFinite(value) && value >= low && value <= high) {
+      extra[key] = value;
+    }
+  }
+  if (candidate.time === null) extra.time = null;
+  else if (candidate.time !== undefined) {
+    const time = Number(candidate.time);
+    if (Number.isFinite(time) && time >= 0) extra.time = time;
+  }
+  if (typeof candidate.early_stopping_enabled === 'boolean') {
+    extra.early_stopping_enabled = candidate.early_stopping_enabled;
+  }
+  if (typeof candidate.amp === 'boolean') extra.amp = candidate.amp;
+  if (['auto', 'fp16', 'bf16', 'fp32'].includes(String(candidate.precision || ''))) {
+    extra.precision = String(candidate.precision);
+  }
+  if (typeof candidate.optimizer === 'string' && candidate.optimizer) {
+    extra.optimizer = candidate.optimizer;
+  }
+  const resource = candidate.resource;
+  if (resource && typeof resource === 'object'
+      && ['balanced', 'performance', 'stability'].includes(String(resource.profile || ''))) {
+    extra.resourceProfile = String(resource.profile);
+  }
+  return extra;
 }
 
 export function normalizeTrainingTimeLimit(value) {
@@ -88,7 +154,7 @@ export function normalizeTrainingTimeLimit(value) {
   return hours;
 }
 
-export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
+export function buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride} = {}) {
   if (!draft) throw new Error('训练草稿尚未就绪，请关闭训练窗口后重新打开。');
   required(target?.id, '请选择可用训练资源');
   required(algorithm?.key, '请选择可用训练算法');
@@ -96,12 +162,27 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
 
   const rawConfig = draft.config || {};
   const mode = String(draft.trainingMode || (draft.resource?.strategy === 'manual' ? 'custom' : 'full'));
-  const preset = trainingModePreset(mode, Boolean(draft.baseVersionId));
+  // CLOSE-03: the caller may inject the server-owned template stage; the local
+  // policy stays only as the fallback for an older platform.
+  const preset = presetOverride === undefined
+    ? trainingModePreset(mode, Boolean(draft.baseVersionId))
+    : presetOverride;
   // Presets never inherit hidden manual/advanced values from a previous custom
   // task or an old dialog session. Keep the explicitly selected mother model and precision;
   // existing optimizer, augmentation and quality defaults remain canonical here.
+  const rawSize = Number(rawConfig.imgsz);
+  // The legacy draft default is 640; a different value is an explicit user
+  // selection and must survive every predefined mode. Mode presets own epochs
+  // and fallback size, never an explicit size.
+  const explicitSize = Number.isInteger(rawSize) && rawSize > 0 && rawSize !== 640;
+  // The template stage owns epochs/size/workers and the advanced values the page
+  // applied from it; an explicit post-apply edit is carried by rawConfig.
   const config = preset
-    ? {model: rawConfig.model, imgsz: rawConfig.imgsz, precision: rawConfig.precision, amp: rawConfig.amp, stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
+    ? {...rawConfig, model: rawConfig.model,
+       imgsz: explicitSize ? rawSize : preset.imgsz,
+       epochs: preset.epochs,
+       workers: preset.workers ?? rawConfig.workers,
+       stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
     : rawConfig;
   return {
     framework: target.framework === 'paddle' ? 'paddle' : 'ultralytics',
@@ -118,7 +199,7 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
     early_stopping_enabled: config.early_stopping_enabled === true,
     time: normalizeTrainingTimeLimit(config.time),
     precision: normalizeTrainingPrecision(config.precision),
-    workers: integerParameter(draft.resource?.workers ?? config.workers, 0, 'Workers'),
+    workers: integerParameter(draft.resource?.workers ?? preset?.workers ?? config.workers, 0, 'Workers'),
     optimizer: config.optimizer || 'auto',
     lr0: config.lr0 ?? .01,
     lrf: config.lrf ?? .01,
@@ -157,15 +238,28 @@ export function buildTrainingEngineParameters({draft, target, algorithm} = {}) {
     auto_convert_targets: config.auto_convert_targets || [],
     ai_intervention_enabled: false,
     resource_strategy: preset ? 'auto' : (draft.resource?.strategy || config.resource_strategy || 'manual'),
-    resource_profile: preset ? 'performance' : (draft.resource?.profile || config.resource_profile || 'performance'),
+    resource_profile: preset
+      ? (preset.resourceProfile || 'performance')
+      : (draft.resource?.profile || config.resource_profile || 'performance'),
     gpu_policy: 'exclusive',
   };
 }
 
-export function buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest} = {}) {
+export function buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest, serverPresets} = {}) {
   if (typeof trainingDraftToRequest !== 'function') throw new Error('训练请求构建器不可用');
-  const parameters = buildTrainingEngineParameters({draft, target, algorithm});
-  return trainingDraftToRequest(draft, parameters);
+  const mode = String(draft?.trainingMode || (draft?.resource?.strategy === 'manual' ? 'custom' : 'full'));
+  const presetOverride = serverPresets
+    ? trainingModePresetFrom(mode, Boolean(draft?.baseVersionId), serverPresets)
+    : undefined;
+  const parameters = buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride});
+  const payload = trainingDraftToRequest(draft, parameters);
+  // The draft normalizer deliberately pins automatic modes to 'performance' for
+  // legacy drafts. A server template is the authority that may choose balanced or
+  // stability, so it is applied after normalization, never guessed here.
+  if (presetOverride && presetOverride.resourceProfile) {
+    payload.resource_profile = presetOverride.resourceProfile;
+  }
+  return payload;
 }
 
 export function validateTrainingDevice(draft, devices = [], target = null) {
@@ -424,28 +518,65 @@ export function installTrainingSubmitRuntime({
   let submissionButton = null;
   // UI request receipts only: the TaskRepository remains execution truth.
   const uncertainSubmissions = new Map();
-  const receiptKey = pid => `training-create-pending:${pid}`;
-  function pendingOutcome() {
+  const receiptKey = (pid, algorithmId = '') => `training-create-pending:${pid}${algorithmId ? `:${algorithmId}` : ''}`;
+  function currentDraftAlgorithmId() {
+    return String((getState?.() || {}).trainingDraft?.algorithmId || '').trim();
+  }
+  function pendingOutcome(algorithmId = currentDraftAlgorithmId()) {
     const pid=String(projectId?.()||'');
-    if(!uncertainSubmissions.has(pid)){
+    const aid=String(algorithmId||'').trim();
+    const memoryKey=`${pid}:${aid}`;
+    if(!aid){
+      for(const [key,value] of uncertainSubmissions){
+        if(key.startsWith(`${pid}:`)&&value?.taskId)return value;
+      }
+      try{
+        const prefix=receiptKey(pid)+':';
+        for(let index=0;index<Number(window.sessionStorage?.length||0);index++){
+          const key=String(window.sessionStorage?.key(index)||'');
+          if(!key.startsWith(prefix))continue;
+          const saved=JSON.parse(window.sessionStorage?.getItem(key)||'null');
+          if(saved?.projectId===pid&&isCanonicalTrainingTaskId(saved.taskId)&&typeof saved.algorithmId==='string'){
+            uncertainSubmissions.set(`${pid}:${saved.algorithmId}`,saved);
+            uncertainSubmissions.set(`${pid}:`,saved);
+            return saved;
+          }
+        }
+      }catch(error){console.warn('training creation receipts unavailable',error);}
+    }
+    if(!uncertainSubmissions.has(memoryKey)){
       let receipt=null;
       try{
-        const saved=JSON.parse(window.sessionStorage?.getItem(receiptKey(pid))||'null');
-        if(saved?.projectId===pid && isCanonicalTrainingTaskId(saved.taskId) && typeof saved.algorithmId==='string')receipt=saved;
+        for(const storageKey of [receiptKey(pid,aid), receiptKey(pid)]){
+          const saved=JSON.parse(window.sessionStorage?.getItem(storageKey)||'null');
+          if(saved?.projectId===pid && isCanonicalTrainingTaskId(saved.taskId)
+              && typeof saved.algorithmId==='string' && (!aid || saved.algorithmId===aid)){
+            receipt=saved;break;
+          }
+        }
       }catch(error){console.warn('training creation receipt unavailable',error);}
-      uncertainSubmissions.set(pid,receipt);
+      uncertainSubmissions.set(memoryKey,receipt);
     }
-    return uncertainSubmissions.get(pid);
+    return uncertainSubmissions.get(memoryKey);
   }
   function rememberPending(project,algorithmId,taskId) {
-    const pid=String(project),receipt={projectId:pid,algorithmId:String(algorithmId),taskId};
-    uncertainSubmissions.set(pid,receipt);
-    try{window.sessionStorage?.setItem(receiptKey(pid),JSON.stringify(receipt));}
+    const pid=String(project),aid=String(algorithmId||''),receipt={projectId:pid,algorithmId:aid,taskId};
+    uncertainSubmissions.set(`${pid}:${aid}`,receipt);
+    try{window.sessionStorage?.setItem(receiptKey(pid,aid),JSON.stringify(receipt));}
     catch(error){console.warn('training creation receipt could not be saved',error);}
   }
-  function clearPending(project) {
-    const pid=String(project);uncertainSubmissions.set(pid,null);
-    try{window.sessionStorage?.removeItem(receiptKey(pid));}
+  function clearPending(project, algorithmId = '') {
+    const pid=String(project),aid=String(algorithmId||'');
+    uncertainSubmissions.set(`${pid}:${aid}`,null);
+    try{
+      window.sessionStorage?.removeItem(receiptKey(pid,aid));
+      if(aid){
+        const legacy=JSON.parse(window.sessionStorage?.getItem(receiptKey(pid))||'null');
+        if(legacy?.algorithmId===aid)window.sessionStorage?.removeItem(receiptKey(pid));
+      }else{
+        window.sessionStorage?.removeItem(receiptKey(pid));
+      }
+    }
     catch(error){console.warn('training creation receipt could not be cleared',error);}
   }
   const createdTaskIds = new Set();
@@ -488,6 +619,18 @@ export function installTrainingSubmitRuntime({
     catch(error) { console.error('training notification failed',error); }
   }
 
+  function readJsonWithSignal(response, signal) {
+    return new Promise((resolve,reject)=>{
+      let settled=false;
+      const finish=(callback,value)=>{
+        if(settled)return;settled=true;signal?.removeEventListener?.('abort',onAbort);callback(value);
+      };
+      const onAbort=()=>finish(reject,Object.assign(new Error('请求已取消'),{name:'AbortError'}));
+      if(signal?.aborted)return onAbort();
+      signal?.addEventListener?.('abort',onAbort,{once:true});
+      response.json().then(value=>finish(resolve,value),error=>finish(reject,error));
+    });
+  }
   function closeCreatedModal() {
     try {
       if (!ownsSubmissionModal() || (admissionOperation&&!admissionIsCurrent())) return;
@@ -536,7 +679,9 @@ export function installTrainingSubmitRuntime({
   }
 
   function renderPendingActions(panel) {
-    if(!pendingOutcome() || !panel)return;
+    let pending=null;
+    try{pending=pendingOutcome();}catch(_){return;}
+    if(!pending || !panel)return;
     if(!panel.querySelector?.('[data-training-query-result]')){
       const query=document.createElement('button');query.type='button';query.className='btn';query.dataset.trainingQueryResult='1';query.textContent='查询任务状态';
       query.addEventListener('click',()=>{void verifyPendingTask();});panel.append(query);
@@ -654,10 +799,10 @@ export function installTrainingSubmitRuntime({
       }
     }
     if(draft?.benchmarkReuseEnabled&&!benchmarkStatus?.loading){
-      try{benchmarkReuseContext({asset,draft,base,benchmark:benchmarkStatus});if((draft.testMaterialIds||[]).length)add('fixed-test-conflict','复用固定Test基准时不能同时选择独立Test素材')}
+      try{benchmarkReuseContext({asset,draft,base,benchmark:benchmarkStatus});if((draft.testMaterialIds||[]).length||draft.testSelectionRef)add('fixed-test-conflict','复用固定Test基准时不能同时选择独立Test素材')}
       catch(error){add('fixed-test-benchmark',error)}
     }
-    if(draft?.splitMode==='independent_test_set'&&!draft?.benchmarkReuseEnabled&&!(draft.testMaterialIds||[]).length)add('independent-test-insufficient','独立Test素材不足，请补充后重新预检');
+    if(draft?.splitMode==='independent_test_set'&&!draft?.benchmarkReuseEnabled&&!(draft.testMaterialIds||[]).length&&!draft.testSelectionRef)add('independent-test-insufficient','独立Test素材不足，请补充后重新预检');
     if(serverRejection?.root!==currentRoot||serverRejection?.signature!==admissionSignature())serverRejection=null;
     if(serverRejection)add(serverRejection.code,serverRejection.message);
     const blockers=collectTrainingAdmissionBlockers({draft,base,target:selectedTarget,benchmarkStatus,compatibility,submitting,externalReadiness,additional});
@@ -693,14 +838,20 @@ export function installTrainingSubmitRuntime({
   function restoreSubmissionUI() {
     let readinessRestored=false;
     try { updateReadiness(); readinessRestored=true; }
-    catch (error) { console.error('training readiness recovery failed', error); }
+    catch (error) {
+      console.error('training readiness recovery failed', error);
+      try { notifyUser(`训练创建状态恢复失败：${String(error?.message || error)}`); }
+      catch (notifyError) { console.error('training readiness recovery notice failed', notifyError); }
+    }
     if (!ownsSubmissionModal()) return;
     const button=submissionButton;
+    let pendingTask='';
+    try{pendingTask=String(pendingOutcome()?.taskId||'');}catch(_){pendingTask='';}
     if(button){
-      if(!readinessRestored)button.disabled=Boolean(pendingOutcome()?.taskId);
+      if(!readinessRestored)button.disabled=Boolean(pendingTask);
       button.setAttribute?.('aria-busy','false');
       button.classList?.remove?.('loading');
-      button.textContent=pendingOutcome()?.taskId?'结果待确认':lastStage==='created'?(button.dataset.trainingSubmitIdleText||'开始训练'):lastStage==='failed'?'重新检查':button.dataset.trainingSubmitIdleText||'开始训练';
+      button.textContent=pendingTask?'结果待确认':lastStage==='created'?(button.dataset.trainingSubmitIdleText||'开始训练'):lastStage==='failed'?'重新检查':button.dataset.trainingSubmitIdleText||'开始训练';
     }
     submissionRoot?.classList?.remove?.('training-submit-active');
     submissionRoot?.classList?.toggle?.('training-submit-failed',lastStage==='failed');
@@ -708,14 +859,48 @@ export function installTrainingSubmitRuntime({
     panel?.setAttribute?.('aria-busy','false');
     if(panel && lastStage==='idle')panel.hidden=true;
     if(panel && lastStage==='failed'){
-      panel.hidden=false;panel.dataset.tone=pendingOutcome()?.taskId?'uncertain':'error';
+      panel.hidden=false;panel.dataset.tone=pendingTask?'uncertain':'error';
       const title=panel.querySelector?.('[data-training-submit-title]');
       const detail=panel.querySelector?.('[data-training-submit-detail]');
-      if(title)title.textContent=pendingOutcome()?.taskId?'创建结果暂未确认':'训练任务创建失败';
+      if(title)title.textContent=pendingTask?'创建结果暂未确认':'训练任务创建失败';
       if(detail)detail.textContent=['error','uncertain'].includes(lastPresentation?.tone)?lastPresentation.detail:lastError;
       panel.querySelectorAll?.('[data-training-submit-step]').forEach(item=>{if(item.dataset.status==='active')item.dataset.status='pending';});
       renderPendingActions(panel);
     }
+  }
+
+  async function resolveTrainingCreateRecovery(pid, aid, taskId) {
+    const query = `algorithm_id=${encodeURIComponent(aid)}`;
+    return withRequestDeadline(async signal => {
+      const response = await window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/training-create-recovery/${encodeURIComponent(taskId)}?${query}`,
+        {headers: {Accept: 'application/json'}, signal},
+      );
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw Object.assign(new Error(`训练创建结果核验失败（HTTP ${response.status}）${text ? `：${text.slice(0, 500)}` : ''}`), {
+          code: `HTTP_${response.status}`, httpStatus: response.status,
+        });
+      }
+      return readJsonWithSignal(response, signal);
+    }, {label: '训练创建结果核验'});
+  }
+
+  async function releaseTrainingCreateIdentity(pid, aid, taskId) {
+    const query = `algorithm_id=${encodeURIComponent(aid)}`;
+    return withRequestDeadline(async signal => {
+      const response = await window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/training-create-recovery/${encodeURIComponent(taskId)}/release?${query}`,
+        {method: 'POST', headers: {Accept: 'application/json'}, signal},
+      );
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw Object.assign(new Error(`训练创建身份退役失败（HTTP ${response.status}）${text ? `：${text.slice(0, 500)}` : ''}`), {
+          code: `HTTP_${response.status}`, httpStatus: response.status,
+        });
+      }
+      return readJsonWithSignal(response, signal);
+    }, {label: '训练创建身份退役'});
   }
 
   async function verifyPendingTask() {
@@ -725,19 +910,57 @@ export function installTrainingSubmitRuntime({
     submitting=true;
     try{
       setSubmitStage('verifying');
-      const body=await withRequestDeadline(async signal=>{
-        const response=await window.fetch(`/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId)}`,{signal,headers:{Accept:'application/json'}});
-        if(!response.ok)throw new Error(`查询任务失败（HTTP ${response.status}）；请保留原任务 ID，稍后再次查询`);
-        return response.json();
-      },{label:'训练任务核验'});
-      const task=validateTrainingCreatedResponse({ok:true,task:body?.task||body},taskId,{projectId:pid,algorithmId:aid,persistedLookup:true});
-      const sameTaskForm=ownsSubmissionModal()&&String(document.getElementById?.('tr429TaskId')?.value||'')===taskId;
-      createdTaskIds.add(taskId);clearPending(pid);lastStage=sameTaskForm?'created':'idle';
-      if(String(projectId?.()||'')===String(pid))trainingTaskRuntime?.acceptCreatedTask?.(task,{recoveredAfterNetworkError:true});
-      if(sameTaskForm)closeCreatedModal();
-      refreshCreatedLists(pid,taskId);
-      if(sameTaskForm)notifyUser(`已确认训练任务创建 · ${taskId} · 当前状态 ${task.status}`);
-      return task;
+      const recovery=await resolveTrainingCreateRecovery(pid,aid,taskId);
+      const state=String(recovery?.state||'unknown');
+      if(state==='created'){
+        const task=validateTrainingCreatedResponse({ok:true,task:recovery.task||recovery},taskId,{
+          projectId:pid,algorithmId:aid,persistedLookup:true,
+        });
+        const sameTaskForm=ownsSubmissionModal()&&String(document.getElementById?.('tr429TaskId')?.value||'')===taskId;
+        createdTaskIds.add(taskId);clearPending(pid,aid);lastStage=sameTaskForm?'created':'idle';
+        if(String(projectId?.()||'')===String(pid))trainingTaskRuntime?.acceptCreatedTask?.(task,{recoveredAfterNetworkError:true});
+        if(sameTaskForm)closeCreatedModal();
+        refreshCreatedLists(pid,taskId);
+        if(sameTaskForm)notifyUser(`已确认训练任务创建 · ${taskId} · 当前状态 ${task.status}`);
+        return task;
+      }
+      if(state==='deleted'){
+        clearPending(pid,aid);
+        const input=document.getElementById?.('tr429TaskId');
+        if(input&&String(input.value||'')===taskId)input.value=createCanonicalTrainingTaskId();
+        const message=String(recovery?.message||'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID');
+        lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+          error:message,failedAt:'recovery',outcomeUncertain:false,taskId,
+        });
+        if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId});notifyUser(message)}
+        return recovery;
+      }
+      if(state==='not_created'){
+        const released=await releaseTrainingCreateIdentity(pid,aid,taskId);
+        if(released?.can_clear_pending===true&&['released','deleted','not_created'].includes(String(released.state))){
+          clearPending(pid,aid);
+          const input=document.getElementById?.('tr429TaskId');
+          if(input&&String(input.value||'')===taskId)input.value=createCanonicalTrainingTaskId();
+          const message=String(released.message||'原创建身份已退役，可以重新创建训练任务；请使用新的任务 ID');
+          lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+            error:message,failedAt:'recovery',outcomeUncertain:false,taskId,
+          });
+          if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId});notifyUser(message)}
+          return released;
+        }
+        const message=String(released?.message||'原创建身份仍在核验，暂不能解除保护');
+        lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+          error:message,failedAt:'recovery',outcomeUncertain:true,taskId,
+        });
+        if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:true,taskId});notifyUser(message)}
+        return released;
+      }
+      const message=String(recovery?.message||'训练创建仍在受理中，请稍后再次核验原任务');
+      lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+        error:message,failedAt:'recovery',outcomeUncertain:true,taskId,
+      });
+      if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:true,taskId});notifyUser(message)}
+      return recovery;
     }catch(error){
       console.warn('training task status query failed',error);
       if(createdTaskIds.has(taskId)){
@@ -765,8 +988,18 @@ export function installTrainingSubmitRuntime({
       notifyUser(`训练任务已创建，请在任务列表查看 ${plannedId}`);
       return null;
     }
-    if (pendingOutcome()) {
-      notifyUser(`创建结果尚未确认，请先在任务列表查询 ${pendingOutcome()?.taskId}，不要重复创建`);
+    try {
+      if (pendingOutcome()) {
+        notifyUser(`创建结果尚未确认，请先在任务列表查询 ${pendingOutcome()?.taskId}，不要重复创建`);
+        return null;
+      }
+    } catch (error) {
+      lastStage='failed';
+      lastError=String(error?.message || error || '训练创建状态读取失败');
+      try {
+        setSubmitStage('failed',{error:lastError,failedAt:'initial-state',taskId:plannedId});
+      } catch (_) {}
+      notifyUser(lastError);
       return null;
     }
     const workbench=document.querySelector?.('.train429-create');
@@ -937,7 +1170,7 @@ export function installTrainingSubmitRuntime({
         payload.review_all_training_backgrounds=true;
       }
       if (benchmarkContext) {
-        if ((draft.testMaterialIds || []).length) throw new Error('复用固定评测基准时不能同时选择前端独立试验素材');
+        if ((draft.testMaterialIds || []).length || draft.testSelectionRef) throw new Error('复用固定评测基准时不能同时选择前端独立试验素材');
         delete payload.test_image_ids;
         delete payload.experiment_percent;
         payload.benchmark_source_version_id = benchmarkContext.sourceVersionId;
@@ -1030,12 +1263,12 @@ export function installTrainingSubmitRuntime({
         throw Object.assign(new Error(validationDetail?`${message}：${validationDetail}`:String(message)),{code:body.code||detail?.code||`HTTP_${response.status}`,detail,solution:body.solution||detail?.solution||'',serverRejected:true,httpStatus:response.status});
       }
       creationAccepted = true;
-      return await response.json();
+      return await readJsonWithSignal(response, signal);
       }, {label: '训练创建', mutation:true});
       const createdTask = validateTrainingCreatedResponse(body, payload.task_id, {projectId: pid, algorithmId: asset.id});
       const notifyOriginalForm = admissionIsCurrent();
       createdTaskIds.add(createdTask.task_id);
-      clearPending(pid);
+      clearPending(pid,asset.id);
       if(admissionIsCurrent())setSubmitStage('created');
       else{lastStage='idle';lastError='';lastPresentation=null;}
       const currentProjectMatches = !destroyed && String(projectId?.() || '') === String(pid);
@@ -1086,24 +1319,21 @@ export function installTrainingSubmitRuntime({
       if(error?.serverRejected&&[400,409,422].includes(error.httpStatus)&&admissionOperation&&currentErrorView)serverRejection={root:submissionRoot,signature:admissionOperation.signature,code:error.code,message:lastError};
       let outcomeUncertain = failedAt === 'posting' && (!responseReceived || !rejectionBodyDecoded || creationAccepted || responseStatus>=500 || Number(error?.httpStatus)>=500 || error?.code==='TRAINING_CREATE_IN_PROGRESS');
       if(outcomeUncertain)serverRejection=null;
-      else if(submittedTaskId)clearPending(submittedProjectId);
+      else if(submittedTaskId)clearPending(submittedProjectId,submittedAlgorithmId);
       if (outcomeUncertain && submittedTaskId) {
         rememberPending(submittedProjectId,submittedAlgorithmId,submittedTaskId);
         try {
           setSubmitStage('verifying');
           const pid = submittedProjectId;
-          const verification = await withRequestDeadline(async signal => { const response = await window.fetch(
-            `/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(submittedTaskId)}`,
-            {headers: {'Accept': 'application/json'}, signal},
-          ); return {ok: response.ok, body: response.ok ? await response.json() : null}; }, {label: '训练任务核验'});
-          if (verification.ok) {
-            const taskBody = verification.body;
+          const recovery = await resolveTrainingCreateRecovery(pid, submittedAlgorithmId, submittedTaskId);
+          const recoveryState = String(recovery?.state || 'unknown');
+          if (recoveryState === 'created') {
             const createdTask = validateTrainingCreatedResponse(
-              {ok: true, task: taskBody?.task || taskBody}, submittedTaskId,
-              {projectId: pid, algorithmId: submittedAlgorithmId,persistedLookup:true},
+              {ok: true, task: recovery.task || recovery}, submittedTaskId,
+              {projectId: pid, algorithmId: submittedAlgorithmId, persistedLookup: true},
             );
             const notifyOriginalForm=admissionIsCurrent();
-            createdTaskIds.add(createdTask.task_id);clearPending(pid);
+            createdTaskIds.add(createdTask.task_id);clearPending(pid,submittedAlgorithmId);
             if(admissionIsCurrent())setSubmitStage('created');
             else{lastStage='idle';lastError='';lastPresentation=null;}
             if (!destroyed && String(projectId?.() || '') === String(pid)) {
@@ -1116,6 +1346,32 @@ export function installTrainingSubmitRuntime({
             refreshCreatedLists(pid,createdTask.task_id);
             return {ok: true, task: createdTask, recovered: true};
           }
+          if (recoveryState === 'deleted') {
+            clearPending(pid,submittedAlgorithmId);
+            const input=document.getElementById?.('tr429TaskId');
+            if(input&&String(input.value||'')===submittedTaskId)input.value=createCanonicalTrainingTaskId();
+            const message=String(recovery?.message||'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID');
+            outcomeUncertain=false;lastStage='failed';lastError=message;
+            lastPresentation=trainingSubmitPresentation('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});
+            if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});notifyUser(message)}
+            return null;
+          }
+          if (recoveryState === 'not_created') {
+            const released=await releaseTrainingCreateIdentity(pid,submittedAlgorithmId,submittedTaskId).catch(()=>null);
+            if(released?.can_clear_pending===true&&['released','deleted','not_created'].includes(String(released.state))){
+              clearPending(pid,submittedAlgorithmId);
+              const input=document.getElementById?.('tr429TaskId');
+              if(input&&String(input.value||'')===submittedTaskId)input.value=createCanonicalTrainingTaskId();
+              const message=String(released.message||'原创建身份已退役，可以重新创建训练任务；请使用新的任务 ID');
+              outcomeUncertain=false;lastStage='failed';lastError=message;
+              lastPresentation=trainingSubmitPresentation('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});
+              if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});notifyUser(message)}
+              return null;
+            }
+            lastError=String(released?.message||'原创建身份仍在核验，暂不能解除保护');
+          }
+          outcomeUncertain=true;
+          lastError=String(lastError||recovery?.message||'训练创建仍在正式受理中，请稍后再次核验');
         } catch (verificationError) {
           if(createdTaskIds.has(submittedTaskId)){
             console.error('training verified; completion callback failed',verificationError);

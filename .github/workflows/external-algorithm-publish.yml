@@ -5,6 +5,13 @@ on:
   pull_request:
     paths:
       - app.py
+      - platform_core/storage_configuration_*.py
+      - platform_core/conversion_management_*.py
+      - platform_core/deployment_validation_*.py
+      - platform_core/algorithm_catalog_api.py
+      - platform_core/algorithm_catalog_contracts.py
+      - platform_core/algorithm_catalog_service.py
+      - platform_core/training_create_service.py
       - platform_core/external_algorithm_publish.py
       - platform_core/compute_platform_catalog.py
       - platform_core/external_publish_request.py
@@ -23,12 +30,17 @@ on:
       - static/modules/model-artifact-runtime.js
       - static/modules/algorithm-list-runtime.js
       - tests/unit/test_external_algorithm_publish.py
+      - tests/unit/test_publish_retirement_guard.py
       - tests/unit/test_conversion_tasks.py
       - tests/unit/test_remote_execution_transport.py
       - tests/unit/test_algorithm_sql_store.py
       - tests/integration/test_training_task_worker.py
       - tests/unit/test_algorithms.py
       - tests/unit/test_model_artifacts.py
+      - tests/unit/test_artifact_retirement_guard.py
+      - tests/unit/test_model_artifact_external_imports.py
+      - tests/unit/test_external_conversion_imports.py
+      - tests/unit/test_version_retirement_preflight.py
       - tests/api/test_algorithm_version_rollback.py
       - tests/unit/test_integration_audit.py
       - tests/frontend/external-algorithm-publish.test.mjs
@@ -40,6 +52,13 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - app.py
+      - platform_core/storage_configuration_*.py
+      - platform_core/conversion_management_*.py
+      - platform_core/deployment_validation_*.py
+      - platform_core/algorithm_catalog_api.py
+      - platform_core/algorithm_catalog_contracts.py
+      - platform_core/algorithm_catalog_service.py
+      - platform_core/training_create_service.py
       - platform_core/external_algorithm_publish.py
       - platform_core/compute_platform_catalog.py
       - platform_core/external_publish_request.py
@@ -58,12 +77,17 @@ on:
       - static/modules/model-artifact-runtime.js
       - static/modules/algorithm-list-runtime.js
       - tests/unit/test_external_algorithm_publish.py
+      - tests/unit/test_publish_retirement_guard.py
       - tests/unit/test_conversion_tasks.py
       - tests/unit/test_remote_execution_transport.py
       - tests/unit/test_algorithm_sql_store.py
       - tests/integration/test_training_task_worker.py
       - tests/unit/test_algorithms.py
       - tests/unit/test_model_artifacts.py
+      - tests/unit/test_artifact_retirement_guard.py
+      - tests/unit/test_model_artifact_external_imports.py
+      - tests/unit/test_external_conversion_imports.py
+      - tests/unit/test_version_retirement_preflight.py
       - tests/api/test_algorithm_version_rollback.py
       - tests/unit/test_integration_audit.py
       - tests/frontend/external-algorithm-publish.test.mjs
@@ -83,15 +107,19 @@ jobs:
         with:
           node-version: '22'
       - name: Install focused Python dependencies
-        run: python -m pip install --disable-pip-version-check pytest fastapi httpx2 requests filelock keyring psutil
+        run: python -m pip install --disable-pip-version-check pytest fastapi httpx2 requests filelock keyring psutil pyyaml pillow
       - name: Backend external-publish and model-asset contracts
         run: |
           PYTHONPATH=. pytest -q --confcutdir=tests/unit \
             tests/unit/test_external_algorithm_publish.py \
+            tests/unit/test_publish_retirement_guard.py \
             tests/unit/test_algorithms.py \
             tests/unit/test_model_artifacts.py \
+            tests/unit/test_artifact_retirement_guard.py \
+            tests/unit/test_model_artifact_external_imports.py \
+            tests/unit/test_external_conversion_imports.py \
+            tests/unit/test_version_retirement_preflight.py \
             tests/unit/test_integration_audit.py \
-            tests/unit/test_algorithms.py
       - name: Frontend external-publish contracts
         run: |
           node --test \
@@ -101,7 +129,7 @@ jobs:
         run: |
           grep -Fq 'def test_artifact_storage(' platform_core/model_artifacts.py
           grep -Fq 'service.model_assets.test_artifact_storage(' platform_core/external_algorithm_publish.py
-          grep -Fq ').test_storage(source_id)' app.py
+          grep -Fq ').test_storage(source_id)' platform_core/storage_configuration_service.py
           grep -Fq 'self.bucket.get_bucket_info()' platform_core/storage/oss.py
           if grep -Fq 'list_buckets' platform_core/model_artifacts.py; then
             echo 'artifact storage test must not require ListBuckets' >&2
@@ -141,15 +169,15 @@ jobs:
           grep -Fq 'MODEL_ARTIFACT_ALGORITHM_RETIRING' platform_core/model_artifacts.py
           grep -Fq 'with model_delivery_version_fence(' platform_core/external_algorithm_publish.py
           grep -Fq 'return self._publish_under_version_fence(' platform_core/external_algorithm_publish.py
-          grep -Fq 'DATA_DIR, project_id, algorithm_id, version_id' app.py
-          grep -Fq 'str(payload.expected_current_version_id)' app.py
+          grep -Fq 'self.dependencies.data_dir(), project_id, algorithm_id, version_id' platform_core/algorithm_catalog_service.py
+          grep -Fq 'str(payload.expected_current_version_id)' platform_core/algorithm_catalog_service.py
           grep -Fq '"validation_status": str(job.get("validation_status") or "")' platform_core/model_artifacts.py
           grep -Fq 'test_conversion_validation_promotes_on_same_canonical_artifact_identity' tests/unit/test_model_artifacts.py
           grep -Fq 'canonical_artifact_ids' platform_core/remote_execution_transport.py
           grep -Fq "usage||'')!=='model_artifact'" static/app.js
       - name: Syntax and wiring guards
         run: |
-          python -m py_compile app.py platform_core/external_algorithm_publish.py platform_core/external_publish_request.py platform_core/deployment/conversion_tasks.py platform_core/remote_execution_transport.py platform_core/algorithms.py platform_core/model_artifacts.py platform_core/integration_audit.py
+          python -m py_compile app.py platform_core/algorithm_catalog_api.py platform_core/algorithm_catalog_contracts.py platform_core/algorithm_catalog_service.py platform_core/external_algorithm_publish.py platform_core/external_publish_request.py platform_core/deployment/conversion_tasks.py platform_core/remote_execution_transport.py platform_core/algorithms.py platform_core/model_artifacts.py platform_core/integration_audit.py
           node --check static/modules/external-algorithm-publish.js
           node --check static/modules/model-artifact-runtime.js
           node --check static/modules/algorithm-list-runtime.js
@@ -171,26 +199,27 @@ jobs:
           grep -Fq 'def delete_algorithm(' platform_core/external_algorithm_publish.py
           grep -Fq 'test_publication_repository_delete_version_cascades_only_target_version' tests/unit/test_external_algorithm_publish.py
           grep -Fq 'def delete_version(' platform_core/external_algorithm_publish.py
-          grep -Fq 'model_assets.purge_version(project_id, algorithm_id, version_id)' app.py
-          grep -Fq 'ExternalPublicationRepository(DATA_DIR).delete_version(' app.py
+          grep -Fq 'model_assets.purge_version(project_id, algorithm_id, version_id)' platform_core/algorithm_catalog_service.py
+          grep -Fq 'ExternalPublicationRepository(self.dependencies.data_dir()).delete_version(' platform_core/algorithm_catalog_service.py
           grep -Fq 'test_rollback_cleanup_purges_deleted_version_delivery_state_only' tests/api/test_algorithm_version_rollback.py
           grep -Fq 'test_rollback_and_delete_blocks_active_rknn_board_validation_by_conversion_lineage' tests/api/test_algorithm_version_rollback.py
           grep -Fq 'test_rollback_retires_rknn_board_result_output_with_legacy_upload_evidence' tests/api/test_algorithm_version_rollback.py
-          grep -Fq 'def _retire_rknn_board_result_output(' app.py
-          grep -Fq 'deleted_with_version_at' app.py
+          grep -Fq 'def _retire_rknn_board_result_output(' platform_core/algorithm_catalog_service.py
+          grep -Fq 'deleted_with_version_at' platform_core/algorithm_catalog_service.py
           grep -Fq 'verification["result_output_storage"]["sha256"] == "a" * 64' tests/unit/test_remote_execution_transport.py
-          grep -Fq 'source_conversion_job_id' app.py
-          grep -Fq '该版本仍有活动 RKNN 板端验证任务' app.py
-          grep -Fq 'def _algorithm_version_reference_fence(' app.py
-          grep -Fq 'ALGORITHM_VERSION_REFERENCE_RETIRED' app.py
-          grep -Fq 'ALGORITHM_VERSION_REFERENCE_STALE' app.py
-          grep -Fq 'reference_version_id = str(resolve_current_version_id(asset_algorithm) or "").strip()' app.py
-          grep -Fq 'def _v39_create_deploy_job_under_version_fence(' app.py
-          grep -Fq 'async def _v39_create_rknn_hardware_test_under_version_fence(' app.py
-          grep -Fq 'async def _create_deployment_test_under_version_fence(' app.py
+          grep -Fq 'source_conversion_job_id' platform_core/algorithm_catalog_service.py
+          grep -Fq '该版本仍有活动 RKNN 板端验证任务' platform_core/algorithm_catalog_service.py
+          grep -Fq 'def _algorithm_version_reference_fence(' platform_core/algorithm_catalog_service.py
+          grep -Fq 'ALGORITHM_VERSION_REFERENCE_RETIRED' platform_core/algorithm_catalog_service.py
+          grep -Fq 'ALGORITHM_VERSION_REFERENCE_STALE' platform_core/algorithm_catalog_service.py
+          grep -Fq 'dependencies.current_version_id(asset_algorithm)' platform_core/training_create_service.py
+          grep -Fq 'reference_version_id = str(' platform_core/training_create_service.py
+          grep -Fq 'def _v39_create_deploy_job_under_version_fence(' platform_core/conversion_management_service.py
+          grep -Fq 'async def _v39_create_rknn_hardware_test_under_version_fence(' platform_core/conversion_management_service.py
+          grep -Fq 'async def _create_deployment_test_under_version_fence(' platform_core/deployment_validation_service.py
           grep -Fq 'test_version_reference_fence_rechecks_live_version_and_current_truth' tests/api/test_algorithm_version_rollback.py
           grep -Fq 'def retry_algorithm_version_cleanup(' platform_core/algorithms.py
-          grep -Fq 'version-operations/{operation_id}/retry-cleanup' app.py
+          grep -Fq 'version-operations/{operation_id}/retry-cleanup' platform_core/algorithm_catalog_api.py
           grep -Fq 'test_cleanup_failure_can_be_retried_idempotently_after_version_row_is_deleted' tests/unit/test_algorithms.py
           grep -Fq 'test_rollback_cleanup_failure_can_retry_without_recreating_deleted_version' tests/api/test_algorithm_version_rollback.py
           grep -Fq 'return self.version_create(payload)' platform_core/external_algorithm_publish.py
@@ -278,8 +307,9 @@ jobs:
           grep -q "test_multi_analysis_version_recovery_matches_analysis_identity" tests/unit/test_external_algorithm_publish.py
           grep -q "test_multi_analysis_timeout_does_not_recover_version_without_analysis_identity" tests/unit/test_external_algorithm_publish.py
           grep -q "test_multiple_rockchip_artifacts_keep_each_conversion_chip_identity" tests/unit/test_external_algorithm_publish.py
-          grep -q "test_canonical_chip_code_supports_current_rockchip_targets_without_adding_rk3588" tests/unit/test_external_algorithm_publish.py
-          grep -Fq 'if compact in {"RK3568", "RK3578", "RK3576"}:' platform_core/external_algorithm_publish.py
+          grep -q "test_canonical_chip_code_preserves_publish_identity_for_supported_chips" tests/unit/test_external_algorithm_publish.py
+          grep -Fq '"RK3588S",' platform_core/external_algorithm_publish.py
+          grep -Fq '"BM1684",' platform_core/external_algorithm_publish.py
           grep -q "test_rockchip_publish_ignores_intermediate_onnx_and_manifest_outputs" tests/unit/test_external_algorithm_publish.py
           grep -q "_DELIVERABLE_SUFFIXES" platform_core/external_algorithm_publish.py
           grep -q "candidate.name.lower() == \"manifest.json\"" platform_core/external_algorithm_publish.py
@@ -301,7 +331,7 @@ jobs:
           grep -Fq 'request_external_auto_publish_for_conversion_if_enabled(' platform_core/deployment/conversion_tasks.py
           grep -Fq 'ConversionHandler(_data_dir)' platform_core/deployment/conversion_tasks.py
           grep -Fq 'request_external_auto_publish_for_conversion_if_enabled(' platform_core/remote_execution_transport.py
-          grep -Fq 'data_dir=DATA_DIR, project_id=project_id, conversion_job=cur' app.py
+          grep -Fq 'data_dir=self.dependencies.DATA_DIR(), project_id=project_id, conversion_job=cur' platform_core/conversion_management_service.py
           if grep -Eq 'threading\.Thread|while True|Scheduler|fastapi|APIRouter' platform_core/external_publish_request.py; then echo "conversion publish request must stay lightweight and reuse the existing owner" >&2; exit 1; fi
           test "$(grep -Fc 'threading.Thread(target=worker_loop, name="external-algorithm-auto-publish"' platform_core/external_algorithm_publish.py)" = "1"
           grep -q "test_published_weight_mapping_change_requires_review_without_changing_identity" tests/unit/test_external_algorithm_publish.py
@@ -322,7 +352,7 @@ jobs:
           grep -q "test_rollback_remote_delete_uses_official_version_remove" tests/unit/test_external_algorithm_publish.py
           grep -q "test_rollback_with_empty_version_no_recovers_unique_name_and_analysis" tests/unit/test_external_algorithm_publish.py
           grep -q "test_rollback_repairs_pre_v3_durable_training_version_number_before_remote_recovery" tests/unit/test_external_algorithm_publish.py
-          grep -Fq 'SCHEMA_VERSION = 4' platform_core/algorithm_sql_store.py
+          grep -Fq 'SCHEMA_VERSION = 5' platform_core/algorithm_sql_store.py
           grep -Fq 'algorithm_revision' platform_core/algorithm_sql_store.py
           grep -Fq 'def _repair_missing_training_version_numbers' platform_core/algorithm_sql_store.py
           grep -q "test_remote_delete_recovers_when_timeout_happens_after_remote_commit" tests/unit/test_external_algorithm_publish.py
@@ -332,7 +362,7 @@ jobs:
           grep -q "test_historical_version_remote_delete_failure_keeps_local_version" tests/unit/test_algorithms.py
           grep -q "delete_version_for_rollback" platform_core/external_algorithm_publish.py
           grep -q "client.version_remove" platform_core/external_algorithm_publish.py
-          grep -Fq 'delete_current_version: Literal[True] = True' app.py
+          grep -Fq 'delete_current_version: Literal[True] = True' platform_core/algorithm_catalog_contracts.py
           grep -Fq 'delete_current_version: bool = True' platform_core/algorithms.py
           grep -Fq 'delete_current_version = True' platform_core/algorithms.py
           grep -q 'test_rollback_always_deletes_current_version_and_records_audit' tests/unit/test_algorithms.py
@@ -340,7 +370,7 @@ jobs:
           grep -q 'test_direct_delete_reports_divergence_when_remote_delete_succeeds_but_local_commit_fails' tests/unit/test_algorithms.py
           grep -q 'ALGORITHM_ROLLBACK_LOCAL_COMMIT_FAILED_AFTER_REMOTE_DELETE' platform_core/algorithms.py
           grep -q 'ALGORITHM_DELETE_LOCAL_COMMIT_FAILED_AFTER_REMOTE_DELETE' platform_core/algorithms.py
-          grep -Fq 'remote_delete=lambda algorithm, version: publish_service.delete_version_for_rollback' app.py
+          grep -Fq 'remote_delete=lambda algorithm, version: publish_service.delete_version_for_rollback' platform_core/algorithm_catalog_service.py
           grep -Fq 'delete_current_version:true' static/app.js
           ! grep -Fq 'id="rollbackDeleteCurrent"' static/app.js
           grep -Fq 'version rollback is destructive and external deletion is explained in the UI' tests/frontend/external-algorithm-publish.test.mjs

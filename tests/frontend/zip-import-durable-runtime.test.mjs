@@ -163,7 +163,7 @@ test('ZIP runtime exposes recoverable reopen and visible confirmation state',()=
   const source=readFileSync(new URL('../../static/modules/zip-import-runtime.js',import.meta.url),'utf8');
   assert.match(source,/一键使用原始标签/);
   assert.match(source,/applyExactLabelCodeMatches\(review,labelItems\(\)\)/);
-  assert.match(source,/buildManualLabelMapping\(review\)/);
+  assert.match(source,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
   assert.doesNotMatch(source,/自动匹配/);
   assert.doesNotMatch(source,/__create__/);
   assert.match(source,/data-zip-confirm-button/);
@@ -213,7 +213,9 @@ test('ZIP runtime renders server phase counter and ETA instead of inventing anot
 test('ZIP class mapping review uses the single shared numeric pagination presentation',()=>{
   const source=readFileSync(new URL('../../static/modules/zip-import-runtime.js',import.meta.url),'utf8');
   assert.match(source,/data-zip-label-pagination/);
-  assert.match(source,/pagination\?\.mountPagination\?\./);
+  assert.match(source,/import \{mountPagination\} from '\.\/pagination\.js/);
+  assert.match(source,/mountPagination\(pager,/);
+  assert.ok(source.indexOf('class="zip-label-workspace"')<source.indexOf('data-zip-label-pagination'));
   assert.match(source,/onPageChange:nextPage=>setReviewPage/);
   assert.match(source,/onPageSizeChange:size=>/);
   assert.doesNotMatch(source,/class="row between label-mapping-review-pager"><button/);
@@ -244,7 +246,8 @@ test('ZIP source label selection only stages an explicit mapping until final con
   const confirmEnd=source.indexOf('async function maybeStart(project)',confirmStart);
   assert.ok(confirmStart>=0 && confirmEnd>confirmStart,'canonical import confirmation exists');
   const confirmation=source.slice(confirmStart,confirmEnd);
-  assert.match(confirmation,/buildManualLabelMapping\(review\)/);
+  assert.match(confirmation,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
+  assert.match(confirmation,/for\(const row of positive\.rows\)/);
   const create=confirmation.indexOf('await createPlatformLabel(project,code,name)');
   const verify=confirmation.indexOf('verified.has(String(code))');
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');
@@ -253,7 +256,7 @@ test('ZIP source label selection only stages an explicit mapping until final con
 
 test('ZIP browser bootstrap loads the refreshed exact-code and side-evidence module',()=>{
  const boot=readFileSync(new URL('../../static/zip-import-bootstrap.mjs',import.meta.url),'utf8');
- assert.match(boot,/zip-import-runtime\.js\?v=42\.25\.549/);
+ assert.match(boot,/zip-import-runtime\.js\?v=42\.25\.550/);
 });
 
 

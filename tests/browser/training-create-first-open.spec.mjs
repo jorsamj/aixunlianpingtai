@@ -267,6 +267,15 @@ test('training dialog shows canonical inherited labels horizontally without hist
     status: 200, contentType: 'application/json',
     body: JSON.stringify({recommended: 'cpu', options: [{id: 'cpu', label: 'CPU', available: true}]}),
   }));
+  await page.route(`**/algorithms/${algorithmId}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithmId, external: false,
+      creation_base: {allowed: true, version_id: 'merged-label-version',
+        version_name: '20260928180000', file_name: 'merged-label-best.pt',
+        path: '/controlled/merged-label-best.pt', size_bytes: 4096,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: 'merged-label-version', version_name: '20260928180000'}},
+  }));
   await page.route('**/api/v62/projects/*/training-labels/inherited**', route => route.fulfill({
     status: 200,
     contentType: 'application/json',
@@ -535,6 +544,15 @@ test('frozen feedback candidates stay aligned with training submit provenance', 
     }] : [];
     await route.fulfill({response, json: snapshot});
   });
+  await page.route(`**/algorithms/${algorithmId}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithmId, external: false,
+      creation_base: {allowed: true, version_id: 'feedback-version',
+        version_name: '20260919120000', file_name: 'feedback-best.pt',
+        path: '/controlled/feedback-best.pt', size_bytes: 8192,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: 'feedback-version', version_name: '20260919120000'}},
+  }));
   await page.route('**/api/projects/*/jobs*', async route => {
     if (new URL(route.request().url()).pathname !== `/api/projects/${project.id}/jobs`)
       return route.continue();
@@ -686,7 +704,9 @@ test('frozen feedback candidates stay aligned with training submit provenance', 
 
   await page.reload();
   await expect.poll(async () => page.evaluate(() => state.uiReady === true)).toBe(true);
-  expect(await page.evaluate(taskId => (
+  // uiReady covers the shell; deferred training history is fetched independently.
+  // Wait for the created task instead of assuming it is already in state.
+  await expect.poll(async () => page.evaluate(taskId => (
     state.jobs || []
   ).some(job => String(job.task_id || job.id || '') === taskId), createdTaskId)).toBe(true);
   await page.evaluate(() => window.setPage('训练任务'));
@@ -696,11 +716,42 @@ test('frozen feedback candidates stay aligned with training submit provenance', 
 });
 
 
-test('verified fixed benchmark stays aligned from backend availability to training submit', async ({page, request}) => {
+test('verified fixed benchmark stays aligned from backend availability to training submit', async ({page, request}, testInfo) => {
   const {project, algorithmId} = await seedProject(request);
   await routeCompatibleTrainingMaterials(page);
   let submitted = null;
   const scopeId = 'b'.repeat(64);
+  const benchmarkVersion = {
+    id:'benchmark-version', version_name:'20260919150000', training_status:'SUCCEEDED',
+    artifact_verified:true, trainable:true, framework:'ultralytics', label_schema:[{code:'smoke',class_id:0}],
+  };
+  const seedBenchmarkVersion = rows => {
+    const asset = rows?.find(row => String(row.id) === algorithmId);
+    if (asset) Object.assign(asset, {current_version_id:benchmarkVersion.id,versions:[benchmarkVersion]});
+  };
+  // A deferred catalog refresh replaces state.algorithms. Keep the fixture's
+  // current version consistent in both initial and refreshed backend data.
+  await page.route('**/api/v53/bootstrap/snapshot**', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    seedBenchmarkVersion(body.algorithms);
+    await route.fulfill({response, json:body});
+  });
+  const catalogPath = `/api/v12/projects/${project.id}/algorithms`;
+  const catalogResponse = await request.get(catalogPath);
+  expect(catalogResponse.ok()).toBeTruthy();
+  const catalog = await catalogResponse.json();
+  seedBenchmarkVersion(Array.isArray(catalog) ? catalog : catalog.items);
+  await page.route(url => url.pathname === catalogPath, route => route.fulfill({json:catalog}));
+  await page.route(`**/algorithms/${algorithmId}/base-resolution`, route => route.fulfill({
+    json: {ok: true, project_id: project.id, algorithm_id: algorithmId, external: false,
+      creation_base: {allowed: true, version_id: 'benchmark-version',
+        version_name: '20260919150000', file_name: 'benchmark-best.pt',
+        path: '/controlled/benchmark-best.pt', size_bytes: 12288,
+        source: '本平台训练产物', artifact_verified: true,
+        training_status: 'SUCCEEDED', security_status: '', pretrained_ready: false},
+      effective_base_version: {version_id: 'benchmark-version', version_name: '20260919150000'}},
+  }));
   await page.route('**/api/training_options**', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({targets:[{id:'benchmark-training-target',name:'Benchmark Training',type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Ultralytics Detect',base_model:'yolo11n.pt',default_epochs:20,default_imgsz:640,default_batch:4}],base_models:[{value:'yolo11n.pt',label:'YOLO11n',model_status:'FOUND'}]}]})}));
   await page.route('**/api/system/recommendation', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({device:'cpu',batch:4,workers:0})}));
   await page.route('**/api/v62/training-devices', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({recommended:'cpu',options:[{id:'cpu',label:'CPU',available:true}]})}));
@@ -710,7 +761,7 @@ test('verified fixed benchmark stays aligned from backend availability to traini
   await selectIsolatedTestProject(page, project.id, '算法列表');
   await page.goto('/');
   await expect.poll(async () => page.evaluate(() => state.uiReady === true)).toBe(true);
-  await page.evaluate(({algorithmId}) => {const asset=(state.algorithms||[]).find(row=>String(row?.id||'')===String(algorithmId));if(!asset)throw new Error('algorithm missing from browser state');asset.current_version_id='benchmark-version';asset.versions=[{id:'benchmark-version',version_name:'20260919150000',training_status:'SUCCEEDED',artifact_verified:true,trainable:true,framework:'ultralytics',label_schema:[{code:'smoke',class_id:0}]}];}, {algorithmId});
+  await expect.poll(() => page.evaluate(id => state.algorithms.find(row => row.id === id)?.current_version_id, algorithmId)).toBe(benchmarkVersion.id);
   const card=page.locator('[data-algorithm-card]',{hasText:'首次打开配置回归'});
   await card.getByRole('button',{name:'训练'}).click();
   const dialog=page.getByRole('dialog',{name:'创建训练任务'});
@@ -735,8 +786,35 @@ test('verified fixed benchmark stays aligned from backend availability to traini
   const submitButton=dialog.getByRole('button',{name:'开始训练'});
   await expect(submitButton).toBeEnabled();
   await dialog.locator('#tr429BackgroundScopeConfirm').check();
+  const plannedTaskId = await dialog.locator('#tr429TaskId').inputValue();
   await submitButton.click();
-  await expect.poll(()=>submitted).not.toBeNull();
+  try {
+    await expect.poll(()=>submitted).not.toBeNull();
+  } catch (error) {
+    const diagnostics = await page.evaluate(() => {
+      const runtime = window.TrainingSubmitRuntime.state();
+      const draft = window.TrainingDraftRuntime.current();
+      return {
+        stage: runtime.lastStage,
+        error: runtime.lastError,
+        blockers: runtime.readiness.blockers,
+        algorithmId: draft?.algorithmId,
+        baseVersionId: draft?.baseVersionId,
+        benchmarkReuseEnabled: draft?.benchmarkReuseEnabled,
+        benchmark: state.trainingBenchmarkReuse,
+        materialCount: draft?.materialIds?.length,
+        backgroundConfirmed: document.getElementById('tr429BackgroundScopeConfirm')?.checked,
+      };
+    });
+    const diagnosticPath = testInfo.outputPath('benchmark-submit-diagnostics.json');
+    await mkdir(path.dirname(diagnosticPath), {recursive: true});
+    await writeFile(diagnosticPath, JSON.stringify(diagnostics, null, 2));
+    throw error;
+  }
+  expect(submitted.task_id).toBe(plannedTaskId);
+  expect(submitted.algorithm_asset_id).toBe(algorithmId);
+  expect(submitted.base_version_id).toBe(benchmarkVersion.id);
+  expect(submitted.train_image_ids).toEqual(['train-material-a','train-material-b']);
   expect(submitted.benchmark_source_version_id).toBe('benchmark-version');
   expect(submitted.benchmark_scope_id).toBe(scopeId);
   expect(submitted.test_image_ids).toBeUndefined();
@@ -760,4 +838,38 @@ test('late training device preparation cannot rewrite a closed form or another b
   release();await page.waitForResponse('**/api/v62/training-devices');
   await expect(page.locator('#other-business')).toHaveValue('保留');
   expect(await page.evaluate(()=>JSON.stringify(state.trainingDraft))).toBe(before);
+});
+
+
+test('late bootstrap snapshot cannot overwrite prewarmed training resources', async ({page, request}) => {
+  const {project} = await seedProject(request);
+  await page.route('**/api/v53/bootstrap/snapshot**', async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    snapshot.targets = [{id: 'stale-ready-target', name: '未完成配置', status: 'ready'}];
+    snapshot.recommendation = null;
+    await route.fulfill({response, json: snapshot});
+  });
+  await page.route('**/api/training_options**', route => route.fulfill({json:{targets:[{
+    id:'first-open-ultralytics',name:'首次打开 Ultralytics',type:'local',framework:'ultralytics',
+    status:'ready',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_epochs:20,
+      default_imgsz:640,default_batch:4}],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]}]}}));
+  await page.route('**/api/system/recommendation', route => route.fulfill({json:{device:'cpu',batch:4,workers:0}}));
+  await page.route('**/api/v62/training-devices', route => route.fulfill({json:{recommended:'cpu',
+    options:[{id:'cpu',label:'CPU',available:true}]}}));
+
+  await selectIsolatedTestProject(page, project.id, '算法列表');
+  await page.goto('/');
+  await expect.poll(async () => page.evaluate(() => ({
+    target: state.targets?.[0]?.id || null, device: state.rec?.device || null,
+  })), {timeout: 15_000}).toEqual({target: 'first-open-ultralytics', device: 'cpu'});
+
+  // Force the late snapshot to apply after the live resources are already in
+  // state. It must not be treated as the authority for training inputs.
+  await page.evaluate(() => window.loadStartupSnapshot413(true));
+  expect(await page.evaluate(() => ({
+    target: state.targets?.[0]?.id,
+    hasAlgorithms: Array.isArray(state.targets?.[0]?.algorithms),
+    device: state.rec?.device || null,
+  }))).toEqual({target: 'first-open-ultralytics', hasAlgorithms: true, device: 'cpu'});
 });

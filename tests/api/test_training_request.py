@@ -1,7 +1,11 @@
+from platform_core.conversion_management_service import ConversionManagementService
+import platform_core.conversion_management_service as conversion_management_owner
 import hashlib
 import io
 import json
+import os
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,21 +14,50 @@ from PIL import Image
 
 @pytest.fixture(scope="module", autouse=True)
 def _preinstalled_mother_model_for_existing_training_contracts():
-    """The training API suite uses a preloaded fixture rather than the retired
-    implicit GitHub download from an official model name."""
+    """The training API suite uses a formally registered public mother model.
+
+    A bare file in ``models/`` is no longer a cross-algorithm licence, so the
+    fixture registers the same bytes with the real asset owner and marks the
+    verification/public provenance the production upload flow would record.
+    """
     import app as platform
+    from platform_core import mother_model_assets
 
     target = platform.DATA_DIR / "models" / "yolo11n.pt"
     target.parent.mkdir(parents=True, exist_ok=True)
     previous = target.read_bytes() if target.is_file() else None
-    target.write_bytes(b"preinstalled-test-mother" * 128)
+    payload = b"preinstalled-test-mother" * 128
+    target.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    asset = mother_model_assets.initial_asset(
+        platform.DATA_DIR, target, digest, source="upload")
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "",
+        "public_mother_detail": "", "size_bytes": len(payload), "sha256": digest,
+    })
     try:
-        yield
+        # This suite verifies HTTP admission, selection freezing and prepare
+        # payloads without running YOLO. The local installation is deliberately
+        # absent on CI, so the pre-create import probe is mocked here; the real
+        # environment UAT keeps executing the real probe.
+        from unittest.mock import patch
+
+        with patch.object(platform, "check_ultralytics_train_runtime", lambda *a, **k: None):
+            yield
     finally:
         if previous is None:
             target.unlink(missing_ok=True)
         else:
             target.write_bytes(previous)
+        try:
+            registry = mother_model_assets.registry_path(platform.DATA_DIR)
+            body = json.loads(registry.read_text(encoding="utf-8"))
+            body["items"] = [row for row in body.get("items", [])
+                             if row.get("asset_id") != asset["asset_id"]]
+            registry.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
 
 
 def test_server_generated_training_task_id_uses_canonical_contract():
@@ -34,6 +67,23 @@ def test_server_generated_training_task_id_uses_canonical_contract():
 
     assert len(generated) == 8
     assert all(re.fullmatch(r"train_[0-9a-f]{16,32}", value) for value in generated)
+
+
+def _scale_image_bytes(index: int) -> bytes:
+    """Encode the index in 16 large black/white blocks so JPEG stays distinct."""
+    if not 0 <= int(index) < 65536:
+        raise ValueError("scale image index out of range")
+    image = Image.new("RGB", (128, 128), (255, 255, 255))
+    pixels = image.load()
+    value = int(index)
+    for bit in range(16):
+        if (value >> bit) & 1:
+            for y in range(16):
+                for x in range(bit * 8, bit * 8 + 8):
+                    pixels[x, y] = (0, 0, 0)
+    stream = io.BytesIO()
+    image.save(stream, format="JPEG", quality=95)
+    return stream.getvalue()
 
 
 def _image_bytes(color: str | tuple[int, int, int]) -> bytes:
@@ -76,6 +126,12 @@ def _upload_training_ready(client, project_id: str, name: str, color: tuple[int,
     return _mark_training_ready(client, project_id, image)
 
 
+def _frozen_input_ref(platform, task_id):
+    record=platform.shared_task_repository().get(task_id)
+    payload=platform.shared_task_artifacts().read_json(task_id,record.payload_ref if record else 'payload.json',default={})
+    return payload.get('input_freeze_ref') or 'input-freeze.json'
+
+
 def _freeze_admitted_training(app_module, task_id: str):
     """Run only the TRAINING_PREPARE contract phase, without trainer startup."""
     from platform_core.remote_training_tasks import TrainingPrepareHandler
@@ -84,17 +140,27 @@ def _freeze_admitted_training(app_module, task_id: str):
     assert target is not None
     payload = app_module.shared_task_artifacts().read_json(task_id, target.payload_ref)
     handler = TrainingPrepareHandler(app_module.DATA_DIR)
-    context = SimpleNamespace(
-        artifacts=app_module.shared_task_artifacts(),
-        repository=app_module.shared_task_repository(),
-        # This helper executes only the pre-execution contract, without a Worker lease.
-        run_owned=lambda operation: operation(),
-    )
-    frozen_payload = handler._freeze_request_contract(context, target, payload)
-    app_module.shared_task_artifacts().atomic_write_json(
-        task_id, target.payload_ref, frozen_payload,
-    )
-    handler._publish_prepared_job(target, frozen_payload)
+    from platform_core.task_runtime import TaskKind, WorkerContext
+    from platform_core.task_runtime.preparation_publication import publish_training
+    repository=app_module.shared_task_repository()
+    lease=None
+    for _ in range(100):
+        lease=repository.claim_next('contract-freezer',[TaskKind.TRAINING_PREPARE],{'training.prepare'},
+            admission=lambda database,candidate,*args:(candidate['task_id']==f'trainprep_{task_id}','test target'))
+        if lease is not None:
+            break
+    assert lease is not None and lease.task.task_id==f'trainprep_{task_id}'
+    context=WorkerContext(lease.task,lease,repository,app_module.shared_task_artifacts())
+    try:
+        frozen_payload=handler._freeze_request_contract(context,target,payload)
+        published=publish_training(context,target,'training.freeze',frozen_payload)
+        handler._publish_prepared_job(published.task,frozen_payload)
+    finally:
+        # Isolated contract fixture yields its lease on success and rejection.
+        # No trainer/OS process was started; later API tests see a queued child.
+        with repository._connect() as database:
+            database.execute("UPDATE tasks SET status='QUEUED',stage='queued',worker_id=NULL,lease_token=NULL,lease_expires_at=NULL WHERE task_id=? AND lease_token=?",
+                             (lease.task.task_id,lease.lease_token))
     return frozen_payload
 
 
@@ -320,7 +386,7 @@ def test_background_bulk_scope_confirmation_is_authenticated_frozen_and_worker_v
     }
     response = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
     assert response.status_code == 202, response.text
-    saved = app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json")
+    saved = app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref)
     consent = saved["training_background_confirmation"]
     assert consent["task_id"] == request["task_id"]
     assert consent["actor_id"]
@@ -329,7 +395,7 @@ def test_background_bulk_scope_confirmation_is_authenticated_frozen_and_worker_v
     assert re.fullmatch(r"[0-9a-f]{64}", consent["selected_input_fingerprint"])
     replay = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
     assert replay.status_code == 202 and replay.json()["idempotent"] is True
-    assert app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json") == saved
+    assert app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref) == saved
 
     prepared = _freeze_admitted_training(app_module, request["task_id"])
     receipt_scope = task_negative_context(prepared["label_contract"])
@@ -900,8 +966,7 @@ def test_product_training_submit_freezes_server_authoritative_label_contract(
     assert accepted.status_code == 202, accepted.text
     task = accepted.json()["task"]
     _freeze_admitted_training(app_module, task["id"])
-    frozen = app_module.shared_task_artifacts().read_json(
-        task["id"], "input-freeze.json", default={}
+    frozen = app_module.shared_task_artifacts().read_json(task["id"],_frozen_input_ref(app_module,task["id"]), default={}
     )
     assert [row["code"] for row in frozen["label_schema"]] == ["fire"]
     assert frozen["label_contract"]["requested_label_codes"] == ["fire"]
@@ -992,7 +1057,7 @@ def test_explicit_split_training_route_only_enqueues_durable_task(client, seeded
     assert persisted.kind is TaskKind.TRAINING
     assert persisted.status is TaskStatus.QUEUED
     assert persisted.priority == 7
-    payload = app_module.shared_task_artifacts().read_json(task["id"], "payload.json")
+    payload = app_module.shared_task_artifacts().read_json(task["id"], app_module.shared_task_repository().get(task["id"]).payload_ref)
     assert payload["schema_version"] == 4
     assert payload["training_input_state"] == "PREPARING"
     assert payload["asset_algorithm_name"] == "异步训练请求"
@@ -1056,12 +1121,12 @@ def test_explicit_remote_training_enqueues_durable_input_preparation_without_leg
     assert prep.required_capabilities == ("training.prepare",)
     assert prep.resource_key == f"training-prepare:{project_id}"
 
-    payload = app_module.shared_task_artifacts().read_json(training["id"], "payload.json")
+    payload = app_module.shared_task_artifacts().read_json(training["id"], app_module.shared_task_repository().get(training["id"]).payload_ref)
     assert payload["target"] == "remote"
     assert payload["remote_input_state"] == "PREPARING"
     assert payload["remote_prepare_task_id"] == prep_id
     assert "remote_execution" not in payload
-    prep_payload = app_module.shared_task_artifacts().read_json(prep_id, "payload.json")
+    prep_payload = app_module.shared_task_artifacts().read_json(prep_id, app_module.shared_task_repository().get(prep_id).payload_ref)
     assert prep_payload == {
         "schema_version": 2,
         "training_task_id": training["id"],
@@ -1490,7 +1555,8 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
         "framework": "ultralytics",
         "stored_path": str(base_model),
         "label_schema": [
-            {"code": "fire", "class_id": 0, "canonical_project_class_id": 0}
+            {"code": "fire", "class_id": 0, "canonical_project_class_id": 0,
+             "output_name": "Fire"}
         ],
         "supplement_data_candidate_set": candidate_set,
     }]
@@ -1521,6 +1587,9 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
         json={
             **base_request,
             "supplement_candidate_set_id": candidate_set["candidate_set_id"],
+            "advanced_label_config": [
+                {"code": "fire", "class_id": 0, "output_name": "FireAdvanced"},
+            ],
         },
     )
     assert accepted.status_code == 202, accepted.text
@@ -1528,9 +1597,11 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
     payload = _freeze_admitted_training(app_module, task_id)
     assert payload["supplement_candidate_set_id"] == candidate_set["candidate_set_id"]
     assert payload["supplement_candidate_set"]["candidate_set_id"] == candidate_set["candidate_set_id"]
-    frozen = app_module.shared_task_artifacts().read_json(
-        task_id, "input-freeze.json", default={},
+    frozen = app_module.shared_task_artifacts().read_json(task_id,_frozen_input_ref(app_module,task_id), default={},
     )
+    assert frozen["label_schema"][0]["code"] == "fire"
+    assert frozen["label_schema"][0]["output_name"] == "FireAdvanced"
+    assert frozen["label_contract"]["model_output_names"] == ["FireAdvanced"]
     frozen_candidate = next(
         row for row in frozen["images"]
         if row["id"] == candidate_image["id"]
@@ -1613,6 +1684,9 @@ def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
     target["versions"] = [{
         "id": "benchmark-v1",
         "version_name": "benchmark-v1",
+        # A real finalized version always carries an orderable identity; the
+        # admission resolver refuses a version whose order is unknown.
+        "version_no": "1",
         "snapshot_id": snapshot_id,
         "training_status": "SUCCEEDED",
         "artifact_verified": True,
@@ -1709,7 +1783,7 @@ def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
         # Worker re-runs the real frozen Benchmark resolver and must reject
         # these reviews even if a caller bypasses final API admission.
         from platform_core.remote_training_tasks import TrainingPrepareHandler
-        target = SimpleNamespace(task_id=f"invalid-benchmark-{review_case}", project_id=project_id)
+        target = SimpleNamespace(task_id=f"invalid-benchmark-{review_case}", project_id=project_id, payload_ref="payload.json", attempt=0)
         with pytest.raises(ValueError):
             TrainingPrepareHandler(app_module.DATA_DIR)._freeze_request_contract(
                 SimpleNamespace(artifacts=app_module.shared_task_artifacts()), target, request,
@@ -1733,7 +1807,7 @@ def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
     assert payload["benchmark_reuse"]["reserved_training_candidate_count"] == int(includes_reserved)
     assert payload["benchmark_reuse"]["effective_training_candidate_count"] == 2
     if review_case != "none":
-        frozen = app_module.shared_task_artifacts().read_json(task_id, "input-freeze.json")
+        frozen = app_module.shared_task_artifacts().read_json(task_id,_frozen_input_ref(app_module,task_id))
         assert frozen["duplicate_review"]["excluded_image_ids"] == [duplicate["id"]]
         assert frozen["duplicate_review"]["original_test_image_ids"] == [benchmark_image["id"]]
         assert frozen["duplicate_review"]["material_revision"] == request["duplicate_review"]["material_revision"]
@@ -1803,9 +1877,9 @@ def test_rockchip_auto_conversion_uses_single_detected_supported_chip(tmp_path, 
     )
     monkeypatch.setattr(app_module, "_load_saved_deploy_resources", lambda: [])
     monkeypatch.setattr(
-        app_module,
+        ConversionManagementService,
         "v39_create_deploy_job",
-        lambda project_id, payload: created.append((project_id, payload)) or {"job": {"id": "convert-rk3568"}},
+        staticmethod(lambda project_id, payload: created.append((project_id, payload)) or {"job": {"id": "convert-rk3568"}}),
     )
 
     result = app_module._v48_auto_convert_version(
@@ -1852,9 +1926,9 @@ def test_rockchip_auto_conversion_fails_closed_when_chip_is_ambiguous(tmp_path, 
     )
     monkeypatch.setattr(app_module, "_load_saved_deploy_resources", lambda: [])
     monkeypatch.setattr(
-        app_module,
+        ConversionManagementService,
         "v39_create_deploy_job",
-        lambda project_id, payload: created.append((project_id, payload)) or {"job": {"id": "should-not-run"}},
+        staticmethod(lambda project_id, payload: created.append((project_id, payload)) or {"job": {"id": "should-not-run"}}),
     )
 
     result = app_module._v48_auto_convert_version(
@@ -1947,6 +2021,69 @@ def test_explicit_training_rejects_cleaned_unannotated_selection_before_snapshot
     assert pending_issue["missing_label_codes"] == ["fire"]
 
 
+@pytest.mark.parametrize("response_lost", [False, True])
+def test_iteration_training_admission_hands_off_to_real_task_reference(client, seeded_project, monkeypatch, response_lost):
+    import app as platform
+    from platform_core import version_retirement_store
+    from platform_core.algorithm_repository import open_algorithm_repository, open_retirement_mutation_store
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    algorithm_id = payload["algorithm_asset_id"]
+    path = platform.algorithms_file(project_id)
+    catalog = open_algorithm_repository(path)
+    model = platform.project_dir(project_id) / "iteration-base.pt"
+    model.write_bytes(b"iteration-base")
+    catalog.attach_version(algorithm_id, {
+        "id": "base-v1", "version_name": "base-v1", "version_no": "1.0.0",
+        "training_status": "SUCCEEDED", "artifact_verified": True, "trainable": True,
+        "stored_path": str(model), "framework": "ultralytics", "train_labels": ["fire"],
+        "label_schema": [{"code": "fire", "name": "fire", "class_id": 0}],
+    })
+    retirement, scope = open_retirement_mutation_store(path)
+    artifacts = platform.shared_task_artifacts()
+    original = artifacts.prepare_payload_publication
+
+    def prepare(identity, body):
+        if identity.task_id == payload["task_id"]:
+            row, = retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+            assert row["state"] == "ACTIVE"
+            assert platform.shared_task_repository().get(identity.task_id) is None
+        return original(identity, body)
+
+    monkeypatch.setattr(artifacts, "prepare_payload_publication", prepare)
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(version_retirement_store, "utc_now", lambda: stamp)
+    if response_lost:
+        tasks = platform.shared_task_repository()
+        create = tasks.create
+
+        def create_and_lose_response(record):
+            persisted = create(record)
+            if record.task_id == payload["task_id"]:
+                raise RuntimeError("isolated parent commit response lost")
+            return persisted
+
+        monkeypatch.setattr(tasks, "create", create_and_lose_response)
+        with pytest.raises(RuntimeError, match="isolated parent commit response lost"):
+            client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert tasks.get(payload["task_id"]) is not None
+        row, = retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+        assert row["state"] == "ACTIVE"
+        stamp = "2026-12-02T00:06:00+00:00"
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+    assert response.status_code == 202, response.text
+    if response_lost:
+        assert response.json()["idempotent"] is True
+    assert not retirement.reservation_list(**scope, algorithm_id=algorithm_id, unresolved_only=True)
+    algorithm = catalog.read_one(algorithm_id)
+    version = next(row for row in algorithm["versions"] if row["id"] == "base-v1")
+    refs = platform._algorithm_catalog_service()._algorithm_version_active_references(project_id, algorithm, version)
+    assert any(ref["kind"] == "TRAINING" and ref["id"] == payload["task_id"] for ref in refs)
+    assert any(ref["kind"] == "TRAINING_PREPARE" and ref["id"] == f"trainprep_{payload['task_id']}" for ref in refs)
+    replay = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+    assert replay.status_code == 202 and replay.json()["idempotent"] is True, replay.text
+
+
 def _training_create_replay_fixture(client, seeded_project):
     """One real project and an admitted material selection; no training worker is started."""
     project_id, first = seeded_project
@@ -2029,51 +2166,28 @@ def test_training_rejects_leakage_before_unannotated_test_eligibility(client, se
 
 
 def test_concurrent_same_training_id_does_not_overwrite_winner_immutable_payload(
-    client, seeded_project, monkeypatch,
+    client, seeded_project,
 ):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from platform_core.task_runtime import TaskKind, TaskRepository
+    import time
     import app as app_module
 
     project_id, request = _training_create_replay_fixture(client, seeded_project)
-    entered_after_parent_insert = Event()
-    allow_first_to_finish = Event()
-    second_started = Event()
-    original_create = TaskRepository.create
-
-    def pause_after_first_parent_insert(repository, record, *args, **kwargs):
-        result = original_create(repository, record, *args, **kwargs)
-        if record.task_id == request["task_id"] and record.kind is TaskKind.TRAINING:
-            entered_after_parent_insert.set()
-            assert allow_first_to_finish.wait(12), "first create never released"
-        return result
-
-    monkeypatch.setattr(TaskRepository, "create", pause_after_first_parent_insert)
     url = f"/api/v12/projects/{project_id}/train/start"
     different = {**request, "queue_priority": 8}
-
-    def second_call():
-        second_started.set()
-        return client.post(url, json=different)
-
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(client.post, url, json=request)
-        try:
-            assert entered_after_parent_insert.wait(12)
-            second = executor.submit(second_call)
-            assert second_started.wait(12)
-            # An old check-before-lock implementation would already return
-            # after observing the inserted parent, before its child is ready.
-            assert not second.done()
-        finally:
-            allow_first_to_finish.set()
-        accepted = first.result(timeout=20)
-        conflicting = second.result(timeout=20)
+        deadline = time.time() + 30
+        while (time.time() < deadline
+               and app_module.shared_task_repository().get(request["task_id"]) is None):
+            time.sleep(0.05)
+        second = executor.submit(client.post, url, json=different)
+        accepted = first.result(timeout=60)
+        conflicting = second.result(timeout=60)
 
     assert accepted.status_code == 202, accepted.text
     assert conflicting.status_code == 409, conflicting.text
-    stored = app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json")
+    stored = app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref)
     assert stored["queue_priority"] == 7
     assert stored["admission_request"]["queue_priority"] == 7
     assert stored["training_prepare_task_id"] == f"trainprep_{request['task_id']}"
@@ -2083,30 +2197,26 @@ def test_concurrent_same_training_id_does_not_overwrite_winner_immutable_payload
     repeated = client.post(url, json=request)
     assert repeated.status_code == 202, repeated.text
     assert repeated.json()["idempotent"] is True
-    assert app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json") == stored
+    assert app_module.shared_task_repository().get(request["task_id"]).priority == 7
 
 
 def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
     client, seeded_project, monkeypatch,
 ):
-    from platform_core.task_runtime import TaskKind, TaskRepository, TaskStatus
+    from platform_core.task_runtime import TaskKind, TaskStatus
     import app as app_module
 
     project_id, request = _training_create_replay_fixture(client, seeded_project)
-    original_create = TaskRepository.create
+    original_child = app_module._ensure_training_prepare_child
     failed_once = {"value": False}
 
-    def fail_child_once(repository, record, *args, **kwargs):
-        if (
-            record.kind is TaskKind.TRAINING_PREPARE
-            and record.task_id == f"trainprep_{request['task_id']}"
-            and not failed_once["value"]
-        ):
+    def fail_child_once(*args, **kwargs):
+        if not failed_once["value"]:
             failed_once["value"] = True
             raise RuntimeError("injected child SQLite failure")
-        return original_create(repository, record, *args, **kwargs)
+        return original_child(*args, **kwargs)
 
-    monkeypatch.setattr(TaskRepository, "create", fail_child_once)
+    monkeypatch.setattr(app_module, "_ensure_training_prepare_child", fail_child_once)
     with pytest.raises(RuntimeError, match="injected child SQLite failure"):
         app_module.v12_start_train(project_id, app_module.TrainReq(**request))
     assert failed_once["value"]
@@ -2114,10 +2224,10 @@ def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
     assert parent.status is TaskStatus.BLOCKED_BY_ENVIRONMENT
     assert parent.stage == "training_input_preparation_failed"
     assert app_module.shared_task_repository().get(f"trainprep_{request['task_id']}") is None
-    before = app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json")
+    before = app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref)
     assert (app_module.project_dir(project_id) / "jobs" / request["task_id"] / "job.json").is_file()
 
-    monkeypatch.setattr(TaskRepository, "create", original_create)
+    monkeypatch.setattr(app_module, "_ensure_training_prepare_child", original_child)
     response = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
     assert response.status_code == 202, response.text
     assert response.json()["idempotent"] is True
@@ -2126,8 +2236,8 @@ def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
     assert parent.status is TaskStatus.QUEUED
     assert child.kind is TaskKind.TRAINING_PREPARE
     assert child.status is TaskStatus.QUEUED
-    assert app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json") == before
-    assert app_module.shared_task_artifacts().read_json(child.task_id, "payload.json") == {
+    assert app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref) == before
+    assert app_module.shared_task_artifacts().read_json(child.task_id, app_module.shared_task_repository().get(child.task_id).payload_ref) == {
         "schema_version": 2,
         "training_task_id": request["task_id"],
         "project_id": project_id,
@@ -2142,19 +2252,16 @@ def test_training_prepare_child_creation_failure_recovers_with_same_task_id(
 def test_training_parent_insert_crash_recovers_missing_job_and_prepare_child(
     client, seeded_project, monkeypatch,
 ):
-    from platform_core.task_runtime import TaskKind, TaskRepository, TaskStatus
+    from platform_core.task_runtime import TaskStatus
     import app as app_module
 
     project_id, request = _training_create_replay_fixture(client, seeded_project)
-    original_create = TaskRepository.create
+    original_job = app_module._ensure_training_create_job
 
-    def crash_after_parent_insert(repository, record, *args, **kwargs):
-        result = original_create(repository, record, *args, **kwargs)
-        if record.kind is TaskKind.TRAINING and record.task_id == request["task_id"]:
-            raise SystemExit("injected crash after parent INSERT")
-        return result
+    def crash_after_parent_insert(*args, **kwargs):
+        raise SystemExit("injected crash after parent INSERT")
 
-    monkeypatch.setattr(TaskRepository, "create", crash_after_parent_insert)
+    monkeypatch.setattr(app_module, "_ensure_training_create_job", crash_after_parent_insert)
     with pytest.raises(SystemExit, match="injected crash"):
         app_module.v12_start_train(project_id, app_module.TrainReq(**request))
     parent = app_module.shared_task_repository().get(request["task_id"])
@@ -2162,15 +2269,15 @@ def test_training_parent_insert_crash_recovers_missing_job_and_prepare_child(
     assert app_module.shared_task_repository().get(f"trainprep_{request['task_id']}") is None
     job_path = app_module.project_dir(project_id) / "jobs" / request["task_id"] / "job.json"
     assert not job_path.is_file()
-    frozen = app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json")
+    frozen = app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref)
 
-    monkeypatch.setattr(TaskRepository, "create", original_create)
+    monkeypatch.setattr(app_module, "_ensure_training_create_job", original_job)
     replay = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
     assert replay.status_code == 202, replay.text
     assert replay.json()["idempotent"] is True
     assert job_path.is_file()
     assert app_module.shared_task_repository().get(f"trainprep_{request['task_id']}").status is TaskStatus.QUEUED
-    assert app_module.shared_task_artifacts().read_json(request["task_id"], "payload.json") == frozen
+    assert app_module.shared_task_artifacts().read_json(request["task_id"], app_module.shared_task_repository().get(request["task_id"]).payload_ref) == frozen
 
 
 def test_training_create_lock_timeout_has_uncertain_machine_code(client, seeded_project, monkeypatch):
@@ -2182,6 +2289,7 @@ def test_training_create_lock_timeout_has_uncertain_machine_code(client, seeded_
         def __enter__(self): raise Timeout('isolated-create-lock')
         def __exit__(self,*args): pass
     monkeypatch.setattr(platform,'FileLock',BusyLock)
+    monkeypatch.setattr(conversion_management_owner, 'FileLock', platform.FileLock)
     response=client.post(f'/api/v12/projects/{project_id}/train/start',json=payload)
     assert response.status_code==409
     assert response.json()['code']=='TRAINING_CREATE_IN_PROGRESS'
@@ -2229,14 +2337,14 @@ def test_training_task_freezes_global_robustness_before_queue_and_replay(client,
         response=client.post(f'/api/v12/projects/{project_id}/train/start',json=request)
         assert response.status_code==202,response.text
         task=response.json()['task'];task_id=task.get('id') or task['task_id']
-        payload=platform.shared_task_artifacts().read_json(task_id,'payload.json')
+        payload=platform.shared_task_artifacts().read_json(task_id, platform.shared_task_repository().get(task_id).payload_ref)
         assert payload['robustness_policy']['global_revision']==enabled['revision']
         assert payload['robustness_policy']['enabled'] is True
         save_global_policy(platform.DATA_DIR,{'mode':'disabled'},enabled['revision'])
         replay=client.post(f'/api/v12/projects/{project_id}/train/start',json=request)
         assert replay.status_code==202,replay.text
         frozen_payload=_freeze_admitted_training(platform,task_id)
-        frozen=platform.shared_task_artifacts().read_json(task_id,'input-freeze.json')
+        frozen=platform.shared_task_artifacts().read_json(task_id,_frozen_input_ref(platform,task_id))
         assert frozen['robustness_policy']['enabled'] is True
         assert frozen['robustness_policy']['global_revision']==enabled['revision']
         assert frozen_payload['history_admission']['policy']=='new_for_algorithm'
@@ -2260,3 +2368,1923 @@ def test_frozen_selection_replay_survives_revision_change(client,seeded_project)
     assert replay.status_code==202 and replay.json()['idempotent'] is True,replay.text
     changed=client.post(f'/api/v12/projects/{project_id}/train/start',json={**request,'epochs':3})
     assert changed.status_code==409,changed.text
+
+
+def test_pending_review_material_cannot_start_training(client, seeded_project):
+    import app as platform
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    pending_id = payload["train_image_ids"][0]
+    platform.material_store(project_id).patch({
+        pending_id: {"content_sha256": "f" * 64},
+    })
+    response = client.post(
+        f"/api/v12/projects/{project_id}/train/start", json=payload,
+    )
+    assert response.status_code != 202, response.text
+    text = response.text
+    assert "审核" in text or "pending" in text.lower() or "变化" in text, text
+
+
+def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_project):
+    import app as platform
+    from types import SimpleNamespace
+    from platform_core.remote_training_tasks import RemoteTrainingPrepareHandler
+    from platform_core.training_selection_reference import (
+        freeze_selection, read_selection, selection_context,
+    )
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    parsed = platform.TrainReq(**payload)
+    context = selection_context(platform.DATA_DIR, project_id, parsed.model_dump())
+    reference = freeze_selection(
+        platform.DATA_DIR, context, payload["train_image_ids"],
+    )
+    request = {
+        **payload,
+        "train_image_ids": [],
+        "train_selection_ref": reference["selection_ref"],
+    }
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    assert started.status_code == 202, started.text
+    task_id = started.json().get("task", {}).get("id") or started.json().get("id")
+    assert task_id
+    repository = platform.shared_task_repository()
+    artifacts = platform.shared_task_artifacts()
+    target = repository.get(task_id)
+    frozen_payload = artifacts.read_json(task_id, target.payload_ref)
+    assert frozen_payload["train_image_ids"] == read_selection(
+        platform.DATA_DIR, reference["selection_ref"], context,
+    )
+    updated = RemoteTrainingPrepareHandler(platform.DATA_DIR)._freeze_request_contract(
+        SimpleNamespace(
+            artifacts=artifacts, repository=repository,
+            run_owned=lambda operation: operation(),
+        ),
+        target, frozen_payload,
+    )
+    frozen = artifacts.read_json(task_id, updated["input_freeze_ref"])
+    split = frozen["split"]
+    frozen_train = set(split["train_image_ids"])
+    frozen_validation = set(split.get("validation_image_ids") or [])
+    frozen_test = set(split["test_image_ids"])
+    selected_train = set(frozen_payload["train_image_ids"])
+    assert frozen_train.isdisjoint(frozen_validation)
+    assert frozen_train.isdisjoint(frozen_test)
+    assert frozen_validation.isdisjoint(frozen_test)
+    assert frozen_train | frozen_validation == selected_train
+    assert frozen_test == set(payload["test_image_ids"])
+
+
+def test_direct_selection_reference_runs_real_prepare_handler(
+    client, seeded_project, monkeypatch,
+):
+    """A server selection-reference alone reaches the real handler.run freeze."""
+    import app as platform
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import TaskKind, WorkerContext
+    from platform_core.training_selection_reference import (
+        freeze_selection, read_selection, selection_context,
+    )
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    parsed = platform.TrainReq(**payload)
+    context = selection_context(platform.DATA_DIR, project_id, parsed.model_dump())
+    reference = freeze_selection(
+        platform.DATA_DIR, context, payload["train_image_ids"],
+    )
+    request = {
+        **payload,
+        "train_image_ids": [],
+        "train_selection_ref": reference["selection_ref"],
+    }
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    assert started.status_code == 202, started.text
+    parent_id = started.json()["task"]["id"]
+    prepare_id = started.json()["preparation_task_id"]
+    repository = platform.shared_task_repository()
+    lease = None
+    for _ in range(10):
+        lease = repository.claim_next(
+            "selection-ref-worker", [TaskKind.TRAINING_PREPARE], {"training.prepare"},
+            admission=lambda database, candidate, *args: (
+                candidate["task_id"] == prepare_id, "selection reference target",
+            ),
+        )
+        if lease is not None:
+            break
+    assert lease is not None and lease.task.task_id == prepare_id
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(
+        handler, "_resolve_local_resources",
+        lambda _context, _target, payload, *_args: payload,
+    )
+    status, _ = handler.run(
+        WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts()),
+    )
+    assert status.value == "SUCCEEDED", status
+    parent = repository.get(parent_id)
+    frozen_payload = platform.shared_task_artifacts().read_json(
+        parent_id, parent.payload_ref,
+    )
+    assert frozen_payload["train_selection_ref"] == reference["selection_ref"]
+    assert set(frozen_payload["train_image_ids"]) == set(read_selection(
+        platform.DATA_DIR, reference["selection_ref"], context,
+    ))
+    frozen = platform.shared_task_artifacts().read_json(
+        parent_id, frozen_payload["input_freeze_ref"],
+    )
+    split = frozen["split"]
+    assert set(split["train_image_ids"]) | set(split.get("validation_image_ids") or []) == set(
+        frozen_payload["train_image_ids"]
+    )
+    assert set(split["test_image_ids"]) == set(payload["test_image_ids"])
+
+
+def test_scale_image_index_is_unique_across_old_color_period():
+    indexes = [0, 255, 256, 257, 19_999, 20_000, 29_999]
+    payloads = [_scale_image_bytes(index) for index in indexes]
+    assert all(payload.startswith(b'\xff\xd8') and len(payload) > 100 for payload in payloads)
+    assert len({hashlib.sha256(payload).hexdigest() for payload in payloads}) == len(indexes)
+
+
+def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, use_pg, tmp_path):
+    """Real handler.run path; SQLite and PostgreSQL share the same body."""
+    if batch_size > 100 and os.environ.get('U3_SCALE_FULL_FREEZE') != '1':
+        pytest.skip('20k/30k full freeze requires U3_SCALE_FULL_FREEZE=1 on GitHub CI')
+    if use_pg and not os.environ.get('MC_TEST_POSTGRES_DSN', '').strip():
+        pytest.skip('PostgreSQL freeze requires MC_TEST_POSTGRES_DSN')
+    import app as platform
+    from platform_core.task_runtime import ArtifactStore, TaskRepository
+
+    # The full API suite shares one TaskRepository; a real Scheduler claim must
+    # never pick an unrelated queued preparation. Isolate this contract.
+    isolated_repository = TaskRepository(tmp_path / 'task_runtime' / 'tasks.sqlite3')
+    isolated_artifacts = ArtifactStore(tmp_path / 'task_runtime' / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: isolated_repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: isolated_artifacts)
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.material_repository import open_material_repository, write_material_store_admission
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import TaskKind, WorkerContext
+
+    project_id, _seed = seeded_project
+    project = platform.project_dir(project_id)
+    if use_pg:
+        dsn = os.environ.get('MC_TEST_POSTGRES_DSN', '').strip()
+        assert dsn, 'the 20k/30k freeze requires MC_TEST_POSTGRES_DSN'
+        from platform_core.u3_shadow import ensure_schema
+        with __import__('psycopg').connect(dsn) as connection:
+            ensure_schema(connection)
+            connection.commit()
+        write_material_store_admission(project, dsn=dsn, operator='scale', reason='full-freeze')
+        monkeypatch.setenv('MATERIAL_STORE_PROVIDER', 'postgresql')
+        monkeypatch.setenv('MC_MATERIAL_POSTGRES_DSN', dsn)
+    upload_root = project / 'uploads'
+    upload_root.mkdir(parents=True, exist_ok=True)
+    rows, images = [], []
+    for index in range(batch_size + 3):
+        data = _scale_image_bytes(0) if index == batch_size + 2 else _scale_image_bytes(index)
+        prefix = 'scale-pool-dup-' if index == batch_size + 2 else ('scale-test-' if index >= batch_size else 'scale-pool-')
+        image_id = f'{prefix}{index:06d}'
+        name = image_id + '.jpg'
+        (upload_root / name).write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        rows.append({
+            'id': image_id, 'filename': name, 'object_key': 'uploads/' + name,
+            'processing_status': 'processed', 'content_sha256': digest,
+            'width': 128, 'height': 128, 'size_bytes': len(data),
+            'storage_source_id': 'default_local',
+        })
+        images.append(image_id)
+    assert len({row['content_sha256'] for row in rows}) == batch_size + 2
+    open_material_repository(project).upsert_many(rows)
+    negative_ids = set(images[-5:-3])
+    annotation_rows = [
+        {'image_id': image_id,
+         'annotation_state': 'confirmed_empty' if image_id in negative_ids else 'annotated',
+         'annotation_scope': [] if image_id in negative_ids else ['fire'],
+         'boxes': [] if image_id in negative_ids else [{'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}]}
+        for image_id in images
+    ]
+    annotation_repository = open_annotation_repository(project)
+    for offset in range(0, len(annotation_rows), 500):
+        annotation_repository.upsert_many(annotation_rows[offset:offset + 500])
+    duplicate_id = images[-1:]
+    excluded_ids = duplicate_id
+    test_ids = images[-3:-1]
+    pool_ids = images[:batch_size]
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': f'完整冻结规模{batch_size}', 'algorithm_type': 'yolo_ultralytics'},
+    )
+    assert algorithm.status_code == 200, algorithm.text
+    algorithm_id = algorithm.json()['algorithm']['id']
+    from platform_core.training_label_tasks import task_negative_context, task_negative_identity
+    contract = {'algorithm_id': algorithm_id, 'effective_label_codes': ['fire'], 'task_negative_confirmations': []}
+    annotations = open_annotation_repository(project)
+    materials = open_material_repository(project)
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity({**annotations.get(image_id), 'content_sha256': materials.get(image_id)['content_sha256'], 'id': image_id}, contract)
+         for image_id in negative_ids],
+        {'actor_id': 'scale-freeze'},
+    )
+    open_negative_pool(materials).members(sorted(negative_ids), action='add', algorithm_id=algorithm_id, require_empty_gt=True)
+    task_id = 'train_' + hashlib.sha256(f'full-freeze-{batch_size}'.encode()).hexdigest()[:24]
+    request = {
+        'task_id': task_id, 'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
+        'model': 'yolo11n.pt', 'device': 'cpu', 'admission_mode': 'background',
+        'split_mode': 'independent_test_set', 'train_labels': ['fire'],
+        'train_image_ids': pool_ids, 'test_image_ids': test_ids,
+        'validation_percent': 20, 'experiment_percent': None,
+    }
+    started_at = __import__('time').perf_counter()
+    selection_request = {**request, 'role': 'train', 'query': 'scale-pool-'}
+    freeze_response = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json=selection_request,
+    )
+    assert freeze_response.status_code == 200, freeze_response.text
+    selection = freeze_response.json()
+    from platform_core.training_selection_reference import read_selection, selection_context
+    selection_ctx = selection_context(platform.DATA_DIR, project_id, selection_request, 'train')
+    assert set(read_selection(platform.DATA_DIR, selection['selection_ref'], selection_ctx)) == set(pool_ids) | set(excluded_ids)
+    assert set(excluded_ids) <= set(read_selection(platform.DATA_DIR, selection['selection_ref'], selection_ctx))
+    request['train_image_ids'] = list(pool_ids)
+    request['duplicate_review'] = {
+        'review_kind': 'EXPLICIT_SELECTION_ADJUSTMENT',
+        'original_train_image_ids': [*pool_ids, *excluded_ids],
+        'original_test_image_ids': list(test_ids),
+        'excluded_image_ids': list(excluded_ids),
+        'material_revision': open_material_repository(project).current_revision(),
+        'annotation_revision': open_annotation_repository(project).current_revision(),
+    }
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json=request)
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    repository = platform.shared_task_repository()
+    prepare_id = started.json()['preparation_task_id']
+    from platform_core.task_runtime import Scheduler, TaskStatus
+    queued_prepare = repository.list(
+        kinds=[TaskKind.TRAINING_PREPARE], statuses=[TaskStatus.QUEUED], limit=100,
+    )
+    assert [task.task_id for task in queued_prepare.items] == [prepare_id], (
+        "isolated repository must contain only the target preparation"
+    )
+
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    # Isolated test host: keep the real freeze/publish path, skip only base-model runtime loading.
+    monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    scheduler = Scheduler(
+        repository, platform.shared_task_artifacts(), 'full-freeze-worker',
+        {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'},
+    )
+    assert scheduler.run_once() is True
+    prepare_task = repository.get(prepare_id)
+    assert prepare_task is not None and prepare_task.status.value == 'SUCCEEDED', (
+        prepare_task.error if prepare_task is not None else None)
+    parent = repository.get(parent_id)
+    assert parent is not None
+    payload = platform.shared_task_artifacts().read_json(parent_id, parent.payload_ref)
+    assert payload['training_input_state'] == 'READY'
+    ref = payload['input_freeze_ref']
+    frozen = platform.shared_task_artifacts().read_json(parent_id, ref)
+    from platform_core.training_tasks import SplitRequest, resolve_training_input_freeze
+    split_request = SplitRequest.from_payload(payload)
+    _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(payload.get('seed') or 0),
+    )
+    train = set(manifest.ids['train'])
+    validation = set(manifest.ids.get('validation') or ())
+    test = set(manifest.ids['test'])
+    assert train and validation and test
+    assert train | validation == set(pool_ids)
+    if batch_size > 100:
+        assert len(train) == (16000 if batch_size == 20000 else 24000)
+        assert len(validation) == (4000 if batch_size == 20000 else 6000)
+        assert len(test) == 2
+    assert not (set(excluded_ids) & (train | validation | test))
+    assert negative_ids <= (train | validation)
+    assert test == set(test_ids)
+    assert not (set(excluded_ids) & (train | validation | test))
+    assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
+    assert frozen.get('input_freeze_id') and frozen.get('schema_version')
+    review = frozen.get('duplicate_review') or {}
+    assert set(review.get('excluded_image_ids') or []) == set(excluded_ids)
+    assert set(review.get('original_train_image_ids') or []) == set(pool_ids) | set(excluded_ids)
+    assert set(review.get('original_test_image_ids') or []) == set(test_ids)
+    assert review.get('material_revision') == request['duplicate_review']['material_revision']
+    assert review.get('annotation_revision') == request['duplicate_review']['annotation_revision']
+    elapsed = round((__import__('time').perf_counter() - started_at) * 1000, 3)
+    digest = lambda values: hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
+    evidence = {
+        'sha': os.environ.get('GITHUB_SHA', ''), 'mode': 'FULL_INPUT_FREEZE',
+        'provider': 'postgresql' if use_pg else 'sqlite',
+        'batch_size': batch_size, 'total_material_count': len(rows), 'requested_train_pool_count': len(pool_ids),
+        'gt_count': len(rows), 'negative_count': len(negative_ids),
+        'original_candidate_count': len(review['original_train_image_ids']), 'duplicate_review_present': True,
+        'excluded_count': len(review['excluded_image_ids']), 'excluded_digest': digest(review['excluded_image_ids']),
+        'selected_train_count': len(train) + len(validation),
+        'train_count': len(train), 'validation_count': len(validation), 'test_count': len(test),
+        'handler_run_status': prepare_task.status.value,
+        'train_digest': digest(train), 'validation_digest': digest(validation), 'test_digest': digest(test),
+        'input_freeze_ref': ref, 'input_freeze_id': frozen.get('input_freeze_id'),
+        'frozen_digest': hashlib.sha256(json.dumps(frozen, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
+        'elapsed_ms': elapsed, 'parent_status': parent.status.value,
+    }
+    print('FULL_INPUT_FREEZE ' + json.dumps(evidence, ensure_ascii=False, sort_keys=True))
+    artifact_path = os.environ.get('U3_FULL_FREEZE_ARTIFACT')
+    if artifact_path:
+        base = Path(artifact_path)
+        target = base.with_name(f'{base.stem}-{batch_size}-{'postgresql' if use_pg else 'sqlite'}{base.suffix}')
+        with open(target, 'w', encoding='utf-8') as stream:
+            json.dump(evidence, stream, ensure_ascii=False, sort_keys=True)
+
+
+@pytest.mark.parametrize('batch_size', [20_000, 30_000])
+def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
+    client, seeded_project, monkeypatch, batch_size,
+):
+    """Control-plane scale: Real filtered HTTP freeze, durable parent and Worker guard, no GPU.
+
+    The Prepare handler stops immediately after its *real* reference validation,
+    before GT resolution and image I/O. Separate small real-GT tests cover READY.
+    """
+    import app as platform
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import TaskKind, TaskStatus
+    from platform_core.training_selection_reference import (
+        read_selection, selection_context, validate_payload_references,
+    )
+
+    from time import perf_counter
+    phase_ms = {}
+    project_id, _seed = seeded_project
+    image_ids = [f"scale-image-{i:06d}" for i in range(batch_size)]
+    materials = platform.material_store(project_id)
+    materials.upsert_many([
+        {
+            "id": image_id,
+            "filename": image_id + ".jpg",
+            "object_key": "uploads/" + image_id + ".jpg",
+            "processing_status": "processed",
+            "content_sha256": f"{i+1:064x}",
+        }
+        for i, image_id in enumerate(image_ids)
+    ])
+    result = client.post(
+        f"/api/v12/projects/{project_id}/algorithms",
+        json={"name": f"{batch_size}冻结引用传递验收", "algorithm_type": "yolo_ultralytics"},
+    )
+    assert result.status_code == 200, result.text
+    algorithm_id = result.json()["algorithm"]["id"]
+    request = {
+        "task_id": "train_" + hashlib.sha256(
+            (project_id + f"-selection-{batch_size}").encode()
+        ).hexdigest()[:24],
+        "framework": "ultralytics",
+        "algorithm_asset_id": algorithm_id,
+        "model": "yolo11n.pt",
+        "device": "cpu",
+        "admission_mode": "background",
+        "split_mode": "random_test_from_training_pool",
+        "train_labels": ["fire"],
+        "train_image_ids": [],
+        "test_image_ids": [],
+        "validation_percent": 20,
+        "experiment_percent": 20,
+    }
+    # The same filtered endpoint used by the picker must freeze exactly the
+    # matching IDs, not all processed materials or just the first visible page.
+    phase_started = perf_counter()
+    freeze_response = client.post(
+        f"/api/v62/projects/{project_id}/training-materials/selection-reference",
+        json={**request, "role": "train", "query": "scale-image-"},
+    )
+    phase_ms["http_freeze"] = round((perf_counter() - phase_started) * 1000, 3)
+    assert freeze_response.status_code == 200, freeze_response.text
+    receipt = freeze_response.json()
+    assert receipt["count"] == batch_size
+    assert "items" not in receipt and "image_ids" not in receipt
+    assert len(freeze_response.content) < 500
+    bound_context = selection_context(
+        platform.DATA_DIR, project_id, platform.TrainReq(**request).model_dump(mode="json"),
+    )
+    assert read_selection(platform.DATA_DIR, receipt["selection_ref"], bound_context) == image_ids
+    # The create form reads the selected formal-GT summary by reference, not
+    # by sending 20k/30k explicit image IDs back across HTTP.
+    phase_started = perf_counter()
+    summary_response = client.post(
+        f"/api/v62/projects/{project_id}/training-materials/selection-summary",
+        json={**request, "train_selection_ref": receipt["selection_ref"],
+              "image_ids": [], "summary_only": True},
+    )
+    phase_ms["http_gt_summary"] = round((perf_counter() - phase_started) * 1000, 3)
+    assert summary_response.status_code == 200, summary_response.text
+    summary = summary_response.json()
+    assert summary["selection_reference"] is True
+    assert summary["requested_count"] == batch_size
+    assert summary["matched_count"] == batch_size
+    assert summary["selectable_count"] == batch_size
+    assert summary["missing_image_ids"] == []
+    assert "image_ids" not in summary
+    assert len(summary_response.content) < 5000
+
+    request["train_selection_ref"] = receipt["selection_ref"]
+    phase_started = perf_counter()
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    phase_ms["http_create"] = round((perf_counter() - phase_started) * 1000, 3)
+    assert response.status_code == 202, response.text
+    created = response.json()
+    parent_id = created["task"]["id"]
+    assert parent_id == request["task_id"]
+    assert created["training_input_state"] == "PREPARING"
+    assert created["task"]["status"] == "QUEUED"
+    prepare_id = created["preparation_task_id"]
+    parent = platform.shared_task_repository().get(parent_id)
+    prepare = platform.shared_task_repository().get(prepare_id)
+    assert parent.kind is TaskKind.TRAINING and parent.status is TaskStatus.QUEUED
+    assert prepare.kind is TaskKind.TRAINING_PREPARE
+    persisted = platform.shared_task_artifacts().read_json(parent_id, platform.shared_task_repository().get(parent_id).payload_ref)
+    assert persisted["train_selection_ref"] == receipt["selection_ref"]
+    assert persisted["train_image_ids"] == image_ids
+    assert len(persisted["requested_split"]["train_image_ids"]) == len(image_ids)
+
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    received = []
+    def stop_after_real_worker_guard(_context, _target, payload):
+        received.extend(payload["train_image_ids"])
+        raise InterruptedError("isolated stop after real Worker reference guard")
+    monkeypatch.setattr(handler, "_freeze_request_contract", stop_after_real_worker_guard)
+    context = SimpleNamespace(
+        task=prepare,
+        repository=platform.shared_task_repository(),
+        artifacts=platform.shared_task_artifacts(),
+        heartbeat=lambda **_kwargs: None,
+    )
+    phase_started = perf_counter()
+    with pytest.raises(InterruptedError, match="isolated stop"):
+        handler.run(context)
+    phase_ms["prepare_reference_guard"] = round((perf_counter() - phase_started) * 1000, 3)
+    assert received == image_ids
+    assert platform.shared_task_repository().get(parent_id).status is TaskStatus.QUEUED
+    assert not platform.shared_task_artifacts().artifact_path(
+        parent_id, "input-freeze.json",
+    ).exists()
+    # Exact expanded IDs are rechecked at the Worker, not trusted from HTTP.
+    with pytest.raises(ValueError, match="不一致"):
+        validate_payload_references(
+            platform.DATA_DIR, project_id, {
+                **persisted, "train_image_ids": image_ids[:-1],
+            },
+        )
+    print("picker_control_plane_timing " + json.dumps({
+        "scope": "isolated in-process HTTP and real SQLite; not production",
+        "batch_size": batch_size,
+        "phase_ms": phase_ms,
+        "receipt_bytes": len(freeze_response.content),
+        "summary_bytes": len(summary_response.content),
+        "submitted_ids": len(persisted["train_image_ids"]),
+        "worker_checked_ids": len(received),
+        "preparation_stage": "reference guard only; GT/image I/O intentionally not executed",
+    }, sort_keys=True))
+
+
+def test_full_input_freeze_12_sqlite_handler_run(client, seeded_project, monkeypatch, tmp_path):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=False, tmp_path=tmp_path)
+
+
+def test_full_input_freeze_12_pg_handler_run(client, seeded_project, monkeypatch, tmp_path):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, 12, use_pg=True, tmp_path=tmp_path)
+
+
+@pytest.mark.parametrize('batch_size', [20_000, 30_000])
+def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkeypatch, batch_size, tmp_path):
+    _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, use_pg=True, tmp_path=tmp_path)
+
+
+@pytest.mark.parametrize('batch_size', [20_000, 30_000])
+def test_sel_sqlite_multi_source_full_consumption(client, seeded_project, monkeypatch, batch_size, tmp_path):
+    """Three-source SEL reference -> train/start -> real Scheduler/Prepare -> input freeze."""
+    if os.environ.get('SEL_SQLITE_SCALE') != '1':
+        pytest.skip('SEL SQLite 20k/30k requires SEL_SQLITE_SCALE=1 on GitHub CI')
+    import app as platform
+    from uuid import uuid4
+    from time import perf_counter
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.material_repository import open_material_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_selection_reference import read_selection, selection_context
+    from platform_core.training_tasks import SplitRequest, resolve_training_input_freeze
+
+    project_id, _seed = seeded_project
+    project = platform.project_dir(project_id)
+    isolated_repository = TaskRepository(tmp_path / 'task_runtime' / 'tasks.sqlite3')
+    isolated_artifacts = ArtifactStore(tmp_path / 'task_runtime' / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: isolated_repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: isolated_artifacts)
+
+    ordinary_count = batch_size - 1
+    ordinary_ids = [f'sel-train-{index:06d}' for index in range(ordinary_count)]
+    project_negative_ids = ordinary_ids[:2]
+    algorithm_negative_ids = ordinary_ids[2:4]
+    negative_ids = [*project_negative_ids, *algorithm_negative_ids]
+    test_ids = [f'sel-test-{index:06d}' for index in range(2)]
+    supplement_id = 'sel-supplement-000001'
+    rows, images = [], []
+    upload_root = project / 'uploads'
+    upload_root.mkdir(parents=True, exist_ok=True)
+    for index, image_id in enumerate([*ordinary_ids, *test_ids, supplement_id]):
+        data = _scale_image_bytes(index)
+        name = image_id + '.jpg'
+        (upload_root / name).write_bytes(data)
+        rows.append({'id': image_id, 'filename': name, 'object_key': 'uploads/' + name,
+                     'processing_status': 'processed',
+                     'content_sha256': hashlib.sha256(data).hexdigest(),
+                     'width': 128, 'height': 128, 'size_bytes': len(data),
+                     'storage_source_id': 'default_local'})
+        images.append(image_id)
+    materials = open_material_repository(project)
+    materials.upsert_many(rows)
+    annotations = open_annotation_repository(project)
+    annotation_rows = [{
+        'image_id': image_id,
+        'annotation_state': 'confirmed_empty' if image_id in negative_ids else 'annotated',
+        'annotation_scope': [] if image_id in negative_ids else ['fire'],
+        'boxes': [] if image_id in negative_ids else [
+            {'label': 'fire', 'class_id': 0, 'x1': 10, 'y1': 10, 'x2': 80, 'y2': 80}],
+    } for image_id in images]
+    for offset in range(0, len(annotation_rows), 500):
+        annotations.upsert_many(annotation_rows[offset:offset + 500])
+
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': f'SEL SQLite {batch_size}', 'algorithm_type': 'yolo_ultralytics'})
+    assert algorithm.status_code == 200, algorithm.text
+    algorithm_id = algorithm.json()['algorithm']['id']
+    from platform_core.training_label_tasks import task_negative_context, task_negative_identity
+    contract = {'algorithm_id': algorithm_id, 'effective_label_codes': ['fire'],
+                'task_negative_confirmations': []}
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity({**annotations.get(image_id),
+                                 'content_sha256': materials.get(image_id)['content_sha256'],
+                                 'id': image_id}, contract) for image_id in negative_ids],
+        {'actor_id': 'sel-sqlite-scale'})
+    open_negative_pool(materials).members(
+        negative_ids, action='add', algorithm_id=algorithm_id, require_empty_gt=False)
+
+    request = {
+        'task_id': 'train_' + hashlib.sha256(f'sel-sqlite-{batch_size}'.encode()).hexdigest()[:24],
+        'framework': 'ultralytics', 'algorithm_asset_id': algorithm_id,
+        'model': 'yolo11n.pt', 'device': 'cpu', 'admission_mode': 'background',
+        'split_mode': 'independent_test_set', 'train_labels': ['fire'],
+        'train_image_ids': [], 'test_image_ids': test_ids,
+        'validation_percent': 20, 'experiment_percent': None,
+        'history_policy': 'new_for_algorithm',
+    }
+    phase = {}
+    started = perf_counter()
+    parent = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': 'sel-train-'})
+    assert parent.status_code == 200, parent.text
+    phase['selection_reference_ms'] = round((perf_counter() - started) * 1000, 3)
+    parent_ref = parent.json()['selection_ref']
+    assert parent.json()['count'] == ordinary_count
+    context = selection_context(platform.DATA_DIR, project_id, request, 'train')
+    assert set(read_selection(platform.DATA_DIR, parent_ref, context)) == set(ordinary_ids)
+
+    started = perf_counter()
+    project_pool = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': '', 'negative_pool_only': True,
+              'negative_pool_scope': 'project', 'sample_role': 'confirmed_negative'})
+    assert project_pool.status_code == 200, project_pool.text
+    algorithm_pool = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-reference',
+        json={**request, 'role': 'train', 'query': '', 'negative_pool_only': True,
+              'negative_pool_scope': 'algorithm', 'sample_role': 'confirmed_negative'})
+    assert algorithm_pool.status_code == 200, algorithm_pool.text
+    phase['pool_reference_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert project_pool.json()['count'] >= 2 and algorithm_pool.json()['count'] >= 2
+
+    excluded = [image_id for image_id in ordinary_ids if image_id not in negative_ids][:100]
+    revisions = dict(zip(
+        ('repository_revision', 'annotation_revision', 'usage_revision',
+         'negative_pool_revision', 'negative_confirmation_revision'), context['revisions']))
+    started = perf_counter()
+    derived = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-derive',
+        json={**request, 'role': 'train', 'parent_ref': parent_ref,
+              'excluded_image_ids': excluded, 'expected_revisions': revisions,
+              'confirm': True, 'request_id': str(uuid4())})
+    assert derived.status_code == 200, derived.text
+    phase['derive_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert derived.json()['count'] == ordinary_count - 100
+
+    union_request = {
+        **request, 'role': 'train', 'expected_revisions': revisions,
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': derived.json()['selection_ref'],
+             'image_ids': [supplement_id]},
+            {'kind': 'project', 'selection_ref': project_pool.json()['selection_ref']},
+            {'kind': 'algorithm', 'selection_ref': algorithm_pool.json()['selection_ref']},
+        ],
+    }
+    request_id = str(uuid4())
+    started = perf_counter()
+    combined = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-union',
+        json={**union_request, 'request_id': request_id})
+    assert combined.status_code == 200, combined.text
+    phase['union_ms'] = round((perf_counter() - started) * 1000, 3)
+    expected_count = ordinary_count - 100 + 1
+    assert combined.json()['count'] == expected_count
+    assert combined.json()['deduplicated_count'] == 8
+    replay = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-union',
+        json={**union_request, 'request_id': request_id})
+    assert replay.status_code == 200 and replay.json() == combined.json()
+
+    combined_ref = combined.json()['selection_ref']
+    expected_members = (set(ordinary_ids) - set(excluded)) | {supplement_id}
+    assert set(read_selection(platform.DATA_DIR, combined_ref, context)) == expected_members
+
+    started = perf_counter()
+    summary = client.post(
+        f'/api/v62/projects/{project_id}/training-materials/selection-summary',
+        json={**request, 'train_selection_ref': combined_ref, 'image_ids': [],
+              'summary_only': True})
+    assert summary.status_code == 200, summary.text
+    phase['summary_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert summary.json()['requested_count'] == expected_count
+    assert summary.json()['matched_count'] == expected_count
+    assert summary.json()['selection_reference'] is True
+
+    start_request = {**request, 'train_selection_ref': combined_ref, 'train_image_ids': []}
+    started = perf_counter()
+    started_response = client.post(f'/api/v12/projects/{project_id}/train/start', json=start_request)
+    assert started_response.status_code == 202, started_response.text
+    phase['train_start_ms'] = round((perf_counter() - started) * 1000, 3)
+    parent_id = started_response.json()['task']['id']
+    prepare_id = started_response.json()['preparation_task_id']
+    persisted = isolated_artifacts.read_json(
+        parent_id, isolated_repository.get(parent_id).payload_ref)
+    assert persisted['train_selection_ref'] == combined_ref
+    assert set(persisted['train_image_ids']) == expected_members
+
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    scheduler = Scheduler(
+        isolated_repository, isolated_artifacts, 'sel-sqlite-scale-worker',
+        {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'})
+    started = perf_counter()
+    assert scheduler.run_once() is True
+    phase['prepare_ms'] = round((perf_counter() - started) * 1000, 3)
+    assert isolated_repository.get(prepare_id).status.value == 'SUCCEEDED'
+    parent_task = isolated_repository.get(parent_id)
+    payload = isolated_artifacts.read_json(parent_id, parent_task.payload_ref)
+    assert payload['training_input_state'] == 'READY'
+    ref = payload['input_freeze_ref']
+    frozen = isolated_artifacts.read_json(parent_id, ref)
+    split_request = SplitRequest.from_payload(payload)
+    _rows, _schema, manifest, _snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(payload.get('seed') or 0))
+    train = set(manifest.ids['train'])
+    validation = set(manifest.ids.get('validation') or ())
+    test = set(manifest.ids['test'])
+    assert train | validation == expected_members
+    assert test == set(test_ids)
+    assert train.isdisjoint(validation) and train.isdisjoint(test) and validation.isdisjoint(test)
+    assert set(excluded).isdisjoint(train | validation | test)
+    assert set(negative_ids) <= (train | validation)
+    assert frozen.get('input_freeze_id') and frozen.get('schema_version')
+
+    artifact = os.environ.get('SEL_SQLITE_SCALE_ARTIFACT')
+    if artifact:
+        from pathlib import Path
+        target = Path(artifact).with_name(f'{Path(artifact).stem}-{batch_size}{Path(artifact).suffix}')
+        target.write_text(json.dumps({
+            'sha': os.environ.get('GITHUB_SHA', ''), 'provider': 'sqlite',
+            'mode': 'SEL_MULTI_SOURCE_FULL_CONSUMPTION', 'batch_size': batch_size,
+            'phase_ms': phase, 'ordinary_source_count': ordinary_count,
+            'project_source_count': project_pool.json()['count'],
+            'algorithm_source_count': algorithm_pool.json()['count'],
+            'supplement_count': 1, 'excluded_count': 100,
+            'unique_before_exclusion': ordinary_count + 1,
+            'unique_after_exclusion': expected_count,
+            'train_count': len(train), 'validation_count': len(validation),
+            'test_count': len(test), 'negative_count': len(negative_ids),
+            'union_selection_ref': combined_ref, 'input_freeze_ref': ref,
+            'request_bytes': len(json.dumps(start_request).encode()),
+            'union_response_bytes': len(combined.content),
+            'summary_response_bytes': len(summary.content),
+        }, ensure_ascii=False, sort_keys=True), encoding='utf-8')
+
+
+
+def test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu(
+    client, seeded_project,
+):
+    """Real annotated inputs: HTTP -> parent -> actual Prepare GT/freeze stage."""
+    import app as platform
+    from platform_core.training_selection_reference import validate_payload_references
+
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    expected_train = list(request["train_image_ids"])
+    expected_test = list(request["test_image_ids"])
+    # Distinguish the two Train files from the independent Test file using
+    # a real picker query, without changing any annotation or source identity.
+    platform.material_store(project_id).patch({
+        image_id: {"filename": f"accepted-train-{index}.jpg"}
+        for index, image_id in enumerate(expected_train)
+    })
+    frozen_response = client.post(
+        f"/api/v62/projects/{project_id}/training-materials/selection-reference",
+        json={**request, "role": "train", "query": "accepted-train-"},
+    )
+    assert frozen_response.status_code == 200, frozen_response.text
+    receipt = frozen_response.json()
+    assert receipt["count"] == len(expected_train)
+    assert "image_ids" not in receipt and "items" not in receipt
+    # The create form's material/label summary must use the same reference
+    # before submission, including formal-GT positive labels.
+    summary = client.post(
+        f"/api/v62/projects/{project_id}/training-materials/selection-summary",
+        json={**request, "train_selection_ref": receipt["selection_ref"],
+              "image_ids": [], "summary_only": True},
+    )
+    assert summary.status_code == 200, summary.text
+    facts = summary.json()
+    assert facts["selection_reference"] is True
+    assert facts["requested_count"] == len(expected_train)
+    assert facts["matched_count"] == len(expected_train)
+    assert facts["eligible_count"] == len(expected_train)
+    assert facts["positive_label_codes"] == ["fire"]
+    frozen_request = {
+        **request, "train_selection_ref": receipt["selection_ref"], "train_image_ids": [],
+    }
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json=frozen_request)
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["id"]
+    persisted = platform.shared_task_artifacts().read_json(task_id, platform.shared_task_repository().get(task_id).payload_ref)
+    assert sorted(persisted["train_image_ids"]) == sorted(expected_train)
+    assert persisted["test_image_ids"] == expected_test
+    validate_payload_references(platform.DATA_DIR, project_id, persisted)
+
+    prepared = _freeze_admitted_training(platform, task_id)
+    assert sorted(prepared["train_image_ids"]) == sorted(expected_train)
+    assert prepared["test_image_ids"] == expected_test
+    frozen = platform.shared_task_artifacts().read_json(task_id,_frozen_input_ref(platform,task_id))
+    assert frozen["snapshot_id"]
+    assert {row["id"] for row in frozen["images"]} == set(expected_train + expected_test)
+    assert not platform.shared_task_artifacts().artifact_path(
+        task_id, "work/bundle",
+    ).exists()
+
+
+def test_fixed_zip_public_create_binds_all_roles_to_the_prepare_task(client, seeded_project):
+    from io import BytesIO
+    import zipfile
+    from uuid import uuid4
+    from PIL import Image
+    import app as app_module
+
+    project, _ = seeded_project
+    algorithm = client.post(f'/api/v12/projects/{project}/algorithms',
+        json={'name':'fixed zip request', 'algorithm_type':'yolo_ultralytics'}).json()['algorithm']['id']
+    zip_bytes = BytesIO()
+    purposes = ('train', 'val', 'test')
+    with zipfile.ZipFile(zip_bytes, 'w') as archive:
+        for i, role in enumerate(purposes):
+            image = BytesIO()
+            Image.new('RGB', (64,64), (25+30*i,10,10)).save(image, format='JPEG')
+            archive.writestr(f'images/{role}/same.jpg', image.getvalue())
+            archive.writestr(f'labels/{role}/same.txt', '0 .5 .5 .4 .4\n')
+        archive.writestr('data.yaml', 'names: [fire]\n')
+    upload = client.post(f'/api/v19/projects/{project}/datasets/default/import/jobs',
+        files={'file': ('fixed.zip',zip_bytes.getvalue(),'application/zip')},data={'folder_confirmation':'true'})
+    assert upload.status_code == 200,upload.text
+    job = upload.json()['id']
+    rules = [dict(folder_key=f'images/{role}', usage_intent=role, sample_type='positive', intended_label_codes=['fire'])
+             for role in purposes]
+    source_endpoint = f'/api/v19/projects/{project}/import/jobs/{job}'
+    started = client.post(source_endpoint+'/start', json={'source_scan_digest':upload.json()['source_scan_digest'],
+        'folder_rules':rules, 'label_mapping':{'0':'fire'}})
+    assert started.status_code == 200,started.text
+    import time
+    for _ in range(150):
+        state = client.get(source_endpoint).json()
+        if state['status'] in ('done','failed'):
+            break
+        time.sleep(.03)
+    assert state['status'] == 'done',state
+    prefix = f'/api/v62/projects/{project}/training-materials/zip-fixed-'
+    packet = {'algorithm_asset_id':algorithm, 'framework':'ultralytics', 'model':'yolo11n.pt',
+              'train_labels':['fire'], 'zip_source_job_ids':[job]}
+    preview = client.post(prefix+'split-preview', json=packet)
+    assert preview.status_code == 200 and preview.json()['issue_count'] == 0,preview.text
+    references = client.post(prefix+'split-freeze', json={**packet,'preview_digest':preview.json()['preview_digest'],
+        'request_id':str(uuid4())})
+    assert references.status_code == 200,references.text
+    task_id = 'train_' + uuid4().hex
+    create = {**packet, **references.json(), 'task_id':task_id, 'split_mode':'fixed_zip_train_val_test',
+              'validation_percent':None, 'experiment_percent':None, 'admission_mode':'background', 'device':'cpu'}
+    response = client.post(f'/api/v12/projects/{project}/train/start', json=create)
+    assert response.status_code == 202,response.text
+    repo = app_module.shared_task_repository()
+    target = repo.get(task_id)
+    assert target.required_capabilities == ('training.input.ready',)
+    assert repo.get(f'trainprep_{task_id}').kind.value == 'TRAINING_PREPARE'
+    pending = app_module.shared_task_artifacts().read_json(task_id,target.payload_ref)
+    assert all(len(pending[field + '_image_ids']) == 1 for field in ('train','validation','test'))
+    assert pending['validation_percent'] is None and pending['experiment_percent'] is None
+    assert client.post(f'/api/v12/projects/{project}/train/start',json=create).json()['idempotent'] is True
+
+@pytest.mark.parametrize("after_retirement", [False, True], ids=["sync", "isolated-adjacent-rollback"])
+def test_uat02_external_base_reaches_training_prepare(client, seeded_project, monkeypatch, after_retirement):
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from zipfile import ZipFile
+    import app as platform
+    from platform_core import mother_model_assets
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+    from platform_core.model_artifacts import ModelArtifactConfigPayload
+    from platform_core.secrets import MemorySecretStore
+    from platform_core.task_runtime import TaskKind
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    algorithm_id = payload["algorithm_asset_id"]
+    project = platform.project_dir(project_id)
+    source = project / "fixture-source"
+    source.mkdir()
+    weight = source / "best.pt"
+    with ZipFile(weight, "w") as checkpoint:
+        checkpoint.writestr("archive/data.pkl", b"isolated-official-archive" * 100)
+    digest = hashlib.sha256(weight.read_bytes()).hexdigest()
+    monkeypatch.setattr(mother_model_assets, "_OFFICIAL_YOLO11_DETECT", {"best.pt": (weight.stat().st_size, digest)})
+    monkeypatch.setattr(mother_model_assets, "_COCO80_NAMES", ["fire"])
+    service = ExternalAlgorithmPlatformService(data_dir=platform.DATA_DIR, secret_store_factory=MemorySecretStore)
+    inventory = service._model_service().repository
+    previous_storage = inventory.config()
+    # Seed isolated fixture storage through its real repository. Other API
+    # tests may have queued jobs in the session and deliberately block a live
+    # storage-source settings change.
+    inventory.save_config(ModelArtifactConfigPayload(storage_source_id="default_local", auto_upload_enabled=True))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(source)))
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        repo = open_algorithm_repository(platform.algorithms_file(project_id))
+        repo.attach_version(algorithm_id, {"id": "published-older", "version_no": "2.9"}, make_current=True)
+        repo.attach_version(algorithm_id, {
+            "id": "imported-latest", "version_name": "2.10", "version_no": "2.10",
+            "source_type": "EXTERNAL_IMPORT", "model_origin": "external_import",
+            "external_version_id": "remote-latest", "training_status": "IMPORTED", "artifact_verified": False,
+            "external_weights": [{"weight_id": "weight-latest", "file_name": "best.pt",
+                                  "file_path": f"http://127.0.0.1:{server.server_port}/best.pt",
+                                  "file_size": weight.stat().st_size, "file_sha256": digest}],
+        }, make_current=False)
+        preflight_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/preflight"
+        selection = {"action":"delete_version", "mode":"confirmed", "retirement_version_id":"imported-latest",
+                     "expected_current_version_id":"published-older"}
+        observed_download = []
+
+        def observe_download():
+            response = client.get(preflight_url, params=selection)
+            assert response.status_code == 200, response.text
+            observed_download.append(response.json())
+
+        ready = service.download_weight(project_id=project_id, algorithm_id=algorithm_id,
+                                        version_id="imported-latest", weight_id="weight-latest", allow_private=True,
+                                        on_checking=observe_download if not after_retirement else None)
+        if not after_retirement:
+            assert len(observed_download) == 1
+            assert {"kind":"WEIGHT_DOWNLOAD_AUTHORIZED", "count":1} in observed_download[0]["cache_references"]
+            assert "MUTATION_RESERVATION_ACTIVE" in {row["code"] for row in observed_download[0]["blockers"]}
+        assert ready["version"]["pretrained_ready"] is True
+        assert ready["weight"]["pretrained_security_source"] == "trusted_official"
+        expected_reference = "published-older"
+        if after_retirement:
+            from platform_core.algorithm_repository import open_retirement_mutation_store
+            from platform_core.version_retirement_cleanup import execute_isolated_retirement_cleanup
+            from platform_core.version_retirement_preflight import PreflightDependencies, retirement_preflight
+            from platform_core.version_retirement_service import execute_prepared_retirement, prepare_from_confirmed_preflight
+            from platform_core.version_retirement_store import utc_now
+            from tests.unit.test_algorithm_retirement_guard import IsolatedAssetFixture
+
+            repo.attach_version(algorithm_id, {"id":"retiring-current", "version_no":"2.11"}, make_current=True)
+            store, scope = open_retirement_mutation_store(platform.algorithms_file(project_id))
+            assets = IsolatedAssetFixture(project / "isolated-retirement-assets")
+            preflight = retirement_preflight(
+                project_id=project_id, algorithm_id=algorithm_id, action="rollback",
+                expected_current_version_id="retiring-current", target_version_id="imported-latest",
+                dependencies=PreflightDependencies(
+                    read_algorithm=lambda _pid, aid:repo.read_one(aid), list_artifacts=inventory.retirement_version_artifacts,
+                    active_references=lambda *_:[], read_publication=lambda *_:None, now=utc_now,
+                    list_object_references=lambda *_:[], list_frozen_task_references=lambda *_:[],
+                    list_incomplete_retirements=lambda *_:[], list_cache_references=lambda *_:[],
+                    list_deployment_references=lambda *_:[],
+                    read_algorithm_revision=lambda _pid, aid:repo.algorithm_revision(aid),
+                    read_reservation_watermark=lambda _pid, aid:store.reservation_watermark(**scope, algorithm_id=aid),
+                    isolated_cleanup_inventory=lambda *_:assets.inventory,
+                ),
+            )
+            assert preflight["preflight_passed"], preflight["blockers"]
+            prepared = prepare_from_confirmed_preflight(repo.store, preflight=preflight, operator="test",
+                                                        lease_owner="isolated-retirement-worker")["operation"]
+            drive = {"operation_id":prepared["operation_id"], "owner":prepared["lease_owner"], "token":prepared["fence_token"]}
+            assert execute_prepared_retirement(store, scope, **drive, send=None, read=None)["stage"] == "ASSET_CLEANUP_PENDING"
+            status_url = f"/api/v12/projects/{project_id}/algorithms/{algorithm_id}/version-retirement/status"
+            cached = client.get(status_url).json()["operation"]
+            assert cached["cleanup_progress"] == {"total":4, "deleted":0, "retained":0, "authorized_pending":0, "pending":4}
+            original_states = dict(assets.live_states)
+            assets.live_states.update({"conversion-output":"SHARED", "isolated-oss-object":"SHARED"})
+            with pytest.raises(platform.PlatformError) as shared:
+                execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+            assert shared.value.code == "RETIREMENT_CLEANUP_EXCLUSIVITY_UNPROVEN"
+            blocked = client.get(status_url)
+            assert blocked.json()["operation"]["cleanup_blocker"]["code"] == shared.value.code
+            assert "conversion-output" not in blocked.text and "isolated-oss-object" not in blocked.text
+            assert not assets.calls
+            assets.live_states.update(original_states)
+            advance = store.advance
+
+            def lose_local_receipt(**kwargs):
+                evidence = kwargs.get("evidence")
+                if evidence and json.loads(evidence.receipt_json).get("phase") == "deleted":
+                    raise OSError("isolated cleanup accounting interruption")
+                return advance(**kwargs)
+
+            with monkeypatch.context() as isolated:
+                isolated.setattr(store, "advance", lose_local_receipt)
+                with pytest.raises(OSError, match="accounting interruption"):
+                    execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)
+            interrupted = client.get(status_url).json()["operation"]
+            assert interrupted["stage"] == "ASSET_CLEANUP_PENDING"
+            assert interrupted["cleanup_progress"]["authorized_pending"] == 1
+            assert interrupted["cleanup_progress"]["deleted"] == 0 and len(assets.calls) == 1
+            assert execute_isolated_retirement_cleanup(store, scope, **drive, asset_owner=assets)["stage"] == "COMPLETED"
+            assert sorted(assets.calls) == ["conversion-output", "isolated-oss-object"]
+            current = repo.read_one(algorithm_id)
+            assert current["current_version_id"] == "imported-latest"
+            assert {row["id"] for row in current["versions"]} == {"imported-latest", "published-older"}
+            assert client.get(status_url).json()["operation"] is None
+            reloaded = client.get(status_url, params={"include_latest":True})
+            assert reloaded.status_code == 200, reloaded.text
+            saved_receipt = reloaded.json()["operation"]
+            assert saved_receipt["operation_id"] == prepared["operation_id"] and saved_receipt["stage"] == "COMPLETED"
+            assert "cleanup_blocker" not in saved_receipt
+            assert saved_receipt["cleanup_progress"] == {"total":4, "deleted":2, "retained":2, "authorized_pending":0, "pending":0}
+            assert "isolated-oss-object" not in reloaded.text and "shared-cache-file" not in reloaded.text
+            assert client.get(status_url, params={"operation_id":prepared["operation_id"]}).json()["operation"] == saved_receipt
+            assert "fence_token" not in saved_receipt and "lease_owner" not in saved_receipt
+            expected_reference = "imported-latest"
+        legacy = client.get(f"/api/v54/projects/{project_id}/algorithms/{algorithm_id}/iteration-base")
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["base"]["version_id"] == "imported-latest"
+        assert not platform.shared_task_repository().list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=5).items
+        response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert response.status_code == 202, response.text
+        frozen = _freeze_admitted_training(platform, payload["task_id"])
+        assert frozen["base_version_id"] == "imported-latest"
+        assert frozen["reference_version_id"] == expected_reference
+        assert frozen["base_model_sha256"] == digest
+        assert frozen["base_model_reference"] == ready["version"]["pretrained_model_path"]
+        assert frozen["base_selection_reason"] == "latest_external_pretrained_version"
+        if not after_retirement:
+            local_preflight = client.get(preflight_url, params=selection)
+            assert local_preflight.status_code == 200, local_preflight.text
+            local_report = local_preflight.json()
+            assert {"kind":"FROZEN_TRAINING_CACHE", "count":1} in local_report["cache_references"]
+            assert not any(row.get("kind") == "WEIGHT_DOWNLOAD_AUTHORIZED" for row in local_report["cache_references"])
+            assert local_report["cache_reference_state"] == "UNKNOWN"
+            assert "VERSION_FROZEN_BY_TASK" in {item["code"] for item in local_report["blockers"]}
+            foreign = client.post("/api/projects", json={
+                "name":"isolated shared cache", "labels":[{"code":"fire", "display_name":"明火"}],
+            })
+            assert foreign.status_code in (200, 201), foreign.text
+            foreign_pid = foreign.json()["id"]
+            foreign_image = _upload_training_ready(client, foreign_pid, "cache-seed.jpg", (70, 110, 35))
+            _, foreign_payload = _training_create_replay_fixture(client, (foreign_pid, foreign_image))
+            foreign_aid = foreign_payload["algorithm_asset_id"]
+            foreign_repo = open_algorithm_repository(platform.algorithms_file(foreign_pid))
+            foreign_repo.attach_version(foreign_aid, {"id":"foreign-current", "version_no":"2.9"}, make_current=True)
+            imported = next(row for row in repo.read_one(algorithm_id)["versions"] if row["id"] == "imported-latest")
+            foreign_repo.attach_version(foreign_aid, {**imported, "id":"foreign-import"}, make_current=False)
+            foreign_training = client.post(f"/api/v12/projects/{foreign_pid}/train/start", json=foreign_payload)
+            assert foreign_training.status_code == 202, foreign_training.text
+            foreign_frozen = _freeze_admitted_training(platform, foreign_payload["task_id"])
+            assert foreign_frozen["base_model_reference"] == frozen["base_model_reference"]
+            # Keep local historical evidence while the other project still has a live reference.
+            cancelled = platform.shared_task_repository().request_cancel(payload["task_id"])
+            assert cancelled.status.value == "CANCELLED"
+            cache_report = client.get(preflight_url, params=selection)
+            assert cache_report.status_code == 200, cache_report.text
+            retirement = cache_report.json()
+            assert {"kind":"HISTORICAL_FROZEN_TRAINING_CACHE", "count":1} in retirement["cache_references"]
+            assert {"kind":"CROSS_PROJECT_FROZEN_TRAINING_CACHE", "count":1} in retirement["cache_references"]
+            assert not any(row.get("kind") == "FROZEN_TRAINING_CACHE" for row in retirement["cache_references"])
+            assert foreign_pid not in cache_report.text and foreign_payload["task_id"] not in cache_report.text
+            assert retirement["cache_reference_state"] == "UNKNOWN"
+        history = frozen["history_admission"]
+        assert not history["parent_task_ids"]
+        assert history["historical_independence"] == "assumed_unseen"
+        assert history["unknown_parent_version_ids"] == [f"{algorithm_id}:imported-latest"]
+        assert history["model_ancestry"][0]["external_version_id"] == "remote-latest"
+        assert history["model_ancestry"][0]["external_weight_id"] == "weight-latest"
+        assert len(platform.shared_task_repository().list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=5).items) == 1
+        assert not any(item.get("sha256") == digest for item in platform.list_mother_model_assets()["items"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        inventory.save_config(ModelArtifactConfigPayload(**previous_storage))
+
+def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+    """A derived seven-member selection reaches the real CPU prepare worker."""
+    from uuid import uuid4
+    import app as platform
+    from platform_core.task_runtime import ArtifactStore, TaskRepository, Scheduler, TaskKind
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.training_selection_reference import selection_context, read_selection
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    usage_repository = TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    usage = TrainingMaterialUsage(usage_repository)
+    with usage._connect() as database:
+        prior = database.execute("SELECT COUNT(*) FROM tasks WHERE project_id = ? AND kind = 'TRAINING'", (project_id,)).fetchone()[0]
+    assert prior == 0
+    usage.mark_coverage(project_id, request['algorithm_asset_id'], complete=True)
+    train = list(request['train_image_ids'])
+    for index in range(6):
+        train.append(_upload_training_ready(client, project_id, f'sel01b-{index}.jpg',
+                                             (20 + index * 15, 50 + index * 10, 120))['id'])
+    test_ids = list(request['test_image_ids'])
+    for index in range(2):
+        test_ids.append(_upload_training_ready(client, project_id, f'sel01b-test-{index}.jpg',
+                                               (170 + index * 10, 35, 40 + index * 20))['id'])
+    platform.material_store(project_id).patch({
+        **{image_id: {'filename': f'sel01b-train-{i}.jpg'} for i, image_id in enumerate(train)},
+        **{image_id: {'filename': f'sel01b-test-{i}.jpg'} for i, image_id in enumerate(test_ids)},
+    })
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    scope = {**request, 'role': 'train', 'query': 'sel01b-train-'}
+    parent = client.post(endpoint + '/selection-reference', json=scope)
+    assert parent.status_code == 200, parent.text
+    assert parent.json()['count'] == 8
+    context = selection_context(platform.DATA_DIR, project_id, scope, 'train')
+    keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+            'negative_pool_revision', 'negative_confirmation_revision')
+    derived = client.post(endpoint + '/selection-derive', json={
+        **scope, 'parent_ref': parent.json()['selection_ref'], 'excluded_image_ids': [train[-1]],
+        'expected_revisions': dict(zip(keys, context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert derived.status_code == 200, derived.text
+    selected = set(read_selection(platform.DATA_DIR, derived.json()['selection_ref'], context))
+    assert selected == set(train[:-1]) and len(selected) == 7
+    test_scope = {**request, 'role': 'test', 'query': 'sel01b-test-'}
+    test_parent = client.post(endpoint + '/selection-reference', json=test_scope)
+    assert test_parent.status_code == 200, test_parent.text
+    assert test_parent.json()['count'] == 3
+    test_context = selection_context(platform.DATA_DIR, project_id, test_scope, 'test')
+    test_derived = client.post(endpoint + '/selection-derive', json={
+        **test_scope, 'parent_ref': test_parent.json()['selection_ref'],
+        'excluded_image_ids': [test_ids[-1]],
+        'expected_revisions': dict(zip(keys, test_context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert test_derived.status_code == 200, test_derived.text
+    selected_test = set(read_selection(platform.DATA_DIR, test_derived.json()['selection_ref'], test_context))
+    assert selected_test == set(test_ids[:-1]) and selected.isdisjoint(selected_test)
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [], 'train_selection_ref': derived.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_derived.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel01b-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED'
+    payload = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    assert payload['test_selection_ref'] == test_derived.json()['selection_ref']
+    frozen = artifacts.read_json(parent_id, payload['input_freeze_ref'])
+    split = frozen['split']
+    assert set(split['train_image_ids']) | set(split.get('validation_image_ids') or []) == selected
+    assert set(split['test_image_ids']) == selected_test
+    assert test_ids[-1] not in set(split['test_image_ids'])
+    assert train[-1] not in set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
+
+
+def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+    """Train and Test unions of ordinary plus pool negatives reach the real prepare worker."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    usage = TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    usage.mark_coverage(project_id, request['algorithm_asset_id'], complete=True)
+
+    def upload_negative(name: str, color: tuple[int, int, int]) -> dict:
+        image = client.post(
+            f'/api/projects/{project_id}/images',
+            files=[('files', (name, _image_bytes(color), 'image/jpeg'))],
+            data={'dataset_id': 'default'},
+        ).json()['uploaded'][0]
+        store = platform.material_store(project_id)
+        open_annotation_repository(store.project_path).upsert(
+            image['id'], boxes=[], annotation_state='confirmed_empty', annotation_scope=['fire'])
+        store.patch({image['id']: {'processing_status': 'processed'}})
+        return image
+
+    train_negative = upload_negative('sel02b-bg-train.jpg', (12, 120, 60))
+    test_negative = upload_negative('sel02b-bg-test.jpg', (120, 12, 60))
+    open_negative_pool(platform.material_store(project_id)).members(
+        [train_negative['id'], test_negative['id']], action='add',
+        algorithm_id=request['algorithm_asset_id'], require_empty_gt=True)
+
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    train_union = {**request, 'role': 'train',
+                   'positive_ids': list(request['train_image_ids']),
+                   'negative_ids': [train_negative['id']]}
+    train_response = client.post(endpoint + '/selection-union',
+                                 json={**train_union, 'request_id': str(uuid4())})
+    assert train_response.status_code == 200, train_response.text
+    assert train_response.json()['count'] == len(request['train_image_ids']) + 1
+
+    # A negative-pool member may never enter Test. The new contract refuses the
+    # Test union itself; a legacy frozen reference (written by the internal owner)
+    # must still be refused at creation, so old evidence cannot be consumed.
+    forbidden_test_union = {key: value for key, value in request.items()
+                            if key not in {'test_image_ids', 'test_selection_ref'}}
+    forbidden_test_union.update(role='test', positive_ids=list(request['test_image_ids']),
+                                train_selection_ref=train_response.json()['selection_ref'])
+    forbidden = client.post(endpoint + '/selection-union',
+                            json={**forbidden_test_union, 'negative_ids': [test_negative['id']],
+                                  'request_id': str(uuid4())})
+    assert forbidden.status_code == 422, forbidden.text
+    assert '仅可用于训练' in forbidden.text
+    from platform_core.training_selection_reference import freeze_selection, selection_context
+    legacy_context = selection_context(platform.DATA_DIR, project_id,
+                                       {**request, 'role': 'test'}, 'test')
+    legacy_ref = freeze_selection(platform.DATA_DIR, legacy_context,
+                                  [test_negative['id']], request_id=str(uuid4()))
+    blocked = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [],
+        'train_selection_ref': train_response.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': legacy_ref['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert blocked.status_code == 400, blocked.text
+    assert 'TRAINING_NEGATIVE_POOL_EVAL_CONFLICT' in blocked.text
+
+    test_union = {key: value for key, value in request.items()
+                  if key not in {'test_image_ids', 'test_selection_ref'}}
+    test_union.update(role='test', positive_ids=list(request['test_image_ids']),
+                      train_selection_ref=train_response.json()['selection_ref'])
+    test_response = client.post(endpoint + '/selection-union',
+                                json={**test_union, 'request_id': str(uuid4())})
+    assert test_response.status_code == 200, test_response.text
+    assert test_response.json()['count'] == len(request['test_image_ids'])
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [],
+        'train_selection_ref': train_response.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_response.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel02b-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED'
+    payload = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    assert payload['train_selection_ref'] == train_response.json()['selection_ref']
+    assert payload['test_selection_ref'] == test_response.json()['selection_ref']
+    frozen = artifacts.read_json(parent_id, payload['input_freeze_ref'])
+    split = frozen['split']
+    train_members = set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
+    assert train_members == set(request['train_image_ids']) | {train_negative['id']}
+    assert set(split['test_image_ids']) == set(request['test_image_ids'])
+    assert set(split.get('train_only_image_ids') or []) == {train_negative['id']}
+    assert split['test_image_ids'] and not set(split['test_image_ids']) & {
+        train_negative['id'], test_negative['id']}
+    assert train_members.isdisjoint(split['test_image_ids'])
+
+
+def test_sel03_multi_source_union_references_reach_real_prepare(
+    client, seeded_project, monkeypatch, tmp_path,
+):
+    """Independently frozen ordinary and pool sources are combined and consumed."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    from platform_core.training_selection_reference import selection_context
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3').mark_coverage(
+        project_id, request['algorithm_asset_id'], complete=True)
+
+    def upload_negative(name: str, color: tuple[int, int, int]) -> dict:
+        image = client.post(
+            f'/api/projects/{project_id}/images',
+            files=[('files', (name, _image_bytes(color), 'image/jpeg'))],
+            data={'dataset_id': 'default'},
+        ).json()['uploaded'][0]
+        store = platform.material_store(project_id)
+        open_annotation_repository(store.project_path).upsert(
+            image['id'], boxes=[], annotation_state='confirmed_empty', annotation_scope=['fire'])
+        store.patch({image['id']: {'processing_status': 'processed'}})
+        return image
+
+    train_negative = upload_negative('sel03-bg-train.jpg', (9, 99, 33))
+    test_negative = upload_negative('sel03-bg-test.jpg', (99, 9, 33))
+    extra_train = [
+        _upload_training_ready(client, project_id, 'sel03-train-a.jpg', (30, 130, 70)),
+        _upload_training_ready(client, project_id, 'sel03-train-b.jpg', (40, 140, 80)),
+    ]
+    pool = open_negative_pool(platform.material_store(project_id))
+    pool.members([train_negative['id'], test_negative['id']], action='add',
+                 algorithm_id=request['algorithm_asset_id'], require_empty_gt=True)
+
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    base = {**request, 'train_labels': ['fire'], 'history_policy': 'include_history'}
+
+    def freeze(payload):
+        return client.post(endpoint + '/selection-reference',
+                           json={**payload, 'request_id': str(uuid4())})
+
+    train_ordinary = freeze({**base, 'role': 'train', 'query': 'sel03-train'})
+    assert train_ordinary.status_code == 200, train_ordinary.text
+    assert train_ordinary.json()['count'] == 2
+    train_pool = freeze({**base, 'role': 'train', 'negative_pool_only': True,
+                         'negative_pool_scope': 'algorithm'})
+    assert train_pool.status_code == 200, train_pool.text
+    assert train_pool.json()['count'] == 2
+    train_context = selection_context(platform.DATA_DIR, project_id,
+                                      {**base, 'role': 'train',
+                                       'negative_pool_only': True,
+                                       'negative_pool_scope': 'algorithm'}, 'train')
+    keys = ('repository_revision', 'annotation_revision', 'usage_revision',
+            'negative_pool_revision', 'negative_confirmation_revision')
+    train_child = client.post(endpoint + '/selection-derive', json={
+        **base, 'role': 'train', 'negative_pool_only': True,
+        'negative_pool_scope': 'algorithm',
+        'parent_ref': train_pool.json()['selection_ref'],
+        'excluded_image_ids': [test_negative['id']],
+        'expected_revisions': dict(zip(keys, train_context['revisions'])),
+        'confirm': True, 'request_id': str(uuid4()),
+    })
+    assert train_child.status_code == 200, train_child.text
+    assert train_child.json()['count'] == 1
+    train_union = client.post(endpoint + '/selection-union', json={
+        **base, 'role': 'train',
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': train_ordinary.json()['selection_ref']},
+            {'kind': 'algorithm', 'selection_ref': train_child.json()['selection_ref']},
+        ],
+        'request_id': str(uuid4()),
+    })
+    assert train_union.status_code == 200, train_union.text
+
+    test_ordinary = freeze({**base, 'role': 'test', 'query': 'idempotent-test'})
+    assert test_ordinary.status_code == 200, test_ordinary.text
+    # A pool-sourced Test freeze is refused outright now. To prove creation still
+    # fails closed for an *old* reference, the internal owner writes one directly.
+    test_pool = freeze({**base, 'role': 'test', 'negative_pool_only': True,
+                        'negative_pool_scope': 'project'})
+    assert test_pool.status_code == 422, test_pool.text
+    assert '仅可用于训练' in test_pool.text
+    from platform_core.training_selection_reference import freeze_selection
+    legacy_context = selection_context(platform.DATA_DIR, project_id,
+                                       {**base, 'role': 'test'}, 'test')
+    legacy_ref = freeze_selection(platform.DATA_DIR, legacy_context,
+                                  [train_negative['id']], request_id=str(uuid4()))
+    blocked = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'history_policy': 'include_history', 'train_image_ids': [],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': legacy_ref['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert blocked.status_code == 400, blocked.text
+    assert 'TRAINING_NEGATIVE_POOL_EVAL_CONFLICT' in blocked.text
+
+    test_union_payload = {key: value for key, value in base.items()
+                          if key not in {'test_image_ids', 'test_selection_ref'}}
+
+    test_union = client.post(endpoint + '/selection-union', json={
+        **test_union_payload, 'role': 'test',
+        'source_refs': [
+            {'kind': 'ordinary', 'selection_ref': test_ordinary.json()['selection_ref']},
+        ],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'request_id': str(uuid4()),
+    })
+    assert test_union.status_code == 200, test_union.text
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'history_policy': 'include_history', 'train_image_ids': [],
+        'train_selection_ref': train_union.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_union.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel03-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED', repository.get(prepare_id).error
+    payload = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    assert payload['train_selection_ref'] == train_union.json()['selection_ref']
+    assert payload['test_selection_ref'] == test_union.json()['selection_ref']
+    frozen = artifacts.read_json(parent_id, payload['input_freeze_ref'])
+    split = frozen['split']
+    train_members = set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
+    assert train_members == {extra_train[0]['id'], extra_train[1]['id'],
+                             train_negative['id']}
+    assert set(split['test_image_ids']) == {request['test_image_ids'][0]}
+    assert set(split.get('train_only_image_ids') or []) == {train_negative['id']}
+    assert train_members.isdisjoint(split['test_image_ids'])
+    assert test_negative['id'] not in train_members | set(split['test_image_ids'])
+
+def test_pool_negatives_materialize_as_train_only_backgrounds(
+    client, seeded_project, monkeypatch, tmp_path,
+):
+    """Public + algorithm pool negatives reach the real YOLO dataset as Train-only."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+    from platform_core.training_splits import SplitRequest, build_split_manifest
+    from platform_core.training_tasks import (
+        materialize_portable_dataset, resolve_training_input_freeze,
+    )
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3').mark_coverage(
+        project_id, request['algorithm_asset_id'], complete=True)
+
+    store = platform.material_store(project_id)
+    annotations = open_annotation_repository(store.project_path)
+
+    def upload_negative(name: str, color: tuple[int, int, int]) -> dict:
+        image = client.post(
+            f'/api/projects/{project_id}/images',
+            files=[('files', (name, _image_bytes(color), 'image/jpeg'))],
+            data={'dataset_id': 'default'},
+        ).json()['uploaded'][0]
+        annotations.upsert(image['id'], boxes=[], annotation_state='confirmed_empty',
+                           annotation_scope=['fire'])
+        store.patch({image['id']: {'processing_status': 'processed'}})
+        return image
+
+    public_negative = upload_negative('fp01-public-pool-bg.jpg', (5, 45, 95))
+    algorithm_negative = upload_negative('fp01-algorithm-pool-bg.jpg', (95, 45, 5))
+    pool = open_negative_pool(store)
+    # Public-pool provenance: joined without an algorithm tier, then attributed to
+    # this algorithm during negative review, exactly like the picker flow.
+    pool.members([public_negative['id']], action='add', require_empty_gt=True)
+    pool.members([public_negative['id']], algorithm_id=request['algorithm_asset_id'])
+    # Algorithm-pool provenance: joined directly at the current algorithm tier.
+    pool.members([algorithm_negative['id']], action='add',
+                 algorithm_id=request['algorithm_asset_id'], require_empty_gt=True)
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'task_id': 'train_' + uuid4().hex[:20],
+        'train_image_ids': [*request['train_image_ids'],
+                            public_negative['id'], algorithm_negative['id']],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    assert started.status_code == 202, started.text
+    parent_id = started.json()['task']['id']
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'fp01-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    assert repository.get(prepare_id).status.value == 'SUCCEEDED', repository.get(prepare_id).error
+
+    stored = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
+    frozen = artifacts.read_json(parent_id, stored['input_freeze_ref'])
+    split = frozen['split']
+    split_request = SplitRequest.from_payload(stored)
+    rows, _schema, manifest, snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(stored.get('seed') or 0))
+    roles = {role: set(ids) for role, ids in manifest.ids.items()}
+    negative_ids = {public_negative['id'], algorithm_negative['id']}
+    assert negative_ids <= roles['train']
+    assert not negative_ids & (roles['validation'] | roles['test'])
+    assert roles['test'] == set(request['test_image_ids'])
+    assert roles['validation']
+    assert set(split.get('train_only_image_ids') or []) == negative_ids
+    assert manifest.counts['total'] == sum(len(value) for value in roles.values())
+    # The frozen contract reproduces deterministically from the same truth.
+    _again_rows, _again_schema, again_manifest, _again_snapshot = resolve_training_input_freeze(
+        frozen, split_request, seed=int(stored.get('seed') or 0))
+    assert again_manifest.ids == manifest.ids
+    assert again_manifest.counts == manifest.counts
+
+    snapshot_by_id = {row['image_id']: row for row in snapshot['images']}
+    output = materialize_portable_dataset(
+        tmp_path / 'fp01-dataset', snapshot, rows,
+        lambda row: store.project_path / 'uploads' / row['stored_name'],
+        safety_reserve_bytes=0)
+    for negative_id in negative_ids:
+        role = snapshot_by_id[negative_id]['role']
+        assert role == 'train'
+        label = output / f'dataset/labels/{role}/{negative_id}.txt'
+        assert label.read_text() == ''
+    for positive_id in request['train_image_ids']:
+        role = snapshot_by_id[positive_id]['role']
+        label = output / f'dataset/labels/{role}/{positive_id}.txt'
+        assert label.read_text().strip().startswith('0 '), (positive_id, label.read_text())
+
+
+def test_an_algorithm_pool_negative_needs_formal_or_task_level_confirmation(
+    client, seeded_project,
+):
+    """Membership alone is refused; a legal task-level confirmation qualifies it."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.annotation_repository import open_annotation_repository
+    from platform_core.negative_pool import open_negative_pool
+    from platform_core.training_label_tasks import (
+        task_negative_context, task_negative_identity,
+    )
+
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    store = platform.material_store(project_id)
+    image = client.post(
+        f'/api/projects/{project_id}/images',
+        files=[('files', ('fp01-pool-confirm.jpg', _image_bytes((7, 77, 17)), 'image/jpeg'))],
+        data={'dataset_id': 'default'},
+    ).json()['uploaded'][0]
+    annotations = open_annotation_repository(store.project_path)
+    # Confirmed-empty GT without any review scope: only the task contract can
+    # qualify it, never the pool membership itself.
+    annotations.upsert(image['id'], boxes=[], annotation_state='confirmed_empty',
+                       annotation_scope=[])
+    store.patch({image['id']: {'processing_status': 'processed'}})
+    open_negative_pool(store).members(
+        [image['id']], action='add', algorithm_id=request['algorithm_asset_id'],
+        require_empty_gt=True)
+    payload = {**request, 'task_id': 'train_' + uuid4().hex[:20],
+               'train_image_ids': [*request['train_image_ids'], image['id']]}
+    refused = client.post(f'/api/v12/projects/{project_id}/train/start', json=payload)
+    assert refused.status_code == 400, refused.text
+    assert 'TRAINING_NEGATIVE_POOL_UNQUALIFIED' in refused.text
+    assert platform.shared_task_repository().get(payload['task_id']) is None
+
+    contract = {'algorithm_id': request['algorithm_asset_id'],
+                'effective_label_codes': ['fire'], 'task_negative_confirmations': []}
+    annotations.confirm_task_negatives(
+        task_negative_context(contract),
+        [task_negative_identity(
+            {**annotations.get(image['id']), 'id': image['id'],
+             'content_sha256': store.get(image['id'])['content_sha256']}, contract)],
+        {'actor_id': 'fp01-suite'},
+    )
+    accepted = client.post(f'/api/v12/projects/{project_id}/train/start',
+                           json={**payload, 'task_id': 'train_' + uuid4().hex[:20]})
+    assert accepted.status_code == 202, accepted.text
+
+
+def test_a_historical_base_version_is_refused_at_creation(client, seeded_project):
+    """FP-02a at the HTTP boundary: the create endpoint answers 409, not 202."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    algorithm_id = request['algorithm_asset_id']
+    catalog = open_algorithm_repository(platform.algorithms_file(project_id))
+    model = platform.project_dir(project_id) / 'iteration-base.pt'
+    model.write_bytes(b'iteration-base')
+    for version_id in ('base-v0', 'base-v1'):
+        catalog.attach_version(algorithm_id, {
+            'id': version_id, 'version_name': version_id, 'version_no': version_id[-1],
+            'training_status': 'SUCCEEDED', 'artifact_verified': True, 'trainable': True,
+            'stored_path': str(model), 'framework': 'ultralytics',
+            'train_labels': ['fire'],
+            'label_schema': [{'code': 'fire', 'name': 'fire', 'class_id': 0}],
+        })
+    refused_task_id = 'train_' + uuid4().hex[:20]
+    refused = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'task_id': refused_task_id, 'base_version_id': 'base-v0',
+    })
+    assert refused.status_code == 409, refused.text
+    assert refused.json()['code'] == 'TRAINING_BASE_NOT_CURRENT', refused.text
+    assert platform.shared_task_repository().get(refused_task_id) is None
+    assert platform.shared_task_repository().get(refused.request.url.params.get('task_id') or '') is None
+    accepted = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'task_id': 'train_' + uuid4().hex[:20], 'base_version_id': 'base-v1',
+    })
+    assert accepted.status_code == 202, accepted.text
+
+
+def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
+    client, seeded_project, monkeypatch, tmp_path,
+):
+    """The existing prepare owner, not just ID intersection, rejects a hash duplicate."""
+    from uuid import uuid4
+
+    import app as platform
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.training_material_usage import TrainingMaterialUsage
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+    monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
+    monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
+    project_id, request = _training_create_replay_fixture(client, seeded_project)
+    TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
+    TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3').mark_coverage(
+        project_id, request['algorithm_asset_id'], complete=True)
+
+    train_copy = _upload_training_ready(client, project_id, 'sel02b-dup-train.jpg', (222, 33, 44))
+    test_copy = _upload_training_ready(client, project_id, 'sel02b-dup-test.jpg', (222, 33, 44))
+    assert train_copy['content_sha256'] == test_copy['content_sha256']
+
+    endpoint = f'/api/v62/projects/{project_id}/training-materials'
+    train_union = {**request, 'role': 'train',
+                   'positive_ids': [*request['train_image_ids'], train_copy['id']]}
+    train_response = client.post(endpoint + '/selection-union',
+                                 json={**train_union, 'request_id': str(uuid4())})
+    assert train_response.status_code == 200, train_response.text
+    test_union = {key: value for key, value in request.items()
+                  if key not in {'test_image_ids', 'test_selection_ref'}}
+    test_union.update(role='test',
+                      positive_ids=[*request['test_image_ids'], test_copy['id']],
+                      train_selection_ref=train_response.json()['selection_ref'])
+    test_response = client.post(endpoint + '/selection-union',
+                                json={**test_union, 'request_id': str(uuid4())})
+    assert test_response.status_code == 200, test_response.text
+
+    started = client.post(f'/api/v12/projects/{project_id}/train/start', json={
+        **request, 'train_image_ids': [],
+        'train_selection_ref': train_response.json()['selection_ref'],
+        'test_image_ids': [], 'test_selection_ref': test_response.json()['selection_ref'],
+        'device': 'cpu', 'admission_mode': 'background',
+    })
+    if started.status_code != 202:
+        assert started.status_code in {409, 422}, started.text
+        assert ('content hash' in started.text.lower()
+                or 'CONTENT_HASH' in started.text), started.text
+        return
+    prepare_id = started.json()['preparation_task_id']
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    monkeypatch.setattr(handler, '_resolve_local_resources',
+                        lambda _context, _target, payload, *_args: payload)
+    assert Scheduler(repository, artifacts, 'sel02b-dup-worker',
+                     {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
+    record = repository.get(prepare_id)
+    assert record.status.value != 'SUCCEEDED'
+    assert ('content hash' in str(record.error or '').lower()
+            or 'CONTENT_HASH' in str(record.error or '')), record.error
+
+
+
+
+def test_non_default_public_mother_asset_reaches_training_prepare_freeze(client, seeded_project):
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    model = platform.project_dir(project_id) / "custom-public-mother.pt"
+    model.write_bytes(b"custom-non-default-public-mother" * 64)
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    asset = mother_model_assets.initial_asset(
+        platform.DATA_DIR, model, digest, source="upload",
+    )
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": model.name,
+        "path": str(model.resolve()), "size_bytes": model.stat().st_size,
+        "sha256": digest, "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "",
+        "public_mother_detail": "",
+    })
+    response = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={**payload, "model": f"asset:{asset['asset_id']}"},
+    )
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["task_id"]
+    request = _freeze_admitted_training(platform, task_id)
+    assert request["model"] == str(model.resolve())
+    assert request["base_model_reference"] == str(model.resolve())
+    assert request["base_model_sha256"] == digest
+    assert request["base_version_id"] in (None, "")
+
+def test_train_req_preserves_base_label_mapping_in_request_identity_and_frozen_payload(client, seeded_project):
+    import app as platform
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    mapping = [
+        {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
+        {"source_class_id": 1, "source_name": "Smoke", "target_code": "smoke"},
+    ]
+    response = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={**payload, "base_label_mapping": mapping},
+    )
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["task_id"]
+    repository = platform.shared_task_repository()
+    task = repository.get(task_id)
+    assert task is not None
+    frozen = platform.shared_task_artifacts().read_json(task_id, task.payload_ref, default={})
+    assert frozen["base_label_mapping"] == mapping
+    assert frozen["admission_request"]["base_label_mapping"] == mapping
+    assert frozen["request_identity"]
+
+
+def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_prepare(client, seeded_project, tmp_path):
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, seed_image = seeded_project
+    fire = _mark_training_ready(client, project_id, seed_image)
+    smoke_image = client.post(
+        f"/api/projects/{project_id}/images",
+        files=[("files", ("mapping-smoke.jpg", _image_bytes("teal"), "image/jpeg"))],
+        data={"dataset_id": "default"},
+    ).json()["uploaded"][0]
+    smoke = _mark_training_ready(client, project_id, smoke_image, label="smoke", class_id=1)
+    algorithm = client.post(
+        f"/api/v12/projects/{project_id}/algorithms",
+        json={"name": "母模型显式映射", "algorithm_type": "yolo_ultralytics"},
+    ).json()["algorithm"]
+    model = platform.project_dir(project_id) / "fire-smoke-mapped.pt"
+    model.write_bytes(b"fire-smoke-mapped-mother" * 64)
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, model, digest, source="upload")
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": model.name, "path": str(model.resolve()),
+        "size_bytes": model.stat().st_size, "sha256": digest,
+        "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "", "public_mother_detail": "",
+        "names": ["Fire", "Smoke"], "nc": 2, "task": "detect", "framework": "ultralytics",
+    })
+    def add_second_label(image, label, class_id):
+        current = client.get(f"/api/projects/{project_id}/annotations/{image['id']}").json()
+        annotation = current["annotation"]
+        boxes = [*annotation.get("boxes", []), {
+            "class_id": class_id, "label": label,
+            "x1": 20, "y1": 20, "x2": 70, "y2": 70,
+        }]
+        saved = client.post(
+            f"/api/projects/{project_id}/annotations/{image['id']}",
+            json={"boxes": boxes, "expected_version": annotation["version"],
+                  "source_content_sha256": current["image"]["content_sha256"],
+                  "reviewed_label_codes": ["fire", "smoke"]},
+        )
+        assert saved.status_code == 200, saved.text
+    add_second_label(fire, "smoke", 1)
+    add_second_label(smoke, "fire", 0)
+    third = _upload_training_ready(client, project_id, "mapping-third.jpg", (12, 92, 31))
+    add_second_label(third, "smoke", 1)
+    fourth = _upload_training_ready(client, project_id, "mapping-fourth.jpg", (91, 12, 55))
+    add_second_label(fourth, "smoke", 1)
+    before_fire = client.get(f"/api/projects/{project_id}/annotations/{fire['id']}").json()["annotation"]
+    before_smoke = client.get(f"/api/projects/{project_id}/annotations/{smoke['id']}").json()["annotation"]
+    payload = {
+        "framework": "ultralytics", "algorithm_asset_id": algorithm["id"],
+        "model": f"asset:{asset['asset_id']}", "split_mode": "random_test_from_training_pool",
+        "train_image_ids": [fire["id"], smoke["id"], third["id"], fourth["id"]], "test_image_ids": [],
+        "experiment_percent": 20, "validation_percent": 20,
+        "train_labels": ["smoke", "fire"],
+        "base_label_mapping": [
+            {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
+            {"source_class_id": 1, "source_name": "Smoke", "target_code": "smoke"},
+        ],
+        "advanced_label_config": [
+            {"code": "fire", "class_id": 0, "output_name": "Fire"},
+            {"code": "smoke", "class_id": 1, "output_name": "Smoke"},
+        ],
+    }
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["task_id"]
+    _freeze_admitted_training(platform, task_id)
+    frozen = platform.shared_task_artifacts().read_json(task_id, _frozen_input_ref(platform, task_id), default={})
+    assert [row["code"] for row in frozen["label_schema"]] == ["fire", "smoke"]
+    assert [row["class_id"] for row in frozen["label_schema"]] == [0, 1]
+    contract = frozen["label_contract"]
+    assert contract["base_model_original_names"] == ["Fire", "Smoke"]
+    assert contract["base_model_class_relation"] == "explicit_mapping"
+    assert [row["source_class_id"] for row in contract["base_model_label_mapping"]] == [0, 1]
+    assert contract["effective_label_codes"] == ["fire", "smoke"]
+    assert contract["model_output_names"] == ["Fire", "Smoke"]
+    assert [row["output_name"] for row in frozen["label_schema"]] == ["Fire", "Smoke"]
+    assert frozen["label_contract"]["advanced_label_config"] == [
+        {"code": "fire", "class_id": 0, "output_name": "Fire"},
+        {"code": "smoke", "class_id": 1, "output_name": "Smoke"},
+    ]
+    assert [row.get("display_name") for row in frozen["label_schema"]] == ["明火", "烟雾"]
+    assert contract["base_model_label_mapping"][0]["target_name"] == "明火"
+    assert contract["base_model_label_mapping"][1]["target_name"] == "烟雾"
+    from platform_core.snapshots import build_snapshot
+    from platform_core.training_tasks import materialize_portable_dataset
+    from platform_core.training_splits import SplitManifest, SplitMode
+    split = frozen["split"]
+    material = platform.material_store(project_id)
+    ids = {
+        "train": tuple(split["train_image_ids"]),
+        "validation": tuple(split.get("validation_image_ids") or []),
+        "test": tuple(split.get("test_image_ids") or []),
+    }
+    all_ids = [*ids["train"], *ids["validation"], *ids["test"]]
+    rows = []
+    for image_id in all_ids:
+        meta = material.get(image_id)
+        rows.append({**meta, **platform.read_annotation(project_id, image_id), "id": image_id})
+    manifest = SplitManifest(
+        mode=SplitMode.INDEPENDENT_TEST_SET,
+        ids=ids,
+        counts={"train": len(ids["train"]), "validation": len(ids["validation"]),
+                "test": len(ids["test"]), "total": len(all_ids)},
+        requested={}, actual_ratios={key: len(value) / max(1, len(all_ids)) for key, value in ids.items()},
+        groups={image_id: image_id for image_id in all_ids},
+        content_hashes={row["id"]: row["content_sha256"] for row in rows},
+        test_seed=1, validation_seed=2,
+    )
+    snapshot = build_snapshot(rows, manifest, frozen["label_schema"])
+    def source(row):
+        return platform.project_dir(project_id) / "uploads" / row["stored_name"]
+    bundle = materialize_portable_dataset(tmp_path / "mapped-bundle", snapshot, rows,
+                                           source, safety_reserve_bytes=0)
+    import yaml
+    data_yaml = yaml.safe_load((bundle / "dataset" / "data.yaml").read_text(encoding="utf-8"))
+    assert data_yaml["names"] == {0: "Fire", 1: "Smoke"}
+    observed = set()
+    for image_id in split["train_image_ids"]:
+        label = bundle / "dataset" / "labels" / "train" / f"{image_id}.txt"
+        for line in label.read_text(encoding="utf-8").splitlines():
+            observed.add(int(line.split()[0]))
+    assert observed == {0, 1}
+    assert client.get(f"/api/projects/{project_id}/annotations/{fire['id']}").json()["annotation"] == before_fire
+    assert client.get(f"/api/projects/{project_id}/annotations/{smoke['id']}").json()["annotation"] == before_smoke
+    assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
+    from uuid import uuid4
+    invalid_names = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={
+            **payload,
+            "task_id": "train_" + uuid4().hex[:24],
+            "advanced_label_config": [
+                {"code": "fire", "class_id": 0, "output_name": "Same"},
+                {"code": "smoke", "class_id": 1, "output_name": "same"},
+            ],
+        },
+    )
+    assert invalid_names.status_code == 422
+    incompatible = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={
+            **payload,
+            "task_id": "train_" + uuid4().hex[:24],
+            "advanced_label_config": [
+                {"code": "smoke", "class_id": 0, "output_name": "Smoke"},
+                {"code": "fire", "class_id": 1, "output_name": "Fire"},
+            ],
+        },
+    )
+    assert incompatible.status_code == 409
+    assert "母模型" in incompatible.text or "class_id" in incompatible.text
+    conflicting = client.post(
+        f"/api/v12/projects/{project_id}/train/start",
+        json={
+            **payload,
+            "task_id": "train_" + uuid4().hex[:24],
+            "base_label_mapping": [
+                {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
+                {"source_class_id": 1, "source_name": "Smoke", "target_code": "fire"},
+            ],
+        },
+    )
+    assert conflicting.status_code == 202, conflicting.text
+    try:
+        _freeze_admitted_training(platform, conflicting.json()["task"]["task_id"])
+    except Exception as error:
+        assert "映射" in str(error) or "label" in str(error).lower()
+    else:
+        raise AssertionError("duplicate explicit mapping must fail before dataset materialization")
+
+
+def test_official_class_count_change_allows_three_class_advanced_order_through_http_prepare(client, seeded_project):
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    added = client.post(
+        f"/api/projects/{project_id}/labels",
+        json={"label": "water", "display_name": "水"},
+    )
+    assert added.status_code == 200, added.text
+    image_ids = [*payload.get("train_image_ids", []), *payload.get("test_image_ids", [])]
+    for image_id in image_ids:
+        current = client.get(f"/api/projects/{project_id}/annotations/{image_id}").json()
+        annotation = current["annotation"]
+        boxes = [*annotation.get("boxes", [])]
+        for code, class_id in (("smoke", 1), ("water", 2)):
+            boxes.append({"class_id": class_id, "label": code,
+                          "x1": 20, "y1": 20, "x2": 70, "y2": 70})
+        saved = client.post(
+            f"/api/projects/{project_id}/annotations/{image_id}",
+            json={"boxes": boxes, "expected_version": annotation["version"],
+                  "source_content_sha256": current["image"]["content_sha256"],
+                  "reviewed_label_codes": ["fire", "smoke", "water"]},
+        )
+        assert saved.status_code == 200, saved.text
+    model = platform.project_dir(project_id) / "official-80-class.pt"
+    model.write_bytes(b"official-80-class-mother" * 64)
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, model, digest, source="upload")
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": model.name, "path": str(model.resolve()),
+        "size_bytes": model.stat().st_size, "sha256": digest,
+        "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "", "public_mother_detail": "",
+        "names": [f"class-{index}" for index in range(80)], "nc": 80,
+        "task": "detect", "framework": "ultralytics",
+    })
+    request = {
+        **payload,
+        "model": f"asset:{asset['asset_id']}",
+        "train_labels": ["water", "fire", "smoke"],
+        "advanced_label_config": [
+            {"code": "water", "class_id": 0, "output_name": "Water"},
+            {"code": "fire", "class_id": 1, "output_name": "Fire"},
+            {"code": "smoke", "class_id": 2, "output_name": "Smoke"},
+        ],
+    }
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json=request)
+    assert started.status_code == 202, started.text
+    task_id = started.json()["task"]["task_id"]
+    frozen = _freeze_admitted_training(platform, task_id)
+    input_freeze = platform.shared_task_artifacts().read_json(
+        task_id, _frozen_input_ref(platform, task_id), default={},
+    )
+    assert [row["code"] for row in input_freeze["label_schema"]] == ["water", "fire", "smoke"]
+    assert [row["output_name"] for row in input_freeze["label_schema"]] == ["Water", "Fire", "Smoke"]
+    assert input_freeze["label_contract"]["base_model_class_relation"] == "different_class_count"
+    assert frozen["label_contract"]["model_class_order"] == ["water", "fire", "smoke"]

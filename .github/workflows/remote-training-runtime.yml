@@ -7,6 +7,16 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - 'app.py'
+      - platform_core/model_inference_*.py
+      - platform_core/dataset_export_*.py
+      - platform_core/quality_analysis_*.py
+      - platform_core/legacy_automation_*.py
+      - tests/api/test_training_ground_truth_gate.py
+      - platform_core/runtime_catalog_*.py
+      - 'platform_core/training_create_api.py'
+      - 'platform_core/training_create_service.py'
+      - 'platform_core/paddle_detection_catalog.py'
+      - 'tests/unit/test_paddle_detection_catalog.py'
       - 'train_worker.py'
       - 'requirements.txt'
       - 'static/app.js'
@@ -67,6 +77,7 @@ on:
       - 'tests/unit/test_task_node_assignments.py'
       - 'tests/unit/test_training_resource_contract.py'
       - 'tests/unit/test_local_auto_resource_admission.py'
+      - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
@@ -78,7 +89,9 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
       - 'tests/api/test_mother_model_registry_isolated.py'
@@ -93,6 +106,16 @@ on:
       - refactor/frontend-runtime-stabilization
     paths:
       - 'app.py'
+      - platform_core/model_inference_*.py
+      - platform_core/dataset_export_*.py
+      - platform_core/quality_analysis_*.py
+      - platform_core/legacy_automation_*.py
+      - tests/api/test_training_ground_truth_gate.py
+      - platform_core/runtime_catalog_*.py
+      - 'platform_core/training_create_api.py'
+      - 'platform_core/training_create_service.py'
+      - 'platform_core/paddle_detection_catalog.py'
+      - 'tests/unit/test_paddle_detection_catalog.py'
       - 'train_worker.py'
       - 'requirements.txt'
       - 'static/app.js'
@@ -149,6 +172,7 @@ on:
       - 'tests/unit/test_task_node_assignments.py'
       - 'tests/unit/test_training_resource_contract.py'
       - 'tests/unit/test_local_auto_resource_admission.py'
+      - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
@@ -160,7 +184,9 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
       - 'tests/api/test_mother_model_registry_isolated.py'
@@ -189,9 +215,12 @@ jobs:
           pytest pillow pyyaml filelock requests psutil keyring cryptography pydantic opencv-python-headless fastapi httpx python-multipart
       - name: Install pinned trainer source for official stopper contract
         run: python -m pip install --disable-pip-version-check --no-deps "ultralytics==8.4.127"
+      - name: PaddleDetection catalog extraction contract
+        run: python -m pytest -q --confcutdir=tests/unit tests/unit/test_paddle_detection_catalog.py
       - name: Compile remote training preparation chain
         run: >-
           python -m py_compile
+          platform_core/paddle_detection_catalog.py
           platform_core/remote_training_transport.py
           platform_core/remote_training_results.py
           platform_core/remote_training_tasks.py
@@ -243,6 +272,7 @@ jobs:
           tests/unit/test_task_node_assignments.py
           tests/unit/test_training_resource_contract.py
           tests/unit/test_local_auto_resource_admission.py
+          tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
@@ -261,6 +291,8 @@ jobs:
           tests/unit/test_remote_training_transport.py
           tests/unit/test_task_node_assignments.py
           tests/unit/test_training_resource_contract.py
+          tests/unit/test_local_auto_resource_admission.py
+          tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
@@ -332,6 +364,9 @@ jobs:
         run: >-
           python -m pytest -q tests/api/test_training_negative_review.py
           -k algorithm_pool_review_to_real_yolo_background
+      - name: Verify local mother model admission with the CPU runtime
+        run: >-
+          python -m pytest -q tests/integration/test_uat_local_mother_model.py
 
   api:
     runs-on: ubuntu-24.04
@@ -361,31 +396,35 @@ jobs:
           platform_core/worker_registry.py
       - name: Remote training creation API
         run: >-
-          python -m pytest -q
+          python -m pytest -q -rs
           tests/api/test_training_request.py
+          tests/api/test_legacy_archive_cas.py
           tests/api/test_evaluation_diagnostic_image.py
           tests/api/test_hard_sample_mining_api.py
           tests/api/test_mother_model_preinstall.py
           tests/api/test_mother_model_registry_isolated.py
           tests/api/test_agent_result_upload_api.py
           tests/unit/test_training_scheduler_target.py
+          tests/api/test_training_ground_truth_gate.py::test_legacy_include_empty_cannot_reenable_unannotated_training_source
+          tests/api/test_training_ground_truth_gate.py::test_remaining_model_inference_effective_http_contract
       - name: Permanent remote training preparation guards
         shell: bash
         run: |
           grep -Fq 'TRAINING_PREPARE = "TRAINING_PREPARE"' platform_core/task_runtime/models.py
           grep -Fq 'SUPPORTED_TRAINING_PRECISIONS = frozenset({"auto", "fp16", "fp32"})' platform_core/training_precision.py
           grep -Fq 'TRAINING_PRECISION_UNSUPPORTED' platform_core/training_precision.py
-          grep -Fq 'normalize_training_precision(payload.precision)' app.py
-          grep -Fq 'v12 训练创建必须提交 split_mode 并走 Durable Training 主路径' app.py
-          grep -Fq 'return v12_start_train(project_id, payload)' app.py
-          grep -Fq 'if framework != "ultralytics":' app.py
+          grep -Fq 'normalize_training_precision(payload.precision)' platform_core/training_create_api.py
+          grep -Fq 'v12 训练创建必须提交 split_mode 并走 Durable Training 主路径' platform_core/training_create_api.py
+          grep -Fq 'return start_training(project_id, payload, dependencies=dependencies)' platform_core/training_create_api.py
+          grep -Fq 'def v12_start_train(project_id: str, payload: TrainReq, request: Optional[Request] = None)' app.py
+          grep -Fq 'if framework != "ultralytics":' platform_core/training_create_api.py
           if grep -Fq '"training.paddle"' platform_core/training_runtime_tasks.py; then echo 'Durable production worker must not advertise unsupported Paddle capability' >&2; exit 1; fi
           grep -Fq 'resolve_frozen_training_base(payload)' platform_core/training_tasks.py
           grep -Fq 'resolve_frozen_training_base(payload)' platform_core/remote_training_tasks.py
           grep -Fq 'SUPPORTED_PORTABLE_RKNN_CHIPS = SUPPORTED_ROCKCHIP_CHIPS' platform_core/remote_execution_transport.py
           grep -Fq 'SUPPORTED_PORTABLE_RKNN_CHIPS' app.py
-          grep -Fq '@pytest.mark.parametrize("chip", ["rk3568", "rk3576"])' tests/unit/test_remote_execution_transport.py
-          grep -Fq '({"chip": "rk3578", "precision": "fp16"}, "rk3568 or rk3576")' tests/unit/test_remote_execution_transport.py
+          grep -Fq '("rk3588s", "rk3588")' tests/unit/test_remote_execution_transport.py
+          grep -Fq '({"chip": "rk3578", "precision": "fp16"},' tests/unit/test_remote_execution_transport.py
           grep -Fq 'assert checked["supported_chips"] == ["rk3568", "rk3576"]' tests/api/test_conversion_portable_contract.py
           grep -Fq '"label_schema": frozen_label_schema' platform_core/training_tasks.py
           grep -Fq 'TRAINING_BASE_VERSION_STALE' platform_core/training_tasks.py
@@ -443,8 +482,10 @@ jobs:
           grep -Fq 'class TrainingPrepareHandler' platform_core/remote_training_tasks.py
           grep -Fq '"remote_input_state": "PREPARING"' app.py
           grep -Fq '"runtime_stop_policy": "target_only"' platform_core/training_tasks.py
-          grep -Fq '目标正确率必须在 0~1 之间' app.py
-          grep -Fq '设置目标正确率后，每隔几轮检查 eval_interval 必须大于 0' app.py
+          grep -Fq '目标正确率必须在 0~1 之间' platform_core/training_create_api.py
+          grep -Fq '设置目标正确率后，每隔几轮检查 eval_interval 必须大于 0' platform_core/training_create_api.py
+          # The creation contract lives in its own module: keep the workflow
+          # triggered when it (or its service) changes.
           grep -Fq 'test_training_target_contract_rejects_invalid_metric_threshold_and_interval' tests/api/test_training_request.py
           grep -Fq 'service.training_preflight(' platform_core/remote_training_tasks.py
           grep -Fq 'assert_external_algorithm_master_data_current(self.data_dir, algorithm)' platform_core/remote_training_tasks.py

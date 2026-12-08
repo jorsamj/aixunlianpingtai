@@ -1,15 +1,95 @@
 from __future__ import annotations
+import platform_core.training_evaluation_service as evaluation_owner
+from platform_core.training_evaluation_service import TrainingEvaluationService
+from platform_core.ai_annotation_service import AiAnnotationService
 
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 
+def test_eligible_mining_material_cursor_crosses_empty_page_without_releasing_frozen_test(tmp_path):
+    from platform_core.material_repository import MaterialRepository
+
+    project = tmp_path / 'project'
+    snapshots = project / 'snapshots'
+    snapshots.mkdir(parents=True)
+    (snapshots / 'source.json').write_text(json.dumps({'test_image_ids': ['first-00'], 'images': [
+        {'image_id': 'first-00', 'content_sha256': 'a' * 64},
+    ]}), encoding='utf-8')
+    materials = MaterialRepository(project)
+    rows = [
+        {'id': f'first-{i:02}', 'object_key': f'fixture/{i}.jpg', 'storage_source_id': 'fixture',
+         'created_at': '2026-01-01', 'content_sha256': 'a' * 64 if i else 'b' * 64}
+        for i in range(10)
+    ]
+    for image_id in ['a', 'b', 'c']:
+        rows.append({'id': f'later-{image_id}', 'object_key': f'fixture/{image_id}.jpg',
+                     'storage_source_id': 'fixture', 'created_at': '2026-01-02',
+                     'content_sha256': 'd' * 64, 'annotated': image_id == 'c'})
+    materials.upsert_many(rows)
+    service = TrainingEvaluationService(SimpleNamespace(
+        _algorithm_version_for_action=lambda *args: None,
+        project_dir=lambda _: project, material_store=lambda _: materials,
+    ))
+    first = service.eligible_hard_sample_materials('p', 'a', 'v', limit=1)
+    assert first['items'] == [] and first['scanned'] == 10 and first['has_more']
+    second = service.eligible_hard_sample_materials('p', 'a', 'v', limit=1, cursor=first['next_cursor'])
+    assert second['items'] == ['later-a'] and second['has_more']
+    assert second['display_items'][0]['content_sha256'] == 'd' * 64
+    third = service.eligible_hard_sample_materials('p', 'a', 'v', limit=1, cursor=second['next_cursor'])
+    assert third['items'] == ['later-b'] and third['has_more']
+    last = service.eligible_hard_sample_materials('p', 'a', 'v', limit=1, cursor=third['next_cursor'])
+    assert last['items'] == [] and not last['has_more'] and last['next_cursor'] is None
+    with pytest.raises(HTTPException) as foreign:
+        service.eligible_hard_sample_materials('p', 'a', 'other', cursor=first['next_cursor'])
+    assert foreign.value.status_code == 422
+
+
+def test_mining_history_pages_task_records_and_requires_exact_frozen_origin(tmp_path):
+    from dataclasses import replace
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository
+
+    repository = TaskRepository(tmp_path / 'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'artifacts')
+
+    def create(task_id, *, project='p', algorithm='a', version='v', created_at='2026-01-01T00:00:00+00:00'):
+        task = TaskRecord.new(task_id, project, TaskKind.AI_ANNOTATION, 'request.json', 'annotation')
+        if version:
+            artifacts.atomic_write_json(task_id, 'request.json', {
+                'mode': 'hard_sample_yolo', 'mining_algorithm_id': algorithm, 'mining_version_id': version,
+                'mining_model_sha256': 'f' * 64,
+            })
+        repository.create(replace(task, created_at=created_at), artifacts=artifacts)
+
+    for i in range(40):
+        create(f'annotation-{i}', version=None, created_at='2026-01-02T00:00:00+00:00')
+    create('hm00000000000000')
+    create('hm00000000000001')
+    create('hm00000000000002', version='another-version')
+    create('hm00000000000003', project='another-project')
+    create('hm00000000000004', version=None)
+    create('hm00000000000005', algorithm='another-algorithm')
+    service = TrainingEvaluationService(SimpleNamespace(
+        _algorithm_version_for_action=lambda *args: None,
+        shared_task_repository=lambda: repository, shared_task_artifacts=lambda: artifacts,
+    ))
+    first = service.hard_sample_mining_history('p', 'a', 'v')
+    assert first['items'] == [] and first['has_more']
+    second = service.hard_sample_mining_history('p', 'a', 'v', first['next_cursor'])
+    assert [row['task_id'] for row in second['items']] == ['hm00000000000001', 'hm00000000000000']
+    assert second['unverified'] == 1 and not second['has_more']
+    assert all(row['model_sha256'] == 'f' * 64 and row['status'] == 'QUEUED' for row in second['items'])
+    with pytest.raises(HTTPException) as wrong_query:
+        service.eligible_hard_sample_materials('p', 'a', 'v', cursor=first['next_cursor'])
+    assert wrong_query.value.status_code == 422
+
+
 def test_p2_reviewed_mining_preview_adoption_reuses_original_candidate_set_and_protects_test(monkeypatch, tmp_path):
-    from types import SimpleNamespace
     from platform_core.task_runtime import ArtifactStore, TaskKind, TaskStatus
     from platform_core.annotation_candidates import CandidateStore, CandidateDecision
     platform, project, rows, _, _ = _setup(monkeypatch, tmp_path)
@@ -32,17 +112,17 @@ def test_p2_reviewed_mining_preview_adoption_reuses_original_candidate_set_and_p
         def get_many(self, ids): return {key: dict(annotation) for key in ids}
     task = SimpleNamespace(kind=TaskKind.AI_ANNOTATION, status=TaskStatus.SUCCEEDED, result_ref='result.json', payload_ref='request.json')
     version = {'id': 'v1'}
-    monkeypatch.setattr(platform, '_advanced_evaluation_context', lambda *a: (version, {'model_sha256': 'f' * 64}))
-    monkeypatch.setattr(platform, '_require_annotation_review_task', lambda *a: task)
+    monkeypatch.setattr(TrainingEvaluationService, '_advanced_evaluation_context', staticmethod(lambda *a: (version, {'model_sha256': 'f' * 64})))
+    monkeypatch.setattr(AiAnnotationService, '_require_annotation_review_task', staticmethod(lambda *a: task))
     monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
-    monkeypatch.setattr(platform, 'AnnotationRepository', Annotations)
+    monkeypatch.setattr(evaluation_owner, 'AnnotationRepository', Annotations)
     action = {'status': 'confirmed', 'action': 'supplement_data', 'action_id': 'e' * 64,
               'source': {'algorithm_id': 'algo', 'version_id': 'v1'}}
-    monkeypatch.setattr(platform, '_supplement_data_action', lambda *a: ({'id': 'algo'}, version, action))
+    monkeypatch.setattr(TrainingEvaluationService, '_supplement_data_action', staticmethod(lambda *a: ({'id': 'algo'}, version, action)))
     monkeypatch.setattr(platform, 'algorithms_file', lambda _: project / 'algorithms.json')
     def update(path, algorithm_id, version_id, patch, **kwargs):
         version.update(patch);return dict(version)
-    monkeypatch.setattr(platform, 'update_algorithm_version', update)
+    monkeypatch.setattr(evaluation_owner, 'update_algorithm_version', update)
     preview = platform.preview_reviewed_mining('project', 'algo', 'v1', task_id)
     assert preview['items'][0]['eligible'] is True
     assert not (project / 'online_feedback.sqlite3').exists()
@@ -108,15 +188,20 @@ def _setup(monkeypatch, tmp_path: Path):
                         lambda p, a, v: ({"id": a}, {"id": v, "best_path": str(path),
                                               "snapshot_id": "c" * 64}))
     monkeypatch.setattr(platform, "material_store", lambda _: Material())
-    monkeypatch.setattr(platform, "_annotation_label_catalog",
-                        lambda _: [{"code": "person", "class_id": 0}])
+    monkeypatch.setattr(AiAnnotationService, "_annotation_label_catalog",
+                        staticmethod(lambda _: [{"code": "person", "class_id": 0}]))
     monkeypatch.setattr(platform, "shared_task_repository", lambda: Repository())
     monkeypatch.setattr(platform, "shared_task_artifacts", lambda: Artifacts())
     monkeypatch.setattr(platform, "_storage_source_fence", lambda: nullcontext())
-    monkeypatch.setattr(platform, "public_annotation_task", lambda record: {
-        "id": record.task_id, "status": record.status.value,
-        "kind": record.kind.value, "required_capabilities": record.required_capabilities,
-    })
+    def public_task(record, *, summary=None, **projection_options):
+        result = {
+            "id": record.task_id, "status": record.status.value,
+            "kind": record.kind.value, "required_capabilities": record.required_capabilities,
+        }
+        if summary is not None:
+            result["summary"] = dict(summary)
+        return result
+    monkeypatch.setattr(AiAnnotationService, "public_annotation_task", staticmethod(public_task))
     return platform, project, rows, tasks, payloads
 
 
@@ -135,6 +220,13 @@ def test_one_durable_annotation_task_is_created_for_existing_training_material(m
     assert request["mining_snapshot_id"] == "c" * 64
     assert request["mining_snapshot_sha256"]
     assert request["mining_model_sha256"]
+    assert len(tasks) == 1
+    guarded = platform.HardSampleMiningCreateReq(image_ids=["training-a"], request_key="guarded-mining",
+        expected_model_sha256=request["mining_model_sha256"], expected_source_hashes={"training-a": "b" * 64})
+    with pytest.raises(HTTPException) as drift:
+        platform.create_hard_sample_mining("project", "algorithm", "v2", guarded)
+    assert drift.value.status_code == 409
+    assert "代际" in drift.value.detail
     assert len(tasks) == 1
 
 

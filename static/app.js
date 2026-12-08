@@ -81,14 +81,32 @@ async function safe(p) {
   }
 }
 const state={page:'算法列表',uiReady:false,projects:[],project:null,datasets:[],datasetId:'default',images:[],labels:[],targets:[],jobs:[],models:[],algorithms:[],pending:[],testModels:[],inferenceEnvs:[],rec:null,localModels:[],activeImage:null,ann:null,activeLabel:0,activeBox:null,draw:null,imageFilter:'all',annHistory:[],annRedo:[],annZoom:1,annDirty:false,annAutoSaveTimer:null,logTimer:null};
-function closeModalBase(){$('#modal').classList.add('hidden');$('#modalBody').innerHTML='';$('#modal .modal-card').classList.remove('wide');state.activeImage=null} let closeModal=closeModalBase;
+// Base modal is reused across workflows; never carry a prior workbench's layout into the next dialog.
+function resetBaseModalPresentation(){
+  const layer=$('#modal'),card=layer?.querySelector('.modal-card');
+  layer?.classList.remove('import350-modal','import350-minimized','annotation-workbench-layer','training-create-modal-layer','ai-review-workbench-layer');
+  card?.classList.remove('wide','annotation-workbench-modal','training-create-modal-card','ai-review-workbench-modal');
+}
+function closeModalBase(){$('#modal').classList.add('hidden');$('#modalBody').innerHTML='';resetBaseModalPresentation();state.activeImage=null} let closeModal=closeModalBase;
 function replaceModalContent(root,html){if(!root)return null;root.innerHTML=html;if(root.id==='modalBody')window.PostRenderNormalizationRuntime?.apply?.(root);return root} window.ModalContentRuntime=Object.freeze({replace:replaceModalContent});
-function modalBase(title,body,wide=false){$('#modalTitle').textContent=title;window.ModalContentRuntime.replace($('#modalBody'),body);const modalBody=$('#modalBody');modalBody.scrollTop=0;$('#modal .modal-card').classList.toggle('wide',!!wide);$('#modal').classList.remove('hidden');requestAnimationFrame(()=>{const first=document.querySelector('#modalBody input:not([disabled]),#modalBody select:not([disabled]),#modalBody textarea:not([disabled])');if(first)first.focus()})} let modal=modalBase;
+function modalBase(title,body,wide=false){
+  const layer=$('#modal');
+  resetBaseModalPresentation();
+  $('#modalTitle').textContent=title;window.ModalContentRuntime.replace($('#modalBody'),body);
+  const modalBody=$('#modalBody');modalBody.scrollTop=0;
+  $('#modal .modal-card').classList.toggle('wide',!!wide);layer.classList.remove('hidden');
+  requestAnimationFrame(()=>{
+    if(layer.classList.contains('hidden'))return;
+    const first=layer.querySelector('#modalBody input:not([disabled]),#modalBody select:not([disabled]),#modalBody textarea:not([disabled])');
+    first?.focus({preventScroll:true});
+  });
+} let modal=modalBase;
 function splitName(s){return s==='val'?'试验集':s==='test'?'评测集':'训练集'}
 function splitPill(s){return `<span class="pill ${s==='val'?'warn':s==='test'?'blue':'ok'}">${splitName(s)}</span>`}
 async function ensureWorkspace(){const projects=await api('/api/projects');if(!Array.isArray(projects)||projects.length!==1)throw new Error('默认空间加载失败');state.projects=projects;state.project=projects[0]}
 async function loadAll(){await ensureWorkspace();await loadRelated();state.targets=(await safe(api(`/api/training_options${state.project?`?project_id=${state.project.id}`:''}`)))?.targets||[];state.inferenceEnvs=(await safe(api('/api/v16/inference_envs')))?.items||[];state.rec=await safe(api('/api/system/recommendation'));state.localModels=(await safe(api('/api/local_models')))?.items||[]}
-async function loadRelated(){if(!state.project)return;const pid=state.project.id;const info=await safe(api(`/api/projects/${pid}`));if(info){state.project=info.project;state.models=info.models||[]}state.datasets=(await safe(api(`/api/projects/${pid}/datasets`)))?.items||[];if(!state.datasets.length){await safe(api(`/api/projects/${pid}/datasets`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'默认数据集',description:'',kind:'mixed'})}));state.datasets=(await safe(api(`/api/projects/${pid}/datasets`)))?.items||[]}if(!state.datasets.find(d=>d.id===state.datasetId))state.datasetId=state.datasets[0]?.id||'default';state.images=await safe(api(`/api/projects/${pid}/images?dataset_id=${state.datasetId}`))||[];state.labels=(await safe(api(`/api/v12/projects/${pid}/labels`)))?.items||[];state.algorithms=(await safe(api(`/api/v12/projects/${pid}/algorithms`)))?.items||[];state.pending=(await safe(api(`/api/v12/projects/${pid}/publish/pending`)))?.items||[];state.testModels=(await safe(api(`/api/v12/projects/${pid}/test_models`)))?.items||[]}
+async function loadRelated(){if(!state.project)return;const pid=state.project.id;const info=await safe(api(`/api/projects/${pid}`));if(info){state.project=info.project;state.models=info.models||[]}state.datasets=(await safe(api(`/api/projects/${pid}/datasets`)))?.items||[];if(!state.datasets.length){await safe(api(`/api/projects/${pid}/datasets`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'默认数据集',description:'',kind:'mixed'})}));state.datasets=(await safe(api(`/api/projects/${pid}/datasets`)))?.items||[]}if(!state.datasets.find(d=>d.id===state.datasetId))state.datasetId=state.datasets[0]?.id||'default';state.images=await safe(api(`/api/projects/${pid}/images?dataset_id=${state.datasetId}`))||[];state.labels=(await safe(api(`/api/v12/projects/${pid}/labels`)))?.items||[];state.algorithms=(await safe(api(`/api/v12/projects/${pid}/algorithms`)))?.items||[];const pendingPage=await safe(api(`/api/v12/projects/${pid}/publish/pending?page=${state.pendingPage||1}&page_size=200`));state.pending=pendingPage?.items||[];state.pendingTotal=pendingPage?.total??state.pending.length;state.pendingHasNext=Boolean(pendingPage?.has_next);state.testModels=(await safe(api(`/api/v12/projects/${pid}/test_models`)))?.items||[]}
+async function refreshLabelsOnly(){if(!state.project)return false;const pid=state.project.id;const result=await safe(api(`/api/v12/projects/${pid}/labels`));if(!result)return false;if(!state.project||state.project.id!==pid)return false;state.labels=result.items||[];render();return true}
 function statusName(s){return ({queued:'排队中',running:'训练中',done:'已完成',finished:'已完成',failed:'失败',stopped:'已停止'}[s]||s||'-')}
 function render(){renderNav();renderTop();renderSummary();({算法列表:renderAlgorithms,训练资源:renderResources,数据集:renderDatasets,训练任务:renderTraining,测试发布:renderTest}[state.page]||renderAlgorithms)()}
 function pid(){return state.project?.id}
@@ -113,12 +131,12 @@ window.importDataLegacy_1=()=>modal('导入已标注数据',`<div class="form"><
 window.doImportData=()=>{const input=$('#importFile');if(!input?.files?.length)return toast('请选择压缩包');if(!window.ZipImportRuntime?.upload)return toast('ZIP 导入模块正在加载，请稍后重试');return window.ZipImportRuntime.uploadBatch(input).catch(error=>{toast(`ZIP 批次处理失败：${error?.message||error}`);return null})};
 
 window.manageLabels=()=>{closeModal();setPage('标签管理')};
-window.quickLabels=async t=>{const arr=t==='helmet'?[['person','人'],['helmet','安全帽'],['no_helmet','未戴安全帽']]:[['fire','明火'],['smoke','烟雾']];for(const [code,name] of arr){await safe(api(`/api/projects/${pid()}/labels`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:code,display_name:name})}))}await loadRelated();manageLabels()};
+window.quickLabels=async t=>{const arr=t==='helmet'?[['person','人'],['helmet','安全帽'],['no_helmet','未戴安全帽']]:[['fire','明火'],['smoke','烟雾']];for(const [code,name] of arr){await safe(api(`/api/projects/${pid()}/labels`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:code,display_name:name})}))}if(await refreshLabelsOnly())manageLabels()};
 window.newLabel=()=>modal('新增标签',`<div class="form two"><div class="field"><label>编码</label><input id="lcode" class="input" placeholder="person"></div><div class="field"><label>名称</label><input id="lname" class="input" placeholder="人"></div></div><div class="divider"></div><button class="btn primary" onclick="saveNewLabel()">保存</button>`);
-window.saveNewLabel=async()=>{await safe(api(`/api/projects/${pid()}/labels`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:$('#lcode').value,display_name:$('#lname').value})}));closeModal();await loadRelated();render();toast('已新增标签')};
+window.saveNewLabel=async()=>{await safe(api(`/api/projects/${pid()}/labels`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:$('#lcode').value,display_name:$('#lname').value})}));closeModal();const ok=await refreshLabelsOnly();toast(ok?'已新增标签':'已新增标签，但列表刷新失败，请手动刷新')};
 window.editLabel=id=>{const l=state.labels.find(x=>x.class_id===id);modal('编辑标签',`<div class="form two"><div class="field"><label>编码</label><input id="lcode" class="input" value="${esc(l.code)}"></div><div class="field"><label>名称</label><input id="lname" class="input" value="${esc(l.display_name)}"></div><div class="field"><label>颜色</label><input id="lcolor" class="input" value="${esc(l.color)}"></div><div class="field"><label>快捷键</label><input id="lkey" class="input" value="${esc(l.hotkey)}"></div></div><div class="divider"></div><button class="btn primary" onclick="saveLabel(${id})">保存</button>`)};
-window.saveLabel=async id=>{await safe(api(`/api/v12/projects/${pid()}/labels/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:$('#lcode').value,display_name:$('#lname').value,color:$('#lcolor').value,hotkey:$('#lkey').value})}));closeModal();await loadRelated();render();toast('已保存')};
-window.delLabel=async id=>{if(!confirm('确认删除未使用标签？'))return;await safe(api(`/api/v12/projects/${pid()}/labels/${id}`,{method:'DELETE'}));await loadRelated();manageLabels()};
+window.saveLabel=async id=>{await safe(api(`/api/v12/projects/${pid()}/labels/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:$('#lcode').value,display_name:$('#lname').value,color:$('#lcolor').value,hotkey:$('#lkey').value})}));closeModal();const ok=await refreshLabelsOnly();toast(ok?'已保存':'已保存，但列表刷新失败，请手动刷新')};
+window.delLabel=async id=>{if(!confirm('确认删除未使用标签？'))return;await safe(api(`/api/v12/projects/${pid()}/labels/${id}`,{method:'DELETE'}));if(await refreshLabelsOnly())manageLabels()};
 
 async function ensureLabels(){if(!state.labels.length){await quickAdd([['person','人'],['helmet','安全帽'],['no_helmet','未戴安全帽']]);await loadRelated()}}
 async function quickAdd(arr){for(const [code,name] of arr){await safe(api(`/api/projects/${pid()}/labels`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:code,display_name:name})}))}}
@@ -348,6 +366,7 @@ window.quickPaddleDetectLegacy_1=async()=>{const r=await safe(api('/api/paddle_e
 
 window.assignVersion=name=>{if(!state.algorithms.length)return toast('请先在算法列表创建算法');const m=(state.pending||[]).find(x=>x.name===name)||{};state.assigningModel=m;modal('发布为算法版本',`<div class="form"><div class="field"><label>模型</label><input class="input" value="${esc(name)}" disabled></div><div class="field"><label>来源训练任务</label><input class="input" value="${esc(m.job_name||m.job_id||'未绑定训练任务，报告会按模型文件生成') }" disabled></div><div class="field"><label>算法</label><select id="algoSel" class="select">${state.algorithms.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div><div class="field"><label>版本名称</label><input id="verName" class="input" placeholder="例如：V1.0"></div><div class="field"><label>备注</label><textarea id="verRemark"></textarea></div><button class="btn primary" onclick="saveAssign('${esc(name)}')">发布为算法版本</button></div>`)};
 window.saveAssign=async name=>{const m=state.assigningModel||{},aid=$('#algoSel').value;const r=await safe(api(`/api/v12/projects/${pid()}/algorithms/${aid}/versions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_name:name,model_source:'project',version_name:$('#verName').value,remark:$('#verRemark').value,job_id:m.job_id||''})}));if(!r?.version)return;const a=(state.algorithms||[]).find(x=>x.id===aid);if(a)a.versions=[r.version,...(a.versions||[]).filter(v=>v.id!==r.version.id)];state.pending=(state.pending||[]).filter(x=>x.name!==name&&(!r.version.model_key||x.model_key!==r.version.model_key));state.assigningModel=null;closeModal();render();toast('已发布为算法版本')};
+window.loadPendingPage=async delta=>{const pid=state.project?.id;if(!pid)return;state.pendingPage=Math.max(1,Number(state.pendingPage||1)+delta);const page=await safe(api(`/api/v12/projects/${pid}/publish/pending?page=${state.pendingPage}&page_size=200`));state.pending=page?.items||[];state.pendingTotal=page?.total??state.pending.length;state.pendingHasNext=Boolean(page?.has_next);render()};
 window.showReport=(aid,vid)=>{const a=state.algorithms.find(x=>x.id===aid);const v=a.versions.find(x=>x.id===vid);const rep=v.report||{};modal('算法版本训练报告',`<div class="hint-card"><div class="item-title">${esc(a.name)} / ${esc(v.version_name||'版本')}</div><div class="item-sub">报告跟随该算法版本保存，后续打开版本仍可查看训练来源、参数、指标和模型文件信息。</div></div><div class="report">${Object.entries(rep).map(([k,val])=>`<div><b>${esc(k)}</b><span>${esc(val)}</span></div>`).join('')||'<div>暂无报告</div>'}</div>`,true)};
 
 // -----------------------------
@@ -388,10 +407,9 @@ window.testSavedTrainServer=async(serverId,button)=>{
   finally{if(button?.isConnected){button.disabled=false;button.textContent='检测';}}
 };
 function trainingResourceCardsHtmlV3(){
-  return (state.targets||[]).map(t=>`<div class="res-card ${t.status==='ready'?'ready':'warn'}">
-    <div class="res-main"><div class="res-icon">${t.framework==='paddle'?'桨':t.type==='server'?'服':'U'}</div><div><div class="item-title">${esc(t.name)}</div><div class="item-sub">${t.framework==='paddle'?'飞桨 PaddleDetection':t.framework==='ultralytics'?'Ultralytics':'未知'} · ${t.type==='server'?'训练服务器':'本机环境'} ${t.version?'· '+esc(t.version):''}</div>${t.framework==='paddle'?`<div class="item-sub">${esc(familySummary(t)||t.scan?.error||'未扫描到 configs，请确认 PaddleDetection 目录')}</div>`:''}</div></div>
-    <div class="res-meta"><span class="pill ${t.status==='ready'?'ok':'warn'}">${t.status==='ready'?'可用':t.status==='offline'?'不可用':'待确认'}</span><span class="pill blue">${(t.algorithms||[]).length} 个算法</span><span class="pill">${(t.base_models||[]).length} 个权重</span>${t.id?.startsWith('server:')&&!t.scheduler_owned?`<button class="btn mini" onclick='testSavedTrainServer(${esc(JSON.stringify(String(t.server_id||'')))},this)'>检测</button>`:''}${t.framework==='paddle'?`<button class="btn mini" onclick="viewResourceAlgorithms('${esc(t.id)}')">查看算法</button>`:''}</div>
-  </div>`).join('');
+  const renderer=window.TrainingResourceCardsRuntime?.render;
+  if(typeof renderer!=='function')throw new Error('训练资源展示模块未加载，请刷新页面');
+  return renderer(state.targets||[],{escape:esc,familySummary});
 }
 window.patchTrainingResourceCardsV3=function(){
   const grid=document.querySelector('.resource-layout .resource-grid');
@@ -1371,7 +1389,7 @@ window.installUsability417=function(){
   window.renderTestCore30=function renderTestCore30(){
     const envOptions=(state.inferenceEnvs||[]).map(e=>`<option value="${esc(e.id)}" data-fw="${esc(e.framework)}" ${e.status==='ready'?'':'disabled'}>${esc(e.name)} / ${e.framework==='paddle'?'飞桨':e.framework==='ultralytics'?'Ultralytics':'服务器'}${e.status==='ready'?'':'（不可用）'}</option>`).join('');
     const modelOptions=(state.testModels||[]).map((m,i)=>`<option value="${i}" data-fw="${esc(m.framework||'ultralytics')}">${esc(m.label||m.model_name||m.path||('模型'+(i+1)))}</option>`).join('');
-    $('#view').innerHTML=`<div class="grid2"><section class="panel"><div class="panel-head"><div><div class="panel-title">模型测试</div><div class="subline">单模型测试入口；需要对比时请用检测台。</div></div><button class="btn small" onclick="refreshTestPageDataV3()">刷新环境/模型</button></div><div class="panel-body"><div class="form"><div class="field"><label>测试环境</label><select class="select" id="inferEnv" onchange="syncTestModelByEnv()">${envOptions||'<option value="">暂无可用测试环境</option>'}</select></div><div class="field"><label>测试模型</label><select class="select" id="testModel">${modelOptions||'<option value="">暂无可测试模型</option>'}</select></div><div class="field"><label>置信度</label><div class="row"><input id="conf" class="input" value="0.25"><button class="btn mini" onclick="var x=document.getElementById('conf'); if(x)x.value='0.01'">0.01</button><button class="btn mini" onclick="var x=document.getElementById('conf'); if(x)x.value='0.05'">0.05</button><button class="btn mini" onclick="var x=document.getElementById('conf'); if(x)x.value='0.25'">0.25</button></div></div><div class="field"><label>测试图片</label><input id="predFile" type="file" accept="image/*" class="file"></div><button class="btn primary" onclick="predict()">开始测试</button><div id="predResult"></div></div></div></section><section class="panel"><div class="panel-head"><div><div class="panel-title">待发布/可导出模型</div><div class="subline">先检测效果，再归属算法或导出部署包。</div></div></div><div class="panel-body"><table class="table"><thead><tr><th>模型</th><th>大小</th><th>操作</th></tr></thead><tbody>${(state.pending||[]).map(pendingRow).join('')||'<tr><td colspan="3">暂无待发布模型</td></tr>'}</tbody></table></div></section></div><section class="panel"><div class="panel-head"><div class="panel-title">测试环境状态</div></div><div class="panel-body"><div class="card-list">${(state.inferenceEnvs||[]).map(e=>`<div class="item"><div><div class="item-title">${esc(e.name)}</div><div class="item-sub">${esc(e.python_path||e.base_url||'')} · ${esc(e.note||'')}</div></div><span class="pill ${e.status==='ready'?'ok':e.status==='warning'?'warn':'err'}">${e.status==='ready'?'可用':e.status==='warning'?'需确认':'不可用'}</span></div>`).join('')||'<div class="empty">暂无测试环境，请先到训练资源里检测 Ultralytics 或配置飞桨。</div>'}</div></div></section>`;
+    $('#view').innerHTML=`<div class="grid2"><section class="panel"><div class="panel-head"><div><div class="panel-title">模型测试</div><div class="subline">单模型测试入口；需要对比时请用检测台。</div></div><button class="btn small" onclick="refreshTestPageDataV3()">刷新环境/模型</button></div><div class="panel-body"><div class="form"><div class="field"><label>测试环境</label><select class="select" id="inferEnv" onchange="syncTestModelByEnv()">${envOptions||'<option value="">暂无可用测试环境</option>'}</select></div><div class="field"><label>测试模型</label><select class="select" id="testModel">${modelOptions||'<option value="">暂无可测试模型</option>'}</select></div><div class="field"><label>置信度</label><div class="row"><input id="conf" class="input" value="0.25"><button class="btn mini" onclick="var x=document.getElementById('conf'); if(x)x.value='0.01'">0.01</button><button class="btn mini" onclick="var x=document.getElementById('conf'); if(x)x.value='0.05'">0.05</button><button class="btn mini" onclick="var x=document.getElementById('conf'); if(x)x.value='0.25'">0.25</button></div></div><div class="field"><label>测试图片</label><input id="predFile" type="file" accept="image/*" class="file"></div><button class="btn primary" onclick="predict()">开始测试</button><div id="predResult"></div></div></div></section><section class="panel"><div class="panel-head"><div><div class="panel-title">待发布/可导出模型</div><div class="subline">先检测效果，再归属算法或导出部署包。</div></div></div><div class="panel-body"><table class="table"><thead><tr><th>模型</th><th>大小</th><th>操作</th></tr></thead><tbody>${(state.pending||[]).map(pendingRow).join('')||'<tr><td colspan="3">暂无待发布模型</td></tr>'}</tbody>${Number(state.pendingTotal||0)>200?('<tfoot><tr><td colspan="3"><div class="row"><button class="btn" '+(Number(state.pendingPage||1)<=1?'disabled':'')+' onclick="window.loadPendingPage(-1)">上一页</button><span>第 '+Number(state.pendingPage||1)+' 页 · 待发布模型 '+Number(state.pendingTotal)+' 个</span><button class="btn" '+(state.pendingHasNext?'':'disabled')+' onclick="window.loadPendingPage(1)">下一页</button></div></td></tr></tfoot>'):''}</table></div></section></div><section class="panel"><div class="panel-head"><div class="panel-title">测试环境状态</div></div><div class="panel-body"><div class="card-list">${(state.inferenceEnvs||[]).map(e=>`<div class="item"><div><div class="item-title">${esc(e.name)}</div><div class="item-sub">${esc(e.python_path||e.base_url||'')} · ${esc(e.note||'')}</div></div><span class="pill ${e.status==='ready'?'ok':e.status==='warning'?'warn':'err'}">${e.status==='ready'?'可用':e.status==='warning'?'需确认':'不可用'}</span></div>`).join('')||'<div class="empty">暂无测试环境，请先到训练资源里检测 Ultralytics 或配置飞桨。</div>'}</div></div></section>`;
     if(typeof syncTestModelByEnv==='function') syncTestModelByEnv();
   };
   window.renderTestLegacy30=window.renderTestCore30;
@@ -1890,6 +1908,9 @@ window.installUsability417=function(){
       scheduleSourceImportRefreshV36();
     }else{
       window.PollRegistryRuntime?.clear?.(SOURCE_IMPORT_POLL_KEY_V36);
+      // Opening the ZIP dialog also reads this hidden panel; an empty list
+      // is not a source-import completion and must not refresh ZIP labels.
+      if(!state.sourceImportTasks.length)return;
       const localRefreshes=[window.refreshLabels414?.(false)];
       if(state.page==='数据集')localRefreshes.push(window.reloadMaterialPage61?.());
       const settled=await Promise.allSettled(localRefreshes.filter(Boolean));
@@ -1959,7 +1980,14 @@ window.installUsability417=function(){
 
 
   const modalEl=document.getElementById('modal');if(modalEl)modalEl.addEventListener('mousedown',e=>{if(e.target===modalEl)closeModal()});
-  document.addEventListener('keydown',e=>{if(e.defaultPrevented)return;if(e.key==='Escape'&&!document.getElementById('modal')?.classList.contains('hidden'))closeModal()});
+  document.addEventListener('keydown',e=>{
+    if(e.defaultPrevented)return;
+    if(e.isComposing||e.key!=='Escape')return;
+    // A child dialog can outlive the base dialog; Escape always closes the active stack layer.
+    if(!window.ModalContentRuntime?.activeLayer?.())return;
+    e.preventDefault();
+    void closeModal();
+  });
 
 })();
 
@@ -2139,7 +2167,7 @@ window.installUsability417=function(){
     if(target==='paddle_inference')return `<div class="compact-note">平台会调用 PaddleDetection <b>tools/export_model.py</b>，使用训练时 yml 和 .pdparams 生成真实推理模型。</div>`;
     if(target==='tensorrt')return `<div class="deploy-config-grid"><div class="field"><label>输入尺寸</label><input id="dpInput" class="input" value="640"></div><div class="field"><label>精度</label><select id="dpPrecision" class="select"><option value="fp16">FP16</option><option value="fp32">FP32</option></select></div><div class="field"><label>Workspace(MB)</label><input id="dpWorkspace" class="input" value="2048"></div><div class="field"><label>Batch</label><input id="dpBatch" class="input" value="1"></div></div>`;
     if(target==='rockchip')return `<div class="deploy-config-grid"><div class="field"><label>目标芯片</label><select id="dpChip" class="select"><option value="rk3568">RK3568</option><option value="rk3576">RK3576</option></select></div><div class="field"><label>精度</label><select id="dpPrecision" class="select" onchange="toggleRockchipCalibration()"><option value="fp16">浮点模型</option><option value="int8">INT8</option></select></div><div class="field"><label>输入尺寸</label><input id="dpInput" class="input" value="640"></div><div class="field"><label>Batch</label><input id="dpBatch" class="input" value="1"></div></div><div id="rockchipCali" class="sophon-cali hidden"><div class="divider"></div><div class="deploy-config-grid"><div class="field"><label>校准数据集</label><select id="dpDataset" class="select">${(state.datasets||[]).map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div><div class="field"><label>数据分组</label><select id="dpCaliSplit" class="select"><option value="train">训练集</option><option value="val">试验集</option><option value="test">评测集</option><option value="all">全部</option></select></div><div class="field"><label>校准图片数</label><input id="dpCaliCount" class="input" value="100"></div></div></div>`;
-    if(target==='sophon')return `<div class="deploy-config-grid"><div class="field"><label>目标芯片</label><select id="dpChip" class="select"><option value="bm1684x">BM1684X</option><option value="bm1688">BM1688</option><option value="bm1690">BM1690</option><option value="cv186x">CV186X</option></select></div><div class="field"><label>精度</label><select id="dpPrecision" class="select" onchange="toggleSophonCalibration()"><option value="fp16">FP16</option><option value="bf16">BF16</option><option value="fp32">FP32</option><option value="int8">INT8</option></select></div><div class="field"><label>输入尺寸</label><input id="dpInput" class="input" value="640"></div><div class="field"><label>Batch</label><input id="dpBatch" class="input" value="1"></div><div class="field"><label>像素格式</label><select id="dpPixel" class="select"><option value="rgb">RGB</option><option value="bgr">BGR</option></select></div><div class="field"><label>Scale</label><input id="dpScale" class="input" value="0.0039216,0.0039216,0.0039216"></div><div class="field"><label>Mean</label><input id="dpMean" class="input" value="0,0,0"></div><div class="field"><label>TPU Core</label><input id="dpCore" class="input" value="1"></div></div><div id="sophonCali" class="sophon-cali hidden"><div class="divider"></div><div class="deploy-config-grid"><div class="field"><label>校准数据集</label><select id="dpDataset" class="select">${(state.datasets||[]).map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div><div class="field"><label>数据分组</label><select id="dpCaliSplit" class="select"><option value="train">训练集</option><option value="val">试验集</option><option value="test">评测集</option><option value="all">全部</option></select></div><div class="field"><label>校准图片数</label><input id="dpCaliCount" class="input" value="100"></div><div class="field"><label>校准方法</label><select id="dpCaliMethod" class="select"><option value="">KLD（默认）</option><option value="mse">MSE</option><option value="max">MAX</option><option value="percentile9999">Percentile9999</option></select></div></div></div>`;
+    if(target==='sophon')return `<div class="deploy-config-grid"><div class="field"><label>目标芯片</label><select id="dpChip" class="select"><option value="bm1684x">BM1684X</option><option value="bm1688">BM1688</option><option value="bm1690">BM1690</option><option value="cv186x">CV186X</option></select></div><div class="field"><label>精度</label><select id="dpPrecision" class="select" onchange="toggleSophonCalibration()"><option value="fp16">FP16</option><option value="fp32">FP32</option><option value="int8">INT8</option></select></div><div class="field"><label>输入尺寸</label><input id="dpInput" class="input" value="640"></div><div class="field"><label>Batch</label><input id="dpBatch" class="input" value="1"></div><div class="field"><label>像素格式</label><select id="dpPixel" class="select"><option value="rgb">RGB</option><option value="bgr">BGR</option></select></div><div class="field"><label>Scale</label><input id="dpScale" class="input" value="0.0039216,0.0039216,0.0039216"></div><div class="field"><label>Mean</label><input id="dpMean" class="input" value="0,0,0"></div><div class="field"><label>TPU Core</label><input id="dpCore" class="input" value="1"></div></div><div id="sophonCali" class="sophon-cali hidden"><div class="divider"></div><div class="deploy-config-grid"><div class="field"><label>校准数据集</label><select id="dpDataset" class="select">${(state.datasets||[]).map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div><div class="field"><label>数据分组</label><select id="dpCaliSplit" class="select"><option value="train">训练集</option><option value="val">试验集</option><option value="test">评测集</option><option value="all">全部</option></select></div><div class="field"><label>校准图片数</label><input id="dpCaliCount" class="input" value="100"></div><div class="field"><label>校准方法</label><select id="dpCaliMethod" class="select"><option value="">KLD（默认）</option><option value="mse">MSE</option><option value="max">MAX</option><option value="percentile9999">Percentile9999</option></select></div></div></div>`;
     if(target==='ascend')return `<div class="deploy-config-grid"><div class="field"><label>Atlas 设备</label><select id="dpAtlasProduct" class="select"><option value="Atlas 300I Pro">Atlas 300I Pro</option><option value="Atlas 300V">Atlas 300V</option><option value="Atlas 300V Pro">Atlas 300V Pro</option><option value="Atlas 300I Duo">Atlas 300I Duo</option><option value="Atlas 200I SoC A1">Atlas 200I SoC A1</option><option value="Atlas A2 / 其他">Atlas A2 / 其他</option></select></div><div class="field"><label>SoC Version</label><input id="dpSoc" class="input" list="socList" value="Ascend310P3"><datalist id="socList"><option value="Ascend310P3"><option value="Ascend310P1"><option value="Ascend310B"><option value="Ascend310B4"><option value="Ascend910B"></datalist></div><div class="field"><label>输入尺寸</label><input id="dpInput" class="input" value="640"></div><div class="field"><label>输入节点名</label><input id="dpInputName" class="input" value="images"></div><div class="field"><label>Batch</label><input id="dpBatch" class="input" value="1"></div><div class="field"><label>精度模式</label><select id="dpPrecisionMode" class="select"><option value="allow_fp32_to_fp16">允许 FP32→FP16</option><option value="must_keep_origin_dtype">保持原精度</option><option value="allow_mix_precision">混合精度</option></select></div><div class="field check"><label><input id="dpAipp" type="checkbox" onchange="toggleAippConfig()"> 启用 AIPP 预处理</label></div></div><div id="aippBox" class="hidden"><div class="field"><label>AIPP 配置</label><textarea id="dpAippConfig" placeholder="留空时按 RGB888_U8 + 1/255 生成基础配置"></textarea></div></div>`;
     return '';
   }
@@ -2216,16 +2244,34 @@ window.installUsability417=function(){
   window.submitRknnHardwareVerify=async function(id){const file=document.getElementById('rknnVerifyFile')?.files?.[0];if(!file)return toast('请选择测试图片');const btn=document.getElementById('rknnVerifySubmit'),status=document.getElementById('rknnVerifyState');if(btn)btn.disabled=true;try{const form=new FormData();form.append('file',file);let task=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/hardware-tests`,{method:'POST',body:form});const taskId=task.id||task.task_id;if(!taskId)throw new Error('板端验证任务创建失败');task=await window.PlatformCore.taskPoller.waitForTaskTerminal({initialTask:task,registry:window.PollRegistryRuntime,key:`rknn-hardware-verify:${taskId}`,ownerPages:String(state.page||'算法列表'),delay:900,maxAttempts:700,load:()=>api(`/api/v62/projects/${pid()}/tasks/${taskId}`),onUpdate:current=>patchRknnHardwareVerifyProgress(status,current,taskId)});if(String(task.status||'').toUpperCase()!=='SUCCEEDED')throw new Error(task.error||`板端验证未通过：${task.status}`);if(!(await window.refreshActiveVersionConvert428?.())){await loadDeployData(true);renderDeployJobsOnly()}closeModal();toast('RKNN 已完成瑞芯微实机 Runtime 验证')}catch(e){if(e?.name==='AbortError')return;if(status){status.className='alert err';status.textContent=e.message||String(e)}toast(e.message||e)}finally{if(btn)btn.disabled=false}};
   window.openRknnAcceptanceReport=async function(id){try{const report=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/hardware-tests/report`),v=report.verification||{},board=report.board||{},model=report.model||{},target=report.target||{},input=v.input||{};modal('RKNN 实机验收报告',`<div class="deploy-hw-report"><div class="alert ok"><b>板端 Runtime 验收通过</b> · ${esc(String(target.chip||'').toUpperCase())}</div><div class="report429-kpis"><div><span>验收节点</span><b>${esc(board.node_id||'-')}</b></div><div><span>RKNNLite</span><b>${esc(board.rknn_lite_version||'-')}</b></div><div><span>推理耗时</span><b>${Number(v.inference_ms||0).toFixed(2)} ms</b></div><div><span>输出数量</span><b>${Number(v.output_count||0)}</b></div></div><div class="field"><label>模型 SHA256</label><code>${esc(model.sha256||'-')}</code></div><div class="field"><label>测试图 SHA256</label><code>${esc(input.sha256||'-')}</code></div><div class="field"><label>验证任务 / generation</label><div>${esc(v.task_id||'-')} / ${esc(v.execution_generation??'-')}</div></div><div class="field"><label>验证时间</label><div>${esc(v.verified_at||'-')}</div></div><div class="field"><label>输出 shape</label><pre class="log small-log">${esc(JSON.stringify(v.output_shapes||[]))}</pre></div><div class="alert soft">${esc(report.statement||'')}</div><div class="row end"><a class="btn" href="/api/v39/projects/${pid()}/deploy/jobs/${id}/hardware-tests/report?download=true" target="_blank" rel="noopener">下载 JSON 报告</a><button class="btn primary" onclick="closeModal()">关闭</button></div></div>`,true)}catch(e){toast(e.message||e)}};
   window.deleteDeployJob=async id=>{if(!confirm('确认删除这条转换任务和产物？'))return;const result=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}`,{method:'DELETE'}));if(!result)return;if(await window.refreshActiveVersionConvert428?.())return;await loadDeployData(true);renderDeployJobsOnly()};
+  function cleanDeployLogText(value){
+    let text=String(value||'').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
+    const chars=[];
+    for(const char of text){if(char==='\b'){if(chars.length)chars.pop();}else if(char==='\r'){chars.push('\n');}else chars.push(char);}
+    return chars.join('').split('\n').filter(line=>{
+      const clean=line.trim();
+      if(!clean)return false;
+      if(/(?:\b\d{1,3}%\||\d+(?:\.\d+)?\s*(?:it\/s|s\/it|B\/s))/i.test(clean)&&!/(?:traceback|error|exception|failed|compare)/i.test(clean))return false;
+      return true;
+    }).join('\n');
+  }
+  window.copyDeployLogRaw=async id=>{
+    const raw=String(state.deployLogRaw?.id===String(id)?state.deployLogRaw.text:'');
+    if(!raw)return toast('当前没有可复制的日志');
+    try{await navigator.clipboard.writeText(raw);toast('完整原始日志已复制')}
+    catch(_){const area=document.createElement('textarea');area.value=raw;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();toast('完整原始日志已复制')}
+  };
   window.openDeployLog=async id=>{
     const owner=window.ModalContentRuntime?.beginAsyncOpen?.();
     const job=window.versionConversionJob428?.(id)||(state.deployJobs||[]).find(x=>x.id===id)||{};
     let txt='';
     try{txt=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`)}catch(error){if(!owner||owner.isCurrent())toast(error.message||error);return}
     if(owner&&!owner.isCurrent())return;
-    modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div><pre id="deployLogText" class="log deploy-log">${esc(txt)}</pre>`,true);
+    const raw=String(txt??'');state.deployLogRaw={id:String(id),text:raw};
+    modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><div class="row"><button class="btn mini" onclick="copyDeployLogRaw('${id}')">复制完整日志</button><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div></div><pre id="deployLogText" class="log deploy-log">${esc(cleanDeployLogText(raw))}</pre>`,true);
     const pre=document.getElementById('deployLogText');if(pre)pre.scrollTop=pre.scrollHeight;
   };
-  window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const p=document.getElementById('deployLogText');if(p){p.textContent=txt;p.scrollTop=p.scrollHeight}};
+  window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const raw=String(txt);state.deployLogRaw={id:String(id),text:raw};const p=document.getElementById('deployLogText');if(p){p.textContent=cleanDeployLogText(raw);p.scrollTop=p.scrollHeight}};
 
   // Add deployment action to algorithm version management.
   window.startDeployVersion=(aid,vid)=>{closeModal();return window.openVersionConvert428?.(aid,vid)};
@@ -2235,59 +2281,6 @@ window.installUsability417=function(){
   // existing setPage calls render dynamically; reset deployment cache on relevant pages only.
 })();
 
-
-// ============================================================
-// v40: 组件检测中心
-// ============================================================
-(function(){
-  state.componentScan=state.componentScan||null;state.componentScanTimer=null;
-  state.componentScanLoadedAt=Number(state.componentScanLoadedAt||0);
-  const COMPONENT_SCAN_CACHE_KEY='cl_component_scan_v40_snapshot';
-  const COMPONENT_SCAN_CACHE_TTL_MS=5*60*1000;
-  const componentCacheShapeV40=s=>({
-    id:s?.id||'',status:s?.status||'',stage:s?.stage||'',progress:Number(s?.progress||0),
-    summary:s?.summary||{},components:Array.isArray(s?.components)?s.components:[],
-    capabilities:Array.isArray(s?.capabilities)?s.capabilities:[],atlas:s?.atlas||null,
-    created_at:s?.created_at||'',updated_at:s?.updated_at||'',
-  });
-  function restoreComponentScanCacheV40(){
-    try{
-      const cached=JSON.parse(localStorage.getItem(COMPONENT_SCAN_CACHE_KEY)||'null');
-      if(!cached?.scan)return false;
-      state.componentScan=componentCacheShapeV40(cached.scan);
-      state.componentScanLoadedAt=Number(cached.ts||0);
-      return true;
-    }catch(_){return false}
-  }
-  function persistComponentScanCacheV40(){
-    try{localStorage.setItem(COMPONENT_SCAN_CACHE_KEY,JSON.stringify({ts:Date.now(),scan:componentCacheShapeV40(state.componentScan)}))}catch(_){}
-  }
-  restoreComponentScanCacheV40();
-  const compStatus=s=>`<span class="pill ${s==='ready'?'ok':s==='missing'?'err':'warn'}">${s==='ready'?'满足':s==='missing'?'缺失':'需确认'}</span>`;
-  function compRow(c){return `<div class="component-row"><div class="component-state">${compStatus(c.status)}</div><div class="grow"><div class="item-title">${esc(c.name)}</div><div class="item-sub">${esc(c.version||'')}${c.path?` · ${esc(c.path)}`:''}</div>${c.detail?`<div class="component-detail">${esc(c.detail)}</div>`:''}${c.status!=='ready'&&c.fix?`<div class="component-fix">${esc(c.fix)}</div>`:''}</div></div>`}
-  function capCard(c){return `<div class="capability-card ${c.status}"><div class="capability-head"><b>${esc(c.name)}</b>${compStatus(c.status)}</div><div class="item-sub">${esc(c.detail||(c.remote?'远程部署资源可用':'本机/已配置资源'))} · ${c.ready||0}/${c.total||0}</div></div>`}
-  const COMPONENT_SCAN_POLL_KEY='component-scan-v40';
-  function componentScanActive(s=state.componentScan){return ['queued','running'].includes(String(s?.status||'').toLowerCase())}
-  function componentProgressValue(s=state.componentScan){return Math.max(0,Math.min(100,Number(s?.progress||0)))}
-  function componentAtlasHtml(s){return s?.atlas?`<div class="atlas-check"><div><b>华为 Atlas / Ascend</b><span>${s.atlas.atc_ready?'OM 转换可用':'ATC 未就绪'}</span></div><div class="item-sub">${(s.atlas.detected_soc_versions||[]).length?'检测到 '+s.atlas.detected_soc_versions.join('、'):'未读取到本机 NPU；仍可在纯 CANN 转换服务器编译 OM，创建任务时填写目标 soc_version。'}</div></div>`:''}
-  function componentBodyHtml(){const s=state.componentScan||{},sum=s.summary||{ready:0,warning:0,missing:0,total:0},progress=componentProgressValue(s),running=componentScanActive(s);return `<div class="component-summary"><div><span>满足</span><b data-component-summary="ready">${sum.ready||0}</b></div><div><span>需确认</span><b data-component-summary="warning">${sum.warning||0}</b></div><div><span>缺失</span><b data-component-summary="missing">${sum.missing||0}</b></div><div><span>总项</span><b data-component-summary="total">${sum.total||0}</b></div></div><div class="component-progress" data-component-progress ${running?'':'hidden'}><div class="progress-bar"><i data-component-progress-bar data-progress="${progress.toFixed(2)}" style="transform:scaleX(${(progress/100).toFixed(4)})"></i></div><div><b data-component-stage>${esc(s.stage||'检测中')}</b><span data-component-percent>${Math.round(progress)}%</span></div></div><div class="capability-grid" data-component-capabilities>${(s.capabilities||[]).map(capCard).join('')}</div><div class="component-grid" data-component-details><section class="component-group"><div class="component-group-title">组件明细</div>${(s.components||[]).map(compRow).join('')||'<div class="empty">尚未检测</div>'}</section></div><div data-component-atlas>${componentAtlasHtml(s)}</div>`}
-  function renderCompBody(){const box=document.getElementById('componentBody');if(!box)return false;box.innerHTML=componentBodyHtml();return true}
-  function patchCompProgress(){const box=document.getElementById('componentBody');if(!box)return false;if(!box.querySelector('[data-component-summary="total"]'))return renderCompBody();const s=state.componentScan||{},sum=s.summary||{ready:0,warning:0,missing:0,total:0},progress=componentProgressValue(s),running=componentScanActive(s);for(const key of ['ready','warning','missing','total']){const node=box.querySelector(`[data-component-summary="${key}"]`);if(node)node.textContent=String(sum[key]||0)}const progressBox=box.querySelector('[data-component-progress]'),bar=box.querySelector('[data-component-progress-bar]'),stage=box.querySelector('[data-component-stage]'),percent=box.querySelector('[data-component-percent]');if(progressBox)progressBox.hidden=!running;if(bar){bar.dataset.progress=progress.toFixed(2);bar.style.transform=`scaleX(${(progress/100).toFixed(4)})`}if(stage)stage.textContent=s.stage||'检测中';if(percent)percent.textContent=`${Math.round(progress)}%`;return true}
-  function clearComponentScanPollV40(){window.PollRegistryRuntime?.clear?.(COMPONENT_SCAN_POLL_KEY);if(state.componentScanTimer!=null&&!window.PollRegistryRuntime?.clear){clearTimeout(state.componentScanTimer)}state.componentScanTimer=null}
-  function armComponentScanPollV40(id){clearComponentScanPollV40();if(state.page!=='组件检测'||!id||!componentScanActive())return null;const callback=()=>window.pollComponentScanV40?.(id);state.componentScanTimer=window.PollRegistryRuntime?.startTimeout?.(COMPONENT_SCAN_POLL_KEY,'组件检测',callback,650)??setTimeout(callback,650);return state.componentScanTimer}
-  window.renderComponentCheckV40=async()=>{
-    const view=document.getElementById('view');if(!view)return false;
-    view.innerHTML=`<section class="panel"><div class="panel-head"><div><div class="panel-title">组件检测</div><div class="subline">训练、导出、量化与芯片编译环境</div></div><button id="componentScanBtn" class="btn primary" onclick="startComponentScanV40()">${state.componentScan?'重新检测':'开始检测'}</button></div><div class="panel-body" id="componentBody">${componentBodyHtml()}</div></section>`;
-    const age=Date.now()-Number(state.componentScanLoadedAt||0);
-    const cacheFresh=!!state.componentScan&&!componentScanActive()&&state.componentScanLoadedAt>0&&age>=0&&age<COMPONENT_SCAN_CACHE_TTL_MS;
-    if(cacheFresh){clearComponentScanPollV40();return true}
-    const latest=await safe(api('/api/v40/system/components/latest'));if(state.page!=='组件检测')return false;
-    if(latest){state.componentScan=latest;state.componentScanLoadedAt=Date.now();persistComponentScanCacheV40()}
-    renderCompBody();if(componentScanActive())armComponentScanPollV40(state.componentScan?.id);else clearComponentScanPollV40();return true
-  };
-  window.startComponentScanV40=async()=>{const b=document.getElementById('componentScanBtn');if(b){b.disabled=true;b.innerHTML='<span class="tiny-spinner"></span>检测中'}try{const r=await api('/api/v40/system/components/scan',{method:'POST'});state.componentScan=r;state.componentScanLoadedAt=Date.now();persistComponentScanCacheV40();renderCompBody();armComponentScanPollV40(r.id)}catch(e){toast(e.message||e);if(b){b.disabled=false;b.textContent='开始检测'}}};
-  window.pollComponentScanV40=async id=>{clearComponentScanPollV40();if(state.page!=='组件检测')return null;const r=await safe(api(`/api/v40/system/components/scan/${id}`));if(state.page!=='组件检测')return r;if(r){state.componentScan=r;state.componentScanLoadedAt=Date.now();persistComponentScanCacheV40();if(componentScanActive(r))patchCompProgress();else renderCompBody()}if(r&&componentScanActive(r)){armComponentScanPollV40(id)}else{clearComponentScanPollV40();const b=document.getElementById('componentScanBtn');if(b){b.disabled=false;b.textContent='重新检测'}if(r?.status==='done')toast('组件检测完成')}return r};
-})();
 
 // ============================================================
 // v41: 厂商部署插件中心
@@ -2874,6 +2867,9 @@ window.installUsability417=function(){
   };
   window.modal=modal;
   function beforeCloseModal424(layer){
+    window.ExternalAlgorithmPublishRuntime?.beforeModalClose?.(layer);
+    if(layer?.querySelector('[data-vue-conversion-create]'))window.ConversionCreateVueRuntime?.leave?.();
+    if(layer?.querySelector('[data-vue-training-create]'))window.TrainingCreateVueRuntime?.leave?.();
     window.beforeCloseAiTask60?.(layer);
     window.TrainingMaterialSummaryRuntime?.beforeModalClose?.(layer);
     window.TrainingMaterialPickerRuntime?.beforeModalClose?.(layer);
@@ -2904,7 +2900,22 @@ window.installUsability417=function(){
     if(layer===baseModal&&!layer.classList.contains('hidden')){++modalIntentEpoch424;beforeCloseModal424(layer);baseModal.classList.remove('import350-modal','import350-minimized');closeModalBase();modalReturnFocus424.delete(layer);return true}
     return false;
   };
-  window.closeAllModals424=function(){++modalIntentEpoch424;window.PlatformCore?.presentation?.hideTooltip?.();for(const layer of [...dynamicModalStack,baseModal]){beforeCloseModal424(layer)}while(dynamicModalStack.length)dynamicModalStack.pop().remove();if(baseModal&&!baseModal.classList.contains('hidden'))closeModalBase()};
+  window.closeAllModals424=function(){
+    ++modalIntentEpoch424;
+    window.PlatformCore?.presentation?.hideTooltip?.();
+    // Bulk retirement bypasses canonical single-close, so retire its storage poll.
+    window.beforeCloseStorageImport61?.();
+    const rootLayer=baseModal&&!baseModal.classList.contains('hidden')?baseModal:dynamicModalStack[0];
+    for(const layer of [...dynamicModalStack,baseModal])beforeCloseModal424(layer);
+    while(dynamicModalStack.length){
+      const layer=dynamicModalStack.pop();
+      layer.remove();
+      if(layer!==rootLayer)modalReturnFocus424.delete(layer);
+    }
+    if(baseModal&&!baseModal.classList.contains('hidden'))closeModalBase();
+    // Restore only the outer trigger; child focus targets have been detached.
+    if(rootLayer)restoreModalFocus424(rootLayer);
+  };
 
   // ---------- all images are one logical data pool ----------
 
@@ -2994,12 +3005,17 @@ window.installUsability417=function(){
     return state.video424RefreshPromise;
   };
   window.renderVideo424=function(){const hasSnapshot=Number(state.video424LoadedAt||0)>0||(state.video424||[]).length>0,age=Date.now()-Number(state.video424LoadedAt||0),reuseRecent=hasSnapshot&&age>=0&&age<VIDEO424_PAGE_ENTRY_REUSE_MS;document.getElementById('view').innerHTML=`<section class="taskpage424"><div class="taskpage424-head"><div></div><button class="btn primary" onclick="createVideoTask424()">＋ 创建切帧任务</button></div><section class="panel"><div class="table-wrap"><table class="table task424-table"><thead><tr><th>视频</th><th>切帧方式</th><th>素材归属</th><th>状态</th><th>进度</th><th>当前帧</th><th>创建/完成</th><th>操作</th></tr></thead><tbody id="video424Rows">${hasSnapshot?(state.video424.map(videoTaskRow424).join('')||'<tr data-video-empty><td colspan="8">暂无切帧任务</td></tr>'):'<tr data-video-loading><td colspan="8">首次读取视频切帧任务…</td></tr>'}</tbody></table></div></section></section>`;window.PollRegistryRuntime?.replaceVideo424Timer?.();if(!reuseRecent)void window.refreshVideo424Delta()};
-  window.createVideoTask424=function(){modal('创建切帧任务',`<div class="form two"><div class="field full"><label>上传视频文件</label><input id="vf424File" type="file" class="file" accept="video/*" onchange="videoEstimate424()"></div><div class="field"><label>切帧方式</label><select id="vf424Mode" class="select" onchange="videoMode424();videoEstimate424()"><option value="interval_seconds">按时间间隔</option><option value="fps">按每秒帧数</option><option value="fixed_count">按固定帧数</option></select></div><div class="field"><label>素材归属</label><select id="vf424Split" class="select"><option value="unassigned">未处理</option><option value="train">训练集</option><option value="val">验证集</option><option value="test">试验集</option></select></div><div class="field" id="vf424IntervalBox"><label>切帧间隔（秒）</label><input id="vf424Interval" class="input" type="number" min="0.05" step="0.05" value="1" oninput="videoEstimate424()"></div><div class="field hidden" id="vf424FpsBox"><label>每秒抽取帧数</label><input id="vf424Fps" class="input" type="number" min="0.1" step="0.1" value="1" oninput="videoEstimate424()"></div><div class="field hidden" id="vf424FixedBox"><label>固定抽取帧数</label><input id="vf424Fixed" class="input" type="number" min="1" step="1" value="50" oninput="videoEstimate424()"></div><div class="field"><label>最大切帧数量（可选）</label><input id="vf424Max" class="input" type="number" min="0" value="0" oninput="videoEstimate424()"></div><div class="field full"><div id="vf424Estimate" class="estimate424">选择视频后计算预计帧数</div></div></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="submitVideo424()">创建任务</button></div>`,true)};
+  window.createVideoTask424=function(){modal('创建切帧任务',`<div class="form two"><div class="field full"><label>上传视频文件</label><input id="vf424File" type="file" class="file" accept="video/*" onchange="videoEstimate424()"></div><div class="field"><label>切帧方式</label><select id="vf424Mode" class="select" onchange="videoMode424();videoEstimate424()"><option value="interval_seconds">按时间间隔</option><option value="fixed_count">按固定帧数</option><optgroup label="高级"><option value="fps">按每秒帧数</option></optgroup></select></div><div class="field"><label for="vf424Ingestion">入库方式</label><select id="vf424Ingestion" class="select" onchange="videoEstimate424()"><option value="preview">预览后确认入库</option><option value="auto">自动入库</option></select></div><div class="field"><label>素材归属</label><select id="vf424Split" class="select"><option value="unassigned">未处理</option><option value="train">训练集</option><option value="val">验证集</option><option value="test">试验集</option></select></div><div class="field" id="vf424IntervalBox"><label>切帧间隔（秒）</label><input id="vf424Interval" class="input" type="number" min="0.05" step="0.05" value="1" oninput="videoEstimate424()"></div><div class="field hidden" id="vf424FpsBox"><label>每秒抽取帧数</label><input id="vf424Fps" class="input" type="number" min="0.1" step="0.1" value="1" oninput="videoEstimate424()"></div><div class="field hidden" id="vf424FixedBox"><label>固定抽取帧数</label><input id="vf424Fixed" class="input" type="number" min="1" step="1" value="50" oninput="videoEstimate424()"></div><div class="field"><label>最大切帧数量（可选）</label><input id="vf424Max" class="input" type="number" min="0" value="0" oninput="videoEstimate424()"></div><div class="field full"><div id="vf424Estimate" class="estimate424">选择视频后计算预计帧数</div></div></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="submitVideo424()">创建任务</button></div>`,true)};
   window.videoMode424=function(){const mode=document.getElementById('vf424Mode')?.value;document.getElementById('vf424IntervalBox')?.classList.toggle('hidden',mode!=='interval_seconds');document.getElementById('vf424FpsBox')?.classList.toggle('hidden',mode!=='fps');document.getElementById('vf424FixedBox')?.classList.toggle('hidden',mode!=='fixed_count')};
   window.videoEstimate424=function(){const f=document.getElementById('vf424File')?.files?.[0],out=document.getElementById('vf424Estimate');if(!f||!out)return;const v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=()=>{const dur=v.duration||0,mode=document.getElementById('vf424Mode')?.value,max=+(document.getElementById('vf424Max')?.value||0);let n=mode==='fps'?dur*(+(document.getElementById('vf424Fps')?.value||1)):mode==='fixed_count'?+(document.getElementById('vf424Fixed')?.value||1):dur/Math.max(.05,+(document.getElementById('vf424Interval')?.value||1));if(max>0)n=Math.min(n,max);out.textContent=`视频约 ${dur.toFixed(1)} 秒 · 预计生成 ${Math.ceil(n)} 张`;URL.revokeObjectURL(v.src)};v.src=URL.createObjectURL(f)};
-  window.submitVideo424=async function(){const f=document.getElementById('vf424File')?.files?.[0];if(!f)return toast('请选择视频');const mode=document.getElementById('vf424Mode').value,fd=new FormData();let values;try{values=videoCore424().videoTaskFormValues(mode,{intervalSeconds:document.getElementById('vf424Interval')?.value,extractFps:document.getElementById('vf424Fps')?.value,fixedCount:document.getElementById('vf424Fixed')?.value,maxFrames:document.getElementById('vf424Max')?.value})}catch(e){return toast(e.message||e)}fd.append('video',f);fd.append('dataset_id','default');fd.append('split',document.getElementById('vf424Split').value);fd.append('backend','auto');for(const [key,value] of Object.entries(values))fd.append(key,String(value));try{await api(`/api/v33/projects/${pid()}/video-tasks`,{method:'POST',body:fd});closeModal();await refreshVideo424Delta();toast('切帧任务已创建')}catch(e){toast(e.message||e)}};
+  window.submitVideo424=async function(){const f=document.getElementById('vf424File')?.files?.[0];if(!f)return toast('请选择视频');const mode=document.getElementById('vf424Mode').value,fd=new FormData();let values;try{values=videoCore424().videoTaskFormValues(mode,{intervalSeconds:document.getElementById('vf424Interval')?.value,extractFps:document.getElementById('vf424Fps')?.value,fixedCount:document.getElementById('vf424Fixed')?.value,maxFrames:document.getElementById('vf424Max')?.value,ingestionMode:document.getElementById('vf424Ingestion')?.value})}catch(e){return toast(e.message||e)}fd.append('video',f);fd.append('dataset_id','default');fd.append('split',document.getElementById('vf424Split').value);fd.append('backend','auto');for(const [key,value] of Object.entries(values))fd.append(key,String(value));try{await api(`/api/v33/projects/${pid()}/video-tasks`,{method:'POST',body:fd});closeModal();await refreshVideo424Delta();toast('切帧任务已创建')}catch(e){toast(e.message||e)}};
   window.stopVideo424=async id=>{await safe(api(`/api/v33/projects/${pid()}/video-tasks/${id}/stop`,{method:'POST'}));await refreshVideo424Delta()};
-  window.videoDetail424=id=>{const t=state.video424.find(x=>x.id===id);if(t)modal('切帧任务详情',`<div class="detail422-grid"><div><span>视频</span><b>${esc(t.video_name)}</b></div><div><span>状态</span><b>${esc(t.statusText||t.status)}</b></div><div><span>素材归属</span><b>${splitName424(t.split||'unassigned')}</b></div><div><span>已生成</span><b>${t.extractedFrames||0} 张</b></div><div><span>进度</span><b>${t.progress||0}%</b></div><div><span>输出目录</span><b>${esc(t.result?.output_ref||'-')}</b></div></div>${t.error?`<div class="alert err">${esc(t.error)}</div>`:''}`,true)};
+  window.videoDetail424=id=>{
+    const t=state.video424.find(x=>x.id===id);if(!t)return;
+    const staged=t.result?.ingestion_mode==='preview';
+    modal('切帧任务详情',`<div class="detail422-grid"><div><span>视频</span><b>${esc(t.video_name)}</b></div><div><span>状态</span><b>${esc(t.statusText||t.status)}</b></div><div><span>素材归属</span><b>${splitName424(t.split||'unassigned')}</b></div><div><span>已生成</span><b>${t.extractedFrames||0} 张</b></div><div><span>进度</span><b>${t.progress||0}%</b></div>${staged?`<div><span>预计帧数</span><b>${Number(t.result.expected_frames)} 张</b></div>`:`<div><span>输出目录</span><b>${esc(t.result?.output_ref||'-')}</b></div>`}</div>${t.error?`<div class="alert err">${esc(t.error)}</div>`:''}${staged?'<section id="videoStage424" aria-label="暂存切帧结果"></section>':''}`,true);
+    if(staged){const root=document.getElementById('videoStage424');if(root)videoCore424()?.mountVideoStage(root,{projectId:String(pid()),taskId:id,split:t.split,request:api});}
+  };
 
   // ---------- automatic annotation task page ----------
   async function loadPrelabel424(){state.prelabel424=(await safe(api(`/api/v33/projects/${pid()}/prelabel-tasks`)))?.items||[]}
@@ -3414,12 +3430,16 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     })||[];
   }
   function cleanSecondaryState427(){return String(document.getElementById('cl427AnnotationState')?.value||state.v427CleanAnnotationState||'all')}
-  function cleanSelectionFilters427(){if(state.v427CleanSelectionMode!=='filtered')return{};const picker=state.v427CleanPicker;if(picker)return picker.query?{query:picker.query}:{};return window.MaterialPaginationRuntime61?.selectionFilters?.()||{}}
+  function cleanSelectionFilters427(){
+    const picker=state.v427CleanPicker;
+    if(!picker)return state.v427CleanSelectionMode==='filtered'?(window.MaterialPaginationRuntime61?.selectionFilters?.()||{}):{};
+    return {...(state.v427CleanSelectionMode==='filtered'&&picker.query?{query:picker.query}:{}),...(picker.datasetId?{dataset_id:picker.datasetId}:{})};
+  }
   function cleanScopeRequest427(scope){
     return window.PlatformCore?.cleaning?.cleanScopeRequest?.(
       scope,
       state.v427CleanSelectedIds||[],
-      {forcedSelected:!!state.v427CleanForcedSelected,labels:[...(state.v427CleanLabelCodes||new Set())],annotationState:cleanSecondaryState427(),filters:cleanSelectionFilters427(),selectionMode:state.v427CleanSelectionMode||'explicit'},
+      {forcedSelected:!!state.v427CleanForcedSelected,labels:[...(state.v427CleanLabelCodes||new Set())],annotationState:cleanSecondaryState427(),filters:cleanSelectionFilters427(),selectionMode:state.v427CleanSelectionMode||'explicit',excludedIds:state.v427CleanExcludedIds||[]},
     )||{clean_scope:scope||'all',image_ids:[]};
   }
   function cleanScopeSupportsAnnotationAudit427(scope){
@@ -3443,20 +3463,53 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     }))||{agent_available:false,reason:'远程清洗状态暂不可用',eligible_nodes:[]};
     if(seq!==state.v427CleanPreflightSeq)return null;
     state.v427CleanRuntime=runtime;
-    const matched=document.getElementById('cl427MatchedCount');if(matched)matched.textContent=`最终匹配 ${Number(runtime.selected_count||0)} 张`;
+    const matched=document.getElementById('cl427MatchedCount');if(matched)matched.textContent=Number.isSafeInteger(runtime.selected_count)?`最终匹配 ${runtime.selected_count} 张`:'清洗范围查询失败，请重试';
     return runtime;
   }
   function renderCleanScopeDetails427(){const scope=document.querySelector('input[name="cl427Scope"]:checked')?.value||state.v427CleanScope||'all',labels=document.getElementById('cl427LabelScope'),selected=document.getElementById('cl427SelectedScope');if(labels)labels.hidden=scope!=='labels';if(selected){selected.hidden=scope!=='selected';if(scope==='selected'&&!state.v427CleanForcedSelected&&!state.v427CleanPicker?.loaded&&!state.v427CleanPicker?.loading)loadCleanPicker427()}}
   window.toggleCleanLabel427=function(code){const labels=state.v427CleanLabelCodes||(state.v427CleanLabelCodes=new Set());labels.has(code)?labels.delete(code):labels.add(code);document.querySelectorAll('[data-clean-label]').forEach(button=>button.classList.toggle('on',labels.has(button.dataset.cleanLabel)));const count=document.getElementById('cl427LabelSelected');if(count)count.textContent=`已选 ${labels.size} 个`;cleanScopeChanged427()};
-  function renderCleanPicker427(){const picker=state.v427CleanPicker,grid=document.getElementById('cl427PickerGrid'),pager=document.getElementById('cl427PickerPager'),count=document.getElementById('cl427SelectedMode');if(!picker||!grid)return;if(picker.loading){grid.innerHTML='<div class="ai-create-loading"><i></i><span>正在读取图片…</span></div>';return}if(picker.error){grid.innerHTML=`<div class="inline-error"><span>${esc(picker.error)}</span><button class="btn mini" onclick="loadCleanPicker427()">重试</button></div>`;return}grid.innerHTML=(picker.items||[]).map(row=>{const id=String(row.id||''),on=(state.v427CleanSelectedIds||[]).includes(id)&&state.v427CleanSelectionMode!=='filtered';return`<button type="button" class="ai-create-material ${on?'on':''}" onclick="toggleCleanPicker427('${esc(id)}')"><img src="${esc(row.url||'')}" loading="lazy"><span><b title="${esc(row.filename||id)}">${esc(row.filename||id)}</b><small>${on?'已选择':'点击选择'}</small></span><i>${on?'✓':'+'}</i></button>`}).join('')||'<div class="empty compact">当前筛选没有图片</div>';if(count)count.textContent=state.v427CleanSelectionMode==='filtered'?`全部筛选结果 · ${picker.total} 张（服务端冻结）`:`跨页已选 ${(state.v427CleanSelectedIds||[]).length} 张`;if(pager){const pages=Math.max(1,Math.ceil(picker.total/picker.pageSize));pager.innerHTML=`<button class="btn mini" ${picker.page<=1?'disabled':''} onclick="cleanPickerPage427(-1)">上一页</button><span>${picker.page} / ${pages}</span><button class="btn mini" ${picker.page>=pages?'disabled':''} onclick="cleanPickerPage427(1)">下一页</button>`}}
-  window.loadCleanPicker427=async function(){const picker=state.v427CleanPicker;if(!picker)return;const epoch=picker.epoch;picker.query=String(document.getElementById('cl427PickerQuery')?.value||picker.query||'').trim();picker.loading=true;picker.error='';renderCleanPicker427();const params=new URLSearchParams({page:String(picker.page),page_size:String(picker.pageSize)});if(picker.query)params.set('query',picker.query);try{const result=await api(`/api/v61/projects/${pid()}/materials?${params}`);if(state.v427CleanPicker?.epoch!==epoch||!document.getElementById('cl427PickerGrid'))return;picker.items=Array.isArray(result.items)?result.items:[];picker.total=Number(result.total||0);picker.loaded=true;picker.loading=false;renderCleanPicker427()}catch(error){if(state.v427CleanPicker?.epoch!==epoch)return;picker.loading=false;picker.error=String(error.message||error||'素材读取失败');renderCleanPicker427()}};
+  function renderCleanPicker427(){const picker=state.v427CleanPicker,grid=document.getElementById('cl427PickerGrid'),pager=document.getElementById('cl427PickerPager'),count=document.getElementById('cl427SelectedMode');if(!picker||!grid)return;if(picker.loading){grid.innerHTML='<div class="ai-create-loading"><i></i><span>正在读取图片…</span></div>';return}if(picker.error){grid.innerHTML=`<div class="inline-error"><span>${esc(picker.error)}</span><button class="btn mini" onclick="loadCleanPicker427()">重试</button></div>`;return}grid.innerHTML=(picker.items||[]).map(row=>{const id=String(row.id||''),on=state.v427CleanSelectionMode==='filtered'?!(state.v427CleanExcludedIds||[]).includes(id):(state.v427CleanSelectedIds||[]).includes(id);return`<button type="button" class="ai-create-material ${on?'on':''}" onclick="toggleCleanPicker427('${esc(id)}')"><img src="${esc(row.url||'')}" loading="lazy"><span><b title="${esc(row.filename||id)}">${esc(row.filename||id)}</b><small>${on?'已选择':'点击选择'}</small></span><i>${on?'✓':'+'}</i></button>`}).join('')||'<div class="empty compact">当前筛选没有图片</div>';if(count)count.textContent=state.v427CleanSelectionMode==='filtered'?`全部筛选结果 · ${picker.total} 张（服务端冻结）`:`跨页已选 ${(state.v427CleanSelectedIds||[]).length} 张`;if(pager){const pages=Math.max(1,Math.ceil(picker.total/picker.pageSize));pager.innerHTML=`<button class="btn mini" ${picker.page<=1?'disabled':''} onclick="cleanPickerPage427(-1)">上一页</button><span>${picker.page} / ${pages}</span><button class="btn mini" ${picker.page>=pages?'disabled':''} onclick="cleanPickerPage427(1)">下一页</button>`}}
+  function fillCleanDatasets427(){
+    const select=document.getElementById('cl427Dataset');
+    if(!select||select.options.length>1)return;
+    for(const row of state.datasets||[])select.add(new Option(row.name||row.id,row.id));
+  }
+  window.loadCleanPicker427=async function(){fillCleanDatasets427();const picker=state.v427CleanPicker;if(!picker)return;const epoch=++picker.epoch;picker.query=String(document.getElementById('cl427PickerQuery')?.value??picker.query??'').trim();picker.loading=true;picker.error='';renderCleanPicker427();const params=new URLSearchParams({page:String(picker.page),page_size:String(picker.pageSize)});if(picker.query)params.set('query',picker.query);if(picker.datasetId)params.set('dataset_id',picker.datasetId);const annotation=cleanSecondaryState427();if(annotation!=='all')params.set('annotation_state',annotation);try{const result=await api(`/api/v61/projects/${pid()}/materials?${params}`);if(state.v427CleanPicker?.epoch!==epoch||!document.getElementById('cl427PickerGrid'))return;picker.items=Array.isArray(result.items)?result.items:[];picker.total=Number(result.total||0);picker.loaded=true;picker.loading=false;renderCleanPicker427()}catch(error){if(state.v427CleanPicker?.epoch!==epoch)return;picker.loading=false;picker.error=String(error.message||error||'素材读取失败');renderCleanPicker427()}};
   window.searchCleanPicker427=function(){const picker=state.v427CleanPicker;if(!picker)return;clearTimeout(picker.searchTimer);picker.searchTimer=setTimeout(()=>{picker.page=1;state.v427CleanSelectionMode='explicit';loadCleanPicker427()},260)};
   window.cleanPickerPage427=function(delta){const picker=state.v427CleanPicker;if(!picker)return;picker.page=Math.max(1,picker.page+Number(delta||0));loadCleanPicker427()};
-  window.toggleCleanPicker427=function(id){const values=new Set(state.v427CleanSelectionMode==='filtered'?[]:(state.v427CleanSelectedIds||[]).map(String));values.has(String(id))?values.delete(String(id)):values.add(String(id));state.v427CleanSelectionMode='explicit';state.v427CleanSelectedIds=[...values];renderCleanPicker427();cleanScopeChanged427()};
-  window.cleanUseCurrentPage427=function(){const picker=state.v427CleanPicker,values=new Set(state.v427CleanSelectionMode==='filtered'?[]:(state.v427CleanSelectedIds||[]).map(String));(picker?.items||state.images||[]).forEach(row=>{const id=String(row.id||'');if(id)values.add(id)});state.v427CleanSelectionMode='explicit';state.v427CleanSelectedIds=[...values];renderCleanPicker427();cleanScopeChanged427()};
-  window.cleanClearSelection427=function(){state.v427CleanSelectionMode='explicit';state.v427CleanSelectedIds=[];renderCleanPicker427();cleanScopeChanged427()};
-  window.cleanUseCurrentFilters427=function(){state.v427CleanSelectionMode='filtered';state.v427CleanSelectedIds=[];renderCleanPicker427();cleanScopeChanged427()};
-  window.cleanAnnotationStateChanged427=function(value){state.v427CleanAnnotationState=String(value||'all');renderCleanAnnotationAudit427(state.v427CleanScope||'all');cleanScopeChanged427()};
+  window.toggleCleanPicker427=function(id){
+    const filtered=state.v427CleanSelectionMode==='filtered';
+    const key=filtered?'v427CleanExcludedIds':'v427CleanSelectedIds';
+    const ids=new Set(state[key]||[]);
+    if(ids.has(String(id)))ids.delete(String(id));
+    else if(filtered&&ids.size>=500)return toast('最多排除 500 张素材');
+    else ids.add(String(id));
+    state[key]=[...ids];renderCleanPicker427();cleanScopeChanged427();
+  };
+  window.cleanDataset427=function(value){
+    const picker=state.v427CleanPicker;
+    if(!picker)return;
+    picker.datasetId=String(value||'');picker.page=1;
+    window.cleanClearSelection427();void window.loadCleanPicker427();
+  };
+  function updateCleanPage427(invert){
+    const filtered=state.v427CleanSelectionMode==='filtered';
+    const key=filtered?'v427CleanExcludedIds':'v427CleanSelectedIds';
+    const ids=new Set(state[key]||[]);
+    for(const row of state.v427CleanPicker?.items||[]){
+      const id=String(row.id||'');if(!id)continue;
+      if(invert&&ids.has(id))ids.delete(id);
+      else if(invert||!filtered)ids.add(id);
+      else ids.delete(id);
+    }
+    if(filtered&&ids.size>500)return toast('最多排除 500 张素材');
+    state[key]=[...ids];renderCleanPicker427();cleanScopeChanged427();
+  }
+  window.cleanUseCurrentPage427=()=>updateCleanPage427(false);
+  window.cleanInvertPage427=()=>updateCleanPage427(true);
+  window.cleanClearSelection427=function(){state.v427CleanSelectionMode='explicit';state.v427CleanSelectedIds=[];state.v427CleanExcludedIds=[];renderCleanPicker427();cleanScopeChanged427()};
+  window.cleanUseCurrentFilters427=function(){state.v427CleanSelectionMode='filtered';state.v427CleanSelectedIds=[];state.v427CleanExcludedIds=[];renderCleanPicker427();cleanScopeChanged427()};
+  window.cleanAnnotationStateChanged427=function(value){state.v427CleanAnnotationState=String(value||'all');state.v427CleanExcludedIds=[];if(state.v427CleanPicker?.loaded){state.v427CleanPicker.page=1;void window.loadCleanPicker427();}renderCleanAnnotationAudit427(state.v427CleanScope||'all');cleanScopeChanged427()};
   function cleanExecutionHtml427(runtime){
     const choices=window.PlatformCore?.cleaning?.cleanExecutionChoices?.(runtime)||{
       local:{label:'中央 Worker',detail:'使用平台当前清洗 Worker'},
@@ -3555,7 +3608,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     modal('创建自动清洗任务',`<div class="clean427-create"><div class="clean427-summary"><b>先确定范围，再做质量扫描</b><span>范围依据正式 annotation_state；系统只扫描并给出建议，确认前不会删除图片或修改 Ground Truth</span></div><section class="clean427-execution"><header><b>主要范围</b><span>全部图片、选定图片或选定标签三选一</span></header><div class="clean427-exec-grid">${scopeHtml}</div><span id="cl427ScopeHint">${esc(active.detail)}</span><div id="cl427SelectedScope" class="clean-scope-detail" ${active.value==='selected'?'':'hidden'}><div><b>选定图片</b><span id="cl427SelectedMode">跨页已选 ${state.v427CleanSelectedIds.length} 张</span></div><div class="row wrap"><button class="btn mini" onclick="cleanUseCurrentPage427()">纳入当前页</button><button class="btn mini" onclick="cleanUseCurrentFilters427()">使用当前全部筛选结果</button></div></div><div id="cl427LabelScope" class="clean-scope-detail" ${active.value==='labels'?'':'hidden'}><div><b>选定标签 · 任一命中（OR）</b><span id="cl427LabelSelected">已选 0 个</span></div><div class="clean-label-scope-grid">${(state.labels||[]).map(label=>{const code=String(label.code||''),usage=runtime.label_counts?.[code]||{};return`<button type="button" data-clean-label="${esc(code)}" onclick="toggleCleanLabel427('${esc(code)}')"><b>${esc(label.display_name_zh||label.display_name||code)}</b><span>${esc(code)} · ${Number(usage.images||0)} 张</span></button>`}).join('')||'<span>当前没有有效标签</span>'}</div></div><div class="clean-secondary-filter"><label for="cl427AnnotationState">标注状态（与主要范围取交集）</label><select id="cl427AnnotationState" class="select" onchange="cleanAnnotationStateChanged427(this.value)"><option value="all" ${state.v427CleanAnnotationState==='all'?'selected':''}>全部状态</option><option value="annotated" ${state.v427CleanAnnotationState==='annotated'?'selected':''}>已标注</option><option value="unannotated" ${state.v427CleanAnnotationState==='unannotated'?'selected':''}>未标注</option><option value="confirmed_empty" ${state.v427CleanAnnotationState==='confirmed_empty'?'selected':''}>已确认无目标</option></select><strong id="cl427MatchedCount">最终匹配 ${Number(runtime.selected_count||0)} 张</strong></div></section><section class="clean427-execution"><header><b>执行位置</b><span>默认中央 Worker；对象存储且 Agent preflight 通过时才允许远程清洗</span></header><div id="cl427ExecGrid" class="clean427-exec-grid">${cleanExecutionHtml427(runtime)}</div></section><section id="cl427SchedulingSection" class="clean427-execution clean427-scheduling" hidden></section><section id="cl427AnnotationAuditSection" class="clean427-annotation-audit" ${cleanScopeSupportsAnnotationAudit427(active.value)?'':'hidden'}><header><div><b>标注质量审计</b><span>仅对正式 annotated Ground Truth 做只读检查</span></div><label class="switch427"><input id="cl427AnnotationAudit" type="checkbox" checked><i></i></label></header><p>检查标签有效性、越界/极小/极大框、重复框、目标数量与密度异常，并统计 class balance、空间分布和 provenance。只产生 warning / review，不会自动删除或修改正式标注。</p></section><div class="clean427-rules"><label><input id="cl427Exact" type="checkbox" checked><b>重复图</b><span>SHA-256 精确重复</span></label><label><input id="cl427Near" type="checkbox" checked><b>近似重复</b><span>感知哈希相似图片</span></label><label><input id="cl427Low" type="checkbox" checked><b>分辨率过低</b><span>低于设定宽高</span></label><label><input id="cl427High" type="checkbox"><b>分辨率过高</b><span>高于设定宽高</span></label><label><input id="cl427Blur" type="checkbox" checked><b>疑似模糊</b><span>OpenCV Laplacian 清晰度</span></label><label><input id="cl427Bright" type="checkbox"><b>过暗 / 过亮</b><span>平均亮度异常</span></label><label><input id="cl427Corrupt" type="checkbox" checked><b>图片损坏</b><span>无法正常解码</span></label></div><details class="advanced427-box"><summary>高级阈值</summary><div class="form three"><div class="field"><label>最小宽度</label><input id="cl427MinW" class="input" value="320"></div><div class="field"><label>最小高度</label><input id="cl427MinH" class="input" value="240"></div><div class="field"><label>模糊阈值</label><input id="cl427BlurV" class="input" value="45"></div><div class="field"><label>最大宽度</label><input id="cl427MaxW" class="input" value="10000"></div><div class="field"><label>最大高度</label><input id="cl427MaxH" class="input" value="10000"></div><div class="field"><label>近似重复距离</label><input id="cl427Ham" class="input" value="5"></div><div class="field"><label>最低亮度</label><input id="cl427BMin" class="input" value="15"></div><div class="field"><label>最高亮度</label><input id="cl427BMax" class="input" value="245"></div></div></details><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button id="cl427Start" class="btn primary" onclick="submitClean427()">开始清洗</button></div></div>`,true)
     const selectedScope=document.getElementById('cl427SelectedScope');
     if(selectedScope&&state.v427CleanForcedSelected){selectedScope.querySelector('.row.wrap')?.remove();selectedScope.insertAdjacentHTML('beforeend','<div class="muted-line">本次入口已锁定为明确选择的图片，不会扩大到其他素材。</div>')}
-    else if(selectedScope){selectedScope.querySelector('.row.wrap')?.remove();selectedScope.insertAdjacentHTML('beforeend','<div class="clean-image-picker"><div class="ai-create-toolbar"><input id="cl427PickerQuery" class="input" placeholder="搜索图片名称" oninput="searchCleanPicker427()"><button class="btn mini" onclick="cleanUseCurrentPage427()">全选当前页</button><button class="btn mini" onclick="cleanClearSelection427()">取消选择</button><button class="btn mini" onclick="cleanUseCurrentFilters427()">全选当前筛选结果</button></div><div id="cl427PickerGrid" class="ai-create-material-grid"><div class="empty compact">选择“指定图片”后按需加载</div></div><div id="cl427PickerPager" class="ai-create-pager"></div></div>')}
+    else if(selectedScope){selectedScope.querySelector('.row.wrap')?.remove();selectedScope.insertAdjacentHTML('beforeend','<div class="clean-image-picker"><div class="ai-create-toolbar"><select id="cl427Dataset" aria-label="清洗数据集" class="select" onchange="cleanDataset427(this.value)"><option value="">全部数据集</option></select><input id="cl427PickerQuery" class="input" placeholder="搜索图片名称" oninput="searchCleanPicker427()"><button class="btn mini" onclick="cleanUseCurrentPage427()">全选当前页</button><button class="btn mini" onclick="cleanInvertPage427()">反选当前页</button><button class="btn mini" onclick="cleanClearSelection427()">取消选择</button><button class="btn mini" onclick="cleanUseCurrentFilters427()">全选当前筛选结果</button></div><div id="cl427PickerGrid" class="ai-create-material-grid"><div class="empty compact">选择“指定图片”后按需加载</div></div><div id="cl427PickerPager" class="ai-create-pager"></div></div>')}
     if(active.value==='selected'&&!state.v427CleanForcedSelected)loadCleanPicker427();
   };
   const cleanSubmissionOutcomes427=new Map();
@@ -3568,10 +3621,18 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     }
     const scope=document.querySelector('input[name="cl427Scope"]:checked')?.value||state.v427CleanScope||'all';
     let selection;try{selection=cleanScopeRequest427(scope)}catch(e){return toast(e.message||e)}
+    const preflight=await cleanRuntimePreflight427(scope);
+    if(project!==pid()||document.querySelector('.clean427-create')!==form)return;
+    if(!Number.isSafeInteger(preflight?.repository_revision)||!preflight.selected_count)return toast(preflight?.reason||'清洗范围尚未核对，请重试');
+    try{
+      if(JSON.stringify(selection)!==JSON.stringify(cleanScopeRequest427(scope)))return toast('清洗范围已变化，请重新提交');
+    }catch(e){return toast(e.message||e)}
+    selection={...selection,selection_spec:{...selection.selection_spec,repository_revision:preflight.repository_revision}};
     let executionMode='local';try{executionMode=window.PlatformCore?.cleaning?.cleanExecutionMode?.(document.querySelector('input[name="cl427Execution"]:checked')?.value||'local',state.v427CleanRuntime||{})||'local'}catch(e){return toast(e.message||e)}
     let scheduling;try{scheduling=window.PlatformCore?.cleaning?.cleanSchedulingRequest?.({executionMode,schedulingMode:state.v427CleanSchedulingMode||'auto',nodeId:state.v427CleanTargetNode||'',queuePolicy:state.v427CleanQueuePolicy||'normal'},state.v427CleanRuntime||{})||{scheduling_mode:'auto',target_node_id:'',queue_policy:'normal'}}catch(e){return toast(e.message||e)}
     const choice=cleanScopeChoices427().find(x=>x.value===scope);
     const body={...selection,execution_mode:executionMode,...scheduling,annotation_audit:cleanScopeSupportsAnnotationAudit427(scope)&&!!document.getElementById('cl427AnnotationAudit')?.checked,exact_duplicate:!!document.getElementById('cl427Exact')?.checked,near_duplicate:!!document.getElementById('cl427Near')?.checked,near_duplicate_hamming:+document.getElementById('cl427Ham')?.value||5,min_width:document.getElementById('cl427Low')?.checked?(+document.getElementById('cl427MinW')?.value||320):0,min_height:document.getElementById('cl427Low')?.checked?(+document.getElementById('cl427MinH')?.value||240):0,max_width:document.getElementById('cl427High')?.checked?(+document.getElementById('cl427MaxW')?.value||10000):999999,max_height:document.getElementById('cl427High')?.checked?(+document.getElementById('cl427MaxH')?.value||10000):999999,blur_check:!!document.getElementById('cl427Blur')?.checked,blur_min_laplacian:+document.getElementById('cl427BlurV')?.value||45,brightness_check:!!document.getElementById('cl427Bright')?.checked,brightness_min:+document.getElementById('cl427BMin')?.value||15,brightness_max:+document.getElementById('cl427BMax')?.value||245,corrupt_check:!!document.getElementById('cl427Corrupt')?.checked,task_name:`自动清洗-${choice?.label||'范围'}-${new Date().toLocaleDateString()}`};
+    if(cleanSubmissionOutcomes427.has(key))return;
     cleanSubmissionOutcomes427.set(key,'pending');
     if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='正在创建清洗任务…'}
     try{
@@ -3667,6 +3728,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(!shell){
       const mount=document.createElement('section');mount.className='ops427';mount.dataset.cleanTaskShell='1';
       mount.innerHTML=`<div class="ops427-head"><div class="seg"><button data-clean-tab="label" onclick="state.v427OpsTab='label';renderOps427()">AI自动标注</button><button data-clean-tab="clean" class="on" onclick="state.v427OpsTab='clean';renderOps427()">自动清洗</button></div><button class="btn primary" onclick="createClean427()">＋ 创建清洗任务</button></div><section class="panel"><div class="table-wrap"><table class="table"><thead><tr><th>任务</th><th>状态</th><th>真实处理进度</th><th>问题图片</th><th>时间</th><th>操作</th></tr></thead><tbody id="clean427TaskRows"></tbody></table></div></section>`;
+      if(window.PlatformCore?.runtime?.catalogPreviewRuntime?.aiTasksEnabled)mount.querySelector('.ops427-head')?.insertAdjacentHTML('beforeend','<button class="btn" onclick="PlatformCore.runtime.catalogPreviewRuntime.openAiTasks()">Vue AI任务中心</button>');
       view.replaceChildren(mount);shell=mount;
     }
     shell.querySelector('[data-clean-tab="label"]')?.classList.remove('on');
@@ -3777,8 +3839,8 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(document.querySelector('.convert428-create'))window.refreshVersionConversionResources428?.();
   };
   const conversionHistoryViews428=new Map();
-  function conversionHistoryView428(aid,vid){const key=`${pid()}:${aid}:${vid}`;if(!conversionHistoryViews428.has(key))conversionHistoryViews428.set(key,{page:1,page_size:20,filters:{},epoch:0,controller:null,timer:null});return conversionHistoryViews428.get(key)}
-  function conversionHistoryQuery428(view){return {page:view.page,page_size:view.page_size,...view.filters}}
+  function conversionHistoryView428(aid,vid){const key=`${pid()}:${aid}:${vid}`;if(!conversionHistoryViews428.has(key))conversionHistoryViews428.set(key,{page:1,page_size:20,import_page:1,filters:{},epoch:0,controller:null,timer:null});return conversionHistoryViews428.get(key)}
+  function conversionHistoryQuery428(view){return {page:view.page,page_size:view.page_size,import_page:view.import_page,...view.filters}}
   async function deploymentHistory428(aid,vid,force=false,query={page:1,page_size:20},signal,serverForce=false){
     // Browser freshness and server directory rescans are separate decisions.
     // Opening a dialog bypasses stale localStorage without forcing a full
@@ -3787,7 +3849,17 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const k=cacheKey428('verdeploy',aid,vid,String(new URLSearchParams(query)));
     if(!force){const c=readCache428(k);if(c)return c}
     if(!signal&&conversionHistoryInflight428.has(inflightKey))return conversionHistoryInflight428.get(inflightKey);
-    const task=window.PlatformCore.withRequestDeadline(deadlineSignal=>api(`/api/v42/projects/${project}/algorithms/${aid}/versions/${vid}/deployments?${params}`,{signal:deadlineSignal}),{label:'转换记录读取',signal}).then(r=>{writeCache428(k,r);return r}).finally(()=>{if(!signal&&conversionHistoryInflight428.get(inflightKey)===task)conversionHistoryInflight428.delete(inflightKey)});
+    const task=window.PlatformCore.withRequestDeadline(deadlineSignal=>api(`/api/v42/projects/${project}/algorithms/${aid}/versions/${vid}/deployments?${params}`,{signal:deadlineSignal}),{label:'转换记录读取',signal}).then(async r=>{
+      if(['EXTERNAL_IMPORT','EXTERNAL'].includes(r.version?.source_type)||r.version?.training_status==='IMPORTED'){
+        const scope=[project,aid,vid].map(encodeURIComponent);
+        try{
+          const weights=await api(`/api/v63/external-algorithm-platform/projects/${scope[0]}/algorithms/${scope[1]}/versions/${scope[2]}/external-weights`,{signal});
+          r.externalWeights=weights.items||[];
+        }catch(error){r.externalWeightsError=String(error.message||error);}
+      }
+      writeCache428(k,r);
+      return r;
+    }).finally(()=>{if(!signal&&conversionHistoryInflight428.get(inflightKey)===task)conversionHistoryInflight428.delete(inflightKey)});
     if(!signal)conversionHistoryInflight428.set(inflightKey,task);return task
   }
   async function deployResources428(force=false){
@@ -3822,11 +3894,37 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     return `<details class="convert428-evidence"><summary>执行参数与证据</summary><dl>${fields.map(([key,value])=>`<div><dt>${esc(key)}</dt><dd>${esc(value||'未记录')}</dd></div>`).join('')}</dl><pre class="log small-log">${esc(JSON.stringify({source_model:{name:job.source_name||'历史未记录',...(job.source_identity||{})},requested_parameters:requested,effective_parameters:params,execution_evidence:facts},null,2))}</pre></details>`;
   }
   function conversionHistoryControls428(aid,vid,r){const view=conversionHistoryView428(aid,vid),f=view.filters;const select=(key,title,values)=>`<label>${title}<select class="select" name="${key}" onchange="queryVersionConversionHistory428(this)"><option value="">全部</option>${values.map(([value,label])=>`<option value="${value}" ${f[key]===value?'selected':''}>${label}</option>`).join('')}</select></label>`;return `<form class="convert428-history-filters" onsubmit="event.preventDefault();queryVersionConversionHistory428(this)">${select('status','状态',[['queued','排队中'],['waiting_resource','等待资源'],['running','转换中'],['done','转换完成'],['blocked_by_hardware','待板端验证'],['failed','失败'],['cancelled','已取消'],['stopped','已停止']])}${select('target','设备',[['onnx','ONNX'],['sophon','算能'],['rockchip','RKNN'],['ascend','Ascend'],['tensorrt','TensorRT'],['paddle_inference','Paddle']])}<label>芯片<input class="input" name="chip" value="${esc(f.chip||'')}" oninput="queryVersionConversionHistory428(this)" placeholder="例如 bm1688"></label>${select('precision','精度',[['fp16','FP16'],['fp32','FP32'],['int8','INT8']])}${select('csc','CSC',['none','device_default','bt601_limited','bt601_full','bt709_limited','bt709_full','legacy_unknown'].map(value=>[value,conversionCscName428(value)]))}<label>开始日期<input class="input" type="date" name="created_from" value="${esc(f.created_from||'')}" onchange="queryVersionConversionHistory428(this)"></label><label>截止日期<input class="input" type="date" name="created_to" value="${esc(f.created_to||'')}" onchange="queryVersionConversionHistory428(this)"></label><button type="button" class="btn" onclick="resetVersionConversionHistory428(this)">重置</button></form><div data-history-notice role="status">${r.complete===false||Number(r.unreadable_count)>0?`<span class="alert warn">历史记录未完整读取；无法读取 ${Number(r.unreadable_count||0)} 条，以下不代表全部历史。</span>`:''}</div>`}
-  window.queryVersionConversionHistory428=element=>{const root=element.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid,view=conversionHistoryView428(aid,vid),form=element.tagName==='FORM'?element:element.closest('form');const data=new FormData(form);view.filters=Object.fromEntries([...data].filter(([,value])=>String(value).trim()).map(([key,value])=>[key,String(value).trim()]));view.page=1;view.epoch++;view.controller?.abort();clearTimeout(view.timer);window.PollRegistryRuntime?.clear?.(versionConversionPollKey428(aid,vid));const notice=root.querySelector('[data-history-notice]');if(notice)notice.textContent='正在按完整条件查询…';view.timer=setTimeout(()=>window.refreshVersionConvert428(aid,vid,{quiet:true}),180)};
-  window.resetVersionConversionHistory428=element=>{const root=element.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid,view=conversionHistoryView428(aid,vid);view.filters={};view.page=1;return window.refreshVersionConvert428(aid,vid,{quiet:true})};
+  window.queryVersionConversionHistory428=element=>{const root=element.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid,view=conversionHistoryView428(aid,vid),form=element.tagName==='FORM'?element:element.closest('form');const data=new FormData(form);view.filters=Object.fromEntries([...data].filter(([,value])=>String(value).trim()).map(([key,value])=>[key,String(value).trim()]));view.page=1;view.import_page=1;view.epoch++;view.controller?.abort();clearTimeout(view.timer);window.PollRegistryRuntime?.clear?.(versionConversionPollKey428(aid,vid));const notice=root.querySelector('[data-history-notice]');if(notice)notice.textContent='正在按完整条件查询…';view.timer=setTimeout(()=>window.refreshVersionConvert428(aid,vid,{quiet:true}),180)};
+  window.resetVersionConversionHistory428=element=>{const root=element.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid,view=conversionHistoryView428(aid,vid);view.filters={};view.page=1;view.import_page=1;return window.refreshVersionConvert428(aid,vid,{quiet:true})};
   window.pageVersionConversionHistory428=(aid,vid,page)=>{const view=conversionHistoryView428(aid,vid);view.page=Math.max(1,Number(page)||1);return window.refreshVersionConvert428(aid,vid,{quiet:true})};
   function conversionHistoryPager428(aid,vid,r){const page=Number(r.page||1),pages=Number(r.total_pages||Math.max(1,Math.ceil(Number(r.total??r.items?.length??0)/Number(r.page_size||20))));return `<div class="row end convert428-history-pager">共 ${Number(r.total??r.items?.length??0)} 条 · 第 ${page} / ${pages} 页 <button class="btn" ${page<=1?'disabled':''} onclick="pageVersionConversionHistory428('${aid}','${vid}',${page-1})">上一页</button><button class="btn" ${page>=pages?'disabled':''} onclick="pageVersionConversionHistory428('${aid}','${vid}',${page+1})">下一页</button></div>`}
-  function historyHtml428(aid,vid,r){const rows=r?.items||[],v=r?.version||{},activeCount=rows.filter(j=>conversionActive428(j?.status)).length,doneCount=rows.filter(j=>['done','blocked_by_hardware'].includes(String(j?.status||'').toLowerCase())).length;rememberVersionConversion428(aid,vid,r);return `<div class="convert428 convert428-v2" data-version-conversion-aid="${esc(aid)}" data-version-conversion-vid="${esc(vid)}"><div class="convert428-top"><div><span class="convert428-eyebrow">算法版本转换</span><b>${esc(v.version_name||'-')}</b><small>${esc(v.model_name||'')}</small></div><div class="row"><button class="btn" onclick="refreshVersionConvert428('${aid}','${vid}')">刷新</button>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">＋ 新建转换</button>`:''}</div></div><div class="convert428-summary"><div><span>筛选结果总数</span><b>${Number(r.total??rows.length)}</b></div><div><span>本页进行中</span><b>${activeCount}</b></div><div><span>本页已产生产物</span><b>${doneCount}</b></div></div>${conversionHistoryControls428(aid,vid,r)}${rows.length?`<div class="convert428-job-list">${rows.map(j=>{const progress=conversionProgress428(j),status=String(j.status||'').toLowerCase(),chip=String(j.params?.chip||j.params?.soc_version||'').toUpperCase(),precision=String(j.params?.precision||'').toUpperCase();return `<article class="convert428-job status-${esc(status)}" data-conversion-job-id="${esc(j.id)}" data-conversion-status="${esc(status)}"><header><div class="convert428-job-title"><b>${esc(j.target_name||TARGET_NAMES428[j.target]||j.target)}</b>${chip?`<em>${esc(chip)}</em>`:''}</div>${statusPill428(j.status)}</header><div class="convert428-job-meta"><span><i>资源</i><b>${esc(j.resource_name||'-')}</b></span><span><i>目标请求</i><b>${esc(precision||'-')}</b></span><span><i>输入颜色</i><b>${esc(j.params?.input_color_order?.toUpperCase()||'未记录')}</b></span><span><i>CSC</i><b>${esc(conversionCscName428(j.params?.csc?.preset))}</b></span><span><i>创建时间</i><b>${dt428(j.created_at)}</b></span></div><div class="convert428-progress-row"><div class="convert428-progress"><i data-conversion-progress data-progress="${progress.toFixed(2)}" style="width:${progress}%"></i></div><strong data-conversion-percent>${Math.round(progress)}%</strong></div><p data-conversion-message>${esc(conversionPhase428(j))}</p>${conversionHardware428(j)}<details class="convert428-job-details"><summary>展开转换参数与产物</summary>${conversionEvidenceHtml428(j)}<div class="convert428-outputs">${deployOutput428(j)}</div></details>${conversionActions428(j)}</article>`}).join('')}</div>`:`<div class="convert428-empty"><b>${Object.keys(conversionHistoryView428(aid,vid).filters).length?'当前筛选没有转换记录':'这个版本还没有转换记录'}</b><span>${String(v.stored_path||'').trim()?'选择目标格式和已检测资源后即可开始转换':'本版本没有可用模型产物，无法进行部署转换'}</span>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">选择转换目标</button>`:''}</div>`}${conversionHistoryPager428(aid,vid,r)}</div>`}
+  window.pageVersionImports428=(button,page)=>{
+    const root=button.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid;
+    conversionHistoryView428(aid,vid).import_page=Math.max(1,page);
+    return window.refreshVersionConvert428(aid,vid,{quiet:true});
+  };
+  window.retryVersionWeight428=async button=>{
+    const root=button.closest('.convert428'),project=pid(),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid;
+    const scope=[project,aid,vid,button.dataset.weightId].map(encodeURIComponent);
+    button.disabled=true;
+    try{
+      await api(`/api/v63/external-algorithm-platform/projects/${scope[0]}/algorithms/${scope[1]}/versions/${scope[2]}/weights/${scope[3]}/download`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    }catch(error){if(project===pid()&&root.isConnected)toast(error.message||error);}
+    finally{if(project===pid()&&root.isConnected)await window.refreshVersionConvert428(aid,vid,{quiet:true});}
+  };
+  function versionImportsHtml428(response){
+    const imports=response.external_imports;
+    const weights=response.externalWeights;
+    const diagnostics=response.externalWeightsError
+      ? `<p role="alert">${esc(response.externalWeightsError)}</p>`
+      : Array.isArray(weights)?`<h3>新畅联权重</h3>${weights.length?`<ul>${weights.map(weight=>`<li>${esc(weight.file_name||weight.weight_id)} · ${esc(weight.processing_label||'状态未知')}${weight.processing_reason?` · ${esc(weight.processing_reason)}`:''} ${weight.file_path&&['FAILED','REMOTE_CHANGED'].includes(weight.download_status)?`<button class="btn mini" data-weight-id="${esc(weight.weight_id)}" onclick="retryVersionWeight428(this)">重试下载</button>`:''}</li>`).join('')}</ul>`:'<p>该版本尚无权重记录</p>'}`:'';
+    if(!imports)return diagnostics;
+    const page=Number(imports.page||1);
+    const rows=imports.items||[];
+    const importsTable=rows.length?`<div class="table-wrap"><table class="table"><thead><tr><th>文件</th><th>格式 / 目标</th><th>芯片</th><th>外部版本 / Weight</th><th>归档状态</th><th>外部时间</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.file_name)} · ${esc(row.size_bytes??'未知')} 字节</td><td>${esc(row.format||'—')} / ${esc(row.target||'—')}</td><td>${esc(row.chip_code||'—')}</td><td>${esc(row.external_version_id||'—')} / ${esc(row.external_weight_id||'—')}</td><td>${esc(row.available?'当前可用':row.current_status==='HISTORICAL'?'历史归档':row.current_status==='CONTENT_UNVERIFIED'?'当前摘要未验证':(row.storage_status||'不可用'))} ${esc(row.storage_error||'')}</td><td>${esc(row.external_updated_at||row.external_created_at||'—')}</td></tr>`).join('')}</tbody></table></div>`:'';
+    return `${diagnostics}<section><h3>新畅联导入产物</h3>${imports.error?`<p role="alert">${esc(imports.error)}</p>`:imports.filtered_out_by_status?'<p>当前筛选仅显示本平台转换任务</p>':rows.length?importsTable:'<p>当前筛选没有导入产物</p>'}${page>1||imports.has_more?`<div class="row"><button class="btn" ${page<=1?'disabled':''} onclick="pageVersionImports428(this,${page-1})">上一页</button><span>第 ${page} 页 · 共 ${Number(imports.total||0)} 条</span><button class="btn" ${imports.has_more?'':'disabled'} onclick="pageVersionImports428(this,${page+1})">下一页</button></div>`:''}</section>`;
+  }
+  function historyHtml428(aid,vid,r){const rows=r?.items||[],v=r?.version||{},activeCount=rows.filter(j=>conversionActive428(j?.status)).length,doneCount=rows.filter(j=>['done','blocked_by_hardware'].includes(String(j?.status||'').toLowerCase())).length;rememberVersionConversion428(aid,vid,r);return `<div class="convert428 convert428-v2" data-version-conversion-aid="${esc(aid)}" data-version-conversion-vid="${esc(vid)}"><div class="convert428-top"><div><span class="convert428-eyebrow">算法版本转换</span><b>${esc(v.version_name||'-')}</b><small>${esc(v.model_name||'')}</small></div><div class="row"><button class="btn" onclick="refreshVersionConvert428('${aid}','${vid}')">刷新</button>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">＋ 新建转换</button>`:''}</div></div><div class="convert428-summary"><div><span>筛选结果总数</span><b>${Number(r.total??rows.length)}</b></div><div><span>本页进行中</span><b>${activeCount}</b></div><div><span>本页已产生产物</span><b>${doneCount}</b></div></div>${versionImportsHtml428(r)}${conversionHistoryControls428(aid,vid,r)}${rows.length?`<div class="convert428-job-list">${rows.map(j=>{const progress=conversionProgress428(j),status=String(j.status||'').toLowerCase(),chip=String(j.params?.chip||j.params?.soc_version||'').toUpperCase(),precision=String(j.params?.precision||'').toUpperCase();return `<article class="convert428-job status-${esc(status)}" data-conversion-job-id="${esc(j.id)}" data-conversion-status="${esc(status)}"><header><div class="convert428-job-title"><b>${esc(j.target_name||TARGET_NAMES428[j.target]||j.target)}</b>${chip?`<em>${esc(chip)}</em>`:''}</div>${statusPill428(j.status)}</header><div class="convert428-job-meta"><span><i>资源</i><b>${esc(j.resource_name||'-')}</b></span><span><i>目标请求</i><b>${esc(precision||'-')}</b></span><span><i>输入颜色</i><b>${esc(j.params?.input_color_order?.toUpperCase()||'未记录')}</b></span><span><i>CSC</i><b>${esc(conversionCscName428(j.params?.csc?.preset))}</b></span><span><i>创建时间</i><b>${dt428(j.created_at)}</b></span></div><div class="convert428-progress-row"><div class="convert428-progress"><i data-conversion-progress data-progress="${progress.toFixed(2)}" style="width:${progress}%"></i></div><strong data-conversion-percent>${Math.round(progress)}%</strong></div><p data-conversion-message>${esc(conversionPhase428(j))}</p>${conversionHardware428(j)}<details class="convert428-job-details"><summary>展开转换参数与产物</summary>${conversionEvidenceHtml428(j)}<div class="convert428-outputs">${deployOutput428(j)}</div></details>${conversionActions428(j)}</article>`}).join('')}</div>`:`<div class="convert428-empty"><b>${Object.keys(conversionHistoryView428(aid,vid).filters).length?'当前筛选没有转换记录':'这个版本还没有转换记录'}</b><span>${String(v.stored_path||'').trim()?'选择目标格式和已检测资源后即可开始转换':'本版本没有可用模型产物，无法进行部署转换'}</span>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">选择转换目标</button>`:''}</div>`}${conversionHistoryPager428(aid,vid,r)}</div>`}
 
   function replaceVersionConversionBody428(aid,vid,r){const root=versionConversionRoot428(aid,vid),body=root?.closest('.modal-body');if(!body)return false;const expanded=new Map([...root.querySelectorAll('[data-conversion-job-id]')].map(card=>[card.dataset.conversionJobId,[...card.querySelectorAll('details')].map(detail=>detail.open)]));body.innerHTML=historyHtml428(aid,vid,r);for(const card of body.querySelectorAll('[data-conversion-job-id]')){const values=expanded.get(card.dataset.conversionJobId);if(values)[...card.querySelectorAll('details')].forEach((detail,i)=>detail.open=values[i]===true)}return true}
   function patchVersionConversionLive428(aid,vid,r){
@@ -3862,7 +3960,21 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   window.refreshVersionConvert428=async function(aid,vid,{quiet=false}={}){const project=pid(),root=versionConversionRoot428(aid,vid),view=conversionHistoryView428(aid,vid);clearTimeout(view.timer);view.controller?.abort();view.controller=new AbortController();const epoch=++view.epoch;try{const r=await deploymentHistory428(aid,vid,true,conversionHistoryQuery428(view),view.controller.signal,!quiet);if(epoch!==view.epoch||project!==pid()||versionConversionRoot428(aid,vid)!==root)return null;view.page=Number(r.page||view.page);rememberVersionConversion428(aid,vid,r);replaceVersionConversionBody428(aid,vid,r);scheduleVersionConversionPoll428(aid,vid,r);if(!quiet)toast('已重新读取转换记录');return r}catch(e){if(epoch!==view.epoch||project!==pid()||versionConversionRoot428(aid,vid)!==root)return null;const notice=root?.querySelector('[data-history-notice]');if(notice)notice.textContent='记录查询失败，可点击刷新重试：'+(e.message||e);else toast(e.message||e);return null}};
   window.refreshActiveVersionConvert428=async function(){const ctx=state.conv428VersionContext||{};if(!ctx.aid||!ctx.vid)return false;return Boolean(await window.refreshVersionConvert428(ctx.aid,ctx.vid,{quiet:true}))};
   function targetResources428(rows,target){return(rows||[]).filter(x=>x.status==='ready'&&(x.targets||[]).includes(target))}
-  window.openNewConvertLegacy428=async function(aid,vid){try{const rr=await deployResources428(false),hist=await deploymentHistory428(aid,vid,false),v=hist.version||{};if(!String(v.stored_path||'').trim())return toast('当前版本没有可用模型产物');modal('新建版本转换',`<div class="convert428-create"><section><b>源版本</b><div class="convert428-source"><span>${esc(hist.algorithm?.name||'-')}</span><strong>${esc(v.version_name||'-')}</strong><em>${esc(v.model_name||'')}</em></div></section><section><b>转换目标</b><div class="convert428-targets">${['ascend','rockchip','sophon'].map((t,i)=>`<label><input type="radio" name="conv428Target" value="${t}" ${i===0?'checked':''} onchange="refreshConvertResource428()"><i></i><b>${esc(TARGET_NAMES428[t])}</b><span>${t==='ascend'?'输出 .om':t==='rockchip'?'输出 .rknn':'输出 .bmodel'}</span></label>`).join('')}</div></section><section><div class="form two"><div class="field"><label>转换资源</label><select id="conv428Resource" class="select"></select><button type="button" class="btn mini" onclick="refreshVersionConversionResources428(true)">检测当前资源</button></div><div class="field"><label>精度</label><select id="conv428Precision" class="select"><option value="fp16">FP16</option><option value="fp32">FP32</option><option value="int8">INT8（需要校准数据）</option></select></div><div class="field"><label>输入尺寸</label><input id="conv428Input" class="input" value="640"></div><div class="field"><label>芯片型号</label><select id="conv428Chip" class="select"></select></div></div></section><div id="conv428Warn" class="alert soft"></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="submitConvert428('${aid}','${vid}')">开始转换</button></div></div>`,true);state.conv428Resources=rr.items||[];setTimeout(refreshConvertResource428,20)}catch(e){toast(e.message||e)}};
+  window.openNewConvertLegacy428=async function(aid,vid){try{const rr=await deployResources428(false),hist=await deploymentHistory428(aid,vid,false),v=hist.version||{};if(!String(v.stored_path||'').trim())return toast('当前版本没有可用模型产物');modal('新建版本转换',`<div class="convert428-create"><section><b>源版本</b><div class="convert428-source"><span>${esc(hist.algorithm?.name||'-')}</span><strong>${esc(v.version_name||'-')}</strong><em>${esc(v.model_name||'')}</em></div></section><section><b>转换目标</b><div class="convert428-targets">${['ascend','rockchip','sophon'].map((t,i)=>`<label><input type="radio" name="conv428Target" value="${t}" ${i===0?'checked':''} onchange="refreshConvertResource428()"><i></i><b>${esc(TARGET_NAMES428[t])}</b><span>${t==='ascend'?'输出 .om':t==='rockchip'?'输出 .rknn':'输出 .bmodel'}</span></label>`).join('')}</div></section><section><div class="form two"><div class="field"><label>转换资源</label><select id="conv428Resource" class="select"></select><button type="button" class="btn mini" onclick="refreshVersionConversionResources428(true)">检测当前资源</button></div><div class="field"><label>精度</label><select id="conv428Precision" class="select"><option value="fp16">FP16</option><option value="fp32">FP32</option><option value="int8">INT8（需要校准数据）</option></select></div><div class="field"><label>输入尺寸</label><input id="conv428Input" class="input" value="640"></div><div class="field"><label>芯片型号</label><select id="conv428Chip" class="select"></select></div></div></section><div id="conv428Warn" class="alert soft"></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="submitConvert428('${aid}','${vid}')">开始转换</button></div></div>`,true);state.conv428Resources=rr.items||[];setTimeout(refreshConvertResource428,20);
+    const sourceSection=document.querySelector('.convert428-create section');
+    const facts=document.createElement('div');facts.className='convert428-source-facts';facts.dataset.conv428SourceFacts='1';sourceSection?.appendChild(facts);
+    state.conv428SourceBlocked=false;state.conv428SourceBlockMessage='';
+    try{
+      const catalog=await api(`/api/v39/projects/${pid()}/deploy/source-models`);
+      const sourceId=`version::${aid}::${vid}`;
+      const item=(catalog.items||[]).find(row=>String(row.id)===sourceId);
+      const blocked=(catalog.blocked||[]).find(row=>String(row.id)===sourceId);
+      const factsRow=item||blocked||{};
+      const label=text=>String(text??'');
+      if(facts) facts.innerHTML=`<span>模型来源：${esc(factsRow.model_source_label||(factsRow.source_origin==='changlian_pretrained'?'新畅联导入':'本平台训练'))}</span><span>外部发布：${esc(factsRow.publication_status||'状态待核验')}</span><span>完整性：${esc(factsRow.artifact_status||'待核验')}</span><span class="${item?'ok':'warn'}">转换资格：${esc(item?'可转换':factsRow.blocked_message||'待核验')}</span>`;
+      if(blocked){state.conv428SourceBlocked=true;state.conv428SourceBlockMessage=String(blocked.blocked_message||'源模型当前不可转换')}
+    }catch(_){if(facts)facts.textContent='来源/发布/资格状态读取失败；转换提交仍按正式合同校验。'}
+  }catch(e){toast(e.message||e)}};
   window.refreshConvertResourceLegacy428_1=function(){const t=document.querySelector('input[name="conv428Target"]:checked')?.value||'ascend',rows=targetResources428(state.conv428Resources,t),sel=document.getElementById('conv428Resource'),chip=document.getElementById('conv428Chip'),warn=document.getElementById('conv428Warn');if(sel){sel.innerHTML=rows.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')||'<option value="">暂无可用转换资源</option>';sel.onchange=()=>{const r=(state.conv428Resources||[]).find(x=>x.id===sel.value);if(t==='rockchip'&&chip){chip.value=(r?.supported_chips||[])[0]||''}else if(t==='ascend'&&chip){const socs=r?.detected_soc_versions||r?.remote_health?.soc_versions||[];chip.value=socs[0]||''}}}const first=rows[0];if(chip){if(t==='rockchip')chip.value=(first?.supported_chips||[])[0]||'';else if(t==='sophon')chip.value='bm1684x';else{const socs=first?.detected_soc_versions||first?.remote_health?.soc_versions||[];chip.value=socs[0]||''}}if(warn)warn.textContent=rows.length?(t==='ascend'&&!chip?.value?'转换资源可用，但未自动识别 Atlas soc_version；请填写最终部署芯片型号，例如 Ascend310P3。':'将使用已检测可用的真实转换资源执行。'):'当前没有已检测为可用的转换资源，请展开“高级功能 → 模型转换环境”配置并检测后再试。'};
   const conversionUnknown428=new Set(),conversionPending428=new Set();
   const conversionRequestKey428=(project,aid,vid)=>`cl_train_conversion_pending_v1:${project}:${aid}:${vid}`;
@@ -3872,31 +3984,51 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function savePendingConversion428(project,aid,vid,value){try{localStorage.setItem(conversionRequestKey428(project,aid,vid),JSON.stringify(value))}catch(_){}}
   function clearPendingConversion428(project,aid,vid){conversionUnknown428.delete(`${project}:${aid}:${vid}`);try{localStorage.removeItem(conversionRequestKey428(project,aid,vid))}catch(_){}}
   function newConversionRequestId428(){return `conv_${window.crypto?.randomUUID?.().replace(/-/g,'')||`${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`}`}
+  function conversionRecoveryOwner428(project,aid,vid,pending){
+    const owner=window.ModalContentRuntime?.captureOwner?.(),layer=owner?.layer;
+    const candidate=document.querySelector('.convert428-create'),source=`version::${aid}::${vid}`;
+    const form=candidate&&state.conv428SourceId===source&&(!layer||layer.contains(candidate))?candidate:null;
+    const panel=layer?.querySelector?.('[data-conversion-pending]');
+    const pendingPanel=panel?.dataset?.conversionPending===pending.request_id?panel:null;
+    const current=()=>project===pid()&&(!owner||owner.isCurrent())&&(!form||(document.querySelector('.convert428-create')===form&&state.conv428SourceId===source));
+    const buttons=`<div class="row end"><button class="btn" onclick="verifyPendingConversion428('${esc(aid)}','${esc(vid)}')">再次核验</button><button class="btn primary" onclick="retryPendingConversion428('${esc(aid)}','${esc(vid)}')">按原请求安全重试</button></div>`;
+    return {current,show(message){if(!current())return;const html=`<div class="alert warn">${esc(message)}</div>${buttons}`,warn=form?.querySelector('#conv428Warn');if(warn){warn.innerHTML=html;return}if(pendingPanel){pendingPanel.innerHTML=html;return}modal('转换结果待确认',`<div data-conversion-pending="${esc(pending.request_id)}">${html}</div>`,true)},async release(){
+      if(!current())return false;
+      if(form||pendingPanel){
+        const result=layer?window.closeModalLayer424?.(layer):window.closeModal?.();
+        const after=window.ModalContentRuntime?.activeLayer?.();
+        if(result===false)return false;await Promise.resolve(result);
+        if(project!==pid()||(window.ModalContentRuntime?.activeLayer?.()!==after))return false;
+      }
+      return project===pid();
+    }};
+  }
   window.verifyPendingConversion428=async function(aid,vid){
     const project=pid(),pending=pendingConversion428(project,aid,vid);
-    if(!pending)return false;
+    if(!pending||pending.payload.source_id!==`version::${aid}::${vid}`)return false;
+    const owned=conversionRecoveryOwner428(project,aid,vid,pending);
     try{
       const result=await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v39/projects/${project}/deploy/jobs/by-request/${encodeURIComponent(pending.request_id)}`,{signal}),{label:'核验转换创建结果'});
-      if(project!==pid())return true;
-      if(result.found&&result.job?.id){clearPendingConversion428(project,aid,vid);toast('已确认原转换任务创建成功，不会重复创建');return window.openVersionConvert428(aid,vid)}
-      const message=result.pending?'服务器正在准备原转换请求，请稍后继续核验。':'尚未查到原转换任务；可按相同请求 ID 安全重试，不会创建第二份。';
-      modal('转换结果待确认',`<div class="alert warn">${esc(message)}</div><div class="row end"><button class="btn" onclick="verifyPendingConversion428('${esc(aid)}','${esc(vid)}')">再次核验</button><button class="btn primary" onclick="retryPendingConversion428('${esc(aid)}','${esc(vid)}')">按原请求安全重试</button></div>`,true);
-    }catch(error){if(project===pid())modal('转换结果待确认',`<div class="alert warn">核验失败：${esc(error.message||error)}。原请求可能仍在执行，请勿以新请求创建。</div><div class="row end"><button class="btn" onclick="verifyPendingConversion428('${esc(aid)}','${esc(vid)}')">再次核验</button><button class="btn primary" onclick="retryPendingConversion428('${esc(aid)}','${esc(vid)}')">按原请求安全重试</button></div>`,true)}
+      if(!owned.current())return true;
+      if(result.found&&result.job?.id){if(!await owned.release())return true;clearPendingConversion428(project,aid,vid);toast('已确认原转换任务创建成功，不会重复创建');return window.openVersionConvert428(aid,vid)}
+      owned.show(result.pending?'服务器正在准备原转换请求，请稍后继续核验。':'尚未查到原转换任务；可按相同请求 ID 安全重试，不会创建第二份。');
+    }catch(error){owned.show('核验失败：'+(error.message||error)+'。原请求可能仍在执行，请勿以新请求创建。')}
     return true;
   };
   window.retryPendingConversion428=async function(aid,vid){
     const project=pid(),key=`${project}:${aid}:${vid}`,pending=pendingConversion428(project,aid,vid);
-    if(!pending||conversionPending428.has(key))return;
+    if(!pending||pending.payload.source_id!==`version::${aid}::${vid}`||conversionPending428.has(key))return;
+    const owned=conversionRecoveryOwner428(project,aid,vid,pending);
     conversionPending428.add(key);
     try{
       await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v39/projects/${project}/deploy/jobs`,{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(pending.payload)}),{label:'原转换请求重试',mutation:true});
-      if(project!==pid())return;
+      if(!owned.current()||!await owned.release())return;
       clearPendingConversion428(project,aid,vid);
       await window.openVersionConvert428(aid,vid);
-    }catch(error){if(project===pid())toast('原请求结果仍需核验：'+(error.message||error));}
+    }catch(error){if(owned.current())toast('原请求结果仍需核验：'+(error.message||error));}
     finally{conversionPending428.delete(key)}
   };
-  window.submitConvert428=async function(aid,vid){
+  window.submitConvert428=async function(aid,vid){if(state.conv428SourceBlocked)return toast(state.conv428SourceBlockMessage||'源模型当前不可转换');
     const form=document.querySelector('.convert428-create'),project=pid(),radio=document.querySelector('input[name="conv428Target"]:checked'),target=radio?.value||'onnx',rid=document.getElementById('conv428Resource')?.value,button=window.event?.currentTarget||document.querySelector('.convert428-create [data-convert-submit]');
     const submissionKey=`${project}:${aid}:${vid}`;
     if(conversionUnknown428.has(submissionKey)||pendingConversion428(project,aid,vid)){toast('存在待确认的原转换请求，先核验或按原请求安全重试。');return window.verifyPendingConversion428(aid,vid);}
@@ -3968,7 +4100,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   };
 
   // ---------------------- training creation from algorithm ----------------------
-  function baseCfg428(){return{model:'',epochs:150,time:null,imgsz:640,batch:8,device:'auto',precision:'auto',optimizer:'auto',patience:40,early_stopping_enabled:false,workers:0,lr0:.01,lrf:.01,momentum:.937,weight_decay:.0005,warmup_epochs:3,close_mosaic:10,mosaic:1,mixup:0,hsv_h:.015,hsv_s:.7,hsv_v:.4,degrees:0,translate:.1,scale:.5,shear:0,perspective:0,flipud:0,fliplr:.5,cache:'False',pretrained:true,amp:true,rect:false,cos_lr:false,freeze:0,multi_scale:0,save_period:-1,seed:0,deterministic:true,eval_interval:10,eval_metric:'map50',continue_threshold:0,stop_threshold:.90,val_max_samples:0,queue_priority:50,auto_convert_targets:[]}}
+  function baseCfg428(){return window.PlatformCore.trainingDraft.trainingConfigurationDefaults()}
   function trainingConfig428(){const draft=state.trainingDraft||{},resource=draft.resource||{},c=Object.assign(baseCfg428(),draft.config||{});if(resource.device&&resource.device!=='auto')c.device=resource.device;if(resource.batch!=null)c.batch=resource.batch;if(resource.workers!=null)c.workers=resource.workers;if(resource.cache!=null)c.cache=resource.cache===false?'False':resource.cache;if(resource.strategy)c.resource_strategy=resource.strategy;if(resource.profile)c.resource_profile=resource.profile;if(resource.gpuPolicy)c.gpu_policy=resource.gpuPolicy;return c}
   window.trainingConfigCanonical428=trainingConfig428;
   function selectedTarget428(){const id=document.getElementById('tr429Target')?.value||document.getElementById('tr428Target')?.value||'';return(state.targets||[]).find(x=>String(x.id)===String(id))}
@@ -4053,7 +4185,31 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   window.viewAlgorithm429=function(id){const a=(state.algorithms||[]).find(x=>x.id===id);if(!a)return;const vs=a.versions||[],jobs=(state.jobs||[]).filter(j=>String(j.asset_algorithm_id||j.algorithm_asset_id||'')===String(a.id)),run=active429(a),current=vs.find(v=>String(v.id||'')===String(a.current_version_id||''))||vs[0],success=jobs.filter(j=>['done','finished','completed','succeeded','success'].includes(String(j.status||'').toLowerCase())).length;modal('算法详情',`<div class="alg428-detail"><section><div class="alg428-detail-name"><div class="alg428-logo">${esc((a.name||'算').slice(0,1))}</div><div><h2>${esc(a.name)}</h2><span>${esc(algType429(a.algorithm_type))}${a.industry?` · ${esc(a.industry)}`:''}</span></div></div><p>${esc(a.remark||'暂无算法说明')}</p><div class="alg429-detail-stats"><div><span>训练任务</span><b>${jobs.length}</b></div><div><span>成功训练</span><b>${success}</b></div><div><span>算法版本</span><b>${vs.length}</b></div><div><span>当前版本</span><b>${esc(current?.version_name||'尚未训练')}</b></div><div><span>当前 mAP50</span><b>${pct429(metric429(current))}</b></div></div>${run?`<div class="alg429-detail-live"><span class="pill warn">${esc(status429(run.status))}</span><b>${esc(run.run_name||run.task_name||run.id)}</b><em>${Math.max(0,Math.min(100,Number(run.progress_percent||0))).toFixed(0)}%</em></div>`:''}<div class="row"><button class="btn primary" onclick="startAlgorithmTraining429('${a.id}')">开始训练</button><button class="btn" onclick="algorithmReport429('${a.id}')">查看综合训练报告</button></div></section><section><div class="alg428-version-head"><b>版本列表</b><span>${vs.length} 个版本</span></div>${vs.length?vs.map(v=>verRow429(a,v)).join(''):'<div class="empty">暂无版本</div>'}</section></div>`,true)};
 
   function spark429(points,w=720,h=190){const vals=points.map(x=>Number(x)).filter(Number.isFinite);if(!vals.length)return '<div class="empty">暂无可绘制的准确率数据</div>';const min=Math.min(...vals,0),max=Math.max(...vals,1),pad=18;const xy=vals.map((v,i)=>{const x=pad+(w-pad*2)*(vals.length===1?.5:i/(vals.length-1));const y=h-pad-(h-pad*2)*(v-min)/Math.max(.0001,max-min);return[x,y]});return `<svg class="report429-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}"/><polyline points="${xy.map(p=>p.join(',')).join(' ')}"/>${xy.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="4"><title>${pct429(vals[i])}</title></circle>`).join('')}</svg>`}
-  window.algorithmReport429=async function(id){try{const r=await api(`/api/v49/projects/${pid()}/algorithms/${id}/report`),a=r.algorithm||{},s=r.summary||{},trend=(r.trend||[]).filter(x=>x.map50!=null),labs=Object.entries(s.label_counts||{}).sort((a,b)=>b[1]-a[1]);modal('算法综合训练报告',`<div class="report429"><section class="report429-head"><div><span>算法长期训练总结</span><h2>${esc(a.name||'')}</h2><p>${esc(algType429(a.algorithm_type))}${a.industry?` · ${esc(a.industry)}`:''}</p></div><div class="report429-kpis"><div><span>成功训练次数</span><b>${s.training_count||0} 次</b></div><div><span>版本数量</span><b>${a.version_count||0}</b></div><div><span>最新正确率</span><b>${pct429(s.latest_accuracy)}</b></div><div><span>所有训练任务累计耗时（含失败）</span><b>${fmtTime424(s.total_duration_seconds||0)}</b></div></div></section><section class="report429-card"><header><b>历次训练准确率走势</b><span>各训练任务已记录的 mAP50；失败任务的指标不代表训练成功</span></header>${spark429(trend.map(x=>x.map50))}<div class="report429-legend">${trend.map(x=>`<span>${esc(x.version||x.job_id||'-')} <b>${pct429(x.map50)}</b></span>`).join('')}</div></section><div class="report429-cols"><section class="report429-card"><header><b>训练素材标签维度</b><span>累计参与训练的检测框数量</span></header><div class="report429-bars">${labs.map(([k,v])=>`<div><span>${esc(k)}</span><i><em style="width:${Math.min(100,v/Math.max(1,labs[0]?.[1]||1)*100)}%"></em></i><b>${v}</b></div>`).join('')||'<div class="empty">暂无标签统计</div>'}</div></section><section class="report429-card"><header><b>算法档案</b></header><dl class="report429-dl"><dt>算法类型</dt><dd>${esc(algType429(a.algorithm_type))}</dd><dt>行业场景</dt><dd>${esc(a.industry||'-')}</dd><dt>成功训练次数</dt><dd>${s.successful_count||0} 次</dd><dt>训练任务数（含失败等状态，同任务重试不重复）</dt><dd>${s.attempt_count??'—'} 次</dd><dt>所有训练任务平均耗时（含失败）</dt><dd>${fmtTime424(s.avg_duration_seconds||0)}<small>按 ${s.duration_record_count??'—'} 条有耗时记录计算，${s.duration_unknown_count??'—'} 条耗时未知；运行中任务为当前快照</small></dd><dt>当前版本</dt><dd>${esc(s.latest_version||'-')}</dd></dl></section></div><section class="report429-card"><header><b>历次训练记录（所有训练任务，含失败）</b><span>完整记录 ${r.jobs_total??(r.trend||[]).length} 条；任务明细返回最近 ${r.jobs_limit??20} 条${r.jobs_truncated?'（已截断）':''}</span></header><div class="table-wrap"><table class="table"><thead><tr><th>版本/任务</th><th>完成/记录时间</th><th>正确率</th><th>训练素材</th><th>状态</th><th>报告</th></tr></thead><tbody>${(r.trend||[]).slice().reverse().map(x=>`<tr><td>${esc(x.version||x.job_id||'-')}</td><td>${dt429(x.finished_at)}</td><td><b>${pct429(x.map50)}</b></td><td>${x.images||0} 张</td><td>${esc(status429(x.status))}</td><td><button class="btn mini" onclick="openJobReport429('${x.job_id}')">查看</button></td></tr>`).join('')||'<tr><td colspan="6">暂无训练记录</td></tr>'}</tbody></table></div></section></div>`,true)}catch(e){toast(e.message||e)}};
+  window.algorithmReport429=async function(id){
+    const project=pid();
+    const loading='<div class="algorithm-report429 alg-report-loading" data-algorithm-report-loading><h2>算法综合报告</h2><p>正在读取当前算法的训练汇总…</p></div>';
+    const layer=modal('算法综合训练报告',loading,true);
+    const owner=window.ModalContentRuntime?.captureOwner?.();
+    const body=layer?.querySelector('.modal-body')||document.getElementById('modalBody');
+    try{
+      // The fast projection never rescans mutable annotations for every old task.
+      const deadline=typeof AbortSignal.timeout==='function'?{signal:AbortSignal.timeout(20000)}:{};
+      const report=await api(`/api/v49/projects/${encodeURIComponent(project)}/algorithms/${encodeURIComponent(id)}/report?lightweight=true`,deadline);
+      if((owner&&!owner.isCurrent())||!body?.isConnected)return;
+      const presenter=window.PlatformCore?.reports;
+      if(!presenter?.algorithmReportHtml||!presenter?.mountAlgorithmReport)throw new Error('综合报告模块未就绪');
+      window.ModalContentRuntime.replace(body,presenter.algorithmReportHtml(report));
+      const root=body.querySelector('[data-algorithm-report]');
+      presenter.mountAlgorithmReport(root,report,{
+        onJob:jobId=>window.openJobReport429?.(jobId),
+      });
+      body.scrollTop=0;
+    }catch(error){
+      if((owner&&!owner.isCurrent())||!body?.isConnected)return;
+      window.ModalContentRuntime.replace(body,
+        `<div class="alg-report-load-error" role="alert"><b>综合报告暂时无法读取</b><p>${esc(error?.name==='TimeoutError'?'读取超过20秒，请检查报告接口性能后重试':error?.message||'请检查当前网络与报告服务')}</p><button type="button" class="btn" onclick="closeModal()">关闭</button></div>`);
+    }
+  };
 
   window.openVersionLineage429=function(aid,vid){
     const algorithm=(state.algorithms||[]).find(row=>String(row.id)===String(aid)),version=algorithm?.versions?.find(row=>String(row.id)===String(vid));
@@ -4773,7 +4929,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function disposeAiCreateRequests429(draft){draft?.previewDispose?.();
     if(!draft)return;
     clearTimeout(draft.searchTimer);clearTimeout(draft.referenceSearchTimer);clearTimeout(aiPromptPreviewTimer429);
-    for(const key of ['materialController','referenceController','bulkController','hydrationController','previewController','summaryController'])draft[key]?.abort?.();
+    for(const key of ['materialController','referenceController','bulkController','hydrationController','previewController','summaryController','createReceiptController'])draft[key]?.abort?.();
     draft.materialRequestEpoch=(draft.materialRequestEpoch||0)+1;
     draft.referenceRequestEpoch=(draft.referenceRequestEpoch||0)+1;
     draft.bulkEpoch=(draft.bulkEpoch||0)+1;
@@ -4782,6 +4938,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   window.beforeCloseAiCreate429=function(layer){
     const root=layer?.querySelector?.('.ai-create-workbench'),draft=aiCreateCurrent429();
     if(!root||!draft||Number(root.dataset.aiCreateEpoch)!==Number(draft.epoch))return;
+    window.AiCreateVueRuntime?.leave?.();
     disposeAiCreateRequests429(draft);
     state.ai429Create=null;
   };
@@ -4991,7 +5148,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const sourceBatchId=String(opts.source_batch_id||'').trim();
     const initial=explicit;
     state.ai429RefLabels=new Set();state.ai429RefSelected=new Set();
-    state.ai429Create={epoch,images:new Set(initial),selectionRef:'',selectionCount:0,excluded:new Set(),pageMembers:new Set(),sourceBatchId,labels:new Set(),modelId:'',templateId:'',taskName:`AI自动标注-${new Date().toLocaleString()}`,confirmationSnapshot:'',submitting:false,page:1,pageSize:12,query:'',materialItems:[],materialTotal:0,materialLoading:false,materialError:'',materialRequestEpoch:0,materialRequestKey:'',materialPending:null,bulkEpoch:0,bulkLoading:false,bulkCount:0,bulkError:'',selectionTouched:explicit.length>0,locked:explicit.length>0||!!sourceBatchId,referencePage:1,referencePageSize:8,referenceRequestEpoch:0,referenceQuery:'',referenceItems:[],referenceTotal:0,referenceLoading:false,referenceLoaded:false,referenceError:'',hydrationEpoch:0,previewEpoch:0};
+    state.ai429Create={epoch,projectId:String(pid()),images:new Set(initial),selectionRef:'',selectionCount:0,excluded:new Set(),pageMembers:new Set(),sourceBatchId,labels:new Set(),modelId:'',templateId:'',taskName:`AI自动标注-${new Date().toLocaleString()}`,confirmationSnapshot:'',submitting:false,page:1,pageSize:12,query:'',materialItems:[],materialTotal:0,materialLoading:false,materialError:'',materialRequestEpoch:0,materialRequestKey:'',materialPending:null,bulkEpoch:0,bulkLoading:false,bulkCount:0,bulkError:'',selectionTouched:explicit.length>0,locked:explicit.length>0||!!sourceBatchId,referencePage:1,referencePageSize:8,referenceRequestEpoch:0,referenceQuery:'',referenceItems:[],referenceTotal:0,referenceLoading:false,referenceLoaded:false,referenceError:'',hydrationEpoch:0,previewEpoch:0};
     modal('创建AI自动标注任务',`<div class="ailabel427 ai429 ai-create-workbench" data-ai-create-epoch="${epoch}"><div id="ai429Hydration" class="ai-create-hydration"><span class="loading-line">正在同步模型、模板与标签；可先选择素材…</span></div><section class="ai-create-section"><header><div><b>1. 选择待标注素材</b><span>分页读取全部状态素材；旧 GT 保留，AI 结果进入待审核候选。</span></div><strong id="ai429MaterialCount">已选 ${initial.length} 张</strong></header><div class="ai-create-toolbar"><select class="select" aria-label="标注状态" onchange="aiCreateStateChanged429(this.value)"><option value="">全部素材</option><option value="unannotated">未标注</option><option value="annotated">已标注</option><option value="partial">部分标注（未覆盖全部标签审核）</option><option value="confirmed_empty">已确认无目标</option></select><select id="ai429MaterialLabel" class="select" aria-label="素材标签筛选" onchange="aiCreateMaterialLabelChanged429(this.value)"><option value="">全部标签</option></select><input id="ai429MaterialQ" class="input" placeholder="搜索素材名称" oninput="searchAiCreateMaterials429()"></div><div id="ai429MaterialGrid" class="ai-create-material-grid"><div class="ai-create-loading"><i></i><span>准备素材分页…</span></div></div><div id="ai429MaterialPager" class="ai-create-pager"></div></section><section class="ai-create-section"><header><div><b>2. 选择视觉模型</b><span>只展示已配置模型；任务创建时冻结模型版本与安全凭据引用。</span></div></header><input id="ai429Model" type="hidden"><div id="ai429Models" class="ai-create-models"><div class="skeleton-line"></div></div></section><section class="ai-create-section"><header><div><b>3. 选择有效标签</b><span>必须显式选择当前标签库英文 code；中文名、别名、历史 alias 不会自动转换。</span></div><strong id="ai429LabelCount">已选 0 个</strong></header><input id="ai429Labels" type="hidden"><input id="ai429LabelQ" class="input" placeholder="搜索标签中文名或 code" oninput="aiCreateRenderLabels429()"><div id="ai429LabelGrid" class="ai-create-label-grid"><div class="skeleton-line"></div></div></section><section class="ai-create-section"><header><div><b>4. 提示词</b><span>模板是起点；当前任务可独立编辑，提交后冻结，不受模板后续修改影响。</span></div></header><div class="form two"><div class="field"><label>提示词模板</label><select id="ai429Template" class="select" onchange="aiCreateTemplateChanged429()"><option>正在读取…</option></select></div><div class="field"><label>业务补充说明</label><input id="ai429Instruction" class="input" maxlength="2000" placeholder="例如：只标注清晰可见且面积大于 20px 的目标" oninput="scheduleAiPromptPreview429()"></div></div><div class="field"><div class="row between"><label>本任务完整提示词</label><button type="button" class="btn mini" onclick="restoreAiPrompt429()">恢复模板原文</button></div><textarea id="ai429Prompt" class="input ai-create-prompt" rows="7" maxlength="12000" placeholder="正在读取提示词…" oninput="this.dataset.userEdited='1';scheduleAiPromptPreview429()"></textarea><small>允许变量：labels_json、image_width、image_height、business_instruction、output_schema。</small></div><details class="ai-create-preview"><summary>预览最终提示词</summary><div id="ai429PromptPreview"><span>选择标签后生成预览</span></div></details></section><details class="advanced427-box ai-create-advanced"><summary>高级设置</summary><div class="form two"><div class="field"><label>置信度阈值</label><input id="ai429Threshold" class="input" type="number" min="0" max="1" step="0.01" value="0.45"></div><div class="field check"><label><input id="ai429Overwrite" type="checkbox"> 覆盖相同标签旧标注</label></div></div></details><div class="ai-create-footer"><span>候选结果仍须人工审核后才写入正式标注。</span><div class="row"><button class="btn" onclick="closeModal()">取消</button><button id="ai429Submit" class="btn primary" onclick="submitAiLabel429()">创建AI标注任务</button></div></div></div>`,true);
     const workbench=document.querySelector(`.ai-create-workbench[data-ai-create-epoch="${epoch}"]`);
     const sections=[...workbench.querySelectorAll(':scope > .ai-create-section')];
@@ -5028,6 +5185,8 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       const pager=document.getElementById('ai429MaterialPager');if(pager)pager.replaceChildren();
       const count=document.getElementById('ai429MaterialCount');if(count)count.textContent='批次选择 · 服务端冻结';
     }else{aiCreateRenderMaterials429();loadAiCreateMaterials429()}
+    window.renderAiCreateRecovery429?.();
+    window.AiCreateVueRuntime?.render?.(createRoot);
     return epoch;
   };
 
@@ -5045,7 +5204,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function selectedTrainAlg429(){const t=selectedTarget429(),k=document.getElementById('tr429Alg')?.value;return(t?.algorithms||[]).find(x=>x.key===k)}
   function pool429(){return(state.images||[]).filter(x=>processed429(x)&&x.annotated)}
   function cfg429(){return window.trainingConfigCanonical428()}
-  window.openTrainingCreateDialog429=function(aid){const a=(state.algorithms||[]).find(x=>x.id===aid);if(!a)return toast('算法不存在');const plannedTaskId=window.TrainingSubmitRuntime?.createTaskId?.();if(!plannedTaskId)return toast('训练任务身份模块尚未就绪，请刷新页面后重试');const ts=readyTargets429();window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null},config:{model:'',epochs:150,imgsz:null,patience:40,early_stopping_enabled:false,...window.PlatformCore.trainingDraft.trainingInheritedDefaults(a)}});
+  window.openTrainingCreateDialog429=function(aid){const a=(state.algorithms||[]).find(x=>x.id===aid);if(!a)return toast('算法不存在');const plannedTaskId=window.TrainingSubmitRuntime?.createTaskId?.();if(!plannedTaskId)return toast('训练任务身份模块尚未就绪，请刷新页面后重试');const ts=readyTargets429();window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testSelectionRef:'',testSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],advancedLabelConfig:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null},config:{model:'',epochs:150,imgsz:null,patience:40,early_stopping_enabled:false,...window.PlatformCore.trainingDraft.trainingInheritedDefaults(a)}});
     modal('创建训练任务',`<div class="train428-create train429-create train-create-saas train-create-saas-v2" data-algorithm-id="${esc(a.id)}" data-training-mode="full" data-training-project-id="${esc(pid())}" data-training-step="1">
       <nav class="training-workbench-steps" aria-label="训练创建步骤"><button type="button" data-training-step="1" onclick="setTrainingWorkbenchStep(1)">1 数据与模型</button><button type="button" data-training-step="2" onclick="setTrainingWorkbenchStep(2)">2 训练方案</button><button type="button" data-training-step="3" onclick="setTrainingWorkbenchStep(3)">3 确认创建</button></nav>
       <div class="train-create-layout">
@@ -5057,7 +5216,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
               <div class="field train-v3-priority"><label for="tr429Priority">任务优先级</label><input id="tr429Priority" class="input" type="number" min="1" max="999" step="1" value="50"></div>
             </div>
             <div class="train-v3-mother-row">
-              <div class="field"><label for="tr429MotherModel">基础模型</label><select id="tr429MotherModel" class="select" onchange="selectTrainingMotherModel429(this.value)"></select><small id="tr429MotherModelHint" class="item-sub"></small></div>
+              <div class="field"><label for="tr429MotherModel">基础模型</label><select id="tr429MotherModel" class="select" onchange="selectTrainingMotherModel429(this.value)"></select><small id="tr429MotherModelHint" class="item-sub"></small><small id="tr429BaseVersionFacts" class="item-sub base-version-facts"></small><div id="tr429BaseLabelMapping" class="base-label-mapping" hidden></div></div>
             </div>
             <div data-training-input-status aria-live="polite"></div>
             <label class="field"><span>历史素材使用策略</span><select id="trainHistoryPolicy" class="select" onchange="TrainingDraftRuntime.update({history_policy:this.value});refreshTrainingMaterialSelectionUiV3()"><option value="new_for_algorithm">仅本算法未使用的新素材（默认）</option><option value="include_history">允许复用本算法历史素材</option></select><small>按本算法可信历史使用证据筛选；未知状态保留原因。继承模型已见过的来源不能作为新的独立 Test。</small></label>
@@ -5082,7 +5241,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
               <button type="button" class="train-v3-mode-option" data-mode="complex" aria-pressed="false" onclick="setTrainingModeV3('complex')"><b>复杂训练</b><span>长周期、高分辨率</span></button>
               <button type="button" class="train-v3-mode-option" data-mode="custom" aria-pressed="false" onclick="setTrainingModeV3('custom')"><b>自定义配置</b><span>手动设置参数</span></button>
             </div>
-            <div id="trainModeBriefV3" class="train-v3-mode-brief" aria-live="polite">150 Epoch · 640 px · GPU 独占 · 资源自动适配</div>
+            <div id="trainModeBriefV3" class="train-v3-mode-brief" aria-live="polite">250 Epoch · 800 px · GPU 独占 · 资源自动适配</div>
             <div id="trainModeCustomSlotV3" class="train-v3-custom-slot" hidden>
               <button type="button" class="btn train-v3-all-settings" onclick="openTrainSettings429()">配置更多专业参数</button>
             </div>
@@ -5093,6 +5252,27 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
             <header><span class="train-ui-card-icon">◇</span><div><b>训练标签</b><small id="trainUiLabelSelectedV3">请从本次训练素材对应标签中选择</small></div></header>
             <label class="train-ui-label-search"><span>⌕</span><input id="trainUiLabelSearch" type="search" placeholder="搜索标签"></label>
             <div id="trainUiLabelSlot" class="train-ui-label-slot"><div class="train-ui-label-wait">选择训练素材后显示可选标签</div></div>
+            <details id="trainAdvancedLabels429" class="train-advanced-labels">
+              <summary><span>高级标签配置</span><small>类别 ID、输出名称与顺序</small></summary>
+              <div class="train-advanced-labels-body">
+                <div class="train-advanced-label-actions">
+                  <button type="button" class="btn mini" data-advanced-name="lower">全部小写</button>
+                  <button type="button" class="btn mini" data-advanced-name="upper">全部大写</button>
+                  <button type="button" class="btn mini" data-advanced-name="title">首字母大写</button>
+                  <button type="button" class="btn mini" data-advanced-name="mother" disabled title="当前场景不可用">跟随母模型</button>
+                  <button type="button" class="btn mini" data-advanced-name="previous" disabled title="当前场景不可用">跟随上一版本</button>
+                  <button type="button" class="btn mini" data-advanced-name="reset">恢复默认</button>
+                </div>
+                <div class="train-advanced-label-table-wrap">
+                  <table class="train-advanced-label-table">
+                    <thead><tr><th>类别 ID</th><th>原始编码</th><th>原始名称</th><th>模型输出名称</th><th>母模型原始类别</th><th>状态</th><th>排序</th></tr></thead>
+                    <tbody data-advanced-label-rows></tbody>
+                  </table>
+                </div>
+                <div class="train-advanced-label-status" data-advanced-label-status aria-live="polite"></div>
+                <div class="train-advanced-label-preview" data-advanced-label-preview></div>
+              </div>
+            </details>
           </section>
           <section class="train-ui-card train-ui-summary-card"><header><b>本次训练摘要</b></header><div id="trainUiSummary" class="train-ui-summary"></div></section>
         </aside>
@@ -5112,7 +5292,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
         <button type="button" class="btn training-step-primary" data-training-step-next onclick="setTrainingWorkbenchStep(Number(document.querySelector('.train429-create').dataset.trainingStep)+1)">下一步</button>
         <button type="button" class="btn primary train-ui-submit" onclick="submitTrain429()">开始训练</button>
       </div>
-    </div>`,true);window.initializeTrainingWorkbench?.();window.applyTrainingCreationResources?.()};
+    </div>`,true);window.initializeTrainingWorkbench?.();window.applyTrainingCreationResources?.();window.TrainingCreateVueRuntime?.render?.(document.querySelector('.train429-create'))};
   window.toggleTrainAdvanced429=function(){
     const root=document.querySelector('.train429-create');
     if(!root)return;
@@ -5122,44 +5302,545 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const summary=root.querySelector('.train-ui-summary-card');
     if(summary)summary.hidden=!advanced;
   };
+  function advancedLabelDefault429(codes) {
+    return codes.map((code, index) => ({code: String(code), class_id: index, output_name: String(code)}));
+  }
+  let advancedInherited429 = {key: '', status: 'idle', labels: [], error: ''};
+  function advancedContext429() {
+    const draft = window.TrainingDraftRuntime?.current?.() || {};
+    return {
+      draft,
+      pid: String(pid?.() || ''),
+      algorithmId: String(draft.algorithmId || ''),
+      baseVersionId: String(draft.baseVersionId || ''),
+      model: String(draft.config?.model || ''),
+    };
+  }
+  function advancedLabelStorageKey429() {
+    const context = advancedContext429();
+    return `training-advanced-labels:${context.pid}:${context.algorithmId}:${context.model}`;
+  }
+  function advancedInheritedKey429() {
+    const context = advancedContext429();
+    return context.pid && context.algorithmId && context.baseVersionId
+      ? `${context.pid}:${context.algorithmId}:${context.baseVersionId}` : '';
+  }
+  function ensureAdvancedInherited429() {
+    const key = advancedInheritedKey429();
+    if (!key) {
+      if (advancedInherited429.key) advancedInherited429 = {key: '', status: 'idle', labels: [], error: ''};
+      return;
+    }
+    if (advancedInherited429.key === key && ['loading', 'ready', 'error'].includes(advancedInherited429.status)) return;
+    const context = advancedContext429();
+    advancedInherited429 = {key, status: 'loading', labels: [], error: ''};
+    const url = `/api/v62/projects/${encodeURIComponent(context.pid)}/training-labels/inherited?algorithm_id=${encodeURIComponent(context.algorithmId)}&base_version_id=${encodeURIComponent(context.baseVersionId)}`;
+    window.fetch(url, {headers: {Accept: 'application/json'}})
+      .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
+      .then(result => {
+        if (advancedInheritedKey429() !== key) return;
+        const labels = (Array.isArray(result?.labels) ? result.labels : []).map(row => ({
+          code: String(row?.code || '').trim(),
+          display_name: String(row?.display_name || row?.code || '').trim(),
+          class_id: Number(row?.class_id),
+          output_name: String(row?.output_name || row?.code || '').trim(),
+        })).filter(row => row.code);
+        advancedInherited429 = {key, status: 'ready', labels, error: ''};
+        window.renderAdvancedLabels429?.();
+      })
+      .catch(error => {
+        if (advancedInheritedKey429() !== key) return;
+        advancedInherited429 = {key, status: 'error', labels: [], error: String(error?.message || error)};
+        window.renderAdvancedLabels429?.();
+      });
+  }
+  function advancedEffectiveCodes429(draft) {
+    const inherited = advancedInherited429.key === advancedInheritedKey429()
+      ? advancedInherited429.labels : [];
+    const inheritedByCode = Object.fromEntries(inherited.map(row => [row.code, row]));
+    const codes = inherited.map(row => row.code);
+    for (const code of (draft.newLabelCodes || []).map(String)) {
+      if (!codes.includes(code)) codes.push(code);
+    }
+    return {codes, inheritedByCode};
+  }
+  function advancedLabelDefault429(codes, inheritedByCode = {}) {
+    return codes.map((code, index) => ({
+      code: String(code), class_id: index,
+      output_name: String(inheritedByCode[code]?.output_name || code),
+    }));
+  }
+  function advancedStoredRows429(codes) {
+    try {
+      const stored = JSON.parse(window.sessionStorage?.getItem(advancedLabelStorageKey429()) || 'null');
+      if (!Array.isArray(stored) || stored.length !== codes.length) return null;
+      const rows = stored.map(row => ({
+        code: String(row?.code || ''), class_id: Number(row?.class_id),
+        output_name: String(row?.output_name || ''),
+      }));
+      if (new Set(rows.map(row => row.code)).size !== codes.length
+          || rows.some(row => !codes.includes(row.code))
+          || rows.some(row => !Number.isInteger(row.class_id))) return null;
+      rows.sort((a, b) => a.class_id - b.class_id);
+      return rows.every((row, index) => row.class_id === index) ? rows : null;
+    } catch (_) { return null; }
+  }
+  function advancedLabelRows429() {
+    const context = advancedContext429();
+    const {codes, inheritedByCode} = advancedEffectiveCodes429(context.draft);
+    if (!codes.length) return [];
+    let current = Array.isArray(context.draft.advancedLabelConfig) ? context.draft.advancedLabelConfig : [];
+    if (!current.length) current = advancedStoredRows429(codes) || [];
+    const valid = current.length === codes.length
+      && current.every(row => codes.includes(String(row.code)))
+      && new Set(current.map(row => String(row.code))).size === codes.length
+      && current.every(row => Number.isInteger(Number(row.class_id)));
+    let rows = valid ? current.map(row => ({
+      code: String(row.code), class_id: Number(row.class_id),
+      output_name: String(row.output_name || ''),
+    })) : advancedLabelDefault429(codes, inheritedByCode);
+    rows.sort((a, b) => a.class_id - b.class_id);
+    if (rows.some((row, index) => row.class_id !== index)) rows = advancedLabelDefault429(codes, inheritedByCode);
+    return rows;
+  }
+  function advancedLabelSave429(rows) {
+    const normalized = rows.map(row => ({
+      code: row.code, class_id: Number(row.class_id), output_name: String(row.output_name || ''),
+    }));
+    try { window.sessionStorage?.setItem(advancedLabelStorageKey429(), JSON.stringify(normalized)); } catch (_) {}
+    window.TrainingDraftRuntime?.update?.({advancedLabelConfig: normalized});
+    window.renderAdvancedLabels429?.();
+  }
+  function advancedOrderIssues429(rows, context) {
+    const issues = [];
+    if (context.baseVersionId && advancedInherited429.status === 'ready') {
+      const inheritedCodes = advancedInherited429.labels.map(row => row.code);
+      if (rows.slice(0, inheritedCodes.length).map(row => row.code).join('|') !== inheritedCodes.join('|')) {
+        issues.push('继承类别的 class_id/顺序由上一版本锁定，只能调整输出名称或追加新类别');
+      }
+    }
+    const mapping = Array.isArray(context.draft.config?.base_label_mapping)
+      ? context.draft.config.base_label_mapping : [];
+    if (mapping.length && mapping.length === rows.length) {
+      const byCode = Object.fromEntries(rows.map(row => [row.code, row]));
+      if (mapping.every(item => byCode[String(item.target_code)])) {
+        const expected = [...mapping].sort((a, b) => Number(a.source_class_id) - Number(b.source_class_id))
+          .map(item => String(item.target_code));
+        if (rows.map(row => row.code).join('|') !== expected.join('|')) {
+          issues.push('当前母模型检测头继承不支持重排类别顺序，请跟随母模型原始 class_id');
+        }
+      }
+    }
+    return issues;
+  }
+  function advancedLabelIssues429(rows, context) {
+    const issues = [];
+    if (!rows.length) return ['请先选择训练标签'];
+    if (rows.some((row, index) => Number(row.class_id) !== index)) issues.push('类别 ID 必须从 0 连续且唯一');
+    const names = rows.map(row => String(row.output_name || '').trim());
+    if (names.some(name => !name)) issues.push('模型输出名称不能为空');
+    if (names.some(name => [...name].some(char => char.charCodeAt(0) < 32))) issues.push('输出名称包含非法控制字符');
+    const folded = names.map(name => name.toLocaleLowerCase());
+    if (new Set(folded).size !== folded.length) issues.push('模型输出名称重复或歧义');
+    issues.push(...advancedOrderIssues429(rows, context));
+    return issues;
+  }
+  window.renderAdvancedLabels429 = function renderAdvancedLabels429() {
+    ensureAdvancedInherited429();
+    const root = document.querySelector('.train429-create');
+    const details = root?.querySelector('#trainAdvancedLabels429');
+    if (!details) return;
+    const context = advancedContext429();
+    const {codes, inheritedByCode} = advancedEffectiveCodes429(context.draft);
+    const body = details.querySelector('[data-advanced-label-rows]');
+    if (!body) return;
+    if (!codes.length) {
+      body.innerHTML = '<tr><td colspan="7" class="train-advanced-label-empty">先选择本次训练标签，再配置类别 ID、顺序和模型输出名称。</td></tr>';
+      const status = details.querySelector('[data-advanced-label-status]');
+      if (status) { status.textContent = '尚未选择标签'; status.dataset.tone = 'muted'; }
+      const preview = details.querySelector('[data-advanced-label-preview]');
+      if (preview) preview.textContent = '';
+      return;
+    }
+    if (!Array.isArray(context.draft.advancedLabelConfig) || !context.draft.advancedLabelConfig.length) {
+      const stored = advancedStoredRows429(codes);
+      if (stored) window.TrainingDraftRuntime?.update?.({advancedLabelConfig: stored});
+    }
+    const rows = advancedLabelRows429();
+    const labels = state.labels || [];
+    const issues = advancedLabelIssues429(rows, context);
+    const valid = issues.length === 0;
+    const mapping = Array.isArray(context.draft.config?.base_label_mapping)
+      ? context.draft.config.base_label_mapping : [];
+    const motherByCode = Object.fromEntries(mapping.map(item => [String(item.target_code), String(item.source_name || '')]));
+    body.innerHTML = rows.map((row, index) => {
+      const label = labels.find(item => String(item.code) === String(row.code)) || inheritedByCode[row.code] || {};
+      const mother = motherByCode[row.code] || inheritedByCode[row.code]?.source_name || '—';
+      const options = rows.map((_, id) => `<option value="${id}" ${id === row.class_id ? 'selected' : ''}>${id}</option>`).join('');
+      return `<tr draggable="true" data-advanced-code="${esc(row.code)}" ondragstart="window.advancedLabelDragStart429?.(event,'${esc(row.code)}')" ondragover="event.preventDefault()" ondrop="window.advancedLabelDrop429?.(event,'${esc(row.code)}')">
+        <td><select class="select mini" data-advanced-class-id onchange="window.setAdvancedLabelClassId429?.('${esc(row.code)}',this.value)">${options}</select></td>
+        <td><code>${esc(row.code)}</code></td>
+        <td>${esc(label.display_name || label.name || row.code)}</td>
+        <td><input class="input mini" data-advanced-output value="${esc(row.output_name)}" maxlength="120" onchange="window.setAdvancedLabelOutput429?.('${esc(row.code)}',this.value)"></td>
+        <td>${esc(mother)}</td>
+        <td><span class="pill ${valid ? 'ok' : 'warn'}">${valid ? '有效' : '待修正'}</span></td>
+        <td class="train-advanced-label-order"><button type="button" class="btn mini" ${index === 0 ? 'disabled' : ''} onclick="window.moveAdvancedLabel429?.('${esc(row.code)}',-1)" aria-label="上移">↑</button><button type="button" class="btn mini" ${index === rows.length - 1 ? 'disabled' : ''} onclick="window.moveAdvancedLabel429?.('${esc(row.code)}',1)" aria-label="下移">↓</button></td>
+      </tr>`;
+    }).join('');
+    const status = details.querySelector('[data-advanced-label-status]');
+    if (status) {
+      status.textContent = valid ? '配置有效：类别 ID 连续唯一，输出名称无冲突，顺序与正式合同一致。' : issues.join('；');
+      status.dataset.tone = valid ? 'ok' : 'error';
+    }
+    const preview = details.querySelector('[data-advanced-label-preview]');
+    if (preview) preview.innerHTML = `<span>模型类别预览</span>${rows.map(row => `<b>${row.class_id} · ${esc(row.output_name)}</b>`).join('')}`;
+    const motherButton = details.querySelector('[data-advanced-name="mother"]');
+    if (motherButton) {
+      const canFollowMother = mapping.length === rows.length && mapping.every(item => rows.some(row => row.code === String(item.target_code)));
+      motherButton.disabled = !canFollowMother;
+      motherButton.title = canFollowMother ? '按已验证母模型原始 class_id 排列' : '当前母模型类别数不同或缺少已验证映射';
+    }
+    const previousButton = details.querySelector('[data-advanced-name="previous"]');
+    if (previousButton) {
+      const canFollowPrevious = Boolean(context.baseVersionId) && advancedInherited429.status === 'ready' && advancedInherited429.labels.length > 0;
+      previousButton.disabled = !canFollowPrevious;
+      previousButton.title = canFollowPrevious ? '继承上一版本正式输出名称与类别顺序' : '当前没有可读取的上一版本正式标签合同';
+    }
+    details.querySelectorAll('[data-advanced-name]').forEach(button => {
+      if (button.dataset.advancedBound === '1') return;
+      button.dataset.advancedBound = '1';
+      button.addEventListener('click', () => window.applyAdvancedLabelCase429?.(button.dataset.advancedName));
+    });
+  };
+  window.setAdvancedLabelOutput429 = function (code, value) {
+    const rows = advancedLabelRows429();
+    const row = rows.find(item => item.code === code);
+    if (!row) return;
+    row.output_name = String(value || '');
+    advancedLabelSave429(rows);
+  };
+  window.setAdvancedLabelClassId429 = function (code, value) {
+    const rows = advancedLabelRows429();
+    const row = rows.find(item => item.code === code);
+    if (!row) return;
+    const targetId = Number(value);
+    if (!Number.isInteger(targetId) || targetId < 0 || targetId >= rows.length) return;
+    const occupant = rows.find(item => item.class_id === targetId);
+    if (occupant && occupant.code !== code) occupant.class_id = row.class_id;
+    row.class_id = targetId;
+    rows.sort((a, b) => a.class_id - b.class_id);
+    advancedLabelSave429(rows);
+  };
+  window.moveAdvancedLabel429 = function (code, delta) {
+    const rows = advancedLabelRows429();
+    const index = rows.findIndex(item => item.code === code);
+    const target = index + Number(delta);
+    if (index < 0 || target < 0 || target >= rows.length) return;
+    [rows[index], rows[target]] = [rows[target], rows[index]];
+    rows.forEach((row, id) => { row.class_id = id; });
+    advancedLabelSave429(rows);
+  };
+  let advancedDragCode429 = '';
+  window.advancedLabelDragStart429 = function (event, code) {
+    advancedDragCode429 = code;
+    event?.dataTransfer?.setData?.('text/plain', code);
+  };
+  window.advancedLabelDrop429 = function (event, targetCode) {
+    event.preventDefault();
+    const source = advancedDragCode429 || event?.dataTransfer?.getData?.('text/plain') || '';
+    if (!source || source === targetCode) return;
+    const rows = advancedLabelRows429();
+    const sourceRow = rows.find(item => item.code === source);
+    if (!sourceRow) return;
+    rows.splice(rows.findIndex(item => item.code === source), 1);
+    const targetIndex = rows.findIndex(item => item.code === targetCode);
+    rows.splice(targetIndex < 0 ? rows.length : targetIndex, 0, sourceRow);
+    rows.forEach((row, id) => { row.class_id = id; });
+    advancedDragCode429 = '';
+    advancedLabelSave429(rows);
+  };
+  window.applyAdvancedLabelCase429 = function (mode) {
+    const context = advancedContext429();
+    if (mode === 'reset') {
+      try { window.sessionStorage?.removeItem(advancedLabelStorageKey429()); } catch (_) {}
+      window.TrainingDraftRuntime?.update?.({advancedLabelConfig: []});
+      window.renderAdvancedLabels429?.();
+      return;
+    }
+    if (mode === 'mother') {
+      const mapping = Array.isArray(context.draft.config?.base_label_mapping)
+        ? context.draft.config.base_label_mapping : [];
+      if (!mapping.length) return;
+      const rows = [...mapping].sort((a, b) => Number(a.source_class_id) - Number(b.source_class_id))
+        .map((item, index) => ({
+          code: String(item.target_code), class_id: index,
+          output_name: String(item.source_name || item.target_code),
+        }));
+      return advancedLabelSave429(rows);
+    }
+    if (mode === 'previous') {
+      if (advancedInherited429.status !== 'ready' || !advancedInherited429.labels.length) return;
+      const inheritedCodes = new Set(advancedInherited429.labels.map(row => row.code));
+      const rows = advancedInherited429.labels.map((row, index) => ({
+        code: row.code, class_id: index, output_name: row.output_name || row.code,
+      }));
+      for (const code of (context.draft.newLabelCodes || []).map(String)) {
+        if (!inheritedCodes.has(code)) rows.push({code, class_id: rows.length, output_name: code});
+      }
+      return advancedLabelSave429(rows);
+    }
+    const rows = advancedLabelRows429();
+    if (!rows.length) return;
+    rows.forEach(row => {
+      const value = String(row.output_name || '');
+      if (mode === 'lower') row.output_name = value.toLocaleLowerCase();
+      else if (mode === 'upper') row.output_name = value.toLocaleUpperCase();
+      else if (mode === 'title') row.output_name = value.replace(/\S+/g, token => token.charAt(0).toLocaleUpperCase() + token.slice(1));
+    });
+    advancedLabelSave429(rows);
+  };
   window.openTrainingCreateDialog423=window.openTrainingCreateDialog429;
   window.trainTarget429=function(){const t=selectedTarget429(),sel=document.getElementById('tr429Alg');if(!sel)return;sel.innerHTML=(t?.algorithms||[]).map(x=>`<option value="${esc(x.key)}">${esc(x.name||x.short_name||x.key)}</option>`).join('')||'<option value="">当前资源没有可执行训练算法</option>';const c=cfg429();c.device='auto';window.TrainingDraftRuntime?.update?.({config:c,resource:{device:'auto'}});trainAlg429()};
   function preparedModels429(target){
+    if(target?.type==='local'&&target.environment_status&&target.environment_status!=='AVAILABLE')return [];
     return (target?.base_models||[]).filter(m=>String(m?.model_status||'').toUpperCase()==='FOUND'&&m?.trainable!==false&&(/\.pt$/i.test(String(m.value||''))||/^asset:pt_[0-9a-f]{24}$/.test(String(m.value||''))));
   }
-  function motherModelReason429(model){
+  function motherModelReason429(model,target){
+    if(model?.local_usage?.message&&model.local_usage.status!=='READY')return String(model.local_usage.message);
+    if(target?.type==='local'&&target.environment_status&&target.environment_status!=='AVAILABLE')return '本机训练环境尚不可用';
     const status=String(model?.validation_status||'').toUpperCase();
     const reason=String(model?.validation_error||'').trim();
     const label={UNVERIFIED:'等待安全校验',CHECKING:'正在校验',INTERRUPTED:'校验已中断',SANDBOX_UNAVAILABLE:'隔离校验环境不可用',INVALID:'校验失败',INCOMPATIBLE:'模型类型不兼容',FAILED:'校验未完成'}[status]||'尚未获得训练资格';
     return reason?`${label}（${reason}）`:label;
   }
+  function legacyBaseVersion429(aid, versionId, formal) {
+    const id = String(versionId || '').trim();
+    const algorithm = (state.algorithms || []).find(row => String(row?.id || '') === String(aid));
+    const versions = algorithm?.versions || [];
+    const version = (id && versions.find(row => String(row?.id || row?.version_id || '') === id))
+      || (id ? (state.iteration414?.[aid]?.version_id === id ? state.iteration414[aid] : null) : null)
+      || null;
+    return {algorithm, version, iteration: state.iteration414?.[aid] || null};
+  }
+  function legacyBaseFacts429(aid, formal) {
+    const creation = formal?.creation_base || {};
+    const versionId = String(creation.version_id || '');
+    const {algorithm, version, iteration} = legacyBaseVersion429(aid, versionId, formal);
+    const brief = formal?.effective_base_version || {};
+    const external = String(algorithm?.source_type || version?.source_type || creation.source_type || brief.source_type || '').toUpperCase().includes('EXTERNAL')
+      || String(version?.model_origin || creation.model_origin || brief.model_origin || '').toLowerCase() === 'external_import';
+    const path = String(creation.path || version?.stored_path || version?.pretrained_model_path || brief.path || iteration?.path || '');
+    const fileName = String(creation.file_name || (path ? String(path).split(/[\\/]/).pop() : '') || version?.model_name || brief.file_name || iteration?.model_name || '文件身份由服务端解析');
+    const rawSize = Number(creation.size_bytes || version?.size_bytes || version?.pretrained_size_bytes || brief.size_bytes || 0);
+    const sizeText = rawSize > 0 ? `${(rawSize / 1024 / 1024).toFixed(2)} MB` : '大小未记录';
+    const versionName = String(creation.version_name || version?.version_name || version?.version_no || brief.version_name || versionId || '正式有效版本');
+    const security = String(creation.security_status || version?.pretrained_security_status || brief.security_status || '').toUpperCase();
+    const ready = creation.pretrained_ready === true || version?.pretrained_ready === true || brief.pretrained_ready === true;
+    let statusText = '状态未记录';
+    if (external) {
+      statusText = ready && security === 'VERIFIED'
+        ? 'PT 已下载并通过安全校验'
+        : (ready ? `PT 安全状态：${security || '待核验'}` : 'PT 尚未下载或未通过安全校验');
+    } else if (creation.artifact_verified === true || version?.artifact_verified === true || brief.artifact_verified === true) {
+      statusText = '训练产物已登记校验';
+    } else if (creation.training_status || version?.training_status || brief.training_status) {
+      statusText = String(creation.training_status || version?.training_status || brief.training_status);
+    }
+    return {
+      inherited: Boolean(versionId),
+      versionName, fileName, sizeText, statusText,
+      source: external ? '新畅联' : '本平台',
+      external,
+      text: `继承 ${versionName} · ${fileName} · ${sizeText} · 来源：${external ? '新畅联正式 PT' : '本平台训练产物'} · ${statusText}`,
+    };
+  }
   function syncMotherModel429(){
     const select=document.getElementById('tr429MotherModel');
     if(!select)return;
     const target=selectedTarget429(),base=state.trainingDraftBase||{},models=preparedModels429(target),config=cfg429();
+    const aid=String(state.trainingDraft?.algorithmId||'');
+    const formal=state.trainingBaseResolution && String(state.trainingBaseResolution.algorithmId||'')===aid
+      ? state.trainingBaseResolution : null;
     const known=(target?.base_models||[]).filter(m=>String(m?.model_status||'').toUpperCase()==='FOUND'&&(/\.pt$/i.test(String(m?.value||''))||/^asset:pt_[0-9a-f]{24}$/.test(String(m?.value||''))));
     const pending=known.filter(m=>!models.includes(m));
     const hint=document.getElementById('tr429MotherModelHint');
-    if(base.hasPrevious){
-      select.disabled=true;select.innerHTML='<option value="">从当前有效算法版本的 best.pt 继续训练</option>';
-      if(hint)hint.textContent='已有训练成果会继承当前有效版本，无需重新选择母模型。';
+    const facts=document.getElementById('tr429BaseVersionFacts');
+    const creation=formal?.creation_base||{};
+    const formalReadFailed=Boolean(formal?.error);
+    if(formal?.loading){
+      select.disabled=true;
+      select.innerHTML='<option value="">正在读取正式训练基座…</option>';
+      if(hint)hint.textContent='正在核对正式版本、真实 PT 文件与安全状态，请稍候。';
+      if(facts)facts.textContent='正式基座未确认前不会进入首次训练选择。';
       return;
     }
+    const formalBlocked=formalReadFailed || (formal && creation.allowed===false);
+    if(formalBlocked){
+      select.disabled=true;
+      select.innerHTML='<option value="">正式训练基座未就绪</option>';
+      if(hint)hint.textContent=formalReadFailed?'无法读取正式基座状态，不能按首次训练处理。':'已有版本的正式训练基座未就绪，不能回退到公共母模型。';
+      if(facts)facts.textContent=String(creation.message||formal?.error||creation.solution||'请刷新算法版本状态或到算法库核对 PT 下载与安全校验。');
+      return;
+    }
+    if(!formal && base.blocked){
+      select.disabled=true;
+      select.innerHTML='<option value="">正式训练基座未就绪</option>';
+      if(hint)hint.textContent='已有版本没有可用的正式训练基座，不能按首次训练处理。';
+      if(facts)facts.textContent=String(base.error||'请刷新算法版本状态或到算法库核对 PT 下载与安全校验。');
+      return;
+    }
+    const inherited=formal ? Boolean(creation.allowed===true && creation.version_id) : Boolean(base.hasPrevious);
+    if(inherited){
+      const versionId=String((formal && creation.version_id) || base.versionId || '');
+      const details=legacyBaseFacts429(aid, formal);
+      select.disabled=true;
+      select.innerHTML=`<option value="">${esc(details.versionName)} · ${esc(details.fileName)}</option>`;
+      if(hint)hint.textContent='已有版本只读继承该算法正式有效 PT；不能切换公共母模型或其他算法权重。';
+      if(facts)facts.textContent=details.text;
+      window.renderBaseLabelMapping429?.();
+      return;
+    }
+    if(facts)facts.textContent='首次训练：可选择任一已通过安全校验并取得公共资格的母模型。';
     // Keep registered but ineligible assets visible without making them selectable.
     select.disabled=!known.length;
     select.innerHTML=(models.length?'':'<option value="">暂无通过校验的母模型</option>')
       +models.map(m=>`<option value="${esc(m.value)}" ${String(m.value)===String(config.model)?'selected':''}>${esc(m.label||m.name||m.value)} · 已就绪</option>`).join('')
-      +pending.map(m=>`<option value="${esc(m.value)}" disabled>${esc(m.label||m.name||m.value)} · ${esc(motherModelReason429(m))}</option>`).join('');
+      +pending.map(m=>`<option value="${esc(m.value)}" disabled>${esc(m.label||m.name||m.value)} · ${esc(motherModelReason429(m,target))}</option>`).join('');
     if(!known.length)select.innerHTML='<option value="">没有预置母模型，请先到训练资源上传 .pt</option>';
-    if(hint)hint.textContent=pending.length?`有 ${pending.length} 个已上传模型暂不可用：${motherModelReason429(pending[0])}。请到「训练资源 → 母模型管理」处理。`:models.length?'已通过校验的母模型可以直接用于首次训练。':'先到「训练资源」上传并校验 .pt 母模型。';
+    if(hint)hint.textContent=pending.length?`有 ${pending.length} 个已上传模型暂不可用：${motherModelReason429(pending[0],target)}。请到「训练资源 → 母模型管理」处理。`:models.length?'已通过校验的公共母模型可以自由用于首次训练。':'先到「训练资源」上传并校验 .pt 母模型。';
     if(models.length&&!models.some(m=>String(m.value)===String(config.model))){
-      const first=String(models[0].value);
+      const first=String(models[0].value),nextConfig={...config,model:first};
+      // Draft config is merged shallowly by TrainingDraftRuntime.update, so a
+      // key can only be cleared by an explicit null, never by delete.
+      nextConfig.base_label_mapping=null;
       select.value=first;
-      window.TrainingDraftRuntime?.update?.({config:{...config,model:first}});
+      window.TrainingDraftRuntime?.update?.({config:nextConfig,advancedLabelConfig:[]});
     }else if(!models.length&&String(config.model||'')){
-      window.TrainingDraftRuntime?.update?.({config:{...config,model:''}});
+      const nextConfig={...config,model:''};
+      nextConfig.base_label_mapping=null;
+      window.TrainingDraftRuntime?.update?.({config:nextConfig,advancedLabelConfig:[]});
     }
+    window.renderBaseLabelMapping429?.();
   }
+  function baseMotherClassNames429(row){
+    const raw=row?.names;
+    if(Array.isArray(raw))return raw.map(name=>String(name??''));
+    if(raw&&typeof raw==='object')return Object.keys(raw).sort((a,b)=>(Number(a)-Number(b))||String(a).localeCompare(String(b))).map(key=>String(raw[key]??''));
+    return [];
+  }
+  function baseLabelMappingDefault429(names,codes){
+    const used=new Set(),mapping={};
+    names.forEach((name,index)=>{
+      const key=String(name||'').trim().toLowerCase();
+      const matches=codes.filter(code=>String(code||'').trim().toLowerCase()===key&&!used.has(code));
+      if(matches.length===1){mapping[index]=matches[0];used.add(matches[0]);}
+    });
+    return Object.keys(mapping).length===names.length&&used.size===codes.length?mapping:null;
+  }
+  function isVerifiedOfficialMother429(row){
+    // Read-only display fact from the formal server evidence (verified official
+    // release bytes + public licence). This is never an authorization: training
+    // admission and the head contract remain owned by the server.
+    return Boolean(row)
+      &&String(row.verification_method||'')==='official_release_sha256'
+      &&String(row.validation_status||'')==='VERIFIED'
+      &&row.trainable===true
+      &&row.public_mother_eligible===true;
+  }
+  function baseLabelMappingFacts429(codesOverride){
+    const draft=state.trainingDraft||{},config=draft.config||{},target=selectedTarget429();
+    const modelValue=String(document.getElementById('tr429MotherModel')?.value||config.model||'');
+    const row=(target?.base_models||[]).find(item=>String(item?.value||item?.name||'')===modelValue)
+      ||(target?.base_models||[]).find(item=>String(item?.value||'')===String(config.model||''));
+    const names=baseMotherClassNames429(row);
+    const codes=(Array.isArray(codesOverride)?codesOverride:(draft.newLabelCodes||[]))
+      .map(code=>String(code||'')).filter(Boolean);
+    return {
+      draft,config,row,names,codes,
+      official:isVerifiedOfficialMother429(row),
+      relation:!names.length?'no_names':!codes.length?'no_labels'
+        :names.length!==codes.length?'different_class_count':'same_count',
+    };
+  }
+  window.baseLabelMappingFacts429=baseLabelMappingFacts429;
+  window.reconcileBaseLabelMapping429=function(codesOverride){
+    const facts=baseLabelMappingFacts429(codesOverride);
+    if(!facts.names.length)return false;
+    const existing=Array.isArray(facts.config.base_label_mapping)?facts.config.base_label_mapping:[];
+    if(!existing.length||facts.relation==='same_count')return false;
+    // A mapping only describes one-to-one head reuse. Auto-adapt states must not
+    // keep (or submit) a mapping that no longer applies to this configuration.
+    window.TrainingDraftRuntime?.update?.({config:{...facts.config,base_label_mapping:null}});
+    return true;
+  };
+  window.renderBaseLabelMapping429=function(force){
+    const box=document.getElementById('tr429BaseLabelMapping');
+    if(!box)return;
+    const facts=baseLabelMappingFacts429();
+    const {draft,config,names,codes}=facts;
+    if(!names.length||draft.baseVersionId){box.hidden=true;box.__baseLabelMap429='';box.innerHTML='';return;}
+    box.hidden=false;
+    let html='';
+    const factsLine=extra=>`<div class="base-label-map-source"><span>母模型原始类别 ${names.length} 类</span><span>本次训练类别 ${codes.length} 类</span><span>${extra}</span></div>`;
+    if(facts.relation==='no_labels'){
+      // Nothing selected yet is a neutral starting state, never a conflict.
+      html=`<div class="base-label-map-head"><b>母模型兼容性</b><span class="pill">待选择训练标签</span></div><div class="base-label-map-note">请先选择训练素材及本次需要训练的标签。</div>`;
+    }else if(facts.relation==='different_class_count'){
+      // Official models (COCO80 etc.) and third-party models adapt their class
+      // structure automatically; differing counts are a normal transfer setup.
+      const officialNote='当前使用官方预训练母模型，系统将根据本次选择的训练标签自动适配模型，无需手动进行类别映射。';
+      const thirdPartyNote='本次训练类别数量与母模型不同，系统将利用兼容的预训练权重，并自动适配本次训练类别，无需进行手动标签映射。';
+      html=`<div class="base-label-map-head"><b>母模型兼容性</b><span class="pill ok">${facts.official?'兼容性检查通过':'支持训练'}</span></div>
+        <div class="base-label-map-note">${facts.official?officialNote:thirdPartyNote}</div>
+        ${factsLine(facts.official?'类别适配 自动':'训练方式 自动类别适配')}
+        <small>训练后的识别效果以实际训练及评测结果为准。</small>`;
+    }else{
+      const saved=Array.isArray(config.base_label_mapping)?config.base_label_mapping:[];
+      const savedBySource={};
+      // A stale mapping may reference a label that is no longer selected; it can
+      // neither drive a select nor make the mapping look complete.
+      saved.forEach(entry=>{const id=Number(entry?.source_class_id);if(Number.isInteger(id)&&id>=0&&id<names.length&&entry?.target_code&&codes.includes(String(entry.target_code)))savedBySource[id]=String(entry.target_code);});
+      const auto=baseLabelMappingDefault429(names,codes);
+      const selected={};
+      names.forEach((_,index)=>selected[index]=savedBySource[index]||auto?.[index]||'');
+      const targets=new Set(Object.values(selected).filter(Boolean));
+      const complete=names.every((_,index)=>Boolean(selected[index]));
+      const duplicate=targets.size!==Object.values(selected).filter(Boolean).length;
+      const allAuto=complete&&!duplicate&&Boolean(auto)&&names.every((_,index)=>String(selected[index])===String(auto[index]));
+      const status=complete&&!duplicate?`<span class="pill ok">${allAuto?'自动匹配成功':'映射已确认'}</span>`:'<span class="pill warn">待确认</span>';
+      const note=facts.official
+        ?'当前为官方母模型且本次训练类别数量相同：仅当类别语义及顺序一致时才复用原检测头；不一致时必须明确一一映射，或调整训练类别数量由系统自动适配。'
+        :'按母模型原始 class_id 建立本次训练顺序，避免检测头类别错位；原始 PT 与项目全局标签不会被修改。';
+      html=`<div class="base-label-map-head"><b>母模型类别映射</b>${status}</div><div class="base-label-map-note">${note}</div>
+        <div class="base-label-map-list">${names.map((name,index)=>{
+          const value=selected[index];
+          const options=['<option value="">请选择</option>',...codes.map(code=>`<option value="${esc(code)}" ${String(code)===String(value)?'selected':''}>${esc(code)}</option>`)].join('');
+          const stateText=!value?'未映射':String(value).trim().toLowerCase()===String(name).trim().toLowerCase()?'自动匹配':'已确认';
+          return `<div class="base-label-map-row"><span class="base-label-map-source"><b>#${index}</b> ${esc(name||'未命名')}</span><span class="base-label-map-arrow">→</span><select class="select" data-base-label-source="${index}" onchange="selectBaseLabelMapping429()">${options}</select><small>${stateText}</small></div>`;
+        }).join('')}</div>${duplicate?'<div class="base-label-map-error">多个原始类别不能映射到同一个训练标签。</div>':complete?'':'<div class="base-label-map-error">请为每个原始类别选择唯一目标标签。</div>'}`;
+    }
+    // Identical state keeps the live selects (focus, open dropdown, selection).
+    if(force===true||box.__baseLabelMap429!==html){box.innerHTML=html;box.__baseLabelMap429=html;}
+  };
+  window.selectBaseLabelMapping429=function(){
+    const box=document.getElementById('tr429BaseLabelMapping');
+    const facts=baseLabelMappingFacts429();
+    const {names,config}=facts;
+    if(!names.length||!box)return;
+    if(facts.relation!=='same_count'){window.renderBaseLabelMapping429(true);return;}
+    const mapping=names.map((name,index)=>({
+      source_class_id:index,source_name:name,
+      target_code:String(box.querySelector(`[data-base-label-source="${index}"]`)?.value||''),
+    })).filter(entry=>entry.target_code);
+    const targets=mapping.map(entry=>entry.target_code);
+    if(new Set(targets).size!==targets.length){
+      toast('同一个训练标签不能映射到多个原始类别');
+      window.renderBaseLabelMapping429(true);
+      return;
+    }
+    window.TrainingDraftRuntime?.update?.({config:{...config,base_label_mapping:mapping}});
+    window.renderBaseLabelMapping429();
+  };
   window.syncTrainingMotherModel429=syncMotherModel429;
   window.setQuickEpoch429=function(value){
     const epochs=Number(value);
@@ -5170,7 +5851,12 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   window.selectTrainingMotherModel429=function(value){
     const selected=preparedModels429(selectedTarget429()).find(m=>String(m.value)===String(value));
     if(!selected)return toast('母模型未就绪，请先到训练资源上传 .pt');
-    window.TrainingDraftRuntime?.update?.({config:{...cfg429(),model:selected.value}});
+    const changed=String(cfg429().model||'')!==String(selected.value);
+    const config={...cfg429(),model:selected.value};
+    // The draft merges config shallowly; null is the only way to drop the old
+    // model's class mapping so it cannot pollute the newly selected mother.
+    if(changed)config.base_label_mapping=null;
+    window.TrainingDraftRuntime?.update?.({config, ...(changed?{advancedLabelConfig:[]}:{})});
     refreshTrain429();
   };
   window.trainAlg429=function(){
@@ -5695,7 +6381,11 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
    }
    state.algorithmRevision=Number(s.algorithm_revision||0);
    state.__jobsSnapshotGeneratedAt=Date.parse(s.jobs_generated_at||'')||0;
-   state.projects=s.projects||[];state.project=s.project||null;state.datasets=s.datasets||[];state.datasetId=state.datasets.find(d=>d.id===state.datasetId)?.id||state.datasets[0]?.id||'default';state.images=s.images||[];state.materialSummary61=s.material_summary;state.annotationSummary61=s.annotation_summary;const bootstrapLabels=Array.isArray(s.labels)?s.labels:[];state.labelGovernance414=bootstrapLabels;state.labels=bootstrapLabels.filter(item=>item?.active!==false&&String(item?.status||'active')==='active');state.algorithms=s.algorithms||[];state.algorithmsDeferred=!!s.algorithms_deferred;state.algorithmsTotal=Number(s.algorithms_total??state.algorithms.length);state.jobs=s.jobs||[];state.jobsDeferred=!!s.jobs_deferred;state.models=s.models||[];state.targets=s.targets||[];state.inferenceEnvs=s.inference_envs||[];state.rec=s.recommendation||null;state.localModels=s.local_models||[];state.modelConfigs=s.model_configs||[];state.modelConfigsDeferred=!!s.model_configs_deferred;state.modelConfigsLoadError='';state.pending=s.pending||[];state.testModels=s.test_models||[];state.__coreSnapshotGeneratedAt=s.algorithms_deferred?0:Date.now();state.versionInfo={version:String(s.platform_version||'').trim()||'—',build_id:String(s.build_id||'').trim(),name:'算法训练'};try{const x=JSON.parse(localStorage.getItem('mc_train_ui_state_v34')||'{}'),rawPage=String(x.page||'');let restoredPage=rawPage==='工作台'?'总览':rawPage==='自动标注'?'自动标注及清洗':rawPage;if(rawPage==='检测台'){restoredPage='质量中心';state.qualityCenterTab411='detect'}else if(rawPage==='测试发布'){restoredPage='质量中心';state.qualityCenterTab411='overview'}else if(['部署转换','部署产物'].includes(rawPage))restoredPage='算法列表';else if(rawPage==='部署插件')restoredPage='模型配置';delete x.projectId;if(RESTORABLE_PAGES413.has(restoredPage)){state.page=restoredPage;x.page=restoredPage}x.ts=Date.now();localStorage.setItem('mc_train_ui_state_v34',JSON.stringify(x))}catch(e){}
+   state.projects=s.projects||[];state.project=s.project||null;state.datasets=s.datasets||[];state.datasetId=state.datasets.find(d=>d.id===state.datasetId)?.id||state.datasets[0]?.id||'default';
+   // Core summaries may omit materials already loaded by the same project's page Owner.
+   state.images=sameProject&&!Object.hasOwn(s,'images')?(state.images||[]):(s.images||[]);
+   state.materialSummary61=s.material_summary;state.annotationSummary61=s.annotation_summary;const bootstrapLabels=Array.isArray(s.labels)?s.labels:[];state.labelGovernance414=bootstrapLabels;state.labels=bootstrapLabels.filter(item=>item?.active!==false&&String(item?.status||'active')==='active');state.algorithms=s.algorithms||[];state.algorithmsDeferred=!!s.algorithms_deferred;state.algorithmsTotal=Number(s.algorithms_total??state.algorithms.length);state.jobs=s.jobs||[];state.jobsDeferred=!!s.jobs_deferred;state.models=s.models||[];const hydrationAuthority=window.TrainingCreateHydrationRuntime?.authoritative?.(String(s.project?.id||state.project?.id||''));if(!hydrationAuthority?.options)state.targets=s.targets||[];state.inferenceEnvs=s.inference_envs||[];if(!hydrationAuthority?.recommendation)state.rec=s.recommendation||null;state.localModels=s.local_models||[];state.modelConfigs=s.model_configs||[];state.modelConfigsDeferred=!!s.model_configs_deferred;state.modelConfigsLoadError='';state.pending=s.pending||[];state.testModels=s.test_models||[];state.__coreSnapshotGeneratedAt=s.algorithms_deferred?0:Date.now();state.versionInfo={version:String(s.platform_version||'').trim()||'—',build_id:String(s.build_id||'').trim(),name:'算法训练'};try{const x=JSON.parse(localStorage.getItem('mc_train_ui_state_v34')||'{}'),rawPage=String(x.page||'');let restoredPage=rawPage==='工作台'?'总览':rawPage==='自动标注'?'自动标注及清洗':rawPage;if(rawPage==='检测台'){restoredPage='质量中心';state.qualityCenterTab411='detect'}else if(rawPage==='测试发布'){restoredPage='质量中心';state.qualityCenterTab411='overview'}else if(['部署转换','部署产物'].includes(rawPage))restoredPage='算法列表';else if(rawPage==='部署插件')restoredPage='模型配置';delete x.projectId;const product=window.ProductWorkbenchRuntime;if(RESTORABLE_PAGES413.has(restoredPage)||product?.canRestore(restoredPage)||window.PlatformCore?.runtime?.navigationStabilityRuntime?.hasPageOwner?.(restoredPage)){state.page=product?.initialPage(restoredPage)||restoredPage;x.page=state.page}x.ts=Date.now();localStorage.setItem('mc_train_ui_state_v34',JSON.stringify(x))}catch(e){}
+   if(window.ProductWorkbenchRuntime)state.page=window.ProductWorkbenchRuntime.initialPage(state.page);
    if(state.uiReady)rememberCoreView413();
  }
  window.loadStartupSnapshot413=async function(force=false){
@@ -5786,7 +6476,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
  renderTop=function renderTopCanonical413(){
    const crumb=document.getElementById('crumb'),title=document.getElementById('title'),desc=document.getElementById('pageDesc');
    if(crumb)crumb.textContent=TOP_CRUMB413[state.page]||'算法训练';
-   if(title)title.textContent=window.PlatformCore?.navigation?.advancedPageInfo?.(state.page)?.title||state.page;
+   if(title)title.textContent=state.page==='算法列表'?'算法库':window.PlatformCore?.navigation?.advancedPageInfo?.(state.page)?.title||state.page;
    if(desc)desc.textContent=window.PlatformCore?.navigation?.advancedPageInfo?.(state.page)?.description||'';
 
    const v=document.getElementById('versionBadge');
@@ -5885,7 +6575,7 @@ const LABEL_SCHEMA_CACHE_TTL_MS=2*60*1000;
   // ---------- visible configuration center: label schema ----------
   const icon414={'算力与节点':'◫','模型转换环境':'◇','AI 辅助配置':'✦','存储管理':'▣',总览:'▦',质量中心:'◇',算法列表:'◆',训练任务:'▶',训练资源:'▧',数据集:'▤',视频切帧:'▣','自动标注及清洗':'✦',标签管理:'Aa',模型配置:'◉',存储配置:'▣',组件检测:'⌁',平台对接:'↔',畅联云数据:'▥',服务节点:'◫'};
   renderNav=function(){
-    const groups=[
+    let groups=[
       {title:'总览',items:['总览','质量中心']},
       {title:'算法生成',items:['算法列表','训练任务']},
       {title:'数据中心',items:['数据集','视频切帧','自动标注及清洗','标签管理']},
@@ -5894,7 +6584,10 @@ const LABEL_SCHEMA_CACHE_TTL_MS=2*60*1000;
       {title:'高级功能',items:(window.PlatformCore?.navigation?.advancedMenus||[]).map(item=>item.title)},
       {title:'系统与对接',items:['平台对接','畅联云数据']}
     );
-    document.getElementById('nav').innerHTML=`${groups.map(g=>`<div class="nav-group"><div class="nav-group-title">${g.title}</div>${g.items.map(n=>`<button class="nav-btn ${(window.PlatformCore?.navigation?.advancedPageInfo?.(state.page)?.title||state.page)===n?'active':''}" onclick="if(!this.classList.contains('active'))setPage('${n}')"><span class="nav-left"><i>${icon414[n]||'•'}</i><b>${n}</b></span><span class="nav-arrow">›</span></button>`).join('')}</div>`).join('')}<div class="nav-advanced427"><button onclick="toggleAdvanced427()">${state.v427Advanced?'收起高级功能':'展开高级功能'}</button></div><div class="nav-night-isolated"><button type="button" class="nav-btn nav-night-isolated-btn ${state.page==='AI算法底座'?'active':''}" onclick="if(!this.classList.contains('active'))setPage('AI算法底座')" title="AI算法底座 · 独立演示模块"><span class="nav-night-isolated-main"><span class="nav-left"><i aria-hidden="true">◈</i><b>AI算法底座</b></span><small>独立业务演示系统</small></span><span class="nav-arrow" aria-hidden="true">›</span></button></div><div class="nav-footer"><span>Version</span><b>v${esc(state.versionInfo?.version||'—')}</b></div>`;
+    const product=window.ProductWorkbenchRuntime;
+    if(product)groups=product.navigation(groups,!!state.v427Advanced);
+    const navActive=window.ProductWorkbenchRuntime?.navigationOwner?.(state.page)||window.PlatformCore?.navigation?.advancedPageInfo?.(state.page)?.title||state.page;
+    document.getElementById('nav').innerHTML=`${groups.map(g=>`<div class="nav-group"><div class="nav-group-title">${g.title}</div>${g.items.map(n=>`<button data-nav-page="${esc(n)}" class="nav-btn ${navActive===n?'active':''}" onclick="if(!this.classList.contains('active'))setPage('${n}')"><span class="nav-left"><i>${icon414[n]||'•'}</i><b>${esc(n==='算法列表'?'算法库':product?.navigationLabel(n)||n)}</b></span><span class="nav-arrow">›</span></button>`).join('')}</div>`).join('')}<div class="nav-advanced427"><button onclick="toggleAdvanced427()">${state.v427Advanced?'收起高级功能':'展开高级功能'}</button></div><div class="nav-night-isolated"><button type="button" class="nav-btn nav-night-isolated-btn ${state.page==='AI算法底座'?'active':''}" onclick="if(!this.classList.contains('active'))setPage('AI算法底座')" title="AI算法底座 · 独立演示模块"><span class="nav-night-isolated-main"><span class="nav-left"><i aria-hidden="true">◈</i><b>AI算法底座</b></span><small>独立业务演示系统</small></span><span class="nav-arrow" aria-hidden="true">›</span></button></div><div class="nav-footer"><span>Version</span><b>v${esc(state.versionInfo?.version||'—')}</b></div>`;
   };
 
   function activeLabelRemap414(task){
@@ -7089,12 +7782,41 @@ materialIntegrityDialog47(Number(plan.included_groups||0)?'重复素材治理预
   window.delAlgorithm=async id=>{const a=(state.algorithms||[]).find(x=>String(x.id)===String(id));if(!a)return;if(!confirm(`确认删除算法“${a.name}”？`))return;try{await api(`/api/v12/projects/${pid()}/algorithms/${id}`,{method:'DELETE'});state.algorithms=(state.algorithms||[]).filter(x=>String(x.id)!==String(id));renderAlgorithms423();toast('算法已删除')}catch(e){toast(e.message||e)}};
 
   // ---------- training iteration: authoritative base refresh ----------
+  window.loadTrainingBaseResolution429=async function(aid){
+    const openingProject=String(pid()),algorithmId=String(aid||''),
+      openingRoot=document.querySelector('.train429-create'),
+      requestToken=Number(state.trainingBaseRequestSeq||0)+1;
+    state.trainingBaseRequestSeq=requestToken;
+    const currentRequest=()=>String(pid())===openingProject
+      && String(state.trainingDraft?.algorithmId||'')===algorithmId
+      && Number(state.trainingBaseRequestSeq||0)===requestToken
+      && document.querySelector('.train429-create')===openingRoot;
+    try{
+      const r=await window.PlatformCore.withRequestDeadline(
+        signal=>api(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(openingProject)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal}),
+        {label:'正式训练基座'});
+      if(!currentRequest())return null;
+      state.trainingBaseResolution={algorithmId,...r};
+    }catch(e){
+      if(!currentRequest())return null;
+      state.trainingBaseResolution={algorithmId,error:String(e.message||e)};
+    }
+    if(currentRequest()){
+      window.TrainingDraftRuntime?.sync?.();
+      window.syncTrainingMotherModel429?.();
+      window.applyTrainingCreationResources?.();
+    }
+    return state.trainingBaseResolution;
+  };
   window.loadTrainingIterationBase414=async function(aid){
     const openingProject=String(pid()),openingRoot=document.querySelector('.train429-create');
     if(!Object.prototype.hasOwnProperty.call(state.iteration414,aid))state.iteration414[aid]=null;
     try{const r=await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v54/projects/${openingProject}/algorithms/${aid}/iteration-base?framework=ultralytics`,{signal}),{label:'训练迭代配置'});if(String(pid())!==openingProject)return null;state.iteration414[aid]=r.base||{}}
     catch(e){if(String(pid())!==openingProject)return null;state.iteration414[aid]={error:String(e.message||e)}}
-    if(openingRoot && document.querySelector('.train429-create')===openingRoot)showIterationBase414(aid);
+    if(openingRoot && document.querySelector('.train429-create')===openingRoot){
+      window.TrainingDraftRuntime?.sync?.();
+      showIterationBase414(aid);
+    }
     return state.iteration414[aid];
   };
   window.showIterationBaseCore414=function(aid){
@@ -7414,9 +8136,11 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
   let conversionResourcesTicket416=0;
   let conversionOpenTicket416=0;
   let conversionDetectFlight416=null;
+  function chipDisplayName428(row){const name=String(row?.name||row?.code||row?.id||'');if(/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(name)||/^[0-9a-f]{16,}$/i.test(name)){const code=String(row?.code||row?.sdk_code||'').trim();return code?code.toUpperCase():name}return name}
+  window.chipDisplayName428=chipDisplayName428;
   function conversionChipOptions428(target,resource){
     const vendor=document.querySelector('input[name="conv428Target"]:checked')?.dataset?.vendorId;
-    return (state.conv428Catalog?.chips||[]).filter(c=>c.vendor_id===vendor).map(c=>({value:c.id,label:c.name,enabled:c.enabled!==false}));
+    return (state.conv428Catalog?.chips||[]).filter(c=>c.vendor_id===vendor).map(c=>({value:c.id,label:chipDisplayName428(c),enabled:c.enabled!==false}));
   }
   function conversionChipEvidence428(option,resource){
     if(!option.enabled)return {label:'已停用',reason:'本地芯片字典已停用'};
@@ -7725,6 +8449,7 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
       };
       window.retryConversionSection428=key=>{if(live()&&loaders[key])return loaders[key]()};
       window.refreshConvertResource428();
+      window.ConversionCreateVueRuntime?.render?.(form,{algorithmId:aid,versionId:vid});
       await Promise.allSettled(Object.values(loaders).map(run=>run()));
 
     }catch(e){if(project!==pid()||ticket!==conversionOpenTicket416)return;conversionResourcesLoading416=false;state.conv428ResourcesCurrent=false;toast('转换资源加载失败：'+(e.message||e))}
@@ -7783,7 +8508,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const draft=state.trainingDraft||{};
     return {mode:draft.splitMode||'random_test_from_training_pool',train:new Set(draft.materialIds||[]),
       trainCount:draft.trainSelectionRef?Math.max(0,Number(draft.trainSelectionCount||0)):(draft.materialIds||[]).length,
-      frozen:Boolean(draft.trainSelectionRef),test:new Set(draft.testMaterialIds||[]),experiment:draft.experimentPercent??20,validation:draft.validationPercent??20,benchmarkReuseEnabled:Boolean(draft.benchmarkReuseEnabled)};
+      frozen:Boolean(draft.trainSelectionRef),testCount:draft.testSelectionRef?draft.testSelectionCount:(draft.testMaterialIds||[]).length,test:new Set(draft.testMaterialIds||[]),experiment:draft.experimentPercent??20,validation:draft.validationPercent??20,benchmarkReuseEnabled:Boolean(draft.benchmarkReuseEnabled)};
   };
   const benchmarkReuseState=algorithmId=>{
     const row=state.trainingBenchmarkReuse||{},wanted=String(algorithmId||state.trainingDraft?.algorithmId||'');
@@ -7813,7 +8538,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   const shortTrainingLabels=labels=>labels.slice(0,3).join('、')+(labels.length>3?' 等 '+labels.length+' 个':'');
   function trainingSummaryHtml(){
     const draft=state.trainingDraft||{},config=draft.config||{},resource=draft.resource||{},s=splitState(),split=splitPresentation(s),labels=uniqueUi(draft.newLabelCodes||[]).map(labelText),benchmark=benchmarkReuseState(draft.algorithmId),reuse=Boolean(draft.benchmarkReuseEnabled&&benchmark?.available);
-    const splitText=reuse?`训练/验证候选 ${s.trainCount} 张 · 验证 ${split.validation}% · 固定试验 ${Number(benchmark.test_image_count||0)} 张`:(s.mode==='random_test_from_training_pool'?`训练 ${split.training}% · 验证 ${split.validation}% · 试验 ${split.experiment}%`:`训练候选 ${s.trainCount} 张 · 验证 ${split.validation}% · 独立试验 ${s.test.size} 张`);
+    const splitText=reuse?`训练/验证候选 ${s.trainCount} 张 · 验证 ${split.validation}% · 固定试验 ${Number(benchmark.test_image_count||0)} 张`:(s.mode==='random_test_from_training_pool'?`训练 ${split.training}% · 验证 ${split.validation}% · 试验 ${split.experiment}%`:`训练候选 ${s.trainCount} 张 · 验证 ${split.validation}% · 独立试验 ${s.testCount} 张`);
     const effective=trainingRequestPreview().parameters;
     const rows=[['◉','训练素材',`${s.trainCount} 张${s.frozen?' · 已冻结':''}`],['◇','标签',shortTrainingLabels(labels)||'尚未选择'],['◔','数据划分',splitText],['▣','训练设备',currentDeviceLabel()],['⬡','模型',currentModelLabel()],['↻','请求轮次',effective?.epochs??'待解析'],['▱','Batch 大小',resource.strategy==='manual'?(resource.batch??config.batch??'-'):`自动 · ${({balanced:'智能推荐',performance:'性能优先',stability:'稳定优先'})[resource.profile||'balanced']||'智能推荐'}`],['▧','请求尺寸',effective?.imgsz??'待解析'],['☷','优化器请求',effective?.optimizer??'待解析']];
     return rows.map(([icon,label,value])=>`<div class="train-ui-summary-row"><i>${icon}</i><span>${label}</span><b title="${esc(value)}">${esc(value)}</b></div>`).join('');
@@ -7854,7 +8579,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     const search=root.querySelector('#trainUiLabelSearch');if(search&&!search.dataset.trainingUiBound){search.dataset.trainingUiBound='true';search.addEventListener('input',()=>filterTrainingLabelsUi(root))}
     if(!root.dataset.trainingUiBound){root.dataset.trainingUiBound='true';const refresh=()=>queueMicrotask(()=>refreshTrainingCreateUi());root.addEventListener('input',refresh);root.addEventListener('change',refresh)}
-    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);return true;
+    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);window.renderAdvancedLabels429?.();window.reconcileBaseLabelMapping429?.();window.renderBaseLabelMapping429?.();return true;
   }
   window.refreshTrainingCreateUi=refreshTrainingCreateUi;
   window.setTrainingWorkbenchStep=function(step){
@@ -8044,7 +8769,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     const splitDetailsWasOpen=panel.querySelector('.train-create-split-details')?.open===true;
     const s=splitState(),random=s.mode==='random_test_from_training_pool',labels=selectedLabels([...s.train]),split=splitPresentation(s);
-    panel.innerHTML=`<header><span class="train-ui-card-icon">▣</span><div><b>训练数据集</b><small>统一素材池 · 按图片精确选择</small></div></header><div class="train-v3-summary"><div><span>本次训练素材</span><b id="tr429Count">${s.trainCount} 张</b><em id="tr429Labels">${s.frozen?'服务器冻结选择 · 正在读取正式标签':esc(labels.join('、')||'尚未选择')}</em></div><div><span>试验素材</span><b>${random?'随机抽取':s.test.size+' 张'}</b><em>${random?`${s.experiment}% / 每次重新抽取`:'与训练素材严格隔离'}</em></div><div><span>可选素材</span><b>—</b><em>打开素材选择器按页浏览 · 待标注不当负样本</em></div></div><div class="train-ui-dataset-actions"><button class="btn primary" onclick="openTrainMaterialPickerV3('train')">选择训练素材</button><button class="btn" onclick="trainQuality429()" ${s.frozen?'disabled title="服务器冻结选择需在任务提交后进行完整数据核验"':s.train.size?'':'disabled'}>数据质量</button></div><details class="train-create-split-details" ${splitDetailsWasOpen||!random?'open':''}><summary>数据划分</summary><div class="train-v3-mode"><label class="check"><input type="radio" name="trV3Mode" value="random_test_from_training_pool" ${random?'checked':''} onchange="setTrainSplitModeV3(this.value)"> 从本次训练素材随机抽取试验集</label><label class="check"><input type="radio" name="trV3Mode" value="independent_test_set" ${!random?'checked':''} onchange="setTrainSplitModeV3(this.value)"> 单独选择试验素材</label></div><section class="train-ui-split"><header><span class="train-ui-card-icon">▥</span><div><b>数据划分比例</b><small>继续使用当前 Draft 中的真实比例</small></div></header><div class="train-ui-split-fields"><label><span>训练集</span><div><b>${split.training}</b><em>%</em></div></label><label><span>验证集</span><div class="input-suffix428"><input id="trV3Validation" class="input" type="number" min="0.1" max="99.9" step="0.1" value="${s.validation}" oninput="syncTrainSplitPercentV3('validation')"><span>%</span></div></label>${random?`<label><span>试验集</span><div class="input-suffix428"><input id="trV3Experiment" class="input" type="number" min="0.1" max="99.9" step="0.1" value="${s.experiment}" oninput="syncTrainSplitPercentV3('experiment')"><span>%</span></div></label>`:`<label><span>试验集</span><div class="train-ui-independent-test"><b>${s.test.size}</b><em>张</em></div></label>`}</div><div class="train-ui-split-bar" aria-label="训练 ${split.training}%、验证 ${split.validation}%、试验 ${random?split.experiment:0}%"><i style="width:${split.training}%"><span>${split.training}%</span></i><i style="width:${split.validation}%"><span>${split.validation}%</span></i><i style="width:${random?split.experiment:0}%"><span>${random?split.experiment:0}%</span></i></div>${random?'':`<button class="btn train-ui-test-picker" onclick="openTrainMaterialPickerV3('test')">选择独立试验素材</button>`}</section></details><small class="train-v3-note" hidden></small>`;
+    panel.innerHTML=`<header><span class="train-ui-card-icon">▣</span><div><b>训练数据集</b><small>统一素材池 · 按图片精确选择</small></div></header><div class="train-v3-summary"><div><span>本次训练素材</span><b id="tr429Count">${s.trainCount} 张</b><em id="tr429Labels">${s.frozen?'服务器冻结选择 · 正在读取正式标签':esc(labels.join('、')||'尚未选择')}</em></div><div><span>试验素材</span><b>${random?'随机抽取':s.testCount+' 张'}</b><em>${random?`${s.experiment}% / 每次重新抽取`:'与训练素材严格隔离'}</em></div><div><span>可选素材</span><b>—</b><em>打开素材选择器按页浏览 · 待标注不当负样本</em></div></div><div class="train-ui-dataset-actions"><button class="btn primary" onclick="openTrainMaterialPickerV3('train')">选择训练素材</button><button class="btn" onclick="trainQuality429()" ${s.frozen?'disabled title="服务器冻结选择需在任务提交后进行完整数据核验"':s.train.size?'':'disabled'}>数据质量</button></div><details class="train-create-split-details" ${splitDetailsWasOpen||!random?'open':''}><summary>数据划分</summary><div class="train-v3-mode"><label class="check"><input type="radio" name="trV3Mode" value="random_test_from_training_pool" ${random?'checked':''} onchange="setTrainSplitModeV3(this.value)"> 从本次训练素材随机抽取试验集</label><label class="check"><input type="radio" name="trV3Mode" value="independent_test_set" ${!random?'checked':''} onchange="setTrainSplitModeV3(this.value)"> 单独选择试验素材</label></div><section class="train-ui-split"><header><span class="train-ui-card-icon">▥</span><div><b>数据划分比例</b><small>继续使用当前 Draft 中的真实比例</small></div></header><div class="train-ui-split-fields"><label><span>训练集</span><div><b>${split.training}</b><em>%</em></div></label><label><span>验证集</span><div class="input-suffix428"><input id="trV3Validation" class="input" type="number" min="0.1" max="99.9" step="0.1" value="${s.validation}" oninput="syncTrainSplitPercentV3('validation')"><span>%</span></div></label>${random?`<label><span>试验集</span><div class="input-suffix428"><input id="trV3Experiment" class="input" type="number" min="0.1" max="99.9" step="0.1" value="${s.experiment}" oninput="syncTrainSplitPercentV3('experiment')"><span>%</span></div></label>`:`<label><span>试验集</span><div class="train-ui-independent-test"><b>${s.testCount}</b><em>张</em></div></label>`}</div><div class="train-ui-split-bar" aria-label="训练 ${split.training}%、验证 ${split.validation}%、试验 ${random?split.experiment:0}%"><i style="width:${split.training}%"><span>${split.training}%</span></i><i style="width:${split.validation}%"><span>${split.validation}%</span></i><i style="width:${random?split.experiment:0}%"><span>${random?split.experiment:0}%</span></i></div>${random?'':`<button class="btn train-ui-test-picker" onclick="openTrainMaterialPickerV3('test')">选择独立试验素材</button>`}</section></details><small class="train-v3-note" hidden></small>`;
     applyBenchmarkReuseUi(panel,s);
     queueMicrotask(() => {
       refreshTrainingCreateUi();
@@ -8134,6 +8859,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const algorithmId=String(aid||'');
     const currentAlgorithm=(state.algorithms||[]).find(item=>String(item.id)===algorithmId);
     if(!currentAlgorithm){toast('训练算法不存在或已被删除，请刷新算法列表后重试');return false}
+    state.trainingBaseResolution={algorithmId,loading:true};
     const cachedDevices=state.trainingDevicesV3?.options?.length?state.trainingDevicesV3:restoreTrainingDeviceCacheV3();
     const hasCachedDevices=Boolean(cachedDevices?.options?.length);
     const cacheFresh=hasCachedDevices&&Date.now()-Number(state.trainingDevicesV3LoadedAt||0)<TRAINING_DEVICE_CACHE_TTL_MS;
@@ -8150,6 +8876,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     if(!cacheFresh)void window.PlatformCore.withRequestDeadline(signal=>api('/api/v62/training-devices',{signal}),{label:'训练设备读取'}).then(devices=>applyDevices(devices,{persist:true})).catch(error=>{if(!currentPreparation())return;state.trainingDevicesV3={...(state.trainingDevicesV3||{}),loading:false,error:String(error.message||error)}});
     window.TrainingDraftRuntime?.update?.({algorithmId});
     void window.loadTrainingIterationBase414?.(algorithmId);
+    void window.loadTrainingBaseResolution429?.(algorithmId);
     renderSplit();
     return await Promise.resolve(result);
   };
@@ -8434,7 +9161,9 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         const labelsStale=!(state.labels||[]).length||Date.now()-Number(state.label414LoadedAt||0)>LABEL_SCHEMA_CACHE_TTL_MS;
         const labelsPromise=labelsStale&&typeof refreshLabels414==='function'?refreshLabels414(false):Promise.resolve();
         const [response]=await Promise.all([apiRequestAnnotation420(id),labelsPromise]);
-        return {image:response?.image||image,annotation:response?.annotation||{boxes:[]}};
+        const detailedImage=response?.image;
+        if(detailedImage&&String(detailedImage.id)!==String(id))throw new Error('标注图片身份不一致');
+        return {image:detailedImage?{...image,...detailedImage,url:detailedImage.url||image.url}:image,annotation:response?.annotation||{boxes:[]}};
       },
       save:async()=>window.saveAnn(true),
       apply:value=>{
@@ -8532,12 +9261,16 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const layers=[...document.querySelectorAll('.v424-modal-layer')];
     const base=document.getElementById('modal');
     const top=layers.at(-1)||((base&&!base.classList.contains('hidden'))?base:null);
+    // The base dialog is reused: same DOM element does not mean same modal owner.
+    const closeOwner=window.ModalContentRuntime?.captureOwner?.();
     window.beforeCloseEvaluationPreview429?.(top);
     const annotationRoot=top?.querySelector('.ann420-stable');
     if(annotationRoot)state.annotationEditor?.flush?.();
     if(annotationRoot&&state.annotationWorkbench?.dirty){
       const ok=await window.saveAnn(true);
       if(!ok)return false;
+      // Refuse a stale continuation after modal re-open or page/project change.
+      if(closeOwner&&!closeOwner.isCurrent())return false;
       const currentLayers=[...document.querySelectorAll('.v424-modal-layer')];
       const currentTop=currentLayers.at(-1)||((base&&!base.classList.contains('hidden'))?base:null);
       if(currentTop!==top)return false;
@@ -8574,7 +9307,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   let aiDetailSession60=0;
   let aiFailureExportAbort60=null;
   let aiFailureDetailsRequest60=0;
-  const taskApi=id=>`/api/v60/projects/${pid()}/annotation-tasks${id?`/${id}`:''}`;
+  const taskApi=(id,project=pid())=>`/api/v60/projects/${encodeURIComponent(project)}/annotation-tasks${id?`/${id}`:''}`;
   const taskView=task=>window.PlatformCore?.annotationTasks?.annotationTaskView(task)||{};
   const imageById=id=>(state.images||[]).find(image=>String(image.id)===String(id));
   const time=value=>{if(!value)return '-';const date=new Date(value);return Number.isNaN(date.getTime())?'-':date.toLocaleString()};
@@ -8794,19 +9527,19 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }catch(error){if(isCurrent()&&requestId===aiFailureDetailsRequest60&&panel.isConnected){panel.innerHTML=`<div class="ai-task-alert" role="alert"><strong>失败图片暂时无法读取</strong><p>${esc(error.message||error)}</p><button class="btn small" type="button" data-ai-failure-reload>重新加载</button></div>`;panel.querySelector('[data-ai-failure-reload]')?.addEventListener('click',()=>void loadAiFailureDetails60(id,isCurrent,cursor,previous))}}
   }
   window.retryAiFailureImage60=async(id,encoded)=>{
-    const owner=window.ModalContentRuntime?.captureOwner?.();
+    const project=String(pid()),owner=window.ModalContentRuntime?.captureOwner?.();
     try{
-      await api(`${taskApi(id)}/retry`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_ids:[decodeURIComponent(encoded)]})});
-      if(owner&&!owner.isCurrent())return;
+      await api(`${taskApi(id,project)}/retry`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_ids:[decodeURIComponent(encoded)]})});
+      if(String(pid())!==project||(owner&&!owner.isCurrent()))return;
       toast('已提交此图重试');
       if(owner?.layer)window.closeModalLayer424?.(owner.layer);
       if(window.ModalContentRuntime?.activeLayer?.())return;
       await window.showAiTask60(id);
-    }catch(error){if(!owner||owner.isCurrent())toast(error.message||error)}
+    }catch(error){if(String(pid())===project&&(!owner||owner.isCurrent()))toast(error.message||error)}
   };
   window.showTaskProgress427=function showTaskProgressCanonical60(type,id){if(type==='label')return showAiTask60(id);if(type==='clean')return window.showCleanTaskProgress429?.(id);return window.showTaskProgressCore427?.(type,id)};
   window.cancelAiTask60=async id=>{const owner=window.ModalContentRuntime?.captureOwner?.();try{const task=await api(`${taskApi(id)}/cancel`,{method:'POST'});if(!owner||owner.isCurrent())renderProgress(task);return task}catch(error){if(!owner||owner.isCurrent())toast(error.message||error)}};
-  window.retryAiTask60=async id=>{const owner=window.ModalContentRuntime?.captureOwner?.();try{const task=await api(`${taskApi(id)}/retry`,{method:'POST'});if(owner&&!owner.isCurrent())return task;if(owner?.layer)window.closeModalLayer424?.(owner.layer);if(window.ModalContentRuntime?.activeLayer?.())return task;return showAiTask60(task.id)}catch(error){if(!owner||owner.isCurrent())toast(error.message||error)}};
+  window.retryAiTask60=async id=>{const project=String(pid()),owner=window.ModalContentRuntime?.captureOwner?.();try{const task=await api(`${taskApi(id,project)}/retry`,{method:'POST'});if(String(pid())!==project||(owner&&!owner.isCurrent()))return task;if(owner?.layer)window.closeModalLayer424?.(owner.layer);if(window.ModalContentRuntime?.activeLayer?.())return task;return showAiTask60(task.id)}catch(error){if(String(pid())===project&&(!owner||owner.isCurrent()))toast(error.message||error)}};
   window.reviewRecoveredAiTask60=async id=>{const owner=window.ModalContentRuntime?.captureOwner?.();try{const task=await api(`${taskApi(id)}/review-completed`,{method:'POST'});if(owner&&!owner.isCurrent())return task;return window.reviewAiLabel427(task.id)}catch(error){if(!owner||owner.isCurrent())toast(error.message||error)}};
 
   function explicitCanonicalAiLabelText(value){
@@ -8842,9 +9575,88 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     return `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
   }
+  // The original create Owner persists only its recovery identity, never inference input.
+  const aiCreateJournalKey429=project=>'ai-create-operation:'+encodeURIComponent(project);
+  function aiCreateActor429(session=window.__changLianAuthSession){
+    return session?.authenticated&&session.user?.username?JSON.stringify([session.provider||'',session.user.username]):'';
+  }
+  function withAiCreateJournal429(project,work){
+    return window.navigator?.locks?window.navigator.locks.request(aiCreateJournalKey429(project),()=>work()):Promise.resolve(work());
+  }
+  async function verifiedAiCreateActor429(expected){
+    if(!window.fetch)return expected;
+    const response=await window.fetch('/api/auth/session',{credentials:'same-origin',cache:'no-store'});
+    const actor=response.ok&&aiCreateActor429(await response.json());
+    if(!actor||(expected&&actor!==expected))throw new Error('登录账号已变化，请刷新页面后重新核对。');
+    return actor;
+  }
+  window.pendingAiCreate429=function(project=pid()){
+    project=String(project||'');if(!project)return null;
+    try{
+      const storage=window.localStorage;if(!storage)throw new Error('storage unavailable');
+      const raw=storage.getItem(aiCreateJournalKey429(project));
+      if(!raw)return null;
+      const saved=JSON.parse(raw);
+      if(saved.project_id!==project||typeof saved.request_id!=='string'||!/^[A-Za-z0-9_-]{12,80}$/.test(saved.request_id))throw new Error('invalid recovery identity');
+      if(saved.actor_key&&saved.actor_key!==aiCreateActor429())return {project_id:project,request_id:'',state:'UNKNOWN',error:'此项目有其他操作者尚未核对的创建记录，请由原操作者核对。'};
+      return {project_id:project,request_id:saved.request_id,state:'UNKNOWN'};
+    }catch(_error){return {project_id:project,request_id:'',state:'UNKNOWN',error:'创建恢复记录暂时不可读取或身份异常；禁止重复创建，请恢复浏览器存储后查询。'}}
+  };
+  function persistAiCreate429(project,requestId,actor){
+    const raw=JSON.stringify({project_id:project,request_id:requestId,...(actor?{actor_key:actor}:{})}),storage=window.localStorage;
+    if(!storage)throw new Error('恢复存储不可用');
+    storage.setItem(aiCreateJournalKey429(project),raw);
+    if(storage.getItem(aiCreateJournalKey429(project))!==raw)throw new Error('恢复记录写后校验失败');
+  }
+  function clearAiCreate429(pending){
+    const current=window.pendingAiCreate429(pending.project_id);
+    if(!current||current.error||current.request_id!==pending.request_id)return false;
+    const storage=window.localStorage;storage.removeItem(aiCreateJournalKey429(pending.project_id));
+    if(storage.getItem(aiCreateJournalKey429(pending.project_id))!==null)return false;
+    return true;
+  }
+  window.renderAiCreateRecovery429=function(){
+    const root=document.querySelector('.ai429[data-ai-create-epoch]');if(!root)return;
+    let panel=document.getElementById('ai429Recovery');
+    if(!panel){panel=document.createElement('section');panel.id='ai429Recovery';panel.className='inline-error';panel.setAttribute('aria-live','polite');const footer=root.querySelector('.ai-create-footer');if(footer)footer.before(panel);else root.append(panel)}
+    const pending=window.pendingAiCreate429();panel.hidden=!pending;
+    const submit=document.getElementById('ai429Submit');if(pending&&submit){submit.textContent='查询原创建回执';submit.disabled=!!state.ai429Create?.receiptLoading;}
+    if(!pending){panel.innerHTML='';return}
+    panel.innerHTML=`<strong>UNKNOWN · 创建结果尚未确认</strong><p>${esc(pending.error||'已保存原创建请求编号。当前禁止新建或重发，只能查询原任务回执。')}</p>${pending.request_id?'<button type="button" class="btn" data-ai-create-lookup>查询原创建回执</button>':''}`;
+    panel.querySelector('[data-ai-create-lookup]')?.addEventListener('click',()=>void window.queryAiCreateReceipt429());
+  };
+  function captureAiCreateOwner429(){
+    const draft=state.ai429Create,project=String(pid()),epoch=draft?.epoch;
+    const root=document.querySelector(`.ai429[data-ai-create-epoch="${epoch}"]`),owner=window.ModalContentRuntime?.captureOwner?.();
+    return {project,draft,current:()=>state.ai429Create===draft&&!!root?.isConnected&&String(pid())===project&&(!draft?.projectId||String(draft.projectId)===project)&&(!owner||owner.isCurrent()),owner};
+  }
+  async function showAiCreateReceipt429(task,captured){
+    if(!captured.current())return;
+    if(captured.owner?.layer)await window.closeModalLayer424?.(captured.owner.layer);else await closeModal();
+    if(String(pid())!==captured.project||window.ModalContentRuntime?.activeLayer?.())return;
+    void showAiTask60(task.id,{initialTask:task});
+  }
+  window.queryAiCreateReceipt429=async function(){
+    const captured=captureAiCreateOwner429(),pending=window.pendingAiCreate429(captured.project);
+    if(!captured.current()||captured.draft.receiptLoading)return null;
+    if(!pending||!pending.request_id||pending.error){window.renderAiCreateRecovery429();return null}
+    const controller=new AbortController();captured.draft.createReceiptController=controller;captured.draft.receiptLoading=true;window.renderAiCreateRecovery429();
+    try{
+      await verifiedAiCreateActor429(aiCreateActor429());
+      const receipt=await api(`${taskApi(null,pending.project_id)}/by-request/${encodeURIComponent(pending.request_id)}`,{signal:controller.signal});
+      if(typeof receipt?.id!=='string'||!receipt.id.trim()||(receipt.project_id!=null&&String(receipt.project_id)!==pending.project_id))throw new Error('缺少匹配任务回执');
+      // A stale GET may clear its exact identity but never close a replacement modal.
+      if(!await withAiCreateJournal429(pending.project_id,()=>clearAiCreate429(pending)))return null;
+      await showAiCreateReceipt429(receipt,captured);return receipt;
+    }catch(_error){if(captured.current()){window.renderAiCreateRecovery429();toast('尚未确认原创建回执；保留 UNKNOWN，请稍后再次查询，勿重复提交。')}return null}
+    finally{if(captured.draft.createReceiptController===controller){captured.draft.createReceiptController=null;captured.draft.receiptLoading=false;if(captured.current())window.renderAiCreateRecovery429()}}
+  };
   window.submitAiLabel429=async function(ids=[]){
+    const captured=captureAiCreateOwner429();
+    if(!captured.current()||captured.draft.submitting||captured.draft.summaryLoading)return false;
+    if(window.pendingAiCreate429(captured.project)){window.renderAiCreateRecovery429();return window.queryAiCreateReceipt429()}
     const submit=document.getElementById('ai429Submit');if(submit?.disabled)return false;
-    const draft=state.ai429Create||{};if(draft.submitting||draft.summaryLoading)return false;
+    const draft=state.ai429Create||{};if(draft.submitting||draft.summaryLoading)return false;draft.createError='';
     if(draft.bulkLoading)return toast('请等待当前筛选结果解析完成后再创建任务');
     if(!ids.length)ids=[...(draft.images||new Set())];
     if(!ids.length&&!draft.sourceBatchId&&!draft.selectionRef)return toast('没有需要标注的图片');
@@ -8872,9 +9684,10 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       const summarySnapshot=JSON.stringify({image_ids:body.image_ids,previous_ref:draft.selectionRef||null,excluded_image_ids:[...(draft.excluded||[])]});
       if(draft.summarySnapshot!==summarySnapshot){
         draft.summaryLoading=true;draft.summaryController?.abort();draft.summaryController=new AbortController();if(submit)submit.disabled=true;
-        try{const summary=await api(`/api/v60/projects/${pid()}/annotation-selections/summary`,{method:'POST',signal:draft.summaryController.signal,headers:{'Content-Type':'application/json'},body:summarySnapshot});if(state.ai429Create!==draft)return false;draft.selectionSummary=summary;draft.summarySnapshot=summarySnapshot}catch(error){if(state.ai429Create===draft)return toast(error.message||'素材状态统计失败');return false}finally{draft.summaryLoading=false;draft.summaryController=null;if(submit?.isConnected)submit.disabled=false}
+        try{const summary=await api(`/api/v60/projects/${encodeURIComponent(captured.project)}/annotation-selections/summary`,{method:'POST',signal:draft.summaryController.signal,headers:{'Content-Type':'application/json'},body:summarySnapshot});if(!captured.current())return false;draft.selectionSummary=summary;draft.summarySnapshot=summarySnapshot}catch(error){if(state.ai429Create===draft)return toast(error.message||'素材状态统计失败');return false}finally{draft.summaryLoading=false;draft.summaryController=null;if(submit?.isConnected)submit.disabled=false}
       }
     }
+    if(!captured.current())return false;
     const snapshot=JSON.stringify(body);
     if(draft.confirmationSnapshot!==snapshot){
       draft.confirmationSnapshot=snapshot;
@@ -8885,37 +9698,46 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     body.request_id=draft.createRequestId||newAiCreateRequestId429();
     draft.createRequestId=body.request_id;
-    const ownerEpoch=draft.epoch,ownerProject=String(pid());
+    const ownerEpoch=draft.epoch,ownerProject=captured.project;
     const ownerRoot=document.querySelector(`.ai429[data-ai-create-epoch="${ownerEpoch}"]`);
-    const current=()=>state.ai429Create===draft&&!!ownerRoot?.isConnected&&String(pid())===ownerProject;
+    const current=()=>captured.current()&&!!ownerRoot?.isConnected;
+    if(!current()||window.pendingAiCreate429(ownerProject))return false;
     draft.submitting=true;
     try{
+      const actor=await verifiedAiCreateActor429(aiCreateActor429());
+      const reserved=await withAiCreateJournal429(ownerProject,()=>{
+        if(!current()||window.pendingAiCreate429(ownerProject))return false;
+        persistAiCreate429(ownerProject,body.request_id,actor);
+        return true;
+      });
+      if(!reserved){draft.submitting=false;window.renderAiCreateRecovery429();return false}
+    }catch(error){draft.submitting=false;window.renderAiCreateRecovery429();toast(error.message||'无法保存创建恢复记录，本次未提交。');return false}
+    try{
       if(submit){submit.disabled=true;submit.textContent='正在创建…'}
-      const task=await api(taskApi(),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-      if(!task?.id)throw new Error('创建请求缺少任务回执，请到任务列表核实，勿重复提交');
+      const task=await api(taskApi(null,ownerProject),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(typeof task?.id!=='string'||!task.id.trim()||(task.project_id!=null&&String(task.project_id)!==ownerProject))throw new Error('创建请求缺少匹配任务回执');
+      if(!await withAiCreateJournal429(ownerProject,()=>clearAiCreate429({project_id:ownerProject,request_id:body.request_id})))throw new Error('创建回执恢复记录尚未清除');
       if(!current())return true;
-      await closeModal();
-      // The durable 202 response already is the receipt; detail refresh must
-      // not delay it or turn a successful create into a creation error.
-      void showAiTask60(task.id,{initialTask:task});
+      await showAiCreateReceipt429(task,captured);
       return true;
     }catch(error){
-      // A broken connection may hide a durable 202 response. Resolve the
-      // original operation ID before offering a retry; never mint a new one.
-      if(current()&&!error.httpStatus){
-        try{
-          const receipt=await api(`${taskApi()}/by-request/${encodeURIComponent(body.request_id)}`);
-          if(receipt?.id&&current()){
-            await closeModal();
-            void showAiTask60(receipt.id,{initialTask:receipt});
-            return true;
-          }
-        }catch(_lookupError){/* Same ID remains available for a safe retry. */}
+      // This route validates the payload before writing request.json or a task.
+      // Explicit 400/422 rejects can be corrected; conflict/timeout/transport remain UNKNOWN.
+      if([400,422].includes(Number(error.httpStatus))&&await withAiCreateJournal429(ownerProject,()=>clearAiCreate429({project_id:ownerProject,request_id:body.request_id}))){
+        if(current()){
+          draft.confirmationSnapshot='';
+          draft.createError=String(error.message||'创建配置未通过服务端校验').replace(/https?:\/\/\S+/g,'[地址已隐藏]').replace(/(token|password|secret|api[_-]?key)\s*[:=]\s*[^\s,;}]+/gi,'$1=[已隐藏]').replace(/[A-Za-z]:[\\/][^\s,;]+|(?:\/[\w.\-]+){2,}/g,'[路径已隐藏]').slice(0,600);
+          if(submit){submit.disabled=false;submit.textContent='核对并创建'}
+          window.renderAiCreateRecovery429();toast(draft.createError);
+        }
+        return false;
       }
+      // Recovery of an uncertain acceptance is an explicit original-request GET.
       if(current()){
         const button=document.getElementById('ai429Submit');
-        if(button){button.disabled=false;button.textContent='确认创建任务'}
-        toast(`${error.message||error}。如需重试将沿用本次请求编号，避免重复创建`);
+        if(button){button.disabled=false;button.textContent='查询原创建回执'}
+        window.renderAiCreateRecovery429();
+        toast('创建结果尚未确认。已保留原请求编号，请查询原创建回执，勿重复提交。');
       }
       return false;
     }
@@ -8969,6 +9791,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       const mount=document.createElement('section');mount.className='ops427';mount.dataset.aiTaskShell='1';
       mount.innerHTML=`<div class="ops427-head"><div class="seg"><button data-ai-tab="label" class="on" onclick="state.v427OpsTab='label';renderOps427()">AI自动标注</button><button data-ai-tab="clean" onclick="state.v427OpsTab='clean';renderOps427()">自动清洗</button></div><button class="btn primary" onclick="createAiLabel427()">＋ 创建AI标注任务</button></div><section class="panel"><div class="ai60-task-toolbar"><input class="input" id="ai60TaskSearch" value="${esc(state.ai60TaskSearch||'')}" placeholder="搜索全部历史任务名称、模型或ID" oninput="setAiTaskFilters60()"><select class="select" id="ai60TaskStatus" aria-label="按全部历史任务状态筛选" onchange="setAiTaskFilters60()"><option value="">全部状态</option>${['QUEUED','RUNNING','CANCEL_REQUESTED','AWAITING_CONFIRMATION','PARTIAL_SUCCESS','SUCCEEDED','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE'].map(status=>`<option value="${status}" ${state.ai60TaskStatus===status?'selected':''}>${esc(taskView({status}).statusText)}</option>`).join('')}</select></div><div class="table-wrap"><table class="table"><thead><tr><th>任务</th><th>状态</th><th>真实处理进度</th><th>标注阶段</th><th>创建/耗时</th><th>操作</th></tr></thead><tbody id="ai60TaskRows"></tbody></table></div><div id="ai60TaskPager" class="ai60-task-pager"></div></section>`;
       mount.querySelector('.ai60-task-toolbar')?.insertAdjacentHTML('beforeend','<button type="button" id="ai60TaskRefresh" class="btn" onclick="aiTaskPageRetry60()">刷新</button>');
+      if(window.PlatformCore?.runtime?.catalogPreviewRuntime?.aiTasksEnabled)mount.querySelector('.ops427-head')?.insertAdjacentHTML('beforeend','<button class="btn" onclick="PlatformCore.runtime.catalogPreviewRuntime.openAiTasks()">Vue AI任务中心</button>');
       view.replaceChildren(mount);shell=mount;
     }
     shell.querySelector('[data-ai-tab="label"]')?.classList.add('on');
@@ -9129,7 +9952,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         </section>
       </details>
       <div id="ai60ReviewGrid" class="review427-grid ai66-review-grid"></div><aside id="ai60ReviewInspector" class="ai-review-inspector" aria-label="当前图片检查"><p>选择图片查看候选与诊断</p></aside><aside id="ai60TransferPanel" class="ai-review-transfer" hidden aria-label="转入负样本池"></aside>
-      <div class="row between ai60-review-footer ai66-review-footer"><div id="ai60ReviewPager"></div><span id="ai60SelectionCount" aria-live="polite">选中 0 张</span><button class="btn primary" id="ai60ApproveSelected" onclick="approveAiSelected60()" disabled>确认入库已选 0 张</button><button class="btn" onclick="openAiTransfer60()">转入负样本池</button><button class="btn" onclick="clearAiSelection60()">清除选择</button><button class="btn" id="ai60SelectFiltered" onclick="selectAiFiltered60()">选择全部筛选结果</button><span id="ai60SelectionStatus" class="muted-line" role="status" aria-live="polite"></span><div class="row"><span id="ai60ReviewReceiptNote" class="muted-line" hidden>已有审核操作待核验，请勿重复提交。</span><button class="btn primary" id="ai60ReviewReceiptLookup" onclick="completeAiReview60('partial')" hidden>查询审核结果</button><details class="ai-review-more"><summary>整批任务操作</summary><button class="btn" data-ai-review-submit id="ai60ApproveRemaining" onclick="completeAiReview60('accept')">通过剩余全部候选（整批结束）</button><button class="btn" data-ai-review-submit onclick="completeAiReview60('partial')">结束整批并拒绝其余未决候选</button><button class="btn danger" data-ai-review-submit onclick="completeAiReview60('reject')">全部拒绝</button></details><button class="btn" onclick="closeAiReview60()">暂不处理</button></div></div>
+      <div class="row between ai60-review-footer ai66-review-footer"><div id="ai60ReviewPager"></div><span id="ai60SelectionCount" aria-live="polite">选中 0 张</span><button class="btn primary" id="ai60ApproveSelected" onclick="approveAiSelected60()" disabled>确认入库已选 0 张</button><button class="btn" onclick="openAiTransfer60()">转入负样本池</button><button class="btn" onclick="clearAiSelection60()">清除选择</button><button class="btn" id="ai60SelectFiltered" onclick="selectAiFiltered60()">选择全部筛选结果</button><button class="btn" onclick="selectAiFiltered60('transfer')">选择筛选结果用于转池</button><span id="ai60SelectionStatus" class="muted-line" role="status" aria-live="polite"></span><div class="row"><span id="ai60ReviewReceiptNote" class="muted-line" hidden>已有审核操作待核验，请勿重复提交。</span><button class="btn primary" id="ai60ReviewReceiptLookup" onclick="completeAiReview60('partial')" hidden>查询审核结果</button><details class="ai-review-more"><summary>整批任务操作</summary><button class="btn" data-ai-review-submit id="ai60ApproveRemaining" onclick="completeAiReview60('accept')">通过剩余全部候选（整批结束）</button><button class="btn" data-ai-review-submit onclick="completeAiReview60('partial')">结束整批并拒绝其余未决候选</button><button class="btn danger" data-ai-review-submit onclick="completeAiReview60('reject')">全部拒绝</button></details><button class="btn" onclick="closeAiReview60()">暂不处理</button></div></div>
       </div>
     </section>`;
   }  function aiReviewLabels60(){
@@ -9218,65 +10041,6 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   };
 
   // Match the CandidateStore strict > .5 cross-label threshold.
-  function aiReviewBoxIou60(a,b){
-    if(!a||!b)return 0;
-    const ac=[a.x1,a.y1,a.x2,a.y2].map(Number),bc=[b.x1,b.y1,b.x2,b.y2].map(Number);
-    if(![...ac,...bc].every(Number.isFinite))return 0;
-    const aa=(ac[2]-ac[0])*(ac[3]-ac[1]),ba=(bc[2]-bc[0])*(bc[3]-bc[1]);
-    if(aa<=0||ba<=0)return 0;
-    const intersection=Math.max(0,Math.min(ac[2],bc[2])-Math.max(ac[0],bc[0]))
-      *Math.max(0,Math.min(ac[3],bc[3])-Math.max(ac[1],bc[1]));
-    return intersection>0?intersection/(aa+ba-intersection):0;
-  }
-  // Review-only resolution: no automatic label choice or unrelated box deletion.
-  function aiReviewOverlapGroups60(boxes,threshold=0.5,inclusive=false){
-    if(!Array.isArray(boxes)||boxes.length>300)return [];
-    const parent=boxes.map((_,i)=>i),touched=new Set();
-    const root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i};
-    for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){
-      const left=boxes[i],right=boxes[j];
-      if(!left||!right||String(left.label||'')===String(right.label||''))continue;
-      const overlap=aiReviewBoxIou60(left,right);
-      if(inclusive?overlap<threshold:overlap<=threshold)continue;
-      parent[root(j)]=root(i);touched.add(i);touched.add(j);
-    }
-    const groups=new Map();
-    for(const index of touched){const key=root(index);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(index)}
-    return [...groups.values()];
-  }
-  function aiPlanKeepAmbiguousLabel60(item,{mode,label,threshold}){
-    if(!item||item.status!=='success'||item.review_state&&item.review_state!=='active'||!item.manual_review_required)
-      return {reason:'不是可编辑的歧义候选'};
-    if(item.accepted===true)return {reason:'此图已采用，请先单图核对'};
-    const boxes=item.boxes||[],groups=aiReviewOverlapGroups60(boxes,threshold,true);
-    if(!groups.length)return {reason:'没有达到所填 IoU 阈值的冲突框'};
-    const removed=new Set(),chosen=[];let fallbackGroups=0;
-    const confidence=index=>{
-      const value=boxes[index]?.confidence;
-      if(value==null||value==='')return null;
-      const n=Number(value);return Number.isFinite(n)&&n>=0&&n<=1?n:null;
-    };
-    for(const indices of groups){
-      if(indices.some((index,i)=>indices.slice(i+1).some(other=>aiReviewBoxIou60(boxes[index],boxes[other])<threshold)))
-        return {reason:'链式重叠不是同一位置，请逐图人工审核'};
-      let winners;
-      if(mode==='manual'){
-        winners=indices.filter(index=>String(boxes[index].label)===label);
-        if(winners.length!==1)return {reason:'冲突组中没有唯一的指定标签，请逐图人工审核'};
-      }else{
-        winners=[...indices].sort((a,b)=>(confidence(b)??-1)-(confidence(a)??-1)||a-b);
-      }
-      const keep=winners.find(index=>indices.every(other=>other===index||aiReviewBoxIou60(boxes[index],boxes[other])>=threshold));
-      if(keep==null)return {reason:'指定标签框不能完整覆盖同一位置冲突'};
-      if(mode==='auto'&&confidence(keep)==null)fallbackGroups++;
-      chosen.push(String(boxes[keep].label||''));
-      for(const index of indices)if(index!==keep)removed.add(index);
-    }
-    const next=boxes.filter((_,index)=>!removed.has(index));
-    if(!removed.size||aiReviewOverlapGroups60(next).length)
-      return {reason:'仍有低于所填阈值的跨标签冲突，请调低阈值或单图处理'};
-    return {boxes:next,removed:removed.size,groups:groups.length,chosen,fallbackGroups,revision:Number(item.draft_revision||0)};
-  }
   function aiAmbiguityPanel60(review){
     if(review.filter!=='ambiguous')return '';
     const catalog=new Map(aiReviewLabels60().map(row=>[String(row.code),row])),available=new Set(catalog.keys());
@@ -9310,6 +10074,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       +'<div class="ai-review-ambiguity-feedback" aria-live="polite">'+feedback+'</div></section>';
   }
   function patchAiAmbiguityPanel60(review){
+    if(window.AiReviewVueRuntime?.notify?.())return;
     const panel=document.querySelector('#ai60ReviewGrid .ai-review-ambiguity-panel');
     if(panel&&review?.filter==='ambiguous')panel.outerHTML=aiAmbiguityPanel60(review);
     renderAiSelection60();
@@ -9319,13 +10084,14 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     return 'manual|'+[...(review.selected||[])].sort().join(',');
   }
   async function* aiSelectedCandidates60(review){
+    if(review.projectId!=null&&String(review.projectId)!==String(pid()))throw new Error('审核项目已切换，请重新打开原任务');
     if(review.selection){
       const frozen=review.selection,excluded=frozen.excluded||new Set();
       let cursor='0',walked=0;
       do{
-        const page=await api(taskApi(review.id)+'/review-selection/'+encodeURIComponent(frozen.selection_id)
+        const page=await api(taskApi(review.id,review.projectId)+'/review-selection/'+encodeURIComponent(frozen.selection_id)
           +'/candidates?limit=200&cursor='+encodeURIComponent(cursor));
-        if(state.ai60Review!==review||review.closed||!review.ambiguityScanning&&!review.selectionApproving)
+        if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid()))||!review.ambiguityScanning&&!review.selectionApproving)
           throw new Error('审核页面已切换，请重新选择');
         if(Number(page.review_revision)!==Number(frozen.review_revision))
           throw new Error('筛选快照已失效，请重新选择全部筛选结果');
@@ -9349,7 +10115,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     for(const imageId of review.selected){
       const item=review.seen.get(String(imageId))
-        ||(await api(taskApi(review.id)+'/candidates/'+encodeURIComponent(imageId))).item;
+        ||(await api(taskApi(review.id,review.projectId)+'/candidates/'+encodeURIComponent(imageId))).item;
       if(item)yield item;
     }
   }
@@ -9370,7 +10136,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   };
   window.previewAiAmbiguity60=async()=>{
     const review=state.ai60Review;
-    if(!review||review.filter!=='ambiguous'||review.ambiguitySaving||review.ambiguityScanning
+    if(!review||review.filter!=='ambiguous'||review.selection?.purpose==='transfer'||review.ambiguitySaving||review.ambiguityScanning
         ||review.selectionApproving||review.pageLoading||review.submitting||review.pendingRequest||review.decisionSaving)return;
     const mode=review.ambiguityMode==='auto'?'auto':'manual',label=String(review.ambiguityLabel||'');
     const raw=String(review.ambiguityThreshold??'0.90').trim(),threshold=Number(raw);
@@ -9385,8 +10151,9 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     review.ambiguityResult='正在预检已选 '+total+' 张图片…';
     patchAiAmbiguityPanel60(review);
     try{
+      const {aiPlanKeepAmbiguousLabel60}=await import('/static/modules/annotation-ambiguity.js');
       for await(const item of aiSelectedCandidates60(review)){
-        if(aiSelectionFingerprint60(review)!==fingerprint||state.ai60Review!==review||review.closed)
+        if(aiSelectionFingerprint60(review)!==fingerprint||state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid())))
           throw new Error('审核范围已变化，请重新预检');
         scanned++;
         let reason='';
@@ -9396,7 +10163,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
           skippedCount++;
           if(skipped.length<20)skipped.push({name:item.filename||String(item.image_id),reason:plan.reason});
         }else actions.push({imageId:String(item.image_id),name:item.filename||String(item.image_id),
-          boxes:plan.boxes,removed:plan.removed,chosen:plan.chosen,fallbackGroups:plan.fallbackGroups,
+          boxes:plan.boxes,removed:plan.removed,removedBoxes:plan.removedBoxes,chosen:plan.chosen,fallbackGroups:plan.fallbackGroups,
           automatic:mode==='auto',revision:plan.revision,
           requestId:window.BrowserCapabilityRuntime.createClientId('draft-',20),
           sourceHash:item.source_content_sha256||item.content_sha256||null});
@@ -9412,10 +10179,11 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         reviewRevision:revision,selectionFingerprint:fingerprint};
       review.ambiguityResult='';
     }catch(error){review.ambiguityPreview=null;review.ambiguityResult='预检失败：'+String(error.message||error)}
-    finally{review.ambiguityScanning=false;if(state.ai60Review===review&&!review.closed)patchAiAmbiguityPanel60(review)}
+    finally{review.ambiguityScanning=false;if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))patchAiAmbiguityPanel60(review)}
   };
   window.applyAiAmbiguity60=async()=>{
     const review=state.ai60Review,preview=review?.ambiguityPreview;
+    if(review?.projectId!=null&&String(review.projectId)!==String(pid()))return toast('审核项目已切换，请重新打开原任务');
     if(!review||!preview?.actions.length||review.ambiguitySaving||review.ambiguityScanning
         ||review.selectionApproving||review.pageLoading||review.submitting||review.pendingRequest)return;
     if(preview.selectionFingerprint!==aiSelectionFingerprint60(review)
@@ -9430,28 +10198,12 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         .filter(([source])=>review.labelSummary.some(row=>String(row.label)===source))
         .filter(([source,target])=>source&&target&&source!==target));
       for(let offset=0;offset<preview.actions.length;offset+=25){
-        if(state.ai60Review!==review||review.closed)throw new Error('审核页面已关闭，停止继续入库');
+        if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid())))throw new Error('审核页面已关闭，停止继续入库');
         const batch=preview.actions.slice(offset,offset+25),requestId=window.BrowserCapabilityRuntime.createClientId('review-',20);
         const body={decisions:batch.map(action=>({image_id:action.imageId,accepted:true,boxes:action.boxes})),
           reject_unmentioned:false,accept_unmentioned:false,commit:true,commit_selected:true,
           label_mapping,request_id:requestId,review_revision:review.reviewRevision};
-        let result;
-        try{
-          result=await api(taskApi(review.id)+'/decisions',{
-            method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-        }catch(error){
-          if([400,409,422].includes(Number(error.httpStatus)))
-            throw new Error('第 '+(offset+1)+'～'+(offset+batch.length)+' 张入库被拒绝：'+String(error.message||error));
-          try{
-            const receipt=await api(taskApi(review.id)+'/decisions/by-request/'+encodeURIComponent(requestId));
-            if(receipt?.status==='completed'&&receipt.result)result=receipt.result;
-            else throw error;
-          }catch{throw new Error('第 '+(offset+1)+'～'+(offset+batch.length)
-            +' 张入库结果未确认，请凭操作编号 '+requestId+' 核验正式 GT，勿重复提交');}
-        }
-        if(result?.status==='pending')throw new Error('入库结果待核验，操作编号：'+requestId);
-        if(result?.committed_selected!==true||Number(result.applied_images)!==batch.length||!result.review_revision)
-          throw new Error('正式 GT 回执不完整，请核验操作编号：'+requestId);
+        const result=await aiReviewSubmitSelectedBatch60(review,'ambiguity',body);
         review.reviewRevision=Number(result.review_revision);
         review.summary=result.summary||result.review||review.summary;
         for(const action of batch){review.decisions.delete(action.imageId);review.edits.delete(action.imageId);}
@@ -9469,7 +10221,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       review.selected.clear();review.selection=null;
       review.ambiguityResult='正式入库 '+committed+' 张，跳过 '+preview.skippedCount+' 张。'
         +(failure?'后续已停止：'+failure:'未选中素材保持原状，可继续审核剩余图片。');
-      if(state.ai60Review===review&&!review.closed)await loadReviewPage(review.offset);
+      if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))await loadReviewPage(review.offset);
     }
   };
 
@@ -9491,7 +10243,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     });
   }
   function renderReviewMetrics60(review){
-    if(!review)return;
+    if(!review)return;if(window.AiReviewVueRuntime?.notify?.())return;
     const selectable=review.items.filter(item=>item.status!=='failed').length;
     const committed=review.summary?.committed,remaining=review.summary?.remaining_reviewable;
     const rejected=review.items.filter(item=>item.status!=='failed'&&review.decisions.get(String(item.image_id))===false).length;
@@ -9505,6 +10257,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     document.querySelectorAll('[data-ai66-filter]').forEach(button=>{button.classList.toggle('on',button.dataset.ai66Filter===String(review.filter||'all'));const key=({all:'total',target:'clean_boxes',ambiguous:'ambiguous',empty:'zero',failed:'failed',edited:'edited',transferred:'transferred',committed:'committed'})[button.dataset.ai66Filter],value=review.summary?.[key];if(value!=null){let count=button.querySelector('.ai-filter-count');if(!count){count=document.createElement('span');count.className='ai-filter-count';count.setAttribute('aria-hidden','true');button.append(count)}count.textContent=String(value)}});
   }
   function patchAiDecisionCard60(id){
+    if(window.AiReviewVueRuntime?.notify?.())return true;
     const review=state.ai60Review;if(!review)return false;
     const key=String(id),card=document.querySelector(`.ai66-candidate-card[data-ai66-image-id="${CSS.escape(key)}"]`);
     if(!card)return false;
@@ -9519,10 +10272,10 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const review=state.ai60Review;if(!review||review.decisionSaving||review.ambiguitySaving)return;
     const key=String(id);if(review.seen.get(key)?.gt_committed)return toast('本图已写入正式 GT，无需再次决定');
     review.decisionSaving=true;
-    try{const result=await api(`${taskApi(review.id)}/decisions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decisions:[{image_id:key,accepted:!!accepted}],reject_unmentioned:false,accept_unmentioned:false,commit:false})});if(state.ai60Review!==review||review.closed)return;review.decisions.set(key,!!accepted);review.summary=result.summary||result.review||review.summary;review.reviewRevision=result.review_revision??review.reviewRevision;renderReviewMetrics60(review);renderAiSelection60();patchAiDecisionCard60(key)}catch(error){toast(`决定未保存：${error.message||error}`)}finally{review.decisionSaving=false}
+    try{const result=await api(`${taskApi(review.id,review.projectId)}/decisions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decisions:[{image_id:key,accepted:!!accepted}],reject_unmentioned:false,accept_unmentioned:false,commit:false})});if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid())))return;review.decisions.set(key,!!accepted);review.summary=result.summary||result.review||review.summary;review.reviewRevision=result.review_revision??review.reviewRevision;renderReviewMetrics60(review);renderAiSelection60();patchAiDecisionCard60(key)}catch(error){toast(`决定未保存：${error.message||error}`)}finally{review.decisionSaving=false}
   };
   function renderReviewPage(){
-    const review=state.ai60Review;if(!review)return;ensureReviewShell();
+    const review=state.ai60Review;if(!review)return;if(window.AiReviewVueRuntime?.render?.())return;ensureReviewShell();
     renderReviewMetrics60(review);renderAiSelection60();
     const needsLookup=!!review.pendingRequest;
     const receiptNote=document.getElementById('ai60ReviewReceiptNote'),receiptLookup=document.getElementById('ai60ReviewReceiptLookup');
@@ -9532,13 +10285,19 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     renderAiLabelMapping60();
     const rows=reviewVisibleItems60(review),grid=document.getElementById('ai60ReviewGrid');
     const hardSignalNames={low_confidence:'低置信度',small_target:'小目标',dense_targets:'密集目标',no_detection_unverified:'无检测·待核查',gt_disagreement_fp:'与正式标注不一致·疑似误检',gt_disagreement_fn:'与正式标注不一致·疑似漏检'};
-    if(grid)grid.innerHTML=aiAmbiguityPanel60(review)+'<div class="ai-review-card-grid">'+(review.pageLoading?'<div class="ai-create-loading">正在读取当前页候选图片…</div>':review.pageError?`<div class="inline-error ai66-review-empty"><span>${esc(review.pageError)}</span><button class="btn mini" onclick="retryAiReviewPage60()">重试</button></div>`:rows.map(item=>{const id=String(item.image_id),image=imageById(id)||item,reviewable=item.status!=='failed'&&!item.gt_committed&&(!item.review_state||item.review_state==='active'),accepted=!!item.gt_committed||(item.manual_review_required?review.decisions.get(id)===true:review.decisions.get(id)!==false),edited=review.edits.has(id),boxCount=(item.boxes||[]).length,unresolved=!!item.manual_review_required&&!item.draft_revision;return `<article tabindex="0" aria-label="审核图片 ${esc(item.filename||image.filename||id)}" class="review427-card ai66-candidate-card ${item.status==='failed'?'failed':item.review_state==='transferred'?'transferred':''} ${item.gt_committed?'gt-committed':''} ${accepted?'accepted':'rejected'}" data-ai66-image-id="${esc(id)}"><input type="checkbox" class="ai-review-select" aria-label="选择 ${esc(item.filename||id)}" ${aiSelected60(review,item)?'checked':''} ${item.gt_committed?'disabled title="已正式入库"':''} onchange="toggleAiSelection60('${encodeURIComponent(id)}',this.checked)"><div class="review427-img ai-candidate-stage" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="inspectAiCandidate60('${encodeURIComponent(id)}')"><img src="${esc(item.url||image.url||'')}" loading="lazy" decoding="async">${(item.boxes||[]).map(box=>candidateOverlay(box,image)).join('')}<strong>${item.gt_committed?'已同意 · 正式入库':item.review_state==='transferred'?'已转入负样本池':item.review_state==='blocked'?'冲突待处理':item.review_state==='pending_transfer'?'转池待恢复':item.status==='failed'?'处理失败':unresolved?'跨标签重叠 · 待人工消歧':boxCount?`${boxCount} 个候选框`:(Array.isArray(item.hard_sample_signals)?'未检测到·待人工核查':'模型未检出 · 待人工确认')}</strong></div><div class="ai66-candidate-body"><div><b>${esc(item.filename||image.filename||item.image_id)}</b><span>${item.error?esc(item.error):[...new Set((item.boxes||[]).map(box=>box.label))].map(label=>esc(window.PlatformCore.materials.labelDisplay(label,state.labels))).join(' · ')||'无目标候选'}</span></div>${item.manual_review_required?`<small class="ai66-hard-signals">${unresolved?'跨标签目标框重叠：请编辑并保留正确类别，保存后才能采用。':item.draft?.auto_resolution?'已自动消歧并保存草稿，请逐图人工核对，再点击采用。':'已人工消歧并保存候选框，请核对后采用。'} 冲突 ${Number(item.review_conflicts?.length||0)} 组，原始诊断可追溯。</small>`:''}${Array.isArray(item.hard_sample_signals)?`<small class="ai66-hard-signals">${item.hard_sample_signals.map(code=>esc(hardSignalNames[code]||code)).join(' · ')||'本图暂无特殊困难信号'} · 优先级 ${Number(item.hard_sample_priority||0)} · 原因待确认</small>`:''}${item.gt_committed?'<em class="ai-review-committed-mark">✓ 已同意 · 正式入库</em>':edited?'<em>已人工修改</em>':''}</div><div class="row"><button class="btn mini" onclick="openAiDiagnostics60(this,'${encodeURIComponent(id)}')">标注诊断</button></div>${reviewable?`<footer><button class="btn mini ${accepted?'primary':''}" data-ai66-decision="accept" ${unresolved?'disabled title="请先编辑并保存冲突框"':''} onclick="setAiDecision60('${id}',true)">采用</button><button class="btn mini ${accepted?'':'danger'}" data-ai66-decision="reject" onclick="setAiDecision60('${id}',false)">拒绝</button><button class="btn mini" onclick="editAiCandidate60('${id}')">${item.manual_review_required?'人工消歧':'编辑候选框'}</button></footer>`:''}</article>`}).join('')||'<div class="empty ai66-review-empty">当前筛选条件下没有候选图片</div>')+'</div>';
+    if(grid)grid.innerHTML=aiAmbiguityPanel60(review)+'<div class="ai-review-card-grid">'+(review.pageLoading?'<div class="ai-create-loading">正在读取当前页候选图片…</div>':review.pageError?`<div class="inline-error ai66-review-empty"><span>${esc(review.pageError)}</span><button class="btn mini" onclick="retryAiReviewPage60()">重试</button></div>`:rows.map(item=>{const id=String(item.image_id),image=imageById(id)||item,reviewable=item.status!=='failed'&&!item.gt_committed&&(!item.review_state||item.review_state==='active'),accepted=!!item.gt_committed||(item.manual_review_required?review.decisions.get(id)===true:review.decisions.get(id)!==false),edited=review.edits.has(id),boxCount=(item.boxes||[]).length,unresolved=!!item.manual_review_required&&!item.draft_revision;return `<article tabindex="0" aria-label="审核图片 ${esc(item.filename||image.filename||id)}" class="review427-card ai66-candidate-card ${item.status==='failed'?'failed':item.review_state==='transferred'?'transferred':''} ${item.gt_committed?'gt-committed':''} ${accepted?'accepted':'rejected'}" data-ai66-image-id="${esc(id)}"><input type="checkbox" class="ai-review-select" aria-label="选择 ${esc(item.filename||id)}" ${aiSelected60(review,item)?'checked':''} ${!aiSelectionEligible60(review,item)?(item.gt_committed?'disabled title="已正式入库"':'disabled title="当前操作不可选"'):''} onchange="toggleAiSelection60('${encodeURIComponent(id)}',this.checked)"><div class="review427-img ai-candidate-stage" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="inspectAiCandidate60('${encodeURIComponent(id)}')"><img src="${esc(item.url||image.url||'')}" loading="lazy" decoding="async">${(item.boxes||[]).map(box=>candidateOverlay(box,image)).join('')}<strong>${item.gt_committed?'已同意 · 正式入库':item.review_state==='transferred'?'已转入负样本池':item.review_state==='blocked'?'冲突待处理':item.review_state==='pending_transfer'?'转池待恢复':item.status==='failed'?'处理失败':unresolved?'跨标签重叠 · 待人工消歧':boxCount?`${boxCount} 个候选框`:(Array.isArray(item.hard_sample_signals)?'未检测到·待人工核查':'模型未检出 · 待人工确认')}</strong></div><div class="ai66-candidate-body"><div><b>${esc(item.filename||image.filename||item.image_id)}</b><span>${item.error?esc(item.error):[...new Set((item.boxes||[]).map(box=>box.label))].map(label=>esc(window.PlatformCore.materials.labelDisplay(label,state.labels))).join(' · ')||'无目标候选'}</span></div>${item.manual_review_required?`<small class="ai66-hard-signals">${unresolved?'跨标签目标框重叠：请编辑并保留正确类别，保存后才能采用。':item.draft?.auto_resolution?'已自动消歧并保存草稿，请逐图人工核对，再点击采用。':'已人工消歧并保存候选框，请核对后采用。'} 冲突 ${Number(item.review_conflicts?.length||0)} 组，原始诊断可追溯。</small>`:''}${Array.isArray(item.hard_sample_signals)?`<small class="ai66-hard-signals">${item.hard_sample_signals.map(code=>esc(hardSignalNames[code]||code)).join(' · ')||'本图暂无特殊困难信号'} · 优先级 ${Number(item.hard_sample_priority||0)} · 原因待确认</small>`:''}${item.gt_committed?'<em class="ai-review-committed-mark">✓ 已同意 · 正式入库</em>':edited?'<em>已人工修改</em>':''}</div><div class="row"><button class="btn mini" onclick="openAiDiagnostics60(this,'${encodeURIComponent(id)}')">标注诊断</button></div>${reviewable?`<footer><button class="btn mini ${accepted?'primary':''}" data-ai66-decision="accept" ${unresolved?'disabled title="请先编辑并保存冲突框"':''} onclick="setAiDecision60('${id}',true)">采用</button><button class="btn mini ${accepted?'':'danger'}" data-ai66-decision="reject" onclick="setAiDecision60('${id}',false)">拒绝</button><button class="btn mini" onclick="editAiCandidate60('${id}')">${item.manual_review_required?'人工消歧':'编辑候选框'}</button></footer>`:''}</article>`}).join('')||'<div class="empty ai66-review-empty">当前筛选条件下没有候选图片</div>')+'</div>';
     if(review.taskError&&grid&&!rows.length){grid.textContent=`${review.taskError.stage||'任务阶段'}：${review.taskError.message||'任务尚未生成候选'}。可返回任务列表重试。`}
     const pager=document.getElementById('ai60ReviewPager');if(pager)window.PlatformCore?.pagination?.mountPagination?.(pager,{page:Math.floor(review.offset/review.limit)+1,pageSize:review.limit,total:review.total,totalPages:Math.max(1,Math.ceil(review.total/review.limit)),hasPrevious:review.offset>0,hasNext:review.offset+review.items.length<review.total},{label:'AI标注审核分页',onPageChange: page=>loadReviewPage((page-1)*review.limit)});
   }
-  function renderAiSelection60(){const review=state.ai60Review;if(!review)return;const selectedCount=review.selection?.total??review.selected?.size??0;const count=document.getElementById('ai60SelectionCount');if(count)count.textContent=`选中 ${selectedCount} 张${review.selection?` / 筛选 ${review.selection.count} 张 · 已排除 ${review.selection.excluded?.size||0} 张`:''}`;const selectedButton=document.getElementById('ai60ApproveSelected');if(selectedButton){selectedButton.textContent=`确认入库已选 ${selectedCount} 张`;selectedButton.disabled=!selectedCount||!!(review.ambiguitySaving||review.ambiguityScanning||review.selectionApproving||review.submitting||review.pageLoading||review.pendingRequest||review.selectionFreezing||review.decisionSaving)}const selectFilteredButton=document.getElementById('ai60SelectFiltered');if(selectFilteredButton)selectFilteredButton.disabled=review.filter==='committed'||aiReviewSelectionBusy60(review);const selectionStatus=document.getElementById('ai60SelectionStatus');if(selectionStatus)selectionStatus.textContent=review.selectionStatus||'';const approve=document.getElementById('ai60ApproveRemaining');if(approve){let recover=document.getElementById('ai60TransferRecover');try{if(localStorage.getItem(`ai-review-transfer:${pid()}:${review.id}`)&&!recover){recover=document.createElement('button');recover.id='ai60TransferRecover';recover.className='btn';recover.textContent='恢复转池操作';recover.onclick=()=>window.resumeAiTransfer60();approve.before(recover)}}catch{}const n=review.summary?.remaining_reviewable;approve.textContent=n==null?'通过剩余全部候选（整批结束）':`通过剩余全部 ${n} 张（整批结束）`;approve.disabled=n===0}}
+  function renderAiSelection60(){const review=state.ai60Review;if(!review)return;if(window.AiReviewVueRuntime?.notify?.())return;const selectedCount=review.selection?.total??review.selected?.size??0;const count=document.getElementById('ai60SelectionCount');if(count)count.textContent=`选中 ${selectedCount} 张${review.selection?` / 筛选 ${review.selection.count} 张 · 已排除 ${review.selection.excluded?.size||0} 张`:''}`;const selectedButton=document.getElementById('ai60ApproveSelected');if(selectedButton){selectedButton.textContent=`确认入库已选 ${selectedCount} 张`;selectedButton.disabled=!selectedCount||(review.selection?.purpose&&review.selection.purpose!=='gt')||!!(review.ambiguitySaving||review.ambiguityScanning||review.selectionApproving||review.submitting||review.pageLoading||review.pendingRequest||review.selectionFreezing||review.decisionSaving)}const selectFilteredButton=document.getElementById('ai60SelectFiltered');if(selectFilteredButton)selectFilteredButton.disabled=review.filter==='committed'||aiReviewSelectionBusy60(review);const selectionStatus=document.getElementById('ai60SelectionStatus');if(selectionStatus)selectionStatus.textContent=review.selectionStatus||'';const approve=document.getElementById('ai60ApproveRemaining');if(approve){let recover=document.getElementById('ai60TransferRecover');try{if(localStorage.getItem(`ai-review-transfer:${pid()}:${review.id}`)&&!recover){recover=document.createElement('button');recover.id='ai60TransferRecover';recover.className='btn';recover.textContent='恢复转池操作';recover.onclick=()=>window.resumeAiTransfer60();approve.before(recover)}}catch{}const n=review.summary?.remaining_reviewable;approve.textContent=n==null?'通过剩余全部候选（整批结束）':`通过剩余全部 ${n} 张（整批结束）`;approve.disabled=n===0}}
   window.setAiReviewLayout60=()=>{const review=state.ai60Review,grid=document.getElementById('ai60ReviewGrid'),button=document.getElementById('ai60LayoutToggle');if(!review||!grid)return;review.listLayout=!review.listLayout;grid.classList.toggle('ai-review-list',review.listLayout);if(button){button.textContent=review.listLayout?'切换网格':'切换列表';button.setAttribute('aria-pressed',String(review.listLayout))}};
-  function aiSelected60(review,item){if(item.gt_committed)return false;if(!review.selection)return review.selected.has(String(item.image_id));const f=review.selection.filter||'all',n=(item.boxes||[]).length,match=f==='all'||(f==='with_boxes'||f==='clean_boxes')&&n>0&&(f!=='clean_boxes'||!item.manual_review_required)||f==='ambiguous'&&!!item.manual_review_required||f==='empty'&&n===0&&item.status!=='failed'||f==='failed'&&item.status==='failed'||f==='edited'&&item.draft_revision>0||f==='transferred'&&item.review_state==='transferred';return match&&!review.selection.excluded?.has(String(item.image_id))}
+  function aiSelectionEligible60(review,item){
+    return !!item&&!item.gt_committed&&['success','empty'].includes(item.status)&&
+      (!item.review_state||item.review_state==='active')&&
+      (review.selection?.purpose==='transfer'||item.accepted!==false)&&
+      (!review.selection||item.selection_member!==false);
+  }
+  function aiSelected60(review,item){if(!aiSelectionEligible60(review,item))return false;if(!review.selection)return review.selected.has(String(item.image_id));const f=review.selection.filter||'all',n=(item.boxes||[]).length,match=f==='all'||(f==='with_boxes'||f==='clean_boxes')&&n>0&&(f!=='clean_boxes'||!item.manual_review_required)||f==='ambiguous'&&!!item.manual_review_required||f==='empty'&&n===0&&item.status!=='failed'||f==='failed'&&item.status==='failed'||f==='edited'&&item.draft_revision>0||f==='transferred'&&item.review_state==='transferred';return match&&!review.selection.excluded?.has(String(item.image_id))}
   function aiReviewSelectionBusy60(review){
     return !!(review?.ambiguitySaving||review?.ambiguityScanning||review?.selectionApproving
       ||review?.submitting||review?.pageLoading||review?.pendingRequest||review?.decisionSaving||review?.selectionFreezing);
@@ -9559,7 +10318,8 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   window.toggleAiSelection60=(encoded,checked)=>{
     const review=state.ai60Review;if(!review||aiReviewSelectionBusy60(review))return;
     const id=decodeURIComponent(encoded);
-    if(review.seen.get(id)?.gt_committed)return;
+    const candidate=review.seen.get(id);
+    if(!aiSelectionEligible60(review,candidate))return;
     if(review.selection){
       review.selection.excluded??=new Set();
       checked?review.selection.excluded.delete(id):review.selection.excluded.add(id);
@@ -9570,7 +10330,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   window.selectAiPage60=checked=>{
     const review=state.ai60Review;if(!review||aiReviewSelectionBusy60(review))return;
     for(const item of review.items){
-      if(item.gt_committed)continue;
+      if(!aiSelectionEligible60(review,item))continue;
       const id=String(item.image_id);
       if(review.selection){
         review.selection.excluded??=new Set();
@@ -9578,47 +10338,81 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       }else checked?review.selected.add(id):review.selected.delete(id);
     }
     if(review.selection)review.selection.total=review.selection.count-review.selection.excluded.size;
-    document.querySelectorAll('.ai-review-select:not(:disabled)').forEach(node=>node.checked=checked);
+    document.querySelectorAll('.ai-review-select:not(:disabled)').forEach(node=>{
+      const item=review.seen.get(String(node.closest('[data-ai66-image-id]')?.dataset.ai66ImageId||''));
+      node.checked=!!item&&!node.disabled&&aiSelected60(review,item);
+    });
     invalidateAiSelectionPreview60(review);
   };
+  function syncAiSelectionCheckboxes60(review){
+    document.querySelectorAll('.ai-review-select').forEach(node=>{
+      const item=review.seen.get(String(node.closest('[data-ai66-image-id]')?.dataset.ai66ImageId||''));
+      node.disabled=!aiSelectionEligible60(review,item);
+      node.title=node.disabled?(item?.gt_committed?'已正式入库':'当前操作不可选'):'';
+      node.checked=!!item&&!node.disabled&&aiSelected60(review,item);
+    });
+  }
   window.clearAiSelection60=()=>{
     const review=state.ai60Review;if(!review||aiReviewSelectionBusy60(review))return;
     review.selected.clear();review.selection=null;
-    document.querySelectorAll('.ai-review-select').forEach(node=>node.checked=false);
+    syncAiSelectionCheckboxes60(review);
     invalidateAiSelectionPreview60(review);
   };
-  window.selectAiFiltered60=async()=>{
+  window.selectAiFiltered60=async(purpose='gt')=>{
     const review=state.ai60Review;if(!review||aiReviewSelectionBusy60(review))return;
     const filter=review.filter==='target'?'clean_boxes':review.filter;
-    const revision=review.reviewRevision;
+    if(purpose==='gt'&&filter==='ambiguous')purpose='ambiguity';
+    const revision=review.reviewRevision,offset=review.offset,pageEpoch=review.pageRequestEpoch;
+    const project=String(review.projectId??pid());
+    const current=()=>state.ai60Review===review&&!review.closed&&String(pid())===project&&
+      String(state.page||'')===String(review.ownerPage||'')&&review.pageRequestEpoch===pageEpoch;
     review.ambiguityPreview=null;review.selectionFreezing=true;
     review.selectionStatus='正在冻结当前筛选结果…';renderAiSelection60();
     try{
-      const result=await api(taskApi(review.id)+'/review-selection',{
+      const result=await api(taskApi(review.id,review.projectId)+'/review-selection',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({filter,review_revision:revision})});
-      if(state.ai60Review!==review||review.closed)return;
-      if(review.reviewRevision!==revision||String(result.filter)!==filter)
+        body:JSON.stringify({filter,purpose,review_revision:revision})});
+      if(!current())return;
+      if(review.reviewRevision!==revision||result.review_revision!==revision||result.filter!==filter||result.purpose!==purpose)
         throw new Error('审核范围在冻结时发生变化，请重新选择');
-      review.selected.clear();review.selection=result.count?{...result,excluded:new Set()}:null;
-      review.selectionStatus=result.count?'':'当前筛选没有可选的未入库素材';
-      const currentIds=new Set(review.items.map(item=>String(item.image_id)));
-      document.querySelectorAll('.ai-review-select').forEach(node=>{
-        const item=review.seen.get(String(node.closest('[data-ai66-image-id]')?.dataset.ai66ImageId||''));
-        node.checked=!!item&&!node.disabled&&aiSelected60(review,item);
-      });
+      const membership=new Map();
+      if(result.count&&review.items.length){
+        const page=await api(`${taskApi(review.id,project)}/candidates?limit=${review.limit}&cursor=${offset}&filter=${encodeURIComponent(filter)}&selection_id=${encodeURIComponent(result.selection_id)}`);
+        if(!current())return;
+        for(const item of page.items||[])membership.set(String(item.image_id),item.selection_member);
+        if(page.selection_stale||page.review_revision!==revision||review.reviewRevision!==revision||
+          review.items.some(item=>typeof membership.get(String(item.image_id))!=='boolean'))
+          throw new Error('当前页的筛选资格已变化，请重新选择');
+      }
+      for(const item of review.items){
+        const id=String(item.image_id),member=membership.get(id)===true;
+        item.selection_member=member;
+        const seen=review.seen.get(id);
+        if(seen)seen.selection_member=member;
+      }
+      review.selected.clear();review.selection={...result,excluded:new Set()};
+      const reasonLabels={committed:'已正式入库',unavailable:'转池或阻断',failed:'处理失败',rejected:'已拒绝',
+        requires_review:'待人工消歧',not_ambiguous:'无需消歧',formal_or_source_conflict:'GT 或素材冲突'};
+      const reasons=Object.entries(result.reasons||{}).map(([key,count])=>`${reasonLabels[key]||'其他限制'} ${count} 张`);
+      review.selectionStatus=result.excluded?`筛选 ${result.filtered_total} 张，可操作 ${result.count} 张，排除 ${result.excluded} 张（${reasons.join('、')}）`:
+        result.count?'':'当前筛选没有可选素材';
+      syncAiSelectionCheckboxes60(review);
       invalidateAiSelectionPreview60(review);
     }catch(error){
-      if(state.ai60Review===review&&!review.closed)review.selectionStatus='冻结失败：'+String(error.message||error);
-      toast(error.message||error);
+      if(current()){
+        review.selectionStatus='冻结失败：'+String(error.message||error);
+        toast(error.message||error);
+      }
     }finally{
       review.selectionFreezing=false;
-      if(state.ai60Review===review&&!review.closed)renderAiSelection60();
+      if(current())renderAiSelection60();
     }
   };
   window.approveAiSelected60=async()=>{
     const review=state.ai60Review;
+    if(review?.projectId!=null&&String(review.projectId)!==String(pid()))return toast('审核项目已切换，请重新打开原任务');
     if(!review||aiReviewSelectionBusy60(review)||review.decisionSaving)return;
+    if(review.selection&&review.selection.purpose&&review.selection.purpose!=='gt')return toast('请重新冻结正式入库范围');
     const selectedTotal=review.selection?.total??review.selected.size;
     if(!selectedTotal)return toast('先勾选图片或点击“选择全部筛选结果”');
     if(state.ai60Edit?.dirty)return toast('请先保存当前单图候选修改');
@@ -9628,7 +10422,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     review.selectionApproving=true;review.selectionStatus='正在核验选中范围…';renderAiSelection60();
     try{
       for await(const item of aiSelectedCandidates60(review)){
-        if(state.ai60Review!==review||review.closed||fingerprint!==aiSelectionFingerprint60(review))
+        if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid()))||fingerprint!==aiSelectionFingerprint60(review))
           throw new Error('选择范围已变化，请重新操作');
         const id=String(item.image_id);
         if(seenIds.has(id))continue;
@@ -9650,28 +10444,13 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         .filter(([source])=>review.labelSummary.some(row=>String(row.label)===source))
         .filter(([source,target])=>source&&target&&source!==target));
       for(let start=0;start<ids.length;start+=100){
-        if(state.ai60Review!==review||review.closed)throw new Error('审核页面已关闭，停止继续处理');
+        if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid())))throw new Error('审核页面已关闭，停止继续处理');
         const batch=ids.slice(start,start+100),requestId=window.BrowserCapabilityRuntime.createClientId('review-',20);
         attempted=true;
         const body={decisions:batch.map(image_id=>({image_id,accepted:true})),
           reject_unmentioned:false,accept_unmentioned:false,commit:true,commit_selected:true,
           label_mapping,request_id:requestId,review_revision:review.reviewRevision};
-        let result;
-        try{
-          result=await api(taskApi(review.id)+'/decisions',{
-            method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-        }catch(error){
-          try{
-            const receipt=await api(taskApi(review.id)+'/decisions/by-request/'+encodeURIComponent(requestId));
-            if(receipt?.status==='completed'&&receipt.result)result=receipt.result;
-            else throw error;
-          }catch{throw new Error('第 '+(start+1)+'～'+(start+batch.length)+' 张正式入库结果未确认；此前已入库 '+completed
-            +' 张。请到审核任务和正式 GT 审计核对，勿重复提交。操作编号：'+requestId)}
-        }
-        if(result?.status==='pending')throw new Error('已入库 '+completed
-          +' 张，后续批次暂缓；本次入库结果待核验，操作编号：'+requestId);
-        if(result?.committed_selected!==true||Number(result.applied_images)!==batch.length||!result.review_revision)
-          throw new Error('入库回执未证明本批 '+batch.length+' 张已写入正式 GT，请核对操作编号：'+requestId);
+        const result=await aiReviewSubmitSelectedBatch60(review,'selected',body);
         review.reviewRevision=Number(result.review_revision);
         review.summary=result.summary||result.review||review.summary;
         for(const id of batch){review.decisions.delete(id);review.edits.delete(id);}
@@ -9689,26 +10468,26 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }finally{
       review.selectionApproving=false;
       if(attempted){review.selected.clear();review.selection=null;review.ambiguityPreview=null;}
-      if(state.ai60Review===review&&!review.closed){if(attempted)await loadReviewPage(review.offset);else renderAiSelection60();}
+      if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid()))){if(attempted)await loadReviewPage(review.offset);else renderAiSelection60();}
     }
   };
   window.inspectAiCandidate60=encoded=>{const review=state.ai60Review,id=decodeURIComponent(encoded),item=review?.seen.get(id),root=document.getElementById('ai60ReviewInspector');if(!root||!item)return;root.innerHTML=`<h3>${esc(item.filename||id)}</h3><div class="ai-candidate-stage"><img src="${esc(item.url||'')}" alt="当前图片">${(item.boxes||[]).map(box=>candidateOverlay(box,item)).join('')}</div><p>${(item.boxes||[]).length} 个候选框 · ${item.gt_committed?'已同意并正式入库，不可重复提交':'尚未最终确认'}</p><p>${esc(item.error||'候选修改与正式标注分离保存')}</p>${item.status!=='failed'&&!item.gt_committed&&(!item.review_state||item.review_state==='active')?`<button class="btn" onclick="editAiCandidate60('${esc(id)}')">编辑候选框</button>`:''}<button class="btn" onclick="openAiDiagnostics60(this,'${encodeURIComponent(id)}');this.closest('.ai-review-inspector')?.classList.remove('open')">查看诊断</button>`;root.dataset.imageId=id;if(item.review_operation_id&&item.review_state&&item.review_state!=='active')root.insertAdjacentHTML('beforeend',`<button class="btn" onclick="openAiTransferReceipt60('${encodeURIComponent(item.review_operation_id)}')">查看转出记录</button>`);root.classList.add('open');root.insertAdjacentHTML('afterbegin',`<button class="btn ai-review-inspector-close" onclick="this.parentElement.classList.remove('open')">收起图片详情</button>`);if(item.status!=='failed'&&!item.gt_committed&&(!item.review_state||item.review_state==='active'))root.insertAdjacentHTML('beforeend',`<button class="btn" onclick="setAiDecision60('${esc(id)}',true)">采用此图</button><button class="btn" onclick="setAiDecision60('${esc(id)}',false)">拒绝此图</button>`)};
-  window.openAiTransferReceipt60=async(encoded,offset=0)=>{const review=state.ai60Review,root=document.getElementById('ai60TransferPanel');if(!review||!root)return;const requestId=decodeURIComponent(encoded),epoch=review.transferReceiptEpoch=(review.transferReceiptEpoch||0)+1;root.hidden=false;root.innerHTML='<p role="status">正在读取转出记录…</p>';try{const result=await api(`${taskApi(review.id)}/negative-transfer/${encodeURIComponent(requestId)}?offset=${offset}&limit=100`);if(state.ai60Review!==review||review.closed||epoch!==review.transferReceiptEpoch||root.hidden||!root.isConnected)return;const names={pending:'待处理',partial:'部分失败',completed:'已转出',undone:'已撤销',undo_pending:'撤销中',transferred:'已转出',failed:'失败'};root.innerHTML=`<h3>转出记录 · ${esc(names[result.status]||result.status)}</h3><p>范围 ${Number(result.total||0)} 张，已记录 ${Number(result.processed||0)} 张</p><p>${result.target?.confirm_absent?'已明确人工确认无目标范围':'仅暂存，未新增训练资格'}</p>${Object.values(result.items||{}).map(item=>`<article><b>${esc(item.filename||item.image_id)}</b><p>${esc(names[item.status]||item.status)}${item.error?' · '+esc(item.error):''}</p></article>`).join('')}<button class="btn" onclick="document.getElementById('ai60TransferPanel').hidden=true">关闭</button>${offset>0?`<button class="btn" onclick="openAiTransferReceipt60('${encodeURIComponent(requestId)}',${Math.max(0,offset-100)})">上一页</button>`:''}${result.next_cursor?`<button class="btn" onclick="openAiTransferReceipt60('${encodeURIComponent(requestId)}',${Number(result.next_cursor)})">下一页</button>`:''}${!result.target?.confirm_absent&&result.status!=='undone'?`<button class="btn" onclick="undoAiTransfer60('${esc(requestId)}',this)">撤销本次转出</button>`:''}`}catch(error){if(epoch===review.transferReceiptEpoch&&root.isConnected)root.textContent=error.message||String(error)}};
+  window.openAiTransferReceipt60=async(encoded,offset=0)=>{const review=state.ai60Review,root=document.getElementById('ai60TransferPanel');if(!review||!root)return;const requestId=decodeURIComponent(encoded),epoch=review.transferReceiptEpoch=(review.transferReceiptEpoch||0)+1;root.hidden=false;root.innerHTML='<p role="status">正在读取转出记录…</p>';try{const result=await api(`${taskApi(review.id,review.projectId)}/negative-transfer/${encodeURIComponent(requestId)}?offset=${offset}&limit=100`);if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid()))||epoch!==review.transferReceiptEpoch||root.hidden||!root.isConnected)return;const names={pending:'待处理',partial:'部分失败',completed:'已转出',undone:'已撤销',undo_pending:'撤销中',transferred:'已转出',failed:'失败'};root.innerHTML=`<h3>转出记录 · ${esc(names[result.status]||result.status)}</h3><p>范围 ${Number(result.total||0)} 张，已记录 ${Number(result.processed||0)} 张</p><p>${result.target?.confirm_absent?'已明确人工确认无目标范围':'仅暂存，未新增训练资格'}</p>${Object.values(result.items||{}).map(item=>`<article><b>${esc(item.filename||item.image_id)}</b><p>${esc(names[item.status]||item.status)}${item.error?' · '+esc(item.error):''}</p></article>`).join('')}<button class="btn" onclick="document.getElementById('ai60TransferPanel').hidden=true">关闭</button>${offset>0?`<button class="btn" onclick="openAiTransferReceipt60('${encodeURIComponent(requestId)}',${Math.max(0,offset-100)})">上一页</button>`:''}${result.next_cursor?`<button class="btn" onclick="openAiTransferReceipt60('${encodeURIComponent(requestId)}',${Number(result.next_cursor)})">下一页</button>`:''}${!result.target?.confirm_absent&&result.status!=='undone'?`<button class="btn" onclick="undoAiTransfer60('${esc(requestId)}',this)">撤销本次转出</button>`:''}`}catch(error){if(epoch===review.transferReceiptEpoch&&root.isConnected)root.textContent=error.message||String(error)}};
   window.resumeAiTransfer60=()=>{const review=state.ai60Review;if(!review)return;try{const saved=JSON.parse(localStorage.getItem(`ai-review-transfer:${pid()}:${review.id}`)||'null');if(!saved)return;review.transferPreview=saved;const root=document.getElementById('ai60TransferPanel');root.hidden=false;root.innerHTML='<h3>恢复转池操作</h3><div id="ai60TransferResult">将按原操作编号查询和补跑，成功项不会重复处理。</div><button class="btn" onclick="submitAiTransfer60(this)">核验并继续原操作</button>'}catch(error){toast(error.message||error)}};
-  window.openAiTransfer60=async()=>{const review=state.ai60Review,root=document.getElementById('ai60TransferPanel');if(!review||!root||review.ambiguitySaving)return;review.transferPreview=null;const n=review.selection?.total??review.selected.size;if(!n)return toast('请先选择图片');root.hidden=false;root.innerHTML='<p>正在读取负样本分类…</p>';try{const result=await api(`/api/v61/projects/${encodeURIComponent(pid())}/negative-pool/categories`);if(state.ai60Review!==review||!root.isConnected)return;root.innerHTML=`<h3>转入负样本池</h3><p>已选择 ${n} 张。弃用本次 AI 候选框，原图与原始证据保留；正式 GT 冲突项会被阻断。</p><label>目标分类<select id="ai60TransferCategory" class="input">${(result.items||[]).map(row=>`<option value="${esc(row.id||row.category_id)}">${esc(row.name)}</option>`).join('')}</select></label><label>目标算法<select id="ai60TransferAlgorithm" class="input"><option value="">项目暂存（不确认训练资格）</option>${(state.algorithms||[]).map(row=>`<option value="${esc(row.id)}">${esc(row.name)}</option>`).join('')}</select></label><label><input id="ai60TransferAbsent" type="checkbox">人工确认本算法相关目标不存在；不勾选则仅暂存、不参与训练</label><div id="ai60TransferResult" role="status"></div><button class="btn" onclick="document.getElementById('ai60TransferPanel').hidden=true">取消</button><button class="btn" onclick="previewAiTransfer60(this)">预检影响范围</button>`}catch(error){root.textContent=error.message||String(error)}};
+  window.openAiTransfer60=async()=>{const review=state.ai60Review,root=document.getElementById('ai60TransferPanel');if(!review||!root||aiReviewSelectionBusy60(review))return;review.transferPreview=null;review.transferRequestId=null;const n=review.selection?.total??review.selected.size;if(!n)return toast('请先选择图片');root.hidden=false;root.innerHTML='<p>正在读取负样本分类…</p>';try{const result=await api(`/api/v61/projects/${encodeURIComponent(pid())}/negative-pool/categories`);if(state.ai60Review!==review||!root.isConnected)return;root.innerHTML=`<h3>转入负样本池</h3><p>已选择 ${n} 张。弃用本次 AI 候选框，原图与原始证据保留；正式 GT 冲突项会被阻断。</p><label>目标分类<select id="ai60TransferCategory" class="input">${(result.items||[]).map(row=>`<option value="${esc(row.id||row.category_id)}">${esc(row.name)}</option>`).join('')}</select></label><label>目标算法<select id="ai60TransferAlgorithm" class="input"><option value="">项目暂存（不确认训练资格）</option>${(state.algorithms||[]).map(row=>`<option value="${esc(row.id)}">${esc(row.name)}</option>`).join('')}</select></label><label><input id="ai60TransferAbsent" type="checkbox">人工确认本算法相关目标不存在；不勾选则仅暂存、不参与训练</label><div id="ai60TransferResult" role="status"></div><button class="btn" onclick="document.getElementById('ai60TransferPanel').hidden=true">取消</button><button class="btn" onclick="previewAiTransfer60(this)">预检影响范围</button>`}catch(error){root.textContent=error.message||String(error)}};
   function aiTransferPayload60(review){return {request_id:review.transferRequestId||(review.transferRequestId=window.BrowserCapabilityRuntime.createClientId('transfer-',20)),...(review.selection?{selection_id:review.selection.selection_id,excluded_image_ids:[...(review.selection.excluded||[])]}:{image_ids:[...review.selected]}),category_ids:[document.getElementById('ai60TransferCategory').value],algorithm_id:document.getElementById('ai60TransferAlgorithm').value.trim(),confirm_absent:document.getElementById('ai60TransferAbsent').checked,review_revision:review.reviewRevision}}
-  window.previewAiTransfer60=async button=>{const review=state.ai60Review;if(!review)return;button.disabled=true;const node=document.getElementById('ai60TransferResult');try{const payload=aiTransferPayload60(review),result=await api(`${taskApi(review.id)}/negative-transfer-preview`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(state.ai60Review!==review||!node?.isConnected)return;review.transferPreview=payload;for(const input of document.querySelectorAll('#ai60TransferPanel input,#ai60TransferPanel select'))input.disabled=true;node.textContent=`共 ${result.total} 张：有框 ${result.with_boxes} 张，0 框 ${result.zero} 张，弃用 ${result.discarded_boxes} 个候选框；正式 GT 冲突 ${result.conflicts} 张，可转入 ${result.eligible} 张。`;button.textContent=`确认转入可用 ${result.eligible} 张`;button.onclick=()=>window.submitAiTransfer60(button)}catch(error){if(node)node.textContent=error.message||String(error)}finally{button.disabled=false}};
-  window.undoAiTransfer60=async(requestId,button)=>{const review=state.ai60Review;if(!review)return;button.disabled=true;try{let result;do{result=await api(`${taskApi(review.id)}/negative-transfer/${encodeURIComponent(requestId)}/undo`,{method:'POST'});if(state.ai60Review!==review||review.closed)return}while(result.status==='pending');if(Array.isArray(result.label_summary))review.labelSummary=result.label_summary;await loadReviewPage(review.offset);button.textContent='已撤销转出'}catch(error){toast(error.message||error);button.disabled=false}};
-  window.submitAiTransfer60=async button=>{const review=state.ai60Review;if(!review?.transferPreview)return;const resultNode=document.getElementById('ai60TransferResult');const payload=review.transferPreview;try{localStorage.setItem(`ai-review-transfer:${pid()}:${review.id}`,JSON.stringify(payload))}catch{}button.disabled=true;try{let result;do{result=await api(`${taskApi(review.id)}/negative-transfer`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(state.ai60Review!==review||review.closed)return;resultNode.textContent=`已转入 ${result.succeeded??'待核验'} 张，失败 ${result.failed??'待核验'} 张。${(result.items||[]).filter(row=>row.error).map(row=>row.error).join('；')}`;}while(result.status==='pending');review.reviewRevision=result.review_revision;if(Array.isArray(result.label_summary))review.labelSummary=result.label_summary;if(result.status==='completed'||result.status==='SUCCEEDED'){review.transferRequestId=null;try{localStorage.removeItem(`ai-review-transfer:${pid()}:${review.id}`)}catch{}window.clearAiSelection60()}await loadReviewPage(review.offset);const undo=document.createElement('button');undo.className='btn';undo.textContent='撤销本次转出';undo.onclick=()=>window.undoAiTransfer60(payload.request_id,undo);resultNode.append(undo);button.textContent='重试未完成项'}catch(error){if(resultNode)resultNode.textContent=`操作尚未确认：${error.message||error}。再次点击将使用原操作编号恢复。`}finally{if(button.isConnected)button.disabled=false}};
+  window.previewAiTransfer60=async button=>{const review=state.ai60Review;if(!review)return;button.disabled=true;const node=document.getElementById('ai60TransferResult');try{const payload=aiTransferPayload60(review),result=await api(`${taskApi(review.id,review.projectId)}/negative-transfer-preview`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(state.ai60Review!==review||!node?.isConnected)return;review.transferPreview=payload;for(const input of document.querySelectorAll('#ai60TransferPanel input,#ai60TransferPanel select'))input.disabled=true;node.textContent=`共 ${result.total} 张：有框 ${result.with_boxes} 张，0 框 ${result.zero} 张，弃用 ${result.discarded_boxes} 个候选框；正式 GT 冲突 ${result.conflicts} 张，可转入 ${result.eligible} 张。`;button.textContent=`确认转入可用 ${result.eligible} 张`;button.onclick=()=>window.submitAiTransfer60(button)}catch(error){if(node)node.textContent=error.message||String(error)}finally{button.disabled=false}};
+  window.undoAiTransfer60=async(requestId,button)=>{const review=state.ai60Review;if(!review)return;button.disabled=true;try{let result;do{result=await api(`${taskApi(review.id,review.projectId)}/negative-transfer/${encodeURIComponent(requestId)}/undo`,{method:'POST'});if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid())))return}while(result.status==='pending');if(Array.isArray(result.label_summary))review.labelSummary=result.label_summary;await loadReviewPage(review.offset);button.textContent='已撤销转出'}catch(error){toast(error.message||error);button.disabled=false}};
+  window.submitAiTransfer60=async button=>{const review=state.ai60Review;if(!review?.transferPreview)return;const resultNode=document.getElementById('ai60TransferResult');const payload=review.transferPreview;if(review.projectId!=null&&String(review.projectId)!==String(pid()))return toast('审核项目已切换，请重新打开原任务');try{const key=`ai-review-transfer:${pid()}:${review.id}`,serialized=JSON.stringify(payload);localStorage.setItem(key,serialized);if(localStorage.getItem(key)!==serialized)throw new Error('操作记录未保存')}catch(error){if(resultNode)resultNode.textContent='无法持久保存转池操作，未提交；请恢复浏览器存储后重试。';return}button.disabled=true;try{let result;do{result=await api(`${taskApi(review.id,review.projectId)}/negative-transfer`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid())))return;resultNode.textContent=`已转入 ${result.succeeded??'待核验'} 张，失败 ${result.failed??'待核验'} 张。${(result.items||[]).filter(row=>row.error).map(row=>row.error).join('；')}`;}while(result.status==='pending');review.reviewRevision=result.review_revision;if(Array.isArray(result.label_summary))review.labelSummary=result.label_summary;if(result.status==='completed'||result.status==='SUCCEEDED'){review.transferRequestId=null;try{localStorage.removeItem(`ai-review-transfer:${pid()}:${review.id}`)}catch{}window.clearAiSelection60()}await loadReviewPage(review.offset);const undo=document.createElement('button');undo.className='btn';undo.textContent='撤销本次转出';undo.onclick=()=>window.undoAiTransfer60(payload.request_id,undo);resultNode.append(undo);button.textContent='重试未完成项'}catch(error){if(resultNode)resultNode.textContent=`操作尚未确认：${error.message||error}。再次点击将使用原操作编号恢复。`}finally{if(button.isConnected)button.disabled=false}};
   window.openAiDiagnostics60=async(button,encodedId)=>{
     const review=state.ai60Review,id=decodeURIComponent(encodedId),card=button.closest('[data-ai66-image-id]')||document.querySelector(`.ai66-candidate-card[data-ai66-image-id="${CSS.escape(id)}"]`),item=review?.seen.get(id);
     if(!review||review.closed||!card||!item)return;
     const grid=card.parentElement,existing=grid.querySelector('[data-ai-diagnostics]');if(existing){existing.remove();if(existing.dataset.imageId===id)return}
     const root=document.createElement('section');root.dataset.aiDiagnostics='';root.dataset.imageId=id;root.setAttribute('aria-label','标注诊断');root.style.cssText='grid-column:1/-1;min-width:0;padding:12px;border:1px solid var(--border,#e5e6eb);border-radius:8px;background:var(--bg,#fff);max-height:70vh;overflow:auto';root.textContent='正在读取本图诊断…';grid.prepend(root);button.disabled=true;
     const ownerPage=String(state.page||''),project=String(pid());
-    const current=()=>state.ai60Review===review&&!review.closed&&String(state.page||'')===ownerPage&&String(pid())===project&&root.isConnected;
+    const current=()=>state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid()))&&String(state.page||'')===ownerPage&&String(pid())===project&&root.isConnected;
     try{
-      const [response,module]=await Promise.all([api(`${taskApi(review.id)}/candidates/${encodeURIComponent(id)}/diagnostics`),import('/static/modules/annotation-diagnostics.js?v=42.24.571')]);
+      const [response,module]=await Promise.all([api(`${taskApi(review.id,review.projectId)}/candidates/${encodeURIComponent(id)}/diagnostics`),import('/static/modules/annotation-diagnostics.js?v=42.24.571')]);
       if(!current())return;
       const image=imageById(id)||item;
       module.mountAnnotationDiagnostics(root,response.diagnostics||{status:response.status||'UNVERIFIED_CONTRACT'},{imageUrl:item.url||image.url||'',finalBoxes:response.diagnostics?.final_boxes||item.boxes||[]});
@@ -9717,13 +10496,16 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   };
   async function loadReviewPage(offset){
     const review=state.ai60Review;if(!review||review.closed||review.ambiguitySaving)return false;
+    const project=String(review.projectId??pid());if(String(pid())!==project)return false;
     review.ambiguityPreview=null;
     const requestEpoch=++review.pageRequestEpoch,nextOffset=Math.max(0,offset);
-    const current=()=>state.ai60Review===review&&!review.closed&&String(state.page||'')===String(review.ownerPage||'')&&review.pageRequestEpoch===requestEpoch;
+    const current=()=>state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid()))&&String(pid())===project&&String(review.projectId??project)===project&&String(state.page||'')===String(review.ownerPage||'')&&review.pageRequestEpoch===requestEpoch;
     review.pageLoading=true;review.pageError='';renderReviewPage();
     try{
-      const response=await api(`${taskApi(review.id)}/candidates?limit=${review.limit}&cursor=${nextOffset}&filter=${encodeURIComponent(review.filter==='target'?'clean_boxes':review.filter)}`);
+      const selectionQuery=review.selection?.selection_id?`&selection_id=${encodeURIComponent(review.selection.selection_id)}`:'';
+      const response=await api(`${taskApi(review.id,review.projectId)}/candidates?limit=${review.limit}&cursor=${nextOffset}&filter=${encodeURIComponent(review.filter==='target'?'clean_boxes':review.filter)}${selectionQuery}`);
       if(!current())return false;
+      if(response.selection_stale){review.selection=null;review.selectionStatus='筛选快照已变化或过期，请重新选择';}
       review.offset=nextOffset;review.total=response.total||0;review.summary=response.summary||{};review.reviewRevision=response.review_revision;review.taskError=response.task_error;review.task=response.task;
       review.items=(response.items||[]);for(const item of review.items){const id=String(item.image_id);if(item.gt_committed||(item.review_state&&item.review_state!=='active')){review.edits.delete(id);review.decisions.delete(id)}else if(item.draft_revision)review.edits.set(id,item.boxes||[])}
       if(Array.isArray(response.label_summary)){review.labelSummary=response.label_summary;for(const row of review.labelSummary){const source=String(row.label||'');if(source&&!review.labelMapping.has(source))review.labelMapping.set(source,source)}}
@@ -9744,7 +10526,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const previous=state.ai60Review;
     if(previous&&!previous.closed){
       if(previous.ambiguitySaving){toast('批量消歧正在保存，请等待结果');return false}
-      if(String(previous.id)===String(id))return loadReviewPage(previous.offset);
+      if(String(previous.id)===String(id)&&String(previous.projectId)===String(pid()))return loadReviewPage(previous.offset);
       if(previous.submitting){toast('当前审核操作正在提交，请等待回执');return false}
       if(state.ai60Edit?.dirty&&!window.confirm('候选框有尚未保存的修改，确定切换审核任务吗？'))return false;
       previous.closed=true;previous.pageRequestEpoch=Number(previous.pageRequestEpoch||0)+1;
@@ -9752,7 +10534,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       document.querySelector('.ai-review-page-shell')?.remove();
     }
     window.AutoLabelPollRuntime?.deactivate?.();
-    state.ai60Review={id:String(id),offset:0,limit:24,total:0,items:[],decisions:new Map(),edits:new Map(),seen:new Map(),labelSummary:[],labelMapping:new Map(),mappingPanelInitialized:false,filter:'all',selected:new Set(),selection:null,summary:{},reviewRevision:0,pageRequestEpoch:0,closed:false,ownerPage:String(state.page||'自动标注及清洗'),pageLoading:true,pageError:'',pendingRequest:aiReviewReadPending60(String(id)),submitting:false};
+    state.ai60Review={id:String(id),projectId:String(pid()),offset:0,limit:24,total:0,items:[],decisions:new Map(),edits:new Map(),seen:new Map(),labelSummary:[],labelMapping:new Map(),mappingPanelInitialized:false,filter:'all',selected:new Set(),selection:null,summary:{},reviewRevision:0,pageRequestEpoch:0,closed:false,ownerPage:String(state.page||'自动标注及清洗'),pageLoading:true,pageError:'',pendingRequest:aiReviewReadPending60(String(id)),submitting:false};
     if(!fromRoute)window.AiReviewRouteRuntime?.open?.(String(id));
     return loadReviewPage(0);
   };
@@ -9796,6 +10578,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     // Only that internal completion may leave while the external UI stays locked.
     if((review?.submitting&&!afterCommit)||review?.ambiguitySaving){toast('审核或批量消歧正在保存，请等待回执');return false}
     if(state.ai60Edit?.dirty&&!window.confirm('候选框有尚未保存的修改，确定离开审核工作台吗？'))return false;
+    window.AiReviewVueRuntime?.leave?.();
     if(review){review.closed=true;review.pageRequestEpoch=Number(review.pageRequestEpoch||0)+1}
     destroyAiCandidateEditor60();state.ai60Edit=null;
     state.ai60Review=null;
@@ -9818,7 +10601,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   function aiCandidateEditImage60(){const edit=state.ai60Edit;return imageById(edit?.id)||state.ai60Review?.seen.get(edit?.id)||{}}
   function destroyAiCandidateEditor60(){const edit=state.ai60Edit;if(!edit)return;edit.closed=true;edit.abort?.abort();edit.editor?.destroy();edit.editor=null}
   window.destroyAiCandidateEditor60=destroyAiCandidateEditor60;
-  function leaveAiCandidateEditor60(){destroyAiCandidateEditor60();state.ai60Edit=null;document.querySelector('.ai66-edit')?.remove?.();document.querySelector('.ai66-review')?.classList?.remove?.('ai66-editing')}
+  function leaveAiCandidateEditor60(){destroyAiCandidateEditor60();state.ai60Edit=null;window.AiReviewVueRuntime?.notify?.();document.querySelector('.ai66-edit')?.remove?.();document.querySelector('.ai66-review')?.classList?.remove?.('ai66-editing')}
   function patchSavedAiCandidate60(id){const item=state.ai60Review?.seen.get(String(id)),card=document.querySelector(`.ai66-candidate-card[data-ai66-image-id="${CSS.escape(String(id))}"]`);if(!item||!card?.querySelector)return;const stage=card.querySelector('.ai-candidate-stage');if(stage){stage.querySelectorAll('.data412-box').forEach(node=>node.remove());stage.insertAdjacentHTML('beforeend',(item.boxes||[]).map(box=>candidateOverlay(box,item)).join(''))}if(!card.querySelector('.ai66-candidate-body em'))card.querySelector('.ai66-candidate-body')?.insertAdjacentHTML('beforeend','<em>已人工修改</em>');renderReviewMetrics60(state.ai60Review)}
   window.cancelAiCandidateEdit60=()=>{if(state.ai60Edit?.dirty&&!window.confirm('候选框有尚未保存的修改，确定放弃吗？'))return;if(state.ai60Edit&&!state.ai60Edit.dirty)patchSavedAiCandidate60(state.ai60Edit.id);leaveAiCandidateEditor60()};
   function renderAiCandidateQueue60(){
@@ -9835,19 +10618,20 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     reviewRoot.classList.add('ai66-editing');
   }
   function renderAiCandidateObjects60(){
+    if(window.AiReviewVueRuntime?.notify?.())return;
     const edit=state.ai60Edit;if(!edit)return;const labels=aiReviewLabels60(),objects=document.getElementById('ai60EditObjects'),coords=document.getElementById('ai60EditCoordinates'),count=document.getElementById('ai66EditCount');if(count)count.textContent=String(edit.boxes.length);
     if(objects)objects.innerHTML=edit.boxes.map((box,index)=>`<div class="ai66-edit-object ${edit.activeBox===index?'active':''}" onclick="selectAiCandidateBox60(${index})"><span>${index+1}</span><select class="select" onclick="event.stopPropagation()" onchange="updateAiCandidateBox60(${index},'label',this.value)">${labels.some(label=>String(label.code)===String(box.label))?'':`<option value="${esc(box.label)}">${esc(box.label)}（待纠正）</option>`}${labels.map(label=>`<option value="${esc(label.code)}" ${String(label.code)===String(box.label)?'selected':''}>${esc(label.display_name||label.code)} · ${esc(label.code)}</option>`).join('')}</select><button class="btn mini danger" onclick="event.stopPropagation();deleteAiCandidateBox60(${index})">删除</button></div>`).join('')||'<div class="empty">当前没有候选框，可直接在图片上拖拽新建。</div>';
     if(coords)coords.innerHTML=edit.boxes.map((box,index)=>`<div class="ai66-edit-coord"><b>#${index+1}</b>${['x1','y1','x2','y2'].map(key=>`<label><span>${key}</span><input class="input" type="number" value="${String(Number(box[key]))}" onchange="updateAiCandidateBox60(${index},'${key}',this.value)"></label>`).join('')}</div>`).join('')||'<div class="muted">无坐标</div>';
   }
-  function candidateEditorTools60(){const editor=state.ai60Edit?.editor,root=document.querySelector('.ai66-edit');if(!editor||!root)return;const view=editor.snapshot();root.querySelectorAll('[data-ai60-mode]').forEach(button=>{button.classList.toggle('primary',button.dataset.ai60Mode===view.mode);button.setAttribute('aria-pressed',String(button.dataset.ai60Mode===view.mode))});const hide=root.querySelector('[data-ai60-visibility]');if(hide){hide.textContent=view.visible?'隐藏框':'显示框';hide.setAttribute('aria-pressed',String(!view.visible))}}
-  function candidateBoxesValid60(boxes){const image=aiCandidateEditImage60(),element=document.getElementById('ai60EditImg'),width=Number(element?.naturalWidth||image.width),height=Number(element?.naturalHeight||image.height);return width>0&&height>0&&boxes.every(box=>['x1','y1','x2','y2'].every(key=>Number.isFinite(Number(box[key])))&&Number(box.x1)>=0&&Number(box.y1)>=0&&Number(box.x2)<=width&&Number(box.y2)<=height&&Number(box.x2)>Number(box.x1)&&Number(box.y2)>Number(box.y1)&&String(box.label||''))}
+  function candidateEditorTools60(){if(window.AiReviewVueRuntime?.notify?.())return;const editor=state.ai60Edit?.editor,root=document.querySelector('.ai66-edit');if(!editor||!root)return;const view=editor.snapshot();root.querySelectorAll('[data-ai60-mode]').forEach(button=>{button.classList.toggle('primary',button.dataset.ai60Mode===view.mode);button.setAttribute('aria-pressed',String(button.dataset.ai60Mode===view.mode))});const hide=root.querySelector('[data-ai60-visibility]');if(hide){hide.textContent=view.visible?'隐藏框':'显示框';hide.setAttribute('aria-pressed',String(!view.visible))}}
+  function candidateBoxesValid60(boxes){const image=aiCandidateEditImage60(),element=state.ai60Edit?.dom?.image||document.getElementById('ai60EditImg'),width=Number(element?.naturalWidth||image.width),height=Number(element?.naturalHeight||image.height);return width>0&&height>0&&boxes.every(box=>['x1','y1','x2','y2'].every(key=>Number.isFinite(Number(box[key])))&&Number(box.x1)>=0&&Number(box.y1)>=0&&Number(box.x2)<=width&&Number(box.y2)<=height&&Number(box.x2)>Number(box.x1)&&Number(box.y2)>Number(box.y1)&&String(box.label||''))}
   function commitCandidateDraft60(edit,boxes,selectedId){
     if(state.ai60Edit!==edit||edit.closed)return false;if(!candidateBoxesValid60(boxes)){toast('候选框坐标或标签无效，请检查图片边界');return false}if(JSON.stringify(boxes)===JSON.stringify(edit.boxes))return false;
     edit.history.push(edit.boxes.map(box=>({...box})));if(edit.history.length>50)edit.history.shift();edit.redo=[];edit.boxes=boxes.map(box=>({...box,source:'ai_candidate_reviewed'}));edit.activeBox=selectedId==null?null:edit.boxes.findIndex(box=>String(box.id)===String(selectedId));if(edit.activeBox<0)edit.activeBox=null;edit.dirty=true;renderAiCandidateObjects60();return true;
   }
-  function renderAiCandidateStage60(){const edit=state.ai60Edit,img=document.getElementById('ai60EditImg');if(!edit||!img)return;const item=state.ai60Review?.seen.get(edit.id),image=aiCandidateEditImage60(),url=String(item?.url||image.url||'');if(img.getAttribute('src')!==url)img.setAttribute('src',url);edit.editor?.sync({boxes:edit.boxes,labels:aiReviewLabels60(),label:aiReviewLabels60().find(label=>String(label.code)===String(edit.labelCode))||null,selectedId:edit.activeBox==null?null:edit.boxes[edit.activeBox]?.id});renderAiCandidateObjects60();candidateEditorTools60()}
-  function bindAiCandidateEditor60(){
-    const edit=state.ai60Edit,root=document.querySelector('.ai66-edit'),image=document.getElementById('ai60EditImg'),viewport=document.getElementById('ai60EditViewport'),world=document.getElementById('ai60EditStage');if(!edit||edit.closed||!root||!image||!viewport||!world||edit.editor||edit.pending)return;
+  function renderAiCandidateStage60(){const edit=state.ai60Edit,img=edit?.dom?.image||document.getElementById('ai60EditImg');if(!edit||!img)return;const item=state.ai60Review?.seen.get(edit.id),image=aiCandidateEditImage60(),url=String(item?.url||image.url||'');if(!edit.dom&&img.getAttribute('src')!==url)img.setAttribute('src',url);edit.editor?.sync({boxes:edit.boxes,labels:aiReviewLabels60(),label:aiReviewLabels60().find(label=>String(label.code)===String(edit.labelCode))||null,selectedId:edit.activeBox==null?null:edit.boxes[edit.activeBox]?.id});renderAiCandidateObjects60();candidateEditorTools60()}
+  function bindAiCandidateEditor60(elements){
+    const edit=state.ai60Edit,root=elements?.root||document.querySelector('.ai66-edit'),image=elements?.image||document.getElementById('ai60EditImg'),viewport=elements?.viewport||document.getElementById('ai60EditViewport'),world=elements?.world||document.getElementById('ai60EditStage');if(elements&&edit)edit.dom=elements;if(!edit||edit.closed||!root||!image||!viewport||!world||edit.editor||edit.pending)return;
     const review=state.ai60Review,project=String(pid()),page=String(state.page||'');const current=()=>state.ai60Edit===edit&&!edit.closed&&state.ai60Review===review&&String(pid())===project&&String(state.page||'')===page&&root.isConnected;
     const active=()=>{
       if(!current())return false;
@@ -9862,11 +10646,14 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       const factory=window.PlatformCore?.createAnnotoriousEditor;if(!factory)throw new Error('标注组件尚未就绪，请刷新后重试');
       const editor=await factory({image,viewport,world,signal:edit.abort.signal,getBoxes:()=>edit.boxes,getLabels:aiReviewLabels60,getLabel:()=>aiReviewLabels60().find(label=>String(label.code)===String(edit.labelCode))||null,getSelectedId:()=>edit.activeBox==null?null:edit.boxes[edit.activeBox]?.id,isActive:active,
         onSelect:id=>{if(!current())return;edit.activeBox=id==null?null:edit.boxes.findIndex(box=>String(box.id)===String(id));if(edit.activeBox<0)edit.activeBox=null;renderAiCandidateObjects60();candidateEditorTools60()},
-        onCommit:(boxes,{selectedId})=>{if(current())commitCandidateDraft60(edit,boxes,selectedId)},onError:()=>{if(current())toast('候选框修改无效，请检查图片边界、框大小和类别')},onSave:()=>window.saveAiCandidateEdit60(),onUndo:()=>window.undoAiCandidate60(),onRedo:()=>window.redoAiCandidate60(),onChooseLabel:label=>window.chooseAiCandidateLabel60(label.code),onVisibilityChange:candidateEditorTools60,onModeChange:candidateEditorTools60,onEscape:()=>window.ModalPresentationRuntime?.hideTooltip?.(),onViewportChange:({scale})=>{if(current()){const node=document.getElementById('ai60EditZoom');if(node)node.textContent=`${Math.round(scale*100)}%`}}
-      });if(!current()){editor.destroy();return}edit.editor=editor;renderAiCandidateStage60();editor.fit();const status=document.getElementById('ai60EditStatus');if(status)status.textContent='候选草稿 · 保存后仍需确认审核';
-    })().catch(error=>{if(current()){toast(error.message||error);const status=document.getElementById('ai60EditStatus');if(status)status.textContent='编辑器读取失败，请关闭后重试'}}).finally(()=>{edit.pending=null});
+        onCommit:(boxes,{selectedId})=>{if(current())commitCandidateDraft60(edit,boxes,selectedId)},onError:()=>{if(current())toast('候选框修改无效，请检查图片边界、框大小和类别')},onSave:()=>window.saveAiCandidateEdit60(),onUndo:()=>window.undoAiCandidate60(),onRedo:()=>window.redoAiCandidate60(),onChooseLabel:label=>window.chooseAiCandidateLabel60(label.code),onVisibilityChange:candidateEditorTools60,onModeChange:candidateEditorTools60,onEscape:()=>window.ModalPresentationRuntime?.hideTooltip?.(),onViewportChange:({scale})=>{if(current()){window.AiReviewVueRuntime?.notify?.();const node=document.getElementById('ai60EditZoom');if(node)node.textContent=`${Math.round(scale*100)}%`}}
+      });if(!current()){editor.destroy();return}edit.editor=editor;renderAiCandidateStage60();editor.fit();const status=document.getElementById('ai60EditStatus');if(status)status.textContent='候选草稿 · 保存后仍需确认审核';edit.status='候选草稿 · 保存后仍需确认审核';window.AiReviewVueRuntime?.notify?.();return editor;
+    })().catch(error=>{if(current()){toast(error.message||error);const status=document.getElementById('ai60EditStatus');if(status)status.textContent='编辑器读取失败，请关闭后重试'}}).finally(()=>{edit.pending=null;window.AiReviewVueRuntime?.notify?.()});
+    return edit.pending;
   }
+  window.bindAiCandidateEditor60=bindAiCandidateEditor60;
   function renderCandidateEditor60(){
+    if(window.AiReviewVueRuntime?.notify?.())return;
     const edit=state.ai60Edit,item=state.ai60Review?.seen.get(edit?.id),image=aiCandidateEditImage60();if(!edit||!item)return;ensureCandidateEditorShell60();renderAiCandidateQueue60();const filename=document.getElementById('ai66EditFilename');if(filename)filename.textContent=item.filename||image.filename||item.image_id;
     const notice=document.getElementById('ai66EditConflictNotice');if(notice){notice.hidden=!item.manual_review_required;if(item.manual_review_required)notice.textContent='本图存在跨标签重叠框（例如 person / tangzhe），请核对原图，删除或调整错误的类别及框。冲突未消除前不能保存审核草稿，也不能写入正式标注。其他无冲突框会保留。'}
     const labelOptions=aiReviewLabels60().map(label=>`<option value="${esc(label.code)}">${esc(label.display_name||label.code)} · ${esc(label.code)}</option>`).join('');const newLabel=document.getElementById('ai66EditNewLabel');if(newLabel){newLabel.innerHTML=labelOptions;newLabel.value=edit.labelCode||''}const filter=document.querySelector('.ai66-edit [data-ai60-filter]');if(filter)filter.innerHTML='<option value="">全部类别</option>'+labelOptions;renderAiCandidateStage60();renderAiCandidateObjects60();bindAiCandidateEditor60();
@@ -9885,21 +10672,58 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   window.resetAiCandidateZoom60=()=>state.ai60Edit?.editor?.resetZoom();
   window.fitAiCandidate60=()=>state.ai60Edit?.editor?.fit();
   window.addAiCandidateBox60=()=>{state.ai60Edit?.editor?.setMode('draw');candidateEditorTools60()};
-  window.reloadAiCandidateDraft60=async()=>{const review=state.ai60Review,edit=state.ai60Edit;if(!review||!edit||edit.saving)return;if(edit.dirty&&!window.confirm('重新载入将放弃本地未保存修改，是否继续？'))return;try{const result=await api(`${taskApi(review.id)}/candidates/${encodeURIComponent(edit.id)}`);if(state.ai60Edit!==edit||state.ai60Review!==review)return;review.seen.set(edit.id,result.item);review.reviewRevision=result.review_revision;edit.boxes=(result.item.boxes||[]).map(box=>({...box}));edit.dirty=false;edit.history=[];edit.redo=[];edit.saveRequestId=null;edit.editor?.sync({boxes:edit.boxes});renderCandidateEditor60();const status=document.getElementById('ai60EditStatus');if(status)status.textContent=`已重新载入服务器版本 ${result.item.draft_revision||0}`}catch(error){toast(error.message||error)}};
-  window.saveAiCandidateEdit60=async()=>{const edit=state.ai60Edit,review=state.ai60Review;if(!edit||edit.closed||edit.saving)return;edit.editor?.flush();if(!candidateBoxesValid60(edit.boxes))return toast('候选框坐标或标签无效，请检查图片边界');const item=review?.seen.get(edit.id);if(!item)return;const status=document.getElementById('ai60EditStatus');edit.saving=true;if(status)status.textContent='正在保存…';try{const result=await api(`${taskApi(review.id)}/candidates/${encodeURIComponent(edit.id)}/draft`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({boxes:edit.boxes,revision:item.draft_revision||0,request_id:edit.saveRequestId||(edit.saveRequestId=window.BrowserCapabilityRuntime.createClientId('draft-',20))})});if(state.ai60Edit!==edit||state.ai60Review!==review||edit.closed)return;item.boxes=edit.boxes.map(box=>({...box,source:'ai_candidate_reviewed'}));item.draft_revision=result.revision;review.reviewRevision=result.review_revision;review.summary=result.summary||review.summary;if(Array.isArray(result.label_summary))review.labelSummary=result.label_summary;renderAiSelection60();review.edits.set(edit.id,item.boxes);review.decisions.set(edit.id,item.manual_review_required?false:true);renderReviewPage();edit.dirty=false;edit.saveRequestId=null;if(status)status.textContent=`${item.manual_review_required?'已保存人工消歧，请返回列表点击「采用」':'已保存'} · 版本 ${result.revision} · ${Number.isFinite(Number(result.saved_at))?new Date(Number(result.saved_at)*1000).toLocaleTimeString('zh-CN'):result.saved_at||''}`;}catch(error){if(status&&state.ai60Edit===edit){status.textContent=`保存失败，修改仍保留：${error.message||error}。`;if(Number(error.httpStatus)===409)status.insertAdjacentHTML('beforeend','<button class="btn mini" onclick="reloadAiCandidateDraft60()">重新载入服务器草稿</button>')}}finally{edit.saving=false}};
+  window.reloadAiCandidateDraft60=async()=>{const review=state.ai60Review,edit=state.ai60Edit;if(!review||!edit||edit.saving)return;if(edit.dirty&&!window.confirm('重新载入将放弃本地未保存修改，是否继续？'))return;try{const result=await api(`${taskApi(review.id,review.projectId)}/candidates/${encodeURIComponent(edit.id)}`);if(state.ai60Edit!==edit||state.ai60Review!==review)return;review.seen.set(edit.id,result.item);review.reviewRevision=result.review_revision;edit.boxes=(result.item.boxes||[]).map(box=>({...box}));edit.dirty=false;edit.history=[];edit.redo=[];edit.saveRequestId=null;edit.editor?.sync({boxes:edit.boxes});renderCandidateEditor60();const status=document.getElementById('ai60EditStatus');if(status)status.textContent=`已重新载入服务器版本 ${result.item.draft_revision||0}`}catch(error){toast(error.message||error)}};
+  window.saveAiCandidateEdit60=async()=>{const edit=state.ai60Edit,review=state.ai60Review;if(!edit||edit.closed||edit.saving)return;edit.editor?.flush();if(!candidateBoxesValid60(edit.boxes))return toast('候选框坐标或标签无效，请检查图片边界');const item=review?.seen.get(edit.id);if(!item)return;const status=document.getElementById('ai60EditStatus');edit.saving=true;edit.status='正在保存候选草稿…';edit.error='';window.AiReviewVueRuntime?.notify?.();if(status)status.textContent='正在保存…';try{const result=await api(`${taskApi(review.id,review.projectId)}/candidates/${encodeURIComponent(edit.id)}/draft`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({boxes:edit.boxes,revision:item.draft_revision||0,request_id:edit.saveRequestId||(edit.saveRequestId=window.BrowserCapabilityRuntime.createClientId('draft-',20))})});if(state.ai60Edit!==edit||state.ai60Review!==review||edit.closed)return;item.boxes=edit.boxes.map(box=>({...box,source:'ai_candidate_reviewed'}));item.draft_revision=result.revision;review.reviewRevision=result.review_revision;review.summary=result.summary||review.summary;if(Array.isArray(result.label_summary))review.labelSummary=result.label_summary;renderAiSelection60();review.edits.set(edit.id,item.boxes);review.decisions.set(edit.id,item.manual_review_required?false:true);renderReviewPage();edit.dirty=false;edit.saveRequestId=null;edit.status='候选草稿已保存 · 仍需确认审核';if(status)status.textContent=`${item.manual_review_required?'已保存人工消歧，请返回列表点击「采用」':'已保存'} · 版本 ${result.revision} · ${Number.isFinite(Number(result.saved_at))?new Date(Number(result.saved_at)*1000).toLocaleTimeString('zh-CN'):result.saved_at||''}`;}catch(error){if(state.ai60Edit===edit){edit.error=String(error.message||error);window.AiReviewVueRuntime?.notify?.();}if(status&&state.ai60Edit===edit){status.textContent=`保存失败，修改仍保留：${error.message||error}。`;if(Number(error.httpStatus)===409)status.insertAdjacentHTML('beforeend','<button class="btn mini" onclick="reloadAiCandidateDraft60()">重新载入服务器草稿</button>')}}finally{edit.saving=false;window.AiReviewVueRuntime?.notify?.()}};
   function aiReviewPendingKey60(id){return `ai-review-operation:${pid()}:${id}`}
   function aiReviewReadPending60(id){
     try{const record=JSON.parse(localStorage.getItem(aiReviewPendingKey60(id))||'null');return /^[A-Za-z0-9_-]{12,80}$/.test(String(record?.request_id||''))?record:null}catch(_){return null}
   }
   function aiReviewSavePending60(review,record){
+    const encoded=JSON.stringify(record),key=aiReviewPendingKey60(review.id);
+    try{localStorage.setItem(key,encoded);if(localStorage.getItem(key)!==encoded)throw new Error('storage verification failed')}
+    catch(_){throw new Error('无法保存审核操作回执，请启用本地存储后重试；本次未提交')}
     review.pendingRequest=record;
-    try{localStorage.setItem(aiReviewPendingKey60(review.id),JSON.stringify(record))}catch(_){/* In-memory identity still prevents a second submission. */}
     if(state.ai60Review===review)renderReviewPage();
   }
   function aiReviewClearPending60(review){
+    try{const key=aiReviewPendingKey60(review.id);localStorage.removeItem(key);if(localStorage.getItem(key)!=null)throw new Error('storage verification failed')}
+    catch(_){throw new Error('无法清除已核验操作记录，请保留原操作编号并恢复查询')}
     review.pendingRequest=null;
-    try{localStorage.removeItem(aiReviewPendingKey60(review.id))}catch(_){}
     if(state.ai60Review===review)renderReviewPage();
+  }
+  function aiReviewSelectedReceiptValid60(record,result){
+    return result?.committed_selected===true&&Number(result.applied_images)===record.expected_count
+      &&Number.isInteger(Number(result.review_revision))&&Number(result.review_revision)>0;
+  }
+  function aiReviewPacketCurrent60(review,record){
+    return state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid()))&&String(pid())===record.project_id&&String(review.id)===record.task_id
+      &&(review.projectId==null||String(review.projectId)===record.project_id);
+  }
+  async function aiReviewSubmitSelectedBatch60(review,kind,body){
+    if(review.pendingRequest||aiReviewReadPending60(review.id))throw new Error('已有审核操作待核验，请查询原回执');
+    const record={kind,request_id:body.request_id,project_id:String(pid()),task_id:String(review.id),
+      body:JSON.parse(JSON.stringify(body)),expected_count:body.decisions.length,created_at:Date.now()};
+    if(!aiReviewPacketCurrent60(review,record))throw new Error('审核页面已切换，本次未提交');
+    aiReviewSavePending60(review,record);
+    let result;
+    try{result=await api(taskApi(review.id,review.projectId)+'/decisions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(record.body)})}
+    catch(error){
+      if(!aiReviewPacketCurrent60(review,record))throw error;
+      // Revision/identity and GT-write 409s can be ambiguous; retain the packet.
+      if([400,422].includes(Number(error.httpStatus))){aiReviewClearPending60(review);throw error}
+      const receipt=await api(taskApi(review.id,review.projectId)+'/decisions/by-request/'+encodeURIComponent(record.request_id)).catch(()=>null);
+      if(receipt?.request_id===record.request_id){
+        if(receipt.status==='completed')result=receipt.result;
+        if(receipt.status==='rejected'){
+          aiReviewClearPending60(review);
+          throw new Error(receipt.detail?.message||receipt.detail||'原审核操作未写入正式 GT，请重新核对候选');
+        }
+      }
+    }
+    if(!aiReviewPacketCurrent60(review,record))throw new Error('审核页面已切换，请在原任务查询操作回执');
+    if(!aiReviewSelectedReceiptValid60(record,result))throw new Error('正式入库结果待核验，后续已停止。请查询原操作编号：'+record.request_id);
+    aiReviewClearPending60(review);
+    return result;
   }
   function aiReviewSetSubmitting60(review,busy){
     review.submitting=busy;
@@ -9908,7 +10732,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const footer=document.querySelector('.ai66-review-footer');if(footer)footer.setAttribute('aria-busy',String(busy));
   }
   async function finishAiReview60(review,result,mode,ownerPage,action){
-      if(state.ai60Review!==review||review.closed||(action&&!action.isCurrent()))return;
+      if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid()))||(action&&!action.isCurrent()))return;
       aiReviewClearPending60(review);
       applyTaskResult(result);window.closeAiReview60?.({afterCommit:true});
       if(!result.queued_for_commit){
@@ -9924,7 +10748,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       try{
         terminal=await window.PlatformCore.taskPoller.waitForTaskTerminal({
           initialTask:result.task,registry:window.PollRegistryRuntime,key:`ai-review-commit:${review.id}`,ownerPages:[ownerPage],delay:700,maxAttempts:900,
-          load:()=>api(taskApi(review.id)),onUpdate:renderProgress,
+          load:()=>api(taskApi(review.id,review.projectId)),onUpdate:renderProgress,
         });
       }finally{
         if(pauseListPoll&&state.page===ownerPage&&(state.v427OpsTab||'label')==='label')window.AutoLabelPollRuntime?.activate?.(state.annotationTasks60||[]);
@@ -9942,12 +10766,45 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
   async function aiReviewLookupReceipt60(review){
     const pending=review.pendingRequest||aiReviewReadPending60(review.id);
     if(!pending)return null;
-    const receipt=await api(`${taskApi(review.id)}/decisions/by-request/${encodeURIComponent(pending.request_id)}`);
+    if(pending.project_id&&(!aiReviewPacketCurrent60(review,pending)))throw new Error('审核操作身份不一致，请返回原项目任务核验');
+    const receipt=await api(`${taskApi(review.id,review.projectId)}/decisions/by-request/${encodeURIComponent(pending.request_id)}`);
+    if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid()))||(pending.project_id&&!aiReviewPacketCurrent60(review,pending)))throw new Error('审核页面已切换，已保留原操作记录');
     if(receipt?.request_id!==pending.request_id)throw new Error('审核操作回执编号不一致，请核验任务状态');
     return receipt;
   }
+  window.lookupAiReviewReceipt60=async()=>{
+    const review=state.ai60Review;if(!review||review.closed||review.submitting)return;
+    const pending=review.pendingRequest||aiReviewReadPending60(review.id);
+    if(!pending)return;
+    if(!['selected','ambiguity'].includes(pending.kind))return window.completeAiReview60(pending.mode||'partial');
+    aiReviewSetSubmitting60(review,true);
+    try{
+      if(!aiReviewPacketCurrent60(review,pending))throw new Error('审核操作身份不一致，请返回原项目任务核验');
+      const receipt=await aiReviewLookupReceipt60(review);
+      if(receipt?.status==='rejected'){
+        aiReviewClearPending60(review);
+        review.selected.clear();review.selection=null;review.ambiguityPreview=null;
+        review.selectionStatus=receipt.detail?.message||receipt.detail||'原审核操作未写入正式 GT，请重新核对候选';
+        await loadReviewPage(review.offset);
+        return;
+      }
+      if(receipt?.status!=='completed'||!aiReviewSelectedReceiptValid60(pending,receipt.result))throw new Error('原操作仍待核验，请保留操作编号，勿重新提交');
+      const result=receipt.result;
+      aiReviewClearPending60(review);
+      review.reviewRevision=Number(result.review_revision);review.summary=result.summary||result.review||review.summary;
+      for(const decision of pending.body?.decisions||[]){review.decisions.delete(String(decision.image_id));review.edits.delete(String(decision.image_id));}
+      review.selected.clear();review.selection=null;review.ambiguityPreview=null;
+      review.selectionStatus='已核验原操作：正式入库 '+pending.expected_count+' 张；其他图片保持待审核。';
+      window.MaterialPaginationRuntime61?.invalidate?.();state.aiMaterialStatesSignature60='';state.aiMaterialStatesLoadedAt60=0;
+      if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))await loadReviewPage(review.offset);
+    }catch(error){if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))toast(String(error.message||error));}
+    finally{aiReviewSetSubmitting60(review,false);}
+  };
   window.completeAiReview60=async mode=>{
     const review=state.ai60Review;if(!review||review.closed||review.submitting||review.decisionSaving||review.ambiguitySaving)return;
+    if(review.projectId!=null&&String(review.projectId)!==String(pid()))return toast('审核项目已切换，请重新打开原任务');
+    const originalPending=review.pendingRequest||aiReviewReadPending60(review.id);
+    if(['selected','ambiguity'].includes(originalPending?.kind))return window.lookupAiReviewReceipt60();
     const ownerPage=String(state.page||''),action=window.NavigationStability?.action?.(state.page);
     aiReviewSetSubmitting60(review,true);
     try{
@@ -9956,7 +10813,10 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         const receipt=await aiReviewLookupReceipt60(review);
         if(receipt?.status==='completed'&&receipt.result){
           await finishAiReview60(review,receipt.result,pending.mode||mode,ownerPage,action);
-        }else if(state.ai60Review===review&&!review.closed){
+        }else if(receipt?.status==='rejected'){
+          aiReviewClearPending60(review);
+          toast(receipt.detail?.message||receipt.detail||'原审核操作已被拒绝');
+        }else if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid()))){
           toast('原审核操作尚未确认结果。请稍后再次查询或查看任务状态，勿重复提交');
         }
         return;
@@ -9968,15 +10828,15 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       const label_mapping=Object.fromEntries([...review.labelMapping].filter(([source])=>review.labelSummary.some(row=>String(row.label)===source)).filter(([source,target])=>source&&target&&source!==target));
       const body={decisions,reject_unmentioned:mode!=='accept',accept_unmentioned:mode==='accept',commit:true,label_mapping,request_id:newAiCreateRequestId429(),review_revision:review.reviewRevision,expected_remaining:review.summary?.remaining_reviewable};
       aiReviewSavePending60(review,{request_id:body.request_id,mode,created_at:Date.now()});
-      const result=await api(`${taskApi(review.id)}/decisions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const result=await api(`${taskApi(review.id,review.projectId)}/decisions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       if(result?.status==='pending'){
-        if(state.ai60Review===review&&!review.closed)toast('审核操作已受理，正在核对持久回执；请使用查询结果按钮');
+        if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))toast('审核操作已受理，正在核对持久回执；请使用查询结果按钮');
         return;
       }
       if(!result?.task)throw new Error('审核请求未返回有效回执，需按原操作编号查询，不要再次提交');
       await finishAiReview60(review,result,mode,ownerPage,action);
     }catch(error){
-      if(state.ai60Review!==review||review.closed||(action&&!action.isCurrent()))return;
+      if(state.ai60Review!==review||review.closed||(review.projectId!=null&&String(review.projectId)!==String(pid()))||(action&&!action.isCurrent()))return;
       if([400,409,422].includes(Number(error.httpStatus))){aiReviewClearPending60(review);toast(error.message||error);return}
       try{
         const receipt=await aiReviewLookupReceipt60(review);
@@ -9986,7 +10846,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
           return;
         }
       }catch(_lookupError){/* A missing/failed lookup cannot prove the POST never executed. */}
-      if(state.ai60Review===review&&!review.closed)toast(`${error.message||error}。审核结果尚不确定，请查询原操作编号或查看任务状态，勿再次提交`);
+      if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))toast(`${error.message||error}。审核结果尚不确定，请查询原操作编号或查看任务状态，勿再次提交`);
     }finally{aiReviewSetSubmitting60(review,false)}
   };
   // Retired UI entrypoints remain only as compatibility aliases. They must

@@ -68,8 +68,8 @@ test('entry bundles use cache-bust markers independently from formal release tru
   assert.equal(index.includes('/static/modules/training-task-visibility-runtime.js'), false);
   assert.equal(main.includes("./modules/training-task-visibility-runtime.js?v=4226386"), true);
   assert.equal(main.includes("./modules/material-pagination-runtime.js?v=42.25.568"), true);
-  assert.equal(main.includes("./modules/material-batches.js?v=422411"), true);
-  assert.equal(index.includes('/static/zip-import-bootstrap.mjs?v=4226549'), true);
+  assert.equal(main.includes("./modules/material-batches.js?v=20261117callback1"), true);
+  assert.equal(index.includes('/static/zip-import-bootstrap.mjs?v=4226550'), true);
   assert.equal(index.includes('/static/training-checkpoint-resume-bootstrap.mjs?v=422541'), true);
   assert.equal(index.includes('<span id="versionBadge" class="version-badge">v—</span>'), true);
 });
@@ -91,7 +91,7 @@ test('negative sample runtime is cache-busted with canonical owner retirement', 
 });
 
 test('training material picker canonical confirm asset is current', () => {
-  assert.equal(main.includes("./modules/training-material-picker-runtime.js?v=42.25.587"), true);
+  assert.equal(main.includes("./modules/training-material-picker-runtime.js?v=42.25.613"), true);
   const runtime = fs.readFileSync(new URL('../../static/modules/training-material-picker-runtime.js', import.meta.url), 'utf8');
   const browser = fs.readFileSync(new URL('../browser/training-material-picker-performance.spec.mjs', import.meta.url), 'utf8');
   assert.ok(runtime.includes("build: 'training-material-picker-runtime-422616'"));

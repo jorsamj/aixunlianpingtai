@@ -60,9 +60,22 @@ export function trainingInheritedDefaults(algorithm={}) {
   return {...(['fp16','fp32'].includes(precision)?{precision,amp:precision==='fp16'}:{}),...(Number.isInteger(size)&&size>=32&&size<=4096?{imgsz:size}:{})};
 }
 
+/**
+ * FP-02: the inherited base version's real recorded training parameters.
+ * Returns only what that version actually recorded; callers must show 未取得
+ * instead of inventing a precision/dtype the platform never observed.
+ */
+export function trainingInheritedActual(algorithm={}, versionId='') {
+  const id=String(versionId||'').trim();
+  if(!id||!algorithm||typeof algorithm!=='object'||!Array.isArray(algorithm.versions))return {};
+  const version=algorithm.versions.find(row=>String(row?.id||row?.version_id||'')===id);
+  const actual=version?.training_lineage?.parameters?.actual||version?.training_report?.actual_train_params||version?.report?.actual_train_params;
+  return actual&&typeof actual==='object'&&!Array.isArray(actual)?{...actual}:{};
+}
+
 export function createTrainingDraft(values = {}) {
   const splitMode = String(values.splitMode || 'random_test_from_training_pool');
-  if (!['random_test_from_training_pool', 'independent_test_set'].includes(splitMode)) {
+  if (!['random_test_from_training_pool', 'independent_test_set', 'fixed_zip_train_val_test'].includes(splitMode)) {
     throw new Error('不支持的训练素材切分方式');
   }
 
@@ -86,6 +99,8 @@ export function createTrainingDraft(values = {}) {
     trainSelectionRef:String(values.trainSelectionRef || ''),
     trainSelectionCount:Math.max(0,Number(values.trainSelectionCount || 0)),
     testMaterialIds,
+    testSelectionRef:splitMode === 'independent_test_set' ? String(values.testSelectionRef || '') : '',
+    testSelectionCount:splitMode === 'independent_test_set' ? Math.max(0,Number(values.testSelectionCount || 0)) : 0,
     ...(values.duplicateReview ? {duplicateReview: {
       ...(values.duplicateReview.review_kind==='EXPLICIT_SELECTION_ADJUSTMENT'?{review_kind:'EXPLICIT_SELECTION_ADJUSTMENT'}:{}),
       original_train_image_ids: unique(values.duplicateReview.original_train_image_ids),
@@ -95,11 +110,19 @@ export function createTrainingDraft(values = {}) {
       annotation_revision: Number(values.duplicateReview.annotation_revision),
     }} : {}),
     splitMode,
+    zipSourceJobIds: unique(values.zipSourceJobIds),
     experimentPercent: splitMode === 'random_test_from_training_pool'
-      ? numberOr(values.experimentPercent, 20)
+      ? numberOr(values.experimentPercent ?? 20, 20)
       : null,
-    validationPercent: numberOr(values.validationPercent, 20),
+    validationPercent: splitMode === 'fixed_zip_train_val_test' ? null : numberOr(values.validationPercent, 20),
     newLabelCodes: unique(values.newLabelCodes),
+    advancedLabelConfig: Array.isArray(values.advancedLabelConfig)
+      ? values.advancedLabelConfig.map(item => ({
+          code: String(item?.code || ''),
+          class_id: Number(item?.class_id),
+          output_name: String(item?.output_name || ''),
+        })).filter(item => item.code)
+      : [],
     benchmarkReuseEnabled: Boolean(values.benchmarkReuseEnabled),
     history_policy: String(values.history_policy || 'new_for_algorithm'),
     robustness_policy: JSON.parse(JSON.stringify(values.robustness_policy || {mode:'inherit'})),
@@ -118,14 +141,98 @@ export function createTrainingDraft(values = {}) {
   };
 }
 
+export const frozenRevisionKeys = ['repository_revision','annotation_revision','usage_revision','negative_pool_revision','negative_confirmation_revision'];
+
+export function frozenEdit(parent, revision) {
+  return {parent, revision, excluded: [], attempt: null, confirmed: null};
+}
+
+export function changeFrozenExclusions(edit, ids) {
+  const excluded = [...new Set(ids)].sort();
+  if (excluded.length > 2000) throw new Error('最多排除 2,000 张素材。请缩小筛选范围后重新冻结。');
+  return {...edit, excluded};
+}
+
+export function frozenEditKey(actor, project, identity, role, kind) {
+  return 'training-frozen-edit:' + JSON.stringify([actor,project,identity.algorithm_asset_id,
+    identity.base_version_id || '',identity.framework || '',identity.history_policy || 'new_for_algorithm',role,kind]);
+}
+
+export function readFrozenEdit(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    if (value?.parent?.selection_ref && Number.isSafeInteger(value.parent.count) &&
+        value.parent.count > 0 && value.revision && Array.isArray(value.excluded) &&
+        value.excluded.length <= 2000) return value;
+  } catch {}
+  return null;
+}
+
+export function pendingFrozenEdit(edit) {
+  return !!edit?.attempt && edit.attempt.key === JSON.stringify(edit.excluded) && edit.confirmed?.key !== edit.attempt.key;
+}
+
+export function settledFrozenEdit(edit) {
+  // A receipt only covers the exact exclusion list it was derived from. A later
+  // tentative edit must never be answered with an older, wider receipt, even
+  // when the parent reference has expired and no new confirmation is possible.
+  return edit?.confirmed && edit.confirmed.key === JSON.stringify(edit.excluded) ? edit.confirmed.receipt : null;
+}
+
+export function confirmedFrozenExclusions(edit) {
+  if (!edit?.confirmed) return null;
+  try {
+    const value = JSON.parse(edit.confirmed.key);
+    return Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function frozenEditError(error, edit) {
+  if (error?.httpStatus === 409) return '素材证据已更新，请重新冻结后确认。已确认范围仍保留供核验。';
+  if (pendingFrozenEdit(edit) && (error instanceof TypeError || error instanceof SyntaxError || error?.code === 'REQUEST_TIMEOUT')) {
+    return '确认结果待核验。再次点击确认将查询同一次操作。';
+  }
+  return error?.message || '冻结范围核验失败，请重试。';
+}
+
+export async function confirmFrozenEdit(edit, identity, {derive, write, requestId, parentExpired = false}) {
+  const count = edit.parent.count - edit.excluded.length;
+  if (count <= 0) throw new Error('请至少保留一张素材。');
+  const key = JSON.stringify(edit.excluded);
+  if (edit.confirmed?.key === key) return edit.confirmed.receipt;
+  // An expired parent can still release a confirmation that was already sent,
+  // but it can never confirm a newer exclusion list. Refuse instead of falling
+  // back to an older receipt that silently drops the unconfirmed edit.
+  if (parentExpired) {
+    if (!pendingFrozenEdit(edit)) {
+      throw new Error('原冻结范围已过期，尚未确认的排除修改无法提交。请改用已确认范围，或清空后重新冻结。');
+    }
+  } else if (identity.role === 'train' && !edit.excluded.length && !edit.confirmed && !edit.attempt) {
+    return edit.parent;
+  }
+  const attempt = edit.attempt?.key === key ? edit.attempt : {key,id:requestId()};
+  // Persist the intent before sending. Losing the response must never
+  // silently allocate another request for the same range.
+  const pending = {...edit,attempt};
+  write(pending);
+  const receipt = await derive({...identity,parent_ref:edit.parent.selection_ref,excluded_image_ids:edit.excluded,
+    expected_revisions:edit.revision,confirm:true,request_id:attempt.id});
+  if (receipt.parent_ref !== edit.parent.selection_ref || receipt.role !== identity.role ||
+      receipt.count !== count || !receipt.selection_ref) throw new Error('冻结范围回执未通过核验，请重试原确认。');
+  write({...pending,confirmed:{key,receipt}});
+  return receipt;
+}
+
 export function trainingDraftToRequest(draft, parameters = {}) {
   const normalized = createTrainingDraft(draft);
   if (!normalized.algorithmId) throw new Error('请选择训练算法');
-  if (!normalized.materialIds.length && !normalized.trainSelectionRef) throw new Error('请选择训练素材');
+  if (normalized.splitMode !== 'fixed_zip_train_val_test' && !normalized.materialIds.length && !normalized.trainSelectionRef) throw new Error('请选择训练素材');
   if (!normalized.baseVersionId && !normalized.newLabelCodes.length) {
     throw new Error('首次训练至少选择一个训练标签');
   }
-  if (!(normalized.validationPercent > 0 && normalized.validationPercent < 100)) {
+  if (normalized.splitMode !== 'fixed_zip_train_val_test' && !(normalized.validationPercent > 0 && normalized.validationPercent < 100)) {
     throw new Error('验证集比例必须在 0 到 100 之间');
   }
   if (normalized.splitMode === 'random_test_from_training_pool'
@@ -135,15 +242,27 @@ export function trainingDraftToRequest(draft, parameters = {}) {
   if (normalized.splitMode === 'random_test_from_training_pool' && normalized.validationPercent + normalized.experimentPercent >= 100) {
     throw new Error('训练集比例必须大于 0；请调整验证集和试验集比例');
   }
-  if (normalized.splitMode === 'independent_test_set' && !normalized.testMaterialIds.length) {
+  if (normalized.splitMode === 'independent_test_set' && !normalized.testMaterialIds.length && !normalized.testSelectionRef) {
     throw new Error('请选择独立试验素材');
   }
-  const overlap = normalized.testMaterialIds.filter(id => normalized.materialIds.includes(id));
+  const trainIdSet = normalized.testMaterialIds.length ? new Set(normalized.materialIds) : null;
+  const overlap = normalized.testMaterialIds.filter(id => trainIdSet.has(id));
   if (overlap.length) throw new Error('训练素材与独立试验素材不能重复');
   if (!Number.isInteger(normalized.priority) || normalized.priority < 1 || normalized.priority > 999) {
     throw new Error('任务优先级必须是 1~999 的整数');
   }
 
+  if (normalized.splitMode === 'fixed_zip_train_val_test' && !normalized.zipSourceJobIds.length) throw new Error('请选择 ZIP 来源');
+  // Only a complete, unique mapping of this task's current labels may be sent.
+  // A mapping left over from another label set or another mother model is stale
+  // and the server would treat it as an explicit head-reuse claim.
+  const baseMapping = Array.isArray(normalized.config?.base_label_mapping)
+    ? normalized.config.base_label_mapping.filter(row => row && typeof row === 'object') : [];
+  const baseMappingTargets = baseMapping.map(row => String(row.target_code || ''));
+  const baseMappingValid = baseMapping.length > 0
+    && baseMapping.length === normalized.newLabelCodes.length
+    && new Set(baseMappingTargets).size === baseMappingTargets.length
+    && baseMappingTargets.every(code => normalized.newLabelCodes.includes(code));
   const request = {
     ...parameters,
     algorithm_asset_id: normalized.algorithmId,
@@ -154,18 +273,26 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     split_mode: normalized.splitMode,
     train_image_ids: normalized.trainSelectionRef ? [] : normalized.materialIds,
     ...(normalized.trainSelectionRef?{train_selection_ref:normalized.trainSelectionRef}:{}),
-    test_image_ids: normalized.testMaterialIds,
+    test_image_ids: normalized.testSelectionRef ? [] : normalized.testMaterialIds,
+    ...(normalized.testSelectionRef?{test_selection_ref:normalized.testSelectionRef}:{}),
     experiment_percent: normalized.experimentPercent,
     validation_percent: normalized.validationPercent,
     train_labels: normalized.newLabelCodes,
+    ...(Array.isArray(normalized.advancedLabelConfig) && normalized.advancedLabelConfig.length
+      ? {advanced_label_config: normalized.advancedLabelConfig} : {}),
+    ...(baseMappingValid ? {base_label_mapping: baseMapping} : {}),
     resource_strategy: normalized.resource.strategy,
     resource_profile: normalized.resource.profile,
     device: normalized.resource.device,
     gpu_policy: normalized.resource.gpuPolicy,
     queue_priority: normalized.priority,
   };
+  if (normalized.splitMode === 'fixed_zip_train_val_test') {
+    delete request.train_image_ids; delete request.test_image_ids; delete request.train_selection_ref;
+    request.zip_source_job_ids = normalized.zipSourceJobIds;
+  }
   if (normalized.resource.batch != null) request.batch = normalized.resource.batch;
-  if (normalized.duplicateReview) {
+  if (normalized.duplicateReview && normalized.splitMode !== 'fixed_zip_train_val_test') {
     request.duplicate_review = normalized.duplicateReview;
     request.expected_material_revision = normalized.duplicateReview.material_revision;
     request.expected_annotation_revision = normalized.duplicateReview.annotation_revision;
@@ -174,4 +301,19 @@ export function trainingDraftToRequest(draft, parameters = {}) {
   if (normalized.resource.cache != null) request.cache = normalized.resource.cache;
   if (Object.hasOwn(request, 'cache')) request.cache = trainingCacheRequestValue(request.cache);
   return request;
+}
+
+export function trainingConfigurationDefaults() {
+  return {
+    model: '', epochs: 150, time: null, imgsz: 640, batch: 8,
+    device: 'auto', precision: 'auto', optimizer: 'auto', patience: 40,
+    early_stopping_enabled: false, workers: 0,
+    lr0: .01, lrf: .01, momentum: .937, weight_decay: .0005, warmup_epochs: 3,
+    close_mosaic: 10, mosaic: 1, mixup: 0, hsv_h: .015, hsv_s: .7, hsv_v: .4,
+    degrees: 0, translate: .1, scale: .5, shear: 0, perspective: 0, flipud: 0, fliplr: .5,
+    cache: 'False', pretrained: true, amp: true, rect: false, cos_lr: false,
+    freeze: 0, multi_scale: 0, save_period: -1, seed: 0, deterministic: true,
+    eval_interval: 10, eval_metric: 'map50', continue_threshold: 0, stop_threshold: .90,
+    val_max_samples: 0, queue_priority: 50, auto_convert_targets: [],
+  };
 }

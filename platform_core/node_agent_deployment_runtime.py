@@ -17,6 +17,12 @@ from urllib.parse import urlparse
 
 import requests
 
+from .node_agent_supervisor_gate import (
+    assert_direct_remote_launch_permitted,
+    SupervisorExecutionBoundaryRequired,
+    SupervisorExecutionBoundaryInvalid,
+)
+from .rknn_runtime import RKNN_PLATFORM_CHIPS, rknn_platform_code
 from .node_agent_executor_runtime import (
     AgentExecutionWorkdir,
     ExecutionLeaseMonitor,
@@ -345,13 +351,14 @@ class AgentDeploymentRunner:
             except (TypeError, ValueError) as error:
                 raise AgentDeploymentRuntimeError("RKNN board input_size is invalid") from error
             probe_chip = str(self.rknn_board_probe.get("chip") or "").strip().lower()
+            requested_platform = rknn_platform_code(chip)
             if (
                 not bool(self.rknn_board_probe.get("available"))
-                or chip not in {"rk3568", "rk3576"}
-                or probe_chip != chip
+                or requested_platform not in RKNN_PLATFORM_CHIPS
+                or probe_chip != requested_platform
             ):
                 raise AgentDeploymentRuntimeError(
-                    "current Agent is not a verified RK3568/RK3576 board matching this task"
+                    "current Agent is not a verified Rockchip NPU board matching this task"
                 )
             if input_size < 32 or input_size > 4096:
                 raise AgentDeploymentRuntimeError("RKNN board input_size is out of range")
@@ -590,6 +597,11 @@ class AgentDeploymentRunner:
             runtime_phase = workdir / "runtime-phase.json"
             runtime_phase.unlink(missing_ok=True)
             with runtime_log.open("w", encoding="utf-8", errors="ignore") as log:
+                try:
+                    assert_direct_remote_launch_permitted()
+                except (SupervisorExecutionBoundaryRequired,
+                        SupervisorExecutionBoundaryInvalid) as error:
+                    raise RemoteExecutionFenced(str(error)) from error
                 launched = launch_process(
                     command,
                     cwd=self.runtime_root,

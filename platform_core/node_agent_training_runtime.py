@@ -25,6 +25,20 @@ from urllib.parse import urlparse
 
 import requests
 
+from .node_agent_settlement import (
+    TERMINAL_TASK_STATUSES,
+    recover_and_verify,
+    settlement_of,
+    no_launch_evidence,
+    canonical_digest,
+    resource_wait_receipt_error,
+    strict_int,
+)
+from .node_agent_supervisor_gate import (
+    assert_direct_remote_launch_permitted,
+    SupervisorExecutionBoundaryRequired,
+    SupervisorExecutionBoundaryInvalid,
+)
 from .node_agent_executor_runtime import (
     AgentExecutionWorkdir,
     ExecutionLeaseMonitor,
@@ -53,6 +67,8 @@ _MAX_PROGRESS_HEARTBEAT_SECONDS = 1.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
+_SETTLED_TASK_STATUSES = TERMINAL_TASK_STATUSES
+
 class AgentTrainingRuntimeError(RuntimeError):
     pass
 
@@ -64,6 +80,7 @@ class AgentTrainingOutcome:
     status: str
     result_ref: str = ""
     error: str = ""
+    resource_wait_receipt: dict | None = None
 
 
 class _MonitoredUploadBody:
@@ -211,6 +228,9 @@ class AgentTrainingRunner:
         process_poll_interval: float = 0.2,
         resource_resolver=None,
         mother_model_install_dir: str | Path | None = None,
+        recovery_coordinator=None,
+        on_process_started=None,
+        require_stop_proof: bool = False,
     ) -> None:
         self.client = client
         self.workdirs = workdirs
@@ -234,6 +254,13 @@ class AgentTrainingRunner:
         self._active_lease: RemoteExecutionLease | None = None
         self._shutdown_event = threading.Event()
         self._recovery_error = ""
+        self._shutdown_error = ""
+        self._recovery_coordinator = recovery_coordinator
+        self._on_process_started = on_process_started
+        self._require_stop_proof = bool(require_stop_proof)
+        self._resource_wait_pending = False
+        self._launch_boundary_entered = False
+        self._last_process_identity = None
         self._recover_persisted_processes()
 
     @property
@@ -244,6 +271,10 @@ class AgentTrainingRunner:
     def recovery_error(self) -> str:
         return str(self._recovery_error or "")
 
+    def refresh_recovery(self) -> bool:
+        """Re-consume the node-wide recovery verdict (coordinator-owned)."""
+        return self._recover_persisted_processes()
+
     def _set_active_process(
         self,
         lease: RemoteExecutionLease,
@@ -252,6 +283,24 @@ class AgentTrainingRunner:
         with self._identity_lock:
             self._active_lease = lease
             self._active_identity = identity
+            self._last_process_identity = identity
+
+    def _publish_active_process(self, identity: ProcessIdentity) -> None:
+        callback = self._on_process_started
+        if callable(callback):
+            callback(identity)
+
+    def _register_start_identity(self, lease: RemoteExecutionLease, identity: ProcessIdentity) -> None:
+        if not self._require_stop_proof:
+            return
+        self.client.record_start_identity(
+            lease,
+            {
+                "pid": int(identity.pid),
+                "create_time": float(identity.create_time),
+                "command_hash": str(identity.command_hash),
+            },
+        )
 
     def _clear_active_process(self) -> None:
         with self._identity_lock:
@@ -265,11 +314,38 @@ class AgentTrainingRunner:
             return self._active_lease, self._active_identity
 
     def _recover_persisted_processes(self) -> bool:
+        if self._recovery_coordinator is not None:
+            # One node-level coordinator owns the recovery scan. Runners only
+            # consume its verdict; they must not independently terminate shared
+            # persisted process records.
+            self._recovery_error = self._recovery_coordinator.prepare()
+            return not bool(self._recovery_error)
         try:
+            unverified = self.workdirs.list_unverified_process_launch_intents()
+            if unverified:
+                self._recovery_error = (
+                    "remote launch outcome is unverified; exact process identity "
+                    "was not persisted for "
+                    + str(unverified[0]["kind"]) + " task "
+                    + str(unverified[0]["task_id"])
+                )
+                return False
             records = self.workdirs.list_process_identities()
         except (OSError, ValueError) as error:
             self._recovery_error = (
                 f"persisted training process identity is unsafe or unreadable: {error}"
+            )
+            return False
+        if os.name == "nt" and records:
+            # CREATE_NEW_PROCESS_GROUP is not a Windows Job Object. After a
+            # Node Agent restart we no longer own the original child handles,
+            # and a departed leader PID does not prove SDK/DataLoader children
+            # exited. Never erase the persisted identity or admit a new task
+            # without a durable OS job boundary and verified cleanup.
+            self._recovery_error = (
+                "Windows training recovery lacks Job Object descendant stop proof; "
+                "persisted process identity retained for "
+                + str(records[0]["task_id"])
             )
             return False
         for record in records:
@@ -277,6 +353,7 @@ class AgentTrainingRunner:
                 pid=int(record["pid"]),
                 create_time=float(record["create_time"]),
                 command_hash=str(record["command_hash"]),
+                group_token=str(record.get("group_token") or ""),
             )
             try:
                 self.controller.terminate_tree(identity, timeout=8.0)
@@ -288,7 +365,29 @@ class AgentTrainingRunner:
                     f"{type(error).__name__}: {error}"
                 )
                 return False
+            if self.client is not None:
+                # The legacy no-coordinator path still needs the central fact: a
+                # verified local stop is not a settlement. One authenticated,
+                # fenced recovery request settles the exact original execution;
+                # the refreshed status must then prove the terminal state, the
+                # ProcessIdentity and the released Assignment/Hold.
+                _status, problem = recover_and_verify(
+                    self.client,
+                    record,
+                    node_id=str(getattr(self.client, "node_id", "") or ""),
+                )
+                if problem:
+                    self._recovery_error = (
+                        "training execution is not centrally settled; the original "
+                        f"process identity is retained: {problem}"
+                    )
+                    return False
             try:
+                # Settled: the trusted-stop witness goes before the unique
+                # ProcessIdentity so an interruption keeps the recovery witness.
+                self.workdirs.clear_stop_evidence(
+                    str(record["task_id"]), int(record["generation"]),
+                )
                 self.workdirs.clear_process_identity_record(
                     str(record["task_id"]),
                     int(record["generation"]),
@@ -313,6 +412,32 @@ class AgentTrainingRunner:
                 self._cleanup_training_workdir(recovered_lease, trainer_started=True, committed=False)
         self._recovery_error = ""
         return True
+
+    def _record_execution_failure(self, lease, outcome: str, error: BaseException) -> None:
+        """Persist bounded, secret-free evidence of why this execution stopped.
+
+        Without it an operator sees a dead worker, a cleared ProcessIdentity and
+        a released workspace with nothing explaining which guard fired. Only
+        codes and the exception message are recorded; no lease token, no Node
+        token, no credential material.
+        """
+        try:
+            workdir = self.workdirs.path_for(lease)
+        except (OSError, ValueError):
+            return
+        record = {
+            "task_id": str(lease.task_id),
+            "generation": int(lease.generation),
+            "outcome": str(outcome),
+            "error_type": type(error).__name__,
+            "error": str(error)[:1500],
+            "recovery_error": str(self._recovery_error or "")[:600],
+            "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        try:
+            self.workdirs._atomic_write_json(workdir / "execution-error.json", record)
+        except (OSError, ValueError):
+            pass  # Diagnostics must never mask the real failure.
 
     def _cleanup_training_workdir(self, lease, *, trainer_started, committed, model_evidence=None):
         """Process death is proven by the caller; retain uncommitted recovery evidence."""
@@ -381,7 +506,151 @@ class AgentTrainingRunner:
             except OSError:
                 pass  # Retain files when even the local audit write is unavailable.
 
-    def _terminate_active(self, *, strict: bool = False) -> bool:
+    def _node_id(self) -> str:
+        return str(getattr(self.client, "node_id", "") or "")
+
+    def _execution_record(self, lease) -> dict[str, Any] | None:
+        """The original durable execution facts this settlement must bind to."""
+        identity = self._last_process_identity
+        try:
+            assignment_generation, gpu_uuid = self._assignment_identity(lease)
+        except (TypeError, ValueError):
+            return None
+        record = {
+            "task_id": str(lease.task_id),
+            "generation": int(lease.generation),
+            "assignment_generation": int(assignment_generation),
+            "gpu_uuid": str(gpu_uuid or ""),
+            "execution_slots": int(getattr(lease, "execution_slots", 0) or 0),
+        }
+        if identity is not None:
+            record.update(pid=int(identity.pid), create_time=float(identity.create_time),
+                          command_hash=str(identity.command_hash))
+        else:
+            # Identity absence alone proves nothing: the persisted launch
+            # intent and the in-memory boundary must both exclude a spawn.
+            try:
+                if (self._launch_boundary_entered
+                        or self.workdirs.read_process_launch_intent(lease) is not None
+                        or self.workdirs.read_process_identity(lease) is not None):
+                    return None
+            except (OSError, ValueError):
+                return None
+            record["no_process_launched"] = True
+            record["no_launch_evidence"] = no_launch_evidence(record)
+        return record
+
+    def _settlement_problem(self, lease, expected: str | None = None) -> str:
+        record = self._execution_record(lease)
+        if record is None:
+            return "original training process identity is unavailable"
+        _status, error = settlement_of(
+            self.client,
+            record,
+            node_id=self._node_id(),
+            expected_status=expected,
+        )
+        return error
+
+    def _central_settlement(self, lease) -> bool:
+        """Whether the control plane already settled this exact execution."""
+        return not self._settlement_problem(lease)
+
+    @staticmethod
+    def _body_matches(body, lease, expected: str) -> bool | None:
+        """``True`` agrees, ``False`` contradicts, ``None`` is incomplete.
+
+        The body is never the settlement itself; a contradictory body is a
+        fail-closed answer while an incomplete one is re-verified centrally.
+        """
+        if not isinstance(body, Mapping):
+            return None
+        task = body.get("task")
+        if not isinstance(task, Mapping):
+            return None
+        if task.get("task_id") is not None and str(task.get("task_id")) != str(lease.task_id):
+            return False
+        declared = task.get("status")
+        if declared is not None and str(declared) != str(expected):
+            return False
+        attempt = task.get("execution_attempt", task.get("attempt"))
+        if attempt is not None and strict_int(attempt) != int(lease.generation):
+            return False
+        return True
+
+    def _verified_settlement(self, lease, expected: str, body=None) -> bool:
+        """Confirm the exact expected terminal state from the control plane."""
+        if body is not None and self._body_matches(body, lease, expected) is False:
+            return False
+        return not self._settlement_problem(lease, expected)
+
+    def _persist_stop_evidence(self, lease, identity, *, reason: str) -> bool:
+        """Record a verified local stop without discarding the original identity.
+
+        The durable ProcessIdentity is the only local witness that a specific
+        PID/create_time existed. Deleting it before the control plane confirms
+        the stop proof leaves the task RUNNING with its GPU Hold HELD and no
+        evidence that could ever prove otherwise, so the verified stop is
+        recorded *next to* the identity and the identity is cleared only after
+        an authoritative central answer.
+        """
+        try:
+            workdir = self.workdirs.path_for(lease)
+            assignment_generation, gpu_uuid = self._assignment_identity(lease)
+        except (OSError, ValueError, AttributeError, TypeError):
+            return False
+        record = {
+            "task_id": str(lease.task_id),
+            "execution_attempt": int(lease.generation),
+            "assignment_generation": int(assignment_generation or 0),
+            "gpu_uuid": str(gpu_uuid or ""),
+            "execution_slots": int(getattr(lease, "execution_slots", 0) or 0),
+            "proof_type": "PROCESS_STOP_VERIFIED",
+            "stop_verified": True,
+            "no_process_launched": False,
+            "reason": str(reason)[:300],
+            "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "process_identity": {
+                "pid": int(getattr(identity, "pid", 0) or 0),
+                "create_time": float(getattr(identity, "create_time", 0.0) or 0.0),
+                "command_hash": str(getattr(identity, "command_hash", "") or ""),
+            },
+        }
+        try:
+            self.workdirs._atomic_write_json(
+                workdir / "process-stop-verified.json", record
+            )
+        except (OSError, ValueError):
+            # Never mask the stop result with a diagnostics failure - but never
+            # report the stop as persisted either.
+            return False
+        return True
+
+    def _confirm_stop_cleanup(self, lease) -> None:
+        """Drop the local recovery evidence now that the control plane agrees.
+
+        Only callers holding an authoritative terminal answer may remove it;
+        clearing it earlier destroys the only evidence a restart needs. The
+        trusted-stop witness is removed before the ProcessIdentity so that an
+        interruption leaves the unique recovery witness behind.
+        """
+        try:
+            self.workdirs.clear_stop_evidence(str(lease.task_id), int(lease.generation))
+        except (OSError, ValueError) as error:
+            self._recovery_error = (
+                "training stop evidence cleanup could not be persisted: "
+                f"{type(error).__name__}: {error}"
+            )
+            return
+        try:
+            self.workdirs.clear_process_identity(lease)
+        except (OSError, ValueError) as error:
+            self._recovery_error = (
+                "training process identity cleanup could not be persisted: "
+                f"{type(error).__name__}: {error}"
+            )
+
+    def _terminate_active(self, *, strict: bool = False, graceful: bool = False) -> bool:
         lease, identity = self._active_process()
         if identity is None:
             return True
@@ -398,23 +667,51 @@ class AgentTrainingRunner:
                 raise RemoteExecutionFenced(self._recovery_error) from error
             return False
         if lease is not None:
-            try:
-                self.workdirs.clear_process_identity(lease)
-            except (OSError, ValueError) as error:
-                self._recovery_error = (
-                    "training process identity cleanup could not be persisted: "
-                    f"{type(error).__name__}: {error}"
+            persisted = self._persist_stop_evidence(
+                lease, identity, reason="graceful_shutdown" if graceful else "terminate_active"
+            )
+            if graceful:
+                # Only release the unique recovery witness once the stop proof is
+                # durably written, accepted by the control plane AND the
+                # execution is actually settled; otherwise keep the identity so
+                # a restart can still prove what happened.
+                confirmed = False
+                try:
+                    confirmed = self._submit_stop_proof(lease)
+                except Exception as error:  # best effort: never block shutdown
+                    self._shutdown_error = (
+                        "graceful shutdown could not confirm the stop proof: "
+                        f"{type(error).__name__}: {error}"
+                    )
+                else:
+                    if not confirmed:
+                        self._shutdown_error = (
+                            "stop proof was not confirmed by the control plane; "
+                            "the original process identity is retained"
+                        )
+                if not persisted:
+                    self._shutdown_error = (
+                        "the verified local stop could not be persisted; the original "
+                        "process identity is retained"
+                    )
+                elif confirmed and not self._shutdown_error and self._central_settlement(lease):
+                    self._confirm_stop_cleanup(lease)
+                elif confirmed and not self._shutdown_error:
+                    self._shutdown_error = (
+                        "the control plane accepted the stop proof but has not "
+                        "settled the execution; the original process identity is retained"
+                    )
+            elif not persisted:
+                self._shutdown_error = (
+                    "the verified local stop could not be persisted; the original "
+                    "process identity is retained"
                 )
-                if strict:
-                    raise RemoteExecutionFenced(self._recovery_error) from error
-                return False
         self._clear_active_process()
-        self._recovery_error = ""
         return True
 
     def request_shutdown(self) -> None:
         self._shutdown_event.set()
-        self._terminate_active()
+        self._terminate_active(graceful=True)
 
     def _assert_active(self, monitor: ExecutionLeaseMonitor) -> None:
         if self._shutdown_event.is_set():
@@ -557,7 +854,7 @@ class AgentTrainingRunner:
 
     def _materialize_indexed_inputs(self, lease, workdir, monitor):
         from .training_tasks import materialize_portable_dataset, resolve_remote_training_bundle, resolve_training_input_freeze
-        from .training_splits import SplitRequest, SplitMode
+        from .training_splits import SplitRequest
         self._assert_active(monitor)
         body = self.client.training_inputs_manifest(lease)
         self._assert_active(monitor)
@@ -567,9 +864,7 @@ class AgentTrainingRunner:
                 or frozen.get("source_input_freeze_id") != inputs.get("input_freeze_id")):
             raise AgentTrainingRuntimeError("frozen input origin identity changed")
         split = frozen.get("split") or {}
-        request = SplitRequest(mode=SplitMode(split["mode"]),
-            train_image_ids=tuple(split["train_image_ids"]), test_image_ids=tuple(split["test_image_ids"]),
-            experiment_percent=split.get("experiment_percent"), validation_percent=split["validation_percent"])
+        request = SplitRequest.from_payload(split, mode_key="mode")
         rows, _schema, _manifest, snapshot = resolve_training_input_freeze(
             frozen, request, seed=split["seed"], supplement_candidate_set=body.get("supplement_candidate_set"),
         )
@@ -746,6 +1041,12 @@ class AgentTrainingRunner:
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
+        gpu_uuid = str(context.get("gpu_uuid") or "").strip()
+        if gpu_uuid:
+            # The resolver must never inspect a GPU outside this execution's
+            # assignment. The trainer worker repeats the same UUID mask before
+            # importing torch/ultralytics.
+            env["CUDA_VISIBLE_DEVICES"] = gpu_uuid
         try:
             completed = subprocess.run(
                 command,
@@ -761,6 +1062,12 @@ class AgentTrainingRunner:
                 f"RESOURCE_PREPARE_FAILED: {type(error).__name__}: {error}"
             ) from error
         if completed.returncode != 0:
+            failure = _read_json(output_path, {})
+            admission = failure.get("resource_admission") if isinstance(failure, dict) else None
+            if isinstance(admission, dict):
+                error = AgentTrainingRuntimeError(f"{admission.get('code')}: {admission.get('reason')}")
+                error.resource_admission = admission
+                raise error
             detail = (completed.stderr or completed.stdout or "resource resolver failed").strip()
             canonical_errors = re.findall(
                 r"\b([A-Z][A-Z0-9_]{2,}):\s*([^\r\n]+)",
@@ -1197,6 +1504,9 @@ class AgentTrainingRunner:
             "--ai-intervention",
             "false",
         ]
+        if lease.payload_ref:
+            command.extend(['--execution-attempt',str(lease.generation),'--execution-payload-ref',
+                lease.payload_ref,'--execution-anchor-ref',f'execution-inputs/v1/attempt-{lease.generation}.json'])
         return project, job_dir / "job.json", worker, command
 
     def _upload_result(
@@ -1276,6 +1586,68 @@ class AgentTrainingRunner:
             except Exception:
                 pass
 
+    def _assignment_identity(self, lease: RemoteExecutionLease) -> tuple[int, str]:
+        assignment = lease.assignment if isinstance(lease.assignment, Mapping) else {}
+        config = assignment.get("resolved_execution_config")
+        config = config if isinstance(config, Mapping) else {}
+        selected = config.get("selected_gpu")
+        selected = selected if isinstance(selected, Mapping) else {}
+        return int(assignment.get("generation") or 0), str(selected.get("uuid") or "")
+
+    def _submit_no_launch_proof(self, lease: RemoteExecutionLease) -> None:
+        if self._launch_boundary_entered or self.workdirs.read_process_launch_intent(lease) is not None:
+            raise AgentTrainingRuntimeError("STOP_PROOF_LAUNCH_INTENT_PRESENT")
+        if self.workdirs.read_process_identity(lease) is not None:
+            raise AgentTrainingRuntimeError("STOP_PROOF_IDENTITY_PRESENT")
+        assignment_generation, gpu_uuid = self._assignment_identity(lease)
+        evidence = {
+            "launch_boundary_entered": False,
+            "persisted_launch_intent": False,
+            "persisted_process_identity": False,
+            "task_id": str(lease.task_id),
+            "assignment_generation": assignment_generation,
+            "execution_attempt": int(lease.generation),
+            "gpu_uuid": gpu_uuid,
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        self.client.record_stop_proof(
+            lease,
+            assignment_generation=assignment_generation,
+            gpu_uuid=gpu_uuid,
+            process_identity={},
+            stop_verified=True,
+            no_process_launched=True,
+            no_launch_evidence={**evidence, "intent_sha256": digest},
+        )
+
+    def _submit_stop_proof(self, lease: RemoteExecutionLease) -> bool:
+        """Return True only when the control plane accepted the stop proof."""
+        if not self._require_stop_proof:
+            # Single-slot execution: the caller has no central stop-proof
+            # contract, so this is not an authoritative confirmation.
+            return False
+        identity = self._last_process_identity
+        if identity is None:
+            self._submit_no_launch_proof(lease)
+            return True
+        # Verify the OS process group/token boundary before attesting stop.
+        self.controller.terminate_tree(identity, timeout=5.0)
+        assignment_generation, gpu_uuid = self._assignment_identity(lease)
+        self.client.record_stop_proof(
+            lease,
+            assignment_generation=assignment_generation,
+            gpu_uuid=gpu_uuid,
+            process_identity={
+                "pid": int(identity.pid),
+                "create_time": float(identity.create_time),
+                "command_hash": str(identity.command_hash),
+            },
+            stop_verified=True,
+        )
+        return True
+
     def _finish_best_effort(
         self,
         lease: RemoteExecutionLease,
@@ -1283,16 +1655,75 @@ class AgentTrainingRunner:
         *,
         result_ref: str | None = None,
         error: str | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> str | None:
+        """Publish and verify one terminal state; return it only when settled."""
+        if self._execution_record(lease) is None:
+            # An unknown launch must retain its lease/resources and evidence;
+            # never publish a terminal state before proving a process boundary.
+            return None
         try:
-            return self.client.finish(
+            self._submit_stop_proof(lease)
+            body = self.client.finish(
                 lease,
                 status,
                 result_ref=result_ref,
                 error=error,
             )
-        except (NodeExecutorHTTPError, OSError, requests.RequestException):
+        except (NodeExecutorHTTPError, OSError, requests.RequestException, AgentTrainingRuntimeError):
+            body = None
+        if body is not None and self._body_matches(body, lease, status) is False:
             return None
+        if not self._verified_settlement(lease, status, body):
+            # A lost or unexpected response is not a settlement: keep the
+            # durable identity so a restart can recover idempotently.
+            return None
+        self._confirm_stop_cleanup(lease)
+        return str(status)
+
+    def _requeue_resource_shortage(self, lease, error):
+        admission = getattr(error, "resource_admission", None)
+        if not isinstance(admission, Mapping):
+            return None
+        record = self._execution_record(lease)
+        if record is None or record.get("no_process_launched") is not True:
+            return None  # Started OOM/runtime errors keep the original failure path.
+        request = {
+            "execution_lease_token": lease.lease_token, "execution_generation": int(lease.generation),
+            "assignment_generation": record["assignment_generation"], "gpu_uuid": record["gpu_uuid"],
+            "no_launch_evidence": record["no_launch_evidence"], "admission": dict(admission),
+        }
+        self._resource_wait_pending = True
+        self._resource_wait_request_body = request
+        self.workdirs._atomic_write_json(self.workdirs.path_for(lease) / "resource-wait-request.json", request)
+        try:
+            self.client.requeue_resource_wait(lease, request)
+        except (NodeExecutorHTTPError, OSError, requests.RequestException) as failure:
+            if isinstance(failure, NodeExecutorHTTPError) and failure.code == "CANCELLATION_WON":
+                self._resource_wait_pending = False
+                if self._finish_best_effort(lease, "CANCELLED", error="cancellation won resource requeue"):
+                    self.workdirs.clear_resource_wait_request(lease.task_id, lease.generation, canonical_digest(request))
+                    return AgentTrainingOutcome(lease.task_id, lease.generation, "CANCELLED")
+                self._resource_wait_pending = True
+                raise RemoteExecutionFenced("resource-wait cancellation is not centrally confirmed") from failure
+            pass  # A committed request with a lost response is proved by its receipt.
+        try:
+            receipt = self.client.resource_wait_receipt(
+                lease.task_id, assignment_generation=record["assignment_generation"],
+                execution_generation=int(lease.generation),
+            )
+        except (NodeExecutorHTTPError, OSError, requests.RequestException) as failure:
+            raise RemoteExecutionFenced("resource-wait settlement is unknown; evidence retained") from failure
+        problem = resource_wait_receipt_error(receipt, request, node_id=self._node_id(), task_id=lease.task_id,
+                                              execution_slots=int(getattr(lease, "execution_slots", 0) or 0))
+        if problem:
+            raise RemoteExecutionFenced(problem)
+        self._resource_wait_pending = False
+        try:
+            self.workdirs.clear_resource_wait_request(lease.task_id, lease.generation, canonical_digest(request))
+        except OSError:
+            pass  # Cleanup cannot replace an already authoritative receipt.
+        return AgentTrainingOutcome(lease.task_id, lease.generation, "QUEUED",
+                                    error=str(receipt["resource_wait_reason"]), resource_wait_receipt=receipt)
 
     def _runtime_result(self, job: Mapping[str, Any]) -> dict[str, Any]:
         keys = (
@@ -1331,11 +1762,45 @@ class AgentTrainingRunner:
         }
 
     def run(self, lease: RemoteExecutionLease) -> AgentTrainingOutcome:
+        coordinator = self._recovery_coordinator
+        if coordinator is not None and not coordinator.register_owner(
+            lease.task_id, lease.generation
+        ):
+            raise RemoteExecutionFenced(
+                "execution is already owned by another active node slot"
+            )
+        completed = False
+        try:
+            outcome = self._run_owned(lease)
+            completed = True
+            return outcome
+        except Exception as error:
+            if (not self._resource_wait_pending and self._require_stop_proof
+                    and self._last_process_identity is None):
+                try:
+                    # Same unified terminal contract: the no-launch proof is
+                    # submitted and the FAILED finish is verified, never trusted.
+                    self._finish_best_effort(
+                        lease, "FAILED", error=f"{type(error).__name__}: {error}",
+                    )
+                except Exception:
+                    pass
+            raise
+        finally:
+            # Only a completed run has a verified process stop receipt.  An
+            # exceptional/fenced run retains ownership for node recovery.
+            if coordinator is not None and completed:
+                coordinator.unregister_owner(lease.task_id, lease.generation)
+
+    def _run_owned(self, lease: RemoteExecutionLease) -> AgentTrainingOutcome:
         if not self._recover_persisted_processes():
             raise RemoteExecutionFenced(
                 self._recovery_error
                 or "stale training process cleanup could not be verified"
             )
+        self._last_process_identity = None
+        self._launch_boundary_entered = False
+        self._resource_wait_pending = False
         if self._shutdown_event.is_set():
             raise RemoteExecutionFenced("Agent process shutdown requested")
         if lease.kind != "TRAINING":
@@ -1373,6 +1838,9 @@ class AgentTrainingRunner:
         log_offset = 0
         trainer_started = False
         committed = False
+        # Once the verified result is committed centrally, a later failure must
+        # never be published as FAILED over it.
+        result_committed = False
         model_evidence: list[dict[str, Any]] = []
         try:
             self._heartbeat(
@@ -1480,14 +1948,33 @@ class AgentTrainingRunner:
                 "PYTHONUTF8": "1",
                 "PYTHONIOENCODING": "utf-8",
             }
+            if lease.payload_ref:
+                env['MC_REMOTE_TRAINING_HISTORY_GATE_DIR']=str(workdir / 'formal-history-gate')
+
             with runtime_log.open("ab") as log:
-                launched = launch_process(
-                    command,
-                    cwd=self.runtime_root,
-                    env=env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                )
+                # Strict opt-in guard. No ordinary Popen fallback is permitted
+                # when the node requires a protected OS Supervisor.
+                try:
+                    assert_direct_remote_launch_permitted()
+                except (SupervisorExecutionBoundaryRequired,
+                        SupervisorExecutionBoundaryInvalid) as error:
+                    raise RemoteExecutionFenced(str(error)) from error
+                self._launch_boundary_entered = True
+                self.workdirs.begin_process_launch(lease)
+                try:
+                    launched = launch_process(
+                        command,
+                        cwd=self.runtime_root,
+                        env=env,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                    )
+                except Exception as error:
+                    self._recovery_error = (
+                        "training process launch outcome is unverified; "
+                        "operator stop proof is required"
+                    )
+                    raise RemoteExecutionFenced(self._recovery_error) from error
                 self._set_active_process(lease, launched.identity)
                 trainer_started = True
                 try:
@@ -1501,6 +1988,11 @@ class AgentTrainingRunner:
                     # allowing execution to continue.
                     self._terminate_active(strict=True)
                     raise
+                self._publish_active_process(launched.identity)
+                # Central start-identity registration is allowed only after the
+                # exact local identity is durable; otherwise a crash could leave
+                # a process without a local recovery witness.
+                self._register_start_identity(lease, launched.identity)
                 next_projection = 0.0
                 last_runtime_resources_signature = ""
 
@@ -1530,6 +2022,16 @@ class AgentTrainingRunner:
                 try:
                     while launched.process.poll() is None:
                         self._assert_active(monitor)
+                        if lease.payload_ref:
+                            from .training_history_gate import service_history_gate
+                            def check_history():
+                                self._assert_active(monitor)
+                                result=self.client.formal_test_gate(lease)
+                                self._assert_active(monitor)
+                                return result
+                            service_history_gate(workdir / 'formal-history-gate', task_id=lease.task_id,
+                                attempt=lease.generation,snapshot_id=payload['snapshot_id'],
+                                payload_ref=lease.payload_ref,check_callback=check_history)
                         now = time.monotonic()
                         if now >= next_projection:
                             job = _read_json(job_file, {})
@@ -1868,6 +2370,7 @@ class AgentTrainingRunner:
             # confirm_result_upload already crossed the atomic finalization gate
             # and committed the verified model/version. Keep the explicit call
             # for protocol idempotency and observability.
+            result_committed = True
             self.client.begin_finalization(lease)
             report = job.get("training_report")
             report = report if isinstance(report, Mapping) else {}
@@ -1877,17 +2380,25 @@ class AgentTrainingRunner:
                 and str(test_result.get("status") or "").strip().lower() == "failed"
             )
             terminal_status = "PARTIAL_SUCCESS" if partial else "SUCCEEDED"
-            finished = self.client.finish(
-                lease,
-                terminal_status,
-                result_ref=result_ref,
-            )
-            status = str((finished.get("task") or {}).get("status") or "")
-            if status != terminal_status:
-                raise AgentTrainingRuntimeError(
-                    "control plane returned unexpected training terminal "
-                    f"status: {status or '<empty>'}"
+            self._submit_stop_proof(lease)
+            # The verified result is already committed centrally: a lost or
+            # unconfirmed response must never fall through to a FAILED finish.
+            try:
+                finish_body = self.client.finish(
+                    lease,
+                    terminal_status,
+                    result_ref=result_ref,
                 )
+            except (NodeExecutorHTTPError, OSError, requests.RequestException):
+                finish_body = None
+            if not self._verified_settlement(lease, terminal_status, finish_body):
+                raise RemoteExecutionFenced(
+                    "control plane did not confirm the training terminal state "
+                    "for the current execution"
+                )
+            # Confirmed terminal state: the durable process identity is no
+            # longer the only witness and may be released.
+            self._confirm_stop_cleanup(lease)
             committed = True
             return AgentTrainingOutcome(
                 lease.task_id,
@@ -1897,26 +2408,45 @@ class AgentTrainingRunner:
             )
         except InterruptedError as error:
             self._terminate_active(strict=True)
+            if result_committed:
+                raise RemoteExecutionFenced(
+                    "the training result is committed centrally; a cancellation "
+                    "must not overwrite it"
+                ) from error
             self._append_log(
                 lease,
                 f"[agent] training cancelled: {error}\n",
             )
-            self._finish_best_effort(
+            finished = self._finish_best_effort(
                 lease,
                 "CANCELLED",
                 error=str(error),
             )
+            if finished is None:
+                raise RemoteExecutionFenced(
+                    "could not confirm CANCELLED terminal state for current training execution"
+                )
             return AgentTrainingOutcome(
                 lease.task_id,
                 lease.generation,
                 "CANCELLED",
                 error=str(error),
             )
-        except RemoteExecutionFenced:
+        except RemoteExecutionFenced as fenced:
+            self._record_execution_failure(lease, "FENCED", fenced)
             self._terminate_active(strict=True)
             raise
         except Exception as error:
+            self._record_execution_failure(
+                lease, "FENCED" if result_committed else
+                "RESOURCE_WAIT" if getattr(error, "resource_admission", None) and not self._launch_boundary_entered else "FAILED", error,
+            )
             self._terminate_active(strict=True)
+            if result_committed:
+                raise RemoteExecutionFenced(
+                    "the training result is committed centrally; no other "
+                    "terminal state may overwrite it"
+                ) from error
             try:
                 self._assert_active(monitor)
             except InterruptedError as cancelled:
@@ -1925,11 +2455,15 @@ class AgentTrainingRunner:
                     lease,
                     f"[agent] training cancelled: {message}\n",
                 )
-                self._finish_best_effort(
+                finished = self._finish_best_effort(
                     lease,
                     "CANCELLED",
                     error=message,
                 )
+                if finished is None:
+                    raise RemoteExecutionFenced(
+                        "could not confirm CANCELLED terminal state for current training execution"
+                    )
                 return AgentTrainingOutcome(
                     lease.task_id,
                     lease.generation,
@@ -1939,6 +2473,9 @@ class AgentTrainingRunner:
             except RemoteExecutionFenced:
                 raise
 
+            requeued = self._requeue_resource_shortage(lease, error)
+            if requeued is not None:
+                return requeued
             message = f"{type(error).__name__}: {error}"
             self._append_log(
                 lease,
@@ -1961,11 +2498,17 @@ class AgentTrainingRunner:
                 error=message,
             )
         finally:
-            monitor.stop()
-            _active_lease, active_identity = self._active_process()
-            if active_identity is None:
-                self._cleanup_training_workdir(lease, trainer_started=trainer_started,
-                    committed=committed, model_evidence=model_evidence)
+            # Cleanup diagnostics must never replace the business outcome.
+            try:
+                monitor.stop()
+                _active_lease, active_identity = self._active_process()
+                if (not self._resource_wait_pending and active_identity is None
+                        and self.workdirs.read_process_launch_intent(lease) is None):
+                    self._cleanup_training_workdir(lease, trainer_started=trainer_started,
+                        committed=committed, model_evidence=model_evidence)
+            except (OSError, ValueError):
+                # Unsettled evidence stays on disk for the next reconciliation.
+                pass
             # If exact process cleanup could not be proven, preserve both the
             # in-memory identity and generation workdir for retry/restart
             # recovery. Never erase the only evidence of a possibly live GPU

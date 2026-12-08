@@ -7,7 +7,7 @@ export function iterationBasePresentation(base) {
   }
   if (base.version_name) {
     return {
-      title: `从当前版本继续：${base.version_name}`,
+      title: `${base.base_model_kind === "pretrained_checkpoint" ? "继承新畅联版本" : "从当前版本继续"}：${base.version_name}`,
       detail: base.model_name || '模型权重',
       status: 'version'
     };

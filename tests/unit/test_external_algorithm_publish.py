@@ -36,16 +36,26 @@ from platform_core.storage.source_repository import StorageSourceRepository
 
 
 
+from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+
 def test_remote_id_accepts_official_scalar_data_ids():
     assert _remote_id({"code": 0, "data": 501}, ("algoVersionId",)) == "501"
     assert _remote_id({"code": 0, "data": 701}, ("weightId",)) == "701"
 
-def test_canonical_chip_code_supports_current_rockchip_targets_without_adding_rk3588():
+def test_canonical_chip_code_preserves_publish_identity_for_supported_chips():
+    assert _canonical_chip_code("rk3566") == "RK3566"
     assert _canonical_chip_code("rk3568") == "RK3568"
     assert _canonical_chip_code("rk-3578") == "RK3578"
     assert _canonical_chip_code("RK3578") == "RK3578"
     assert _canonical_chip_code("rk3576") == "RK3576"
-    assert _canonical_chip_code("rk3588") == "rk3588"
+    assert _canonical_chip_code("rk3588") == "RK3588"
+    assert _canonical_chip_code("rk3588s") == "RK3588S"
+    assert _canonical_chip_code("bm1684") == "BM1684"
+    assert _canonical_chip_code("BM1684X") == "BM1684X"
+    assert _canonical_chip_code("bm1688") == "BM1688"
+    # Unknown text keeps its original identity instead of being guessed.
+    assert _canonical_chip_code("vendor-x") == "vendor-x"
 
 
 def test_publish_endpoint_defaults_and_legacy_config_use_internal_algorithm_namespace(tmp_path: Path):
@@ -64,6 +74,7 @@ def test_publish_endpoint_defaults_and_legacy_config_use_internal_algorithm_name
 
 
 def test_publication_repository_delete_algorithm_cascades_version_and_weight_mappings(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "project-1", "a1", "v1")
     repository = ExternalPublicationRepository(tmp_path)
     algorithm = {"id": "a1", "external_product_id": "p1"}
     version = {
@@ -100,6 +111,7 @@ def test_publication_repository_delete_algorithm_cascades_version_and_weight_map
 def test_publication_repository_delete_version_cascades_only_target_version(
     tmp_path: Path,
 ):
+    seed_artifact_owner(tmp_path, "project-1", "a1", "v1", "v2")
     repository = ExternalPublicationRepository(tmp_path)
     algorithm = {"id": "a1", "external_product_id": "p1"}
 
@@ -776,8 +788,9 @@ def test_publish_uses_model_artifact_and_provider_mapping_single_owners(tmp_path
     _seed_external_algorithm(tmp_path)
     service = _service(tmp_path, memory)
 
-    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1", request_id="publish-req-1")
     status = service.publication_status("p1", "a1", "v1")
+    assert status["publication"]["last_operation_id"] == "publish-req-1"
     _, durable_version = _version(tmp_path)
     artifact = result["artifacts"][0]
     canonical = service.model_assets.repository.get(artifact["artifact_id"])
@@ -1252,7 +1265,10 @@ def test_legacy_publish_storage_cannot_overwrite_canonical_model_asset_storage(t
     assert canonical["storage_source_id"] == "archive_local"
 
 
-def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Path):
+def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Path, monkeypatch):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.version_retirement_store import RetirementStore
+
     FakePublishingClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -1260,7 +1276,17 @@ def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Pat
     _seed_conversion(tmp_path)
     service = _service(tmp_path, memory)
 
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    store = RetirementStore(catalog.db_path)
+    create_version = FakePublishingClient.create_algorithm_version
+    def check_reservation(client, payload):
+        rows = store.reservation_list(project_id="p1", algorithm_id="a1")
+        assert len(rows) == 1 and rows[0]["state"] == "ACTIVE"
+        return create_version(client, payload)
+
+    monkeypatch.setattr(FakePublishingClient, "create_algorithm_version", check_reservation)
     result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert [row["state"] for row in store.reservation_list(project_id="p1", algorithm_id="a1")] == ["RELEASED"]
 
     assert result["ok"] is True
     assert result["publication"]["status"] == "PUBLISHED"
@@ -1296,6 +1322,110 @@ def test_publish_uploads_artifact_and_registers_version_and_weight(tmp_path: Pat
     assert "external_publish_status" not in version
     assert "external_algo_version_id" not in version
     assert result["publication"]["external_algo_version_id"] == "av-1"
+
+
+def test_late_remote_create_response_cannot_advance_publication_after_takeover(tmp_path: Path, monkeypatch):
+    from platform_core import version_retirement_store as retirement
+    from platform_core.algorithm_repository import open_algorithm_repository
+
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    service = _service(tmp_path, memory)
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
+    store = retirement.RetirementStore(catalog.db_path)
+    original_create = FakePublishingClient.create_algorithm_version
+
+    def create_and_take_over(client, payload):
+        nonlocal stamp
+        response = original_create(client, payload)
+        pending = store.reservation_list(project_id="p1", algorithm_id="a1")
+        assert len(pending) == 1
+        stamp = "2026-12-02T02:00:00+00:00"
+        store.expire_reservation(project_id="p1", reservation_id=pending[0]["reservation_id"])
+        store.reconcile_reservation(project_id="p1", reservation_id=pending[0]["reservation_id"], owner="recovery")
+        current = service.repository.publication("p1", "a1", "v1")
+        with pytest.raises(PlatformError) as stale_error:
+            service.repository.patch_publication(current["publication_key"], status="FAILED", last_error="late error")
+        assert stale_error.value.code == "RESERVATION_TOKEN_MISMATCH"
+        assert service.repository.publication("p1", "a1", "v1") == current
+        return response
+
+    monkeypatch.setattr(FakePublishingClient, "create_algorithm_version", create_and_take_over)
+    with pytest.raises(PlatformError) as stale:
+        service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert stale.value.code == "RESERVATION_TOKEN_MISMATCH"
+    assert FakePublishingClient.version_creates == 1
+    assert FakePublishingClient.weight_creates == 0
+    assert service.repository.publication("p1", "a1", "v1")["external_algo_version_id"] == ""
+    pending = store.reservation_list(project_id="p1", algorithm_id="a1")[0]
+    assert pending["state"] == "RECONCILING"
+    assert any(effect["kind"] == "external_version_create" and effect["state"] == "AUTHORIZED"
+               for effect in pending["evidence_json"]["delivery_effects"].values())
+
+    # An empty response cannot prove that the original creation failed.
+    remote_versions = FakePublishingClient.versions[:]
+    FakePublishingClient.versions.clear()
+    stamp = "2026-12-02T02:02:00+00:00"
+    with pytest.raises(PlatformError) as unknown:
+        service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert unknown.value.code == "EXTERNAL_VERSION_CREATE_UNKNOWN"
+    assert FakePublishingClient.version_creates == 1
+    assert store.reservation_list(project_id="p1", algorithm_id="a1")[0]["state"] == "RECONCILING"
+
+    FakePublishingClient.versions[:] = remote_versions
+    stamp = "2026-12-02T02:04:00+00:00"
+    with monkeypatch.context() as scoped:
+        def lose_release(*_args, **_kwargs):
+            raise RuntimeError("isolated recovery worker stopped before release")
+        scoped.setattr(retirement.RetirementStore, "release_reservation", lose_release)
+        with pytest.raises(RuntimeError, match="isolated recovery worker stopped before release"):
+            service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+        assert service.repository.publication("p1", "a1", "v1")["external_algo_version_id"] == "av-1"
+        assert store.reservation_list(project_id="p1", algorithm_id="a1", unresolved_only=True)[0]["state"] == "RECONCILING"
+    stamp = "2026-12-02T02:06:00+00:00"
+    recovered = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert recovered["publication"]["status"] == "PUBLISHED"
+    assert FakePublishingClient.version_creates == 1
+    assert FakePublishingClient.weight_creates == 1
+    original = next(
+        row for row in store.reservation_list(project_id="p1", algorithm_id="a1")
+        if row["reservation_id"] == pending["reservation_id"]
+    )
+    assert original["state"] == "RELEASED"
+    assert any(
+        effect["kind"] == "external_version_create" and effect["observation"].get("source") == "remote_readback"
+        for effect in original["evidence_json"]["delivery_effects"].values()
+    )
+
+
+def test_expired_publication_worker_cannot_begin_weight_request(tmp_path: Path, monkeypatch):
+    from platform_core import version_retirement_store as retirement
+
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    service = _service(tmp_path, memory)
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
+    authorize = service._authorize_publication_effect
+
+    def expire_before_weight(row, kind, natural_key, payload):
+        nonlocal stamp
+        if kind == "weight_create":
+            stamp = "2026-12-02T02:00:00+00:00"
+        return authorize(row, kind, natural_key, payload)
+
+    monkeypatch.setattr(service, "_authorize_publication_effect", expire_before_weight)
+    with pytest.raises(PlatformError) as expired:
+        service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert expired.value.code == "RESERVATION_EXPIRED"
+    assert FakePublishingClient.version_creates == 1
+    assert FakePublishingClient.weight_creates == 0
 
 
 def test_recovered_weight_missing_file_path_is_repaired_without_duplicate_create(tmp_path: Path):
@@ -2114,6 +2244,8 @@ def test_legacy_contract_failed_publication_is_rearmed_once_without_losing_attem
 
 
 def test_blocked_config_does_not_auto_retry_until_publish_config_changes(tmp_path: Path):
+    from platform_core.version_retirement_store import RetirementStore
+
     FakePublishingClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -2133,10 +2265,13 @@ def test_blocked_config_does_not_auto_retry_until_publish_config_changes(tmp_pat
     attempts = publication["attempts"]
     assert service.repository.auto_retry_due(publication) is False
 
+    store = RetirementStore(_algorithms_file(tmp_path, "p1").with_suffix(".sqlite3"))
+    before = store.reservation_list(project_id="p1", algorithm_id="a1")
     skipped = service.publish(
         project_id="p1", algorithm_id="a1", version_id="v1", automatic=True,
     )
     assert skipped["skipped"] is True
+    assert store.reservation_list(project_id="p1", algorithm_id="a1") == before
     assert service.repository.publication("p1", "a1", "v1")["attempts"] == attempts
 
     service.save_config(ExternalPublishConfigPayload(
@@ -2367,6 +2502,9 @@ def test_multi_analysis_version_recovery_matches_analysis_identity(tmp_path: Pat
 
 
 def test_multi_analysis_timeout_does_not_recover_version_without_analysis_identity(tmp_path: Path):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    from platform_core.version_retirement_store import RetirementStore
+
     AmbiguousAnalysisRecoveringClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -2393,6 +2531,9 @@ def test_multi_analysis_timeout_does_not_recover_version_without_analysis_identi
     publication = service.repository.publication("p1", "a1", "v1")
     assert publication["status"] == "UNKNOWN"
     assert publication["external_algo_version_id"] == ""
+    catalog = open_algorithm_repository(_algorithms_file(tmp_path, "p1"))
+    rows = RetirementStore(catalog.db_path).reservation_list(project_id="p1", algorithm_id="a1")
+    assert len(rows) == 1 and rows[0]["state"] == "ACTIVE"
 
 
 
@@ -3354,6 +3495,10 @@ def test_rectangular_original_input_retains_height_width_order():
 
 
 def test_unknown_add_waits_for_unique_recovery_instead_of_recreating(tmp_path, monkeypatch):
+    from platform_core import version_retirement_store as retirement
+
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
     FakePublishingClient.reset()
     memory = MemorySecretStore()
     _configure_external(tmp_path, memory)
@@ -3365,14 +3510,24 @@ def test_unknown_add_waits_for_unique_recovery_instead_of_recreating(tmp_path, m
         raise TimeoutError('isolated lost acknowledgement')
     monkeypatch.setattr(FakePublishingClient, 'create_weight', timeout_after_commit)
     monkeypatch.setattr(FakePublishingClient, 'list_version_weights', lambda *_: {'code': 200, 'data': []})
-    for _ in range(2):
+    for stamp in ("2026-12-02T00:00:00+00:00", "2026-12-02T02:00:00+00:00"):
         with pytest.raises(PlatformError):
             service.publish(project_id='p1', algorithm_id='a1', version_id='v1')
     assert FakePublishingClient.weight_creates == 1
+    stamp = "2026-12-02T02:02:00+00:00"
+    monkeypatch.setattr(FakePublishingClient, 'list_version_weights', lambda *_: {
+        'code': 200, 'data': {'rows': FakePublishingClient.weights, 'total': 2, 'hasNext': True},
+    })
+    with pytest.raises(PlatformError) as incomplete:
+        service.publish(project_id='p1', algorithm_id='a1', version_id='v1')
+    assert incomplete.value.code == 'EXTERNAL_WEIGHT_RECOVERY_INCOMPLETE'
+    stamp = "2026-12-02T02:04:00+00:00"
     monkeypatch.setattr(FakePublishingClient, 'list_version_weights', lambda *_: {'code': 200, 'data': FakePublishingClient.weights})
     recovered = service.publish(project_id='p1', algorithm_id='a1', version_id='v1')
     assert recovered['artifacts'][0]['external_weight_id'] == FakePublishingClient.weights[0]['weightId']
     assert FakePublishingClient.weight_creates == FakePublishingClient.version_creates == 1
+    store, scope = service.repository._retirement_store("p1")
+    assert not store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
 
 
 @pytest.mark.parametrize('chip,scale', [('rk3568','n'), ('rk3576','s')])
@@ -3704,6 +3859,7 @@ def test_mapping_config_rejects_wrong_parent_deleted_child_and_duplicate_chip_ke
 
 
 def test_existing_remote_weight_id_cannot_silently_move_to_new_chip_node(tmp_path: Path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     repo = ExternalPublicationRepository(tmp_path)
     publication = {"publication_key": "pub-mapping", "project_id": "p1", "algorithm_id": "a1", "version_id": "v1"}
     artifact = {
@@ -4084,6 +4240,7 @@ def test_synced_tags_backfill_requires_unique_remote_identity_before_edit(tmp_pa
 
 
 def test_ensure_publication_does_not_reset_partial_retry_clock(tmp_path):
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     repo=ExternalPublicationRepository(tmp_path)
     algorithm={"id":"a1","external_product_id":"product-1"};version={"id":"v1","version_name":"v1"}
     publication=repo.ensure_publication(project_id="p1",algorithm=algorithm,version=version)
@@ -4238,6 +4395,7 @@ def test_historical_parent_mapping_requires_separate_review_and_preserves_receip
 
 
 def test_conversion_provenance_survives_sparse_publication_metadata(tmp_path):
+    seed_artifact_owner(tmp_path, "p", "a", "v")
     from platform_core.model_artifacts import ModelArtifactRepository
     repo=ModelArtifactRepository(tmp_path)
     value={"artifact_id":"converted","project_id":"p","algorithm_id":"a","version_id":"v","artifact_kind":"conversion","target":"rockchip","chip_code":"rk3568","conversion_job_id":"job1","file_name":"a.rknn","source_path":str(tmp_path/"a.rknn"),"sha256":"a"*64,"size_bytes":4,
@@ -4401,6 +4559,10 @@ def test_http_success_without_weight_readback_never_marks_synced(tmp_path,monkey
 
 
 def test_unknown_replacement_recovers_by_existing_readonly_owner_without_rewriting(tmp_path,monkeypatch):
+    from platform_core import version_retirement_store as retirement
+
+    stamp = "2026-12-02T00:00:00+00:00"
+    monkeypatch.setattr(retirement, "utc_now", lambda: stamp)
     FakePublishingClient.reset();memory=MemorySecretStore();_configure_external(tmp_path,memory);_seed_external_algorithm(tmp_path)
     _timed_conversion(tmp_path,job_id="old",completed="2026-10-20T01:00:00Z",content=b"old")
     service=_service(tmp_path,memory);service.publish(project_id="p1",algorithm_id="a1",version_id="v1")
@@ -4410,10 +4572,16 @@ def test_unknown_replacement_recovers_by_existing_readonly_owner_without_rewriti
     monkeypatch.setattr(FakePublishingClient,"edit_weight",delayed)
     result=service.publish(project_id="p1",algorithm_id="a1",version_id="v1")
     assert result["publication"]["status"]=="PARTIAL" and FakePublishingClient.weight_edits==1
+    store, scope = service.repository._retirement_store("p1")
+    before, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    stamp = "2026-12-02T02:00:00+00:00"
+    blocked = service.reconcile_published_remote(project_id="p1",algorithm_id="a1",version_id="v1",client=FakePublishingClient(),remote_versions=FakePublishingClient.versions)
+    assert blocked["blocked"] and FakePublishingClient.weight_edits == 1
     for row in FakePublishingClient.weights:
         if row["weightId"]==pending["weightId"]:row.update(pending)
     publication=service.repository.publication("p1","a1","v1")
     assert service.repository.remote_reconcile_due(publication,now=datetime.now(timezone.utc)+timedelta(hours=1))
+    stamp = "2026-12-02T02:02:00+00:00"
     reconciled=service.reconcile_published_remote(project_id="p1",algorithm_id="a1",version_id="v1",client=FakePublishingClient(),remote_versions=FakePublishingClient.versions)
     assert reconciled["checked"] and not reconciled.get("blocked"),reconciled
     assert service.repository.publication("p1","a1","v1")["status"]=="PUBLISHED"
@@ -4423,6 +4591,9 @@ def test_unknown_replacement_recovers_by_existing_readonly_owner_without_rewriti
     current=next(r for r in rows if r["target"]=="rockchip" and r["active"]==1)
     assert old["active"]==0 and old["sync_status"]=="SYNCED" and old["superseded_by_artifact_id"]==current["artifact_id"]
     assert old["external_weight_id"]==current["external_weight_id"]
+    original = next(row for row in store.reservation_list(**scope, algorithm_id="a1")
+                    if row["reservation_id"] == before["reservation_id"])
+    assert original["state"] == "RELEASED"
 
 
 def test_equal_completion_time_uses_deterministic_task_identity_and_invalid_manifest_stops(tmp_path):
@@ -4546,6 +4717,45 @@ def test_absent_old_id_then_add_timeout_recovers_new_id_without_second_write(tmp
     recovered=service.repository.artifact_publication(old["artifact_id"])
     assert recovered["sync_status"]=="SYNCED" and recovered["external_weight_id"]=="new-after-timeout"
     assert len(requests)==1 and FakePublishingClient.weight_edits==0
+
+
+def test_multiple_unknown_weight_effects_settle_one_at_a_time(tmp_path, monkeypatch):
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    service = _service(tmp_path, memory)
+    service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    for chip in ("rk3568", "rk3576"):
+        _timed_conversion(tmp_path, job_id=f"conversion-{chip}", completed="2026-10-20T02:00:00Z", content=chip.encode(), chip=chip)
+    pending = []
+
+    def delayed_add(_client, payload):
+        pending.append({"weightId": f"delayed-{len(pending)}", **payload})
+        raise TimeoutError("isolated acknowledgement unavailable")
+
+    monkeypatch.setattr(FakePublishingClient, "create_weight", delayed_add)
+    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert result["publication"]["status"] == "PARTIAL" and len(pending) == 2
+    store, scope = service.repository._retirement_store("p1")
+    original, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    assert original["state"] == "EXPIRED_UNRESOLVED"
+
+    def reconcile():
+        return service.reconcile_published_remote(project_id="p1", algorithm_id="a1", version_id="v1",
+                                                  client=FakePublishingClient(), remote_versions=FakePublishingClient.versions)
+
+    FakePublishingClient.weights.append(pending[0])
+    assert reconcile()["blocked"]
+    current, = store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    assert current["reservation_id"] == original["reservation_id"]
+    assert {effect["state"] for effect in current["evidence_json"]["delivery_effects"].values()
+            if effect["kind"] == "weight_create"} == {"AUTHORIZED", "OBSERVED"}
+    FakePublishingClient.weights.append(pending[1])
+    assert reconcile()["checked"]
+    assert not store.reservation_list(**scope, algorithm_id="a1", unresolved_only=True)
+    assert service.repository.publication("p1", "a1", "v1")["status"] == "PUBLISHED"
+    assert len(pending) == 2
 
 
 def test_canonical_verified_tags_survive_empty_prepared_metadata():
@@ -4922,3 +5132,79 @@ def test_historical_onnx_review_not_a_current_delivery_blocker(tmp_path):
     assert history["included_in_delivery"] is False
     assert history["delivery_role"]=="HISTORICAL"
     assert history["review_required"] is False
+
+
+# ---------------------------------------------------------------------------
+# N5.3: the real publish/publication-status preflight consumes model SHA,
+# manifest digest, numeric evidence summary, runtime and hardware status. Legal
+# unverified models keep archive/download/attachment delivery, but they are
+# never presented as formal activation or hardware acceptance.
+# ---------------------------------------------------------------------------
+def test_publication_status_and_publish_consume_delivery_quality_preflight(tmp_path: Path):
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    _seed_conversion(
+        tmp_path, target="onnx", job_id="convert-onnx", content=b"onnx-bytes",
+    )
+    service = _service(tmp_path, memory)
+
+    status = service.publication_status("p1", "a1", "v1")
+    conversion = next(row for row in status["artifacts"] if row.get("target") == "onnx")
+    quality = conversion["quality_preflight"]
+    assert quality["schema"] == "delivery-quality-preflight-v1"
+    # No manifest digest / numeric evidence: the attachment is deliverable, but
+    # it must not be presented as a formally activated or hardware-accepted model.
+    assert conversion["formal_activation_eligible"] is False
+    assert conversion["delivery_presentation"] == "UNVERIFIED_ATTACHMENT"
+    assert conversion["hardware_acceptance"] == "NOT_VERIFIED"
+    assert quality["formal_activation_eligible"] is False
+    assert quality["present_as_formal_activation"] is False
+    assert quality["attachment_delivery_allowed"] is True
+    assert quality["model_sha_matches"] is True
+    assert quality["model_sha256"] == conversion["sha256"]
+    assert quality["numeric_status_alone_is_sufficient"] is False
+    assert "NUMERIC_EVIDENCE_MISSING" in quality["reasons"]
+    assert "MANIFEST_DIGEST_UNVERIFIED" in quality["reasons"]
+    original = next(row for row in status["artifacts"] if row.get("target") == "original")
+    assert original["quality_preflight"]["formal_activation_eligible"] is True
+    assert original["quality_preflight"]["delivery_presentation"] == "FORMAL_ACTIVATION"
+    assert original["quality_preflight"]["hardware_acceptance"] == "NOT_VERIFIED"
+
+    result = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    published = {row.get("target"): row for row in result["delivery_quality"]}
+    assert published["original"]["formal_activation_eligible"] is True
+    assert published["onnx"]["formal_activation_eligible"] is False
+    assert published["onnx"]["delivery_presentation"] == "UNVERIFIED_ATTACHMENT"
+    assert published["onnx"]["present_as_hardware_accepted"] is False
+    assert published["onnx"]["attachment_delivery_allowed"] is True
+    # The unverified attachment is still deliverable as an attachment through the
+    # existing ModelArtifact owner (registered, archive/download path preserved);
+    # without an external mapping it is deferred, never silently dropped.
+    local_assets = service.model_assets.repository.list(project_id="p1", limit=50)
+    conversion_asset = next(row for row in local_assets if row.get("target") == "onnx")
+    assert conversion_asset["sha256"] == hashlib.sha256(b"onnx-bytes").hexdigest()
+    assert conversion_asset["storage_status"] in {"PENDING", "UPLOADED"}
+    assert any("onnx" in item and "model.onnx" in item for item in result["deferred_conversions"])
+    assert {row.get("target") for row in result["delivery_quality"]} == {"original", "onnx"}
+
+def test_published_version_accepts_a_new_conversion_artifact(tmp_path):
+    FakePublishingClient.reset()
+    memory = MemorySecretStore()
+    _configure_external(tmp_path, memory)
+    _seed_external_algorithm(tmp_path)
+    _seed_conversion(tmp_path)
+    service = _service(tmp_path, memory)
+    first = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert first["publication"]["status"] in {"PUBLISHED", "PARTIAL"}
+    assert FakePublishingClient.weight_creates == 2
+
+    _seed_conversion(tmp_path, job_id="convert-2", content=b"second-rknn")
+    algorithm = list_algorithms(_algorithms_file(tmp_path, "p1"))[0]
+    version = algorithm["versions"][0]
+    assert service.publication_requires_sync("p1", algorithm, version, first["publication"]) is True
+
+    second = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
+    assert FakePublishingClient.weight_edits >= 1
+    assert second["publication"]["status"] in {"PUBLISHED", "PARTIAL"}

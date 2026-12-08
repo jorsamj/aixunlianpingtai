@@ -16,6 +16,17 @@ from urllib.parse import urlparse
 
 import requests
 
+from .node_agent_settlement import (
+    settlement_of,
+    no_launch_evidence,
+    strict_int,
+)
+from .node_agent_supervisor_gate import (
+    assert_direct_remote_launch_permitted,
+    SupervisorExecutionBoundaryRequired,
+    SupervisorExecutionBoundaryInvalid,
+)
+from .rknn_runtime import RKNN_PLATFORM_CHIPS, rknn_platform_code
 from .node_agent_executor_runtime import (
     AgentExecutionWorkdir,
     ExecutionLeaseMonitor,
@@ -139,6 +150,8 @@ class AgentConversionRunner:
         heartbeat_interval: float = 5.0,
         transfer_timeout: float = 600.0,
         process_poll_interval: float = 0.2,
+        recovery_coordinator=None,
+        on_process_started=None,
     ) -> None:
         self.client = client
         self.workdirs = workdirs
@@ -157,8 +170,14 @@ class AgentConversionRunner:
         self._identity_lock = threading.Lock()
         self._active_identity: ProcessIdentity | None = None
         self._active_lease: RemoteExecutionLease | None = None
+        # The launched identity survives the in-memory release: every central
+        # settlement check must still bind to the process this execution owned.
+        self._launch_boundary_entered = False
+        self._last_process_identity: ProcessIdentity | None = None
         self._shutdown_event = threading.Event()
         self._recovery_error = ""
+        self._recovery_coordinator = recovery_coordinator
+        self._on_process_started = on_process_started
         self._recover_persisted_processes()
 
     @property
@@ -168,6 +187,10 @@ class AgentConversionRunner:
     @property
     def recovery_error(self) -> str:
         return str(self._recovery_error or "")
+
+    def refresh_recovery(self) -> bool:
+        """Re-consume the node-wide recovery verdict (coordinator-owned)."""
+        return self._recover_persisted_processes()
 
     def _active_process(
         self,
@@ -183,6 +206,10 @@ class AgentConversionRunner:
         with self._identity_lock:
             self._active_lease = lease
             self._active_identity = identity
+            self._last_process_identity = identity
+        callback = self._on_process_started
+        if callable(callback):
+            callback(identity)
 
     def _clear_active_process(self) -> None:
         with self._identity_lock:
@@ -190,11 +217,38 @@ class AgentConversionRunner:
             self._active_identity = None
 
     def _recover_persisted_processes(self) -> bool:
+        if self._recovery_coordinator is not None:
+            # The node-level coordinator owns shared workdir recovery across
+            # TRAINING and MODEL_CONVERSION. Individual runners only consume
+            # its verdict and must not scan/terminate the same records again.
+            self._recovery_error = self._recovery_coordinator.prepare()
+            return not bool(self._recovery_error)
         try:
+            unverified = self.workdirs.list_unverified_process_launch_intents()
+            if unverified:
+                self._recovery_error = (
+                    "remote launch outcome is unverified; exact process identity "
+                    "was not persisted for "
+                    + str(unverified[0]["kind"]) + " task "
+                    + str(unverified[0]["task_id"])
+                )
+                return False
             records = self.workdirs.list_process_identities()
         except (OSError, ValueError) as error:
             self._recovery_error = (
                 f"persisted conversion process identity is unsafe or unreadable: {error}"
+            )
+            return False
+        if os.name == "nt" and records:
+            # CREATE_NEW_PROCESS_GROUP is not a Windows Job Object. After a
+            # Node Agent restart we no longer own the original child handles,
+            # and a departed leader PID does not prove SDK/DataLoader children
+            # exited. Never erase the persisted identity or admit a new task
+            # without a durable OS job boundary and verified cleanup.
+            self._recovery_error = (
+                "Windows conversion recovery lacks Job Object descendant stop proof; "
+                "persisted process identity retained for "
+                + str(records[0]["task_id"])
             )
             return False
         for record in records:
@@ -202,6 +256,7 @@ class AgentConversionRunner:
                 pid=int(record["pid"]),
                 create_time=float(record["create_time"]),
                 command_hash=str(record["command_hash"]),
+                group_token=str(record.get("group_token") or ""),
             )
             try:
                 self.controller.terminate_tree(identity, timeout=8.0)
@@ -213,7 +268,30 @@ class AgentConversionRunner:
                     f"{type(error).__name__}: {error}"
                 )
                 return False
+            if self.client is not None:
+                # The legacy no-coordinator path still needs the central fact: a
+                # verified local stop is not a settlement. One authenticated,
+                # fenced recovery request settles the exact original execution;
+                # the refreshed status must then prove the terminal state, the
+                # ProcessIdentity and the released Assignment/Hold.
+                _status, problem = recover_and_verify(
+                    self.client,
+                    record,
+                    node_id=str(getattr(self.client, "node_id", "") or ""),
+                )
+                if problem:
+                    self._recovery_error = (
+                        "conversion execution is not centrally settled; the original "
+                        f"process identity is retained: {problem}"
+                    )
+                    return False
             try:
+                # Settled: the intent marker, the trusted-stop witness and the
+                # unique ProcessIdentity are released in that order, last one
+                # first only when everything above succeeded.
+                self.workdirs.clear_stop_evidence(
+                    str(record["task_id"]), int(record["generation"]),
+                )
                 self.workdirs.clear_process_identity_record(
                     str(record["task_id"]),
                     int(record["generation"]),
@@ -226,6 +304,149 @@ class AgentConversionRunner:
                 return False
         self._recovery_error = ""
         return True
+
+    def _assignment_identity(self, lease) -> tuple[int, str]:
+        assignment = lease.assignment if isinstance(lease.assignment, Mapping) else {}
+        config = assignment.get("resolved_execution_config")
+        config = config if isinstance(config, Mapping) else {}
+        selected = config.get("selected_gpu")
+        selected = selected if isinstance(selected, Mapping) else {}
+        return int(assignment.get("generation") or 0), str(selected.get("uuid") or "")
+
+    def _node_id(self) -> str:
+        return str(getattr(self.client, "node_id", "") or "")
+
+    def _execution_record(self, lease) -> dict[str, Any] | None:
+        """The original durable execution facts this settlement must bind to."""
+        identity = self._last_process_identity
+        try:
+            assignment_generation, gpu_uuid = self._assignment_identity(lease)
+        except (TypeError, ValueError):
+            return None
+        record = {
+            "task_id": str(lease.task_id),
+            "generation": int(lease.generation),
+            "assignment_generation": int(assignment_generation),
+            "gpu_uuid": str(gpu_uuid or ""),
+            "execution_slots": int(getattr(lease, "execution_slots", 0) or 0),
+        }
+        if identity is not None:
+            record.update(pid=int(identity.pid), create_time=float(identity.create_time),
+                          command_hash=str(identity.command_hash))
+        else:
+            # Identity absence alone proves nothing: the persisted launch
+            # intent and the in-memory boundary must both exclude a spawn.
+            try:
+                if (self._launch_boundary_entered
+                        or self.workdirs.read_process_launch_intent(lease) is not None
+                        or self.workdirs.read_process_identity(lease) is not None):
+                    return None
+            except (OSError, ValueError):
+                return None
+            record["no_process_launched"] = True
+            record["no_launch_evidence"] = no_launch_evidence(record)
+        return record
+
+    def _settlement_problem(self, lease, expected: str | None = None) -> str:
+        record = self._execution_record(lease)
+        if record is None:
+            return "original conversion process identity is unavailable"
+        status, error = settlement_of(
+            self.client,
+            record,
+            node_id=self._node_id(),
+            expected_status=expected,
+        )
+        return error
+
+    def _central_settlement(self, lease) -> bool:
+        return not self._settlement_problem(lease)
+
+    @staticmethod
+    def _body_matches(body, lease, expected: str) -> bool | None:
+        """``True`` agrees, ``False`` contradicts, ``None`` is incomplete.
+
+        The body is never the settlement itself; a contradictory body is a
+        fail-closed answer while an incomplete one is re-verified centrally.
+        """
+        if not isinstance(body, Mapping):
+            return None
+        task = body.get("task")
+        if not isinstance(task, Mapping):
+            return None
+        if task.get("task_id") is not None and str(task.get("task_id")) != str(lease.task_id):
+            return False
+        declared = task.get("status")
+        if declared is not None and str(declared) != str(expected):
+            return False
+        attempt = task.get("execution_attempt", task.get("attempt"))
+        if attempt is not None and strict_int(attempt) != int(lease.generation):
+            return False
+        return True
+
+    def _verified_settlement(self, lease, expected: str, body=None) -> bool:
+        """Confirm the exact expected terminal state from the control plane."""
+        if body is not None and self._body_matches(body, lease, expected) is False:
+            return False
+        return not self._settlement_problem(lease, expected)
+
+    def _persist_stop_evidence(self, lease, identity, *, reason: str) -> bool:
+        """Record the verified local stop next to the durable process identity."""
+        try:
+            workdir = self.workdirs.path_for(lease)
+        except (OSError, ValueError):
+            return False
+        try:
+            assignment_generation, gpu_uuid = self._assignment_identity(lease)
+        except (TypeError, ValueError):
+            return False
+        record = {
+            "task_id": str(lease.task_id),
+            "execution_attempt": int(lease.generation),
+            "assignment_generation": assignment_generation,
+            "gpu_uuid": gpu_uuid,
+            "execution_slots": int(getattr(lease, "execution_slots", 0) or 0),
+            "proof_type": "PROCESS_STOP_VERIFIED",
+            "stop_verified": True,
+            "no_process_launched": False,
+            "reason": str(reason)[:300],
+            "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "process_identity": {
+                "pid": int(getattr(identity, "pid", 0) or 0),
+                "create_time": float(getattr(identity, "create_time", 0.0) or 0.0),
+                "command_hash": str(getattr(identity, "command_hash", "") or ""),
+            },
+        }
+        try:
+            self.workdirs._atomic_write_json(
+                workdir / "process-stop-verified.json", record,
+            )
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _confirm_stop_cleanup(self, lease) -> None:
+        """Drop the local recovery evidence only after an authoritative settlement.
+
+        The trusted-stop witness is removed first: if the cleanup is interrupted
+        before the ProcessIdentity is released, the identity (the unique
+        recovery witness) survives and a restart converges. It is idempotent.
+        """
+        try:
+            self.workdirs.clear_stop_evidence(str(lease.task_id), int(lease.generation))
+        except (OSError, ValueError) as error:
+            self._recovery_error = (
+                "conversion stop evidence cleanup could not be persisted: "
+                f"{type(error).__name__}: {error}"
+            )
+            return
+        try:
+            self.workdirs.clear_process_identity(lease)
+        except (OSError, ValueError) as error:
+            self._recovery_error = (
+                "conversion process identity cleanup could not be persisted: "
+                f"{type(error).__name__}: {error}"
+            )
 
     def _terminate_active(self, *, strict: bool = False) -> bool:
         lease, identity = self._active_process()
@@ -244,18 +465,17 @@ class AgentConversionRunner:
                 raise RemoteExecutionFenced(self._recovery_error) from error
             return False
         if lease is not None:
-            try:
-                self.workdirs.clear_process_identity(lease)
-            except (OSError, ValueError) as error:
+            # A verified local stop is not a central settlement: keep the durable
+            # identity (the only recovery witness) and record the stop evidence.
+            persisted = self._persist_stop_evidence(
+                lease, identity, reason="terminate_active",
+            )
+            if not persisted:
                 self._recovery_error = (
-                    "conversion process identity cleanup could not be persisted: "
-                    f"{type(error).__name__}: {error}"
+                    "the verified conversion stop could not be persisted; the "
+                    "original process identity is retained"
                 )
-                if strict:
-                    raise RemoteExecutionFenced(self._recovery_error) from error
-                return False
         self._clear_active_process()
-        self._recovery_error = ""
         return True
 
     def request_shutdown(self) -> None:
@@ -480,16 +700,27 @@ class AgentConversionRunner:
         *,
         result_ref: str | None = None,
         error: str | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> str | None:
+        """Publish and verify one terminal state; return it only when settled."""
+        if self._execution_record(lease) is None:
+            # An unknown launch must retain its lease/resources and evidence;
+            # never publish a terminal state before proving a process boundary.
+            return None
         try:
-            return self.client.finish(
+            body = self.client.finish(
                 lease,
                 status,
                 result_ref=result_ref,
                 error=error,
             )
         except (NodeExecutorHTTPError, OSError, requests.RequestException):
+            body = None
+        if body is not None and self._body_matches(body, lease, status) is False:
             return None
+        if not self._verified_settlement(lease, status, body):
+            return None
+        self._confirm_stop_cleanup(lease)
+        return str(status)
 
     def _prepare_job(
         self,
@@ -540,10 +771,14 @@ class AgentConversionRunner:
                     "node-local RKNN Python runtime is unavailable"
                 )
             chip = str(safe_params.get("chip") or "").strip().lower()
-            if chip not in {"rk3568", "rk3576"}:
+            # Accept only canonical RKNN platforms. The node-local RKNN-Toolkit2
+            # decides real support when rknn_convert_runner calls rknn.config().
+            platform = rknn_platform_code(chip)
+            if platform not in RKNN_PLATFORM_CHIPS:
                 raise AgentConversionRuntimeError(
                     f"portable RKNN target chip {chip or '<empty>'} is unsupported"
                 )
+            safe_params["chip"] = platform
             precision = str(safe_params.get("precision") or "fp16").strip().lower()
             if precision not in {"fp16", "int8"}:
                 raise AgentConversionRuntimeError(
@@ -728,11 +963,30 @@ class AgentConversionRunner:
         return candidates[0]
 
     def run(self, lease: RemoteExecutionLease) -> AgentConversionOutcome:
+        coordinator = self._recovery_coordinator
+        if coordinator is not None and not coordinator.register_owner(
+            lease.task_id, lease.generation
+        ):
+            raise RemoteExecutionFenced(
+                "execution is already owned by another active node slot"
+            )
+        completed = False
+        try:
+            outcome = self._run_owned(lease)
+            completed = True
+            return outcome
+        finally:
+            if coordinator is not None and completed:
+                coordinator.unregister_owner(lease.task_id, lease.generation)
+
+    def _run_owned(self, lease: RemoteExecutionLease) -> AgentConversionOutcome:
         if not self._recover_persisted_processes():
             raise RemoteExecutionFenced(
                 self._recovery_error
                 or "stale conversion process cleanup could not be verified"
             )
+        self._last_process_identity = None
+        self._launch_boundary_entered = False
         if self._shutdown_event.is_set():
             raise RemoteExecutionFenced("Agent process shutdown requested")
         if lease.kind != "MODEL_CONVERSION":
@@ -780,6 +1034,9 @@ class AgentConversionRunner:
         )
         monitor.start()
         log_offset = 0
+        # Once the verified conversion result is committed centrally, a later
+        # failure must never be published as FAILED/CANCELLED over it.
+        result_committed = False
         try:
             download = source["download"]
             source_name = _safe_filename(download.get("file_name"), "source.pt")
@@ -898,17 +1155,32 @@ class AgentConversionRunner:
                 current_item=source_name,
             )
             with runtime_log.open("ab") as log:
-                launched = launch_process(
-                    command,
-                    cwd=self.runtime_root,
-                    env={
-                        **os.environ,
-                        "PYTHONUTF8": "1",
-                        "PYTHONIOENCODING": "utf-8",
-                    },
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                )
+                # Do not fall back to Popen if a protected Supervisor is required.
+                try:
+                    assert_direct_remote_launch_permitted()
+                except (SupervisorExecutionBoundaryRequired,
+                        SupervisorExecutionBoundaryInvalid) as error:
+                    raise RemoteExecutionFenced(str(error)) from error
+                self._launch_boundary_entered = True
+                self.workdirs.begin_process_launch(lease)
+                try:
+                    launched = launch_process(
+                        command,
+                        cwd=self.runtime_root,
+                        env={
+                            **os.environ,
+                            "PYTHONUTF8": "1",
+                            "PYTHONIOENCODING": "utf-8",
+                        },
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                    )
+                except Exception as error:
+                    self._recovery_error = (
+                        "conversion process launch outcome is unverified; "
+                        "operator stop proof is required"
+                    )
+                    raise RemoteExecutionFenced(self._recovery_error) from error
                 self._set_active_process(lease, launched.identity)
                 try:
                     self.workdirs.persist_process_identity(
@@ -948,20 +1220,13 @@ class AgentConversionRunner:
                 except (InterruptedError, RemoteExecutionFenced):
                     self._terminate_active(strict=True)
                     raise
-                finally:
-                    if launched.process.poll() is not None:
-                        try:
-                            self.workdirs.clear_process_identity(lease)
-                        except (OSError, ValueError) as error:
-                            self._recovery_error = (
-                                "conversion process identity cleanup could not be persisted: "
-                                f"{type(error).__name__}: {error}"
-                            )
-                            raise RemoteExecutionFenced(
-                                self._recovery_error
-                            ) from error
-                        self._clear_active_process()
 
+            # A successfully exited conversion leader does not prove that its
+            # detached SDK/DataLoader descendants have stopped. Keep the
+            # persisted exact identity and pre-spawn intent until the same
+            # process-tree/group cleanup used for training is verified.
+            # An unverified cleanup must block result upload and finish.
+            self._terminate_active(strict=True)
             self._assert_active(monitor)
             log_offset = self._forward_log_delta(
                 lease,
@@ -995,12 +1260,14 @@ class AgentConversionRunner:
                 output_path = self._verified_onnx(job_dir, job)
             else:
                 params = payload.get("params")
-                chip = (
+                raw_chip = (
                     str(params.get("chip") or "").strip().lower()
                     if isinstance(params, Mapping)
                     else ""
                 )
-                output_path = self._verified_rknn(job_dir, job, chip)
+                output_path = self._verified_rknn(
+                    job_dir, job, rknn_platform_code(raw_chip) or raw_chip
+                )
 
             self._heartbeat(
                 monitor,
@@ -1076,11 +1343,12 @@ class AgentConversionRunner:
             }
             if target == "rockchip":
                 params = payload.get("params")
-                runtime_result["chip"] = (
-                    str(params.get("chip") or "")
+                raw_chip = (
+                    str(params.get("chip") or "").strip().lower()
                     if isinstance(params, Mapping)
                     else ""
                 )
+                runtime_result["chip"] = rknn_platform_code(raw_chip) or raw_chip
             if isinstance(job.get("execution_evidence"), Mapping) and job["execution_evidence"]:
                 runtime_result["execution_evidence"] = dict(job["execution_evidence"])
             confirmed = self.client.confirm_result_upload(
@@ -1096,6 +1364,7 @@ class AgentConversionRunner:
                 raise AgentConversionRuntimeError(
                     "confirmed conversion result has no result_ref"
                 )
+            result_committed = True
 
             terminal_status = (
                 "SUCCEEDED"
@@ -1103,16 +1372,21 @@ class AgentConversionRunner:
                 else "BLOCKED_BY_HARDWARE"
             )
             self.client.begin_finalization(lease)
-            finished = self.client.finish(
-                lease,
-                terminal_status,
-                result_ref=result_ref,
-            )
-            status = str((finished.get("task") or {}).get("status") or "")
-            if status != terminal_status:
-                raise AgentConversionRuntimeError(
-                    f"control plane returned unexpected conversion terminal status: {status or '<empty>'}"
+            # The finished result is already committed centrally: a lost or
+            # unconfirmed response may never be re-published as FAILED, so this
+            # path fences instead of falling through to the generic failure.
+            try:
+                finish_body = self.client.finish(
+                    lease, terminal_status, result_ref=result_ref,
                 )
+            except (NodeExecutorHTTPError, OSError, requests.RequestException):
+                finish_body = None
+            if not self._verified_settlement(lease, terminal_status, finish_body):
+                raise RemoteExecutionFenced(
+                    "control plane did not confirm the conversion terminal state "
+                    "for the current execution"
+                )
+            self._confirm_stop_cleanup(lease)
             return AgentConversionOutcome(
                 lease.task_id,
                 lease.generation,
@@ -1121,15 +1395,26 @@ class AgentConversionRunner:
             )
         except InterruptedError as error:
             self._terminate_active(strict=True)
+            if result_committed:
+                raise RemoteExecutionFenced(
+                    "the conversion result is committed centrally; a cancellation "
+                    "must not overwrite it"
+                ) from error
             self._append_log(
                 lease,
                 f"[agent] conversion cancelled: {error}\n",
             )
-            self._finish_best_effort(
+            cancelled = self._finish_best_effort(
                 lease,
                 "CANCELLED",
                 error=str(error),
             )
+            if cancelled is None:
+                # The control plane did not confirm the cancellation: keep the
+                # durable identity and do not report a terminal outcome.
+                raise RemoteExecutionFenced(
+                    "control plane did not confirm the conversion cancellation"
+                ) from error
             return AgentConversionOutcome(
                 lease.task_id,
                 lease.generation,
@@ -1141,6 +1426,11 @@ class AgentConversionRunner:
             raise
         except Exception as error:
             self._terminate_active(strict=True)
+            if result_committed:
+                raise RemoteExecutionFenced(
+                    "the conversion result is committed centrally; no other "
+                    "terminal state may overwrite it"
+                ) from error
             try:
                 self._assert_active(monitor)
             except InterruptedError as cancelled:
@@ -1149,11 +1439,16 @@ class AgentConversionRunner:
                     lease,
                     f"[agent] conversion cancelled: {message}\n",
                 )
-                self._finish_best_effort(
+                if self._finish_best_effort(
                     lease,
                     "CANCELLED",
                     error=message,
-                )
+                ) is None:
+                    # Never report CANCELLED locally when the control plane did
+                    # not confirm it; the durable identity is retained instead.
+                    raise RemoteExecutionFenced(
+                        "control plane did not confirm the conversion cancellation"
+                    ) from cancelled
                 return AgentConversionOutcome(
                     lease.task_id,
                     lease.generation,
@@ -1183,10 +1478,23 @@ class AgentConversionRunner:
                 error=message,
             )
         finally:
-            monitor.stop()
-            _lease, identity = self._active_process()
-            if identity is None:
-                self.workdirs.cleanup(lease)
+            # Cleanup diagnostics must never replace the business outcome.
+            try:
+                monitor.stop()
+                _lease, identity = self._active_process()
+                if identity is None and self.workdirs.read_process_launch_intent(lease) is None:
+                    # Never delete a workdir that still holds recovery evidence.
+                    evidence_free = (
+                        self.workdirs.read_process_identity(lease) is None
+                        and not self.workdirs.read_stop_evidence_present(
+                            lease.task_id, lease.generation)
+                    )
+                    if evidence_free:
+                        self.workdirs.cleanup(lease)
+            except (OSError, ValueError):
+                # An unsettled attempt keeps its evidence for the next
+                # reconciliation; the conversion result is already final.
+                pass
 
 
 __all__ = [

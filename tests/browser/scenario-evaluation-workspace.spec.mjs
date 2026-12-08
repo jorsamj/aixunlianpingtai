@@ -13,6 +13,7 @@ test('P2 review and reviewed-candidate handoff retain frozen Test and open origi
   await page.route('**/iteration-actions/confirm',route=>{posts.push(route.request().postDataJSON());version.confirmed_iteration_action={status:'confirmed',action:'supplement_data',action_id:sha('7'),automatic_execution:false,source:{algorithm_id:c.algorithm.id,version_id:'v2'}};return json(route,{action:version.confirmed_iteration_action});});
   await page.route('**/hard-sample-mining/reviewed-task/reviewed?**',route=>json(route,{items:[{image_id:'reviewed-image',eligible:true,candidate_digest:sha('6')}],has_more:false}));
   await page.route('**/hard-sample-mining/reviewed-task/adopt',route=>{posts.push(route.request().postDataJSON());version.supplement_data_candidate_set={candidate_set_id:sha('5'),material_ids:['reviewed-image'],status:'confirmed',automatic_execution:false};return json(route,{candidate_set:version.supplement_data_candidate_set});});
+  await page.route(`**/algorithms/${c.algorithm.id}/base-resolution`, route => json(route,{ok:true,project_id:c.project.id,algorithm_id:c.algorithm.id,external:false,creation_base:{allowed:true,version_id:'v2',version_name:'v2',file_name:'best.pt',path:'/controlled/v2/best.pt',size_bytes:1234,source:'本平台训练产物',artifact_verified:true,training_status:'SUCCEEDED',security_status:'',pretrained_ready:false},effective_base_version:{version_id:'v2',version_name:'v2'}}));
   await c.open();await page.getByRole('button',{name:'高级评测',exact:true}).click();const root=page.locator('[data-advanced-evaluation]');await expect(root.getByRole('button',{name:'刷新证据',exact:true})).toBeEnabled();await root.getByRole('tab',{name:'复核与迭代',exact:true}).click();
   await root.locator('[data-review-observation]').selectOption('gt_error');await root.getByRole('button',{name:'保存复核意见',exact:true}).click();await expect(root).toContainText('复核意见已保存，正式GT未修改');expect(posts[0].image_id).toBe('frozen-image');expect(posts[0].expected_evaluation_id).toBe(c.evaluation.evaluation_id);
   await root.getByRole('button',{name:'确认当前建议',exact:true}).click();await expect(root).toContainText('已确认原持久化建议');await root.locator('[data-mining-task]').fill('reviewed-task');await root.getByRole('button',{name:'检测已审核候选',exact:true}).click();await expect(root.locator('[data-mining-adopt]')).toBeVisible();await root.locator('[data-mining-adopt]').check();await root.locator('[data-mining-confirm]').check();await root.getByRole('button',{name:'确认采纳为原 Candidate Set',exact:true}).click();await expect(root).toContainText('已冻结原Candidate Set');
@@ -150,4 +151,55 @@ for(const compare of [false,true])test(`SCN stopping subsequent work retains the
  await page.getByRole('button',{name:'停止后续检测',exact:true}).click();c.releaseTask();await expect.poll(()=>page.evaluate(()=>state.benchBatch64.running)).toBe(false);
  await expect(page.locator('#scenarioQuickEvidence64 figure:not([hidden])').first()).toBeVisible();await expect(page.locator('#scenarioQuickEvidence64 figure:not([hidden]) svg rect')).toHaveCount(1);await expect(page.locator('#scenarioQuickEvidence64 .scn-sample')).toContainText(compare?'部分结果可用':'完成');
  expect(await page.evaluate(()=>state.benchBatch64.results[0].a.task_id)).toBe('controlled-task');expect(c.posts).toHaveLength(1);await expect(page.locator('#benchBatchSummary64')).toContainText('已停止后续图片检测');await expect(page.locator('#benchRun64')).toBeEnabled();
+});
+
+test('13C advanced evaluation stays unloaded through overview and detect, then loads once',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('mc_train_ui_state_v34',JSON.stringify({page:'总览'})));
+  await page.goto('/');
+  await expect.poll(()=>page.evaluate(()=>state.uiReady),{timeout:20000}).toBe(true);
+  const count=()=>page.evaluate(()=>performance.getEntriesByType('resource')
+    .filter(entry=>new URL(entry.name).pathname.endsWith('/static/modules/advanced-evaluation.js')).length);
+  expect(await count()).toBe(0);
+  await page.evaluate(()=>window.setPage('质量中心'));
+  await expect(page.getByRole('button',{name:'高级评测',exact:true})).toBeVisible();
+  expect(await count()).toBe(0);
+  await page.getByRole('button',{name:'高级评测',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation] .advanced-heading h2')).toHaveText('模型深度评测');
+  await expect(page.locator('[data-quality-tabs="1"]')).toBeVisible();
+  expect(await count()).toBe(1);
+  await page.getByRole('button',{name:'质量概览',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation]')).toHaveCount(0);
+  await page.getByRole('button',{name:'高级评测',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation] .advanced-heading h2')).toHaveText('模型深度评测');
+  expect(await count()).toBe(1);
+});
+
+test('13C old advanced-tab import cannot repaint quality overview after leaving',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('mc_train_ui_state_v34',JSON.stringify({page:'总览'})));
+  let started,release;
+  const seen=new Promise(resolve=>{started=resolve});
+  const held=new Promise(resolve=>{release=resolve});
+  await page.route('**/static/modules/advanced-evaluation.js*',async route=>{
+    started();
+    await held;
+    await route.continue();
+  });
+  await page.goto('/');
+  await expect.poll(()=>page.evaluate(()=>state.uiReady),{timeout:20000}).toBe(true);
+  await page.evaluate(()=>window.setPage('质量中心'));
+  await page.getByRole('button',{name:'高级评测',exact:true}).click();
+  await seen;
+  await page.getByRole('button',{name:'质量概览',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation]')).toHaveCount(0);
+  const responded=page.waitForResponse(r=>r.url().includes('/static/modules/advanced-evaluation.js'));
+  release();
+  await responded;
+  await page.evaluate(async()=>{
+    await import('/static/modules/advanced-evaluation.js?v=20261102-history');
+    await Promise.resolve();
+  });
+  await expect(page.getByRole('button',{name:'质量概览',exact:true})).toBeVisible();
+  await expect(page.locator('[data-advanced-evaluation]')).toHaveCount(0);
+  await page.getByRole('button',{name:'高级评测',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation] .advanced-heading h2')).toHaveText('模型深度评测');
 });
