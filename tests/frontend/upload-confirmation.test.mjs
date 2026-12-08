@@ -22,11 +22,10 @@ test('mixed selection routes to actual batches and never resubmits decided rows'
  assert.deepEqual([...decisionGroups(rows,new Set(['1','2','3']),'ready')],[['a',['1']],['b',['3']]]);
  a.clean_task_id='task';assert.throws(()=>decisionGroups(confirmationRows([a]),new Set(['1']),'clean'),/已有清洗任务/);
 });
-test('post-upload classification requires one kind and matching target labels or pool categories',()=>{
- assert.equal(uploadSampleSelectionValid('',new Set(['fire']),new Set()),false);
- assert.equal(uploadSampleSelectionValid('positive',new Set(['fire']),new Set()),true);
- assert.equal(uploadSampleSelectionValid('negative',new Set(),new Set(['night'])),true);
- assert.equal(uploadSampleSelectionValid('negative',new Set(['fire']),new Set()),false);
+test('post-upload classification needs only a material purpose; labels and categories are optional',()=>{
+ assert.equal(uploadSampleSelectionValid(''),false);
+ assert.equal(uploadSampleSelectionValid('positive'),true);
+ assert.equal(uploadSampleSelectionValid('negative'),true);
 });
 test('submission refreshes receipts, blocks concurrent duplicate clicks and opens original annotation queue',async()=>{
  const values=new Map();const storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};
@@ -43,7 +42,7 @@ test('submission refreshes receipts, blocks concurrent duplicate clicks and open
  const container={querySelector:()=>root,firstElementChild:root,children:[root],replaceChildren(){}};runtime.mount(container);root.onchange({target:{dataset:{uploadAction:'all'},checked:true}});
  root.onchange({target:{dataset:{},name:'uc-kind',value:'positive'}});
  root.onchange({target:{dataset:{ucLabel:'fire'},checked:true}});
- block=true;const first=runtime.submit('ready');assert.equal(await runtime.submit('ready'),false);release();assert.equal(await first,true);
+ block=true;const first=runtime.submit('ready',{annotate:true});assert.equal(await runtime.submit('ready',{annotate:true}),false);release();assert.equal(await first,true);
  assert.equal(posts,1);assert.equal(intents,1);assert.deepEqual(s.annotationQueue414,['1','2']);assert.equal(openId,'1');
  await runtime.restoreForProject('p');assert.equal(runtime.renderIfActive(),false);
 });
@@ -106,8 +105,8 @@ test('mid-upload refresh keeps unconfirmed counts visible and manual query recov
   queried.push(url);if(url.endsWith('/notyet'))throw Object.assign(new Error('missing'),{httpStatus:404});
   return ready?receipt('waiting',['1','2','3','4','5']):{...receipt('waiting',[]),upload_request_status:'PROCESSING'};
  }});
- assert.equal(await runtime.restoreForProject('p'),true);assert.equal(runtime.renderIfActive(),true);assert.match(root.html,/待核验入库 <b>5<\/b>/);assert.match(root.html,/重新核验上传回执/);
- ready=true;assert.equal(await runtime.open(runtime.getSession()),true);assert.match(root.html,/成功入库 <b>5<\/b>/);assert.match(root.html,/待核验入库 <b>0<\/b>/);assert.equal(queried.length,4);assert.deepEqual(runtime.getSession().requestIds,['waiting','notyet']);
+ assert.equal(await runtime.restoreForProject('p'),true);assert.equal(runtime.renderIfActive(),true);assert.match(root.html,/待核验回执 <b>5<\/b>/);assert.match(root.html,/重新核验上传回执/);
+ ready=true;assert.equal(await runtime.open(runtime.getSession()),true);assert.match(root.html,/成功入库 <b>5<\/b>/);assert.match(root.html,/待核验回执 <b>0<\/b>/);assert.equal(queried.length,4);assert.deepEqual(runtime.getSession().requestIds,['waiting','notyet']);
 });
 
 test('navigation restore cannot invalidate an opening receipt request or leave loading stuck',async()=>{
@@ -116,5 +115,32 @@ test('navigation restore cannot invalidate an opening receipt request or leave l
  runtime=installUploadConfirmationRuntime({getState:()=>({project:{id:'p'}}),window:win,storage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)},api:async()=>receipt('a',['1'])});
  assert.equal(await runtime.open({projectId:'p',batchIds:['a']}),true);
  assert.equal(restored,false);
- assert.equal(await runtime.submit('ready'),false,'a restored view must select images and classification before submitting');
+ // Without explicit selection the confirmation applies to every pending row;
+ // the purpose defaults to ordinary material, so no extra classification click
+ // is required before the server-side receipt check.
+ assert.equal(await runtime.submit('ready'),true);
+});
+
+test('completed SUCCEEDED session clears the local recovery pointer instead of nagging forever',async()=>{
+ const values=new Map([['material-upload-session:p',JSON.stringify({projectId:'p',totalFiles:1,batchIds:['a']})]]);
+ let removals=[];
+ const storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v),removeItem:k=>{removals.push(k);values.delete(k)}};
+ const done={...receipt('a',['1'])};done.items[0].decision='ready';
+ const root={dataset:{},html:'',set innerHTML(value){this.html=value;}};const box={querySelector:()=>root,firstElementChild:root,children:[root]};
+ const runtime=installUploadConfirmationRuntime({getState:()=>({project:{id:'p'}}),getContainer:()=>box,window:{},storage,api:async()=>done});
+ assert.equal(await runtime.restoreForProject('p'),true);
+ assert.equal(runtime.renderIfActive(),false);
+ assert.equal(values.has('material-upload-session:p'),false);
+ assert.ok(removals.length>0);
+ assert.doesNotMatch(String(root.html),/完成图片上传 · 0 张待处理/);
+});
+
+test('a PROCESSING receipt still counts toward the real pending receipt badge',async()=>{
+ const pointer={projectId:'p',batchIds:['waiting'],totalFiles:2};
+ const values=new Map([['material-upload-session:p',JSON.stringify(pointer)]]);
+ const root={dataset:{},html:'',set innerHTML(value){this.html=value;}};const box={querySelector:()=>root,firstElementChild:root,children:[root]};
+ const runtime=installUploadConfirmationRuntime({getState:()=>({project:{id:'p'}}),getContainer:()=>box,window:{},storage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)},api:async()=>({...receipt('waiting',[]),upload_request_status:'PROCESSING'})});
+ assert.equal(await runtime.restoreForProject('p'),true);
+ assert.equal(runtime.renderIfActive(),true);
+ assert.match(root.html,/待核验回执 <b>2<\/b>/);
 });

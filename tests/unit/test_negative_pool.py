@@ -351,6 +351,11 @@ def test_upload_intent_endpoint_validates_active_project_labels_and_categories(t
     with pytest.raises(HTTPException) as forbidden:
         endpoint('forbidden', {'sample_type': 'negative', 'image_ids': ['1'], 'category_ids': [category['id']]})
     assert forbidden.value.status_code == 403
+    # Ordinary uploads need no preselected target; negative categories are optional.
+    assert endpoint('allowed', {'sample_type': 'positive', 'image_ids': ['2'], 'label_codes': []})['affected'] == 1
+    assert 'upload_intended_label_codes' not in repo.get('2')
+    assert endpoint('allowed', {'sample_type': 'negative', 'image_ids': ['2'], 'category_ids': []})['affected'] == 1
+    assert '2' in {row['id'] for row in pool.query(uncategorized=True)['items']}
 
 
 def test_filters_full_selection_and_atomic_rejection(tmp_path):
