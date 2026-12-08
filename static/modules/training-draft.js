@@ -253,6 +253,16 @@ export function trainingDraftToRequest(draft, parameters = {}) {
   }
 
   if (normalized.splitMode === 'fixed_zip_train_val_test' && !normalized.zipSourceJobIds.length) throw new Error('请选择 ZIP 来源');
+  // Only a complete, unique mapping of this task's current labels may be sent.
+  // A mapping left over from another label set or another mother model is stale
+  // and the server would treat it as an explicit head-reuse claim.
+  const baseMapping = Array.isArray(normalized.config?.base_label_mapping)
+    ? normalized.config.base_label_mapping.filter(row => row && typeof row === 'object') : [];
+  const baseMappingTargets = baseMapping.map(row => String(row.target_code || ''));
+  const baseMappingValid = baseMapping.length > 0
+    && baseMapping.length === normalized.newLabelCodes.length
+    && new Set(baseMappingTargets).size === baseMappingTargets.length
+    && baseMappingTargets.every(code => normalized.newLabelCodes.includes(code));
   const request = {
     ...parameters,
     algorithm_asset_id: normalized.algorithmId,
@@ -270,8 +280,7 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     train_labels: normalized.newLabelCodes,
     ...(Array.isArray(normalized.advancedLabelConfig) && normalized.advancedLabelConfig.length
       ? {advanced_label_config: normalized.advancedLabelConfig} : {}),
-    ...(Array.isArray(normalized.config?.base_label_mapping) && normalized.config.base_label_mapping.length
-      ? {base_label_mapping: normalized.config.base_label_mapping} : {}),
+    ...(baseMappingValid ? {base_label_mapping: baseMapping} : {}),
     resource_strategy: normalized.resource.strategy,
     resource_profile: normalized.resource.profile,
     device: normalized.resource.device,

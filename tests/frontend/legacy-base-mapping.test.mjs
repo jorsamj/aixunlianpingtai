@@ -49,3 +49,27 @@ test('Legacy mother mapping UI sends an explicit one-to-one schema mapping', () 
   assert.match(app, /base_label_mapping/);
   assert.match(draft, /base_label_mapping/);
 });
+
+test('Official mother identity reuses the formal verification evidence, never the file name or class count', () => {
+  const start = app.indexOf('function isVerifiedOfficialMother429(row)');
+  const end = app.indexOf('function baseLabelMappingFacts429(', start);
+  assert.ok(start !== -1 && end > start);
+  const block = app.slice(start, end);
+  assert.match(block, /verification_method/);
+  assert.match(block, /official_release_sha256/);
+  assert.match(block, /validation_status/);
+  assert.match(block, /public_mother_eligible/);
+  assert.doesNotMatch(block, /yolo11|\.pt|\.name|nc\b/);
+  // The UI reuses the existing automatic-adaptation contract for differing
+  // class counts instead of implementing a second adaptation mechanism.
+  assert.match(app, /different_class_count/);
+  assert.match(app, /训练方式 自动类别适配/);
+  assert.match(app, /无需手动进行类别映射/);
+});
+
+test('A mapping is only submitted for a complete unique one-to-one label set', () => {
+  const draft = readFileSync(new URL('../../static/modules/training-draft.js', import.meta.url), 'utf8');
+  assert.match(draft, /baseMappingValid/);
+  assert.match(draft, /baseMappingTargets\.every\(code => normalized\.newLabelCodes\.includes\(code\)\)/);
+  assert.match(draft, /baseMapping\.length === normalized\.newLabelCodes\.length/);
+});

@@ -254,6 +254,12 @@ export function installTrainingLabelRuntime({
     if (mapping.length) config.base_label_mapping = mapping;
     // Shallow draft merge keeps removed keys; null is the explicit clear.
     else config.base_label_mapping = null;
+    // A mapping only applies to one-to-one same-count head reuse. When the label
+    // set now needs automatic class adaptation, drop it in the same commit.
+    const facts = window.baseLabelMappingFacts429?.(unique(codes));
+    if (facts && facts.names && facts.names.length && facts.relation !== 'same_count') {
+      config.base_label_mapping = null;
+    }
     try { trainingDraftRuntime.update({newLabelCodes: unique(codes), config, advancedLabelConfig: []}); }
     catch (error) { notify?.(error?.message || error); }
     window.renderBaseLabelMapping429?.();

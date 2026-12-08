@@ -5737,28 +5737,64 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     });
     return Object.keys(mapping).length===names.length&&used.size===codes.length?mapping:null;
   }
-  window.renderBaseLabelMapping429=function(force){
-    const box=document.getElementById('tr429BaseLabelMapping');
-    if(!box)return;
+  function isVerifiedOfficialMother429(row){
+    // Read-only display fact from the formal server evidence (verified official
+    // release bytes + public licence). This is never an authorization: training
+    // admission and the head contract remain owned by the server.
+    return Boolean(row)
+      &&String(row.verification_method||'')==='official_release_sha256'
+      &&String(row.validation_status||'')==='VERIFIED'
+      &&row.trainable===true
+      &&row.public_mother_eligible===true;
+  }
+  function baseLabelMappingFacts429(codesOverride){
     const draft=state.trainingDraft||{},config=draft.config||{},target=selectedTarget429();
     const modelValue=String(document.getElementById('tr429MotherModel')?.value||config.model||'');
     const row=(target?.base_models||[]).find(item=>String(item?.value||item?.name||'')===modelValue)
       ||(target?.base_models||[]).find(item=>String(item?.value||'')===String(config.model||''));
     const names=baseMotherClassNames429(row);
-    const codes=(draft.newLabelCodes||[]).map(code=>String(code||'')).filter(Boolean);
+    const codes=(Array.isArray(codesOverride)?codesOverride:(draft.newLabelCodes||[]))
+      .map(code=>String(code||'')).filter(Boolean);
+    return {
+      draft,config,row,names,codes,
+      official:isVerifiedOfficialMother429(row),
+      relation:!names.length?'no_names':!codes.length?'no_labels'
+        :names.length!==codes.length?'different_class_count':'same_count',
+    };
+  }
+  window.baseLabelMappingFacts429=baseLabelMappingFacts429;
+  window.reconcileBaseLabelMapping429=function(codesOverride){
+    const facts=baseLabelMappingFacts429(codesOverride);
+    if(!facts.names.length)return false;
+    const existing=Array.isArray(facts.config.base_label_mapping)?facts.config.base_label_mapping:[];
+    if(!existing.length||facts.relation==='same_count')return false;
+    // A mapping only describes one-to-one head reuse. Auto-adapt states must not
+    // keep (or submit) a mapping that no longer applies to this configuration.
+    window.TrainingDraftRuntime?.update?.({config:{...facts.config,base_label_mapping:null}});
+    return true;
+  };
+  window.renderBaseLabelMapping429=function(force){
+    const box=document.getElementById('tr429BaseLabelMapping');
+    if(!box)return;
+    const facts=baseLabelMappingFacts429();
+    const {draft,config,names,codes}=facts;
     if(!names.length||draft.baseVersionId){box.hidden=true;box.__baseLabelMap429='';box.innerHTML='';return;}
     box.hidden=false;
     let html='';
-    base_label_mapping: {
-      if(!codes.length){
-        // No training label yet is a neutral starting state, never a conflict.
-        html=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill">待选择训练标签</span></div><div class="base-label-map-source">${names.map((name,index)=>`<span>#${index} ${esc(name||'未命名')}</span>`).join('')}</div><small>当前母模型包含 ${names.length} 个原始类别，请先从本次训练素材中选择训练标签，再确认类别映射。</small>`;
-        break base_label_mapping;
-      }
-      if(names.length!==codes.length){
-        html=`<div class="base-label-map-head"><b>母模型类别映射</b><span class="pill warn">类别数量不同</span></div><div class="base-label-map-error">母模型有 ${names.length} 个原始类别，本次训练选择了 ${codes.length} 个标签；类别数量不一致时不能保留原检测头。</div>`;
-        break base_label_mapping;
-      }
+    const factsLine=extra=>`<div class="base-label-map-source"><span>母模型原始类别 ${names.length} 类</span><span>本次训练类别 ${codes.length} 类</span><span>${extra}</span></div>`;
+    if(facts.relation==='no_labels'){
+      // Nothing selected yet is a neutral starting state, never a conflict.
+      html=`<div class="base-label-map-head"><b>母模型兼容性</b><span class="pill">待选择训练标签</span></div><div class="base-label-map-note">请先选择训练素材及本次需要训练的标签。</div>`;
+    }else if(facts.relation==='different_class_count'){
+      // Official models (COCO80 etc.) and third-party models adapt their class
+      // structure automatically; differing counts are a normal transfer setup.
+      const officialNote='当前使用官方预训练母模型，系统将根据本次选择的训练标签自动适配模型，无需手动进行类别映射。';
+      const thirdPartyNote='本次训练类别数量与母模型不同，系统将利用兼容的预训练权重，并自动适配本次训练类别，无需进行手动标签映射。';
+      html=`<div class="base-label-map-head"><b>母模型兼容性</b><span class="pill ok">${facts.official?'兼容性检查通过':'支持训练'}</span></div>
+        <div class="base-label-map-note">${facts.official?officialNote:thirdPartyNote}</div>
+        ${factsLine(facts.official?'类别适配 自动':'训练方式 自动类别适配')}
+        <small>训练后的识别效果以实际训练及评测结果为准。</small>`;
+    }else{
       const saved=Array.isArray(config.base_label_mapping)?config.base_label_mapping:[];
       const savedBySource={};
       // A stale mapping may reference a label that is no longer selected; it can
@@ -5770,8 +5806,12 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       const targets=new Set(Object.values(selected).filter(Boolean));
       const complete=names.every((_,index)=>Boolean(selected[index]));
       const duplicate=targets.size!==Object.values(selected).filter(Boolean).length;
-      const status=complete&&!duplicate?'<span class="pill ok">映射通过</span>':'<span class="pill warn">待确认</span>';
-      html=`<div class="base-label-map-head"><b>母模型类别映射</b>${status}</div><div class="base-label-map-note">按母模型原始 class_id 建立本次训练顺序，避免检测头类别错位；原始 PT 与项目全局标签不会被修改。</div>
+      const allAuto=complete&&!duplicate&&Boolean(auto)&&names.every((_,index)=>String(selected[index])===String(auto[index]));
+      const status=complete&&!duplicate?`<span class="pill ok">${allAuto?'自动匹配成功':'映射已确认'}</span>`:'<span class="pill warn">待确认</span>';
+      const note=facts.official
+        ?'当前为官方母模型且本次训练类别数量相同：仅当类别语义及顺序一致时才复用原检测头；不一致时必须明确一一映射，或调整训练类别数量由系统自动适配。'
+        :'按母模型原始 class_id 建立本次训练顺序，避免检测头类别错位；原始 PT 与项目全局标签不会被修改。';
+      html=`<div class="base-label-map-head"><b>母模型类别映射</b>${status}</div><div class="base-label-map-note">${note}</div>
         <div class="base-label-map-list">${names.map((name,index)=>{
           const value=selected[index];
           const options=['<option value="">请选择</option>',...codes.map(code=>`<option value="${esc(code)}" ${String(code)===String(value)?'selected':''}>${esc(code)}</option>`)].join('');
@@ -5784,12 +5824,10 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   };
   window.selectBaseLabelMapping429=function(){
     const box=document.getElementById('tr429BaseLabelMapping');
-    const draft=state.trainingDraft||{},config=draft.config||{},target=selectedTarget429();
-    const modelValue=String(document.getElementById('tr429MotherModel')?.value||config.model||'');
-    const row=(target?.base_models||[]).find(item=>String(item?.value||item?.name||'')===modelValue)
-      ||(target?.base_models||[]).find(item=>String(item?.value||'')===String(config.model||''));
-    const names=baseMotherClassNames429(row);
+    const facts=baseLabelMappingFacts429();
+    const {names,config}=facts;
     if(!names.length||!box)return;
+    if(facts.relation!=='same_count'){window.renderBaseLabelMapping429(true);return;}
     const mapping=names.map((name,index)=>({
       source_class_id:index,source_name:name,
       target_code:String(box.querySelector(`[data-base-label-source="${index}"]`)?.value||''),
@@ -8541,7 +8579,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }
     const search=root.querySelector('#trainUiLabelSearch');if(search&&!search.dataset.trainingUiBound){search.dataset.trainingUiBound='true';search.addEventListener('input',()=>filterTrainingLabelsUi(root))}
     if(!root.dataset.trainingUiBound){root.dataset.trainingUiBound='true';const refresh=()=>queueMicrotask(()=>refreshTrainingCreateUi());root.addEventListener('input',refresh);root.addEventListener('change',refresh)}
-    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);window.renderAdvancedLabels429?.();window.renderBaseLabelMapping429?.();return true;
+    window.syncTrainingParameterControls?.();filterTrainingLabelsUi(root);window.renderAdvancedLabels429?.();window.reconcileBaseLabelMapping429?.();window.renderBaseLabelMapping429?.();return true;
   }
   window.refreshTrainingCreateUi=refreshTrainingCreateUi;
   window.setTrainingWorkbenchStep=function(step){

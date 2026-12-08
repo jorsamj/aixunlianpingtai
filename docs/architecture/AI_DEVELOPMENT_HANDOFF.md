@@ -1,6 +1,19 @@
 # AI 开发接续入口
 
-## 2026-12-08 · LAST-CONDITION-FIX（当前接续点）
+## 2026-12-08 · P0-LABEL-MAPPING-UI + 官方母模型免手动映射（当前接续点）
+
+**代码**：上一批次 `dfa324a0`（实时刷新、提示优先级、`base_label_mapping` 浅合并清除），本批次新增提交见下方报告。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+- 母模型兼容性改为按正式证据自动判定：`verification_method === 'official_release_sha256'` + `validation_status` + `trainable` + `public_mother_eligible`（复用服务端官方权重验证，不新增白名单、不复制 SHA、不按文件名/类别数量推断）。
+- 状态：A 未选标签（中性引导）；B 官方 + 类别数量不同（兼容性检查通过、自动适配、无映射表）；C 第三方同数量自动匹配/已确认；D 同数量需人工一一映射（含官方同数量语义不一致的受限提示，不伪造兼容）；E 第三方类别数量不同（支持训练、自动类别适配、无警告）；F 真实冲突给出具体原因（缺失/重复/失效）。
+- 映射只在同数量一一映射时存在：标签变化触发自动适配时在同一草稿提交内清除；`trainingDraftToRequest` 只提交完整、唯一且目标都在本次训练标签内的映射，过期映射不再进入正式请求。
+- 现有后端 `_resolve_base_model_label_mapping()`（`different_class_count`）与训练 Owner 未改动；官方同数量语义冲突仍要求显式映射，不绕过既有检测头安全合同。
+
+**验证（LOCALLY_VERIFIED）**：真实浏览器 `training-base-mapping.spec.mjs` 5 passed（官方 80 类 1/2/3 类免映射、第三方 2→1/2/3→2 实时切换、中文人工映射、重复拒绝、官方/第三方切换无旧映射、文件名伪装与 80 类第三方不被认官方、官方同数量语义冲突受限）；`training-advanced-labels.spec.mjs` 4 passed；前端单测 132 passed；后端 `test_mother_model_preinstall.py` 72 passed（含官方字段投影与伪装文件名）；`test_training_label_mapping.py` 13 passed；HTTP mapping/class-count 2 passed。真实 CPU Ultralytics 结构训练未执行（本机无官方权重且禁止下载；班级结构适配由 pinned Ultralytics 负责，后端关系合同已有测试）。**CI_PENDING**；生产 A800/新畅联/OSS 未操作。
+
+**接续**：按本批次推送 SHA 的真实 CI 失败项修复；不重开母模型管理、训练架构、高级标签专项。
+
+## 2026-12-08 · LAST-CONDITION-FIX（上一批次）
 
 **代码**：`089fbdabdbe2a8f448305d78f55ee8241fab090d`。VERSION `42.24.592`；PR #18 仍 Open Draft；未合并、未建 Tag、未部署。
 

@@ -88,6 +88,63 @@ def test_pinned_official_upload_is_automatically_trainable_without_sandbox(tmp_p
     assert _upload(platform, "yolo11n.pt", payload)["reused"] is True
 
 
+def test_official_mother_identity_and_class_metadata_reach_training_options(tmp_path, monkeypatch):
+    import app as platform
+    from platform_core import mother_model_assets
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(platform, "get_active_ultralytics_env", lambda: {})
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("archive/data.pkl", b"official-projection-checkpoint" * 90)
+    payload = buffer.getvalue()
+    monkeypatch.setattr(
+        mother_model_assets, "_OFFICIAL_YOLO11_DETECT",
+        {"yolo11n.pt": (len(payload), hashlib.sha256(payload).hexdigest())},
+    )
+    uploaded = _upload(platform, "yolo11n.pt", payload)
+    assert uploaded["validation_status"] == "VERIFIED"
+
+    # The scheduler/Agent projection reads the same owner function, so only the
+    # local target is asserted here; both must carry the official evidence.
+    owner_rows = platform._prepared_mother_model_rows()
+    owner_row = next(row for row in owner_rows if row.get("asset_id") == uploaded["asset_id"])
+    assert owner_row["verification_method"] == "official_release_sha256"
+    assert owner_row["validation_status"] == "VERIFIED"
+    assert owner_row["trainable"] is True
+    assert owner_row["public_mother_eligible"] is True
+    assert owner_row["nc"] == 80 and len(owner_row["names"]) == 80
+
+    options = platform.training_options()
+    local = next(target for target in options["targets"] if target["id"] == "local_ultralytics")
+    projected = next(row for row in local["base_models"] if row.get("asset_id") == uploaded["asset_id"])
+    assert projected["verification_method"] == "official_release_sha256"
+    assert projected["validation_status"] == "VERIFIED"
+    assert projected["trainable"] is True
+    assert projected["public_mother_eligible"] is True
+    assert projected["nc"] == 80 and len(projected["names"]) == 80
+
+
+def test_third_party_file_named_like_an_official_weight_stays_unverified(tmp_path, monkeypatch):
+    import app as platform
+
+    monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(platform, "get_active_ultralytics_env", lambda: {})
+    monkeypatch.setattr(platform, "_discovery_cache", lambda: None)
+    uploaded = _upload(platform, "yolo11n.pt", b"third-party-bytes-disguised" * 160)
+    stored = next(
+        row for row in platform.list_mother_model_assets()["items"]
+        if row["asset_id"] == uploaded["asset_id"]
+    )
+    assert stored.get("verification_method") != "official_release_sha256"
+    rows = [
+        row for target in platform.training_options()["targets"]
+        for row in target.get("base_models", [])
+    ]
+    projected = next(row for row in rows if row.get("asset_id") == uploaded["asset_id"])
+    assert projected.get("verification_method") != "official_release_sha256"
+
+
 def test_preinstalled_weight_never_overwrites_another_digest(tmp_path, monkeypatch):
     import app as platform
     monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
