@@ -4046,3 +4046,81 @@ def test_train_req_preserves_base_label_mapping_in_request_identity_and_frozen_p
     assert frozen["base_label_mapping"] == mapping
     assert frozen["admission_request"]["base_label_mapping"] == mapping
     assert frozen["request_identity"]
+
+
+def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_prepare(client, seeded_project):
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, seed_image = seeded_project
+    fire = _mark_training_ready(client, project_id, seed_image)
+    smoke_image = client.post(
+        f"/api/projects/{project_id}/images",
+        files=[("files", ("mapping-smoke.jpg", _image_bytes("teal"), "image/jpeg"))],
+        data={"dataset_id": "default"},
+    ).json()["uploaded"][0]
+    smoke = _mark_training_ready(client, project_id, smoke_image, label="smoke", class_id=1)
+    algorithm = client.post(
+        f"/api/v12/projects/{project_id}/algorithms",
+        json={"name": "母模型显式映射", "algorithm_type": "yolo_ultralytics"},
+    ).json()["algorithm"]
+    model = platform.project_dir(project_id) / "fire-smoke-mapped.pt"
+    model.write_bytes(b"fire-smoke-mapped-mother" * 64)
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, model, digest, source="upload")
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": model.name, "path": str(model.resolve()),
+        "size_bytes": model.stat().st_size, "sha256": digest,
+        "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "", "public_mother_detail": "",
+        "names": ["Fire", "Smoke"], "nc": 2, "task": "detect", "framework": "ultralytics",
+    })
+    def add_second_label(image, label, class_id):
+        current = client.get(f"/api/projects/{project_id}/annotations/{image['id']}").json()
+        annotation = current["annotation"]
+        boxes = [*annotation.get("boxes", []), {
+            "class_id": class_id, "label": label,
+            "x1": 20, "y1": 20, "x2": 70, "y2": 70,
+        }]
+        saved = client.post(
+            f"/api/projects/{project_id}/annotations/{image['id']}",
+            json={"boxes": boxes, "expected_version": annotation["version"],
+                  "source_content_sha256": current["image"]["content_sha256"],
+                  "reviewed_label_codes": ["fire", "smoke"]},
+        )
+        assert saved.status_code == 200, saved.text
+    add_second_label(fire, "smoke", 1)
+    add_second_label(smoke, "fire", 0)
+    third = _upload_training_ready(client, project_id, "mapping-third.jpg", (12, 92, 31))
+    add_second_label(third, "smoke", 1)
+    fourth = _upload_training_ready(client, project_id, "mapping-fourth.jpg", (91, 12, 55))
+    add_second_label(fourth, "smoke", 1)
+    before_fire = client.get(f"/api/projects/{project_id}/annotations/{fire['id']}").json()["annotation"]
+    before_smoke = client.get(f"/api/projects/{project_id}/annotations/{smoke['id']}").json()["annotation"]
+    payload = {
+        "framework": "ultralytics", "algorithm_asset_id": algorithm["id"],
+        "model": f"asset:{asset['asset_id']}", "split_mode": "random_test_from_training_pool",
+        "train_image_ids": [fire["id"], smoke["id"], third["id"], fourth["id"]], "test_image_ids": [],
+        "experiment_percent": 20, "validation_percent": 20,
+        "train_labels": ["smoke", "fire"],
+        "base_label_mapping": [
+            {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
+            {"source_class_id": 1, "source_name": "Smoke", "target_code": "smoke"},
+        ],
+    }
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+    assert response.status_code == 202, response.text
+    task_id = response.json()["task"]["task_id"]
+    _freeze_admitted_training(platform, task_id)
+    frozen = platform.shared_task_artifacts().read_json(task_id, _frozen_input_ref(platform, task_id), default={})
+    assert [row["code"] for row in frozen["label_schema"]] == ["fire", "smoke"]
+    assert [row["class_id"] for row in frozen["label_schema"]] == [0, 1]
+    contract = frozen["label_contract"]
+    assert contract["base_model_original_names"] == ["Fire", "Smoke"]
+    assert contract["base_model_class_relation"] == "explicit_mapping"
+    assert [row["source_class_id"] for row in contract["base_model_label_mapping"]] == [0, 1]
+    assert contract["effective_label_codes"] == ["fire", "smoke"]
+    assert client.get(f"/api/projects/{project_id}/annotations/{fire['id']}").json()["annotation"] == before_fire
+    assert client.get(f"/api/projects/{project_id}/annotations/{smoke['id']}").json()["annotation"] == before_smoke
+    assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
