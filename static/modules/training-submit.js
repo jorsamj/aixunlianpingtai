@@ -865,6 +865,23 @@ export function installTrainingSubmitRuntime({
     }, {label: '训练创建结果核验'});
   }
 
+  async function releaseTrainingCreateIdentity(pid, aid, taskId) {
+    const query = `algorithm_id=${encodeURIComponent(aid)}`;
+    return withRequestDeadline(async signal => {
+      const response = await window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/training-create-recovery/${encodeURIComponent(taskId)}/release?${query}`,
+        {method: 'POST', headers: {Accept: 'application/json'}, signal},
+      );
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw Object.assign(new Error(`训练创建身份退役失败（HTTP ${response.status}）${text ? `：${text.slice(0, 500)}` : ''}`), {
+          code: `HTTP_${response.status}`, httpStatus: response.status,
+        });
+      }
+      return readJsonWithSignal(response, signal);
+    }, {label: '训练创建身份退役'});
+  }
+
   async function verifyPendingTask() {
     if(submitting || !pendingOutcome()?.taskId || !ownsSubmissionModal())return null;
     const pending=pendingOutcome();
@@ -886,20 +903,36 @@ export function installTrainingSubmitRuntime({
         if(sameTaskForm)notifyUser(`已确认训练任务创建 · ${taskId} · 当前状态 ${task.status}`);
         return task;
       }
-      if(state==='deleted'||state==='not_created'){
+      if(state==='deleted'){
         clearPending(pid,aid);
-        if(state==='deleted'){
-          const input=document.getElementById?.('tr429TaskId');
-          if(input&&String(input.value||'')===taskId)input.value=createCanonicalTrainingTaskId();
-        }
-        const message=String(recovery?.message||(state==='deleted'
-          ?'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID'
-          :'后端确认原创建请求未创建，可以重新提交'));
+        const input=document.getElementById?.('tr429TaskId');
+        if(input&&String(input.value||'')===taskId)input.value=createCanonicalTrainingTaskId();
+        const message=String(recovery?.message||'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID');
         lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
           error:message,failedAt:'recovery',outcomeUncertain:false,taskId,
         });
         if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId});notifyUser(message)}
         return recovery;
+      }
+      if(state==='not_created'){
+        const released=await releaseTrainingCreateIdentity(pid,aid,taskId);
+        if(released?.can_clear_pending===true&&['released','deleted','not_created'].includes(String(released.state))){
+          clearPending(pid,aid);
+          const input=document.getElementById?.('tr429TaskId');
+          if(input&&String(input.value||'')===taskId)input.value=createCanonicalTrainingTaskId();
+          const message=String(released.message||'原创建身份已退役，可以重新创建训练任务；请使用新的任务 ID');
+          lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+            error:message,failedAt:'recovery',outcomeUncertain:false,taskId,
+          });
+          if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId});notifyUser(message)}
+          return released;
+        }
+        const message=String(released?.message||'原创建身份仍在核验，暂不能解除保护');
+        lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
+          error:message,failedAt:'recovery',outcomeUncertain:true,taskId,
+        });
+        if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:true,taskId});notifyUser(message)}
+        return released;
       }
       const message=String(recovery?.message||'训练创建仍在受理中，请稍后再次核验原任务');
       lastStage='failed';lastError=message;lastPresentation=trainingSubmitPresentation('failed',{
@@ -1282,21 +1315,29 @@ export function installTrainingSubmitRuntime({
             refreshCreatedLists(pid,createdTask.task_id);
             return {ok: true, task: createdTask, recovered: true};
           }
-          if (recoveryState === 'deleted' || recoveryState === 'not_created') {
+          if (recoveryState === 'deleted') {
             clearPending(pid,submittedAlgorithmId);
-            if (recoveryState === 'deleted') {
-              const input=document.getElementById?.('tr429TaskId');
-              if(input&&String(input.value||'')===submittedTaskId)input.value=createCanonicalTrainingTaskId();
-            }
-            const message=String(recoveryState==='not_created'&&lastError
-              ?lastError
-              :recovery?.message||(recoveryState==='deleted'
-                ?'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID'
-                :'后端确认原创建请求未创建，可以重新提交'));
+            const input=document.getElementById?.('tr429TaskId');
+            if(input&&String(input.value||'')===submittedTaskId)input.value=createCanonicalTrainingTaskId();
+            const message=String(recovery?.message||'原训练任务已删除，可以重新创建训练任务；请使用新的任务 ID');
             outcomeUncertain=false;lastStage='failed';lastError=message;
             lastPresentation=trainingSubmitPresentation('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});
             if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});notifyUser(message)}
             return null;
+          }
+          if (recoveryState === 'not_created') {
+            const released=await releaseTrainingCreateIdentity(pid,submittedAlgorithmId,submittedTaskId).catch(()=>null);
+            if(released?.can_clear_pending===true&&['released','deleted','not_created'].includes(String(released.state))){
+              clearPending(pid,submittedAlgorithmId);
+              const input=document.getElementById?.('tr429TaskId');
+              if(input&&String(input.value||'')===submittedTaskId)input.value=createCanonicalTrainingTaskId();
+              const message=String(released.message||'原创建身份已退役，可以重新创建训练任务；请使用新的任务 ID');
+              outcomeUncertain=false;lastStage='failed';lastError=message;
+              lastPresentation=trainingSubmitPresentation('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});
+              if(ownsSubmissionModal()){setSubmitStage('failed',{error:message,failedAt:'recovery',outcomeUncertain:false,taskId:submittedTaskId});notifyUser(message)}
+              return null;
+            }
+            lastError=String(released?.message||'原创建身份仍在核验，暂不能解除保护');
           }
           outcomeUncertain=true;
           lastError=String(recovery?.message||'训练创建仍在正式受理中，请稍后再次核验');
