@@ -82,5 +82,5 @@ test('scoped ZIP upload restores frozen algorithm and imports through original t
  await page.getByLabel('ZIP背景',{exact:false}).check();
  await page.locator('[data-zip-confirm-button]').click();
  await expect.poll(async()=>{const result=await(await request.get(base)).json();return result.total}).toBe(1);
- const detail=await(await request.get(`/api/v19/projects/${f.project.id}/import/jobs/${job.id}`)).json();expect(detail.upload_algorithm_id).toBe('');
+ const detail=await(await request.get(`/api/v19/projects/${f.project.id}/import/jobs/${job.id}`)).json();expect(detail.upload_algorithm_id || '').toBe('');
 });

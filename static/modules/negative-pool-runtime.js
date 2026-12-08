@@ -227,8 +227,8 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
         </div></details>
         <button class="btn primary" type="submit">筛选</button>${button('reset','重置')}
       </form>
-      <div class="row negative-pool-tools"><span id="negativePoolSelection">未选择素材</span>${button('page-select','选中本页')}${button('all-select','全选当前结果')}
-        <details class="negative-pool-more"><summary>更多操作</summary><div>${button('clear','取消全选')}${button('assign','批量设置分类')}${button('unassign','批量移除分类')}${button('remove','移出负样本池')}${button('draft','加入训练草稿')}</div></details>
+      <div class="row negative-pool-tools"><span id="negativePoolSelection">未选择素材</span>${button('page-select','选中本页')}${button('all-select','全选当前结果')}${button('draft','加入训练草稿')}
+        <details class="negative-pool-more"><summary>更多操作</summary><div>${button('clear','取消全选')}${button('assign','批量设置分类')}${button('unassign','批量移除分类')}${button('remove','移出负样本池')}</div></details>
       </div>
       <div id="negativePoolResults">${rows.map(cardHTML).join('')||`<div class="empty">${total?'当前页没有素材':'当前筛选没有素材'}</div>`}</div>
       <footer id="negativePoolPager" class="row end">${pagerHTML()}</footer>
