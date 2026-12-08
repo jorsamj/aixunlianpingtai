@@ -30,7 +30,9 @@
 | PROV-01 | 本地训练来源经同步保护 | IMPLEMENTED | `model_provenance.py`、external sync | sync unit 1 | CI_PENDING | 真实新畅联待验 | 生产历史 dry-run |
 | PROV-02 | 历史来源审计/修复 | IMPLEMENTED | `model_provenance_audit.py`、v63 API | provenance 3 | CI_PENDING | 生产未执行 | 先 dry-run |
 | PROV-03 | 转换来源/资格分离 | IMPLEMENTED | `conversion_management_service.py` | conversion 45 | CI_PENDING | A800 待验 | 真实转换 |
-| PROV-04 | 本地资产复用安全 | IMPLEMENTED | external platform reuse | external 170 | CI_PENDING | 真实新畅联待验 | 真实外部 PT |
+| PROV-04 | 本地资产复用安全 | IMPLEMENTED | external platform reuse | external 170（含同大小换内容拒绝） | CI_PENDING | 真实新畅联待验 | 真实外部 PT |
+| PROV-05 | 正式归档写入本地来源 | IMPLEMENTED | `training_tasks.py` | archive/provenance tests | CI_PENDING | A800 待验 | 真实训练归档 |
+| PROV-06 | Legacy 转换来源/芯片事实 | IMPLEMENTED | `static/app.js`、conversion catalog | Legacy browser 1 + vue-tsc | CI_PENDING | PRODUCTION_PENDING | 真实 Legacy 页面 |
 
 
 ## 最新候选状态（2026-12-07 · FINAL-HANDOVER）

@@ -203,9 +203,9 @@
 
 ## 8. 当前状态（截至 2026-12-08）
 
-- 代码 HEAD：`fea12b1de484d7d79ecc4fa8664da64bd1dd51c7`，已推送远端。
+- 代码 HEAD：`92162f8a1ab885c8a02f11fae77b6cba59cda2b7`，已推送远端。
 - 代码提交链：`04bc5694`（高级标签身份/继承/母模型合同）、`97befd27`（高级标签 UI 收口）。
-- CI：`fa77325d` 已触发但未完成；`fea12b1d` 尚未推送，故无新 CI。当前 `CI_PENDING`。
+- CI：`92162f8a` 已触发但未完成；当前 `CI_PENDING`。
 - 前序 `bae8f813` CI：50 SUCCESS / 1 FAILURE / 1 SKIPPED；唯一失败为 `training-draft-direct-write.test.mjs` 静态相邻字段断言，已由 `97befd27` 修复。独立评测 NameError 已由 `fa77325d` 修复；`test_evaluation_selection_bridge.py` 54 passed，真实评测浏览器 1 passed，新畅联 stale 用例 3 次重复 passed。
 - 生产：未部署。A800、BM1688、真实新畅联、OSS/NAS、生产数据库未操作。
 - 代码/测试/生产状态必须分列；本文件不把隔离测试当生产验收。
@@ -259,3 +259,14 @@
 - `tests/api/test_conversion_portable_contract.py` + `test_conversion_pretrained_source_api.py`：45 passed（含来源/资格/阻断）。
 - `npx vue-tsc --noEmit`：通过。
 - 生产 dry-run/repair、真实新畅联、A800、BM1688 未执行。
+
+
+### 模型来源证据补修（2026-12-08）
+
+- 正式训练版本提交写入 `model_origin=local_training` 及 `model_origin_evidence`（项目、算法、任务、Snapshot、产物 SHA/大小、血缘存在性）；本地 Worker 与远程 Agent 共用。
+- 可信本地来源必须有正式任务/Snapshot/产物证据；裸 `model_origin`、非空 Snapshot 或任意 lineage 不再单独授权。
+- 历史审计修复要求成功 TRAINING 任务、非空算法归属、版本/任务/Snapshot/血缘候选证据；锁内复核并用 CAS 期望来源写入；JSONL 含操作人、证据摘要及 pending/repaired/failed。
+- 重复同步的 ID duplicated patch 也经过本地来源保护和 delivery fence。
+- 本地复用校验实际 SHA256（同大小不同内容拒绝），不授予外部 PT 资格。
+- 发布状态读取 ExternalPublicationRepository（PUBLISHED/发布中/部分/失败/待核验），不再按 `external_version_id` 推断。
+- Legacy 新建转换弹窗显示来源/发布/完整性/资格，并阻断被正式目录标记不可转换的源；芯片显示真实名称，后端 ID 不变。

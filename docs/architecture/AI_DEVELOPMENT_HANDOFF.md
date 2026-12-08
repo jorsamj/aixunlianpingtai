@@ -2,7 +2,7 @@
 
 ## 2026-12-08 · P0-MODEL-PROVENANCE
 
-**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（转换来源/芯片 UI）。本地 HEAD `fea12b1d`；已推送远端。
+**代码**：`00726551`（来源合同、同步保护、历史审计/恢复、复用安全）、`fea12b1d`（Vue 来源/芯片 UI）、`1e884e0a`（正式归档证据、审计 CAS、复用 SHA、发布状态）、`92162f8a`（Legacy 转换来源事实）。本地 HEAD `92162f8a`；已推送远端。
 
 - 新增 `model_provenance.py`：local_training 需正式训练任务 + Snapshot/血缘；external_import 仅在无更强本地证据时成立；pretrained_eligible 不等于来源。
 - 新畅联历史同步保留已证明的本地来源、训练状态、Snapshot、标签合同和产物证据；重复同步幂等。publication mapping 先解析本地版本。
@@ -11,7 +11,7 @@
 - 本地资产复用校验发布映射/ModelArtifact/文件存在与大小；不授予外部 PT 安全资格；正式外部 PT 仍完整安全合同。
 - 转换 UI 分开展示来源、发布、完整性、资格；芯片显示真实名称而非内部 UUID。
 
-**验证**：provenance 3、sync 1、external platform 170、conversion 45、frontend `vue-tsc` 通过。**CI_PENDING**；未操作 A800/生产库/真实新畅联/OSS。
+**验证**：provenance 3、sync 1、external platform 170、conversion 45、Legacy conversion browser 1、frontend `vue-tsc` 通过。**CI_PENDING**；未操作 A800/生产库/真实新畅联/OSS。正式训练归档来源写入及同步→转换源组合已覆盖；未在真实 A800/新畅联执行。
 
 ## 2026-12-08 · P0-A-ADVANCED-FIX + 文档统一收口
 
