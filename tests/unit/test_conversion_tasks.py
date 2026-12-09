@@ -115,15 +115,13 @@ def test_hardware_blocked_sophon_conversion_still_registers_its_artifact(tmp_pat
 
     registered = []
 
-    class FakeService:
-        def __init__(self, **kwargs):
-            pass
+    def fake_registration(**kwargs):
+        registered.append(kwargs)
+        return {"status": "registered", "artifacts_registered": 1,
+                "artifact_ids": ["art-bmodel"], "reason": "", "error_code": ""}
 
-        def refresh_conversion_artifacts(self, project_id, algorithm_id, version_id, job_id):
-            registered.append((project_id, algorithm_id, version_id, job_id))
-            return []
-
-    monkeypatch.setattr(artifacts_module, "ModelArtifactService", FakeService)
+    monkeypatch.setattr(artifacts_module, "refresh_conversion_artifact_registration",
+                        fake_registration)
     monkeypatch.setattr(
         "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
         lambda **kwargs: True,
@@ -143,25 +141,53 @@ def test_hardware_blocked_sophon_conversion_still_registers_its_artifact(tmp_pat
     status, _ = _finalize_conversion_job(context, job_file, job,
                                          recovered_from_completed_work=False, data_dir=tmp_path)
     assert status is TaskStatus.BLOCKED_BY_HARDWARE
-    assert registered == [("p1", "a1", "v1", "convert-sophon")]
+    assert registered == [{"data_dir": tmp_path, "project_id": "p1", "algorithm_id": "a1",
+                           "version_id": "v1", "conversion_job_id": "convert-sophon"}]
     result = context.artifacts.values[("convert-sophon", "conversion/result.json")]
-    assert result["delivery_chain"]["artifact_registration"]["status"] == "succeeded"
+    assert result["delivery_chain"]["artifact_registration"]["status"] == "registered"
+    assert result["delivery_chain"]["artifact_registration"]["artifacts_registered"] == 1
+    assert result["delivery_chain"]["artifact_registration"]["artifact_ids"] == ["art-bmodel"]
     assert result["delivery_chain"]["publish_request"]["status"] == "requested"
     # Waiting for hardware verification is preserved, never upgraded.
     assert json.loads(job_file.read_text(encoding="utf-8"))["hardware_verified"] is False
 
 
+def test_an_empty_registration_result_is_never_reported_as_success(tmp_path, monkeypatch):
+    from platform_core import model_artifacts as artifacts_module
+
+    monkeypatch.setattr(
+        artifacts_module, "refresh_conversion_artifact_registration",
+        lambda **kwargs: {"status": "no_matching_artifacts", "artifacts_registered": 0,
+                          "artifact_ids": [], "error_code": "",
+                          "reason": "当前转换任务没有可登记的正式产物"})
+    monkeypatch.setattr(
+        "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
+        lambda **kwargs: False,
+    )
+    job_dir = tmp_path / "projects" / "p1" / "deploy" / "jobs" / "convert-empty"
+    job_dir.mkdir(parents=True)
+    job_file = job_dir / "job.json"
+    job = {"id": "convert-empty", "status": "done", "target": "sophon",
+           "source_id": "version::a1::v1", "params": {"chip": "bm1688"},
+           "outputs": [{"path": str(job_dir / "artifacts" / "model.bmodel")}]}
+    context = _fake_context("convert-empty")
+    _finalize_conversion_job(context, job_file, job,
+                             recovered_from_completed_work=False, data_dir=tmp_path)
+    registration = context.artifacts.values[
+        ("convert-empty", "conversion/result.json")]["delivery_chain"]["artifact_registration"]
+    assert registration["status"] == "no_matching_artifacts"
+    assert registration["artifacts_registered"] == 0
+    assert "没有可登记的正式产物" in registration["reason"]
+
+
 def test_delivery_chain_reports_a_registration_failure_without_downgrading(tmp_path, monkeypatch):
     from platform_core import model_artifacts as artifacts_module
 
-    class FailingService:
-        def __init__(self, **kwargs):
-            pass
+    def failing_registration(**kwargs):
+        raise RuntimeError("artifact projection unavailable")
 
-        def refresh_conversion_artifacts(self, *args, **kwargs):
-            raise RuntimeError("artifact projection unavailable")
-
-    monkeypatch.setattr(artifacts_module, "ModelArtifactService", FailingService)
+    monkeypatch.setattr(artifacts_module, "refresh_conversion_artifact_registration",
+                        failing_registration)
     monkeypatch.setattr(
         "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
         lambda **kwargs: False,
@@ -178,9 +204,9 @@ def test_delivery_chain_reports_a_registration_failure_without_downgrading(tmp_p
     # The conversion itself stays successful; only the chain stage is failed.
     assert status in {TaskStatus.SUCCEEDED, TaskStatus.BLOCKED_BY_HARDWARE}
     chain = context.artifacts.values[("convert-rk", "conversion/result.json")]["delivery_chain"]
-    assert chain["artifact_registration"] == {
-        "status": "failed", "error_code": "RuntimeError",
-        "reason": "artifact projection unavailable"}
+    assert chain["artifact_registration"]["status"] == "failed"
+    assert chain["artifact_registration"]["error_code"] == "RuntimeError"
+    assert chain["artifact_registration"]["reason"] == "artifact projection unavailable"
     assert chain["publish_request"]["status"] == "not_requested"
     assert chain["publish_request"]["reason"]
 

@@ -20,7 +20,8 @@ test('a verified manifest and a requested publish stay separate facts', () => {
   const rows = deliveryChainState({
     manifest_integrity: {status: 'digest_verified'},
     delivery_chain: {
-      artifact_registration: {status: 'succeeded'},
+      artifact_registration: {status: 'registered', artifacts_registered: 2,
+        artifact_ids: ['art-1', 'art-2']},
       publish_request: {status: 'requested'},
     },
     hardware_verified: false,
@@ -28,10 +29,32 @@ test('a verified manifest and a requested publish stay separate facts', () => {
   assert.deepEqual(rows.map(row => row.label), [
     '产物清单完整性', '模型产物登记', '新畅联发布请求', '真实硬件验证']);
   assert.equal(stateOf(rows, '产物清单完整性'), 'ok');
+  assert.equal(stateOf(rows, '模型产物登记'), 'ok');
+  assert.match(rows.find(row => row.label === '模型产物登记').value, /2 个产物/);
   assert.equal(stateOf(rows, '新畅联发布请求'), 'ok');
   // Compilation/registration success never upgrades real hardware verification.
   assert.equal(stateOf(rows, '真实硬件验证'), 'unknown');
   assert.match(rows.at(-1).value, /软件模拟不等同板端/);
+});
+
+test('an empty registration is never shown as registered', () => {
+  for (const status of ['no_matching_artifacts', 'version_missing']) {
+    const rows = deliveryChainState({
+      manifest_integrity: {status: 'digest_verified'},
+      delivery_chain: {artifact_registration: {status, artifacts_registered: 0,
+        reason: status === 'version_missing' ? '目标算法版本不存在，未登记任何产物' : '当前转换任务没有可登记的正式产物'}},
+    });
+    const row = rows.find(item => item.label === '模型产物登记');
+    assert.equal(row.state, 'blocked', status);
+    assert.match(row.value, /未登记任何产物|没有可登记的正式产物/, status);
+  }
+  const retired = deliveryChainState({
+    manifest_integrity: {status: 'digest_verified'},
+    delivery_chain: {artifact_registration: {status: 'version_retired', artifacts_registered: 0,
+      reason: '目标版本处于退休或删除中，禁止重新登记产物'}},
+  }).find(item => item.label === '模型产物登记');
+  assert.equal(retired.state, 'unknown');
+  assert.match(retired.value, /版本已退休/);
 });
 
 test('a broken manifest blocks delivery even when the publish request exists', () => {

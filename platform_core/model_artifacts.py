@@ -3291,3 +3291,67 @@ def record_version_model_metadata(algorithms_path, algorithm_id, version_id):
         storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
         storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()))  # never accessed during metadata registration
     return service.register_version_metadata(path.parent.name, str(algorithm_id), str(version_id))
+
+
+def refresh_conversion_artifact_registration(
+    data_dir, project_id, algorithm_id, version_id, conversion_job_id,
+) -> dict[str, Any]:
+    """Register one conversion job's artifacts and report what really happened.
+
+    ``ModelArtifactService.refresh_conversion_artifacts`` returns an empty list
+    both for an unreachable/retired version and for a job whose outputs matched
+    nothing. Neither may be reported as a successful registration, so this owner
+    turns the result into one explicit status plus the stable artifact identities.
+    """
+    data_dir = Path(data_dir)
+    project_id = str(project_id or "").strip()
+    algorithm_id = str(algorithm_id or "").strip()
+    version_id = str(version_id or "").strip()
+    conversion_job_id = str(conversion_job_id or "").strip()
+    result: dict[str, Any] = {
+        "status": "not_bound", "artifacts_registered": 0, "artifact_ids": [],
+        "reason": "转换任务未绑定正式算法版本", "error_code": "",
+    }
+    if not (project_id and algorithm_id and version_id and conversion_job_id):
+        return result
+    algorithms_path = data_dir / "projects" / project_id / "algorithms.json"
+    try:
+        algorithms = list_algorithms(algorithms_path)
+    except Exception as error:  # an unreadable catalog is never "nothing to register"
+        result.update(status="failed", error_code=type(error).__name__,
+                      reason=f"算法目录无法读取：{error}"[:300])
+        return result
+    algorithm = next((row for row in algorithms if str(row.get("id") or "") == algorithm_id), None)
+    version = next((row for row in (algorithm or {}).get("versions") or []
+                    if str(row.get("id") or "") == version_id), None)
+    if algorithm is None or version is None:
+        result.update(status="version_missing", reason="目标算法版本不存在，未登记任何产物")
+        return result
+    if (algorithm.get("external_delete_pending") is True or version.get("retired") is True
+            or str(version.get("retirement_status") or "").lower() in {"retired", "retiring"}):
+        result.update(status="version_retired", reason="目标版本处于退休或删除中，禁止重新登记产物")
+        return result
+    service = ModelArtifactService(
+        data_dir=data_dir,
+        project_dir=lambda pid: data_dir / "projects" / str(pid),
+        algorithms_file=lambda pid: data_dir / "projects" / str(pid) / "algorithms.json",
+        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
+        storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()))
+    try:
+        rows = service.refresh_conversion_artifacts(
+            project_id, algorithm_id, version_id, conversion_job_id)
+    except Exception as error:
+        result.update(status="failed", error_code=type(error).__name__, reason=str(error)[:300])
+        return result
+    if not rows:
+        if model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+            result.update(status="version_retired",
+                          reason="版本交付已被退休预约占用，未登记产物")
+        else:
+            result.update(status="no_matching_artifacts",
+                          reason="当前转换任务没有可登记的正式产物")
+        return result
+    result.update(status="registered", artifacts_registered=len(rows),
+                  artifact_ids=[str(row.get("artifact_id") or "") for row in rows][:32],
+                  reason="")
+    return result

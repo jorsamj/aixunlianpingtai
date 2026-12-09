@@ -16,7 +16,10 @@
   };
   const DELIVERY_STAGE_TEXT = {
     artifact_registration: {
-      succeeded: ['ok', '已登记'], failed: ['blocked', '登记失败'],
+      registered: ['ok', '已登记'], failed: ['blocked', '登记失败'],
+      no_matching_artifacts: ['blocked', '无可登记的正式产物'],
+      version_missing: ['blocked', '目标算法版本不存在'],
+      version_retired: ['unknown', '版本已退休，未登记产物'],
       not_bound: ['unknown', '未绑定正式版本'], not_applicable: ['skip', '本状态无需登记'],
       skipped: ['skip', '未执行'],
     },
@@ -43,8 +46,10 @@
       if (!mapped) continue;
       const [state, text] = mapped;
       const reason = String(stage.reason || '').trim();
+      const count = Number(stage.artifacts_registered || 0);
+      const detail = state === 'ok' && count > 0 ? `${text} ${count} 个产物` : text;
       rows.push({label: DELIVERY_STAGE_LABEL[key],
-        value: reason && state !== 'ok' ? `${text}：${reason}` : text, state});
+        value: reason && state !== 'ok' ? `${detail}：${reason}` : detail, state});
     }
     if (rows.length) {
       rows.push({

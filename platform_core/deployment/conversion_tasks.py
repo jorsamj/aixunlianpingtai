@@ -124,7 +124,8 @@ def _finalize_conversion_job(
     # outcome; a failure here never downgrades a conversion that already
     # committed its artifacts, and it is never hidden behind a bare success.
     delivery_chain = {
-        "artifact_registration": {"status": "skipped", "reason": ""},
+        "artifact_registration": {"status": "skipped", "artifacts_registered": 0,
+                                  "artifact_ids": [], "error_code": "", "reason": ""},
         "publish_request": {"status": "skipped", "reason": ""},
     }
     if data_dir is not None:
@@ -132,7 +133,8 @@ def _finalize_conversion_job(
         parts = source_id.split("::")
         if not (source_id.startswith("version::") and len(parts) == 3 and parts[1] and parts[2]):
             delivery_chain["artifact_registration"] = {
-                "status": "not_bound",
+                "status": "not_bound", "artifacts_registered": 0, "artifact_ids": [],
+                "error_code": "",
                 "reason": "转换任务未绑定正式算法版本，无法登记到版本",
             }
         else:
@@ -142,27 +144,32 @@ def _finalize_conversion_job(
             job_status = str(job.get("status") or "").lower()
             if job_status in SUCCESSFUL_CONVERSION_STATUSES:
                 try:
-                    from platform_core.model_artifacts import ModelArtifactService
-                    from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
-                    from platform_core.storage import open_default_storage_source_repository
-                    service = ModelArtifactService(
-                        data_dir=Path(data_dir),
-                        project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
-                        algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
-                        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
-                        storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
+                    from platform_core.model_artifacts import (
+                        refresh_conversion_artifact_registration,
                     )
-                    service.refresh_conversion_artifacts(
-                        project_id, algorithm_id, version_id, str(job.get("id") or ""),
+                    # The owner returns an empty list for a missing/retired
+                    # version or a job without matching outputs; none of those
+                    # may be reported as a successful registration.
+                    registration = refresh_conversion_artifact_registration(
+                        data_dir=Path(data_dir), project_id=project_id,
+                        algorithm_id=algorithm_id, version_id=version_id,
+                        conversion_job_id=str(job.get("id") or ""),
                     )
-                    delivery_chain["artifact_registration"] = {"status": "succeeded", "reason": ""}
+                    delivery_chain["artifact_registration"] = {
+                        "status": registration["status"],
+                        "artifacts_registered": int(registration["artifacts_registered"]),
+                        "artifact_ids": list(registration["artifact_ids"]),
+                        "error_code": str(registration.get("error_code") or ""),
+                        "reason": str(registration.get("reason") or ""),
+                    }
                 except Exception as error:  # recorded, never converted into a silent pass
                     delivery_chain["artifact_registration"] = {
-                        "status": "failed", "error_code": type(error).__name__,
-                        "reason": str(error)[:300]}
+                        "status": "failed", "artifacts_registered": 0, "artifact_ids": [],
+                        "error_code": type(error).__name__, "reason": str(error)[:300]}
             else:
                 delivery_chain["artifact_registration"] = {
-                    "status": "not_applicable",
+                    "status": "not_applicable", "artifacts_registered": 0, "artifact_ids": [],
+                    "error_code": "",
                     "reason": f"转换状态 {job_status or 'unknown'} 不产生可登记产物"}
         # Publication is additive. Failure to request publishing must never
         # downgrade a conversion artifact that is already committed durably.
