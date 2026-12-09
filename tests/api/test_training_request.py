@@ -4217,24 +4217,36 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
     )
     assert incompatible.status_code == 409
     assert "母模型" in incompatible.text or "class_id" in incompatible.text
+    conflicting_task_id = "train_" + uuid4().hex[:24]
     conflicting = client.post(
         f"/api/v12/projects/{project_id}/train/start",
         json={
             **payload,
-            "task_id": "train_" + uuid4().hex[:24],
+            "task_id": conflicting_task_id,
             "base_label_mapping": [
                 {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
                 {"source_class_id": 1, "source_name": "Smoke", "target_code": "fire"},
             ],
         },
     )
-    assert conflicting.status_code == 202, conflicting.text
-    try:
-        _freeze_admitted_training(platform, conflicting.json()["task"]["task_id"])
-    except Exception as error:
-        assert "映射" in str(error) or "label" in str(error).lower()
+    # A duplicate target is refused by the formal transfer plan before any
+    # dataset materialization; the durable admission may defer that refusal to
+    # the prepare phase, so both the coded error and a plain mapping message are
+    # accepted - what must never happen is a silent remap.
+    if conflicting.status_code == 202:
+        try:
+            _freeze_admitted_training(platform, conflicting.json()["task"]["task_id"])
+        except Exception as error:
+            assert (
+                "TRANSFER_PLAN_MAPPING_DUPLICATE_TARGET" in str(error)
+                or "映射" in str(error) or "label" in str(error).lower()
+            ), str(error)
+        else:
+            raise AssertionError(
+                "duplicate explicit mapping must fail before dataset materialization")
     else:
-        raise AssertionError("duplicate explicit mapping must fail before dataset materialization")
+        assert conflicting.status_code in {400, 409}, conflicting.text
+        assert platform.shared_task_repository().get(conflicting_task_id) is None
 
 
 def test_official_class_count_change_allows_three_class_advanced_order_through_http_prepare(client, seeded_project):
