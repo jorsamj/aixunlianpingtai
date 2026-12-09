@@ -4596,3 +4596,77 @@ def test_transfer_plan_preview_accepts_an_explicit_partial_mapping(client, seede
             registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
         except (OSError, ValueError):
             pass
+
+def test_task_model_initialization_endpoint_reports_real_and_historical_states(client, seeded_project):
+    """The detail receipt is either the worker artifact or an explicit historic answer."""
+    import hashlib
+
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    from tests.api.test_training_request import _training_create_replay_fixture
+
+    project_id, payload = _training_create_replay_fixture(client, (project_id, _seed))
+    # This contract only needs a real TRAINING task bound to the project. A fresh
+    # mother asset keeps it independent of whatever other suites did to the
+    # shared yolo11n.pt registration earlier in the session.
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'model-init-receipt-mother' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire'], 'nc': 1,
+        'task': 'detect', 'validation_error': '',
+    })
+    try:
+        # The session shares one task repository, so this contract always uses its
+        # own task identity instead of a project-derived one another test may hold.
+        payload = {**payload, 'task_id': platform._new_training_task_id(),
+                   'model': 'asset:' + asset['asset_id']}
+        started = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert started.status_code == 202, started.text
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
+    task_id = started.json()["task"]["task_id"]
+
+    missing = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert missing.status_code == 200, missing.text
+    assert missing.json()["available"] is False
+    assert missing.json()["reason"] == "HISTORICAL_TASK_WITHOUT_RECEIPT"
+
+    receipt = {
+        "schema_version": 1, "task_id": task_id, "plan_digest": "digest",
+        "source_sha256": "sha", "framework": "ultralytics", "framework_version": "8.4.127",
+        "requested_strategy": "auto", "resolved_strategy": "mapped_transfer",
+        "actual_strategy": "mapped_transfer", "source_nc": 80, "target_nc": 1,
+        "status": "verified", "receipt_digest": "receipt-digest",
+        "generic_transfer": {"copied_tensor_count": 448},
+        "class_results": [{"target_class_id": 0, "target_code": "fire",
+                           "target_output_name": "明火", "source_class_id": 0,
+                           "source_name": "person", "status": "mapped",
+                           "result": "BIAS_ONLY"}],
+        "verification": {"mapped_rows_verified": True},
+    }
+    platform.shared_task_artifacts().atomic_write_json(
+        task_id, "model-initialization.json", receipt)
+    stored = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert stored.status_code == 200 and stored.json()["available"] is True
+    assert stored.json()["receipt"]["class_results"][0]["result"] == "BIAS_ONLY"
+
+    foreign = client.get(
+        f"/api/v62/projects/{project_id}/tasks/train_aaaaaaaaaaaaaaaaaaaa/model-initialization")
+    assert foreign.status_code == 404

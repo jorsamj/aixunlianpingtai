@@ -469,6 +469,59 @@ function workspaceHtml(value, project, task) {
   return `<section class="training-recovery-callout" data-training-workspace aria-live="polite" aria-busy="${Boolean(value?.loading || value?.busy)}"><b>临时训练空间</b><p>${value?.loading || value?.busy ? '<i class="loading-spinner" aria-hidden="true"></i> ' : ''}${esc(model.message)}</p><p>${value?.needsRefresh ? '上次核验临时文件逻辑大小（可能已过期）' : '临时文件逻辑大小'}：${value?.truth?.temporary_logical_bytes == null ? '未知' : esc(bytesText(value.truth.temporary_logical_bytes))} · 实际释放磁盘空间：暂不可测</p><button class="btn" data-training-workspace-refresh ${value?.busy || value?.loading ? 'disabled' : ''}>重新核验</button> <button class="btn" data-training-workspace-cleanup ${model.canRelease ? '' : 'disabled'}>${value?.busy ? '正在释放…' : '释放临时空间'}</button></section>`;
 }
 
+function modelInitSummaryHtml(job) {
+  // Real worker evidence only. A task that never reported initialization keeps
+  // the historic wording; nothing is inferred from the selected mother model.
+  const evidence = job?.model_initialization;
+  if (!evidence || typeof evidence !== 'object') {
+    return '<em class="training-model-init" data-training-model-init="historical">历史任务未记录初始化详情</em>';
+  }
+  const labels = {full_inherit: '完整继承', mapped_transfer: '智能迁移',
+    reset_class_outputs: '通用权重迁移', scratch: '从零训练'};
+  const strategy = String(evidence.actual_strategy || evidence.resolved_strategy || '');
+  const status = String(evidence.status || '');
+  const state = status === 'verified'
+    ? `<i class="ok">已核验</i>`
+    : status === 'failed'
+      ? `<i class="bad">核验失败</i>`
+      : `<i>等待训练器初始化</i>`;
+  const mapped = Number(evidence.mapped_class_count || 0);
+  const target = Number(evidence.target_nc || 0);
+  const source = Number(evidence.source_nc || 0);
+  const detail = mapped
+    ? `计划继承 ${mapped} / ${target} 类`
+    : `${target} 类全部重新初始化`;
+  return `<em class="training-model-init" data-training-model-init="reported">`
+    + `模型初始化 ${esc(labels[strategy] || strategy || '未上报')} · 来源 ${source} 类 · ${esc(detail)} · ${state}`
+    + `<button type="button" class="btn mini" data-training-model-init-load data-task-id="${esc(String(evidence.receipt_ref ? job?.id ?? job?.task_id ?? '' : job?.id ?? job?.task_id ?? ''))}">查看逐类别结果</button>`
+    + '</em>';
+}
+
+function renderModelInitializationReceipt(target, receipt) {
+  if (!target) return;
+  const rows = Array.isArray(receipt?.class_results) ? receipt.class_results : [];
+  if (!rows.length) {
+    target.textContent = '初始化回执没有可展示的类别结果';
+    return;
+  }
+  const table = doc?.createElement?.('table');
+  if (!table) return;
+  table.className = 'training-model-init-table';
+  table.innerHTML = '<thead><tr><th>目标类别</th><th>来源</th><th>实际结果</th></tr></thead>'
+    + `<tbody>${rows.map(row => {
+      const source = row.status === 'mapped'
+        ? `${esc(row.source_name || '')}（#${esc(row.source_class_id ?? '')}）`
+        : '新初始化';
+      const result = row.status === 'mapped'
+        ? esc(String(row.result || '').replace('FULL_ROW', '整行迁移')
+          .replace('BIAS_ONLY', '仅偏置迁移').replace('NOT_COMPATIBLE', '不兼容·保持初始化')
+          .replace('NEW_INITIALIZED', '保持初始化'))
+        : '保持初始化';
+      return `<tr><td>${esc(row.target_output_name || row.target_code || '')}</td><td>${source}</td><td>${result}</td></tr>`;
+    }).join('')}</tbody>`;
+  target.replaceChildren(table);
+}
+
 function detailHtml(job, recovery, log = '', inputIssues = null, activeTab = 'curves', workspace = null, project = '') {
   const model = trainingRecoveryDetailModel(job, recovery);
   const failed = model.statusKind === 'failed' || model.statusKind === 'recoverable';
@@ -545,7 +598,7 @@ function detailHtml(job, recovery, log = '', inputIssues = null, activeTab = 'cu
           <div class="training-recovery-columns">
             <section id="training-panel-data" class="training-recovery-panel" data-training-panel="data" role="tabpanel" aria-labelledby="training-tab-data">
               <header><h4>训练配置</h4><span>实际运行值优先</span></header>
-              <div class="training-recovery-kv"><span>基础模型</span><b>${esc(model.model || '-')}</b></div>
+              <div class="training-recovery-kv"><span>基础模型</span><b>${esc(model.model || '-')}</b><span class="training-model-init-cell">${modelInitSummaryHtml(job)}</span></div>
               <div class="training-recovery-kv"><span>图片尺寸</span><b>${esc(model.imgsz ?? '-')}</b></div>
               <div class="training-recovery-kv"><span>Optimizer / lr0</span><b>${esc(`${model.optimizer || '-'} / ${model.lr0 ?? '-'}`)}</b></div>
               <div class="training-recovery-kv"><span>最长训练时长（停止上限）</span><b>${esc(model.timeLimit ? `${model.timeLimit} h` : '不限')}</b></div>
@@ -922,6 +975,38 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
     return detailRefreshPromise;
   }
 
+  async function loadModelInitializationReceipt(taskId, holder) {
+    const target = String(taskId || '');
+    const pid = String(openProjectId || projectId?.() || '');
+    if (!target || !pid || !holder) return;
+    const slot = doc?.createElement?.('div');
+    if (slot) {
+      slot.dataset.trainingModelInitTable = 'true';
+      slot.textContent = '正在读取初始化回执…';
+      holder.append(slot);
+    }
+    try {
+      const body = await withRequestDeadline(signal => window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(target)}/model-initialization`,
+        {headers: {Accept: 'application/json'}, signal},
+      ).then(async response => {
+        if (!response.ok) throw new Error(`初始化回执读取失败（HTTP ${response.status}）`);
+        return response.json();
+      }), {timeoutMs: 12000, label: '初始化回执'});
+      if (!slot) return;
+      if (!body?.available || !body?.receipt) {
+        slot.textContent = body?.reason === 'HISTORICAL_TASK_WITHOUT_RECEIPT'
+          ? '历史任务未记录初始化详情'
+          : '初始化回执尚未生成';
+        return;
+      }
+      renderModelInitializationReceipt(slot, body.receipt);
+    } catch (error) {
+      if (slot) slot.textContent = `初始化回执读取失败：${String(error?.message || error)}`;
+      notify?.(String(error?.message || error));
+    }
+  }
+
   async function openDetail(taskId, options = {}) {
     const job = (state().jobs || []).find(item => String(item?.id || item?.task_id || '') === String(taskId));
     if (!job) {
@@ -1165,6 +1250,19 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
     if (refresh) {
       event.preventDefault();
       void refreshOpenDetail({includeRecovery: true}).catch(error => notify?.(error?.message || error));
+      return;
+    }
+    const modelInit = event.target?.closest?.('[data-training-model-init-load]');
+    if (modelInit) {
+      event.preventDefault();
+      const holder = modelInit.parentElement;
+      if (holder?.querySelector?.('[data-training-model-init-table]')) {
+        holder.querySelector('[data-training-model-init-table]')?.remove?.();
+        return;
+      }
+      void loadModelInitializationReceipt(
+        String(modelInit.dataset.taskId || openTaskId || ''), holder,
+      );
       return;
     }
     const log = event.target?.closest?.('[data-training-log-task]');

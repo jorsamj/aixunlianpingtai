@@ -97,6 +97,24 @@ def create_task_query_router(
             "kinds": [TaskKind.TRAINING.value, TaskKind.TRAINING_PREPARE.value],
         }
 
+    @router.get("/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    def get_task_model_initialization(project_id: str, task_id: str):
+        """The verified model-initialization receipt of one training task.
+
+        Historic tasks never had a receipt: that is a normal answer, not an error,
+        and it is never synthesized. The artifact belongs to the task owner's
+        scope, which is why the project binding is checked first.
+        """
+        task = _runtime_task_for_project(project_id, task_id)
+        if task.kind is not TaskKind.TRAINING:
+            raise HTTPException(status_code=404, detail='该任务不是训练任务')
+        receipt = shared_task_artifacts().read_json(
+            task_id, "model-initialization.json", default=None)
+        if not isinstance(receipt, dict):
+            return {'ok': True, 'task_id': task_id, 'available': False,
+                    'receipt': None, 'reason': 'HISTORICAL_TASK_WITHOUT_RECEIPT'}
+        return {'ok': True, 'task_id': task_id, 'available': True, 'receipt': receipt}
+
     @router.get("/api/v62/projects/{project_id}/tasks/{task_id}")
     def get_unified_runtime_task(project_id: str, task_id: str, reader_view: bool=False):
         if reader_view:
