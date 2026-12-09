@@ -1,6 +1,19 @@
 # AI 开发接续入口
 
 
+## 2026-12-09 · CONV-DELIVERY-P0-FINAL 收口
+
+**代码**：`02630437`（修复按持久化阶段续跑、REPAIR_PARTIAL 需可信修复记录、依赖证据改由正式 Owner 读取）、`09c68a59`（Artifact 登记真实状态：registered/no_matching_artifacts/version_missing/version_retired/not_bound/failed，空列表不再算成功）、本批次（交付链路写入 job.json 并进入既有 history 投影、真实 Chrome 交付链路 spec、真实 Worker→Owner→Reader 端到端测试）。VERSION `42.24.592`；PR #18 Open Draft。
+
+- 修复续跑：`repair_conversion_manifest` 由持久化阶段驱动，JOB_UPDATED 后可继续 Artifact 阶段；Artifact 失败保持 JOB_UPDATED 并可通过同一 repair_id 重试；记录绑定 project/algorithm/version/job，跨身份记录拒绝；已完成操作重放不写盘。
+- 修复身份：仅当存在匹配的修复记录（同 job、producer bug 码、旧摘要=job 旧指针、新摘要=当前 manifest）且备份中确实含旧摘要时，才允许 `REPAIR_PARTIAL`；否则 `MANIFEST_JOB_MISMATCH` 转人工核验。
+- 依赖证据：数值验证回执目录与 Artifact 归档/发布/Weight 绑定改由正式 Owner 读取，读取失败 fail-closed。
+- 页面：交付链路写入 job.json，经既有转换历史投影到页面；`digest_mismatch`/登记失败/版本不存在显示为阻断，"未请求自动发布"显示为跳过而非失败，硬件始终显示未验证。
+
+**验证（LOCALLY_VERIFIED）**：`test_conversion_manifest_audit` 27 passed（含 Manifest/job/JOB_UPDATED/ARTIFACT_RECONCILED 中断、同 repair_id 重放、跨任务记录、伪造记录、数值回执、已归档 Artifact）；`test_conversion_tasks` 10 passed；`test_conversion_delivery_chain` 3 passed（真实 deployment_worker + 真实 Artifact Owner + 真实 history 投影）；真实 Chrome `conversion-delivery-chain.spec.mjs` 5 passed。
+
+**未验证**：真实 TPU-MLIR/BM1688 编译与板端 `FIELD_PENDING`；未执行生产历史任务 `repair --apply`。
+
 ## 2026-12-09 · NPQ-FINAL-A/B/C 收口
 
 **代码**：`e5e3eedf`（转池版本绑定、pending 回执、全入口合同与浏览器回归）、`ad7ab116`/`a22de14c`（完成回执推进 owner revision、PostgreSQL 锁）、`4c1d4b3c`（PG 合成 annotation revision 触发器）、`1aebbd82`（U3 转池证据快照断言）、`ac476bcb`（PG 移出合同）、`58577d5b`（PG 仅 pending 回执可恢复）、`692ea264`（PG 读取公共池冲突过滤）、`a40ef2b6`（P2 显式算法范围）、`ca908a35`（Union 合同分离普通正样本与池负样本）、`ec7163ba`（BusinessFilter 透传池来源）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。

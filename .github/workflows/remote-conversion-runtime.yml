@@ -23,6 +23,8 @@ on:
       - 'tests/unit/test_conversion_manifest_audit.py'
       - 'static/modules/conversion-delivery-state.js'
       - 'tests/frontend/conversion-delivery-state.test.mjs'
+      - 'tests/integration/test_conversion_delivery_chain.py'
+      - 'tests/browser/conversion-delivery-chain.spec.mjs'
       - 'platform_core/onnx_topology.py'
       - 'platform_core/conversion_csc.py'
       - 'platform_core/conversion_history.py'
@@ -101,6 +103,8 @@ on:
       - 'tests/unit/test_conversion_manifest_audit.py'
       - 'static/modules/conversion-delivery-state.js'
       - 'tests/frontend/conversion-delivery-state.test.mjs'
+      - 'tests/integration/test_conversion_delivery_chain.py'
+      - 'tests/browser/conversion-delivery-chain.spec.mjs'
       - 'platform_core/onnx_topology.py'
       - 'platform_core/conversion_csc.py'
       - 'platform_core/conversion_history.py'
@@ -253,6 +257,7 @@ jobs:
           tests/unit/test_conversion_tasks.py
           tests/unit/test_conversion_source_manifest.py
           tests/unit/test_conversion_manifest_audit.py
+          tests/integration/test_conversion_delivery_chain.py
           tests/unit/test_onnx_topology.py
           tests/unit/test_conversion_numeric_consistency.py
           tests/api/test_conversion_numeric_validation.py
@@ -273,6 +278,7 @@ jobs:
           tests/unit/test_conversion_tasks.py
           tests/unit/test_conversion_source_manifest.py
           tests/unit/test_conversion_manifest_audit.py
+          tests/integration/test_conversion_delivery_chain.py
           tests/unit/test_onnx_topology.py
           tests/unit/test_conversion_numeric_consistency.py
           tests/api/test_conversion_numeric_validation.py
@@ -436,6 +442,8 @@ jobs:
           npx playwright test tests/browser/deployment-progress-performance.spec.mjs
           &&
           npx playwright test tests/browser/deployment-artifact-visibility.spec.mjs
+          &&
+          npx playwright test tests/browser/conversion-delivery-chain.spec.mjs
       - name: Browser guard
         shell: bash
         run: |

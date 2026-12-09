@@ -191,6 +191,11 @@ def _finalize_conversion_job(
                 "status": "failed", "error_code": type(error).__name__,
                 "reason": str(error)[:300]}
     result["delivery_chain"] = delivery_chain
+    # The conversion history page reads job.json through the existing projection,
+    # so the same chain must live on the job record the page actually owns.
+    if data_dir is not None:
+        job["delivery_chain"] = delivery_chain
+        _write(job_file, job)
     context.artifacts.atomic_write_json(context.task.task_id, result_ref, result)
     return status, result_ref
 
