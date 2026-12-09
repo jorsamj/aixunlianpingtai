@@ -15,6 +15,7 @@ ROLE_MODULES = {
     "video": "platform_core.video_tasks",
     "training": "platform_core.training_runtime_tasks",
     "model-evaluation": "platform_core.model_evaluation_tasks",
+    "mother-model-evaluation": "platform_core.mother_model_evaluation_tasks",
     "training-prep": "platform_core.remote_training_tasks",
     "annotation": "platform_core.annotation_task_service",
     "conversion": "platform_core.deployment.conversion_tasks",

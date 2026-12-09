@@ -36,6 +36,9 @@ class TaskKind(str, Enum):
     EXTERNAL_ALGORITHM_CLEANUP = "EXTERNAL_ALGORITHM_CLEANUP"
     EXTERNAL_WEIGHT_DOWNLOAD = "EXTERNAL_WEIGHT_DOWNLOAD"
     LEGACY_MIGRATION = "LEGACY_MIGRATION"
+    # Isolated mother-model evaluation: never a training version, never an
+    # algorithm evaluation report.
+    MOTHER_MODEL_EVALUATION = "MOTHER_MODEL_EVALUATION"
 
 
 def utc_now() -> str:

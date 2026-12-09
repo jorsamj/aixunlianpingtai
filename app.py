@@ -8267,6 +8267,9 @@ def algorithm_presentation_store(project_id: str):
 from platform_core.algorithm_catalog_service import AlgorithmCatalogDependencies, AlgorithmCatalogService
 from platform_core.algorithm_catalog_api import create_algorithm_catalog_router
 from platform_core.version_retirement_admission_api import create_version_retirement_admission_router
+from platform_core.mother_model_evaluation_api import (
+    create_mother_model_evaluation_router,
+)
 from platform_core.model_evaluation_api import create_model_evaluation_router
 
 
@@ -9529,6 +9532,50 @@ def _model_evaluation_service():
         inspect_labels=inspect_labels,
         resolve_ancestry=resolve_ancestry,
     ))
+
+
+def _eligible_mother_evaluation_models(project_id: str) -> List[Dict[str, Any]]:
+    """Only qualified public mother models may enter the isolated workbench.
+
+    An algorithm-scoped private PT is deliberately excluded: the workbench must
+    never become a side door around the private-model scope contract.
+    """
+    rows: List[Dict[str, Any]] = []
+    for row in _prepared_mother_model_rows():
+        if not row.get("asset_id"):
+            continue
+        if str(row.get("validation_status") or "") != "VERIFIED":
+            continue
+        if row.get("public_mother_eligible") is not True:
+            continue
+        if row.get("trainable") is not True or row.get("model_status") != "FOUND":
+            continue
+        rows.append({
+            "asset_id": str(row["asset_id"]),
+            "label": str(row.get("label") or row.get("name") or row["asset_id"]),
+            "name": str(row.get("name") or ""),
+            "sha256": str(row.get("sha256") or "").lower(),
+            "size_bytes": int(row.get("size_bytes") or 0),
+            "framework": str(row.get("framework") or "ultralytics"),
+            "task": str(row.get("task") or "detect"),
+            "architecture": str(row.get("architecture") or ""),
+            "names": [dict(item) for item in (row.get("names") or ())
+                      if isinstance(item, Mapping)],
+            "nc": int(row.get("nc") or len(row.get("names") or ())),
+            "source": str(row.get("source") or ""),
+            "verification_method": str(row.get("verification_method") or ""),
+        })
+    return rows
+
+
+app.include_router(create_mother_model_evaluation_router(
+    get_project=lambda project_id: project_dir(project_id),
+    project_dir=lambda project_id: project_dir(project_id),
+    data_dir=lambda: DATA_DIR,
+    shared_task_repository=shared_task_repository,
+    shared_task_artifacts=shared_task_artifacts,
+    eligible_models=_eligible_mother_evaluation_models,
+))
 
 
 app.include_router(create_model_evaluation_router(
