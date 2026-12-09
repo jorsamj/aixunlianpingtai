@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const module = readFileSync(
+  new URL('../../static/modules/mother-model-evaluation.js', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8');
+const html = readFileSync(new URL('../../static/index.html', import.meta.url), 'utf8');
+
+test('the quality centre exposes the mother-model evaluation next to advanced evaluation', () => {
+  assert.match(app, /MotherModelEvaluationRuntime\.open\(\)/);
+  assert.match(app, /高级评测<\/button><button class="btn soft" onclick="MotherModelEvaluationRuntime\.open\(\)">母模型评测/);
+  assert.match(html, /mother-model-evaluation\.js/);
+  assert.match(html, /mother-model-evaluation\.css/);
+});
+
+test('the workspace talks only to the formal project-scoped owner', () => {
+  assert.match(module,
+    /\/api\/v62\/projects\/\$\{encodeURIComponent\(projectId\)\}\/mother-model-evaluations/);
+  assert.match(module, /mother-model-evaluations/);
+  assert.doesNotMatch(module, /YOLO\(|torch|ultralytics/);
+  // No client-side guess about accuracy or a champion model.
+  assert.doesNotMatch(module, /accuracy|mAP\s*[:=]/i);
+  assert.match(module, /不提供准确率|不提供准确率或多模型冠军结论/);
+});
+
+test('the workspace supports create, review, comparison and export', () => {
+  for (const hook of ['data-mmeval-files', 'data-mmeval-model', 'data-mmeval-imgsz',
+    'data-mmeval-create', 'data-mmeval-review', 'data-mmeval-export',
+    'data-mmeval-run', 'data-mmeval-prev', 'data-mmeval-next']) {
+    assert.match(module, new RegExp(hook), hook);
+  }
+  assert.match(module, /detections/);
+  assert.match(module, /原图像素坐标/);
+  // Bounded refresh: one timer, cleared on close, never an unbounded poll loop.
+  assert.match(module, /clearTimeout\(state\.timer\)/);
+  assert.match(module, /setTimeout\(/);
+});

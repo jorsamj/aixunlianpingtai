@@ -1,0 +1,49 @@
+.mmeval-overlay{position:fixed;inset:0;z-index:1300;display:flex;align-items:stretch;justify-content:center;padding:24px;background:rgba(15,23,42,.42);backdrop-filter:blur(10px)}
+.mmeval-panel{display:flex;flex-direction:column;width:min(1280px,100%);max-height:100%;border:1px solid rgba(148,163,184,.35);border-radius:18px;background:rgba(255,255,255,.94);box-shadow:0 24px 70px rgba(15,23,42,.28);overflow:hidden}
+.mmeval-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:18px 22px;border-bottom:1px solid #e6ecf4;background:rgba(248,250,252,.9)}
+.mmeval-head h3{margin:0;font-size:18px;color:#1f2937}
+.mmeval-head p{margin:5px 0 0;font-size:12px;color:#64748b}
+.mmeval-tabs{display:flex;gap:8px;flex-wrap:wrap}
+.mmeval-body{flex:1 1 auto;min-height:0;overflow:auto;padding:18px 22px 26px;display:flex;flex-direction:column;gap:14px}
+.mmeval-empty{margin:0;padding:26px;text-align:center;color:#94a3b8;font-size:13px;border:1px dashed #dbe3ee;border-radius:12px;background:#fbfcfe}
+.mmeval-error{margin:0;padding:10px 12px;border:1px solid #fecaca;border-radius:10px;background:#fef2f2;color:#b91c1c;font-size:12px}
+.mmeval-hint{margin:0;font-size:11px;color:#94a3b8;line-height:1.6}
+.mmeval-table{width:100%;border-collapse:collapse;font-size:12px}
+.mmeval-table th,.mmeval-table td{padding:8px 10px;border-bottom:1px solid #eef2f7;text-align:left;white-space:nowrap}
+.mmeval-table th{color:#8290a4;font-weight:600}
+.mmeval-table tbody tr{cursor:pointer}
+.mmeval-table tbody tr:hover{background:#f8fafc}
+.mmeval-state{font-style:normal;padding:2px 8px;border-radius:999px;background:#eef2f7;color:#475569;font-size:11px}
+.mmeval-state.succeeded{background:#ecfdf5;color:#15803d}
+.mmeval-state.failed{background:#fef2f2;color:#b91c1c}
+.mmeval-state.running{background:#eff6ff;color:#1d4ed8}
+.mmeval-state.partial{background:#fffbeb;color:#b45309}
+.mmeval-new{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.mmeval-new section{display:flex;flex-direction:column;gap:8px;padding:14px;border:1px solid #e6ecf4;border-radius:12px;background:#fff}
+.mmeval-new h4{margin:0;font-size:13px;color:#334155}
+.mmeval-new label{font-size:12px;color:#475569;display:flex;flex-direction:column;gap:5px}
+.mmeval-new input[type=file]{font-size:12px}
+.mmeval-new input:not([type]),.mmeval-new select{padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff}
+.mmeval-model{flex-direction:row!important;align-items:flex-start;gap:8px;padding:6px;border-radius:8px}
+.mmeval-model:hover{background:#f8fafc}
+.mmeval-model span{display:flex;flex-direction:column;gap:2px}
+.mmeval-model em{font-style:normal;font-size:11px;color:#94a3b8}
+.mmeval-detail{display:flex;flex-direction:column;gap:12px}
+.mmeval-detail-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#475569}
+.mmeval-runs{display:flex;gap:8px;flex-wrap:wrap}
+.mmeval-run-summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid #e6ecf4;border-radius:10px;background:#f8fafc;font-size:12px;color:#475569}
+.mmeval-run-summary em{font-style:normal;color:#b45309}
+.mmeval-run-categories .warn{color:#b45309;font-size:12px}
+.mmeval-workbench{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,.9fr);gap:14px;min-height:420px}
+.mmeval-viewer{position:relative;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:flex-start;padding:10px;border:1px solid #e6ecf4;border-radius:12px;background:#0f172a}
+.mmeval-viewer img{max-width:100%;max-height:460px;object-fit:contain;border-radius:8px;display:block}
+.mmeval-viewer canvas{position:absolute;top:10px;left:50%;transform:translateX(-50%);pointer-events:none}
+.mmeval-viewer .mmeval-hint{color:#94a3b8}
+.mmeval-side{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #e6ecf4;border-radius:12px;background:#fff;min-height:0;overflow:auto}
+.mmeval-side h4{margin:4px 0;font-size:13px;color:#334155}
+.mmeval-boxes{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.mmeval-boxes li{display:flex;gap:8px;align-items:center;font-size:12px;color:#475569;padding:3px 6px;border-radius:6px;background:#f8fafc}
+.mmeval-boxes code{font-size:11px;color:#94a3b8}
+.mmeval-review{display:flex;gap:6px;flex-wrap:wrap}
+.mmeval-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;font-size:12px;color:#64748b}
+@media(max-width:1000px){.mmeval-new{grid-template-columns:1fr}.mmeval-workbench{grid-template-columns:1fr}}

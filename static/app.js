@@ -5991,7 +5991,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   }
   function qualityTabs411(){
     const tab=['detect','advanced'].includes(state.qualityCenterTab411)?state.qualityCenterTab411:'overview';
-    return `<div class="quality411-tabs" data-quality-tabs="1"><button class="btn ${tab==='overview'?'primary':'soft'}" onclick="setQualityCenterTab411('overview')">质量概览</button><button class="btn ${tab==='detect'?'primary':'soft'}" onclick="setQualityCenterTab411('detect')">场景算法实测</button><button class="btn ${tab==='advanced'?'primary':'soft'}" onclick="setQualityCenterTab411('advanced')">高级评测</button></div>`;
+    return `<div class="quality411-tabs" data-quality-tabs="1"><button class="btn ${tab==='overview'?'primary':'soft'}" onclick="setQualityCenterTab411('overview')">质量概览</button><button class="btn ${tab==='detect'?'primary':'soft'}" onclick="setQualityCenterTab411('detect')">场景算法实测</button><button class="btn ${tab==='advanced'?'primary':'soft'}" onclick="setQualityCenterTab411('advanced')">高级评测</button><button class="btn soft" onclick="MotherModelEvaluationRuntime.open()">母模型评测</button></div>`;
   }
   function prependQualityTabs411(){
     const view=document.getElementById('view');if(!view||view.querySelector('[data-quality-tabs="1"]'))return;
