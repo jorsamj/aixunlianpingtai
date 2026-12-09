@@ -112,7 +112,6 @@ def _finalize_conversion_job(
         "recovered_from_completed_work": bool(recovered_from_completed_work),
     }
     result_ref = "conversion/result.json"
-    context.artifacts.atomic_write_json(context.task.task_id, result_ref, result)
     progress = float(job.get("progress") or 0)
     if status in {TaskStatus.SUCCEEDED, TaskStatus.BLOCKED_BY_HARDWARE}:
         progress = 100.0
@@ -121,40 +120,71 @@ def _finalize_conversion_job(
         stage=str(job.get("stage") or ("RECOVERED" if recovered_from_completed_work else "FINISHED")),
         current_item=str(job.get("source_name") or ""),
     )
+    # Delivery is a chain of independent facts. Each stage reports its own real
+    # outcome; a failure here never downgrades a conversion that already
+    # committed its artifacts, and it is never hidden behind a bare success.
+    delivery_chain = {
+        "artifact_registration": {"status": "skipped", "reason": ""},
+        "publish_request": {"status": "skipped", "reason": ""},
+    }
     if data_dir is not None:
-        try:
-            source_id = str(job.get("source_id") or "")
-            if source_id.startswith("version::") and str(job.get("status") or "").lower() in {"done", "converted", "published"}:
-                _, algorithm_id, version_id = source_id.split("::", 2)
-                from platform_core.model_artifacts import ModelArtifactService
-                from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
-                from platform_core.storage import open_default_storage_source_repository
-                project_id = str(context.task.project_id)
-                service = ModelArtifactService(
-                    data_dir=Path(data_dir),
-                    project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
-                    algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
-                    storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
-                    storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
-                )
-                service.refresh_conversion_artifacts(
-                    project_id, algorithm_id, version_id, str(job.get("id") or ""),
-                )
-        except Exception:
-            pass
+        source_id = str(job.get("source_id") or "")
+        parts = source_id.split("::")
+        if not (source_id.startswith("version::") and len(parts) == 3 and parts[1] and parts[2]):
+            delivery_chain["artifact_registration"] = {
+                "status": "not_bound",
+                "reason": "转换任务未绑定正式算法版本，无法登记到版本",
+            }
+        else:
+            _, algorithm_id, version_id = parts
+            project_id = str(context.task.project_id)
+            from platform_core.model_artifacts import SUCCESSFUL_CONVERSION_STATUSES
+            job_status = str(job.get("status") or "").lower()
+            if job_status in SUCCESSFUL_CONVERSION_STATUSES:
+                try:
+                    from platform_core.model_artifacts import ModelArtifactService
+                    from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
+                    from platform_core.storage import open_default_storage_source_repository
+                    service = ModelArtifactService(
+                        data_dir=Path(data_dir),
+                        project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
+                        algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
+                        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
+                        storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
+                    )
+                    service.refresh_conversion_artifacts(
+                        project_id, algorithm_id, version_id, str(job.get("id") or ""),
+                    )
+                    delivery_chain["artifact_registration"] = {"status": "succeeded", "reason": ""}
+                except Exception as error:  # recorded, never converted into a silent pass
+                    delivery_chain["artifact_registration"] = {
+                        "status": "failed", "error_code": type(error).__name__,
+                        "reason": str(error)[:300]}
+            else:
+                delivery_chain["artifact_registration"] = {
+                    "status": "not_applicable",
+                    "reason": f"转换状态 {job_status or 'unknown'} 不产生可登记产物"}
         # Publication is additive. Failure to request publishing must never
         # downgrade a conversion artifact that is already committed durably.
         try:
             from platform_core.external_publish_request import (
                 request_external_auto_publish_for_conversion_if_enabled,
             )
-            request_external_auto_publish_for_conversion_if_enabled(
+            requested = request_external_auto_publish_for_conversion_if_enabled(
                 data_dir=Path(data_dir),
                 project_id=str(context.task.project_id),
                 conversion_job=job,
             )
-        except Exception:
-            pass
+            delivery_chain["publish_request"] = {
+                "status": "requested" if requested else "not_requested",
+                "reason": "" if requested else "自动发布未启用、算法不是外部来源或版本不可发布",
+            }
+        except Exception as error:
+            delivery_chain["publish_request"] = {
+                "status": "failed", "error_code": type(error).__name__,
+                "reason": str(error)[:300]}
+    result["delivery_chain"] = delivery_chain
+    context.artifacts.atomic_write_json(context.task.task_id, result_ref, result)
     return status, result_ref
 
 

@@ -369,6 +369,48 @@ def test_audit_limit_is_bounded(tmp_path):
     assert len(result["items"]) == 2
 
 
+def test_repaired_manifest_restores_delivery_identity_and_trusted_time(tmp_path):
+    """The formal artifact reader refuses the buggy manifest and accepts it after repair."""
+    from platform_core.model_artifacts import ModelArtifactService
+    from platform_core.secrets import MemorySecretStore, SecretCredentialStore
+    from platform_core.storage.source_repository import StorageSourceRepository
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    service = ModelArtifactService(
+        data_dir=data_dir,
+        project_dir=lambda pid: data_dir / "projects" / pid,
+        algorithms_file=lambda pid: data_dir / "projects" / pid / "algorithms.json",
+        storage_sources_factory=lambda: StorageSourceRepository(
+            data_dir / "storage" / "storage_sources.sqlite3"),
+        storage_credentials_factory=lambda: SecretCredentialStore(MemorySecretStore()),
+    )
+    algorithm, version = {"id": ALGORITHM}, {"id": VERSION, "name": "20261207210354"}
+
+    def sophon_row():
+        rows = service.discover_version_artifacts(PROJECT, algorithm, version)
+        return next(row for row in rows if row["target"] == "sophon")
+
+    before = sophon_row()["metadata"]
+    assert before["manifest_integrity_status"] == "digest_mismatch"
+    assert before["conversion_identity_verified"] is False
+    # Only a verified manifest may certify the conversion completion itself.
+    assert before.get("completion_evidence_source") != "bound_conversion_manifest"
+
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+
+    after = sophon_row()["metadata"]
+    repaired = json.loads((job_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
+    assert after["manifest_integrity_status"] == "digest_verified"
+    assert after["conversion_identity_verified"] is True
+    assert after["manifest_digest"] == repaired["manifest_digest"]
+    assert after["completion_evidence_source"] == "bound_conversion_manifest"
+    assert after["finished_at"] == repaired["created_at"]
+    # The repair never upgrades hardware truth or invents numeric evidence.
+    assert after["numeric_status"] in {"", "unavailable", "unknown", None} or \
+        after.get("numeric_validation_binding_status") in {None, "unavailable"}
+    assert repaired["hardware_verified"] is False
+
+
 def test_cli_audit_is_read_only_and_repair_is_explicit(tmp_path, capsys):
     from platform_core.conversion_manifest_audit_cli import main
 

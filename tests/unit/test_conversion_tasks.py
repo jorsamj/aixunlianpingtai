@@ -81,6 +81,129 @@ def test_deliverable_conversion_finalization_requests_existing_publish_owner(
     assert requests[0]["conversion_job"]["status"] == "blocked_by_hardware"
 
 
+def _fake_context(task_id="convert-sophon", project_id="p1"):
+    class FakeArtifacts:
+        def __init__(self):
+            self.values = {}
+
+        def atomic_write_json(self, task_id_, relative_path, value):
+            self.values[(task_id_, relative_path)] = value
+
+    class FakeContext:
+        def __init__(self):
+            self.task = SimpleNamespace(task_id=task_id, project_id=project_id)
+            self.artifacts = FakeArtifacts()
+            self.last_heartbeat = None
+
+        def assert_current_execution(self):
+            return self.task
+
+        def heartbeat(self, **kwargs):
+            self.last_heartbeat = kwargs
+
+    return FakeContext()
+
+
+def test_hardware_blocked_sophon_conversion_still_registers_its_artifact(tmp_path, monkeypatch):
+    """A converted-but-hardware-unverified sophon job is a deliverable artifact.
+
+    The finalizer rewrites the worker status to ``blocked_by_hardware``; that
+    state must still register the artifact, otherwise a real BMODEL never
+    reaches the delivery owner even though the conversion itself succeeded.
+    """
+    from platform_core import model_artifacts as artifacts_module
+
+    registered = []
+
+    class FakeService:
+        def __init__(self, **kwargs):
+            pass
+
+        def refresh_conversion_artifacts(self, project_id, algorithm_id, version_id, job_id):
+            registered.append((project_id, algorithm_id, version_id, job_id))
+            return []
+
+    monkeypatch.setattr(artifacts_module, "ModelArtifactService", FakeService)
+    monkeypatch.setattr(
+        "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
+        lambda **kwargs: True,
+    )
+    job_dir = tmp_path / "projects" / "p1" / "deploy" / "jobs" / "convert-sophon"
+    job_dir.mkdir(parents=True)
+    job_file = job_dir / "job.json"
+    job = {
+        "id": "convert-sophon", "status": "done", "target": "sophon",
+        "source_id": "version::a1::v1",
+        "source_trace": {"algorithm_id": "a1", "version_id": "v1"},
+        "params": {"chip": "bm1688", "precision": "fp16"},
+        "hardware_verified": False,
+        "outputs": [{"path": str(job_dir / "artifacts" / "model.bmodel")}],
+    }
+    context = _fake_context()
+    status, _ = _finalize_conversion_job(context, job_file, job,
+                                         recovered_from_completed_work=False, data_dir=tmp_path)
+    assert status is TaskStatus.BLOCKED_BY_HARDWARE
+    assert registered == [("p1", "a1", "v1", "convert-sophon")]
+    result = context.artifacts.values[("convert-sophon", "conversion/result.json")]
+    assert result["delivery_chain"]["artifact_registration"]["status"] == "succeeded"
+    assert result["delivery_chain"]["publish_request"]["status"] == "requested"
+    # Waiting for hardware verification is preserved, never upgraded.
+    assert json.loads(job_file.read_text(encoding="utf-8"))["hardware_verified"] is False
+
+
+def test_delivery_chain_reports_a_registration_failure_without_downgrading(tmp_path, monkeypatch):
+    from platform_core import model_artifacts as artifacts_module
+
+    class FailingService:
+        def __init__(self, **kwargs):
+            pass
+
+        def refresh_conversion_artifacts(self, *args, **kwargs):
+            raise RuntimeError("artifact projection unavailable")
+
+    monkeypatch.setattr(artifacts_module, "ModelArtifactService", FailingService)
+    monkeypatch.setattr(
+        "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
+        lambda **kwargs: False,
+    )
+    job_dir = tmp_path / "projects" / "p1" / "deploy" / "jobs" / "convert-rk"
+    job_dir.mkdir(parents=True)
+    job_file = job_dir / "job.json"
+    job = {"id": "convert-rk", "status": "done", "target": "rockchip",
+           "source_id": "version::a1::v1", "params": {"chip": "rk3568"},
+           "outputs": [{"path": str(job_dir / "artifacts" / "model_rk3568.rknn")}]}
+    context = _fake_context("convert-rk")
+    status, _ = _finalize_conversion_job(context, job_file, job,
+                                         recovered_from_completed_work=False, data_dir=tmp_path)
+    # The conversion itself stays successful; only the chain stage is failed.
+    assert status in {TaskStatus.SUCCEEDED, TaskStatus.BLOCKED_BY_HARDWARE}
+    chain = context.artifacts.values[("convert-rk", "conversion/result.json")]["delivery_chain"]
+    assert chain["artifact_registration"] == {
+        "status": "failed", "error_code": "RuntimeError",
+        "reason": "artifact projection unavailable"}
+    assert chain["publish_request"]["status"] == "not_requested"
+    assert chain["publish_request"]["reason"]
+
+
+def test_unbound_conversion_records_that_it_cannot_be_registered_or_published(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "platform_core.external_publish_request.request_external_auto_publish_for_conversion_if_enabled",
+        lambda **kwargs: False,
+    )
+    job_dir = tmp_path / "projects" / "p1" / "deploy" / "jobs" / "convert-standalone"
+    job_dir.mkdir(parents=True)
+    job_file = job_dir / "job.json"
+    job = {"id": "convert-standalone", "status": "done", "target": "onnx",
+           "params": {"precision": "fp32"},
+           "outputs": [{"path": str(job_dir / "artifacts" / "model.onnx")}]}
+    context = _fake_context("convert-standalone")
+    _finalize_conversion_job(context, job_file, job,
+                             recovered_from_completed_work=False, data_dir=tmp_path)
+    chain = context.artifacts.values[("convert-standalone", "conversion/result.json")]["delivery_chain"]
+    assert chain["artifact_registration"]["status"] == "not_bound"
+    assert "未绑定正式算法版本" in chain["artifact_registration"]["reason"]
+
+
 def _numeric_layout(tmp_path):
     deploy = tmp_path / "deployment"
     job_id = "conversion-numeric-1"
