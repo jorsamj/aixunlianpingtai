@@ -23,7 +23,7 @@ async function fixture(page,request,count=201){
 }
 async function start(page,f){
  await page.evaluate(ids=>window.NegativePoolRuntime.joinSelected(ids),f.ids);
- const form=page.locator('#negativePoolMembers');await form.locator('[name=annotation_confirmed]').check();await form.getByRole('button',{name:'确认转入',exact:true}).focus();await expect(form.getByRole('button',{name:'确认转入',exact:true})).toBeFocused();await page.keyboard.press('Enter');return form;
+ const form=page.locator('#negativePoolMembers');if(await form.locator('[name=annotation_confirmed]').count())await form.locator('[name=annotation_confirmed]').check();await form.getByRole('button',{name:'确认转入',exact:true}).focus();await expect(form.getByRole('button',{name:'确认转入',exact:true})).toBeFocused();await page.keyboard.press('Enter');return form;
 }
 test('201 original members use two bounded requests, accurate duplicate counts and no per-image GT reads',async({page,request})=>{
  await page.setViewportSize({width:1920,height:1080});

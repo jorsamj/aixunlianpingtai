@@ -3059,7 +3059,14 @@ def training_material_picker_router(
             negatives = _normalize_selection_ids(payload.get('negative_ids') or [])
             reference = str(payload.get('positive_ref') or '')
             negative_ref = str(payload.get('negative_ref') or '')
-            pool_scope = _negative_pool_scope(payload) or 'algorithm'
+            pool_scope = _negative_pool_scope(payload)
+            if not pool_scope and negative_ref:
+                # New references record their source; legacy references without a
+                # scope remain usable only when the caller explicitly declares the
+                # algorithm pool (checked below).
+                from .training_selection_reference import selection_request_scope
+                pool_scope = str(selection_request_scope(data_dir(), negative_ref).get('negative_pool_scope') or '')
+            pool_scope = pool_scope or 'project'
             has_negatives = bool(negative_ref or negatives)
             if has_negatives and not (payload.get('train_labels') or []):
                 # A negative source is only meaningful inside a concrete label

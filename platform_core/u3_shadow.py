@@ -79,7 +79,8 @@ EVIDENCE_TABLES = {
                   "material_cleanup_deferred", "material_assignment_receipts",
                   "negative_pool_operations"),
     "annotations": ("annotation_delete_backup", "annotation_negative_reviews",
-                    "annotation_candidate_commits", "task_negative_confirmations"),
+                    "annotation_candidate_commits", "task_negative_confirmations",
+                    "annotation_transfer_evidence"),
 }
 PAGE_SIZE = 500
 

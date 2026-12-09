@@ -1084,8 +1084,20 @@ class MaterialIngestionService:
                 for start in range(0, len(ids_for_categories), size):
                     chunk = ids_for_categories[start:start + size]
                     try:
-                        pool.members(chunk, category_ids=list(categories), require_empty_gt=per_image,
-                                     zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key})
+                        if per_image:
+                            pool.members(chunk, category_ids=list(categories), require_empty_gt=True,
+                                         zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key})
+                        else:
+                            # A confirmed negative folder is an explicit transfer:
+                            # clear only the exact current GT versions reviewed by
+                            # this folder rule, with append-only prior-GT evidence.
+                            conflicts = pool.annotation_conflicts(chunk)
+                            pool.members(
+                                chunk, category_ids=list(categories),
+                                clear_annotations=bool(conflicts['count']),
+                                annotation_versions=conflicts['annotation_versions'] or None,
+                                zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key},
+                            )
                         applied += len(chunk)
                     except Exception as error:
                         pending += len(chunk)

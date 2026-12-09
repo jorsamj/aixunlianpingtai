@@ -53,6 +53,7 @@ EVIDENCE_TABLES = {
     "annotations": (
         "annotation_delete_backup", "annotation_negative_reviews",
         "annotation_candidate_commits", "task_negative_confirmations",
+        "annotation_transfer_evidence",
     ),
 }
 

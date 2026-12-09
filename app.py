@@ -12165,7 +12165,13 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 for offset in range(0, len(imported_ids), 500):
                     chunk = imported_ids[offset:offset + 500]
                     if job['upload_sample_type'] == 'negative':
-                        pool.members(chunk, action='add', category_ids=job.get('upload_negative_category_ids') or [], algorithm_id=job.get('upload_algorithm_id') or '')
+                        # Public pool membership never binds an algorithm and a
+                        # confirmed negative ZIP batch must not keep formal GT.
+                        conflicts = pool.annotation_conflicts(chunk)
+                        pool.members(chunk, action='add',
+                                     category_ids=job.get('upload_negative_category_ids') or [],
+                                     clear_annotations=bool(conflicts['count']),
+                                     annotation_versions=conflicts['annotation_versions'] or None)
                     else:
                         pool.set_positive_upload_intent(chunk, job.get('upload_intended_label_codes') or [])
                 report['upload_classification_status'] = 'applied'

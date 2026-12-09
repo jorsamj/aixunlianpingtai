@@ -52,6 +52,7 @@ _EVIDENCE_GENERATION_TABLES = (
     "annotation_delete_backup",
     "annotation_candidate_commits",
     "annotation_negative_reviews",
+    "annotation_transfer_evidence",
     "task_negative_confirmations",
 )
 _EVIDENCE_STRUCTURE_TABLES = _EVIDENCE_GENERATION_TABLES
@@ -1557,6 +1558,8 @@ class AnnotationRepository:
                         PRIMARY KEY(image_id, prior_version, prior_digest)
                     )"""
                 )
+                self._ensure_table_generation(db, "annotation_transfer_evidence")
+                self._sync_evidence_structure(db)
                 before = db.total_changes
                 db.executemany(
                     "INSERT OR IGNORE INTO annotation_transfer_evidence VALUES (?,?,?,?,?,?,?)",

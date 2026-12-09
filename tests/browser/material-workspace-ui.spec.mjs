@@ -34,6 +34,6 @@ for(const [width,height] of [[1920,1080],[1440,900],[1366,768],[375,812]])test(`
 test('negative-pool action stays in compact more menu and retires on navigation', async({page})=>{
  await page.setViewportSize({width:1366,height:768});await openFixture(page);
  const card=page.locator('[data-material-id="mat-ui-0"]');await expect(card.locator('[data-np="join-one"]')).not.toBeVisible();
- await card.getByRole('button',{name:/更多操作/}).click();await expect(page.getByRole('menuitem',{name:'加入负样本池',exact:true})).toBeVisible();await page.getByRole('menuitem',{name:'加入负样本池',exact:true}).click();await expect(page.getByText('所选素材转入负样本池',{exact:true})).toBeVisible();
+ await card.getByRole('button',{name:/更多操作/}).click();await expect(page.getByRole('menuitem',{name:'加入负样本池',exact:true})).toBeVisible();await page.getByRole('menuitem',{name:'加入负样本池',exact:true}).click();await expect(page.getByText('转入负样本池',{exact:true})).toBeVisible();
  await page.keyboard.press('Escape');await expect(page.getByRole('menu')).toHaveCount(0);await page.evaluate(()=>window.setPage('算法列表'));await expect(page.getByRole('menu')).toHaveCount(0);
 });

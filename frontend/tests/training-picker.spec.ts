@@ -92,7 +92,7 @@ test('Vue picker keeps original Draft owner across pages, bounded reference and 
  expect(calls.every(c=>!c.path.endsWith('/train/start')&&!c.path.includes('review-negative'))).toBe(true);
 });
 
-test('legacy pool source keeps the explicit selection across project and algorithm pools',async({page})=>{
+test('legacy pool source keeps the explicit selection across ordinary and project pools',async({page})=>{
  const calls:{path:string;search:string}[]=[];
  await page.route('**/picker-fixture*',r=>r.fulfill({contentType:'text/html',body:fixture}));
  await page.route('**/api/**',r=>{
@@ -107,19 +107,14 @@ test('legacy pool source keeps the explicit selection across project and algorit
  await page.evaluate(async()=>{const draftModule=await import('/static/modules/training-draft.js'),{installTrainingDraftRuntime}=await import('/static/modules/training-draft-runtime.js'),{installTrainingMaterialPickerRuntime}=await import('/static/modules/training-material-picker-runtime.js');(window as any).PlatformCore={...(window as any).PlatformCore,pagination:await import('/static/modules/pagination.js')};(window as any).__changLianAuthSession={authenticated:true,user:{username:'隔离用户'}};const s=(window as any).state;s.algorithms=[{id:'a',versions:[]}];const draft=installTrainingDraftRuntime({getState:()=>s,...draftModule});draft.update({algorithmId:'a'});let layer:HTMLElement;(window as any).modal=(_title:string,html:string)=>{layer=document.createElement('div');layer.innerHTML=html;document.body.append(layer);return layer};(window as any).closeModal=()=>{(window as any).TrainingMaterialPickerRuntime.beforeModalClose(layer);layer?.remove()};const runtime=installTrainingMaterialPickerRuntime({getState:()=>s,projectId:()=>s.project.id,trainingDraftRuntime:draft});await runtime.open('train')});
  await expect(page.locator('.train-v3-card')).toHaveCount(1);
  const source=page.locator('[data-filter-key="negativePoolOnly"]');
- await expect(source.locator('option')).toHaveCount(3);
+ await expect(source.locator('option')).toHaveCount(2);
  await page.locator('.train-v3-card input').first().check();
  await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
  await source.selectOption('project');
- await expect(page.locator('#trV3PickerCount')).toContainText('项目公共负样本池');
+ await expect(page.locator('#trV3PickerCount')).toContainText('公共负样本池');
  await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
  expect(calls.some(c=>c.search.includes('negative_pool_scope=project'))).toBe(true);
  await uxSample(page,'legacy-negative-pool-project');
- await source.selectOption('algorithm');
- await expect(page.locator('#trV3PickerCount')).toContainText('当前算法负样本池');
- await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
- expect(calls.some(c=>c.search.includes('negative_pool_scope=algorithm'))).toBe(true);
- await uxSample(page,'legacy-negative-pool-algorithm');
  await source.selectOption('');
  await expect(page.locator('#trV3PickerCount')).not.toContainText('负样本池');
  await expect(page.locator('#trV3SelectedTotal')).toHaveText('1');
@@ -127,7 +122,7 @@ test('legacy pool source keeps the explicit selection across project and algorit
 
 test('legacy independently frozen sources are combined through one bounded union',async({page})=>{
  const revision={repository_revision:1,annotation_revision:2,usage_revision:'u',negative_pool_revision:'0',negative_confirmation_revision:0};
- const counts=new Map<string,number>([['ref-ordinary',4],['ref-project',3],['ref-algorithm',2]]);
+ const counts=new Map<string,number>([['ref-ordinary',4],['ref-project',3]]);
  let unionBody:any=null,summaryBody:any=null;
  await page.route('**/picker-fixture*',r=>r.fulfill({contentType:'text/html',body:fixture}));
  await page.route('**/api/**',r=>{
@@ -174,19 +169,15 @@ test('legacy independently frozen sources are combined through one bounded union
  await expect(page.locator('#trV3Grid')).toContainText('bg1.jpg',{timeout:15000});
  await freeze();
  await expect(page.locator('#trV3PickerCount')).toContainText('已冻结 2 个来源');
- await source.selectOption('algorithm');
- await expect(page.locator('#trV3Grid')).toContainText('alg1.jpg',{timeout:15000});
- await freeze();
- await expect(page.locator('#trV3PickerCount')).toContainText('已冻结 3 个来源');
- await expect(page.locator('#trV3PickerCount')).toContainText('合计 9 张');
+ await expect(page.locator('#trV3PickerCount')).toContainText('合计 7 张');
  await uxSample(page,'legacy-multi-source-sources');
  await source.selectOption('');
- await expect(page.locator('#trV3PickerCount')).toContainText('已冻结 3 个来源');
+ await expect(page.locator('#trV3PickerCount')).toContainText('已冻结 2 个来源');
  await page.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect(page.locator('#trV3Grid')).toHaveCount(0);
  expect(await page.evaluate(()=>(window as any).TrainingDraftRuntime.current().trainSelectionRef)).toBe('multi-combined');
  expect(await page.evaluate(()=>(window as any).TrainingDraftRuntime.current().trainSelectionCount)).toBe(7);
- expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['algorithm','ordinary','project']);
+ expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['ordinary','project']);
  expect(unionBody.train_image_ids).toBeUndefined();
  expect(JSON.stringify(unionBody).length).toBeLessThan(4000);
  expect(summaryBody.train_selection_ref).toBe('multi-combined');

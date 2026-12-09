@@ -1,5 +1,6 @@
 from platform_core.material_ingestion_service import MaterialIngestionService
 import io
+import sqlite3
 import json
 import time
 import zipfile
@@ -762,7 +763,9 @@ def test_v19_confirmed_folders_bind_real_sources_and_recover_only_pool_associati
     pool_revision = pool.revision()
     assert client.post(retry).json()['report']['folder_classification']['applied'] == 4
     assert pool.revision() == pool_revision
-    assert client.get(annotation).json()['boxes'] == boxes
+    assert client.get(annotation).json()['boxes'] == []  # the explicit negative-folder transfer cleared current GT
+    with sqlite3.connect(app_module.project_dir(project) / 'annotations.sqlite3') as db:
+        assert db.execute("SELECT COUNT(*) FROM annotation_transfer_evidence WHERE image_id=?", (negative_id,)).fetchone()[0] == 1
     assert client.get(f"/api/v52/projects/{project}/import/jobs/{job['id']}/review").json()['image_ids'] == review['image_ids']
 
 

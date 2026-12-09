@@ -52,7 +52,8 @@ test('target negative confirmation happens only on final creation, preserves GT 
 test('pool and category tabs reuse images, filter across pages and add to original training draft',async({page,request})=>{
  const f=await seed(request,50),base=`/api/v61/projects/${f.project.id}/negative-pool`;
  const category=(await(await request.post(base+'/categories',{data:{name:'拿手机'}})).json());
- expect((await request.post(base+'/members',{data:{image_ids:f.images.map(i=>i.id),action:'add',category_ids:[category.id],clear_annotations:true}})).ok()).toBeTruthy();
+ const preflight=await(await request.post(base+'/members/preflight',{data:{image_ids:f.images.map(i=>i.id)}})).json();
+ expect((await request.post(base+'/members',{data:{image_ids:f.images.map(i=>i.id),action:'add',category_ids:[category.id],clear_annotations:preflight.count>0,annotation_versions:preflight.annotation_versions}})).ok()).toBeTruthy();
  await open(page,f,'数据集');const tabs=page.locator('.negative-pool-tabs');await tabs.getByRole('button',{name:'负样本池',exact:true}).click();
  await expect(page.locator('.negative-pool-card')).toHaveCount(48);await page.getByRole('button',{name:'全选当前结果',exact:true}).click();await expect(page.locator('#negativePoolSelection')).toContainText('已选 50 张');
  await page.getByRole('button',{name:'下一页',exact:true}).click();await expect(page.locator('.negative-pool-card')).toHaveCount(2);await expect(page.locator('.negative-pool-card input:checked')).toHaveCount(2);

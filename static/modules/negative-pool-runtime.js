@@ -259,12 +259,31 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
     if(conflictCount>0)return `${base} 其中 ${conflictCount} 张存在正式目标标注，本次确认会清理其当前标注。`;
     return `${base} 如所选素材已有正式标注，请确认后一并清理其当前标注。`;
   }
-  function memberDialog(ids,{action='add',conflictCount=null,onComplete}={}){
+  async function preflightAnnotations(ids){
+    const merged={count:0,items:[],annotation_versions:{}};
+    for(let offset=0;offset<ids.length;offset+=5000){
+      const chunk=ids.slice(offset,offset+5000);
+      const data=await api(base()+'/members/preflight',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_ids:chunk})});
+      merged.count+=Number(data.count||0);
+      merged.items.push(...(data.items||[]));
+      Object.assign(merged.annotation_versions,data.annotation_versions||{});
+    }
+    return merged;
+  }
+  async function memberDialog(ids,{action='add',onComplete}={}){
     const frozen=[...new Set(ids.map(String))],projectId=String(pid()),originPage=getState().page,originEpoch=actionEpoch;
     if(!frozen.length)return toast('请先选择素材');
     if(frozen.length>50000)return toast('每次最多选择50000张，请缩小范围');
     const adding=action!=='remove';
-    const needsConfirm=adding&&(conflictCount===null||conflictCount>0);
+    let preflight=null;
+    if(adding){
+      try{preflight=await preflightAnnotations(frozen)}
+      catch(error){toast(error.message||String(error));return}
+      if(String(pid())!==projectId||actionEpoch!==originEpoch)return;
+    }
+    const annotationVersions=preflight?.annotation_versions||{};
+    const conflictCount=adding?Number(preflight?.count||0):null;
+    const needsConfirm=adding&&conflictCount>0;
     const title=adding?'转入负样本池':'移出负样本池';
     const categoryOptions=categories.filter(c=>c.enabled!==false);
     const layer=modal(title,`<form id="negativePoolMembers" class="negative-pool-dialog">
@@ -291,9 +310,10 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
       const uncounted=sum(b=>['succeeded','verified'].includes(b.status)&&b.added===null);
       const known=processed-uncounted,addedText=uncounted?(known?`已知${action==='remove'?'已移出':'新增'} ${added}`:`${action==='remove'?'已移出':'新增'} 未知`):`${action==='remove'?'已移出':'新增'} ${added}`;
       const existingText=uncounted?(known?`已知${action==='remove'?'原已不在池':'已存在'} ${existing}`:`${action==='remove'?'原已不在池':'已存在'} 未知`):`${action==='remove'?'原已不在池':'已存在'} ${existing}`;
-      const annotationErrors=!clearAllowed&&batches.some(b=>b.error&&/标注|annotat/i.test(b.error));
-      status.innerHTML=`<p>本次选择 ${frozen.length} · 已处理 ${processed} · ${addedText} · ${existingText} · 失败 ${failed} · 待核验 ${unknown} · 未处理 ${frozen.length-processed-failed-unknown}</p>${uncounted?`<p>${uncounted} 张已核验处理，首次变更数量未提供或无法确认。</p>`:''}${control.cancelled?'<p>已停止后续批次，已提交的变更保留。</p>':''}${annotationErrors?'<p>部分素材存在正式目标标注。请再次点击“确认并清理当前标注”，服务端才会清理这些标注并完成转入。</p>':''}<ul>${batches.filter(b=>b.error).map(b=>`<li>${b.status==='unknown'?'待核验':'整批未更改'} ${b.ids.length} 张：${esc(b.error)}<details><summary>查看素材ID</summary>${esc(b.ids.join('、'))}</details></li>`).join('')}</ul>`;
-      if(annotationErrors&&!clearAllowed){clearAllowed=true;submit.textContent='确认并清理当前标注'}
+      const annotationErrors=batches.some(b=>b.error&&/标注|annotat/i.test(b.error));
+      const versionError=batches.some(b=>b.error&&/标注版本|annotation version|ANNOTATION_VERSION/i.test(b.error));
+      status.innerHTML=`<p>本次选择 ${frozen.length} · 已处理 ${processed} · ${addedText} · ${existingText} · 失败 ${failed} · 待核验 ${unknown} · 未处理 ${frozen.length-processed-failed-unknown}</p>${uncounted?`<p>${uncounted} 张已核验处理，首次变更数量未提供或无法确认。</p>`:''}${control.cancelled?'<p>已停止后续批次，已提交的变更保留。</p>':''}${versionError?'<p>标注已在确认后更新。请关闭本窗口，重新执行转入并确认最新标注；系统没有清除任何未经确认的新标注。</p>':annotationErrors?'<p>服务端仍发现正式目标标注。请关闭本窗口后重新转入并确认最新标注。</p>':''}<ul>${batches.filter(b=>b.error).map(b=>`<li>${b.status==='unknown'?'待核验':'整批未更改'} ${b.ids.length} 张：${esc(b.error)}<details><summary>查看素材ID</summary>${esc(b.ids.join('、'))}</details></li>`).join('')}</ul>`;
+      if(annotationErrors){submit.hidden=true;submit.style.display='none';submit.disabled=true}
     };
     stop.onclick=()=>{const alreadyStopped=control.cancelled;control.cancelled=true;if(result)result.cancelled=true;memberRuns.delete(control);if(running&&!alreadyStopped){stop.textContent='关闭';if(alive())draw();return}const refresh=alive();window.closeModalLayer424(layer);if(refresh)void window.renderDatasets424?.()};
     form.onsubmit=async event=>{
@@ -305,14 +325,19 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
       try{
         result=await runNegativePoolBatches({ids:frozen,result,request:async chunk=>{
           const body={image_ids:chunk,action,report_counts:true};
-          if(adding){body.clear_annotations=Boolean(clearAllowed);body.category_ids=categoryIds}
+          if(adding){
+            body.clear_annotations=Boolean(clearAllowed);body.category_ids=categoryIds;
+            if(clearAllowed){const map={};for(const id of chunk){if(annotationVersions[id]!=null)map[id]=annotationVersions[id]}body.annotation_versions=map}
+          }
           const response=await withRequestDeadline(signal=>api(`/api/v61/projects/${encodeURIComponent(projectId)}/negative-pool/members`,{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),{timeoutMs:30000,mutation:true,label:'负样本池操作'});
           invalidateCategories();return response;
         },isCurrent:current,onProgress:value=>{result=value;draw()}});
         if(alive())onComplete?.(result.batches.filter(b=>['succeeded','verified'].includes(b.status)).flatMap(b=>b.ids));
         if(current()){
           draw();const retry=result.batches.some(b=>['failed','unknown'].includes(b.status));
-          submit.hidden=!retry;submit.style.display=retry?'':'none';submit.textContent=retry?'重试失败 / 核验待确认批次':'确认';
+          const annotationFailure=result.batches.some(b=>b.error&&/标注|annotat/i.test(b.error));
+          submit.hidden=annotationFailure||!retry;submit.style.display=(annotationFailure||!retry)?'none':'';
+          submit.textContent=retry?'重试失败 / 核验待确认批次':'确认';
           await window.renderDatasets424?.();
         }
       }finally{running=false;if(!current())memberRuns.delete(control);if(alive()){submit.disabled=false;stop.textContent='关闭';if(control.cancelled){submit.hidden=true;submit.style.display='none';draw()}}}

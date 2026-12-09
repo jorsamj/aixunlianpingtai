@@ -199,7 +199,9 @@ def test_strict_members_batch_gt_check_preserves_legacy_gt(tmp_path, monkeypatch
     with pytest.raises(NegativePoolAnnotationConflict):
         pool.members(['1'])
     assert annotations.get('1') == before
-    transferred = pool.members(['1'], clear_annotations=True, report_counts=True)
+    versions = pool.annotation_conflicts(['1'])['annotation_versions']
+    transferred = pool.members(['1'], clear_annotations=True,
+                               annotation_versions=versions, report_counts=True)
     assert transferred['cleared_annotations'] == 1
     cleared = annotations.get('1')
     assert cleared['boxes'] == []

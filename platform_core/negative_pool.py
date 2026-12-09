@@ -32,16 +32,22 @@ class NegativePoolAnnotationConflict(ValueError):
     """Materials still keep current formal target boxes in this transfer.
 
     The public pool is a background source: a member's current GT must be
-    cleared. Clearing needs the caller's explicit confirmation, so the default
-    answer is a conflict the API maps to 409 instead of silently deleting GT.
+    cleared. Clearing needs the caller's explicit confirmation bound to the
+    exact annotation versions it reviewed, so the default answer is a conflict
+    the API maps to 409 instead of silently deleting GT.
     """
 
-    def __init__(self, material_ids):
+    def __init__(self, material_ids, *, versions=None, code="NEGATIVE_POOL_ANNOTATED_MATERIALS"):
         self.material_ids = [str(value) for value in material_ids]
         self.count = len(self.material_ids)
-        super().__init__(
-            f"{self.count} 张素材仍具有当前正式目标标注；转入负样本池需要明确确认"
-        )
+        self.versions = {str(key): int(value) for key, value in (versions or {}).items()}
+        self.code = str(code)
+        message = f"{self.count} 张素材仍具有当前正式目标标注；转入负样本池需要明确确认"
+        if self.code == "NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED":
+            message = "转入负样本池前必须核验并确认当前标注版本；请刷新标注后重新确认"
+        elif self.code == "NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED":
+            message = "标注版本已在确认后变化；请刷新后重新确认，系统不会清除未经确认的新标注"
+        super().__init__(message)
 
 
 _DDL = (
@@ -90,6 +96,51 @@ class NegativePool:
             raise ValueError('invalid identity')
         return result
 
+    @staticmethod
+    def _annotation_versions(values, ids):
+        """Validate the exact formal-GT versions the caller reviewed."""
+        if not isinstance(values, dict) or len(values) > 200:
+            raise ValueError('annotation_versions must be an object with at most 200 entries')
+        selected = set(ids)
+        result = {}
+        for key, value in values.items():
+            image_id = str(key or '').strip()
+            if image_id not in selected:
+                raise ValueError('annotation_versions contains an unrequested material')
+            if type(value) is not int or value < 0:
+                raise ValueError('annotation_versions values must be non-negative integers')
+            result[image_id] = value
+        return result
+
+    def annotation_conflicts(self, image_ids):
+        """Read-only preflight: current formal GT that a transfer would clear."""
+        ids = self._ids(image_ids)
+        if not ids or len(ids) > 5000:
+            raise ValueError('annotation preflight supports 1-5000 images')
+        from .annotation_repository import AnnotationRepository
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            annotations = AnnotationRepository(self.materials.project_path)
+            records = {}
+            for offset in range(0, len(ids), 500):
+                records.update(annotations.get_many(ids[offset:offset + 500]))
+        items = []
+        for image_id in ids:
+            record = records.get(image_id) or {}
+            if not self._keeps_current_target(record):
+                continue
+            items.append({
+                'image_id': image_id,
+                'version': int(record.get('version') or 0),
+                'content_digest': str(record.get('content_digest') or ''),
+                'annotation_state': str(record.get('annotation_state') or ''),
+                'box_count': len(record.get('boxes') or []),
+            })
+        return {
+            'count': len(items),
+            'items': items,
+            'annotation_versions': {item['image_id']: item['version'] for item in items},
+        }
+
     def _emit_members(self, db, image_ids):
         for image_id in dict.fromkeys(str(value) for value in image_ids):
             append_negative_pool_member(
@@ -103,7 +154,7 @@ class NegativePool:
             project_id=self.materials.project_path.name,
         )
 
-    def _mutate(self, operation, *, initialize_pool=True, member_receipt=None):
+    def _mutate(self, operation, *, initialize_pool=True, member_receipt=None, result_patch=None):
         with material_annotation_lifecycle_fence(self.materials.project_path), closing(self.materials._connect()) as db:
             db.execute('BEGIN IMMEDIATE')
             try:
@@ -127,6 +178,8 @@ class NegativePool:
                     if revision != member_receipt['expected_revision']:
                         raise MemberOperationConflict('negative pool revision changed; refresh before retry')
                 result = operation(db)
+                if result_patch:
+                    result.update(result_patch)
                 if initialize_pool:
                     db.execute('UPDATE negative_pool_meta SET revision=revision+1 WHERE id=1')
                 if member_receipt:
@@ -397,7 +450,7 @@ class NegativePool:
                 raise MemberOperationScopeError('member operation receipt not found')
             return result
 
-    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None, clear_annotations=False):
+    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None, clear_annotations=False, annotation_versions=None):
         if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool or type(clear_annotations) is not bool:
             raise ValueError('report_counts/require_empty_gt/clear_annotations must be boolean')
         if require_empty_gt and clear_annotations:
@@ -405,6 +458,7 @@ class NegativePool:
         ids, categories = self._ids(image_ids), self._ids(category_ids)
         if clear_annotations and (action != 'add' or categories_only or len(ids) > 200):
             raise ValueError('clear_annotations supports only member add with at most 200 images')
+        versions = self._annotation_versions(annotation_versions, ids) if annotation_versions else {}
         if operation_kind and (expected_revision is None or operation_id is None):
             raise ValueError('scoped member operations require a revision and operation ID')
         receipt = None
@@ -427,6 +481,11 @@ class NegativePool:
             identity = {**receipt, 'image_ids': sorted(ids)}
             if ai_transfer or not algorithm_id:
                 identity.update(category_ids=sorted(categories), categories_only=categories_only)
+            if clear_annotations:
+                # A confirmation to clear GT is part of the operation identity:
+                # a retry with the same ID must not silently become a no-clear
+                # operation (or vice versa).
+                identity.update(clear_annotations=True, annotation_versions=versions)
             receipt['identity'] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         if zip_folder and (action != 'add' or categories_only or algorithm_id or not categories or receipt):
             raise ValueError('invalid ZIP folder pool association')
@@ -502,9 +561,10 @@ class NegativePool:
                 if conflicts:
                     raise ValueError('素材 ' + '、'.join(conflicts[:10]) + ' 存在正式GT目标框；本批未更改，请先处理冲突')
                 return self._mutate(write)
-        if action == 'add' and not categories_only and not algorithm_id:
+        if action == 'add' and not categories_only:
             return self._add_with_annotation_transfer(
                 ids, write, receipt=receipt, clear_annotations=clear_annotations,
+                annotation_versions=versions,
             )
         return self._mutate(write, member_receipt=receipt) if receipt else self._mutate(write)
 
@@ -512,68 +572,159 @@ class NegativePool:
     def _keeps_current_target(record):
         return bool((record or {}).get('boxes')) or str((record or {}).get('annotation_state') or '') == 'annotated'
 
-    def _add_with_annotation_transfer(self, ids, write, *, receipt, clear_annotations):
+    def _add_with_annotation_transfer(self, ids, write, *, receipt, clear_annotations, annotation_versions=None):
         """Public-pool add under the "no current target GT" contract.
 
         The pool is a background source, so a member may not keep current formal
-        target boxes. When the caller explicitly confirms the transfer, this
-        method writes a new ``confirmed_empty`` revision with no scope: the
-        current projection stops carrying labels, the previous revision stays in
-        the append-only annotation change log, and the prior version/digest is
-        echoed in the operation receipt. It never widens the negative review
-        scope, so training still needs its own explicit task confirmation.
-
-        Membership commits first. A failed clear therefore leaves a visible
-        membership/label conflict that fails closed for training and can simply
-        be retried, instead of losing annotations without a trace.
+        target boxes. A transfer is bound to the exact annotation versions the
+        caller reviewed: a newer GT revision is never cleared implicitly. The
+        membership receipt is written with ``gt_conversion_status=pending`` before
+        the annotation owner clears GT; after a successful clear the same receipt
+        is completed with the prior version/digest evidence. A retry with the same
+        operation ID therefore resumes the unfinished conversion instead of
+        returning a false completed receipt.
         """
         from .annotation_repository import AnnotationRepository
         with material_annotation_lifecycle_fence(self.materials.project_path):
             annotations = AnnotationRepository(self.materials.project_path)
-            records = {}
-            for offset in range(0, len(ids), 500):
-                records.update(annotations.get_many(ids[offset:offset + 500]))
+
+            def read_records():
+                records = {}
+                for offset in range(0, len(ids), 500):
+                    records.update(annotations.get_many(ids[offset:offset + 500]))
+                return records
+
+            records = read_records()
             conflicts = [image_id for image_id in ids
                          if self._keeps_current_target(records.get(image_id))]
             if conflicts and not clear_annotations:
                 raise NegativePoolAnnotationConflict(conflicts)
-            result = self._mutate(write, member_receipt=receipt) if receipt else self._mutate(write)
-            if not conflicts:
+            expected = dict(annotation_versions or {})
+            if conflicts and clear_annotations:
+                missing = [image_id for image_id in conflicts if image_id not in expected]
+                if missing:
+                    raise NegativePoolAnnotationConflict(
+                        missing,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in missing},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED',
+                    )
+                changed = [image_id for image_id in conflicts
+                           if int((records.get(image_id) or {}).get('version') or 0) != expected[image_id]]
+                if changed:
+                    raise NegativePoolAnnotationConflict(
+                        changed,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in changed},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED',
+                    )
+            patch = {'gt_conversion_status': 'pending', 'annotation_versions': expected} if conflicts else None
+            if receipt:
+                result = self._mutate(write, member_receipt=receipt, result_patch=patch)
+            else:
+                result = self._mutate(write, result_patch=patch)
+            if not conflicts and result.get('gt_conversion_status') != 'pending':
                 return result
+            if result.get('gt_conversion_status') == 'completed':
+                return result
+
+            # A retry may arrive after a partial failure. Re-read under the same
+            # fence: the confirmed versions are either still current or a newer
+            # GT exists (then fail closed and leave the receipt pending).
+            records = read_records()
+            remaining = [image_id for image_id in ids
+                         if self._keeps_current_target(records.get(image_id))]
+            confirmed = dict(result.get('annotation_versions') or {})
+            confirmed.update(expected)
+            if remaining:
+                missing = [image_id for image_id in remaining if image_id not in confirmed]
+                if missing:
+                    raise NegativePoolAnnotationConflict(
+                        missing,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in missing},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED',
+                    )
+                changed = [image_id for image_id in remaining
+                           if int((records.get(image_id) or {}).get('version') or 0) != confirmed[image_id]]
+                if changed:
+                    raise NegativePoolAnnotationConflict(
+                        changed,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in changed},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED',
+                    )
             cleared = []
-            rows = []
-            try:
-                for image_id in conflicts:
-                    record = records.get(image_id) or {}
-                    cleared.append({
-                        'image_id': str(image_id),
-                        'version': int(record.get('version') or 0),
-                        'content_digest': str(record.get('content_digest') or ''),
-                        'boxes': len(record.get('boxes') or []),
-                    })
-                    rows.append({
-                        'image_id': image_id,
-                        'boxes': [],
-                        'annotation_state': 'confirmed_empty',
-                        'annotation_scope': [],
-                        'expected_version': int(record.get('version') or 0),
-                    })
-                annotations.record_transfer_evidence(
-                    [{"image_id": image_id, "annotation": records.get(image_id) or {}}
-                     for image_id in conflicts],
-                    operation_id=str((receipt or {}).get('operation_id') or ''),
-                )
-                persisted = annotations.upsert_many(rows, return_rows=True)
-                versions = {str(row['image_id']): int(row['version']) for row in persisted}
-            except Exception as error:
-                raise ValueError(
-                    'TRANSFER_PARTIAL: 素材已加入负样本池，但当前标注清理失败。原标注未被删除，'
-                    '该素材在训练中按冲突处理，请重试转入以完成收口'
-                ) from error
+            versions = {}
+            if remaining:
+                rows = []
+                try:
+                    for image_id in remaining:
+                        record = records.get(image_id) or {}
+                        cleared.append({
+                            'image_id': str(image_id),
+                            'version': int(record.get('version') or 0),
+                            'content_digest': str(record.get('content_digest') or ''),
+                            'boxes': len(record.get('boxes') or []),
+                        })
+                        rows.append({
+                            'image_id': image_id,
+                            'boxes': [],
+                            'annotation_state': 'confirmed_empty',
+                            'annotation_scope': [],
+                            'expected_version': int(record.get('version') or 0),
+                        })
+                    annotations.record_transfer_evidence(
+                        [{"image_id": image_id, "annotation": records.get(image_id) or {}}
+                         for image_id in remaining],
+                        operation_id=str((receipt or {}).get('operation_id') or ''),
+                    )
+                    persisted = annotations.upsert_many(rows, return_rows=True)
+                    versions = {str(row['image_id']): int(row['version']) for row in persisted}
+                except Exception as error:
+                    raise ValueError(
+                        'TRANSFER_PARTIAL: 素材已加入负样本池，但当前标注清理失败。原标注未被删除，'
+                        '该素材在训练中按冲突处理；使用同一 operation_id 重试可继续完成收口'
+                    ) from error
+            result['gt_conversion_status'] = 'completed'
             result['cleared_annotations'] = len(cleared)
             result['annotation_transfer'] = cleared
             result['annotation_versions'] = versions
+            if receipt:
+                try:
+                    self._complete_member_receipt(receipt, result)
+                except Exception:
+                    # The GT conversion is already committed; the receipt remains
+                    # pending and a retry with the same identity completes it.
+                    pass
             return result
+
+    def _complete_member_receipt(self, receipt, result):
+        """Persist the completed GT-conversion result on the existing receipt."""
+        with closing(self.materials._connect()) as db:
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                ensure_change_log(db, (MATERIAL_STREAM, NEGATIVE_POOL_STREAM),
+                                  self.materials.project_path.name)
+                updated = db.execute(
+                    'UPDATE negative_pool_operations SET result_json=? WHERE operation_id=? AND identity=?',
+                    (json.dumps(result), receipt['operation_id'], receipt['identity']),
+                ).rowcount
+                if not updated:
+                    raise MemberOperationConflict('member operation receipt is missing')
+                append_evidence_event(
+                    db, "materials", "negative_pool_operations",
+                    {
+                        "operation_id": str(receipt['operation_id']),
+                        "identity": str(receipt['identity']),
+                        "result_json": json.dumps(result),
+                    },
+                    project_id=self.materials.project_path.name,
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
 
     def set_positive_upload_intent(self, image_ids, label_codes):
         """Record labels the uploader plans to annotate, never formal GT.

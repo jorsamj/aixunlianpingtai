@@ -55,7 +55,9 @@ def test_public_pool_add_needs_confirmation_then_clears_only_current_gt(tmp_path
     assert pool.members(["m0003"], report_counts=True) == {
         "affected": 1, "added": 1, "already_present": 0}
 
-    transferred = pool.members(["m0000"], clear_annotations=True, report_counts=True)
+    versions = pool.annotation_conflicts(["m0000"])["annotation_versions"]
+    transferred = pool.members(["m0000"], clear_annotations=True,
+                               annotation_versions=versions, report_counts=True)
     assert transferred["affected"] == 1
     assert transferred["cleared_annotations"] == 1
     assert transferred["annotation_transfer"][0]["version"] == before["version"]
@@ -78,6 +80,9 @@ def test_public_pool_add_needs_confirmation_then_clears_only_current_gt(tmp_path
     prior = json.loads(evidence[0][2])
     assert prior["boxes"][0]["label"] == "smoke"
     assert prior["annotation_state"] == "annotated"
+    # The new audit table is part of the formal annotation evidence structure
+    # (export/import sees it), not an invisible side table.
+    assert "annotation_transfer_evidence" in annotations.evidence_structure()["tables"]
 
     # The derived material projection no longer advertises target labels.
     material = repository.get("m0000")
@@ -103,23 +108,27 @@ def test_confirmed_empty_member_is_not_asked_to_clear_again(tmp_path):
 
 def test_legacy_algorithm_links_do_not_exclude_or_block_public_management(tmp_path):
     repository, annotations, pool = _fixture(tmp_path)
-    pool.members(["m0001"], algorithm_id="historical")
-    assert pool.scoped_member_ids(["m0001"], scope="algorithm", algorithm_id="historical") == {"m0001"}
+    # Legacy algorithm ingress cannot bypass the public no-GT contract.
+    with pytest.raises(NegativePoolAnnotationConflict):
+        pool.members(["m0001"], algorithm_id="historical")
+    assert annotations.get("m0001")["boxes"]
+    pool.members(["m0002"], algorithm_id="historical")
+    assert pool.scoped_member_ids(["m0002"], scope="algorithm", algorithm_id="historical") == {"m0002"}
     # The public scope includes a material an old algorithm association once
     # pointed at; no algorithm filtering exists in the public pool.
-    assert pool.scoped_member_ids(["m0001"], scope="project") == {"m0001"}
+    assert pool.scoped_member_ids(["m0002"], scope="project") == {"m0002"}
 
     # Removal is a project-owner action: the legacy association is dropped with
     # the membership, while the material, its GT and its bytes stay untouched.
-    removed = pool.members(["m0001"], action="remove", report_counts=True)
+    removed = pool.members(["m0002"], action="remove", report_counts=True)
     assert removed == {"affected": 1, "removed": 1, "already_absent": 0,
                        "removed_algorithm_links": 1}
-    assert repository.get("m0001") is not None
-    assert annotations.get("m0001")["boxes"]
-    assert pool.member_snapshot("m0001") == {"member": None, "categories": [], "algorithms": []}
+    assert repository.get("m0002") is not None
+    assert annotations.get("m0002")["boxes"] == []
+    assert pool.member_snapshot("m0002") == {"member": None, "categories": [], "algorithms": []}
 
     # Repeating removal reports already_absent instead of inventing a deletion.
-    assert pool.members(["m0001"], action="remove", report_counts=True) == {
+    assert pool.members(["m0002"], action="remove", report_counts=True) == {
         "affected": 1, "removed": 0, "already_absent": 1}
 
 
@@ -131,7 +140,9 @@ def test_category_filter_is_or_semantics_without_duplicate_counts_and_uncategori
     ])
     first = pool.category(name="蒸汽")["id"]
     second = pool.category(name="反光")["id"]
-    pool.members(["m0000", "m0001"], category_ids=[first], clear_annotations=True)
+    versions = pool.annotation_conflicts(["m0000", "m0001"])["annotation_versions"]
+    pool.members(["m0000", "m0001"], category_ids=[first],
+                 clear_annotations=True, annotation_versions=versions)
     pool.members(["m0000"], category_ids=[second])
     pool.members(["m0002", "m0003"])
 
@@ -159,3 +170,73 @@ def test_large_unannotated_batch_add_stays_bounded_and_transfer_needs_chunks(tmp
     # chunking and never ask one request to rewrite thousands of GT records.
     with pytest.raises(ValueError, match="at most 200"):
         pool.members([f"m{index:04d}" for index in range(201)], clear_annotations=True)
+
+
+def test_transfer_is_bound_to_reviewed_versions_and_never_clears_newer_gt(tmp_path):
+    _, annotations, pool = _fixture(tmp_path)
+    assert annotations.get("m0000")["boxes"]
+    versions = pool.annotation_conflicts(["m0000"])["annotation_versions"]
+    assert versions["m0000"] == annotations.get("m0000")["version"]
+    with pytest.raises(NegativePoolAnnotationConflict) as required:
+        pool.members(["m0000"], clear_annotations=True, report_counts=True)
+    assert required.value.code == "NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED"
+
+    # A user saves a newer formal GT after the confirmation was prepared.
+    annotations.upsert("m0000", [{"id": "new", "label": "fire", "x1": 2, "y1": 2, "x2": 9, "y2": 9}],
+                       annotation_state="annotated", annotation_scope=["fire"])
+    with pytest.raises(NegativePoolAnnotationConflict) as changed:
+        pool.members(["m0000"], clear_annotations=True,
+                     annotation_versions=versions, report_counts=True)
+    assert changed.value.code == "NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED"
+    assert [box["label"] for box in annotations.get("m0000")["boxes"]] == ["fire"]
+
+    fresh = pool.annotation_conflicts(["m0000"])["annotation_versions"]
+    pool.members(["m0000"], clear_annotations=True, annotation_versions=fresh, report_counts=True)
+    assert annotations.get("m0000")["boxes"] == []
+
+
+def test_transfer_receipt_resumes_after_partial_annotation_failure(tmp_path, monkeypatch):
+    _, annotations, pool = _fixture(tmp_path)
+    versions = pool.annotation_conflicts(["m0000"])["annotation_versions"]
+    original = AnnotationRepository.upsert_many
+    calls = {"count": 0}
+
+    def fail_once(self, rows, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("injected annotation owner failure")
+        return original(self, rows, **kwargs)
+
+    monkeypatch.setattr(AnnotationRepository, "upsert_many", fail_once)
+    revision = pool.revision()
+    with pytest.raises(ValueError, match="TRANSFER_PARTIAL"):
+        pool.members(["m0000"], action="add", expected_revision=revision,
+                     operation_id="op-partial", project_id="p",
+                     operation_kind="negative_pool.members.v2",
+                     clear_annotations=True, annotation_versions=versions,
+                     report_counts=True)
+    pending = pool.member_operation("op-partial", algorithm_id="", project_id="p")
+    assert pending["gt_conversion_status"] == "pending"
+    assert annotations.get("m0000")["boxes"]
+
+    completed = pool.members(["m0000"], action="add", expected_revision=revision,
+                             operation_id="op-partial", project_id="p",
+                             operation_kind="negative_pool.members.v2",
+                             clear_annotations=True, annotation_versions=versions,
+                             report_counts=True)
+    assert completed["gt_conversion_status"] == "completed"
+    assert completed["cleared_annotations"] == 1
+    stored = pool.member_operation("op-partial", algorithm_id="", project_id="p")
+    assert stored["gt_conversion_status"] == "completed"
+    assert annotations.get("m0000")["boxes"] == []
+
+
+def test_clear_annotations_rejects_non_boolean_and_preflight_is_read_only(tmp_path):
+    _, annotations, pool = _fixture(tmp_path)
+    before = annotations.get("m0000")
+    with pytest.raises(ValueError, match="boolean"):
+        pool.members(["m0000"], clear_annotations="false")
+    preflight = pool.annotation_conflicts(["m0000", "m0003"])
+    assert preflight["count"] == 1
+    assert preflight["annotation_versions"] == {"m0000": before["version"]}
+    assert annotations.get("m0000") == before

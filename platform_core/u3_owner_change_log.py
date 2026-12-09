@@ -43,6 +43,7 @@ EVIDENCE_KEY_COLUMNS: dict[str, tuple[str, ...]] = {
         "image_id", "source_version", "actor_id",
         "reviewed_scope_json", "source_content_sha256",
     ),
+    "annotation_transfer_evidence": ("image_id", "prior_version", "prior_digest"),
     "task_negative_confirmations": ("receipt_id",),
 }
 

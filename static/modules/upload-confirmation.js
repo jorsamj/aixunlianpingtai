@@ -266,7 +266,7 @@ export function installUploadConfirmationRuntime({getState, api, getContainer, p
       }
       selected.clear();
       if(sampleKind==='positive'&&annotate&&ready.length && (!activeProject() || activeProject()===projectId)){state().annotationQueue414=ready;await win?.openAnnotation?.(ready[0]);}
-      if (forgetCompletedSession()) { visible = false; selected.clear(); }
+      if (forgetCompletedSession()) { selected.clear(); }
       return true;
     }catch(e){if(current(projectId,token)){error=String(e.message||e);say(error);}return false;}finally{busy=false;if(current(projectId,token))mount();}
   }

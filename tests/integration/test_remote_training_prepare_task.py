@@ -1123,7 +1123,9 @@ def test_target_negative_receipts_survive_prepare_freeze_and_real_dataset(tmp_pa
     from platform_core.training_selection_reference import freeze_selection, read_selection, selection_context
     pool=NegativePool(MaterialRepository(project))
     category=pool.category(name='reflections')['id']
-    pool.members(['image-1','image-2'],category_ids=[category])
+    versions=pool.annotation_conflicts(['image-1','image-2'])['annotation_versions']
+    pool.members(['image-1','image-2'],category_ids=[category],clear_annotations=True,
+                 annotation_versions=versions)
     assert pool.candidate_ids(algorithm_id='algorithm-fire')==[]
     # Project-level membership alone no longer satisfies a target-algorithm
     # negative filter; the legal flow must also associate the algorithm.
@@ -1205,7 +1207,8 @@ def test_target_negative_receipts_survive_prepare_freeze_and_real_dataset(tmp_pa
     assert exported['names']=={0:'fire'}
     assert exported['train']=='images/train' and exported['val']=='images/validation'
     assert 'test' not in exported
-    pool.members(['image-3'])
+    versions3=pool.annotation_conflicts(['image-3'])['annotation_versions']
+    pool.members(['image-3'],clear_annotations=True,annotation_versions=versions3)
     assert client.post(endpoint,json=request).status_code==409
 
 

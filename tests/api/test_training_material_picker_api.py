@@ -245,8 +245,11 @@ def test_negative_pool_filter_parity_and_role_cache_revision(tmp_path, monkeypat
     _,repository=_client(tmp_path)
     pool=NegativePool(repository)
     a=pool.category(name='手机')['id']; b=pool.category(name='反光')['id']
-    pool.members(['m0000','m0001'],category_ids=[a],algorithm_id='a')
-    pool.members(['m0002'],category_ids=[b],algorithm_id='a')
+    versions=pool.annotation_conflicts(['m0000','m0001','m0002'])['annotation_versions']
+    pool.members(['m0000','m0001'],category_ids=[a],algorithm_id='a',
+                 clear_annotations=True,annotation_versions={k:versions[k] for k in ('m0000','m0001')})
+    pool.members(['m0002'],category_ids=[b],algorithm_id='a',
+                 clear_annotations=True,annotation_versions={'m0002':versions['m0002']})
     assert pool.candidate_ids([a],algorithm_id='a')==['m0000','m0001']
     monkeypatch.setattr(NegativePool, 'candidate_ids', lambda *a, **k: (_ for _ in ()).throw(AssertionError('page must not expand the entire pool')))
     revision=pool.revision()
@@ -261,8 +264,8 @@ def test_negative_pool_filter_parity_and_role_cache_revision(tmp_path, monkeypat
         body={'negative_pool_only':True,'negative_pool_scope':'algorithm','negative_category_ids':[a],'history_policy':'include_history','algorithm_asset_id':'a'}
         roles=client.post(endpoint+'/role-page',json=body)
         assert roles.status_code==200,roles.text
-        assert roles.json()['sample_role_counts']['positive']==1
-        assert roles.json()['sample_role_counts']['pending_negative']==1
+        assert roles.json()['sample_role_counts']['positive']==0
+        assert roles.json()['sample_role_counts']['pending_negative']==2
         bulk=client.post(endpoint+'/bulk-selection',json=body)
         assert bulk.status_code==200,bulk.text
         assert set(bulk.json()['items'])=={'m0000','m0001'}
@@ -452,12 +455,16 @@ def test_gt_page_rejects_stale_negative_pool_filter_snapshot(tmp_path, monkeypat
     annotations = AnnotationRepository(repository.project_path)
     pool = NegativePool(repository)
     category = pool.category(name="安全教育")['id']
-    pool.members(["m0000"], category_ids=[category], algorithm_id="a")
+    versions = pool.annotation_conflicts(["m0000"])["annotation_versions"]
+    pool.members(["m0000"], category_ids=[category], algorithm_id="a",
+                 clear_annotations=True, annotation_versions=versions)
     original_pool_filters = picker_module._pool_filters
 
     def changed_after_selection(*args, **kwargs):
         selected = original_pool_filters(*args, **kwargs)
-        pool.members(["m0002"], category_ids=[category], algorithm_id="a")
+        later = pool.annotation_conflicts(["m0002"])["annotation_versions"]
+        pool.members(["m0002"], category_ids=[category], algorithm_id="a",
+                     clear_annotations=True, annotation_versions=later)
         return selected
 
     monkeypatch.setattr(picker_module, "_pool_filters", changed_after_selection)
@@ -475,12 +482,16 @@ def test_role_page_rejects_stale_negative_pool_filter_snapshot(tmp_path, monkeyp
     annotations = AnnotationRepository(repository.project_path)
     pool = NegativePool(repository)
     category = pool.category(name="行为风险")['id']
-    pool.members(["m0000"], category_ids=[category], algorithm_id="a")
+    versions = pool.annotation_conflicts(["m0000"])["annotation_versions"]
+    pool.members(["m0000"], category_ids=[category], algorithm_id="a",
+                 clear_annotations=True, annotation_versions=versions)
     original_pool_filters = picker_module._pool_filters
 
     def changed_after_selection(*args, **kwargs):
         selected = original_pool_filters(*args, **kwargs)
-        pool.members(["m0002"], category_ids=[category], algorithm_id="a")
+        later = pool.annotation_conflicts(["m0002"])["annotation_versions"]
+        pool.members(["m0002"], category_ids=[category], algorithm_id="a",
+                     clear_annotations=True, annotation_versions=later)
         return selected
 
     monkeypatch.setattr(picker_module, "_pool_filters", changed_after_selection)

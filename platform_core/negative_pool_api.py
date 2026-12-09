@@ -41,10 +41,11 @@ def create_negative_pool_router(material_store, get_project, public_material, us
             raise HTTPException(404, str(error)) from error
         except NegativePoolAnnotationConflict as error:
             raise HTTPException(409, {
-                'code': 'NEGATIVE_POOL_ANNOTATED_MATERIALS',
+                'code': error.code,
                 'message': str(error),
                 'count': error.count,
                 'image_ids': error.material_ids[:50],
+                'annotation_versions': error.versions,
             }) from error
         except (ValueError, sqlite3.IntegrityError) as error:
             raise HTTPException(400, str(error)) from error
@@ -138,7 +139,12 @@ def create_negative_pool_router(material_store, get_project, public_material, us
             raise HTTPException(400, 'category membership requires paired revision/id')
         if ('expected_revision' in body or 'operation_id' in body) and (body.get('expected_revision') is None or body.get('operation_id') is None):
             raise HTTPException(400, 'member operation requires paired revision/id')
-        return invoke(lambda: pool(project_id).members(body.get('image_ids',[]),action=body.get('action','add'),category_ids=body.get('category_ids',[]),categories_only=body.get('categories_only',False),algorithm_id=algorithm_scope(project_id,body.get('algorithm_id')),report_counts=body.get('report_counts',False),require_empty_gt=body.get('require_empty_gt',False),expected_revision=body.get('expected_revision'),operation_id=body.get('operation_id'),project_id=project_id,operation_kind=body.get('operation_kind'),clear_annotations=body.get('clear_annotations',False)))
+        return invoke(lambda: pool(project_id).members(body.get('image_ids',[]),action=body.get('action','add'),category_ids=body.get('category_ids',[]),categories_only=body.get('categories_only',False),algorithm_id=algorithm_scope(project_id,body.get('algorithm_id')),report_counts=body.get('report_counts',False),require_empty_gt=body.get('require_empty_gt',False),expected_revision=body.get('expected_revision'),operation_id=body.get('operation_id'),project_id=project_id,operation_kind=body.get('operation_kind'),clear_annotations=body.get('clear_annotations',False),annotation_versions=body.get('annotation_versions')))
+
+    @router.post('/members/preflight')
+    def member_preflight(project_id: str, body: dict = Body(...)):
+        """Read-only conflict/version preflight for an explicit pool transfer."""
+        return invoke(lambda: pool(project_id).annotation_conflicts(body.get('image_ids', [])))
 
     @router.get('/operations/{operation_id}')
     def member_operation(project_id: str, operation_id: str, algorithm_id: str = '', operation_kind: str = ''):
@@ -180,7 +186,8 @@ def create_negative_pool_router(material_store, get_project, public_material, us
             # Categories are optional management metadata. Uploaded negatives are
             # not bound to an algorithm and never write a negative detection class.
             return invoke(lambda: pool(project_id).members(ids, action='add', category_ids=categories,
-                clear_annotations=bool(body.get('clear_annotations'))))
+                clear_annotations=body.get('clear_annotations', False),
+                annotation_versions=body.get('annotation_versions')))
         raise HTTPException(422, 'select positive or negative sample type')
 
     @router.post('/categories/assign')
