@@ -22,6 +22,9 @@ class TrainingTransferDependencies:
     project_dir: Callable[[str], Path]
     algorithm: Callable[[str, str], Mapping[str, Any] | None]
     label_contract: Callable[..., Mapping[str, Any]]
+    #: Resolve a client source reference (``asset:<id>``) to the registered asset
+    #: row. The contract owner needs the real checkpoint path to bind its digest.
+    source_asset: Callable[[Path, str], Mapping[str, Any] | None]
 
 
 def _codes(value: str) -> list[str]:
@@ -61,6 +64,13 @@ def build_training_transfer_router(dependencies: TrainingTransferDependencies) -
             "base_version_id": str(base_version_id or "").strip(),
             "transfer_strategy": strategy,
         }
+        reference = str(payload["model"])
+        if reference.startswith("asset:"):
+            asset = dependencies.source_asset(dependencies.data_dir(), reference[6:])
+            path = str((asset or {}).get("path") or "").strip()
+            if not path:
+                return {"ok": True, "preview": None, "reason": "SOURCE_MODEL_UNRESOLVED"}
+            payload["model"] = path
         try:
             contract = dependencies.label_contract(
                 dependencies.data_dir(),

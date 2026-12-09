@@ -1157,6 +1157,7 @@ def resolve_training_label_contract(
         transfer_source_asset = source
         if source:
             original = _source_class_names(source.get("names"))
+            relation = ""
             try:
                 if original:
                     relation, reordered, label_mapping = _resolve_base_model_label_mapping(
@@ -1169,7 +1170,23 @@ def resolve_training_label_contract(
                     # always carry names and take the strict path above.
                     relation, reordered, label_mapping = "names_unavailable", effective, []
             except ValueError as error:
-                raise ValueError(str(error)) from error
+                # A partial or non-1:1 relationship is exactly what the frozen
+                # transfer plan exists for: keep the user's target order and let
+                # the plan decide per class. If no verified plan can be built the
+                # historical strict error still applies unchanged.
+                probe: dict[str, Any] = {
+                    "effective_label_schema": [dict(item) for item in effective],
+                    "framework": framework_value,
+                    "algorithm_id": str(algorithm.get("id") or ""),
+                }
+                _attach_transfer_plan(
+                    probe, payload=payload, previous=previous,
+                    base_contract=base_contract, transfer_source_asset=source,
+                    inherited=inherited, project_id=project_path.name,
+                )
+                if "transfer_plan" not in probe:
+                    raise ValueError(str(error)) from error
+                relation, reordered, label_mapping = "transfer_plan", effective, []
             if relation in {"normalized_mapping", "explicit_mapping"}:
                 # Keep the mother model's class-id order so the existing
                 # detection head is not silently permuted.
@@ -1196,7 +1213,8 @@ def resolve_training_label_contract(
         previous_schema = inherited if previous is not None else ()
         mother_names = mother_evidence.get("base_model_original_names") or ()
         mother_relation = str(mother_evidence.get("base_model_class_relation") or "")
-        mother_locked = bool(mother_names) and mother_relation != "different_class_count"
+        mother_locked = bool(mother_names) and mother_relation not in {
+            "different_class_count", "transfer_plan"}
         effective, advanced_meta = _apply_advanced_label_config(
             effective, payload.get("advanced_label_config"),
             previous_schema=previous_schema, mother_original_names=mother_names,

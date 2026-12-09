@@ -9073,6 +9073,7 @@ app.include_router(build_training_transfer_router(TrainingTransferDependencies(
          if str(row.get("id") or "") == str(algorithm_id)), None),
     label_contract=lambda data_dir, path, payload, algorithm, **kwargs: resolve_training_label_contract(
         data_dir, path, payload, algorithm, **kwargs),
+    source_asset=lambda data_dir, asset_id: _get_mother_model_asset(data_dir, asset_id),
 )))
 
 

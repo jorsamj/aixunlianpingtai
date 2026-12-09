@@ -488,6 +488,83 @@ function renderSupplementCandidateSummary(context) {
     ? '提交训练时由后端再次核验候选素材与标注，最终采用范围以 Snapshot 为准'
     : '当前训练素材未包含已冻结反馈候选';
 }
+export const TRANSFER_STRATEGY_LABELS = Object.freeze({
+  full_inherit: '完整继承',
+  mapped_transfer: '智能迁移',
+  reset_class_outputs: '通用权重迁移',
+  scratch: '从零训练',
+});
+
+export function trainingTransferSummary(preview) {
+  if (!preview || typeof preview !== 'object') return null;
+  const strategy = String(preview.resolved_strategy || '');
+  // No resolved strategy means the server has no verified plan to show yet.
+  if (!strategy) return null;
+  const source = preview.source || {};
+  const target = preview.target || {};
+  const mapped = Number(preview.mapped_class_count || 0);
+  const fresh = Number(preview.new_class_count || 0);
+  return {
+    strategy,
+    strategyLabel: TRANSFER_STRATEGY_LABELS[strategy] || strategy || '待核验',
+    sourceLabel: String(source.label || source.asset_id || '当前来源模型'),
+    sourceNc: Number(source.nc || 0),
+    targetNc: Number(target.nc || 0),
+    mapped,
+    fresh,
+    explanation: String(preview.explanation || ''),
+    planDigest: String(preview.plan_digest || ''),
+  };
+}
+
+function renderTransferPlanSummary(state) {
+  if (typeof document === 'undefined') return;
+  const root = document.querySelector?.('.train-v3-summary');
+  if (!root) return;
+  const existing = root.querySelector?.('[data-transfer-plan-summary]') || null;
+  const summary = trainingTransferSummary(state?.preview);
+  if (!summary) {
+    existing?.remove?.();
+    return;
+  }
+  let card = existing;
+  if (!card) {
+    card = document.createElement('details');
+    card.dataset.transferPlanSummary = 'true';
+    card.className = 'train-transfer-plan';
+    const head = document.createElement('summary');
+    head.dataset.transferPlanHead = 'true';
+    const table = document.createElement('table');
+    table.dataset.transferPlanTable = 'true';
+    card.append(head, table);
+    root.append(card);
+  }
+  const head = card.querySelector?.('[data-transfer-plan-head]');
+  if (head) {
+    head.textContent =
+      `模型初始化：${summary.strategyLabel} · 目标 ${summary.targetNc} 类 · `
+      + (summary.mapped ? `计划继承 ${summary.mapped} 类` : '无类别继承')
+      + (summary.fresh ? ` · 新初始化 ${summary.fresh} 类` : '');
+    card.title = summary.explanation;
+  }
+  const table = card.querySelector?.('[data-transfer-plan-table]');
+  if (table) {
+    const rows = (state.preview.classes || []).map(row => {
+      const label = String(row.target_output_name || row.target_code || '');
+      const sourceText = row.status === 'mapped'
+        ? `来源 ${row.source_name}（#${row.source_class_id}）`
+        : '学习新类别';
+      return `<tr><td>${label}</td><td>${row.target_class_id}</td><td>${sourceText}</td></tr>`;
+    });
+    table.innerHTML =
+      '<thead><tr><th>目标标签</th><th>Class ID</th><th>计划处理</th></tr></thead>'
+      + `<tbody>${rows.join('')}</tbody>`;
+  }
+  if (!summary.mapped) {
+    card.open = Boolean(state?.expanded);
+  }
+}
+
 export function installTrainingSubmitRuntime({
   getState,
   projectId,
@@ -521,6 +598,75 @@ export function installTrainingSubmitRuntime({
   const receiptKey = (pid, algorithmId = '') => `training-create-pending:${pid}${algorithmId ? `:${algorithmId}` : ''}`;
   function currentDraftAlgorithmId() {
     return String((getState?.() || {}).trainingDraft?.algorithmId || '').trim();
+  }
+  // MM-TRANSFER: the plan preview is server-resolved and read-only here. It is
+  // debounced and bounded so it can never block or slow down submission, and a
+  // failure only hides the card (the creation path re-validates everything).
+  const transferPlanState = {key: '', requestId: 0, loading: false, preview: null, error: '', timer: null};
+  function transferPlanKey(draft) {
+    return [
+      currentDraftAlgorithmId(),
+      String(draft?.model || ''),
+      (draft?.newLabelCodes || []).join(','),
+      String(draft?.baseVersionId || ''),
+      String(draft?.config?.transfer_strategy || 'auto'),
+    ].join('|');
+  }
+  function scheduleTransferPlanRefresh() {
+    if (typeof window === 'undefined') return;
+    if (transferPlanState.timer) window.clearTimeout(transferPlanState.timer);
+    transferPlanState.timer = window.setTimeout(() => {
+      transferPlanState.timer = null;
+      void refreshTransferPlanSummary();
+    }, 280);
+  }
+  async function refreshTransferPlanSummary() {
+    const draft = (getState?.() || {}).trainingDraft || {};
+    const pid = String(projectId?.() || '');
+    const aid = currentDraftAlgorithmId();
+    const model = String(draft.model || '').trim();
+    if (!pid || !aid || !model) {
+      transferPlanState.preview = null;
+      transferPlanState.key = '';
+      renderTransferPlanSummary(transferPlanState);
+      return;
+    }
+    const key = transferPlanKey(draft);
+    if (key === transferPlanState.key && (transferPlanState.preview || transferPlanState.loading)) {
+      renderTransferPlanSummary(transferPlanState);
+      return;
+    }
+    transferPlanState.key = key;
+    const requestId = ++transferPlanState.requestId;
+    transferPlanState.loading = true;
+    transferPlanState.error = '';
+    try {
+      const query = new URLSearchParams({
+        model,
+        train_labels: (draft.newLabelCodes || []).join(','),
+        base_version_id: String(draft.baseVersionId || ''),
+        transfer_strategy: String(draft.config?.transfer_strategy || 'auto'),
+      });
+      const response = await withRequestDeadline(signal => window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/algorithms/${encodeURIComponent(aid)}/transfer-plan?${query}`,
+        {headers: {Accept: 'application/json'}, signal},
+      ), {timeoutMs: 12000, label: '模型初始化预览'});
+      if (requestId !== transferPlanState.requestId) return;
+      if (!response.ok) throw new Error(`模型初始化预览失败（HTTP ${response.status}）`);
+      const body = await response.json();
+      if (requestId !== transferPlanState.requestId) return;
+      transferPlanState.preview = body?.preview || null;
+    } catch (error) {
+      if (requestId !== transferPlanState.requestId) return;
+      transferPlanState.preview = null;
+      transferPlanState.error = String(error?.message || error);
+      console.warn('training transfer plan preview unavailable', error);
+    } finally {
+      if (requestId === transferPlanState.requestId) {
+        transferPlanState.loading = false;
+        renderTransferPlanSummary(transferPlanState);
+      }
+    }
   }
   function pendingOutcome(algorithmId = currentDraftAlgorithmId()) {
     const pid=String(projectId?.()||'');
@@ -821,6 +967,8 @@ export function installTrainingSubmitRuntime({
       supplementContext = null;
     }
     renderSupplementCandidateSummary(supplementContext);
+    try { scheduleTransferPlanRefresh(); }
+    catch (error) { console.warn('training transfer plan preview schedule failed', error); }
     const button = submitButton();
     if (button) {
       button.disabled = submitting || Boolean(pendingOutcome()) || !selectedTargetUsable;

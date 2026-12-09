@@ -4460,3 +4460,73 @@ def test_prepare_runtime_gate_lets_a_verified_local_environment_continue(client,
     assert parent.status.value != "BLOCKED_BY_ENVIRONMENT" or (
         "TRAINING_LOCAL_RUNTIME_UNAVAILABLE" not in str(parent.error or "")
     )
+
+def test_transfer_plan_preview_uses_the_registered_mother_identity(client, seeded_project):
+    """The preview route must return the same plan the creation request freezes."""
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': '迁移计划预览', 'algorithm_type': 'yolo_ultralytics'},
+    ).json()['algorithm']
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'preview-mother-model' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire', 'person'],
+        'nc': 2, 'task': 'detect', 'validation_error': '',
+    })
+    reference = 'asset:' + asset['asset_id']
+    try:
+        exact = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': reference, 'train_labels': 'fire,smoke'},
+        )
+        assert exact.status_code == 200, exact.text
+        preview = exact.json()['preview']
+        assert preview['resolved_strategy'] == 'mapped_transfer'
+        assert preview['mapped_class_count'] == 1 and preview['new_class_count'] == 1
+        assert [(row['target_code'], row['source_class_id']) for row in preview['classes']] == [
+            ('fire', 0), ('smoke', None)]
+
+        single = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': reference, 'train_labels': 'fire'},
+        ).json()['preview']
+        assert single['resolved_strategy'] == 'mapped_transfer'
+        assert single['mapped_class_count'] == 1 and single['new_class_count'] == 0
+
+        # A target label with no semantic identity in the source resets outputs.
+        unmatched = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': reference, 'train_labels': 'smoke'},
+        ).json()['preview']
+        assert unmatched['resolved_strategy'] == 'reset_class_outputs'
+        assert unmatched['mapped_class_count'] == 0
+
+        # A preview never creates a task.
+        from platform_core.task_runtime import TaskKind
+        assert not platform.shared_task_repository().list(
+            project_id=project_id, kinds=(TaskKind.TRAINING,), limit=100).items
+        unresolved = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': 'asset:missing-asset', 'train_labels': 'fire'},
+        )
+        assert unresolved.status_code == 200 and unresolved.json()['reason'] == 'SOURCE_MODEL_UNRESOLVED'
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
