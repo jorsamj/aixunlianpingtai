@@ -1,5 +1,25 @@
 # AI 开发接续入口
 
+## 2026-12-09 · MM-TRANSFER（母模型智能迁移与继承训练）
+
+**代码**：`8bf40890`（Plan Owner）、`7393bbba`（真实 Tensor 迁移适配器）、`ef112053`（正式训练链路 + 初始化回执）、
+`4909e278`（Legacy 计划预览与只读接口）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+- `platform_core/training_transfer_plan.py`：纯业务不可变 Plan（来源/目标身份、auto 策略矩阵、精确同名自动匹配、
+  人工部分映射、摘要与篡改核验、公开预览），不导入 Torch。Plan 冻结进正式标签合同并随 payload 进入 TRAINING_PREPARE 复核。
+- `platform_core/ultralytics_transfer.py`：`DetectionTrainer.get_model` 单一初始化 Owner；按 Detect 结构识别 `cv3`/
+  `one2one_cv3` 各尺度末端 Conv2d 分类输出并从通用复制中排除；通用参数同键同形状复制；逐类别行迁移；未映射行保持
+  新模型初始化；scratch 不复制任何来源张量；复制后用真实张量比对核验，失败即阻止训练。
+- Worker：`--transfer-plan`/`--initialization-receipt`，核验 Plan 摘要与来源 PT SHA，经 `model.train(trainer=...)`
+  执行；回执写入任务 Artifact 作用域 `model-initialization.json` 并在 job.json 投影摘要。远程 Agent 从 payload 取出
+  同一 Plan 写入本次工作目录并传参（不重算、不替换、不用 Web 绝对路径）。
+- 已确认真实结果（yolo11n/CPU）：80→person = mapped_transfer/BIAS_ONLY（分类卷积宽度随 nc 变化，不伪造 FULL_ROW）；
+  80→person,fire,smoke = 1 映射 + 2 新初始化；80→fire,smoke = reset_class_outputs；2→2 同名 = full_inherit/FULL_ROW；
+  2→2 换序 = mapped_transfer 且行正确换位；真实 1 epoch/2 batch CPU 训练通过，best.pt 重载 nc=2、names=[人员,明火]。
+- **未完成（PARTIAL，勿当成已交付）**：表单内人工映射编辑/确认交互、任务详情初始化报告面板、Vue 入口、
+  远程 Agent 回执回传的端到端验证、旧版 Agent 兼容拒绝的实际部署验证。
+- **FIELD_PENDING**：生产 A800 真实 GPU 迁移与现场训练；未在生产验证。
+
+
 ## 2026-12-09 · TRAIN-CREATE-P0-CLOSE（重量级环境核验移入正式准备 + 指纹分块）
 
 **代码**：`TRAIN-CREATE-RUNTIME-CLOSE` / `SCALE-CLOSE` / `REGRESSION`。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
