@@ -17,6 +17,12 @@ on:
       - 'platform_core/rknn_runtime.py'
       - 'platform_core/service_nodes.py'
       - 'platform_core/conversion.py'
+      - 'platform_core/conversion_manifest_audit.py'
+      - 'platform_core/conversion_manifest_audit_cli.py'
+      - 'tests/unit/test_conversion_source_manifest.py'
+      - 'tests/unit/test_conversion_manifest_audit.py'
+      - 'static/modules/conversion-delivery-state.js'
+      - 'tests/frontend/conversion-delivery-state.test.mjs'
       - 'platform_core/onnx_topology.py'
       - 'platform_core/conversion_csc.py'
       - 'platform_core/conversion_history.py'
@@ -89,6 +95,12 @@ on:
       - 'platform_core/rknn_runtime.py'
       - 'platform_core/service_nodes.py'
       - 'platform_core/conversion.py'
+      - 'platform_core/conversion_manifest_audit.py'
+      - 'platform_core/conversion_manifest_audit_cli.py'
+      - 'tests/unit/test_conversion_source_manifest.py'
+      - 'tests/unit/test_conversion_manifest_audit.py'
+      - 'static/modules/conversion-delivery-state.js'
+      - 'tests/frontend/conversion-delivery-state.test.mjs'
       - 'platform_core/onnx_topology.py'
       - 'platform_core/conversion_csc.py'
       - 'platform_core/conversion_history.py'
@@ -205,6 +217,7 @@ jobs:
           tests/frontend/deployment-runtime-source.test.mjs
           tests/frontend/rknn-conversion-resource-live.test.mjs
           tests/frontend/resource-deployment-public-owner.test.mjs
+          tests/frontend/conversion-delivery-state.test.mjs
 
   control-plane:
     runs-on: ubuntu-24.04
@@ -227,6 +240,8 @@ jobs:
           platform_core/remote_execution_transport.py
           platform_core/external_publish_request.py
           platform_core/deployment/conversion_tasks.py
+          platform_core/conversion_manifest_audit.py
+          platform_core/conversion_manifest_audit_cli.py
           platform_core/onnx_topology.py
           tests/unit/test_onnx_topology.py
           platform_core/deployment/numeric_consistency.py
@@ -236,6 +251,8 @@ jobs:
           tests/api/test_deployment_artifact_visibility.py
           tests/unit/test_remote_execution_transport.py
           tests/unit/test_conversion_tasks.py
+          tests/unit/test_conversion_source_manifest.py
+          tests/unit/test_conversion_manifest_audit.py
           tests/unit/test_onnx_topology.py
           tests/unit/test_conversion_numeric_consistency.py
           tests/api/test_conversion_numeric_validation.py
@@ -254,6 +271,8 @@ jobs:
           tests/api/test_deployment_artifact_visibility.py
           tests/unit/test_remote_execution_transport.py
           tests/unit/test_conversion_tasks.py
+          tests/unit/test_conversion_source_manifest.py
+          tests/unit/test_conversion_manifest_audit.py
           tests/unit/test_onnx_topology.py
           tests/unit/test_conversion_numeric_consistency.py
           tests/api/test_conversion_numeric_validation.py
