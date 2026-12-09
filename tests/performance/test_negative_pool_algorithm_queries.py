@@ -60,8 +60,19 @@ def test_pool_existence_and_empty_algorithm_do_not_hydrate_unrelated_reports(tmp
                 diagnostics._current.reset(token)
             assert response.status_code==200, response.text
             assert response.json()['total']==1
-            assert response.json()['scope_kind']=='requested_labels'
+            # The public pool is project-wide (accepted NPQ contract): an
+            # algorithm parameter never narrows or empties it, and no external PT
+            # label scope is resolved by this listing.
+            assert response.json()['scope_kind']=='project'
             assert response.json()['effective_label_codes']==[]
+            # A real shared-pool proof: another algorithm with no members of its
+            # own still sees exactly the same project pool row.
+            shared = client.get(
+                '/api/v61/projects/synthetic-project/negative-pool?algorithm_id=other-0')
+            assert shared.status_code == 200, shared.text
+            assert shared.json()['total'] == 1
+            assert [row['id'] for row in shared.json()['items']] == ['one']
+            assert shared.json()['scope_kind'] == 'project'
             measurements.append({'request_ms':(time.perf_counter()-began)*1000,
                 'json_bytes':parsed['bytes'],'json_parse_ms':parsed['ms'],'json_calls':parsed['calls'],
                 'sql_calls':trace['counts']['sql.execute.calls'],'sql_ms':trace['sql_cumulative_ms'],

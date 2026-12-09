@@ -2437,7 +2437,7 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
 
 
 def test_direct_selection_reference_runs_real_prepare_handler(
-    client, seeded_project, monkeypatch,
+    client, seeded_project, monkeypatch, isolated_training_runtime,
 ):
     """A server selection-reference alone reaches the real handler.run freeze."""
     import app as platform
@@ -2713,7 +2713,7 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
 def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
-    client, seeded_project, monkeypatch, batch_size,
+    client, seeded_project, monkeypatch, batch_size, isolated_training_runtime,
 ):
     """Control-plane scale: Real filtered HTTP freeze, durable parent and Worker guard, no GPU.
 
@@ -2874,7 +2874,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
 
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
-def test_sel_sqlite_multi_source_full_consumption(client, seeded_project, monkeypatch, batch_size, tmp_path):
+def test_sel_sqlite_multi_source_full_consumption(client, seeded_project, monkeypatch, batch_size, tmp_path, isolated_training_runtime):
     """Three-source SEL reference -> train/start -> real Scheduler/Prepare -> input freeze."""
     if os.environ.get('SEL_SQLITE_SCALE') != '1':
         pytest.skip('SEL SQLite 20k/30k requires SEL_SQLITE_SCALE=1 on GitHub CI')
@@ -3415,7 +3415,7 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         server.server_close()
         inventory.save_config(ModelArtifactConfigPayload(**previous_storage))
 
-def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime):
     """A derived seven-member selection reaches the real CPU prepare worker."""
     from uuid import uuid4
     import app as platform
@@ -3500,7 +3500,7 @@ def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_proj
     assert train[-1] not in set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
 
 
-def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime):
     """Train and Test unions of ordinary plus pool negatives reach the real prepare worker."""
     from uuid import uuid4
 
@@ -3611,7 +3611,7 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
 
 
 def test_sel03_multi_source_union_references_reach_real_prepare(
-    client, seeded_project, monkeypatch, tmp_path,
+    client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime,
 ):
     """Independently frozen ordinary and pool sources are combined and consumed."""
     from uuid import uuid4
@@ -3759,7 +3759,7 @@ def test_sel03_multi_source_union_references_reach_real_prepare(
     assert test_negative['id'] not in train_members | set(split['test_image_ids'])
 
 def test_pool_negatives_materialize_as_train_only_backgrounds(
-    client, seeded_project, monkeypatch, tmp_path,
+    client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime,
 ):
     """Public + algorithm pool negatives reach the real YOLO dataset as Train-only."""
     from uuid import uuid4
@@ -3946,7 +3946,7 @@ def test_a_historical_base_version_is_refused_at_creation(client, seeded_project
 
 
 def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
-    client, seeded_project, monkeypatch, tmp_path,
+    client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime,
 ):
     """The existing prepare owner, not just ID intersection, rejects a hash duplicate."""
     from uuid import uuid4

@@ -24,6 +24,29 @@ def client():
 
 
 @pytest.fixture
+def isolated_training_runtime(monkeypatch):
+    """Replace ONLY the local Torch/Ultralytics import probe for this test.
+
+    These CI jobs do not install a training runtime, but the tests that request
+    this fixture still exercise the real durable TRAINING_PREPARE handler, the
+    real TaskRepository, the real SQLite/PostgreSQL owners, the real Selection /
+    GT / negative-pool contracts and the real freeze + READY publication. The
+    environment gate itself keeps its own contract test with the real probe
+    (tests/api/test_training_request.py::test_background_create_defers_*).
+    """
+    import platform_core.training_runtime_check as runtime_owner
+
+    calls = {"count": 0}
+
+    def verify(*_args, **_kwargs):
+        calls["count"] += 1
+        return "isolated-runtime-double"
+
+    monkeypatch.setattr(runtime_owner, "verify_training_runtime", verify)
+    return calls
+
+
+@pytest.fixture
 def seeded_project(client):
     project = client.post(
         "/api/projects",

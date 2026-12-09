@@ -178,8 +178,9 @@ def _clean_project(project_id: str) -> None:
                 "annotation", "material_label", "material_annotation_scope", "material", "store_revision",
             ):
                 # Evidence tables are created lazily by their owner.
-                cursor.execute("SELECT to_regclass(%s) AS present", (f"w3_material_gt.{table}",))
-                if cursor.fetchone()["present"] is None:
+                cursor.execute("SELECT to_regclass(%s)", (f"w3_material_gt.{table}",))
+                present = cursor.fetchone()
+                if not present or present[0] is None:
                     continue
                 cursor.execute(f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (project_id,))
         connection.commit()
