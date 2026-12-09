@@ -42,6 +42,9 @@ _SCHEMA_VERSION = 8
 # expression index. Old read-only lifecycle evidence remains readable without
 # rewriting material payloads.
 MATERIAL_READ_SCHEMA_VERSIONS = frozenset({5, 6, 7, 8})
+#: Bounded chunk for selection-sized reads: below the historical SQLite bound
+#: parameter ceiling (999) and small enough that one chunk of payloads is cheap.
+MATERIAL_READ_CHUNK = 400
 _INIT_LOCK_TIMEOUT = 30
 
 #: Historical evidence can change without advancing ``material_meta.revision``
@@ -1178,6 +1181,36 @@ class MaterialRepository:
             ).fetchall()
         by_id = {str(row["id"]): self._row_payload(row) for row in rows}
         return [by_id[image_id] for image_id in ids if image_id in by_id]
+
+    def consume_many(
+        self,
+        image_ids: Iterable[str],
+        consume: Callable[[list[str], dict[str, dict[str, Any]]], None],
+        *,
+        chunk_size: int = MATERIAL_READ_CHUNK,
+    ) -> None:
+        """Read ids in bounded chunks over a single connection.
+
+        ``consume(chunk_ids, rows_by_id)`` is called once per chunk in input
+        order. This exists for selection-sized reads (a frozen 20k/30k
+        selection): ``get_many`` builds one ``IN`` list for every id, which
+        risks the SQLite bound-parameter ceiling and holds every payload in
+        memory at once. Missing ids keep the existing "absent from the dict"
+        semantics, so a caller that needs ``{}`` for a missing id still gets it.
+        """
+        ids = list(dict.fromkeys(str(value) for value in image_ids if str(value)))
+        size = max(1, int(chunk_size))
+        if not ids:
+            return
+        with closing(self._connect()) as database:
+            for offset in range(0, len(ids), size):
+                chunk = ids[offset:offset + size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = database.execute(
+                    f"SELECT id, payload_json FROM materials WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                consume(chunk, {str(row["id"]): self._row_payload(row) for row in rows})
 
     def assert_task_input_admission(
         self,
