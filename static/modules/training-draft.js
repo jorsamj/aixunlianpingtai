@@ -305,6 +305,8 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     ...(Array.isArray(normalized.advancedLabelConfig) && normalized.advancedLabelConfig.length
       ? {advanced_label_config: normalized.advancedLabelConfig} : {}),
     ...baseMappingRequest,
+    ...(String(normalized.config?.transfer_strategy || '').trim()
+      ? {transfer_strategy: String(normalized.config.transfer_strategy).trim()} : {}),
     resource_strategy: normalized.resource.strategy,
     resource_profile: normalized.resource.profile,
     device: normalized.resource.device,

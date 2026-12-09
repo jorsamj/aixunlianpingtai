@@ -272,3 +272,38 @@ def test_unknown_detection_head_is_refused_instead_of_guessed():
     with pytest.raises(TransferInitializationError) as caught:
         class_branches(NotADetect(), nc=2)
     assert caught.value.code == "TRANSFER_HEAD_UNSUPPORTED"
+
+def test_explicit_new_keeps_the_real_classification_output_initialized():
+    """A class the user marked as new must not receive the same-name source row."""
+    source = _source(2)
+    plan = _plan(2, ["person", "car"], ["person", "car"],
+                 mappings=[{"mode": "new", "target_code": "person"}])
+    assert plan["resolved_strategy"] == "mapped_transfer"
+    rows = {row["target_code"]: row for row in plan["classes"]}
+    assert rows["person"]["decision"] == "new"
+    assert rows["car"]["decision"] == "automatic"
+    target = _build(2)
+    init = _init_snapshot(target)
+    receipt = initialize_target_model(target, source=source, plan=plan)
+    state, source_state = target.state_dict(), source.state_dict()
+    branches = class_branches(target, nc=2)
+    source_branches = class_branches(source, nc=2)
+    for branch_key in branches:
+        target_branch, source_branch = branches[branch_key], source_branches[branch_key]
+        # person stays exactly at its fresh initialization ...
+        assert torch.equal(state[target_branch["weight"]][0],
+                           init[target_branch["weight"]][0])
+        assert torch.equal(state[target_branch["bias"]][0],
+                           init[target_branch["bias"]][0])
+        # ... while car inherits the source row for car (#1), proving the
+        # automatic matches are untouched by another target's "new" decision.
+        assert torch.equal(state[target_branch["weight"]][1],
+                           source_state[source_branch["weight"]][1])
+        assert not torch.equal(state[target_branch["weight"]][0],
+                               source_state[source_branch["weight"]][0])
+    assert receipt["verification"]["new_rows_untouched"] is True
+    assert receipt["verification"]["mapped_rows_verified"] is True
+    person = next(row for row in receipt["class_results"] if row["target_code"] == "person")
+    car = next(row for row in receipt["class_results"] if row["target_code"] == "car")
+    assert person["result"] == ROW_NEW_INITIALIZED
+    assert car["result"] == ROW_FULL

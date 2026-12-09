@@ -161,3 +161,21 @@ test('a category the user marks as new is not inherited by the preview', () => {
   assert.match(submitSource, /trainedTransferPlanStates|transferPlanMappings|data-transfer-source-pick/);
   assert.doesNotMatch(submitSource, /source_class_id: -1/);
 });
+
+test('the initialization strategy is a real request field', () => {
+  const request = trainingDraftToRequest(draft({
+    config: {...draft().config, transfer_strategy: 'reset_class_outputs'},
+  }), parameters());
+  assert.equal(request.transfer_strategy, 'reset_class_outputs');
+  const defaulted = trainingDraftToRequest(draft(), parameters());
+  assert.equal(defaulted.transfer_strategy, undefined);
+});
+
+test('the Legacy transfer card exposes the three formal strategies', () => {
+  assert.match(submitSource, /data-transfer-strategy/);
+  assert.match(submitSource, /智能迁移（推荐）/);
+  assert.match(submitSource, /通用权重迁移（不继承类别输出）/);
+  assert.match(submitSource, /从零训练（不加载来源权重）/);
+  // Version inheritance disables the scratch option instead of failing later.
+  assert.match(submitSource, /scratchOption\.disabled = true/);
+});

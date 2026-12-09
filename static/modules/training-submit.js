@@ -620,6 +620,36 @@ function renderTransferPlanSummary(state) {
     root.append(card);
   }
   if (state.handlers) bindTransferPlanDelegation(card, state.handlers);
+  // Strategy control: the strategy is a real draft field that flows into the
+  // creation request; it is not a display-only button.
+  let strategyRow = card.querySelector?.('[data-transfer-strategy-row]');
+  if (!strategyRow) {
+    strategyRow = document.createElement('div');
+    strategyRow.dataset.transferStrategyRow = 'true';
+    strategyRow.className = 'transfer-strategy-row';
+    const label = document.createElement('span');
+    label.textContent = '初始化策略';
+    const select = document.createElement('select');
+    select.dataset.transferStrategy = 'true';
+    select.innerHTML = [
+      ['auto', '智能迁移（推荐）'],
+      ['reset_class_outputs', '通用权重迁移（不继承类别输出）'],
+      ['scratch', '从零训练（不加载来源权重）'],
+    ].map(([value, text]) => `<option value="${value}">${text}</option>`).join('');
+    select.addEventListener('change', () => state.handlers?.onStrategy?.(select.value));
+    strategyRow.append(label, select);
+    card.insertBefore?.(strategyRow, card.querySelector?.('[data-transfer-plan-table]') || null);
+  }
+  const strategySelect = strategyRow.querySelector?.('[data-transfer-strategy]');
+  if (strategySelect && strategySelect.value !== String(state.strategy || 'auto')) {
+    strategySelect.value = String(state.strategy || 'auto');
+  }
+  if (state.handlers?.hasPrevious) {
+    // Version inheritance forbids scratch; the option stays visible but is not
+    // selectable, so the user sees why instead of hitting a server error.
+    const scratchOption = strategySelect?.querySelector?.('option[value="scratch"]');
+    if (scratchOption) scratchOption.disabled = true;
+  }
   const head = card.querySelector?.('[data-transfer-plan-head]');
   if (head) {
     head.textContent =
@@ -732,12 +762,26 @@ export function installTrainingSubmitRuntime({
       try { setTransferPlanMapping(targetCode, sourceClassId); }
       catch (error) { console.warn('training transfer mapping update failed', error); }
     },
+    onStrategy: value => {
+      const strategy = String(value || 'auto');
+      try {
+        trainingDraftRuntime?.update?.({config: {transfer_strategy: strategy}});
+        transferPlanState.key = '';
+        transferPlanState.strategy = strategy;
+        transferPlanState.editing = '';
+        transferPlanState.sourceFilter = '';
+      } catch (error) { console.warn('training transfer strategy update failed', error); }
+    },
+    hasPrevious: false,
     onFilter: value => {
       transferPlanState.sourceFilter = String(value || '');
       const card = document.querySelector?.('[data-transfer-plan-summary]');
       if (card) renderTransferSourceEditor(card, transferPlanState, trainingTransferSummary(transferPlanState.preview));
     },
   };
+  function transferPlanStrategy(draft) {
+    return String(draft?.config?.transfer_strategy || 'auto').trim() || 'auto';
+  }
   function transferPlanKey(draft) {
     return [
       currentDraftAlgorithmId(),
@@ -850,6 +894,7 @@ export function installTrainingSubmitRuntime({
         }
       }
       transferPlanState.sourceKey = sourceKey;
+      transferPlanState.strategy = transferPlanStrategy(draft);
       transferPlanState.preview = nextPreview;
     } catch (error) {
       if (requestId !== transferPlanState.requestId) return;
