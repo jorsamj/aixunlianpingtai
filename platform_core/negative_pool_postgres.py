@@ -202,6 +202,71 @@ class PostgresNegativePool:
             algorithms = [[str(row["algorithm_id"]), str(row["joined_at"])] for row in cursor.fetchall()]
         return {"member": member["joined_at"] if member else None, "categories": categories, "algorithms": algorithms}
 
+    @staticmethod
+    def _live_clause(alias: str = "m") -> str:
+        """Live-row predicate for one PostgreSQL material alias.
+
+        Mirrors the SQLite ``_LIVE`` owner: a material is live unless it carries a
+        dataset/batch delete claim, a deleted marker or a deleted-at stamp. Those
+        markers live in the material payload (the PostgreSQL table has no
+        dedicated liveness columns), so they are read from ``payload`` JSONB.
+        """
+        name = str(alias or "")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError("invalid SQL alias")
+        return (
+            f"{name}.payload->>'_dataset_delete_claim' IS NULL"
+            f" AND {name}.payload->>'_material_batch_delete_claim' IS NULL"
+            f" AND COALESCE(lower({name}.payload->>'deleted'), '0')"
+            " NOT IN ('1','true','t','yes')"
+            f" AND {name}.payload->>'deleted_at' IS NULL"
+        )
+
+    def restricted_identity(self, image_ids) -> dict[str, set[str]]:
+        """Every requested id restricted by ANY negative pool, regardless of scope.
+
+        ``member_ids`` are project pool members among the candidates. ``alias_ids``
+        are live candidates whose non-empty content digest equals a live pool
+        member's, so a re-uploaded alias cannot bypass the Train-only rule. An
+        empty digest never links two materials, and a member is never repeated as
+        its own alias.
+
+        Both answers are project-scoped and set-based: the pool digest set is built
+        once from the membership rows and the candidates are then probed against
+        it, so the cost never grows as candidates x materials.
+        """
+        ids = self._ids(image_ids)
+        empty: dict[str, set[str]] = {"member_ids": set(), "alias_ids": set()}
+        if not ids:
+            return empty
+        live_material = self._live_clause("m")
+        live_pool_material = self._live_clause("pm")
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT m.id FROM {SCHEMA}.material m "
+                f"JOIN {SCHEMA}.negative_pool_member n "
+                "  ON n.project_id = m.project_id AND n.material_id = m.id "
+                "WHERE m.project_id = %s AND m.id = ANY(%s) AND " + live_material,
+                (self.project_id, ids),
+            )
+            members = {str(row["id"]) for row in cursor.fetchall()}
+            cursor.execute(
+                f"SELECT m.id FROM {SCHEMA}.material m "
+                "WHERE m.project_id = %s AND m.id = ANY(%s) "
+                "AND COALESCE(m.content_sha256, '') <> '' "
+                "AND m.content_sha256 IN ("
+                f"  SELECT DISTINCT pm.content_sha256 FROM {SCHEMA}.negative_pool_member n "
+                f"  JOIN {SCHEMA}.material pm "
+                "    ON pm.project_id = n.project_id AND pm.id = n.material_id "
+                "   WHERE pm.project_id = %s "
+                "     AND COALESCE(pm.content_sha256, '') <> '' "
+                "     AND " + live_pool_material +
+                ") AND " + live_material,
+                (self.project_id, ids, self.project_id),
+            )
+            aliases = {str(row["id"]) for row in cursor.fetchall()}
+        return {"member_ids": members, "alias_ids": aliases - members}
+
     def candidate_ids(self, category_ids: Sequence[str] = (), *, algorithm_id: str = "") -> list[str]:
         categories = self._ids(category_ids)
         with closing(self._connect()) as connection, connection.cursor() as cursor:
@@ -244,6 +309,7 @@ class PostgresNegativePool:
                 "m.id = ANY(%s)",
                 f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member n "
                 "WHERE n.project_id=m.project_id AND n.material_id=m.id)",
+                self._live_clause("m"),
             ]
             params: list[Any] = [self.project_id, ids]
             if scope == "algorithm":

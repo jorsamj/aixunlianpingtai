@@ -131,7 +131,6 @@ from platform_core.material_repository import (
     MaterialRepository,
     material_annotation_lifecycle_fence,
     material_dataset_matches,
-    material_store_admission,
 )
 from platform_core.materials import initial_processing_status, mark_ready
 from platform_core.prompts import render_prompt, template_version_id, version_template
@@ -6744,7 +6743,7 @@ def _training_reusable_benchmark(
         for row in list(snapshot.get("images") or [])
         if isinstance(row, dict) and str(row.get("image_id") or "")
     }
-    materials = MaterialRepository(project_dir(project_id))
+    materials = open_material_repository(project_dir(project_id))
     material_rows = materials.get_many(test_ids)
     material_by_id = {
         str(row.get("id") or ""): row
@@ -6825,7 +6824,7 @@ def _training_compatibility_request(
         )
     train_ids = tuple(request.get("train_image_ids") or request.get("image_ids") or ())
     test_ids = tuple(benchmark["test_image_ids"])
-    rows = MaterialRepository(project_dir(project_id)).get_many((*train_ids, *test_ids))
+    rows = open_material_repository(project_dir(project_id)).get_many((*train_ids, *test_ids))
     effective_train_ids, _reserved_ids = exclude_reserved_test_components(
         rows,
         train_ids,
@@ -6992,7 +6991,7 @@ def _training_supplement_candidate_set(
             detail="训练请求缺少或使用了过期的 Candidate Set，请刷新训练配置后重试",
         )
 
-    materials = MaterialRepository(project_dir(project_id))
+    materials = open_material_repository(project_dir(project_id))
     material_rows = materials.get_many(adopted_ids)
     material_by_id = {
         str(row.get("id") or ""): row
@@ -7271,22 +7270,16 @@ _TRAINING_SPLIT = TrainingSplitDependencies(
 )
 
 
-def _creation_negative_pool_materials(project_id: str) -> MaterialRepository:
-    """The material owner the creation-time negative-pool restriction reads.
+def _creation_negative_pool_materials(project_id: str):
+    """The authoritative material owner for creation-time negative-pool limits.
 
-    The Train/Test negative-pool restriction (direct membership plus content
-    aliases) and the formal negative qualification are answered by the SQLite
-    pool owner. A project whose material store was admitted to PostgreSQL must
-    never fall back to a stale SQLite index for a Train/Test safety decision, so
-    creation fails closed with a coded, readable error instead of silently
-    answering "no restriction".
+    Resolved by the existing provider owner: SQLite stays the default, a project
+    whose material store was admitted to PostgreSQL is read through the admitted
+    owner (DSN identity and project scope checked there), and an unresolvable or
+    unavailable provider raises instead of silently reading another index.
+    ``open_negative_pool`` then dispatches to the matching negative-pool owner.
     """
-    path = project_dir(project_id)
-    if material_store_admission(path) is not None:
-        raise ValueError(
-            "TRAINING_NEGATIVE_POOL_OWNER_UNAVAILABLE: 素材库已迁移到 PostgreSQL，"
-            "负样本成员与内容别名限制尚无等价读取 Owner，已拒绝创建训练")
-    return MaterialRepository(path)
+    return open_material_repository(project_dir(project_id))
 
 
 def _training_restricted_pool_identity(project_id: str, image_ids: Any) -> dict[str, list[str]]:

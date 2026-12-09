@@ -2637,6 +2637,14 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     handler = TrainingPrepareHandler(platform.DATA_DIR)
     # Isolated test host: keep the real freeze/publish path, skip only base-model runtime loading.
     monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    # This contract is the real PostgreSQL material/GT freeze -> READY chain. The
+    # CI job has no Torch/Ultralytics training runtime, so the authoritative local
+    # environment probe is replaced here exactly like the pre-create probe; the
+    # environment gate itself has its own contract test.
+    import platform_core.training_runtime_check as runtime_owner
+    monkeypatch.setattr(
+        runtime_owner, 'verify_training_runtime', lambda *args, **kwargs: 'full-freeze-runtime-double',
+    )
     scheduler = Scheduler(
         repository, platform.shared_task_artifacts(), 'full-freeze-worker',
         {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'},

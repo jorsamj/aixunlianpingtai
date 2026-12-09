@@ -77,6 +77,20 @@ class PostgresAnnotationRepository:
         return {"boxes": boxes, "annotation_state": state, "annotation_scope": scope,
                 "boxes_payload": boxes_payload, "content_digest": digest}
 
+    def record_digest(self, record: Mapping[str, Any]) -> str:
+        """Canonical GT digest for the selection fingerprint.
+
+        Uses this provider's own canonical payload routine, which computes the
+        same digest as the SQLite owner for the same business GT (state, scope
+        and boxes). Read paths therefore expose one digest identity per provider
+        instead of assuming a stored column is always present.
+        """
+        return self._payload(
+            record.get("boxes") or [],
+            record.get("annotation_state"),
+            record.get("annotation_scope"),
+        )["content_digest"]
+
     @staticmethod
     def _decode(row: Mapping[str, Any]) -> dict[str, Any]:
         return {
