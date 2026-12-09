@@ -383,7 +383,12 @@ class PostgresNegativePool:
             if prior is not None:
                 if prior["identity"] != receipt["identity"]:
                     raise MemberOperationConflict("member operation identity mismatch")
-                if prior["result"].get("gt_conversion_status") == "completed":
+                status = prior["result"].get("gt_conversion_status")
+                if status == "completed":
+                    return prior["result"]
+                if status != "pending":
+                    # A normal (no-GT) receipt has no conversion status and is
+                    # already final; replaying it must not bump the revision.
                     return prior["result"]
                 prior_result = prior["result"]
         with closing(self._connect()) as connection, connection.cursor() as cursor:
