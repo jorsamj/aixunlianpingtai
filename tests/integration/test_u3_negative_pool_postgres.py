@@ -71,9 +71,9 @@ def test_postgres_negative_pool_categories_members_and_candidates(tmp_path):
         algorithm_add = pool.members(["n1"], algorithm_id="alg-1", report_counts=True)
         assert algorithm_add["affected"] == 1
         assert pool.candidate_ids(algorithm_id="alg-1") == ["n1"]
-        with pytest.raises(ValueError):
-            pool.members(["n1"], action="remove")
-        pool.members(["n1"], action="remove", algorithm_id="alg-1")
+        removed = pool.members(["n1"], action="remove", report_counts=True)
+        assert removed["removed"] == 1
+        assert removed["removed_algorithm_links"] == 1
         assert pool.candidate_ids(algorithm_id="alg-1") == []
 
         snapshot = pool.member_snapshot("n2")
