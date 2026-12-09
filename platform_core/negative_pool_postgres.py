@@ -598,7 +598,7 @@ class PostgresNegativePool:
         if receipt:
             try:
                 with closing(self._connect()) as connection, connection.cursor() as cursor:
-                    current = self._revision(cursor)
+                    current = self._lock_revision(cursor)
                     result["negative_pool_revision"] = str(int(current) + 1)
                     cursor.execute(
                         f"UPDATE {SCHEMA}.negative_pool_operation SET result=%s::jsonb "
