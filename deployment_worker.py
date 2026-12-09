@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -20,12 +20,11 @@ from platform_core.sophon_runtime import (find_sophon_tools, require_sophon_tool
 
 from platform_core.conversion import (
     ConversionError,
-    SOURCE_MANIFEST_SCHEMA_VERSION,
     build_manifest,
     build_source_manifest,
     file_record,
+    finalize_conversion_manifest,
     sha256_file,
-    source_manifest_digest,
     validate_target,
     conversion_input_shape,
 )
@@ -1116,12 +1115,6 @@ def main():
             onnx_validation=onnx_validation, output_records=output_records,
             source_sha_recheck=source_sha_recheck)
         manifest['source_manifest'] = source_manifest
-        manifest['manifest_digest'] = source_manifest_digest(manifest)
-        manifest['manifest_integrity'] = {
-            'status': 'digest_recorded',
-            'manifest_digest': manifest['manifest_digest'],
-            'schema_version': SOURCE_MANIFEST_SCHEMA_VERSION,
-        }
         if target == 'onnx':
             manifest['status'] = 'runtime_verified'
             manifest['runtime_verified'] = True
@@ -1155,7 +1148,7 @@ def main():
             'onnx_output_types': onnx_validation.get('output_types') or [],
             'onnx_output_dtypes': onnx_validation.get('output_dtypes') or [],
             'onnx_output_inferred_shapes': onnx_validation.get('output_inferred_shapes') or [],
-            'manifest_digest': manifest['manifest_digest'],
+            'manifest_digest': '',  # Filled by the seal below; never a second identity.
             'source_sha256_recheck': source_sha_recheck,
         }
         if target == 'sophon':
@@ -1191,13 +1184,20 @@ def main():
             evidence['compiler_numeric_status'] = 'unavailable'
             evidence['compiler_numeric_scope'] = 'unverified'
         manifest['execution_evidence'] = evidence
+        # Seal only once every immutable field exists: ``inference_contract`` is
+        # part of model identity, so it must be built before the digest. The seal
+        # self-verifies and raises instead of ever publishing an unverifiable
+        # manifest as a successful conversion.
+        completed_at = datetime.now(timezone.utc).isoformat()
+        manifest['completed_at'] = completed_at
+        finalize_conversion_manifest(manifest)
         write_json_atomic(artifacts/'manifest.json', manifest)
         output_rows=[]
         for p in artifacts.rglob('*'):
             if p.is_file() and p.suffix.lower() not in {'.py','.md'}:
                 output_rows.append({'name':p.name,'path':str(p),'rel':str(p.relative_to(job_dir)),'size_mb':round(p.stat().st_size/1024/1024,3)})
         runtime_verified = target == 'onnx'
-        update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=now(), outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'), manifest_digest=manifest['manifest_digest'], manifest_integrity=manifest['manifest_integrity'], source_sha256_recheck=source_sha_recheck)
+        update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=completed_at, conversion_finished_at=completed_at, outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'), manifest_digest=manifest['manifest_digest'], manifest_integrity=manifest['manifest_integrity'], source_sha256_recheck=source_sha_recheck)
         append_log(log_file, '转换完成。')
     except Exception as e:
         append_log(log_file, '转换失败：' + str(e))

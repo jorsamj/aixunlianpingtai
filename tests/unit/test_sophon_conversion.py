@@ -331,6 +331,22 @@ def test_sophon_worker_isolated_tool_protocol_records_manifest_and_unverified_st
     assert "--chip "+chip in log and "--input_shapes" in log
     assert "--mean" not in log and "--fuse_preprocess" not in log
     assert "--info " in log and record["name"] in log
+    # The real producer path must seal identity only after inference_contract
+    # exists; the persisted manifest has to match its own recorded digest.
+    from datetime import datetime
+    from platform_core.conversion import verify_source_manifest_digest
+    integrity = verify_source_manifest_digest(manifest)
+    assert integrity["valid"] is True, integrity["reason"]
+    assert manifest["manifest_integrity"]["status"] == "digest_recorded"
+    assert "inference_contract" in manifest and manifest["inference_contract"]["schema_version"] == 1
+    assert finished["manifest_digest"] == manifest["manifest_digest"]
+    assert finished["manifest_integrity"] == manifest["manifest_integrity"]
+    assert evidence["manifest_digest"] == manifest["manifest_digest"]
+    # A completion time is only trusted when it carries a real timezone.
+    completed = datetime.fromisoformat(manifest["completed_at"])
+    assert completed.tzinfo is not None
+    assert finished["finished_at"] == finished["conversion_finished_at"] == manifest["completed_at"]
+    assert datetime.fromisoformat(finished["finished_at"]).tzinfo is not None
 
 
 def test_sophon_worker_failure_never_publishes_stale_bmodel(tmp_path,monkeypatch):

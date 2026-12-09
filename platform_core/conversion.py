@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, MutableMapping, Sequence
 
 
 SUPPORTED_SOPHON_CHIPS = frozenset({"bm1684x", "bm1688"})
@@ -274,6 +274,35 @@ def verify_source_manifest_digest(manifest: Mapping[str, Any]) -> dict[str, Any]
         "present": True, "valid": valid, "recorded": recorded, "recomputed": recomputed,
         "reason": "" if valid else "manifest_digest 与不可变字段重算结果不一致，拒绝采信该 manifest",
     }
+
+
+def finalize_conversion_manifest(manifest: MutableMapping[str, Any]) -> dict[str, Any]:
+    """Seal one conversion manifest after every immutable field exists.
+
+    Producers call this exactly once, as the last mutation before the manifest is
+    persisted. The digest covers the whole immutable projection, so a field added
+    afterwards (for example ``inference_contract``) changes model identity by
+    design; that is why the seal re-verifies its own result instead of trusting
+    the caller's ordering. Only the existing mutable delivery fields may change
+    after this call.
+    """
+    if not isinstance(manifest, MutableMapping):
+        raise ValueError("source manifest 必须是 JSON object")
+    digest = source_manifest_digest(manifest)
+    manifest["manifest_digest"] = digest
+    manifest["manifest_integrity"] = {
+        "status": "digest_recorded",
+        "manifest_digest": digest,
+        "schema_version": SOURCE_MANIFEST_SCHEMA_VERSION,
+    }
+    evidence = manifest.get("execution_evidence")
+    if isinstance(evidence, MutableMapping):
+        # The execution projection is mutable; it may only mirror the seal.
+        evidence["manifest_digest"] = digest
+    outcome = verify_source_manifest_digest(manifest)
+    if not outcome["valid"]:
+        raise ValueError(str(outcome.get("reason") or "manifest 摘要自校验失败"))
+    return manifest
 
 
 def source_manifest_summary(manifest: Mapping[str, Any], *, max_outputs: int = 64) -> dict[str, Any]:
