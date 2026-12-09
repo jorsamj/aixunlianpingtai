@@ -1,5 +1,16 @@
 # AI 开发接续入口
 
+## 2026-12-09 · TRAIN-CREATE-P0（训练创建性能与受理体验专项）
+
+**代码**：`746237f4`（探测 + 三处实测热点整改）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署、未改 VERSION。
+- 探测：沿用既有 `performance_diagnostics`，新增 `training.create.*` 阶段计时（lock_wait/lock_hold 与各准入阶段）及选中素材数量；lock 生命周期未变。
+- 实测根因（真实 POST，20k 冻结选择 + 2k 公共池）：整改前 15 分钟未完成；堆栈 + `EXPLAIN QUERY PLAN` 定位 `negative_pool.restricted_identity()` 内容别名 `EXISTS` 对每个候选全表扫描 materials。
+- 整改：别名改为一次集合化摘要 + 候选探测（>15000ms 中止 → 75ms）；`scoped_member_ids` 从成员表驱动并在无算法关联行时早退；批量确认指纹改为整批一次素材读取（摘要字节不变，1535ms → 1105ms）；`check_ultralytics_train_runtime` 按解释器身份（路径+大小+mtime）有界复用成功结果、并发合并、失败不缓存。
+- 受理耗时（真实 POST，含 TASK/Job/TRAINING_PREPARE 全部落库）：300 张 543ms；20k 3.64–3.77s；30k 4.90–5.21s；首进程首次本机运行时核验 +4.7s（冷缓存 20.3s）仅一次。
+- **验证（LOCALLY_VERIFIED）**：`test_training_request` 89 passed / 5 skipped；负样本各套 88 passed（2 例为跨模块顺序依赖的既存失败，已在干净 HEAD worktree 复现）；split/diagnostics/payload 49 passed；真实 Chrome `training-submit-lifecycle.spec.mjs` 35 passed；前端 `training-submit.test.mjs` 68 passed。
+- **未验证**：生产 A800 现场性能 `FIELD_PENDING`；生产回归仅交准确 SHA 的 GitHub CI（`CI_PENDING`）；TC-04 结构性受理改造 `NOT_REQUIRED`（现有父任务 `training.input.ready` + `trainprep_*` 已满足目标）。
+- **后续**：CI 失败只修本轮真实回归；生产只读诊断命令待 GPT 审核后再定；不重开转换/Manifest、MM-TRANSFER、MM-EVAL。
+
 
 ## 2026-12-09 · CONV-DELIVERY-P0-FINAL 收口
 
