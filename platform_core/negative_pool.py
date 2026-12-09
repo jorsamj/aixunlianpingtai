@@ -62,6 +62,26 @@ _DDL = (
     "INSERT OR IGNORE INTO negative_pool_meta VALUES (1,0)",
 )
 _LIVE = "json_extract(m.payload_json,'$._dataset_delete_claim') IS NULL AND json_extract(m.payload_json,'$._material_batch_delete_claim') IS NULL AND COALESCE(json_extract(m.payload_json,'$.deleted'),0)=0 AND json_extract(m.payload_json,'$.deleted_at') IS NULL"
+
+# Direct pool members among the requested ids.
+_RESTRICTED_MEMBER_SQL = (
+    'SELECT m.id FROM materials m WHERE ' + _LIVE
+    + ' AND m.id IN (SELECT value FROM json_each(?))'
+    + ' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
+)
+# Content aliases of a live pool member: the live pool digests are built once
+# from the membership rows, then the candidates are probed against that set.
+# The earlier correlated EXISTS scanned the whole materials table per candidate.
+_RESTRICTED_ALIAS_SQL = (
+    'SELECT m.id FROM materials m'
+    ' WHERE m.id IN (SELECT value FROM json_each(?))'
+    " AND m.content_sha256<>''"
+    ' AND m.content_sha256 IN ('
+    'SELECT DISTINCT pm.content_sha256 FROM negative_pool_members n'
+    ' CROSS JOIN materials pm WHERE pm.id=n.material_id'
+    " AND pm.content_sha256<>'' AND " + _LIVE.replace('m.', 'pm.') + ')'
+    ' AND ' + _LIVE
+)
 _REVIEW = "CASE WHEN COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0 THEN 'stale' ELSE COALESCE(json_extract(m.payload_json,'$.annotation_state'),json_extract(m.payload_json,'$.annotation_status'),CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
 
 
@@ -286,6 +306,12 @@ class NegativePool:
         algorithm's own pool). ``alias_ids`` are materials whose content digest
         equals a live pool member's, so a re-uploaded alias cannot bypass the
         Train-only rule. An empty digest never links two materials.
+
+        The alias answer is a *set* comparison: the live pool digests are built
+        once from the membership rows and the candidates are then probed against
+        that set. Correlating the pool scan per candidate (the previous shape)
+        made the cost grow with candidates × materials, which is the real
+        training-create hot spot for a 20k+ frozen selection.
         """
         ids = self._ids(image_ids)
         empty = {'member_ids': set(), 'alias_ids': set()}
@@ -295,18 +321,8 @@ class NegativePool:
             if not self._exists(db):
                 return empty
             payload = json.dumps(ids)
-            members = {str(row[0]) for row in db.execute(
-                'SELECT m.id FROM materials m WHERE ' + _LIVE
-                + ' AND m.id IN (SELECT value FROM json_each(?))'
-                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)',
-                [payload])}
-            aliases = {str(row[0]) for row in db.execute(
-                'SELECT m.id FROM materials m WHERE ' + _LIVE
-                + ' AND m.id IN (SELECT value FROM json_each(?))'
-                + " AND m.content_sha256<>''"
-                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
-                + ' WHERE pm.content_sha256=m.content_sha256 AND ' + _LIVE.replace('m.', 'pm.') + ')',
-                [payload])}
+            members = {str(row[0]) for row in db.execute(_RESTRICTED_MEMBER_SQL, [payload])}
+            aliases = {str(row[0]) for row in db.execute(_RESTRICTED_ALIAS_SQL, [payload])}
             return {'member_ids': members, 'alias_ids': aliases - members}
 
     def restricted_content_sql(self, alias='m'):
@@ -348,15 +364,22 @@ class NegativePool:
         with closing(self.materials._connect()) as db:
             if not self._exists(db):
                 return set()
-            clause=' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
+            # Drive from the (small) membership table so the live-row predicate
+            # is evaluated for real members only, not for every candidate id.
+            clause=''
             values=[]
             if scope=='algorithm':
-                has_algorithms=db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
-                if not has_algorithms:
+                # An association row is required for an algorithm-tier answer, so a
+                # table that never held one is an empty pool, not an error. This is
+                # the same fail-closed answer without a full candidate re-scan.
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='negative_pool_algorithm_members'").fetchone():
+                    return set()
+                if not db.execute("SELECT 1 FROM negative_pool_algorithm_members LIMIT 1").fetchone():
                     return set()
                 clause += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
                 values.append(str(algorithm_id or '').strip())
-            rows=db.execute('SELECT m.id FROM materials m WHERE '+_LIVE+' AND m.id IN (SELECT value FROM json_each(?))'+clause,
+            rows=db.execute('SELECT m.id FROM negative_pool_members n JOIN materials m ON m.id=n.material_id'
+                + ' WHERE m.id IN (SELECT value FROM json_each(?))'+clause+' AND '+_LIVE,
                 [json.dumps(ids), *values]).fetchall()
             return {str(row[0]) for row in rows}
 

@@ -446,7 +446,7 @@ def _auth_test_bypass_enabled() -> bool:
     return ALLOW_MULTIPLE_PROJECTS_FOR_TESTS and isolated_test_access_enabled(DATA_DIR)
 
 
-from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure
+from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe
 app.add_middleware(PerformanceDiagnosticsMiddleware)
 
 
@@ -7403,11 +7403,16 @@ def _enqueue_explicit_training(
     task_id = requested or _new_training_task_id()
     locks_dir = DATA_DIR / "task_runtime" / "training_create_locks"
     locks_dir.mkdir(parents=True, exist_ok=True)
+    # Diagnostics only: lock_wait is the queueing time and lock_hold is the real
+    # work done while the task-id lock is held. Neither span changes the lock.
     try:
+        began = time.perf_counter()
         with FileLock(str(locks_dir / f"{task_id}.lock"), timeout=30):
-            return _enqueue_explicit_training_locked(
-                project_id, payload, task_id, review_actor_id=review_actor_id,
-            )
+            performance_observe("training.create.lock_wait", (time.perf_counter() - began) * 1000)
+            with performance_measure("training.create.lock_hold"):
+                return _enqueue_explicit_training_locked(
+                    project_id, payload, task_id, review_actor_id=review_actor_id,
+                )
     except Timeout as error:
         raise PlatformError(
             code="TRAINING_CREATE_IN_PROGRESS", status_code=409,
@@ -7431,8 +7436,9 @@ def _enqueue_explicit_training_locked(
     reference_request_identity = ""
     if payload.train_selection_ref or payload.validation_selection_ref or payload.test_selection_ref:
         # Durable request identity is bound before live-ref revision checks.
-        reference_request_identity=hashlib.sha256(json.dumps(payload.model_dump(mode='json',exclude_none=True),
-            ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        with performance_measure("training.create.request_identity"):
+            reference_request_identity=hashlib.sha256(json.dumps(payload.model_dump(mode='json',exclude_none=True),
+                ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
         if payload.task_id:
             existing=shared_task_repository().get(task_id)
             if existing is not None:
@@ -7442,20 +7448,22 @@ def _enqueue_explicit_training_locked(
                     raise HTTPException(409,'训练任务 ID 已绑定其他请求，不能静默复用')
                 existing=_reconcile_training_create_replay(project_id,existing,stored)
                 return JSONResponse(status_code=202,content={'ok':True,'task':_public_task(existing),'idempotent':True})
-    asset_algorithm, reference_version_id = resolve_algorithm_asset(
-        project_id=project_id, payload=payload, dependencies=_TRAINING_IDENTITY,
-    )
+    with performance_measure("training.create.algorithm_identity"):
+        asset_algorithm, reference_version_id = resolve_algorithm_asset(
+            project_id=project_id, payload=payload, dependencies=_TRAINING_IDENTITY,
+        )
     if payload.advanced_label_config:
         # Cheap context-aware gate: no material scan (positive evidence is
         # deferred), but mother/previous class-order compatibility is checked
         # before any task is persisted.
         from platform_core.training_label_tasks import resolve_training_label_contract
         try:
-            resolve_training_label_contract(
-                DATA_DIR, project_dir(project_id),
-                payload.model_dump(mode="json", exclude_none=True),
-                asset_algorithm, require_positive_evidence=False,
-            )
+            with performance_measure("training.create.label_contract"):
+                resolve_training_label_contract(
+                    DATA_DIR, project_dir(project_id),
+                    payload.model_dump(mode="json", exclude_none=True),
+                    asset_algorithm, require_positive_evidence=False,
+                )
         except ValueError as error:
             raise HTTPException(status_code=409, detail={
                 "code": "TRAINING_LABEL_CONFIG_INVALID",
@@ -7463,10 +7471,11 @@ def _enqueue_explicit_training_locked(
                 "solution": "请按兼容性提示调整高级标签配置后再创建训练。",
             }) from error
     try:
-        requested_split = resolve_training_split(
-            payload=payload, project_id=project_id,
-            dependencies=_TRAINING_SPLIT,
-        )
+        with performance_measure("training.create.split_resolution"):
+            requested_split = resolve_training_split(
+                payload=payload, project_id=project_id,
+                dependencies=_TRAINING_SPLIT,
+            )
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     confirmed_iteration_action = confirmed_training_iteration_action(
@@ -7519,10 +7528,11 @@ def _enqueue_explicit_training_locked(
     # On first creation, freeze the local path before persisting any task.
     mother_reference = str(payload.model or "")
     mother_asset = None
-    frozen_mother_model = freeze_training_mother_model(
-        project_id=project_id, payload=payload, asset_algorithm=asset_algorithm,
-        dependencies=_TRAINING_IDENTITY,
-    )
+    with performance_measure("training.create.mother_model_freeze"):
+        frozen_mother_model = freeze_training_mother_model(
+            project_id=project_id, payload=payload, asset_algorithm=asset_algorithm,
+            dependencies=_TRAINING_IDENTITY,
+        )
     if frozen_mother_model:
         if mother_reference.startswith("asset:"):
             mother_asset = _get_mother_model_asset(DATA_DIR, mother_reference[6:])
@@ -7533,7 +7543,8 @@ def _enqueue_explicit_training_locked(
             from platform_core.training_devices import training_python
 
             try:
-                check_ultralytics_train_runtime(training_python(DATA_DIR))
+                with performance_measure("training.create.runtime_check"):
+                    check_ultralytics_train_runtime(training_python(DATA_DIR))
             except (HTTPException, OSError, ValueError) as error:
                 raise HTTPException(409, detail={"code": "TRAINING_LOCAL_RUNTIME_UNAVAILABLE",
                                                 "message": "本机训练环境未通过 Ultralytics/Torch 核验，请到训练环境重新检测"}) from error
@@ -7597,6 +7608,8 @@ def _enqueue_explicit_training_locked(
         require_current=True,
     ), material_annotation_lifecycle_fence(project_dir(project_id)):
         try:
+            performance_count("training.create.selected_materials",
+                              len(set(requested_split.train_image_ids)) + len(set(requested_split.test_image_ids)))
             confirmation_block, compatibility = prepare_training_create_admission(
                 project_id=project_id,
                 task_id=task_id,
@@ -7619,46 +7632,50 @@ def _enqueue_explicit_training_locked(
             if algorithm_id and version_ids:
                 from platform_core.algorithm_repository import open_retirement_mutation_store
 
-                retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
-                owner = f"training-create:{task_id}"
-                if any(row["owner"] == owner for row in retirement.reservation_list(
-                    **scope, algorithm_id=algorithm_id, unresolved_only=True,
-                )):
-                    raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理结果尚待核对", task_id,
-                                        "请按原任务 ID 查询结果。", 409)
-                for version_id in version_ids:
-                    reservation = retirement.reserve(
-                        **scope, algorithm_id=algorithm_id, version_id=version_id, writer="training",
-                        kind="training_admission", owner=owner, steps=["task"], ttl_seconds=300,
-                    )
-                    bound = {**reservation, "version_id": version_id}
-                    retirement.record_delivery_effect(
-                        **scope, reservation=bound, effect_id="create-task", kind="task_admission",
-                        natural_key=task_id, request_digest=request_identity,
-                    )
-                    version_reservations.append(bound)
+                with performance_measure("training.create.version_reservation"):
+                    retirement, scope = open_retirement_mutation_store(algorithms_file(project_id))
+                    owner = f"training-create:{task_id}"
+                    if any(row["owner"] == owner for row in retirement.reservation_list(
+                        **scope, algorithm_id=algorithm_id, unresolved_only=True,
+                    )):
+                        raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理结果尚待核对", task_id,
+                                            "请按原任务 ID 查询结果。", 409)
+                    for version_id in version_ids:
+                        reservation = retirement.reserve(
+                            **scope, algorithm_id=algorithm_id, version_id=version_id, writer="training",
+                            kind="training_admission", owner=owner, steps=["task"], ttl_seconds=300,
+                        )
+                        bound = {**reservation, "version_id": version_id}
+                        retirement.record_delivery_effect(
+                            **scope, reservation=bound, effect_id="create-task", kind="task_admission",
+                            natural_key=task_id, request_digest=request_identity,
+                        )
+                        version_reservations.append(bound)
             from platform_core.training_selection_reference import mark_selection_submitted
-            for reference in (payload.train_selection_ref,payload.validation_selection_ref,payload.test_selection_ref):
-                if reference:mark_selection_submitted(DATA_DIR,reference,task_id)
+            with performance_measure("training.create.selection_claim"):
+                for reference in (payload.train_selection_ref,payload.validation_selection_ref,payload.test_selection_ref):
+                    if reference:mark_selection_submitted(DATA_DIR,reference,task_id)
             from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
-            initial_payload = shared_task_artifacts().prepare_payload_publication(PayloadPublicationIdentity(
-                task_id=task_id,project_id=project_id,kind='TRAINING',phase='create',expected_ref='',
-                expected_parent_attempt=0,intent={'request_id':task_id}),request_payload)
-            record = shared_task_repository().create(
-                replace(
-                    TaskRecord.new(
-                        task_id,
-                        project_id,
-                        TaskKind.TRAINING,
-                        initial_payload.version.payload_ref,
-                        resource_key,
-                        priority=int(payload.queue_priority),
-                        required_capabilities=("training.input.ready",),
-                    ),
-                    stage="training_input_pending",
-                    current_item="正在后台准备训练输入",
+            with performance_measure("training.create.payload_publication"):
+                initial_payload = shared_task_artifacts().prepare_payload_publication(PayloadPublicationIdentity(
+                    task_id=task_id,project_id=project_id,kind='TRAINING',phase='create',expected_ref='',
+                    expected_parent_attempt=0,intent={'request_id':task_id}),request_payload)
+            with performance_measure("training.create.task_persistence"):
+                record = shared_task_repository().create(
+                    replace(
+                        TaskRecord.new(
+                            task_id,
+                            project_id,
+                            TaskKind.TRAINING,
+                            initial_payload.version.payload_ref,
+                            resource_key,
+                            priority=int(payload.queue_priority),
+                            required_capabilities=("training.input.ready",),
+                        ),
+                        stage="training_input_pending",
+                        current_item="正在后台准备训练输入",
+                    )
                 )
-            )
         except BaseException:
             if shared_task_repository().get(task_id) is None:
                 from platform_core.training_selection_reference import release_unpersisted_selection_claim
@@ -7668,10 +7685,12 @@ def _enqueue_explicit_training_locked(
     try:
         # A queued training parent remains unclaimable until its prepare child
         # completes; publish the original job projection before that child.
-        _ensure_training_create_job(project_id, task_id, record, request_payload)
-        preparation_record = _ensure_training_prepare_child(
-            project_id, task_id, prepare_task_id, int(payload.queue_priority),
-        )
+        with performance_measure("training.create.job_projection"):
+            _ensure_training_create_job(project_id, task_id, record, request_payload)
+        with performance_measure("training.create.prepare_child"):
+            preparation_record = _ensure_training_prepare_child(
+                project_id, task_id, prepare_task_id, int(payload.queue_priority),
+            )
     except Exception as error:
         shared_task_repository().fail_queued_precondition(
             task_id,
@@ -7681,12 +7700,13 @@ def _enqueue_explicit_training_locked(
         )
         raise
     if version_reservations:
-        parent = shared_task_repository().get(task_id)
-        stored = shared_task_artifacts().read_json(task_id, initial_payload.version.payload_ref, default={})
-        if parent is None or stored != request_payload:
-            raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理回执尚待核对", task_id,
-                                "请按原任务 ID 查询结果。", 409)
-        _complete_training_version_admission(project_id, parent, stored)
+        with performance_measure("training.create.admission_commit"):
+            parent = shared_task_repository().get(task_id)
+            stored = shared_task_artifacts().read_json(task_id, initial_payload.version.payload_ref, default={})
+            if parent is None or stored != request_payload:
+                raise PlatformError("TRAINING_CREATE_IN_PROGRESS", "训练受理回执尚待核对", task_id,
+                                    "请按原任务 ID 查询结果。", 409)
+            _complete_training_version_admission(project_id, parent, stored)
     return JSONResponse(
         status_code=202,
         content={
@@ -7699,8 +7719,35 @@ def _enqueue_explicit_training_locked(
     )
 
 
-def check_ultralytics_train_runtime(python_path: str):
-    """Quick import test before creating a job. It catches broken external environments immediately."""
+_TRAINING_RUNTIME_VERIFY_TTL_SECONDS = 600.0
+_TRAINING_RUNTIME_VERIFY_CACHE: Dict[str, Tuple[float, str]] = {}
+_TRAINING_RUNTIME_VERIFY_LOCKS: Dict[str, Any] = {}
+_TRAINING_RUNTIME_VERIFY_GUARD = threading.Lock()
+
+
+def _training_runtime_identity(python_path: str) -> str:
+    """Interpreter identity for the verification cache.
+
+    The path plus the interpreter file's size and mtime: replacing or upgrading
+    the interpreter invalidates the previous answer instead of hiding a broken
+    environment. An unreadable interpreter yields no identity, so the caller
+    always runs the real probe and reports the real failure.
+    """
+    try:
+        info = Path(str(python_path)).stat()
+    except OSError:
+        return ""
+    return f"{os.path.realpath(str(python_path))}|{info.st_size}|{info.st_mtime_ns}"
+
+
+def _training_runtime_lock(identity: str):
+    with _TRAINING_RUNTIME_VERIFY_GUARD:
+        return _TRAINING_RUNTIME_VERIFY_LOCKS.setdefault(identity, threading.Lock())
+
+
+def _probe_ultralytics_train_runtime(python_path: str):
+    """The authoritative import probe; never cached on failure."""
+    performance_count("training.create.runtime_subprocess")
     try:
         cp = subprocess.run(
             [python_path, "-c", "import torch, torchvision, ultralytics; from ultralytics import YOLO; print(torch.__version__, torchvision.__version__, ultralytics.__version__)"],
@@ -7713,6 +7760,31 @@ def check_ultralytics_train_runtime(python_path: str):
         detail = (cp.stderr or cp.stdout or "未知错误").strip().splitlines()
         raise HTTPException(status_code=400, detail="训练环境不可用：" + " | ".join(detail[-5:]))
     return (cp.stdout or "").strip()
+
+
+def check_ultralytics_train_runtime(python_path: str):
+    """Quick import test before creating a job. It catches broken external environments immediately.
+
+    A full cold Torch/Ultralytics import costs seconds to tens of seconds, so a
+    successful verification of this exact interpreter is reused for a bounded
+    window and concurrent creations share a single probe. Failures are never
+    cached, and any interpreter change invalidates the cached answer.
+    """
+    identity = _training_runtime_identity(python_path)
+    if not identity:
+        return _probe_ultralytics_train_runtime(python_path)
+    cached = _TRAINING_RUNTIME_VERIFY_CACHE.get(identity)
+    if cached is not None and (time.monotonic() - cached[0]) < _TRAINING_RUNTIME_VERIFY_TTL_SECONDS:
+        performance_count("training.create.runtime_check_reused")
+        return cached[1]
+    with _training_runtime_lock(identity):
+        cached = _TRAINING_RUNTIME_VERIFY_CACHE.get(identity)
+        if cached is not None and (time.monotonic() - cached[0]) < _TRAINING_RUNTIME_VERIFY_TTL_SECONDS:
+            performance_count("training.create.runtime_check_reused")
+            return cached[1]
+        value = _probe_ultralytics_train_runtime(python_path)
+        _TRAINING_RUNTIME_VERIFY_CACHE[identity] = (time.monotonic(), value)
+        return value
 
 
 def _safe_paddle_lr(payload_lr: float, image_count: int = 0, is_cpu: bool = True) -> float:

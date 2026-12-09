@@ -43,10 +43,14 @@ def training_background_selection_fingerprint(project: Path, image_ids: Sequence
     selected = sorted({str(value).strip() for value in image_ids if str(value).strip()})
     materials = open_material_repository(project)
     annotations = open_annotation_repository(project)
+    # One canonical read for the whole selection: the material owner has no batch
+    # cap, so re-opening a connection per 500 rows only repeats work. The GT owner
+    # keeps its 500-row batch contract. The digest below is unchanged: it still
+    # walks the same ids in the same order with the same identity tuple.
+    by_id = {str(row.get("id") or ""): row for row in materials.get_many(selected)}
     fingerprint = hashlib.sha256(b"training-background-selection-v2\n")
     for offset in range(0, len(selected), 500):
         chunk = selected[offset:offset + 500]
-        by_id = {str(row.get("id") or ""): row for row in materials.get_many(chunk)}
         gt_by_id = annotations.get_many(chunk)
         for image_id in chunk:
             row = by_id.get(image_id) or {}
