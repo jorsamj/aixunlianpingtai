@@ -19,6 +19,7 @@ const state = {
   categories: '',
   imgsz: 640,
   busy: false,
+  metricsHtml: '',
   error: '',
   timer: null,
   requestId: 0,
@@ -144,13 +145,15 @@ function runSummaryHtml() {
     <span>检测框 ${Number(summary.detection_count || 0)}</span>
     <span>耗时 ${summary.total_ms == null ? '未上报' : Math.round(summary.total_ms) + ' ms'}</span>
     <span>已复核 ${Number(review.reviewed || 0)} · 未复核 ${Number(review.unreviewed || 0)}</span>
-    ${summary.metrics ? '' : '<em>未建立独立 GT，不提供准确率或多模型冠军结论</em>'}
+    <button class="btn mini" data-mmeval-metrics>计算正式指标</button>
+    <span data-mmeval-metrics-slot class="mmeval-metrics-slot">${state.metricsHtml || ''}</span>
     <button class="btn mini" data-mmeval-export>导出检测明细</button>
   </div>
   <div class="mmeval-run-categories">
     ${(run.category_mapping?.unsupported_categories || []).length
       ? `<span class="warn">该模型不支持评测类别：${esc((run.category_mapping.unsupported_categories || []).join('、'))}</span>`
       : ''}
+    ${summary.metrics ? '' : '<span class="mmeval-hint">尚未计算正式指标；需要先为该批次建立独立 GT（已标注或确认空目标）。</span>'}
   </div>`;
 }
 
@@ -316,6 +319,37 @@ function schedulePoll() {
   }, 4000);
 }
 
+async function loadMetrics() {
+  if (!state.batch) return;
+  try {
+    const body = await api(API(projectId(),
+      `/${encodeURIComponent(state.batch.batch_id)}/runs/${encodeURIComponent(state.runId)}/metrics`));
+    const report = body.metrics || {};
+    const rows = Object.entries(report.per_category || {}).map(([name, row]) => `
+      <tr><td>${esc(name)}</td><td>${Number(row.gt_count || 0)}</td>
+        <td>${Number(row.tp || 0)}</td><td>${Number(row.fp || 0)}</td>
+        <td>${Number(row.fn || 0)}</td>
+        <td>${row.precision == null ? '未计算' : (row.precision * 100).toFixed(1) + '%'}</td>
+        <td>${row.recall == null ? '未计算' : (row.recall * 100).toFixed(1) + '%'}</td>
+        <td>${row.ap50 == null ? '未计算' : row.ap50.toFixed(3)}</td></tr>`).join('');
+    const coverage = report.coverage || {};
+    state.metricsHtml = `<div class="mmeval-metrics">
+      <p class="mmeval-hint">mAP50 ${report.map50 == null ? '未计算' : report.map50.toFixed(3)} ·
+        mAP50-95 ${report.map50_95 == null ? '未计算' : report.map50_95.toFixed(3)} ·
+        参与样本 ${Number(coverage.evaluated_samples || 0)} ·
+        未标注排除 ${Number(coverage.excluded_unannotated || 0)} ·
+        推理失败 ${Number(coverage.failed_samples || 0)}</p>
+      <table class="mmeval-table"><thead><tr><th>类别</th><th>GT</th><th>TP</th><th>FP</th>
+        <th>FN</th><th>Precision</th><th>Recall</th><th>AP50</th></tr></thead>
+        <tbody>${rows}</tbody></table>
+      <p class="mmeval-hint">指标使用低置信度(0.001)全集与 0.50–0.95 IoU 协议；没有 GT 的类别显示未计算。</p>
+    </div>`;
+  } catch (error) {
+    state.metricsHtml = `<p class="mmeval-error">${esc(String(error?.message || error))}</p>`;
+  }
+  render();
+}
+
 async function createEvaluation() {
   const files = state.files;
   state.error = '';
@@ -458,6 +492,7 @@ async function onClick(event) {
   }
   const review = target.closest('[data-mmeval-review]');
   if (review) { await saveReview(review.dataset.mmevalReview); return; }
+  if (target.closest('[data-mmeval-metrics]')) { await loadMetrics(); return; }
   if (target.closest('[data-mmeval-export]')) {
     if (!state.batch) return;
     window.open(API(projectId(),

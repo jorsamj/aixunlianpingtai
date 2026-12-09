@@ -47,3 +47,7 @@
 .mmeval-review{display:flex;gap:6px;flex-wrap:wrap}
 .mmeval-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;font-size:12px;color:#64748b}
 @media(max-width:1000px){.mmeval-new{grid-template-columns:1fr}.mmeval-workbench{grid-template-columns:1fr}}
+
+.mmeval-metrics-slot{display:contents}
+.mmeval-metrics{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid #e6ecf4;border-radius:10px;background:#fff;width:100%}
+.mmeval-metrics table{font-size:12px}

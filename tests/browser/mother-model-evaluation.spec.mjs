@@ -102,6 +102,26 @@ async function prepare(page, request) {
         body: JSON.stringify({ok: true, ...MODELS})});
       return;
     }
+    if (/\/runs\/[^/]+\/metrics/.test(url)) {
+      await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true, run_id: 'mmret_browser',
+        metrics: {
+          policy_version: 'mother_eval_metrics_v1', categories: ['person', 'fire'],
+          per_category: {
+            person: {gt_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0,
+              precision: 1, recall: 1, f1: 1, ap50: 1, ap50_95: 1, uncomputable: ''},
+            fire: {gt_count: 0, prediction_count: 0, tp: 0, fp: 0, fn: 0,
+              precision: null, recall: null, f1: null, ap50: null, ap50_95: null,
+              uncomputable: 'NO_GROUND_TRUTH'},
+          },
+          totals: {ground_truth_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0},
+          map50: 1, map50_95: 1,
+          coverage: {evaluated_samples: 1, failed_samples: 0, excluded_unannotated: 0},
+          protocol: {ap_confidence: 0.001},
+        },
+      })});
+      return;
+    }
     if (/\/runs\/[^/]+\/samples/.test(url)) {
       await route.fulfill({status: 200, contentType: 'application/json',
         body: JSON.stringify(SAMPLE_ROWS)});
@@ -145,11 +165,16 @@ test('mother model evaluation workspace runs the real UI flow', async ({page, re
 
   await expect(panel.locator('.mmeval-run-summary')).toContainText('浏览器母模型 yolo11n');
   await expect(panel.locator('.mmeval-run-summary')).toContainText('640px');
-  await expect(panel.locator('.mmeval-run-summary')).toContainText('未建立独立 GT');
+  await expect(panel.locator('.mmeval-run-categories')).toContainText('尚未计算正式指标');
   await expect(panel.locator('.mmeval-run-categories')).toContainText('fire');
   await expect(panel.locator('.mmeval-boxes')).toContainText('person');
   await expect(panel.locator('[data-mmeval-canvas]')).toBeVisible();
   await expect(panel.locator('[data-mmeval-export]')).toBeVisible();
+
+  await panel.locator('[data-mmeval-metrics]').click();
+  await expect(panel.locator('.mmeval-metrics')).toContainText('mAP50');
+  await expect(panel.locator('.mmeval-metrics')).toContainText('低置信度(0.001)全集');
+  await expect(panel.locator('.mmeval-metrics')).toContainText('未计算');
 
   await panel.locator('[data-mmeval-review="correct"]').click();
   await expect(panel.locator('[data-mmeval-review="correct"]')).toHaveClass(/primary/);

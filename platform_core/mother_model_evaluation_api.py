@@ -240,10 +240,9 @@ def create_mother_model_evaluation_router(
         runs = normalize_runs(data.get("runs") or (), eligible_models=catalogue,
                               categories=categories)
         mode = str(data.get("mode") or MODE_REVIEW)
-        if mode == MODE_METRICS:
+        if mode not in (MODE_REVIEW, MODE_METRICS):
             raise MotherModelEvaluationError(
-                "MOTHER_EVAL_METRICS_NOT_AVAILABLE",
-                "独立 GT 指标评测将在后续批次开放；当前可以先完成检测与人工复核", 409)
+                "MOTHER_EVAL_MODE_INVALID", "评测方式无效")
         batch_id = new_identifier("mmeval")
         batch_name = str(data.get("name") or "").strip() or "母模型评测"
         operator = _operator(request)
@@ -426,6 +425,99 @@ def create_mother_model_evaluation_router(
                           "sha256": run.get("model_sha256")},
                 "params": dict(run.get("params") or {}),
                 "items": rows}
+
+    # -- isolated ground truth and verified metrics ------------------------
+    @router.post(f"{prefix}/{{batch_id}}/ground-truth")
+    def save_ground_truth(project_id: str, batch_id: str, payload: Mapping[str, Any],
+                          request: Request):
+        batch = batch_or_404(project_id, batch_id)
+        data = dict(payload or {})
+        try:
+            updated = store(project_id).put_ground_truth(
+                batch_id,
+                sample_id=str(data.get("sample_id") or ""),
+                state=str(data.get("state") or "unannotated"),
+                boxes=data.get("boxes") or (),
+                expected_revision=int(batch.get("revision") or 0),
+                operator=_operator(request),
+            )
+        except MotherModelEvaluationError as error:
+            raise _error(error) from error
+        return {"ok": True, "ground_truth": updated["ground_truth"],
+                "gt_annotated_count": updated["batch"].get("gt_annotated_count", 0)}
+
+    @router.get(f"{prefix}/{{batch_id}}/runs/{{run_id}}/metrics")
+    def run_metrics(project_id: str, batch_id: str, run_id: str,
+                    confidence: float = Query(default=0.25, gt=0.0, lt=1.0)):
+        from .mother_model_evaluation_metrics import evaluate_categories
+
+        batch = batch_or_404(project_id, batch_id)
+        run = next((row for row in batch.get("runs") or ()
+                    if str(row.get("run_id")) == str(run_id)), None)
+        if run is None:
+            raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
+        truth = store(project_id).ground_truth_for(batch_id)
+        annotated = {key: row for key, row in truth.items()
+                     if str(row.get("state")) != "unannotated"}
+        if not annotated:
+            raise _refuse(
+                "MOTHER_EVAL_GT_REQUIRED",
+                "还没有可用的独立 GT（已标注或已确认空目标），无法计算正式指标", 409)
+        mapping = {int(item["source_class_id"]): str(item["category"])
+                   for item in (run.get("category_mapping") or {}).get("mapping") or ()
+                   if item.get("source_class_id") is not None}
+        artifacts = shared_task_artifacts()
+        rows: list[dict[str, Any]] = []
+        page = 0
+        while page < 20:
+            reference = DETECTIONS_REF if page == 0 else f"detections-{page + 1}.json"
+            payload = artifacts.read_json(str(run["task_id"]), reference, default=None)
+            if not isinstance(payload, dict):
+                break
+            rows.extend(payload.get("items") or ())
+            if len(payload.get("items") or ()) < PAGE_SIZE:
+                break
+            page += 1
+        samples: list[dict[str, Any]] = []
+        failed = 0
+        for row in rows:
+            sample_id = str(row.get("sample_id") or "")
+            if str(row.get("status")) != "succeeded":
+                failed += 1
+                continue
+            if sample_id not in annotated:
+                continue
+            gt = annotated[sample_id]
+            categories = complete_range = bool(
+                (batch.get("mode") == "metrics") or True)
+            samples.append({
+                "sample_id": sample_id,
+                "ground_truth": [
+                    {"category": str(item["category"]), "xyxy": item["xyxy"]}
+                    for item in gt.get("boxes") or ()],
+                "predictions": [
+                    {"category": mapping.get(int(box.get("class_id", -1)), ""),
+                     "confidence": float(box.get("confidence") or 0.0),
+                     "xyxy": box.get("xyxy") or ()}
+                    for box in (row.get("detections") or ())
+                    if int(box.get("class_id", -1)) in mapping],
+            })
+        if not samples:
+            raise _refuse(
+                "MOTHER_EVAL_GT_REQUIRED",
+                "本次运行没有同时具备 GT 与成功推理的样本，无法计算指标", 409)
+        report = evaluate_categories(
+            samples, categories=[str(code) for code in (batch.get("categories") or ())],
+            confidence=confidence)
+        report["coverage"] = {
+            "evaluated_samples": len(samples),
+            "failed_samples": failed,
+            "excluded_unannotated": len(batch.get("samples") or ()) - len(annotated),
+            "category_scope": "full_evaluation_categories",
+            "unmapped_model_classes": "excluded_from_detection_scope",
+            "complete_range": complete_range,
+        }
+        return {"ok": True, "run_id": run_id, "metrics": report}
 
     # -- cancellation -----------------------------------------------------
     @router.post(f"{prefix}/{{batch_id}}/cancel")

@@ -221,6 +221,65 @@ class MotherModelEvaluationStore:
         return {key: value for key, value in reviews.items()
                 if str(value.get("run_id")) == str(run_id)}
 
+    # -- isolated ground truth -------------------------------------------
+    def put_ground_truth(self, batch_id: str, *, sample_id: str, state: str,
+                         boxes=(), expected_revision: int | None = None,
+                         operator: str = "") -> dict[str, Any]:
+        """Save isolated GT for one sample; never derived from a prediction."""
+        if state not in GT_STATES:
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_GT_STATE_INVALID", "评测 GT 状态无效")
+        clean: list[dict[str, Any]] = []
+        for row in boxes or ():
+            if not isinstance(row, Mapping):
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_INVALID", "评测 GT 框无效")
+            box = [float(value) for value in (row.get("xyxy") or ())]
+            category = str(row.get("category") or "").strip()
+            if len(box) != 4 or not category:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_INVALID", "评测 GT 框缺少类别或坐标")
+            if box[2] <= box[0] or box[3] <= box[1]:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_INVALID", "评测 GT 框面积为 0")
+            clean.append({"category": category, "xyxy": box})
+        if state == "annotated" and not clean:
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_GT_INVALID", "标注状态必须至少包含一个目标框")
+        if state == "confirmed_empty" and clean:
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_GT_INVALID", "确认空目标不能同时包含目标框")
+        holder: dict[str, Any] = {}
+
+        def mutate(batch: dict[str, Any]) -> None:
+            if expected_revision is not None and int(batch.get("revision") or 0) != int(
+                    expected_revision):
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_REVISION_CONFLICT",
+                    "GT 已被其他操作更新，请刷新后重试", 409)
+            truth = dict(batch.get("ground_truth") or {})
+            previous = truth.get(str(sample_id)) or {}
+            record = {
+                "sample_id": str(sample_id),
+                "state": state,
+                "boxes": clean,
+                "operator": str(operator or ""),
+                "revision": int(previous.get("revision") or 0) + 1,
+                "updated_at": self._clock(),
+            }
+            truth[str(sample_id)] = record
+            batch["ground_truth"] = truth
+            batch["gt_annotated_count"] = sum(
+                1 for item in truth.values() if str(item.get("state")) != "unannotated")
+            holder["gt"] = record
+
+        batch = self.update_batch(batch_id, mutate)
+        return {"batch": batch, "ground_truth": holder.get("gt") or {}}
+
+    def ground_truth_for(self, batch_id: str) -> dict[str, dict[str, Any]]:
+        batch = self.get_batch(batch_id) or {}
+        return dict(batch.get("ground_truth") or {})
+
     # -- samples ---------------------------------------------------------
     def register_sample(self, project_dir: str | Path, *, dataset_id: str,
                         filename: str, payload: bytes, content_type: str,

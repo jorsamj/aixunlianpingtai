@@ -114,8 +114,14 @@ def test_mother_model_evaluation_creates_durable_tasks(client, seeded_project):
         json={"mode": "metrics", "samples": [sample],
               "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
     )
-    assert metrics.status_code == 409
-    assert metrics.json()["code"] == "MOTHER_EVAL_METRICS_NOT_AVAILABLE"
+    assert metrics.status_code == 200, metrics.text
+    assert metrics.json()["batch"]["mode"] == "metrics"
+    without_gt = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+        f"{metrics.json()['batch']['batch_id']}/runs/"
+        f"{metrics.json()['batch']['runs'][0]['run_id']}/metrics")
+    assert without_gt.status_code == 409
+    assert without_gt.json()["code"] == "MOTHER_EVAL_GT_REQUIRED"
 
     ineligible = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations",
@@ -224,3 +230,82 @@ def test_review_summary_reuse_and_export(client, seeded_project):
         f"/runs/mmret_missing/export")
     assert missing.status_code == 404
     assert missing.json()["code"] == "MOTHER_EVAL_RUN_NOT_FOUND"
+
+def test_isolated_gt_and_verified_metrics(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person", "fire"))
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_gt/samples",
+        files=[("files", ("gt.png", _png_bytes((90, 40, 10)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    created = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"mode": "metrics", "samples": [sample], "categories": ["person", "fire"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()
+    batch = created["batch"]
+    run = batch["runs"][0]
+
+    # The worker publishes detections; the test writes the same formal artifact.
+    artifacts = platform.shared_task_artifacts()
+    artifacts.atomic_write_json(run["task_id"], "detections.json", {
+        "schema_version": 1, "offset": 0, "items": [{
+            "sample_id": sample["sample_id"], "status": "succeeded",
+            "width": 96, "height": 64, "detections": [
+                {"class_id": 0, "class_name": "person", "confidence": 0.92,
+                 "xyxy": [10, 10, 50, 50]},
+                {"class_id": 1, "class_name": "fire", "confidence": 0.31,
+                 "xyxy": [60, 10, 90, 40]},
+            ]}]})
+
+    empty = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/metrics")
+    assert empty.status_code == 409
+    assert empty.json()["code"] == "MOTHER_EVAL_GT_REQUIRED"
+
+    saved = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+        json={"sample_id": sample["sample_id"], "state": "annotated",
+              "boxes": [{"category": "person", "xyxy": [10, 10, 50, 50]},
+                        {"category": "fire", "xyxy": [60, 10, 90, 40]}]},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ground_truth"]["revision"] == 1
+
+    computed = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/metrics")
+    assert computed.status_code == 200, computed.text
+    report = computed.json()["metrics"]
+    person = report["per_category"]["person"]
+    fire = report["per_category"]["fire"]
+    assert person["tp"] == 1 and person["fp"] == 0 and person["fn"] == 0
+    assert person["precision"] == 1.0 and person["recall"] == 1.0
+    assert fire["tp"] == 1 and fire["ap50"] == 1.0
+    assert report["map50"] == 1.0 and report["map50_95"] == 1.0
+    assert report["coverage"]["evaluated_samples"] == 1
+    assert report["coverage"]["excluded_unannotated"] == 0
+    assert report["protocol"]["ap_confidence"] == 0.001
+
+    mismatch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+        json={"sample_id": sample["sample_id"], "state": "annotated",
+              "boxes": [{"category": "person", "xyxy": [10, 10, 10, 50]}]},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "MOTHER_EVAL_GT_INVALID"
+
+    # An unannotated sample never enters the metric denominator.
+    second = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+        json={"sample_id": "mmes_not_annotated", "state": "unannotated", "boxes": []},
+    )
+    assert second.status_code == 200
+    still = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/metrics").json()["metrics"]
+    assert still["coverage"]["evaluated_samples"] == 1

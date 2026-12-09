@@ -21,7 +21,7 @@ test('the workspace talks only to the formal project-scoped owner', () => {
   assert.doesNotMatch(module, /YOLO\(|torch|ultralytics/);
   // No client-side guess about accuracy or a champion model.
   assert.doesNotMatch(module, /accuracy|mAP\s*[:=]/i);
-  assert.match(module, /不提供准确率|不提供准确率或多模型冠军结论/);
+  assert.match(module, /尚未计算正式指标|没有 GT 的类别显示未计算/);
 });
 
 test('the workspace supports create, review, comparison and export', () => {
@@ -35,4 +35,11 @@ test('the workspace supports create, review, comparison and export', () => {
   // Bounded refresh: one timer, cleared on close, never an unbounded poll loop.
   assert.match(module, /clearTimeout\(state\.timer\)/);
   assert.match(module, /setTimeout\(/);
+});
+
+test('the metrics panel is explicit about GT and the AP protocol', () => {
+  assert.match(module, /data-mmeval-metrics/);
+  assert.match(module, /\/metrics/);
+  assert.match(module, /低置信度\(0\.001\)全集/);
+  assert.match(module, /没有 GT 的类别显示未计算/);
 });
