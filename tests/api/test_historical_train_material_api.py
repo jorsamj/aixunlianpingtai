@@ -130,6 +130,57 @@ def test_missing_snapshot_returns_explicit_empty_state(tmp_path):
     assert "暂无可信的历史训练 Snapshot" in body["message"]
 
 
+def test_snapshot_without_its_own_identity_is_never_reused(tmp_path):
+    """An artifact that cannot prove the inherited Snapshot identity is refused.
+
+    The platform writer always stores ``snapshot_id`` inside ``snapshot.json``;
+    an artifact missing it cannot be tied to the version's declared Snapshot, so
+    it must not contribute historical Train members.
+    """
+    client, _, _, _ = _fixture(tmp_path)
+    artifacts = ArtifactStore(tmp_path / "data" / "task_runtime" / "artifacts")
+    artifacts.atomic_write_json("task-historical", "snapshot.json", {
+        "ids": {"train": ["hist-ok"], "validation": [], "test": []},
+        "label_schema": [{"code": "smoke", "class_id": 0}],
+        "images": [{"id": "hist-ok", "content_sha256": _digest(0)}],
+    })
+    endpoint = "/api/v62/projects/p1/training-materials/historical-train"
+    response = client.get(endpoint, params={
+        "algorithm_asset_id": "a1", "version_id": "v1", "train_labels": "smoke",
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "unavailable"
+    assert body["items"] == [] and body["total"] == 0
+    assert "暂无可信的历史训练 Snapshot" in body["message"]
+
+
+def test_unreadable_usage_evidence_never_reports_a_row_as_reusable(tmp_path, monkeypatch):
+    """Formal Test protection lives in the usage owner too.
+
+    If that projection cannot be read, "no protected material" is not proven, so
+    every row must stay unreusable instead of silently passing the Test gate.
+    """
+    client, _, _, _ = _fixture(tmp_path)
+    from platform_core.training_material_usage import TrainingMaterialUsage
+
+    def unreadable(self, *args, **kwargs):
+        raise OSError("usage owner unavailable")
+
+    monkeypatch.setattr(TrainingMaterialUsage, "query_filter", unreadable)
+    endpoint = "/api/v62/projects/p1/training-materials/historical-train"
+    response = client.get(endpoint, params={
+        "algorithm_asset_id": "a1", "version_id": "v1", "page_size": 10,
+        "train_labels": "smoke",
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["usage_evidence"] == "unavailable"
+    assert body["eligible_on_page"] == 0
+    assert body["items"] and all(row["reusable"] is False for row in body["items"])
+    assert all("使用证据暂不可读取" in " ".join(row["reasons"]) for row in body["items"])
+
+
 def test_pagination_slices_the_frozen_train_order(tmp_path):
     client, _, _, _ = _fixture(tmp_path)
     endpoint = "/api/v62/projects/p1/training-materials/historical-train"

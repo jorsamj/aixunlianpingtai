@@ -1757,8 +1757,12 @@ def training_material_picker_router(
             snapshot = artifacts.read_json(task_id, "snapshot.json", default={})
         except (OSError, ValueError):
             snapshot = {}
+        # The version's declared Snapshot identity must be carried by the artifact
+        # itself. Every Snapshot produced by the platform writer stores
+        # ``snapshot_id``; an artifact without it cannot be tied to the inherited
+        # version, so it is reported as unreusable instead of being trusted.
         if (not isinstance(snapshot, dict)
-                or (snapshot.get("snapshot_id") and str(snapshot.get("snapshot_id")).lower() != snapshot_id)):
+                or str(snapshot.get("snapshot_id") or "").strip().lower() != snapshot_id):
             return unavailable
         roles = snapshot.get("ids") if isinstance(snapshot.get("ids"), dict) else {}
         train_ids = [str(value) for value in (roles.get("train") or snapshot.get("train_image_ids") or [])
@@ -1801,11 +1805,16 @@ def training_material_picker_router(
         restricted = pool.restricted_identity(page_ids)
         blocked_ids, blocked_hashes = frozen_test_identifiers(repository.project_path)
         task_path = repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3"
+        usage_evidence = "verified"
         try:
             usage = TrainingMaterialUsage(task_path).query_filter(
                 project_id, algorithm_asset_id, rows, exclude_used=False, role="train")
         except (OSError, ValueError):
             usage = {"by_image_id": {}}
+            # Formal Test protection also lives in the usage owner. An unreadable
+            # projection must never be read as "no protected material", so every
+            # row stays unreusable while the evidence is unavailable.
+            usage_evidence = "unavailable"
         usage_by_id = usage.get("by_image_id") or {}
         items = []
         eligible = 0
@@ -1834,6 +1843,8 @@ def training_material_picker_router(
             state = str((usage_by_id.get(image_id) or {}).get("state") or "")
             if state == "test_reserved" or (usage_by_id.get(image_id) or {}).get("benchmark_protected"):
                 reasons.append("已保留为独立 Test，不能回流训练")
+            if usage_evidence != "verified":
+                reasons.append("训练使用证据暂不可读取，无法核验独立 Test 保护")
             candidate = {
                 **(material or {}), "id": image_id,
                 "annotation_state": record.get("annotation_state", "unannotated"),
@@ -1870,6 +1881,7 @@ def training_material_picker_router(
                 "version_name": version_name,
                 "eligible_on_page": eligible, "items": items,
                 "effective_label_codes": effective,
+                "usage_evidence": usage_evidence,
                 "source": "frozen_training_snapshot_train"}
 
     @router.post("/history")
