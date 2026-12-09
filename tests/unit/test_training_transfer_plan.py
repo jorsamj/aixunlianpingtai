@@ -330,3 +330,18 @@ def test_manual_mapping_still_lets_the_other_automatic_matches_survive():
     assert rows["person"]["decision"] == "automatic"
     assert rows["car"]["decision"] == "automatic"
     assert rows["dog"]["decision"] == "new"
+
+def test_output_name_follows_the_single_formal_rule():
+    """display_name is UI text; the model output name is output_name else code."""
+    plan = resolve_transfer_plan(
+        source=source(["fire"]), target={"nc": 1, "classes": [
+            {"class_id": 0, "code": "fire", "display_name": "明火"},
+        ]},
+    )
+    assert plan["classes"][0]["target_output_name"] == "fire"
+    explicit = resolve_transfer_plan(
+        source=source(["fire"]), target={"nc": 1, "classes": [
+            {"class_id": 0, "code": "fire", "display_name": "明火", "output_name": "明火Fire"},
+        ]},
+    )
+    assert explicit["classes"][0]["target_output_name"] == "明火Fire"
