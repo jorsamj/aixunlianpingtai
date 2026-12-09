@@ -1073,7 +1073,9 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     # from train_labels. A formal negative has no target box, so browsing the
     # pool must not require a fire label reference.
     filters = BusinessFilter(
-        base=PickerFilter(negative_pool_only=True),
+        # Browsing the historical target-algorithm scope is explicit now; the
+        # default public-pool scope excludes target-bearing conflicts instead.
+        base=PickerFilter(negative_pool_only=True, negative_pool_scope="algorithm"),
         label_codes=("fire",), algorithm_asset_id=ALGORITHM,
         history_policy="include_history",
     )
