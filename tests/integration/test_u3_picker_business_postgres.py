@@ -1088,7 +1088,7 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     assert "m014" not in sqlite_ids
     assert sqlite_ids == postgres_ids
     formal_filters = _filter(
-        base=PickerFilter(negative_pool_only=True),
+        base=PickerFilter(negative_pool_only=True, negative_pool_scope="algorithm"),
         sample_role="confirmed_negative", history_policy="include_history",
     )
     sqlite_formal = set(_stream(sqlite_business, filters=formal_filters))

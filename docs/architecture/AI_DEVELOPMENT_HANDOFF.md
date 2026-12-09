@@ -1,6 +1,20 @@
 # AI 开发接续入口
 
 
+## 2026-12-09 · NPQ-FINAL-A/B/C 收口
+
+**代码**：`e5e3eedf`（转池版本绑定、pending 回执、全入口合同与浏览器回归）、`ad7ab116`/`a22de14c`（完成回执推进 owner revision、PostgreSQL 锁）、`4c1d4b3c`（PG 合成 annotation revision 触发器）、`1aebbd82`（U3 转池证据快照断言）、`ac476bcb`（PG 移出合同）、`58577d5b`（PG 仅 pending 回执可恢复）、`692ea264`（PG 读取公共池冲突过滤）、`a40ef2b6`（P2 显式算法范围）、`ca908a35`（Union 合同分离普通正样本与池负样本）、`ec7163ba`（BusinessFilter 透传池来源）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+- NPQ-FINAL-A：转池必须携带调用方核验过的 `annotation_versions`；缺失或版本已变化返回结构化 409，绝不清除未经确认的新 GT。成员回执先以 `gt_conversion_status=pending` 落盘，清理成功后同一 operation_id 回执更新为 completed 并附带原 version/digest/boxes 证据；SQLite/PostgreSQL 重放只恢复 pending 回执，普通无 GT 回执保持幂等。完成回执同时推进 owner revision，避免 U3 同 revision 内容漂移。`clear_annotations` 进入回执身份且严格布尔；旧算法入口、ZIP 文件夹/负样本入口统一走该合同；`annotation_transfer_evidence` 纳入 annotation 证据结构与 U3 列表。
+- NPQ-FINAL-B：ZIP 负样本文件夹重试时按当前版本显式转池并可恢复；公共池默认项目范围，PG 读取补齐 annotated/labels 冲突过滤；训练选材只保留普通素材/公共池两个来源；上传确定后保留确认工作区以便稍后/清洗；困难样本改为分页选材弹窗；修复最新 CI 的五项浏览器失败（Vue 三来源断言、hard-sample 弹窗、上传文案、清洗工作区、公共池弹窗标题）。
+- NPQ-FINAL-C：保留并验证历史 Snapshot 可信身份、实际继承版本历史 Train、真实 YOLO 空标签背景导出、普通素材百分比划分、公共负样本 Train-only、内容别名、视频来源、近重复证据、困难样本 GT 比较与误报漏报反馈闭环；未重复开发已存在能力。
+
+**验证（LOCALLY_VERIFIED）**：`test_selection_union_roles` 25 passed（池负样本与普通 person 正样本分离，任务负回执确认）；`test_training_material_picker_api` 60 passed；公共池/证据合同 9 passed；PG 合成 owner 的本地 U3 导出前后 revisions materials 7→8、annotations 4→5、negative_pool 0→2 且无同 revision digest 漂移；remote training 集成 31 passed；label mapping 65 passed；feedback 28、video 14、split 38、alias/snapshot 23、hard-sample/eval 66、frontend node 60。真实 Chrome：公共池/分类草稿+无算法 ZIP 2、negative-pool-members 4、material-workflows 上传 1、material-workspace 池入口 1、hard-sample 1、native-upload 正/清洗/负 3 passed。
+
+**CI**：`e5e3eedf` 的 Remote Training Runtime、Label Normalization Contract、Frontend Runtime Stabilization 均 SUCCESS；Storage Cache Governance 暴露 U3 同 revision 漂移，已由 `ad7ab116`/`a22de14c`/`4c1d4b3c` 修复。`692ea264` 的 Storage P0/A/B/BC/P1 全绿，P2 由 `ec7163ba` 修复，P3 与最终 SHA 结果 **CI_PENDING**，未宣称通过。
+
+**边界**：生产历史上传“1 张待核验”记录仍待现场核验；PostgreSQL 集成只由 CI 运行；Vue 公共池页面未全量迁移；A800/新畅联/BM1688 未操作。
+
 ## 2026-12-09 · NPQ 公共负样本合同与精度优化批次
 
 **代码**：NPQ-01 `204149fa`（公共池合同）、NPQ-02 `77705202`（Legacy 公共池与训练选材）、NPQ-03 `178c8544`（普通上传与回执）、NPQ-04 `5e871452`（困难样本诊断）、NPQ-05 `327551f9`（继承版本历史 Train 复用）、NPQ-06 `7eb508ea`（真实 OpenCV 与来源/近重复证据）、NPQ-07 `5dfe68f4`（反馈分页与采纳闭环）、NPQ-09 `b589d5cb`（转池前原正式 GT 证据表，SQLite/PostgreSQL）、NPQ-10 `9ab7f597`（公共池草稿按钮可见性与空算法 ZIP 断言）、NPQ-11 `d1d0fff0`（清洗会话保留确认指针）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
