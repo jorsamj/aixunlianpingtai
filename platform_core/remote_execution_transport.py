@@ -68,6 +68,51 @@ class RemoteExecutionTransportError(RuntimeError):
         super().__init__(str(message))
 
 
+def verify_remote_initialization_evidence(task_artifacts, task_id: str, manifest) -> dict | None:
+    """Accept a remote result only with this plan's verified initialization receipt.
+
+    A managed task froze a plan before dispatch; the node must return the evidence
+    that it actually initialized from that plan. The receipt is re-verified against
+    the frozen plan and then persisted under the task artifact scope, so the query
+    owner never scans result directories to guess authority.
+    """
+    plan = None
+    if task_artifacts is not None:
+        try:
+            payload = task_artifacts.read_json(
+                task_id, "model-transfer-plan.json", default=None)
+        except Exception:  # noqa: BLE001 - a missing artifact is simply no plan
+            payload = None
+        if isinstance(payload, Mapping) and payload:
+            plan = dict(payload)
+    if plan is None:
+        return None
+    receipt = manifest.get("model_initialization") if isinstance(manifest, Mapping) else None
+    if not isinstance(receipt, Mapping) or not receipt:
+        raise RemoteExecutionTransportError(
+            "REMOTE_TRAINING_INITIALIZATION_MISSING",
+            "受管迁移任务的远程结果缺少正式初始化回执",
+            409,
+        )
+    from platform_core.training_transfer_plan import (
+        TransferInitializationError, verify_initialization_receipt,
+    )
+
+    try:
+        verified = verify_initialization_receipt(
+            receipt,
+            task_id=str(task_id),
+            plan=plan,
+            source_sha256=str((plan.get("source") or {}).get("sha256") or ""),
+        )
+    except TransferInitializationError as error:
+        raise RemoteExecutionTransportError(error.code, str(error), 409) from error
+    if task_artifacts is not None:
+        task_artifacts.atomic_write_json(
+            task_id, "model-initialization.json", dict(verified))
+    return verified
+
+
 def _safe_segment(value: object, fallback: str) -> str:
     text = _SAFE_SEGMENT.sub("-", str(value or "").strip()).strip("-._")
     return (text or fallback)[:120]
@@ -2758,6 +2803,11 @@ class RemoteExecutionTransportService:
             ) from error
 
         manifest = dict(verified.manifest)
+        # A managed task's remote result is only complete when it carries the
+        # node's verified initialization evidence for this exact plan. The archive
+        # identity (task/generation/snapshot) was already checked above.
+        verify_remote_initialization_evidence(
+            self.task_artifacts, str(task.task_id), manifest)
         return {
             "result_ref": "result.json",
             "result": {

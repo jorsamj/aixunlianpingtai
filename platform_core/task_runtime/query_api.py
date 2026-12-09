@@ -109,61 +109,50 @@ def create_task_query_router(
         if task.kind is not TaskKind.TRAINING:
             raise HTTPException(status_code=404, detail='该任务不是训练任务')
         artifacts = shared_task_artifacts()
-        receipt = artifacts.read_json(
-            task_id, "model-initialization.json", default=None)
-        source = "task_artifact"
-        if not isinstance(receipt, dict):
-            # A remote execution publishes its verified receipt inside the result
-            # manifest of that execution generation; read the same evidence rather
-            # than reporting the task as history.
-            candidates = []
-            if str(getattr(task, "result_ref", "") or "").strip():
-                candidates.append(str(task.result_ref))
-            try:
-                root = artifacts.artifact_path(task_id, "remote-results")
-                candidates.extend(
-                    sorted(
-                        (path.relative_to(artifacts.artifact_path(task_id, '.')).as_posix()
-                         for path in root.glob("*/result.json")),
-                        reverse=True,
-                    )
-                )
-            except (OSError, ValueError):
-                candidates = candidates
-            for reference in candidates:
-                payload = artifacts.read_json(task_id, reference, default=None)
-                if isinstance(payload, dict) and isinstance(payload.get("model_initialization"), dict):
-                    receipt = payload["model_initialization"]
-                    source = "remote_result"
-                    break
-        if not isinstance(receipt, dict):
-            return {'ok': True, 'task_id': task_id, 'available': False,
-                    'receipt': None, 'reason': 'HISTORICAL_TASK_WITHOUT_RECEIPT'}
-        # Never trust a stored receipt's own status field: re-verify its digest,
-        # task binding and - when the frozen plan is readable - its plan identity.
-        from platform_core.training_transfer_plan import TransferPlanError
-        from platform_core.ultralytics_transfer import (
-            TransferInitializationError, verify_initialization_receipt,
+        from platform_core.training_transfer_plan import (
+            TransferInitializationError, TransferPlanError, verify_initialization_receipt,
         )
 
-        plan = None
-        try:
-            plan_payload = artifacts.read_json(
-                task_id, "model-transfer-plan.json", default=None)
-        except Exception:  # noqa: BLE001 - a missing plan is not a server failure
-            plan_payload = None
-        if isinstance(plan_payload, dict) and plan_payload:
-            plan = plan_payload
+        def read_json_safely(reference):
+            try:
+                return artifacts.read_json(task_id, reference, default=None)
+            except Exception:  # noqa: BLE001 - an unreadable artifact is absent evidence
+                return None
+
+        plan_payload = read_json_safely("model-transfer-plan.json")
+        plan = plan_payload if isinstance(plan_payload, dict) and plan_payload else None
+        # Only formally bound evidence: this task's own artifact, or the result
+        # reference the task actually committed. Directories are never scanned to
+        # guess which generation "looks newest".
+        receipt = read_json_safely("model-initialization.json")
+        source = "task_artifact"
+        if not isinstance(receipt, dict):
+            result_ref = str(getattr(task, "result_ref", "") or "").strip()
+            payload = read_json_safely(result_ref) if result_ref else None
+            if isinstance(payload, dict) and isinstance(payload.get("model_initialization"), dict):
+                receipt = payload["model_initialization"]
+                source = "task_result"
         verification = {'valid': False, 'code': ''}
-        try:
-            verify_initialization_receipt(receipt, task_id=task_id, plan=plan)
-            verification = {'valid': True, 'code': ''}
-        except TransferInitializationError as error:
-            verification = {'valid': False, 'code': error.code}
-        except TransferPlanError as error:
-            verification = {'valid': False, 'code': error.code}
-        return {'ok': True, 'task_id': task_id, 'available': True,
-                'source': source, 'receipt': receipt, 'verification': verification}
+        if isinstance(receipt, dict):
+            try:
+                verify_initialization_receipt(
+                    receipt, task_id=task_id, plan=plan,
+                    execution_attempt=int(getattr(task, "attempt", 0) or 0) or None,
+                )
+                verification = {'valid': True, 'code': ''}
+            except (TransferInitializationError, TransferPlanError) as error:
+                verification = {'valid': False, 'code': error.code}
+        status = _model_initialization_status(task, plan, receipt, verification)
+        return {
+            'ok': True, 'task_id': task_id, 'status': status,
+            'available': isinstance(receipt, dict),
+            'source': source if isinstance(receipt, dict) else '',
+            'receipt': receipt if isinstance(receipt, dict) else None,
+            'verification': verification if isinstance(receipt, dict) else
+            {'valid': False, 'code': 'TRANSFER_RECEIPT_MISSING'},
+            'plan': _public_plan_summary(plan),
+            'attempt': int(getattr(task, 'attempt', 0) or 0),
+        }
 
     @router.get("/api/v62/projects/{project_id}/tasks/{task_id}")
     def get_unified_runtime_task(project_id: str, task_id: str, reader_view: bool=False):
@@ -407,3 +396,55 @@ def create_task_query_router(
             }
 
     return router
+
+
+def _public_plan_summary(plan):
+    """Small, UI-facing projection of a frozen transfer plan (never the rows)."""
+    if not isinstance(plan, dict) or not plan:
+        return None
+    source = plan.get("source") or {}
+    target = plan.get("target") or {}
+    classes = plan.get("classes") or []
+    mapped = sum(1 for row in classes if str((row or {}).get("status")) == "mapped")
+    return {
+        "plan_digest": str(plan.get("plan_digest") or ""),
+        "requested_strategy": str(plan.get("requested_strategy") or ""),
+        "resolved_strategy": str(plan.get("resolved_strategy") or ""),
+        "source_label": str(source.get("label") or source.get("asset_id") or ""),
+        "source_kind": str(source.get("kind") or ""),
+        "source_nc": int(source.get("nc") or 0),
+        "target_nc": int(target.get("nc") or 0),
+        "mapped_class_count": mapped,
+        "new_class_count": len(classes) - mapped,
+    }
+
+
+def _model_initialization_status(task, plan, receipt, verification):
+    """One formal status for the initialization evidence of one task.
+
+    Nothing is animated and nothing is invented: a status only advances when the
+    durable task/attempt or a verified receipt proves it.
+    """
+    status = str(getattr(getattr(task, "status", None), "value", "") or "").upper()
+    terminal = status in {"SUCCEEDED", "PARTIAL_SUCCESS", "FAILED", "CANCELLED"}
+    if isinstance(receipt, dict):
+        receipt_status = str(receipt.get("status") or "")
+        if receipt_status != "verified":
+            return "failed"
+        if verification.get("valid"):
+            return "verified"
+        return "invalid_evidence"
+    if plan is None:
+        # No managed plan was frozen for this task: it predates the contract.
+        return "historical" if terminal else "pending"
+    if status == "FAILED":
+        return "failed"
+    if status in {"SUCCEEDED", "PARTIAL_SUCCESS"}:
+        # A completed managed task must have evidence; if it does not, that is a
+        # real gap, not history.
+        return "invalid_evidence"
+    if status == "CANCELLED":
+        return "pending"
+    if status == "RUNNING":
+        return "initializing"
+    return "pending"

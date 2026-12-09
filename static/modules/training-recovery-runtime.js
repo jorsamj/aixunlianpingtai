@@ -469,31 +469,39 @@ function workspaceHtml(value, project, task) {
   return `<section class="training-recovery-callout" data-training-workspace aria-live="polite" aria-busy="${Boolean(value?.loading || value?.busy)}"><b>临时训练空间</b><p>${value?.loading || value?.busy ? '<i class="loading-spinner" aria-hidden="true"></i> ' : ''}${esc(model.message)}</p><p>${value?.needsRefresh ? '上次核验临时文件逻辑大小（可能已过期）' : '临时文件逻辑大小'}：${value?.truth?.temporary_logical_bytes == null ? '未知' : esc(bytesText(value.truth.temporary_logical_bytes))} · 实际释放磁盘空间：暂不可测</p><button class="btn" data-training-workspace-refresh ${value?.busy || value?.loading ? 'disabled' : ''}>重新核验</button> <button class="btn" data-training-workspace-cleanup ${model.canRelease ? '' : 'disabled'}>${value?.busy ? '正在释放…' : '释放临时空间'}</button></section>`;
 }
 
+export const MODEL_INIT_STATUS_LABELS = Object.freeze({
+  historical: '历史任务未记录初始化详情',
+  pending: '尚未生成初始化计划',
+  initializing: '训练器初始化中',
+  awaiting_remote_result: '远程结果待回传',
+  verified: '初始化已核验',
+  failed: '初始化失败',
+  invalid_evidence: '初始化证据无效',
+});
+
 function modelInitSummaryHtml(job) {
-  // Real worker evidence only. A task that never reported initialization keeps
-  // the historic wording; nothing is inferred from the selected mother model.
+  // The durable task status is authoritative: the panel renders a status slot
+  // that the formal receipt endpoint fills, so a task with a frozen plan is
+  // never labelled "historical" just because job.json has no projection yet.
+  const taskId = String(job?.id || job?.task_id || '');
   const evidence = job?.model_initialization;
-  if (!evidence || typeof evidence !== 'object') {
-    return '<em class="training-model-init" data-training-model-init="historical">历史任务未记录初始化详情</em>';
-  }
   const labels = {full_inherit: '完整继承', mapped_transfer: '智能迁移',
     reset_class_outputs: '通用权重迁移', scratch: '从零训练'};
-  const strategy = String(evidence.actual_strategy || evidence.resolved_strategy || '');
-  const status = String(evidence.status || '');
-  const state = status === 'verified'
-    ? `<i class="ok">已核验</i>`
-    : status === 'failed'
-      ? `<i class="bad">核验失败</i>`
-      : `<i>等待训练器初始化</i>`;
-  const mapped = Number(evidence.mapped_class_count || 0);
-  const target = Number(evidence.target_nc || 0);
-  const source = Number(evidence.source_nc || 0);
-  const detail = mapped
-    ? `计划继承 ${mapped} / ${target} 类`
-    : `${target} 类全部重新初始化`;
-  return `<em class="training-model-init" data-training-model-init="reported">`
-    + `模型初始化 ${esc(labels[strategy] || strategy || '未上报')} · 来源 ${source} 类 · ${esc(detail)} · ${state}`
-    + `<button type="button" class="btn mini" data-training-model-init-load data-task-id="${esc(String(evidence.receipt_ref ? job?.id ?? job?.task_id ?? '' : job?.id ?? job?.task_id ?? ''))}">查看逐类别结果</button>`
+  const reported = evidence && typeof evidence === 'object';
+  const strategy = reported
+    ? String(evidence.actual_strategy || evidence.resolved_strategy || '') : '';
+  const mapped = reported ? Number(evidence.mapped_class_count || 0) : 0;
+  const target = reported ? Number(evidence.target_nc || 0) : 0;
+  const source = reported ? Number(evidence.source_nc || 0) : 0;
+  const detail = reported
+    ? (mapped ? `计划继承 ${mapped} / ${target} 类` : `${target} 类重新初始化`)
+    : '';
+  const summary = reported
+    ? `${esc(labels[strategy] || strategy || '未上报')} · 来源 ${source} 类 · ${esc(detail)} · `
+    : '';
+  return `<em class="training-model-init" data-training-model-init="${reported ? 'reported' : 'pending'}">`
+    + `<span data-training-model-init-status>${summary}正在核验初始化状态…</span>`
+    + `<button type="button" class="btn mini" data-training-model-init-load data-task-id="${esc(taskId)}">查看初始化结果</button>`
     + '</em>';
 }
 
@@ -678,6 +686,9 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
   let openSnapshot = null;
   let detailRefreshPromise = null;
   let detailSession = 0;
+  // One in-flight initialization-status read per open detail; a task switch or
+  // a newer read invalidates the previous response instead of overwriting it.
+  let initStatusRequest = 0;
   let workspace = null;
   let workspaceReadPromise = null;
   let workspaceHistory = null;
@@ -899,6 +910,7 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
     if (logs) logs.open = logOpen;
     if (focus === 'log') activeTab = 'diagnostics';
     activateTrainingTab(activeTab, {focus: Boolean(focusedTab), root: overlay});
+    void loadModelInitializationStatus(overlay, job);
     const inputIssues = openSnapshot?.inputIssues;
     const paginationRoot = overlay.querySelector?.('[data-training-input-pagination]');
     if (paginationRoot && inputIssues) {
@@ -973,6 +985,47 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
       return true;
     })().finally(() => { detailRefreshPromise = null; });
     return detailRefreshPromise;
+  }
+
+  async function loadModelInitializationStatus(root, job) {
+    const slot = root?.querySelector?.('[data-training-model-init-status]');
+    const taskId = String(job?.id || job?.task_id || '');
+    const pid = String(openProjectId || projectId?.() || '');
+    if (!slot || !taskId || !pid || String(openTaskId) !== taskId) return;
+    const requestId = ++initStatusRequest;
+    try {
+      const body = await withRequestDeadline(signal => window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId)}/model-initialization`,
+        {headers: {Accept: 'application/json'}, signal},
+      ).then(async response => {
+        if (!response.ok) throw new Error(`初始化状态读取失败（HTTP ${response.status}）`);
+        return response.json();
+      }), {timeoutMs: 12000, label: '初始化状态'});
+      if (requestId !== initStatusRequest || String(openTaskId) !== taskId) return;
+      const status = String(body?.status || 'pending');
+      const label = MODEL_INIT_STATUS_LABELS[status] || status;
+      const plan = body?.plan || null;
+      const head = plan
+        ? `${plan.source_nc} 类来源 · ${plan.target_nc} 类目标 · 计划继承 ${plan.mapped_class_count} 类 · `
+        : '';
+      slot.textContent = `${head}${label}`;
+      const chip = doc?.createElement?.('i');
+      if (chip) {
+        chip.textContent = status === 'verified' ? '已核验'
+          : status === 'failed' || status === 'invalid_evidence' ? '异常' : '进行中';
+        chip.className = status === 'verified' ? 'ok'
+          : status === 'failed' || status === 'invalid_evidence' ? 'bad' : '';
+        slot.append(' ', chip);
+      }
+      if (status === 'historical') {
+        const holder = slot.closest?.('[data-training-model-init]');
+        if (holder) holder.dataset.trainingModelInit = 'historical';
+      }
+      return body;
+    } catch (error) {
+      if (requestId !== initStatusRequest) return;
+      slot.textContent = `初始化状态读取失败：${String(error?.message || error)}`;
+    }
   }
 
   async function loadModelInitializationReceipt(taskId, holder) {

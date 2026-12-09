@@ -27,6 +27,9 @@ from typing import Any, Iterable, Mapping, Sequence
 
 SCHEMA_VERSION = 1
 POLICY_VERSION = "yolo_detect_transfer_v1"
+# The receipt schema is the immutable evidence shape written after verified
+# initialization; it is versioned independently from the plan.
+RECEIPT_SCHEMA_VERSION = 1
 
 REQUESTED_STRATEGIES = ("auto", "reset_class_outputs", "scratch")
 RESOLVED_STRATEGIES = ("full_inherit", "mapped_transfer", "reset_class_outputs", "scratch")
@@ -448,6 +451,114 @@ def _canonical_bytes(plan: Mapping[str, Any]) -> bytes:
 def plan_digest(plan: Mapping[str, Any]) -> str:
     """Deterministic digest over everything except the digest field itself."""
     return hashlib.sha256(_canonical_bytes(plan)).hexdigest()
+
+
+class TransferInitializationError(RuntimeError):
+    """Model initialization or its stored receipt cannot be trusted."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(str(message))
+        self.code = str(code)
+
+
+def receipt_digest(receipt: Mapping[str, Any]) -> str:
+    """Deterministic digest of a stored initialization receipt."""
+    payload = {key: value for key, value in dict(receipt).items() if key != "receipt_digest"}
+    return hashlib.sha256(json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
+    ).encode("utf-8")).hexdigest()
+
+
+RECEIPT_STATUS_VERIFIED = "verified"
+RECEIPT_STATUS_FAILED = "failed"
+
+
+def verify_initialization_receipt(
+    receipt: Mapping[str, Any],
+    *,
+    task_id: str = "",
+    plan: Mapping[str, Any] | None = None,
+    source_sha256: str = "",
+    execution_attempt: int | None = None,
+) -> dict[str, Any]:
+    """Re-verify a stored initialization receipt against its own evidence.
+
+    This is pure JSON (no Torch) so the Web query owner can use it. A receipt is
+    never trusted because it says ``status == "verified"``: its digest must match
+    its content, its task/attempt binding must match the caller, and - when the
+    frozen plan is available - the plan digest, source digest, class coverage and
+    per-class decisions must agree with that plan.
+    """
+    if not isinstance(receipt, Mapping) or not receipt:
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_MISSING", "缺少模型初始化回执")
+    if int(receipt.get("schema_version") or 0) != RECEIPT_SCHEMA_VERSION:
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_SCHEMA_UNSUPPORTED", "模型初始化回执版本不受支持")
+    declared = str(receipt.get("receipt_digest") or "").strip().lower()
+    if declared != receipt_digest(receipt):
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_DIGEST_MISMATCH", "模型初始化回执摘要不一致")
+    status = str(receipt.get("status") or "")
+    if status != RECEIPT_STATUS_VERIFIED:
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_NOT_VERIFIED", "模型初始化回执不是核验通过状态")
+    verification = receipt.get("verification")
+    if not isinstance(verification, Mapping) or verification.get("verified") is not True:
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_NOT_VERIFIED", "模型初始化回执缺少真实验证结论")
+    receipt_task = str(receipt.get("task_id") or "").strip()
+    expected_task = str(task_id or "").strip()
+    if expected_task and receipt_task != expected_task:
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_TASK_MISMATCH", "模型初始化回执不属于当前训练任务")
+    if execution_attempt is not None:
+        stored_attempt = receipt.get("execution_attempt")
+        if stored_attempt is not None and int(stored_attempt) != int(execution_attempt):
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_ATTEMPT_MISMATCH", "模型初始化回执不属于当前执行尝试")
+    classes = [row for row in (receipt.get("class_results") or ()) if isinstance(row, Mapping)]
+    target_nc = int(receipt.get("target_nc") or -1)
+    if target_nc < 0 or [int(row.get("target_class_id", -1)) for row in classes] != list(
+            range(target_nc)):
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_TARGET_INVALID", "模型初始化回执的目标类别覆盖不完整")
+    if source_sha256 and str(receipt.get("source_sha256") or "").strip().lower() != str(
+            source_sha256).strip().lower():
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_SOURCE_MISMATCH", "模型初始化回执的来源权重与任务不一致")
+    if plan is not None:
+        verified_plan = verify_plan(plan)
+        if str(receipt.get("plan_digest") or "") != str(verified_plan.get("plan_digest") or ""):
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_PLAN_MISMATCH", "模型初始化回执与冻结迁移计划不一致")
+        if int(receipt.get("source_nc") or -1) != int(
+                (verified_plan.get("source") or {}).get("nc") or -1):
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_PLAN_MISMATCH", "回执的来源类别数与冻结计划不一致")
+        if target_nc != int((verified_plan.get("target") or {}).get("nc") or -1):
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_PLAN_MISMATCH", "回执的目标类别数与冻结计划不一致")
+        plan_rows = {int(row["target_class_id"]): row
+                     for row in verified_plan.get("classes") or ()}
+        for row in classes:
+            plan_row = plan_rows.get(int(row["target_class_id"]))
+            if plan_row is None:
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_PLAN_MISMATCH", "回执类别不在冻结迁移计划内")
+            if str(row.get("target_code") or "") != str(plan_row.get("target_code") or ""):
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_PLAN_MISMATCH", "回执目标标签与冻结计划不一致")
+            planned_source = plan_row.get("source_class_id")
+            if planned_source is None:
+                if row.get("source_class_id") is not None:
+                    raise TransferInitializationError(
+                        "TRANSFER_RECEIPT_PLAN_MISMATCH", "冻结计划未映射的类别携带了来源身份")
+            elif row.get("source_class_id") is None or int(
+                    row.get("source_class_id")) != int(planned_source):
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_PLAN_MISMATCH", "回执的来源类别与冻结计划不一致")
+    return dict(receipt)
 
 
 def verify_plan(plan: Mapping[str, Any]) -> dict[str, Any]:

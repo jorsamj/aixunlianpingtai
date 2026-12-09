@@ -4609,8 +4609,8 @@ def test_transfer_plan_preview_accepts_an_explicit_partial_mapping(client, seede
         except (OSError, ValueError):
             pass
 
-def test_task_model_initialization_endpoint_reports_real_and_historical_states(client, seeded_project):
-    """The detail receipt is either the worker artifact or an explicit historic answer."""
+def _model_init_task(client, seeded_project, data_dir):
+    """Create a real QUEUED training task and return (project_id, task_id)."""
     import hashlib
 
     import app as platform
@@ -4620,11 +4620,8 @@ def test_task_model_initialization_endpoint_reports_real_and_historical_states(c
     from tests.api.test_training_request import _training_create_replay_fixture
 
     project_id, payload = _training_create_replay_fixture(client, (project_id, _seed))
-    # This contract only needs a real TRAINING task bound to the project. A fresh
-    # mother asset keeps it independent of whatever other suites did to the
-    # shared yolo11n.pt registration earlier in the session.
     target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
-    body = b'model-init-receipt-mother' * 256
+    body = b'model-init-evidence-mother' * 256
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(body)
     digest = hashlib.sha256(body).hexdigest()
@@ -4636,8 +4633,6 @@ def test_task_model_initialization_endpoint_reports_real_and_historical_states(c
         'task': 'detect', 'validation_error': '',
     })
     try:
-        # The session shares one task repository, so this contract always uses its
-        # own task identity instead of a project-derived one another test may hold.
         payload = {**payload, 'task_id': platform._new_training_task_id(),
                    'model': 'asset:' + asset['asset_id']}
         started = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
@@ -4651,92 +4646,119 @@ def test_task_model_initialization_endpoint_reports_real_and_historical_states(c
             registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
         except (OSError, ValueError):
             pass
-    task_id = started.json()["task"]["task_id"]
+    return project_id, started.json()['task']['task_id']
 
-    missing = client.get(
-        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
-    assert missing.status_code == 200, missing.text
-    assert missing.json()["available"] is False
-    assert missing.json()["reason"] == "HISTORICAL_TASK_WITHOUT_RECEIPT"
 
+def _real_plan_and_receipt(data_dir, task_id, *, status='verified'):
+    """Build a formally valid plan and its matching receipt (real digests)."""
+    import hashlib
+
+    from platform_core.training_transfer_plan import (
+        receipt_digest, resolve_transfer_plan,
+    )
+
+    source_sha = hashlib.sha256(b'evidence-source').hexdigest()
+    plan = resolve_transfer_plan(
+        source={'kind': 'mother_model', 'asset_id': 'pt_evidence', 'sha256': source_sha,
+                'framework': 'ultralytics', 'task': 'detect', 'nc': 1,
+                'names': [{'class_id': 0, 'name': 'fire'}]},
+        target={'nc': 1, 'classes': [
+            {'class_id': 0, 'code': 'fire', 'output_name': 'fire'}]},
+        identity={'project_id': 'p', 'algorithm_asset_id': 'a'},
+    )
     receipt = {
-        "schema_version": 1, "task_id": task_id, "plan_digest": "digest",
-        "source_sha256": "sha", "framework": "ultralytics", "framework_version": "8.4.127",
-        "requested_strategy": "auto", "resolved_strategy": "mapped_transfer",
-        "actual_strategy": "mapped_transfer", "source_nc": 80, "target_nc": 1,
-        "status": "verified", "receipt_digest": "receipt-digest",
-        "generic_transfer": {"copied_tensor_count": 448},
-        "class_results": [{"target_class_id": 0, "target_code": "fire",
-                           "target_output_name": "明火", "source_class_id": 0,
-                           "source_name": "person", "status": "mapped",
-                           "result": "BIAS_ONLY"}],
-        "verification": {"mapped_rows_verified": True},
+        'schema_version': 1, 'policy_version': 'yolo_detect_transfer_v1',
+        'task_id': task_id, 'plan_digest': plan['plan_digest'],
+        'source_sha256': source_sha, 'framework': 'ultralytics',
+        'framework_version': '8.4.127', 'requested_strategy': 'auto',
+        'resolved_strategy': plan['resolved_strategy'],
+        'actual_strategy': plan['resolved_strategy'], 'source_nc': 1, 'target_nc': 1,
+        'status': status,
+        'generic_transfer': {'copied_tensor_count': 0},
+        'class_results': [{
+            'target_class_id': row['target_class_id'],
+            'target_code': row['target_code'],
+            'target_output_name': row['target_output_name'],
+            'source_class_id': row['source_class_id'],
+            'source_name': row['source_name'],
+            'match_kind': row['match_kind'],
+            'status': row['status'],
+            'result': 'FULL_ROW' if row['status'] == 'mapped' else 'NEW_INITIALIZED',
+        } for row in plan['classes']],
+        'verification': {'mapped_rows_verified': True, 'new_rows_untouched': True,
+                         'verified': status == 'verified'},
     }
-    platform.shared_task_artifacts().atomic_write_json(
-        task_id, "model-initialization.json", receipt)
-    stored = client.get(
+    receipt['receipt_digest'] = receipt_digest(receipt)
+    return plan, receipt
+
+
+def test_task_model_initialization_endpoint_reports_real_and_historical_states(
+        client, seeded_project, tmp_path):
+    """Only a formally bound and re-verified receipt may be reported as verified."""
+    import app as platform
+
+    project_id, task_id = _model_init_task(client, seeded_project, tmp_path)
+    artifacts = platform.shared_task_artifacts()
+
+    pending = client.get(
         f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
-    assert stored.status_code == 200 and stored.json()["available"] is True
-    assert stored.json()["receipt"]["class_results"][0]["result"] == "BIAS_ONLY"
+    assert pending.status_code == 200, pending.text
+    assert pending.json()['status'] == 'pending'
+    assert pending.json()['available'] is False
+
+    plan, receipt = _real_plan_and_receipt(platform.DATA_DIR, task_id)
+    artifacts.atomic_write_json(task_id, 'model-transfer-plan.json', plan)
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', receipt)
+    verified = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    body = verified.json()
+    assert body['status'] == 'verified' and body['source'] == 'task_artifact'
+    assert body['verification'] == {'valid': True, 'code': ''}
+    assert body['plan']['resolved_strategy'] == plan['resolved_strategy']
+
+    tampered = dict(receipt)
+    tampered['receipt_digest'] = '0' * 64
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', tampered)
+    invalid = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert invalid.json()['status'] == 'invalid_evidence'
+    assert invalid.json()['verification']['code'] == 'TRANSFER_RECEIPT_DIGEST_MISMATCH'
+
+    failed_plan, failed_receipt = _real_plan_and_receipt(
+        platform.DATA_DIR, task_id, status='failed')
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', failed_receipt)
+    failed = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert failed.json()['status'] == 'failed'
 
     foreign = client.get(
         f"/api/v62/projects/{project_id}/tasks/train_aaaaaaaaaaaaaaaaaaaa/model-initialization")
     assert foreign.status_code == 404
 
-def test_task_model_initialization_falls_back_to_the_remote_result_manifest(client, seeded_project):
-    """A remote agent's verified receipt travels in its result manifest."""
-    import hashlib
 
+def test_task_model_initialization_ignores_unbound_result_directories(
+        client, seeded_project, tmp_path):
+    """A directory that merely looks newer is never treated as formal evidence."""
     import app as platform
-    from platform_core import mother_model_assets
 
-    project_id, _seed = seeded_project
-    from tests.api.test_training_request import _training_create_replay_fixture
-
-    project_id, payload = _training_create_replay_fixture(client, (project_id, _seed))
-    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
-    body = b'model-init-remote-mother' * 256
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(body)
-    digest = hashlib.sha256(body).hexdigest()
-    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
-    mother_model_assets.put_asset(platform.DATA_DIR, {
-        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
-        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
-        'size_bytes': len(body), 'sha256': digest, 'names': ['fire'], 'nc': 1,
-        'task': 'detect', 'validation_error': '',
-    })
-    try:
-        payload = {**payload, 'task_id': platform._new_training_task_id(),
-                   'model': 'asset:' + asset['asset_id']}
-        started = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
-        assert started.status_code == 202, started.text
-    finally:
-        registry = mother_model_assets.registry_path(platform.DATA_DIR)
-        try:
-            stored = json.loads(registry.read_text(encoding='utf-8'))
-            stored['items'] = [row for row in stored.get('items', [])
-                               if row.get('asset_id') != asset['asset_id']]
-            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
-        except (OSError, ValueError):
-            pass
-    task_id = started.json()["task"]["task_id"]
-    platform.shared_task_artifacts().atomic_write_json(task_id, 'remote-results/2/result.json', {
+    project_id, task_id = _model_init_task(client, seeded_project, tmp_path)
+    artifacts = platform.shared_task_artifacts()
+    _plan, receipt = _real_plan_and_receipt(platform.DATA_DIR, task_id)
+    artifacts.atomic_write_json(task_id, 'remote-results/2/result.json', {
         'task_id': task_id, 'remote_execution': True,
-        'model_initialization': {
-            'schema_version': 1, 'status': 'verified', 'plan_digest': 'remote-digest',
-            'actual_strategy': 'reset_class_outputs', 'resolved_strategy': 'reset_class_outputs',
-            'source_nc': 80, 'target_nc': 1, 'receipt_digest': 'remote-receipt',
-            'class_results': [{'target_class_id': 0, 'target_code': 'fire',
-                               'target_output_name': 'fire', 'status': 'reset',
-                               'result': 'NEW_INITIALIZED'}],
-            'verification': {'mapped_rows_verified': True},
-        },
+        'model_initialization': receipt,
     })
     response = client.get(
         f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
     assert response.status_code == 200, response.text
-    body = response.json()
-    assert body['available'] is True and body['source'] == 'remote_result'
-    assert body['receipt']['actual_strategy'] == 'reset_class_outputs'
-    assert body['receipt']['receipt_digest'] == 'remote-receipt'
+    # The task did not commit that generation, so the receipt is not evidence.
+    assert response.json()['available'] is False
+    assert response.json()['status'] in {'pending', 'historical'}
+
+    # Once the acceptance owner persists the bound artifact, it is readable.
+    plan = _plan
+    artifacts.atomic_write_json(task_id, 'model-transfer-plan.json', plan)
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', receipt)
+    bound = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert bound.json()['status'] == 'verified'
