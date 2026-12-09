@@ -156,3 +156,71 @@ def test_review_revision_and_unknown_batch(client, seeded_project):
         f"/api/v62/projects/{project_id}/mother-model-evaluations/mmeval_missing")
     assert missing.status_code == 404
     assert missing.json()["code"] == "MOTHER_EVAL_BATCH_NOT_FOUND"
+
+def test_review_summary_reuse_and_export(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",))
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_b/samples",
+        files=[
+            ("files", ("a.png", _png_bytes((10, 20, 30)), "image/png")),
+            ("files", ("b.png", _png_bytes((40, 50, 60)), "image/png")),
+        ],
+    )
+    samples = upload.json()["accepted"]
+    assert len(samples) == 2
+    created = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"name": "复核统计", "samples": samples, "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()
+    batch = created["batch"]
+    run = batch["runs"][0]
+    assert run["summary"]["review"] == {
+        "reviewed": 0, "unreviewed": 2, "correct": 0,
+        "false_positive": 0, "false_negative": 0, "both": 0}
+    assert run["summary"]["metrics"] is None
+
+    for sample, state in zip(samples, ["correct", "false_positive"]):
+        saved = client.post(
+            f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/reviews",
+            json={"run_id": run["run_id"], "sample_id": sample["sample_id"],
+                  "state": state},
+        )
+        assert saved.status_code == 200, saved.text
+    detail = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}").json()
+    summary = detail["batch"]["runs"][0]["summary"]
+    assert summary["review"]["reviewed"] == 2
+    assert summary["review"]["unreviewed"] == 0
+    assert summary["review"]["correct"] == 1
+    assert summary["review"]["false_positive"] == 1
+    # No GT was evaluated, so no accuracy claim may appear.
+    assert summary["metrics"] is None
+
+    reused = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"name": "复用历史素材", "reuse_of_batch_id": batch["batch_id"],
+              "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 800}]},
+    )
+    assert reused.status_code == 200, reused.text
+    reused_batch = reused.json()["batch"]
+    assert reused_batch["batch_id"] != batch["batch_id"]
+    assert [row["sample_id"] for row in reused_batch["samples"]] == [
+        row["sample_id"] for row in batch["samples"]]
+    assert reused_batch["runs"][0]["task_id"] != run["task_id"]
+
+    export = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/export?format=csv")
+    assert export.status_code == 200, export.text
+    assert export.headers["content-type"].startswith("text/csv")
+    assert "sample_id" in export.text.splitlines()[0]
+    missing = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/mmret_missing/export")
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "MOTHER_EVAL_RUN_NOT_FOUND"

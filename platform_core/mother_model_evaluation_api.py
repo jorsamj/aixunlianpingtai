@@ -96,9 +96,44 @@ def create_mother_model_evaluation_router(
             raise _refuse("MOTHER_EVAL_BATCH_NOT_FOUND", "评测批次不存在", 404)
         return batch
 
+    def run_summary(batch: Mapping[str, Any], run: Mapping[str, Any],
+                    reviews: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+        """Honest per-run numbers: task result + manual review, never accuracy."""
+        artifacts = shared_task_artifacts()
+        result = {}
+        try:
+            result = artifacts.read_json(str(run["task_id"]), "result.json", default={}) or {}
+        except Exception:  # noqa: BLE001 - a missing result is simply unknown
+            result = {}
+        sample_reviews = [row for row in reviews.values()
+                          if str(row.get("run_id")) == str(run.get("run_id"))]
+        counts = {"reviewed": 0, "unreviewed": 0, "correct": 0,
+                  "false_positive": 0, "false_negative": 0, "both": 0}
+        for row in sample_reviews:
+            state = str(row.get("state") or "unreviewed")
+            if state == "unreviewed":
+                continue
+            counts["reviewed"] += 1
+            if state in counts:
+                counts[state] += 1
+        total = int(batch.get("sample_count") or result.get("sample_count") or 0)
+        counts["unreviewed"] = max(0, total - counts["reviewed"])
+        return {
+            "sample_count": total,
+            "processed_count": int(result.get("processed_count") or 0),
+            "failed_count": int(result.get("failed_count") or 0),
+            "detection_count": int(result.get("detection_count") or 0),
+            "total_ms": (result.get("timing") or {}).get("total_ms"),
+            "phases_measured": (result.get("timing") or {}).get("phases_measured"),
+            "review": counts,
+            # No accuracy/precision/mAP is claimed without verified GT.
+            "metrics": None,
+        }
+
     def reconcile(batch: Mapping[str, Any]) -> dict[str, Any]:
         """Displayed run state always comes from the durable Task, not the file."""
         repository = shared_task_repository()
+        reviews = dict(batch.get("reviews") or {})
         runs = []
         for row in batch.get("runs") or ():
             task = repository.get(str(row.get("task_id") or ""))
@@ -109,7 +144,8 @@ def create_mother_model_evaluation_router(
                           "SUCCEEDED": "succeeded", "FAILED": "failed",
                           "CANCELLED": "cancelled",
                           "CANCEL_REQUESTED": "cancelled"}.get(str(value), status)
-            runs.append({**row, "status": status})
+            runs.append({**row, "status": status,
+                         "summary": run_summary(batch, row, reviews)})
         from .mother_model_evaluation import batch_status
 
         return {**dict(batch), "runs": runs, "status": batch_status(runs)}
@@ -187,6 +223,17 @@ def create_mother_model_evaluation_router(
 
     def _create_batch(project_id: str, data: dict[str, Any],
                       owner: MotherModelEvaluationStore, request: Request):
+        # Reusing a history batch copies its frozen sample identity; the caller
+        # still gets a brand new batch and new task identities.
+        reuse_id = str(data.get("reuse_of_batch_id") or "").strip()
+        source_samples = []
+        if reuse_id and not data.get("samples"):
+            previous = owner.get_batch(reuse_id)
+            if previous is None:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_BATCH_NOT_FOUND", "要复用的历史评测批次不存在", 404)
+            source_samples = [dict(row) for row in previous.get("samples") or ()]
+            data = {**data, "samples": source_samples}
         samples = normalize_samples(data.get("samples") or ())
         catalogue = {str(row["asset_id"]): row for row in eligible_models(project_id)}
         categories = [str(code) for code in (data.get("categories") or ())]
@@ -322,6 +369,63 @@ def create_mother_model_evaluation_router(
             raise _error(error) from error
         return {"ok": True, "review": updated["review"],
                 "reviewed_sample_count": updated["batch"].get("reviewed_sample_count", 0)}
+
+    # -- export -----------------------------------------------------------
+    @router.get(f"{prefix}/{{batch_id}}/runs/{{run_id}}/export")
+    def export_run(project_id: str, batch_id: str, run_id: str, format: str = "json"):
+        batch = batch_or_404(project_id, batch_id)
+        run = next((row for row in batch.get("runs") or ()
+                    if str(row.get("run_id")) == str(run_id)), None)
+        if run is None:
+            raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
+        artifacts = shared_task_artifacts()
+        rows: list[dict[str, Any]] = []
+        page = 0
+        while page < 20:
+            reference = DETECTIONS_REF if page == 0 else f"detections-{page + 1}.json"
+            payload = artifacts.read_json(str(run["task_id"]), reference, default=None)
+            if not isinstance(payload, dict):
+                break
+            rows.extend(payload.get("items") or ())
+            if len(payload.get("items") or ()) < PAGE_SIZE:
+                break
+            page += 1
+        if format == "csv":
+            import csv
+            import io as _io
+            from fastapi.responses import PlainTextResponse
+
+            buffer = _io.StringIO()
+            writer = csv.writer(buffer)
+            writer.writerow(["run_id", "sample_id", "filename", "status", "class_id",
+                             "class_name", "confidence", "x1", "y1", "x2", "y2",
+                             "image_sha256", "model_sha256", "imgsz"])
+            filenames = {str(row.get("sample_id")): str(row.get("filename") or "")
+                         for row in batch.get("samples") or ()}
+            for row in rows:
+                base = [run_id, row.get("sample_id"), filenames.get(str(row.get("sample_id")), ""),
+                        row.get("status"), "", "", "", "", "", "", "",
+                        row.get("image_sha256"), row.get("model_sha256"),
+                        (row.get("params") or {}).get("imgsz")]
+                boxes = row.get("detections") or ((),)
+                for box in (boxes or [None]):
+                    if box is None:
+                        writer.writerow(base)
+                        continue
+                    xyxy = list(box.get("xyxy") or ()) + ["", "", "", ""]
+                    writer.writerow([base[0], base[1], base[2], base[3],
+                                     box.get("class_id"), box.get("class_name"),
+                                     box.get("confidence"), *xyxy[:4],
+                                     base[11], base[12], base[13]])
+            return PlainTextResponse(
+                buffer.getvalue(), media_type="text/csv",
+                headers={"Content-Disposition":
+                         f'attachment; filename="{run_id}-detections.csv"'})
+        return {"ok": True, "run_id": run_id,
+                "model": {"asset_id": run.get("asset_id"),
+                          "sha256": run.get("model_sha256")},
+                "params": dict(run.get("params") or {}),
+                "items": rows}
 
     # -- cancellation -----------------------------------------------------
     @router.post(f"{prefix}/{{batch_id}}/cancel")
