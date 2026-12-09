@@ -541,3 +541,44 @@ def test_member_snapshot_uses_material_index_and_reads_legacy_project_pool(tmp_p
         assert 'SEARCH' in plan and 'ix_negative_pool_material_algorithm' in plan
         db.execute('DROP TABLE negative_pool_algorithm_members');db.commit()
     assert pool.member_snapshot('0')['algorithms']==[]
+
+def test_restricted_identity_matches_the_original_correlated_predicate(tmp_path):
+    """The set-based alias query must answer exactly what the per-candidate scan did."""
+    import json
+    from contextlib import closing
+    from platform_core.negative_pool import _LIVE
+
+    repo, pool = setup(tmp_path)
+    digest = "a" * 64
+    # 0 = live pool member, 1 = content alias of 0 that is not a member,
+    # 2 = empty digest, 3 = pool member whose row is deleted, 9 = unknown id.
+    repo.patch({"0": {"content_sha256": digest}, "1": {"content_sha256": digest},
+                "2": {"content_sha256": ""}})
+    pool.members(["0", "3"])
+    repo.patch({"3": {"deleted": 1}})
+    ids = ["0", "1", "2", "3", "9"]
+
+    answer = pool.restricted_identity(ids)
+    with closing(repo._connect()) as database:
+        payload = json.dumps(ids)
+        members = {str(row[0]) for row in database.execute(
+            "SELECT m.id FROM materials m WHERE " + _LIVE
+            + " AND m.id IN (SELECT value FROM json_each(?))"
+            + " AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)",
+            [payload])}
+        aliases = {str(row[0]) for row in database.execute(
+            "SELECT m.id FROM materials m WHERE " + _LIVE
+            + " AND m.id IN (SELECT value FROM json_each(?))"
+            + " AND m.content_sha256<>''"
+            + " AND EXISTS (SELECT 1 FROM negative_pool_members n"
+            + " JOIN materials pm ON pm.id=n.material_id"
+            + " WHERE pm.content_sha256=m.content_sha256 AND " + _LIVE.replace("m.", "pm.") + ")",
+            [payload])}
+    assert answer["member_ids"] == members == {"0"}
+    assert answer["alias_ids"] == aliases - members == {"1"}
+
+
+def test_restricted_identity_is_empty_without_pool_tables(tmp_path):
+    """An uninitialised pool answers empty instead of failing or scanning."""
+    repo, pool = setup(tmp_path)
+    assert pool.restricted_identity(["0", "1"]) == {"member_ids": set(), "alias_ids": set()}

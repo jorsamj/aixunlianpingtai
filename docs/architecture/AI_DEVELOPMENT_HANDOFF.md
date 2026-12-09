@@ -1,5 +1,21 @@
 # AI 开发接续入口
 
+## 2026-12-09 · TRAIN-CREATE-P0-CLOSE（重量级环境核验移入正式准备 + 指纹分块）
+
+**代码**：`TRAIN-CREATE-RUNTIME-CLOSE` / `SCALE-CLOSE` / `REGRESSION`。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+**先把上一轮报告的表述纠正**：上一轮写“父 Task 已经在重量计算前落库”并不准确。真实顺序是：
+
+- **Task 落库前的同步工作**（全在 `_enqueue_explicit_training_locked` 内、task 锁内、HTTP 线程上）：算法/版本身份解析、高级标签合同、`resolve_training_split`（Selection 读取 + 负样本成员/资格/内容别名 + 历史排除）、母模型冻结与安全核验、请求身份计算、批量背景确认指纹、正式素材来源准入（`assert_material_input_admission`）、版本退役预留、Selection 提交、Payload 发布，最后才 `TaskRepository.create`。
+- **Task 落库后的工作**：Job 投影、`trainprep_*` 子任务创建、版本准入完成、HTTP 202；之后由 TRAINING_PREPARE 在 Worker 侧执行素材/标签合同冻结、母模型资产复核、数据快照、正式训练输入 READY。
+- 因此“受理很快”来自**减少落库前的重复计算**，而不是把落库前工作搬到后台；本轮才把**重量级运行环境导入**真正移出落库前路径。
+
+- 重量级运行环境核验整改：新增单一 Owner `platform_core/training_runtime_check.py`（`require_training_interpreter` 轻量身份检查 + `verify_training_runtime` 真实导入 Torch/TorchVision/Ultralytics/YOLO）。`admission_mode=background` 创建只做轻量解释器身份检查；真实导入在 `TrainingPrepareHandler.run()` 内、昂贵输入工作之前执行，失败即 `BLOCKED_BY_ENVIRONMENT` + `TRAINING_LOCAL_RUNTIME_UNAVAILABLE`，父任务保持 `training.input.ready` 不可领取。`admission_mode=synchronous` 保留原有同步即时报错。上一轮新增的解释器身份缓存已**整体删除**（不再用“同一解释器文件”证明依赖树完好）。
+- 指纹规模安全：`MaterialRepository.consume_many()` 单连接、400 行有界分块；`training_background_selection_fingerprint` 改为按块增量摘要，避免单条 `IN` 绑定全部 ID 与整批 payload 驻留内存。摘要字节不变。
+- 复现工具：`tools/benchmark_training_create.py`（隔离临时目录、真实 POST、真实 Owner，支持 300/20k/30k/200k 库与负样本 SQL before/after 预算基准）。
+- **验证（LOCALLY_VERIFIED）**：见本轮报告；真实 Chrome 与既有 CI 分别覆盖前后端合同。
+- **未验证**：生产 A800 现场性能 `FIELD_PENDING`；生产回归只看准确 SHA 的 GitHub CI。
+
 ## 2026-12-09 · TRAIN-CREATE-P0（训练创建性能与受理体验专项）
 
 **代码**：`746237f4`（探测 + 三处实测热点整改）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署、未改 VERSION。
