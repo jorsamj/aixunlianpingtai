@@ -67,6 +67,11 @@ class TrainReq(BaseModel):
     algorithm_asset_id: Optional[str] = ""
     base_version_id: Optional[str] = ""
     model: str = "yolo11n.pt"
+    # Model-initialization intent. "auto" lets the platform resolve the verified
+    # strategy from the source checkpoint and the formal target label schema;
+    # "reset_class_outputs" and "scratch" are explicit user choices. The resolved
+    # plan is frozen into the label contract, never re-derived by the worker.
+    transfer_strategy: Literal["auto", "reset_class_outputs", "scratch"] = "auto"
     epochs: int = 250
     imgsz: int = 800
     batch: StrictInt = 8

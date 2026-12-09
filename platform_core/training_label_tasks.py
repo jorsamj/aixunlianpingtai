@@ -880,6 +880,126 @@ def _apply_advanced_label_config(
     }
 
 
+def _label_schema_digest(effective: Sequence[Mapping[str, Any]]) -> str:
+    """Deterministic identity of the final target class schema."""
+    rows = [
+        {
+            "class_id": int(item.get("class_id", index)),
+            "code": str(item.get("code") or ""),
+            "output_name": str(item.get("output_name") or item.get("display_name") or item.get("code") or ""),
+        }
+        for index, item in enumerate(effective)
+    ]
+    return hashlib.sha256(
+        json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _attach_transfer_plan(
+    contract: dict[str, Any],
+    *,
+    payload: Mapping[str, Any],
+    previous: Mapping[str, Any] | None,
+    base_contract: Mapping[str, Any],
+    transfer_source_asset: Mapping[str, Any] | None,
+    inherited: Sequence[Mapping[str, Any]],
+    project_id: str = "",
+) -> None:
+    """Freeze the model-initialization plan into the label contract.
+
+    The plan is pure data: no Torch, no weight access, no material scan. It is
+    derived from the already-resolved source identity and the final target class
+    schema, so creation/prepare/preview all read the same immutable contract.
+    Legacy behaviour is preserved when the plan cannot be built from verified
+    identity (nothing is attached, nothing is silently relaxed).
+    """
+    from .training_transfer_plan import (
+        TransferPlanError, public_preview, resolve_transfer_plan,
+    )
+
+    effective = [dict(item) for item in contract.get("effective_label_schema") or []]
+    if not effective:
+        return
+    framework = str(contract.get("framework") or "ultralytics").strip().lower()
+    if framework != "ultralytics":
+        return
+    target = {
+        "nc": len(effective),
+        "classes": [
+            {
+                "class_id": int(item.get("class_id", index)),
+                "code": str(item.get("code") or ""),
+                "output_name": str(
+                    item.get("output_name") or item.get("display_name") or item.get("code") or ""
+                ),
+            }
+            for index, item in enumerate(effective)
+        ],
+    }
+    identity = {
+        "project_id": str(contract.get("project_id") or project_id or ""),
+        "algorithm_asset_id": str(contract.get("algorithm_id") or ""),
+        "base_version_id": str(base_contract.get("base_version_id") or "") or None,
+        "label_schema_digest": _label_schema_digest(effective),
+    }
+    requested = str(payload.get("transfer_strategy") or "auto").strip().lower() or "auto"
+    raw_mappings = _normalize_base_label_mapping(payload)
+    source: dict[str, Any] = {}
+    if previous is not None:
+        names = [str(item.get("code") or "") for item in inherited]
+        source = {
+            "kind": "previous_version",
+            "asset_id": "",
+            "base_version_id": str(previous.get("version_id") or base_contract.get("base_version_id") or ""),
+            "sha256": str(base_contract.get("base_model_sha256") or ""),
+            "size_bytes": int(base_contract.get("base_model_size_bytes") or 0),
+            "framework": framework,
+            "task": "detect",
+            "architecture": "DetectionModel",
+            "nc": len(names),
+            "names": [{"class_id": index, "name": name} for index, name in enumerate(names)],
+        }
+    elif transfer_source_asset is not None:
+        names = _source_class_names(transfer_source_asset.get("names"))
+        source = {
+            "kind": "mother_model" if names else "architecture_only",
+            "asset_id": str(transfer_source_asset.get("asset_id") or ""),
+            "base_version_id": None,
+            "sha256": str(base_contract.get("base_model_sha256") or ""),
+            "size_bytes": int(base_contract.get("base_model_size_bytes") or 0),
+            "framework": framework,
+            "task": str(transfer_source_asset.get("task") or "detect").strip().lower(),
+            "architecture": "DetectionModel",
+            "nc": len(names),
+            "names": [{"class_id": index, "name": name} for index, name in enumerate(names)],
+        }
+    else:
+        return
+    try:
+        plan = resolve_transfer_plan(
+            source=source, target=target, requested_strategy=requested,
+            mappings=raw_mappings, identity=identity,
+        )
+    except TransferPlanError as error:
+        if requested == "auto" and not raw_mappings:
+            # No verified identity to plan from: keep the legacy contract intact
+            # instead of inventing a mapping or blocking an existing flow.
+            return
+        raise ValueError(f"{error.code}: {error}") from error
+    contract["transfer_plan"] = plan
+    contract["transfer_plan_digest"] = plan["plan_digest"]
+    contract["transfer_plan_preview"] = public_preview(
+        plan, source_label=str(contract.get("base_model_reference") or ""),
+    )
+    contract["model_initialization"] = {
+        "schema_version": plan["schema_version"],
+        "policy_version": plan["policy_version"],
+        "plan_digest": plan["plan_digest"],
+        "requested_strategy": plan["requested_strategy"],
+        "resolved_strategy": plan["resolved_strategy"],
+    }
+
+
 def resolve_training_label_contract(
     data_dir: str | Path,
     project: str | Path,
@@ -1023,6 +1143,7 @@ def resolve_training_label_contract(
         raise ValueError("训练标签 class_id 必须连续为 0..N-1")
 
     mother_evidence: dict[str, Any] = {}
+    transfer_source_asset: Mapping[str, Any] | None = None
     if previous is None and include_base_weight_digest and base_contract.get("base_model_sha256"):
         # Preserve the source checkpoint's real, ordered class IDs separately
         # from the dataset GT. Never interpret class 0 from an uploaded weight
@@ -1033,6 +1154,7 @@ def resolve_training_label_contract(
                        if item.get("sha256") == base_contract["base_model_sha256"]
                        and item.get("validation_status") == "VERIFIED"
                        and item.get("trainable") is True), None)
+        transfer_source_asset = source
         if source:
             original = _source_class_names(source.get("names"))
             try:
@@ -1109,6 +1231,15 @@ def resolve_training_label_contract(
         "project_label_count": len(project_rank),
         **advanced_meta,
     }
+    _attach_transfer_plan(
+        contract,
+        payload=payload,
+        previous=previous,
+        base_contract=base_contract,
+        transfer_source_asset=transfer_source_asset,
+        inherited=inherited,
+        project_id=project_path.name,
+    )
 
     receipt_ids = _unique_codes([*(payload.get("train_image_ids") or []), *(payload.get("val_image_ids") or []),
         *(payload.get("selected_image_ids") or []), *(payload.get("image_ids") or []), *(payload.get("test_image_ids") or [])])
