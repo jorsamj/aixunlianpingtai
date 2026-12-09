@@ -6,6 +6,7 @@ import {Cpu, Files, Search, Setting} from '@element-plus/icons-vue';
 import {request} from './http';
 import {useWorkspace} from './main';
 import TrainingMaterials from './TrainingMaterials.vue';
+import ModelTransferPlan from './ModelTransferPlan.vue';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
 import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
 import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload} from '../../../static/modules/training-submit.js';
@@ -399,6 +400,16 @@ void load();
     <div v-if="conflictingLabelCodes.length" class="warn"><dt>映射冲突</dt><dd>{{conflictingLabelCodes.join('、')}} 已由基座继承，请勿重复新增</dd></div>
     <div v-if="platformMissingLabelCodes.length" class="warn"><dt>平台缺失</dt><dd>{{platformMissingLabelCodes.join('、')}} 尚未在项目标签库登记</dd></div>
   </dl>
+  <ModelTransferPlan
+    :project-id="projectId" :algorithm-id="algorithmId" :model="String(draft.config.model || '')"
+    :train-labels="draft.newLabelCodes" :base-version-id="draft.baseVersionId"
+    :advanced-label-config="draft.config.advanced_label_config"
+    :pretrained="draft.config.pretrained !== false"
+    :strategy="String(draft.config.transfer_strategy || 'auto')"
+    :mappings="Array.isArray(draft.config.base_label_mapping) ? draft.config.base_label_mapping : []"
+    :has-previous-version="Boolean(draft.baseVersionId)"
+    @update:strategy="value => draft.config.transfer_strategy = value"
+    @update:mappings="value => draft.config.base_label_mapping = value"/>
   <details v-if="inheritedLabelCodes.length" class="training-inherited-labels"><summary>继承标签顺序（来自训练基座）</summary><ol><li v-for="code in inheritedLabelCodes" :key="code">{{code}}</li></ol><p>类别顺序以基座为准；新增标签追加在后，平台不会因本次素材未覆盖而删除继承类别。</p></details>
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
