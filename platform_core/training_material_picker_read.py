@@ -124,6 +124,7 @@ class PickerFilter:
     image_ids: tuple[str, ...] | None = None
     negative_pool_only: bool = False
     negative_category_ids: tuple[str, ...] = ()
+    negative_pool_scope: str = ""
     algorithm_asset_id: str = ""
     dataset_id: str = ""
     split: str = ""
@@ -1621,12 +1622,23 @@ class PostgresPickerReadProvider(PickerReadProvider):
         # Existing contract: the pool branch activates on ``negative_pool_only`` or
         # categories; an algorithm id only narrows an already active pool filter.
         if filters.negative_pool_only or categories:
+            scope = str(filters.negative_pool_scope or "project").strip()
+            if scope not in {"project", "algorithm"}:
+                raise ValueError("负样本池来源无效，只能是项目公共池或历史算法池")
             clauses.append(_PG_LIVE)
             clauses.append(_POOL_MEMBER)
             if categories:
                 clauses.append(_POOL_CATEGORY)
                 params.append(categories)
-            if algorithm:
+            if scope == "project":
+                # A legacy member that still carries current formal GT is a
+                # visible management conflict, never a legal background.
+                clauses.append("COALESCE(m.payload->>'annotation_state','') <> 'annotated'")
+                clauses.append(
+                    "COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(m.payload->'labels')='array' "
+                    "THEN m.payload->'labels' ELSE '[]'::jsonb END),0)=0"
+                )
+            elif algorithm:
                 clauses.append(_POOL_ALGORITHM)
                 params.append(algorithm)
         return clauses, params
