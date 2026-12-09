@@ -4288,3 +4288,167 @@ def test_official_class_count_change_allows_three_class_advanced_order_through_h
     assert [row["output_name"] for row in input_freeze["label_schema"]] == ["Water", "Fire", "Smoke"]
     assert input_freeze["label_contract"]["base_model_class_relation"] == "different_class_count"
     assert frozen["label_contract"]["model_class_order"] == ["water", "fire", "smoke"]
+
+def _claim_prepare_lease(platform, task_id: str):
+    """Claim the durable TRAINING_PREPARE child of one training task."""
+    from platform_core.task_runtime import TaskKind
+    repository = platform.shared_task_repository()
+    for _ in range(50):
+        lease = repository.claim_next(
+            "runtime-gate-probe", [TaskKind.TRAINING_PREPARE], {"training.prepare"},
+            admission=lambda database, candidate, *args: (
+                candidate["task_id"] == f"trainprep_{task_id}", "runtime gate probe",
+            ),
+        )
+        if lease is not None:
+            return lease
+    return None
+
+
+def test_background_create_defers_the_heavy_runtime_import_to_training_prepare(client, seeded_project, monkeypatch):
+    """A background create must not pay a cold Torch/Ultralytics import on the request thread."""
+    import app as platform
+    import platform_core.training_runtime_check as runtime_owner
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    seen = {"synchronous_probe": 0, "heavy_import": 0}
+    monkeypatch.setattr(platform, "check_ultralytics_train_runtime",
+                        lambda *args, **kwargs: seen.__setitem__("synchronous_probe", seen["synchronous_probe"] + 1))
+
+    def heavy_import(*args, **kwargs):
+        seen["heavy_import"] += 1
+        raise runtime_owner.TrainingRuntimeUnavailable("训练环境不可用：probe 不应在受理线程执行")
+
+    monkeypatch.setattr(runtime_owner, "verify_training_runtime", heavy_import)
+
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        **payload, "task_id": platform._new_training_task_id(),
+        "admission_mode": "background", "review_all_training_backgrounds": True,
+    })
+    assert started.status_code == 202, started.text
+    task_id = started.json()["task"]["task_id"]
+    # 1. Admission returned 202 without running the heavyweight import.
+    assert seen["heavy_import"] == 0 and seen["synchronous_probe"] == 0
+    # 2. The durable parent and its prepare child are real persisted tasks.
+    from platform_core.task_runtime import TaskKind, TaskStatus, WorkerContext
+    repository = platform.shared_task_repository()
+    parent = repository.get(task_id)
+    assert parent is not None and parent.kind is TaskKind.TRAINING
+    assert parent.stage == "training_input_pending"
+    assert parent.required_capabilities == ("training.input.ready",)
+    prep = repository.get(f"trainprep_{task_id}")
+    assert prep is not None and prep.kind is TaskKind.TRAINING_PREPARE
+
+    # 3. A training worker cannot claim the parent before preparation succeeds.
+    #    Scope the attempt to this task: the shared test repository may still hold
+    #    other queued trainings, and the capability rule is what must refuse this one.
+    assert repository.claim_next(
+        "gpu-worker", [TaskKind.TRAINING], {"training.ultralytics"},
+        admission=lambda database, candidate, *args: (
+            candidate["task_id"] == task_id, "scoped to the task under test"),
+    ) is None
+    assert repository.get(task_id).status is TaskStatus.QUEUED
+
+    # 4. Prepare performs the real environment verification and fails formally.
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    lease = _claim_prepare_lease(platform, task_id)
+    assert lease is not None and lease.task.task_id == f"trainprep_{task_id}"
+    context = WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts())
+    inherited = None
+    try:
+        handler.run(context)
+    except BaseException as error:  # noqa: BLE001 - the coded failure is the assertion
+        inherited = error
+    finally:
+        with repository._connect() as database:
+            database.execute(
+                "UPDATE tasks SET status='QUEUED',stage='queued',worker_id=NULL,"
+                "lease_token=NULL,lease_expires_at=NULL WHERE task_id=? AND lease_token=?",
+                (lease.task.task_id, lease.lease_token),
+            )
+    from platform_core.remote_training_tasks import RemoteTrainingPreparationError
+    assert isinstance(inherited, RemoteTrainingPreparationError), inherited
+    assert inherited.code == "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    assert seen["heavy_import"] == 1
+    # 5. The parent is a real, readable environment failure - never READY.
+    failed = repository.get(task_id)
+    assert failed.status is TaskStatus.BLOCKED_BY_ENVIRONMENT
+    assert failed.stage == "training_input_preparation_failed"
+    assert "TRAINING_LOCAL_RUNTIME_UNAVAILABLE" in str(failed.error or "")
+    evidence = platform.shared_task_artifacts().read_json(task_id, "input-preparation-error.json", default={})
+    assert evidence.get("code") == "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    assert evidence.get("stage") == "training_input_preparation_failed"
+    # 6. Nothing was frozen or published for a task whose runtime never verified.
+    assert not platform.shared_task_artifacts().artifact_path(task_id, "input-freeze.json").exists()
+    stored = platform.shared_task_artifacts().read_json(task_id, failed.payload_ref, default={})
+    assert str(stored.get("training_input_state") or "").upper() != "READY"
+    assert not stored.get("input_freeze_ref")
+
+
+def test_synchronous_compatibility_path_still_verifies_the_runtime_inline(client, seeded_project, monkeypatch):
+    """The legacy synchronous caller keeps its original immediate answer."""
+    import app as platform
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    seen = {"probe": 0}
+
+    def probe(*args, **kwargs):
+        seen["probe"] += 1
+        raise platform.HTTPException(status_code=400, detail="训练环境不可用：synchronous-double")
+
+    monkeypatch.setattr(platform, "check_ultralytics_train_runtime", probe)
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        **payload, "task_id": platform._new_training_task_id(), "admission_mode": "synchronous",
+    })
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    assert seen["probe"] == 1
+    assert platform.shared_task_repository().get(payload["task_id"]) is None
+
+def test_prepare_runtime_gate_lets_a_verified_local_environment_continue(client, seeded_project, monkeypatch):
+    """A verified runtime must not block preparation with an environment failure."""
+    import app as platform
+    import platform_core.training_runtime_check as runtime_owner
+    from platform_core.remote_training_tasks import (
+        RemoteTrainingPreparationError, TrainingPrepareHandler,
+    )
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    calls = []
+    monkeypatch.setattr(runtime_owner, "verify_training_runtime",
+                        lambda *args, **kwargs: calls.append(args) or "2.12.1 0.27.1 8.4.127")
+
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        **payload, "task_id": platform._new_training_task_id(),
+        "admission_mode": "background", "review_all_training_backgrounds": True,
+    })
+    assert started.status_code == 202, started.text
+    task_id = started.json()["task"]["task_id"]
+    from platform_core.task_runtime import WorkerContext
+    repository = platform.shared_task_repository()
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    lease = _claim_prepare_lease(platform, task_id)
+    assert lease is not None
+    context = WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts())
+    inherited = None
+    try:
+        handler.run(context)
+    except BaseException as error:  # noqa: BLE001 - the coded failure is the assertion
+        inherited = error
+    finally:
+        with repository._connect() as database:
+            database.execute(
+                "UPDATE tasks SET status='QUEUED',stage='queued',worker_id=NULL,"
+                "lease_token=NULL,lease_expires_at=NULL WHERE task_id=? AND lease_token=?",
+                (lease.task.task_id, lease.lease_token),
+            )
+    # The runtime gate ran exactly once and passed: whatever stops preparation
+    # later, it is not an environment verdict.
+    assert len(calls) == 1
+    if isinstance(inherited, RemoteTrainingPreparationError):
+        assert inherited.code != "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    parent = repository.get(task_id)
+    assert parent.status.value != "BLOCKED_BY_ENVIRONMENT" or (
+        "TRAINING_LOCAL_RUNTIME_UNAVAILABLE" not in str(parent.error or "")
+    )

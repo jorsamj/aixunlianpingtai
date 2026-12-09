@@ -131,6 +131,7 @@ from platform_core.material_repository import (
     MaterialRepository,
     material_annotation_lifecycle_fence,
     material_dataset_matches,
+    material_store_admission,
 )
 from platform_core.materials import initial_processing_status, mark_ready
 from platform_core.prompts import render_prompt, template_version_id, version_template
@@ -7270,6 +7271,24 @@ _TRAINING_SPLIT = TrainingSplitDependencies(
 )
 
 
+def _creation_negative_pool_materials(project_id: str) -> MaterialRepository:
+    """The material owner the creation-time negative-pool restriction reads.
+
+    The Train/Test negative-pool restriction (direct membership plus content
+    aliases) and the formal negative qualification are answered by the SQLite
+    pool owner. A project whose material store was admitted to PostgreSQL must
+    never fall back to a stale SQLite index for a Train/Test safety decision, so
+    creation fails closed with a coded, readable error instead of silently
+    answering "no restriction".
+    """
+    path = project_dir(project_id)
+    if material_store_admission(path) is not None:
+        raise ValueError(
+            "TRAINING_NEGATIVE_POOL_OWNER_UNAVAILABLE: 素材库已迁移到 PostgreSQL，"
+            "负样本成员与内容别名限制尚无等价读取 Owner，已拒绝创建训练")
+    return MaterialRepository(path)
+
+
 def _training_restricted_pool_identity(project_id: str, image_ids: Any) -> dict[str, list[str]]:
     """Any-scope pool restriction: members of any pool and their content aliases.
 
@@ -7283,7 +7302,7 @@ def _training_restricted_pool_identity(project_id: str, image_ids: Any) -> dict[
     ids = tuple(str(value) for value in (image_ids or ()) if str(value or '').strip())
     if not ids:
         return {'member_ids': [], 'alias_ids': []}
-    answer = open_negative_pool(MaterialRepository(project_dir(project_id))).restricted_identity(ids)
+    answer = open_negative_pool(_creation_negative_pool_materials(project_id)).restricted_identity(ids)
     return {'member_ids': sorted(str(value) for value in answer.get('member_ids') or ()),
             'alias_ids': sorted(str(value) for value in answer.get('alias_ids') or ())}
 
@@ -7317,7 +7336,7 @@ def _training_negative_qualified_ids(project_id: str, algorithm_id: str,
         require_positive_evidence=False,
         include_base_weight_digest=False,
     )
-    materials = MaterialRepository(path)
+    materials = _creation_negative_pool_materials(project_id)
     return sorted(confirmed_negative_ids(
         materials, open_annotation_repository(path), ids, contract,
         require_zero_boxes=True,
@@ -7337,7 +7356,7 @@ def _training_negative_pool_ids(project_id: str, algorithm_id: str,
     ids = tuple(str(value) for value in (image_ids or ()) if str(value or "").strip())
     if not ids:
         return []
-    pool = open_negative_pool(MaterialRepository(project_dir(project_id)))
+    pool = open_negative_pool(_creation_negative_pool_materials(project_id))
     found = pool.scoped_member_ids(ids, algorithm_id=str(algorithm_id or ""), scope="project")
     if str(algorithm_id or ""):
         found |= pool.scoped_member_ids(ids, algorithm_id=str(algorithm_id), scope="algorithm")
@@ -7541,11 +7560,24 @@ def _enqueue_explicit_training_locked(
                                  if Path(str(row.get("path") or "")).resolve() == Path(frozen_mother_model)), None)
         if mother_asset is not None and target == "local":
             from platform_core.training_devices import training_python
+            from platform_core.training_runtime_check import (
+                TrainingRuntimeUnavailable,
+                require_training_interpreter,
+            )
 
             try:
                 with performance_measure("training.create.runtime_check"):
-                    check_ultralytics_train_runtime(training_python(DATA_DIR))
-            except (HTTPException, OSError, ValueError) as error:
+                    if str(payload.admission_mode or "").strip().lower() == "background":
+                        # Durable background admission must not pay a cold
+                        # Torch/Ultralytics import on the request thread. Only the
+                        # cheap interpreter identity is proven here; the real
+                        # import is the formal TRAINING_PREPARE step, and the
+                        # parent stays unclaimable until it passes.
+                        require_training_interpreter(training_python(DATA_DIR))
+                    else:
+                        # The synchronous caller keeps its original immediate answer.
+                        check_ultralytics_train_runtime(training_python(DATA_DIR))
+            except (TrainingRuntimeUnavailable, HTTPException, OSError, ValueError) as error:
                 raise HTTPException(409, detail={"code": "TRAINING_LOCAL_RUNTIME_UNAVAILABLE",
                                                 "message": "本机训练环境未通过 Ultralytics/Torch 核验，请到训练环境重新检测"}) from error
         payload.model = frozen_mother_model
@@ -7719,72 +7751,21 @@ def _enqueue_explicit_training_locked(
     )
 
 
-_TRAINING_RUNTIME_VERIFY_TTL_SECONDS = 600.0
-_TRAINING_RUNTIME_VERIFY_CACHE: Dict[str, Tuple[float, str]] = {}
-_TRAINING_RUNTIME_VERIFY_LOCKS: Dict[str, Any] = {}
-_TRAINING_RUNTIME_VERIFY_GUARD = threading.Lock()
-
-
-def _training_runtime_identity(python_path: str) -> str:
-    """Interpreter identity for the verification cache.
-
-    The path plus the interpreter file's size and mtime: replacing or upgrading
-    the interpreter invalidates the previous answer instead of hiding a broken
-    environment. An unreadable interpreter yields no identity, so the caller
-    always runs the real probe and reports the real failure.
-    """
-    try:
-        info = Path(str(python_path)).stat()
-    except OSError:
-        return ""
-    return f"{os.path.realpath(str(python_path))}|{info.st_size}|{info.st_mtime_ns}"
-
-
-def _training_runtime_lock(identity: str):
-    with _TRAINING_RUNTIME_VERIFY_GUARD:
-        return _TRAINING_RUNTIME_VERIFY_LOCKS.setdefault(identity, threading.Lock())
-
-
-def _probe_ultralytics_train_runtime(python_path: str):
-    """The authoritative import probe; never cached on failure."""
-    performance_count("training.create.runtime_subprocess")
-    try:
-        cp = subprocess.run(
-            [python_path, "-c", "import torch, torchvision, ultralytics; from ultralytics import YOLO; print(torch.__version__, torchvision.__version__, ultralytics.__version__)"],
-            cwd=str(BASE_DIR), capture_output=True, text=True, errors="replace", timeout=30,
-            env={**os.environ.copy(), "PYTHONUTF8":"1", "PYTHONIOENCODING":"utf-8"},
-        )
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"训练环境检查失败：{e}")
-    if cp.returncode != 0:
-        detail = (cp.stderr or cp.stdout or "未知错误").strip().splitlines()
-        raise HTTPException(status_code=400, detail="训练环境不可用：" + " | ".join(detail[-5:]))
-    return (cp.stdout or "").strip()
-
-
 def check_ultralytics_train_runtime(python_path: str):
     """Quick import test before creating a job. It catches broken external environments immediately.
 
-    A full cold Torch/Ultralytics import costs seconds to tens of seconds, so a
-    successful verification of this exact interpreter is reused for a bounded
-    window and concurrent creations share a single probe. Failures are never
-    cached, and any interpreter change invalidates the cached answer.
+    This is the *synchronous* compatibility path only. A durable background
+    creation does not import Torch here: the authoritative probe belongs to the
+    formal TRAINING_PREPARE phase (platform_core.training_runtime_check), so a
+    cold import can never block HTTP admission.
     """
-    identity = _training_runtime_identity(python_path)
-    if not identity:
-        return _probe_ultralytics_train_runtime(python_path)
-    cached = _TRAINING_RUNTIME_VERIFY_CACHE.get(identity)
-    if cached is not None and (time.monotonic() - cached[0]) < _TRAINING_RUNTIME_VERIFY_TTL_SECONDS:
-        performance_count("training.create.runtime_check_reused")
-        return cached[1]
-    with _training_runtime_lock(identity):
-        cached = _TRAINING_RUNTIME_VERIFY_CACHE.get(identity)
-        if cached is not None and (time.monotonic() - cached[0]) < _TRAINING_RUNTIME_VERIFY_TTL_SECONDS:
-            performance_count("training.create.runtime_check_reused")
-            return cached[1]
-        value = _probe_ultralytics_train_runtime(python_path)
-        _TRAINING_RUNTIME_VERIFY_CACHE[identity] = (time.monotonic(), value)
-        return value
+    from platform_core.training_runtime_check import TrainingRuntimeUnavailable, verify_training_runtime
+
+    performance_count("training.create.runtime_subprocess")
+    try:
+        return verify_training_runtime(python_path, cwd=BASE_DIR)
+    except TrainingRuntimeUnavailable as error:
+        raise HTTPException(status_code=400, detail=error.message) from error
 
 
 def _safe_paddle_lr(payload_lr: float, image_count: int = 0, is_cpu: bool = True) -> float:

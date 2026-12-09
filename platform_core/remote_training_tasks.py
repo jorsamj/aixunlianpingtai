@@ -1843,6 +1843,32 @@ class TrainingPrepareHandler:
         # uploads make replay safe; run() revalidates all source truth first.
         return self.run(context)
 
+    def _verify_local_training_runtime(self, context, payload: Mapping[str, Any]) -> None:
+        """Authoritative Torch/Ultralytics import check for a local training.
+
+        A durable background creation returns 202 before this runs, so this is
+        the owner that decides whether the configured training interpreter can
+        actually start. It runs before the expensive input work so a broken
+        environment fails early, and it fails the parent task with a real,
+        readable environment state instead of letting it reach the GPU.
+        Remote targets keep their own node runtime contract and are not checked
+        against the Web process's local interpreter.
+        """
+        from .training_devices import training_python
+        from .training_runtime_check import TrainingRuntimeUnavailable, verify_training_runtime
+
+        if str(payload.get("target") or "local").strip().lower() != "local":
+            return
+        self._heartbeat(context, 1, "verifying_training_runtime", "核验本机训练运行环境")
+        try:
+            verify_training_runtime(training_python(self.data_dir))
+        except TrainingRuntimeUnavailable as error:
+            raise RemoteTrainingPreparationError(
+                "TRAINING_LOCAL_RUNTIME_UNAVAILABLE",
+                error.message,
+                target_status=TaskStatus.BLOCKED_BY_ENVIRONMENT,
+            ) from error
+
     def run(self, context):
         prep_payload = context.artifacts.read_json(
             context.task.task_id,
@@ -1890,6 +1916,9 @@ class TrainingPrepareHandler:
                 and int(payload.get("schema_version") or 0) >= 4
                 and not payload.get("input_freeze_ref")
             ):
+                # Fail a broken local runtime before any expensive input work; the
+                # parent TRAINING task cannot be claimed until preparation succeeds.
+                self._verify_local_training_runtime(context, payload)
                 self._heartbeat(context, 2, "resolving_training_contract", "核验训练素材与标签合同")
                 payload = self._freeze_request_contract(context, target, payload)
             if str(payload.get("training_input_state") or "").upper() == "READY":
