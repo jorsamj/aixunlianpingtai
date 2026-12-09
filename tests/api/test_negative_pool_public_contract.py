@@ -240,3 +240,16 @@ def test_clear_annotations_rejects_non_boolean_and_preflight_is_read_only(tmp_pa
     assert preflight["count"] == 1
     assert preflight["annotation_versions"] == {"m0000": before["version"]}
     assert annotations.get("m0000") == before
+
+
+def test_transfer_evidence_is_part_of_the_formal_annotation_snapshot(tmp_path):
+    from platform_core.u3_shadow import export_project_snapshot
+
+    repository, annotations, pool = _fixture(tmp_path)
+    versions = pool.annotation_conflicts(["m0001"])["annotation_versions"]
+    pool.members(["m0001"], clear_annotations=True, annotation_versions=versions)
+    snapshot = export_project_snapshot(repository.project_path, repository.project_path.name)
+    rows = snapshot["stores"]["annotations"]["evidence"]["annotation_transfer_evidence"]
+    assert len(rows) == 1
+    assert rows[0]["payload"]["image_id"] == "m0001"
+    assert json.loads(rows[0]["payload"]["prior_annotation_json"])["boxes"][0]["label"] == "person"
