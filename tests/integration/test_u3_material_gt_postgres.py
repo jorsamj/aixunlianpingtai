@@ -89,6 +89,18 @@ CREATE TABLE IF NOT EXISTS annotation_label_references (
     PRIMARY KEY(image_id,label_code));
 CREATE TABLE IF NOT EXISTS annotation_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO annotation_meta VALUES ('revision','0');
+CREATE TRIGGER IF NOT EXISTS fixture_annotation_revision_after_insert
+AFTER INSERT ON annotations BEGIN
+    UPDATE annotation_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision';
+END;
+CREATE TRIGGER IF NOT EXISTS fixture_annotation_revision_after_update
+AFTER UPDATE ON annotations BEGIN
+    UPDATE annotation_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision';
+END;
+CREATE TRIGGER IF NOT EXISTS fixture_annotation_revision_after_delete
+AFTER DELETE ON annotations BEGIN
+    UPDATE annotation_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision';
+END;
 """
 _POOL_DDL = """
 CREATE TABLE IF NOT EXISTS negative_pool_members (
