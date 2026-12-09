@@ -37,3 +37,13 @@ test('the Vue training workspace mounts the panel on the same draft fields', () 
   assert.match(create, /draft\.config\.base_label_mapping/);
   assert.match(create, /has-previous-version/);
 });
+
+test('the Vue panel offers a qualified mother-model choice for first training', () => {
+  assert.match(component, /\/api\/training_options/);
+  assert.match(component, /allowModelChoice/);
+  assert.match(component, /update:model/);
+  assert.match(component, /data-vue-model-select/);
+  assert.match(component, /item\?\.trainable === false/);
+  assert.match(create, /:allow-model-choice="!draft\.baseVersionId"/);
+  assert.match(create, /@update:model="value => draft\.config\.model = value"/);
+});

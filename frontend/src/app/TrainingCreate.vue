@@ -408,8 +408,10 @@ void load();
     :strategy="String(draft.config.transfer_strategy || 'auto')"
     :mappings="Array.isArray(draft.config.base_label_mapping) ? draft.config.base_label_mapping : []"
     :has-previous-version="Boolean(draft.baseVersionId)"
+    :allow-model-choice="!draft.baseVersionId"
     @update:strategy="value => draft.config.transfer_strategy = value"
-    @update:mappings="value => draft.config.base_label_mapping = value"/>
+    @update:mappings="value => draft.config.base_label_mapping = value"
+    @update:model="value => draft.config.model = value"/>
   <details v-if="inheritedLabelCodes.length" class="training-inherited-labels"><summary>继承标签顺序（来自训练基座）</summary><ol><li v-for="code in inheritedLabelCodes" :key="code">{{code}}</li></ol><p>类别顺序以基座为准；新增标签追加在后，平台不会因本次素材未覆盖而删除继承类别。</p></details>
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>

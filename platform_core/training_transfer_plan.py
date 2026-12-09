@@ -267,6 +267,22 @@ def _normalize_mappings(
         if code in seen_targets:
             raise TransferPlanError(
                 "TRANSFER_PLAN_MAPPING_DUPLICATE_TARGET", f"多个来源类别被映射到同一个目标标签 {code}")
+        # A manual row may name the source identity it was chosen against. When it
+        # does, it must be this plan's source: a class id from another checkpoint
+        # must never be replayed onto the current one.
+        declared_asset = str(
+            entry.get("source_asset_id") or entry.get("source_base_version_id") or "").strip()
+        plan_identity = str(source.get("asset_id") or source.get("base_version_id") or "").strip()
+        if declared_asset and plan_identity and declared_asset != plan_identity:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_MAPPING_SOURCE_MISMATCH",
+                "类别映射的来源模型已变化，请重新确认类别映射")
+        declared_sha = str(entry.get("source_sha256") or "").strip().lower()
+        plan_sha = str(source.get("sha256") or "").strip().lower()
+        if declared_sha and plan_sha and declared_sha != plan_sha:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_MAPPING_SOURCE_MISMATCH",
+                "类别映射绑定的来源权重摘要与当前来源模型不一致")
         seen_sources.add(source_id)
         seen_targets.add(code)
         normalized.append({
@@ -274,6 +290,11 @@ def _normalize_mappings(
             "source_name": source_name,
             "target_code": code,
             "match_kind": MATCH_MANUAL,
+            "source_identity": {
+                "asset_id": source.get("asset_id"),
+                "base_version_id": source.get("base_version_id"),
+                "sha256": source.get("sha256"),
+            },
         })
     return normalized
 

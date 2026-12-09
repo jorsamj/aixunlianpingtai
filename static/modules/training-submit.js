@@ -745,7 +745,16 @@ export function installTrainingSubmitRuntime({
     const value = String(decision ?? '').trim();
     if (value === 'new') current.push({mode: 'new', target_code: target});
     else if (value !== '' && value !== 'auto') {
-      current.push({mode: 'mapped', target_code: target, source_class_id: Number(value)});
+      const identity = transferPlanState.preview?.source || {};
+      const sourceAsset = String(identity.asset_id || identity.base_version_id || '').trim();
+      current.push({
+        mode: 'mapped', target_code: target, source_class_id: Number(value),
+        // Bind the row to the source it was chosen against so a changed model can
+        // never replay the same class id (server-side rejection, not guesswork).
+        ...(sourceAsset ? {source_asset_id: sourceAsset} : {}),
+        ...(String(identity.sha256 || '').trim()
+          ? {source_sha256: String(identity.sha256).trim()} : {}),
+      });
     }
     trainingDraftRuntime?.update?.({config: {base_label_mapping: current}});
     transferPlanState.key = '';
@@ -785,7 +794,7 @@ export function installTrainingSubmitRuntime({
   function transferPlanKey(draft) {
     return [
       currentDraftAlgorithmId(),
-      String(draft?.model || ''),
+      String(draft?.model || draft?.config?.model || ''),
       (draft?.newLabelCodes || []).join(','),
       String(draft?.baseVersionId || ''),
       String(draft?.config?.transfer_strategy || 'auto'),
@@ -821,7 +830,7 @@ export function installTrainingSubmitRuntime({
     const draft = (getState?.() || {}).trainingDraft || {};
     const pid = String(projectId?.() || '');
     const aid = currentDraftAlgorithmId();
-    const model = String(draft.model || '').trim();
+    const model = String(draft.model || draft.config?.model || '').trim();
     if (!pid || !aid || !model) {
       transferPlanState.preview = null;
       transferPlanState.key = '';

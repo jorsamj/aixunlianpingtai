@@ -276,11 +276,19 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     }
     const sourceId = row.source_class_id;
     if (Number.isInteger(sourceId) && sourceId >= 0) {
+      const identity = {};
+      if (String(row.source_asset_id || '').trim()) {
+        identity.source_asset_id = String(row.source_asset_id).trim();
+      }
+      if (String(row.source_sha256 || '').trim()) {
+        identity.source_sha256 = String(row.source_sha256).trim().toLowerCase();
+      }
       serializedMapping.push({
         mode: 'mapped',
         target_code: target,
         source_class_id: sourceId,
         ...(String(row.source_name || '').trim() ? {source_name: String(row.source_name).trim()} : {}),
+        ...identity,
       });
       continue;
     }

@@ -345,3 +345,32 @@ def test_output_name_follows_the_single_formal_rule():
         ]},
     )
     assert explicit["classes"][0]["target_output_name"] == "明火Fire"
+
+def test_a_manual_row_bound_to_another_source_is_rejected():
+    with pytest.raises(TransferPlanError) as caught:
+        resolve_transfer_plan(
+            source=source(["person"]), target=target(["person"]),
+            mappings=[{"mode": "mapped", "target_code": "person",
+                       "source_class_id": 0,
+                       "source_asset_id": "pt_someone_else"}],
+        )
+    assert caught.value.code == "TRANSFER_PLAN_MAPPING_SOURCE_MISMATCH"
+    with pytest.raises(TransferPlanError) as caught:
+        resolve_transfer_plan(
+            source=source(["person"]), target=target(["person"]),
+            mappings=[{"mode": "mapped", "target_code": "person",
+                       "source_class_id": 0, "source_sha256": "0" * 64}],
+        )
+    assert caught.value.code == "TRANSFER_PLAN_MAPPING_SOURCE_MISMATCH"
+
+
+def test_a_manual_row_records_the_source_identity_it_was_bound_to():
+    plan = resolve_transfer_plan(
+        source={**source(["person"]), "asset_id": "pt_current", "sha256": "a" * 64},
+        target=target(["person"]),
+        mappings=[{"mode": "mapped", "target_code": "person", "source_class_id": 0,
+                   "source_asset_id": "pt_current"}],
+    )
+    row = plan["mappings"][0]
+    assert row["source_identity"] == {
+        "asset_id": "pt_current", "base_version_id": None, "sha256": "a" * 64}

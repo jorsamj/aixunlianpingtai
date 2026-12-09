@@ -43,10 +43,12 @@ const props = defineProps<{
   pretrained?: boolean;
   mappings?: MappingRow[];
   hasPreviousVersion?: boolean;
+  allowModelChoice?: boolean;
 }>();
 const emit = defineEmits<{
   (event: 'update:strategy', value: string): void;
   (event: 'update:mappings', value: MappingRow[]): void;
+  (event: 'update:model', value: string): void;
 }>();
 
 const STRATEGY_LABELS: Record<string, string> = {
@@ -165,11 +167,65 @@ function currentDecision(row: TransferClassRow): string {
   if (row.status === 'mapped' && row.source_class_id !== null) return String(row.source_class_id);
   return 'auto';
 }
+
+type ModelOption = {value: string; label: string; source?: string; status?: string};
+const modelOptions = ref<ModelOption[]>([]);
+const modelQuery = ref('');
+const modelError = ref('');
+const filteredModels = computed(() => {
+  const needle = modelQuery.value.trim().toLowerCase();
+  return modelOptions.value.filter(row => !needle
+    || `${row.label} ${row.value}`.toLowerCase().includes(needle));
+});
+async function loadModelOptions() {
+  if (!props.allowModelChoice || !props.projectId || !props.algorithmId) return;
+  try {
+    const body = await request<{targets?: Array<{base_models?: Array<Record<string, unknown>>}>}>(
+      `/api/training_options?project_id=${encodeURIComponent(props.projectId)}`
+      + `&algorithm_id=${encodeURIComponent(props.algorithmId)}`);
+    const rows: ModelOption[] = [];
+    for (const target of body?.targets || []) {
+      for (const item of target?.base_models || []) {
+        const value = String(item?.value || '').trim();
+        if (!value) continue;
+        if (item?.trainable === false) continue;
+        rows.push({
+          value,
+          label: String(item?.label || value),
+          source: String(item?.source || ''),
+          status: String(item?.model_status || ''),
+        });
+      }
+    }
+    modelOptions.value = rows;
+    modelError.value = rows.length ? '' : '当前没有通过校验的母模型可选';
+  } catch (error) {
+    modelError.value = `母模型列表读取失败：${String((error as Error)?.message || error)}`;
+  }
+}
+watch(() => [props.projectId, props.algorithmId, props.allowModelChoice], () => {
+  void loadModelOptions();
+}, {immediate: true});
 </script>
 
 <template>
   <div class="model-transfer-plan" data-vue-model-transfer-plan>
     <h3>模型初始化</h3>
+    <template v-if="allowModelChoice">
+      <div class="mtp-model">
+        <span>来源母模型</span>
+        <input v-model="modelQuery" type="search" placeholder="搜索母模型名称" data-vue-model-search>
+        <select :value="model" data-vue-model-select
+                @change="emit('update:model', ($event.target as HTMLSelectElement).value)">
+          <option value="" disabled>请选择母模型</option>
+          <option v-for="item in filteredModels" :key="item.value" :value="item.value">
+            {{item.label}}<template v-if="item.source"> · {{item.source}}</template><template v-if="item.status"> · {{item.status}}</template>
+          </option>
+        </select>
+      </div>
+      <p v-if="modelError" class="mtp-hint mtp-warn">{{modelError}}</p>
+      <p class="mtp-hint">首次训练需要选择一个通过校验的母模型；已有正式版本的算法沿用版本继承。</p>
+    </template>
     <p v-if="!model" class="mtp-hint">请选择来源模型后查看初始化计划。</p>
     <template v-else>
       <label class="mtp-strategy">
@@ -229,6 +285,8 @@ function currentDecision(row: TransferClassRow): string {
 .mtp-table th { color:#8290a4; font-weight:600; }
 .mtp-table select { width:100%; min-width:0; padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px; background:#fff; font-size:12px; }
 .mtp-hint { margin:0; font-size:11px; color:#64748b; line-height:1.5; }
+.mtp-model { display:flex; flex-direction:column; gap:6px; font-size:12px; color:#475569; }
+.mtp-model input, .mtp-model select { width:100%; min-width:0; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; background:#fff; font-size:12px; color:#1f2937; }
 .mtp-error { color:#b91c1c; }
 .mtp-warn { color:#b45309; }
 </style>
