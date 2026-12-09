@@ -738,6 +738,72 @@ def _backup(job_dir: Path, record: dict[str, Any], manifest_path: Path, manifest
             "original_manifest_digest": str(manifest.get("manifest_digest") or "")}
 
 
+def _repair_projection_gap(job_dir: Path, record: Mapping[str, Any]) -> dict[str, Any]:
+    """Whether the completed operation's derived job projection is still missing.
+
+    Only the two projections this owner is responsible for are checked: the job
+    digest pointer and the repair stage it carries. Anything else is evidence the
+    repair never produced, so it is never rewritten here.
+    """
+    repair_id = str(record.get("repair_id") or "")
+    repaired = str(record.get("repaired_manifest_digest") or "").strip().lower()
+    manifest = _read_json(job_dir / "artifacts" / "manifest.json")
+    manifest_digest = str(manifest.get("manifest_digest") or "").strip().lower()
+    job = _read_json(job_dir / "job.json")
+    job_digest = str(job.get("manifest_digest") or "").strip().lower()
+    projection = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
+    reasons = []
+    if not repaired:
+        return {"complete": False, "reason": "修复记录缺少修复后摘要", "writable": False}
+    if manifest_digest != repaired:
+        return {"complete": False, "writable": False,
+                "reason": "当前 Manifest 摘要与修复记录不一致，禁止补偿"}
+    if job_digest != repaired:
+        reasons.append("job.json 仍指向旧摘要")
+    if str(projection.get("repair_id") or "") != repair_id:
+        reasons.append("job.json 缺少本次修复的投影")
+    elif str(projection.get("stage") or "") != "REPAIR_COMPLETE":
+        reasons.append(f"job.json 修复阶段仍为 {projection.get('stage')}")
+    return {"complete": not reasons, "reason": "；".join(reasons), "writable": True}
+
+
+def _compensate_repair_projection(job_dir: Path, record: dict[str, Any],
+                                  gap: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
+    """Restore the derived job projection of an already completed repair."""
+    if not gap.get("writable"):
+        raise ConversionManifestAuditError(
+            "REPAIR_COMPENSATION_REFUSED", "当前证据不允许补偿修复状态投影", str(gap.get("reason") or ""))
+    repair_id = str(record.get("repair_id") or "")
+    repaired = str(record.get("repaired_manifest_digest") or "").strip().lower()
+    job_file = job_dir / "job.json"
+    job = _read_json(job_file)
+    manifest = _read_json(job_dir / "artifacts" / "manifest.json")
+    job["manifest_digest"] = repaired
+    job["manifest_integrity"] = dict(manifest.get("manifest_integrity") or {
+        "status": "digest_recorded", "manifest_digest": repaired,
+        "schema_version": SOURCE_MANIFEST_SCHEMA_VERSION})
+    if isinstance(job.get("execution_evidence"), dict):
+        job["execution_evidence"]["manifest_digest"] = repaired
+    job["manifest_repair"] = {
+        **(dict(job["manifest_repair"]) if isinstance(job.get("manifest_repair"), Mapping) else {}),
+        "repair_id": repair_id,
+        "original_manifest_digest": str(record.get("original_manifest_digest") or ""),
+        "repaired_manifest_digest": repaired,
+        "stage": "REPAIR_COMPLETE",
+        "repair_reason": str(record.get("repair_reason") or ""),
+        "actor": str(actor or record.get("actor") or ""),
+    }
+    _write_json(job_file, job)
+    compensations = list(record.get("compensations") or [])
+    compensations.append({"at": datetime.now().astimezone().isoformat(),
+                          "reason": str(gap.get("reason") or ""),
+                          "actor": str(actor or ""), "restored_stage": "REPAIR_COMPLETE"})
+    record = {**record, "compensations": compensations,
+              "compensated_at": compensations[-1]["at"]}
+    _write_json(repair_root(job_dir, repair_id) / "repair.json", record)
+    return record
+
+
 def _sync_job_repair_stage(job_dir: Path, operation_id: str, stage: str) -> None:
     """Mirror the persisted repair stage onto the job record readers consult.
 
@@ -780,7 +846,31 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
                                 version_id=str(preview.get("version_id") or ""))
     if existing.get("stage") == "REPAIR_COMPLETE":
         # A finished repair is a completed operation: the same repair_id must be
-        # replayable without re-deriving a new digest or touching the files.
+        # replayable without re-deriving a new digest. A crash between the final
+        # stage receipt and its derived job projection is compensated here; a
+        # fully consistent replay writes nothing.
+        gap = _repair_projection_gap(job_dir, existing)
+        if not gap["complete"]:
+            if not apply:
+                plan["reused"] = True
+                plan["compensation_required"] = True
+                plan["compensation_reason"] = gap["reason"]
+                plan["next_stage"] = "REPAIR_COMPLETE"
+                plan["allowed"] = True
+                return plan
+            algorithm_id = str(existing.get("algorithm_id") or preview.get("algorithm_id") or "")
+            version_id = str(existing.get("version_id") or preview.get("version_id") or "")
+            if not algorithm_id or not version_id:
+                raise ConversionManifestAuditError(
+                    "REPAIR_SCOPE_UNRESOLVED", "已完成修复缺少算法版本身份，无法补偿状态投影")
+            supplied = str(actor or existing.get("actor") or "").strip()
+            with model_delivery_version_fence(data_dir, project_id, algorithm_id, version_id):
+                gap = _repair_projection_gap(job_dir, existing)
+                if not gap["complete"]:
+                    existing = _compensate_repair_projection(
+                        job_dir, existing, gap, actor=supplied)
+            return {**plan, "applied": False, "reused": True, "compensated": True,
+                    "compensation": gap, "repair": existing}
         return {**plan, "applied": False, "reused": True, "repair": existing}
     resume = _resume_stage(preview, existing)
     if not apply:

@@ -86,6 +86,40 @@ def model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, r
         _active_model_delivery.reset(marker)
 
 
+def _open_repair_evidence(job: Mapping[str, Any], job_dir: Path | None) -> dict[str, Any]:
+    """Unfinished historical repair for one conversion job, if any.
+
+    Two sources are consulted so the delivery block exists from before the first
+    manifest replacement: the *durable* ``manifest-repair/<operation>/repair.json``
+    record, and its derived ``job.json`` projection. The newest operation decides;
+    a lagging projection of that same operation still blocks, which keeps the job
+    undeliverable until the repair owner finishes or compensates.
+    """
+    record: dict[str, Any] = {}
+    if job_dir is not None:
+        try:
+            from .conversion_manifest_audit import audit_job_repair_state
+
+            record = audit_job_repair_state(job_dir) or {}
+        except Exception:
+            # An unreadable repair record must not silently look like "no repair".
+            return {"stage": "REPAIR_STATE_UNREADABLE", "repair_id": ""}
+    projection = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
+    record_stage = str(record.get("stage") or "")
+    record_id = str(record.get("repair_id") or "")
+    if record_stage and record_stage != "REPAIR_COMPLETE":
+        return {"stage": record_stage, "repair_id": record_id}
+    if projection:
+        projection_stage = str(projection.get("stage") or "")
+        projection_id = str(projection.get("repair_id") or "")
+        # Only the derived pointer of the newest operation may block; a stale row
+        # from an older, already-finished repair must not block forever.
+        if (not record_id or not projection_id or projection_id == record_id) \
+                and projection_stage and projection_stage != "REPAIR_COMPLETE":
+            return {"stage": projection_stage, "repair_id": projection_id or record_id}
+    return {}
+
+
 def conversion_completion_rank(metadata, job_id="", sha256=""):
     """Order only timezone-qualified task completion facts; never file mtime."""
     raw=str(metadata.get("finished_at") or "")
@@ -2235,14 +2269,19 @@ class ModelArtifactService:
                            and bool(manifest_job_id) and manifest_job_id in accepted_job_ids
                            and source_sha and (manifest.get("source") or {}).get("sha256")==source_sha)
                 # A historical repair that has not finished is never a delivery
-                # candidate: the manifest may already be re-sealed while the job
-                # pointer or the artifact registration is still pending.
-                repair = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
-                if matches and repair and str(repair.get("stage") or "") != "REPAIR_COMPLETE":
+                # candidate. The durable repair record is read as well, because
+                # a crash between the manifest replacement and the job.json
+                # projection would otherwise leave this job looking deliverable.
+                repair = _open_repair_evidence(
+                    job,
+                    Path(metadata["manifest_path"]).parent.parent
+                    if metadata.get("manifest_path") else None)
+                if matches and repair:
                     matches = False
                     metadata["manifest_integrity_status"] = "repair_incomplete"
                     metadata["manifest_digest"] = ""
                     metadata["manifest_repair_stage"] = str(repair.get("stage") or "")
+                    metadata["manifest_repair_id"] = str(repair.get("repair_id") or "")
                 integrity = verify_source_manifest_digest(manifest) if isinstance(manifest, dict) else {
                     "present": False, "valid": False, "recorded": "", "reason": "manifest 不是 JSON object"}
                 if matches and integrity["present"] and not integrity["valid"]:

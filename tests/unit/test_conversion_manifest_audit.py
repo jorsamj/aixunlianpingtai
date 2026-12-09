@@ -230,6 +230,10 @@ def test_repair_reseals_identity_and_preserves_every_fact(tmp_path):
     assert json.loads(backup.read_text(encoding="utf-8")) == manifest
     record = json.loads((job_dir / "manifest-repair" / "repair-0001" / "repair.json").read_text(encoding="utf-8"))
     assert record["producer_bug_code"] == KNOWN_PRODUCER_ORDER_BUG
+    # The repair's own registration is not blocked by the delivery guard.
+    assert record["artifact_registration"]["status"] == "registered"
+    assert record["artifact_registration"]["artifacts_registered"] >= 1
+    assert record["registered_deliverable_ids"]
     assert record["actor"] == "ops" and record["repair_reason"]
     assert [row["stage"] for row in record["stage_history"]][:6] == [
         "PRECHECKED", "BACKUP_COMPLETE", "MANIFEST_WRITE_PENDING",
@@ -806,6 +810,124 @@ def test_an_unfinished_repair_is_not_a_delivery_candidate(tmp_path, monkeypatch)
     row = next(row for row in rows if row["target"] == "sophon")
     assert row["metadata"]["manifest_integrity_status"] == "digest_verified"
     assert row["metadata"]["conversion_identity_verified"] is True
+
+
+def test_a_completed_repair_replay_compensates_a_missing_job_projection(tmp_path, monkeypatch):
+    """Boundary 2: crash between REPAIR_COMPLETE and its job projection.
+
+    The record is complete, so the replay must not redo the repair; it must
+    restore the derived projection and stay idempotent afterwards.
+    """
+    from platform_core import conversion_manifest_audit as module
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    real_sync = module._sync_job_repair_stage
+
+    def crash_on_complete(job_dir_arg, operation_id, stage):
+        if stage == "REPAIR_COMPLETE":
+            raise OSError("injected crash before the completed stage was projected")
+        return real_sync(job_dir_arg, operation_id, stage)
+
+    monkeypatch.setattr(module, "_sync_job_repair_stage", crash_on_complete)
+    with pytest.raises(OSError):
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    record = json.loads((job_dir / "manifest-repair" / "repair-0001" / "repair.json").read_text(encoding="utf-8"))
+    assert record["stage"] == "REPAIR_COMPLETE"
+    stale_job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert stale_job["manifest_repair"]["stage"] == "ARTIFACT_RECONCILED"
+    # The durable record alone already blocks delivery during that window.
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    evidence = _open_repair_evidence(stale_job, job_dir)
+    assert evidence["stage"] == "ARTIFACT_RECONCILED"
+
+    monkeypatch.setattr(module, "_sync_job_repair_stage", real_sync)
+    planned = _repair(data_dir, expected_digest=manifest["manifest_digest"], apply=False)
+    assert planned["compensation_required"] is True
+    assert json.loads((job_dir / "job.json").read_text(encoding="utf-8"))["manifest_repair"]["stage"] \
+        == "ARTIFACT_RECONCILED", "a dry run must not write"
+
+    compensated = _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert compensated["compensated"] is True
+    assert compensated["repair"]["stage"] == "REPAIR_COMPLETE"
+    assert compensated["repair"]["compensations"]
+    repaired_job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert repaired_job["manifest_repair"]["stage"] == "REPAIR_COMPLETE"
+    assert repaired_job["manifest_digest"] == record["repaired_manifest_digest"]
+    assert _audit(data_dir)["items"][0]["status"] == VALID
+
+    # A fully consistent replay performs no write at all.
+    job_bytes = (job_dir / "job.json").read_bytes()
+    record_bytes = (job_dir / "manifest-repair" / "repair-0001" / "repair.json").read_bytes()
+    replay = _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert replay["reused"] is True and replay.get("compensated") is not True
+    assert (job_dir / "job.json").read_bytes() == job_bytes
+    assert (job_dir / "manifest-repair" / "repair-0001" / "repair.json").read_bytes() == record_bytes
+
+
+def test_a_pending_manifest_write_blocks_delivery_before_the_job_projection(tmp_path, monkeypatch):
+    """Boundary 1: the durable record must block delivery on its own.
+
+    In the window between the manifest replacement and the job.json projection
+    the manifest already looks sealed, so only the persisted repair record can
+    keep this job undeliverable.
+    """
+    from platform_core import conversion_manifest_audit as module
+    from platform_core.model_artifacts import ModelArtifactService, _open_repair_evidence
+    from platform_core.secrets import MemorySecretStore, SecretCredentialStore
+    from platform_core.storage.source_repository import StorageSourceRepository
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    real_stage = module._record_stage
+
+    def stop_after_write(job_dir_arg, record, stage, **extra):
+        if stage == "MANIFEST_UPDATED":
+            raise OSError("injected crash after manifest replacement")
+        return real_stage(job_dir_arg, record, stage, **extra)
+
+    monkeypatch.setattr(module, "_record_stage", stop_after_write)
+    with pytest.raises(OSError):
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    monkeypatch.setattr(module, "_record_stage", real_stage)
+
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert "manifest_repair" not in job, "the projection has not been written yet"
+    sealed = json.loads((job_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
+    assert verify_source_manifest_digest(sealed)["valid"] is True
+    evidence = _open_repair_evidence(job, job_dir)
+    assert evidence["stage"] == "MANIFEST_WRITE_PENDING"
+
+    service = ModelArtifactService(
+        data_dir=data_dir,
+        project_dir=lambda pid: data_dir / "projects" / pid,
+        algorithms_file=lambda pid: data_dir / "projects" / pid / "algorithms.json",
+        storage_sources_factory=lambda: StorageSourceRepository(
+            data_dir / "storage" / "storage_sources.sqlite3"),
+        storage_credentials_factory=lambda: SecretCredentialStore(MemorySecretStore()))
+    rows = service.discover_version_artifacts(
+        PROJECT, {"id": ALGORITHM}, {"id": VERSION, "name": "20261207210354"})
+    row = next(row for row in rows if row["target"] == "sophon")
+    assert row["metadata"]["manifest_integrity_status"] == "repair_incomplete"
+    assert row["metadata"]["conversion_identity_verified"] is False
+    assert row["metadata"]["manifest_repair_stage"] == "MANIFEST_WRITE_PENDING"
+
+    # The repair itself can still finish and register its own artifacts.
+    resumed = _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert resumed["applied"] is True
+    assert resumed["repair"]["stage"] == "REPAIR_COMPLETE"
+    assert resumed["repair"]["artifact_registration"]["status"] == "registered"
+    rows = service.discover_version_artifacts(
+        PROJECT, {"id": ALGORITHM}, {"id": VERSION, "name": "20261207210354"})
+    row = next(row for row in rows if row["target"] == "sophon")
+    assert row["metadata"]["manifest_integrity_status"] == "digest_verified"
+
+
+def test_a_job_without_any_repair_record_is_not_blocked(tmp_path):
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    _data_dir, job_dir, _manifest, _job = _build_job(tmp_path)
+    assert _open_repair_evidence({}, job_dir) == {}
+    assert _open_repair_evidence({}, None) == {}
 
 
 def test_cli_audit_is_read_only_and_repair_is_explicit(tmp_path, capsys):
