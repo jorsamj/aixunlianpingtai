@@ -139,8 +139,31 @@ def create_task_query_router(
         if not isinstance(receipt, dict):
             return {'ok': True, 'task_id': task_id, 'available': False,
                     'receipt': None, 'reason': 'HISTORICAL_TASK_WITHOUT_RECEIPT'}
+        # Never trust a stored receipt's own status field: re-verify its digest,
+        # task binding and - when the frozen plan is readable - its plan identity.
+        from platform_core.training_transfer_plan import TransferPlanError
+        from platform_core.ultralytics_transfer import (
+            TransferInitializationError, verify_initialization_receipt,
+        )
+
+        plan = None
+        try:
+            plan_payload = artifacts.read_json(
+                task_id, "model-transfer-plan.json", default=None)
+        except Exception:  # noqa: BLE001 - a missing plan is not a server failure
+            plan_payload = None
+        if isinstance(plan_payload, dict) and plan_payload:
+            plan = plan_payload
+        verification = {'valid': False, 'code': ''}
+        try:
+            verify_initialization_receipt(receipt, task_id=task_id, plan=plan)
+            verification = {'valid': True, 'code': ''}
+        except TransferInitializationError as error:
+            verification = {'valid': False, 'code': error.code}
+        except TransferPlanError as error:
+            verification = {'valid': False, 'code': error.code}
         return {'ok': True, 'task_id': task_id, 'available': True,
-                'source': source, 'receipt': receipt}
+                'source': source, 'receipt': receipt, 'verification': verification}
 
     @router.get("/api/v62/projects/{project_id}/tasks/{task_id}")
     def get_unified_runtime_task(project_id: str, task_id: str, reader_view: bool=False):

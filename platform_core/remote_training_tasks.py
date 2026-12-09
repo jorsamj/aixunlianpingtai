@@ -655,7 +655,7 @@ class TrainingPrepareHandler:
                 )
             frozen_schema = [
                 (str(item.get("code") or ""),
-                 str(item.get("output_name") or item.get("display_name") or item.get("code") or ""))
+                 str(item.get("output_name") or item.get("code") or ""))
                 for item in (contract.get("effective_label_schema") or ())
                 if isinstance(item, Mapping)
             ]

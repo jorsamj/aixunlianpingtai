@@ -55,7 +55,7 @@ def test_eighty_class_mother_to_single_known_class_is_mapped_transfer():
     assert plan["classes"] == [{
         "target_class_id": 0, "target_code": "person", "target_output_name": "person",
         "source_class_id": 0, "source_name": "person", "match_kind": "automatic_exact",
-        "status": "mapped",
+        "status": "mapped", "decision": "automatic",
     }]
     assert plan["new_target_class_ids"] == []
     assert 0 not in plan["ignored_source_class_ids"]
@@ -257,3 +257,76 @@ def test_preview_is_ui_ready_and_never_exposes_paths():
     assert preview["source"]["label"] == "yolo11n.pt"
     assert preview["resolved_strategy"] == "mapped_transfer"
     assert "path" not in str(preview).lower()
+
+def test_explicit_new_suppresses_the_automatic_match():
+    """A user who marks a class as new must not get the same-name source row."""
+    plan = resolve_transfer_plan(
+        source=source(["person", "car"]), target=target(["person", "car"]),
+        mappings=[{"mode": "new", "target_code": "person"}],
+    )
+    rows = {row["target_code"]: row for row in plan["classes"]}
+    assert rows["person"]["status"] == "newly_initialized"
+    assert rows["person"]["source_class_id"] is None
+    assert rows["person"]["decision"] == "new"
+    assert rows["car"]["status"] == "mapped"
+    assert rows["car"]["decision"] == "automatic"
+    assert plan["explicit_new_target_codes"] == ["person"]
+    assert 0 in plan["ignored_source_class_ids"]
+    assert plan["resolved_strategy"] == "mapped_transfer"
+
+
+def test_restoring_auto_allows_the_automatic_match_again():
+    plan = resolve_transfer_plan(
+        source=source(["person"]), target=target(["person"]),
+        mappings=[{"mode": "auto", "target_code": "person"}],
+    )
+    assert plan["classes"][0]["status"] == "mapped"
+    assert plan["classes"][0]["decision"] == "automatic"
+    assert plan["explicit_new_target_codes"] == []
+
+
+def test_new_and_mapped_for_the_same_target_is_a_conflict():
+    with pytest.raises(TransferPlanError) as caught:
+        resolve_transfer_plan(
+            source=source(["person"]), target=target(["person"]),
+            mappings=[
+                {"mode": "new", "target_code": "person"},
+                {"mode": "mapped", "source_class_id": 0, "target_code": "person"},
+            ],
+        )
+    assert caught.value.code == "TRANSFER_PLAN_MAPPING_DUPLICATE_TARGET"
+
+
+def test_a_new_row_may_not_carry_a_fake_source_identity():
+    with pytest.raises(TransferPlanError) as caught:
+        resolve_transfer_plan(
+            source=source(["person"]), target=target(["person"]),
+            mappings=[{"mode": "new", "target_code": "person", "source_class_id": 0}],
+        )
+    assert caught.value.code == "TRANSFER_PLAN_MAPPING_INVALID"
+    with pytest.raises(TransferPlanError) as caught:
+        resolve_transfer_plan(
+            source=source(["person"]), target=target(["person"]),
+            mappings=[{"mode": "new", "target_code": "person", "source_name": "person"}],
+        )
+    assert caught.value.code == "TRANSFER_PLAN_MAPPING_INVALID"
+
+
+def test_legacy_rows_without_mode_still_mean_mapped():
+    plan = resolve_transfer_plan(
+        source=source(["person"]), target=target(["person"]),
+        mappings=[{"source_class_id": 0, "target_code": "person"}],
+    )
+    assert plan["classes"][0]["match_kind"] == "manual_confirmed"
+    assert plan["classes"][0]["decision"] == "manual"
+
+
+def test_manual_mapping_still_lets_the_other_automatic_matches_survive():
+    plan = resolve_transfer_plan(
+        source=source(["person", "car", "dog"]), target=target(["person", "car", "dog"]),
+        mappings=[{"mode": "new", "target_code": "dog"}],
+    )
+    rows = {row["target_code"]: row for row in plan["classes"]}
+    assert rows["person"]["decision"] == "automatic"
+    assert rows["car"]["decision"] == "automatic"
+    assert rows["dog"]["decision"] == "new"

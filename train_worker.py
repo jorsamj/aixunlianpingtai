@@ -1101,6 +1101,18 @@ def resolve_frozen_transfer_plan(plan_path, actual_model, *, receipt_path=""):
     return plan, Path(str(receipt_path or ""))
 
 
+def reset_initialization_receipt(receipt_path) -> None:
+    """Drop any earlier attempt's receipt before this run can publish a new one."""
+    path = Path(str(receipt_path or ""))
+    if not str(path):
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        raise RuntimeError(
+            f"MODEL_INITIALIZATION_RECEIPT_UNWRITABLE: {error}") from error
+
+
 def main():
     from platform_core.task_runtime.process_start_gate import wait_for_execution_binding
     wait_for_execution_binding()
@@ -1307,6 +1319,7 @@ def main():
                 receipt_path=str(getattr(args, "initialization_receipt", "") or "").strip()
                 or (job_file.parent / "model-initialization.json"),
             )
+            reset_initialization_receipt(transfer_receipt_path)
         publish_startup_stage(job_file, "validating_runtime_device", "校验训练运行设备", 22)
         runtime_device = "cuda:0" if gpu_index is not None else "cpu"
         allocation = torch.empty(1, device=runtime_device)
@@ -1562,6 +1575,11 @@ def main():
 
                     if str(transfer_plan.get("resolved_strategy")) == "scratch":
                         train_args["pretrained"] = False
+                    else:
+                        # A managed plan always needs the source checkpoint: an
+                        # independent pretrained=False would strip the very
+                        # weights this frozen plan was accepted to initialize from.
+                        train_args["pretrained"] = True
                     with transfer_context(
                         plan=transfer_plan, task_id=str(args.job_id),
                         on_receipt=_record_initialization,

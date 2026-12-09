@@ -880,13 +880,23 @@ def _apply_advanced_label_config(
     }
 
 
+def _model_output_name(item: Mapping[str, Any]) -> str:
+    """The single model-output name rule: ``output_name`` else the canonical code.
+
+    Dataset names, the version schema, model metadata, the conversion contract
+    and the transfer plan all use this rule; ``display_name`` is UI text and must
+    never leak into a trained checkpoint's class names.
+    """
+    return str(item.get("output_name") or item.get("code") or "")
+
+
 def _label_schema_digest(effective: Sequence[Mapping[str, Any]]) -> str:
     """Deterministic identity of the final target class schema."""
     rows = [
         {
             "class_id": int(item.get("class_id", index)),
             "code": str(item.get("code") or ""),
-            "output_name": str(item.get("output_name") or item.get("display_name") or item.get("code") or ""),
+            "output_name": _model_output_name(item),
         }
         for index, item in enumerate(effective)
     ]
@@ -929,9 +939,7 @@ def _attach_transfer_plan(
             {
                 "class_id": int(item.get("class_id", index)),
                 "code": str(item.get("code") or ""),
-                "output_name": str(
-                    item.get("output_name") or item.get("display_name") or item.get("code") or ""
-                ),
+                "output_name": _model_output_name(item),
             }
             for index, item in enumerate(effective)
         ],
@@ -943,6 +951,11 @@ def _attach_transfer_plan(
         "label_schema_digest": _label_schema_digest(effective),
     }
     requested = str(payload.get("transfer_strategy") or "auto").strip().lower() or "auto"
+    # One formal initialization truth: ``pretrained=False`` is the historical
+    # spelling of the scratch strategy. It is mapped here instead of letting two
+    # independent switches disagree, and version inheritance still wins.
+    if requested == "auto" and payload.get("pretrained") is False:
+        requested = "scratch"
     raw_mappings = _normalize_base_label_mapping(payload)
     source: dict[str, Any] = {}
     if previous is not None:

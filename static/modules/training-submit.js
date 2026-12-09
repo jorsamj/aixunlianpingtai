@@ -518,7 +518,8 @@ export function trainingTransferSummary(preview) {
 }
 
 function transferSourceLabel(row) {
-  if (row?.status !== 'mapped') return '学习新类别';
+  if (row?.decision === 'new') return '学习新类别';
+  if (row?.status !== 'mapped') return '学习新类别（无自动匹配）';
   return `来源 ${row.source_name || ''}（#${row.source_class_id}）`;
 }
 
@@ -548,7 +549,8 @@ function renderTransferSourceEditor(card, state, summary) {
   list.className = 'transfer-source-list';
   list.dataset.transferSourceList = 'true';
   const options = [
-    {value: '', text: '学习新类别（不继承任何来源类别输出）'},
+    {value: 'auto', text: '自动匹配（推荐）：按名称自动对应来源类别'},
+    {value: 'new', text: '学习新类别：不继承任何来源类别输出'},
     ...sources.map(row => ({value: String(row.class_id), text: `${row.name} · #${row.class_id}`})),
   ].filter(option => !state.sourceFilter
     || option.text.toLowerCase().includes(String(state.sourceFilter).toLowerCase()));
@@ -623,9 +625,12 @@ function renderTransferPlanSummary(state) {
     head.textContent =
       `模型初始化：${summary.strategyLabel} · 目标 ${summary.targetNc} 类 · `
       + (summary.mapped ? `计划继承 ${summary.mapped} 类` : '无类别继承')
-      + (summary.fresh ? ` · 新初始化 ${summary.fresh} 类` : '');
+      + (summary.fresh ? ` · 新初始化 ${summary.fresh} 类` : '')
+      + (state?.sourceChanged ? ' · 来源模型已变化，类别映射需重新确认' : '');
     card.title = summary.explanation;
   }
+  if (state?.sourceChanged) card.dataset.transferSourceChanged = 'true';
+  else delete card.dataset.transferSourceChanged;
   const table = card.querySelector?.('[data-transfer-plan-table]');
   if (table) {
     const rows = (state.preview.classes || []).map(row => {
@@ -685,22 +690,32 @@ export function installTrainingSubmitRuntime({
   // failure only hides the card (the creation path re-validates everything).
   const transferPlanState = {key: '', requestId: 0, loading: false, preview: null, error: '', timer: null, editing: '', sourceFilter: '', mappings: [], handlers: null};
   function transferPlanMappings(draft) {
+    // Three-state decision rows: auto (no row), mapped (confirmed source), new
+    // (explicitly learn from scratch). Rows that cannot be expressed are kept so
+    // the server can reject them instead of silently training a different model.
     const rows = Array.isArray(draft?.config?.base_label_mapping) ? draft.config.base_label_mapping : [];
     return rows
-      .filter(row => row && String(row.target_code || '').trim()
-        && Number.isInteger(Number(row.source_class_id)))
-      .map(row => ({
-        source_class_id: Number(row.source_class_id),
-        target_code: String(row.target_code || '').trim(),
-      }));
+      .filter(row => row && String(row.target_code || '').trim())
+      .map(row => {
+        const target_code = String(row.target_code || '').trim();
+        const mode = String(row.mode || '').trim().toLowerCase();
+        if (mode === 'new') return {mode: 'new', target_code};
+        if (Number.isInteger(Number(row.source_class_id))
+            && String(row.source_class_id ?? '') !== '') {
+          return {mode: 'mapped', target_code, source_class_id: Number(row.source_class_id)};
+        }
+        return {...row, target_code};
+      })
+      .filter(row => row.mode !== 'auto');
   }
-  function setTransferPlanMapping(targetCode, sourceClassId) {
+  function setTransferPlanMapping(targetCode, decision) {
     const draft = (getState?.() || {}).trainingDraft || {};
-    const current = transferPlanMappings(draft)
-      .filter(row => row.target_code !== String(targetCode || ''));
-    const value = String(sourceClassId ?? '').trim();
-    if (value !== '') {
-      current.push({source_class_id: Number(value), target_code: String(targetCode || '').trim()});
+    const target = String(targetCode || '').trim();
+    const current = transferPlanMappings(draft).filter(row => String(row.target_code) !== target);
+    const value = String(decision ?? '').trim();
+    if (value === 'new') current.push({mode: 'new', target_code: target});
+    else if (value !== '' && value !== 'auto') {
+      current.push({mode: 'mapped', target_code: target, source_class_id: Number(value)});
     }
     trainingDraftRuntime?.update?.({config: {base_label_mapping: current}});
     transferPlanState.key = '';
@@ -733,10 +748,27 @@ export function installTrainingSubmitRuntime({
       JSON.stringify(transferPlanMappings(draft)),
     ].join('|');
   }
+  function setManagedTimer(callback, delay) {
+    // Real timers in the browser; a test harness may provide only the global
+    // timer functions, so resolve them explicitly instead of assuming window.
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      return {owner: window, id: window.setTimeout(callback, delay)};
+    }
+    if (typeof setTimeout === 'function') return {owner: null, id: setTimeout(callback, delay)};
+    return null;
+  }
+  function clearManagedTimer(timer) {
+    if (!timer) return;
+    if (timer.owner && typeof timer.owner.clearTimeout === 'function') {
+      timer.owner.clearTimeout(timer.id);
+      return;
+    }
+    if (typeof clearTimeout === 'function') clearTimeout(timer.id);
+  }
   function scheduleTransferPlanRefresh() {
-    if (typeof window === 'undefined') return;
-    if (transferPlanState.timer) window.clearTimeout(transferPlanState.timer);
-    transferPlanState.timer = window.setTimeout(() => {
+    if (typeof window === 'undefined' && typeof setTimeout !== 'function') return;
+    clearManagedTimer(transferPlanState.timer);
+    transferPlanState.timer = setManagedTimer(() => {
       transferPlanState.timer = null;
       void refreshTransferPlanSummary();
     }, 280);
@@ -766,6 +798,8 @@ export function installTrainingSubmitRuntime({
       // the preview request carries them once any exist (POST); otherwise the
       // plain GET covers the automatic plan.
       const mappings = transferPlanMappings(draft);
+      const advanced = Array.isArray(draft.config?.advanced_label_config)
+        ? draft.config.advanced_label_config : [];
       const query = new URLSearchParams({
         model,
         train_labels: (draft.newLabelCodes || []).join(','),
@@ -774,8 +808,8 @@ export function installTrainingSubmitRuntime({
       });
       const endpoint = `/api/v62/projects/${encodeURIComponent(pid)}/algorithms/${encodeURIComponent(aid)}/transfer-plan`;
       const response = await withRequestDeadline(signal => window.fetch(
-        mappings.length ? endpoint : `${endpoint}?${query}`,
-        mappings.length
+        mappings.length || advanced.length ? endpoint : `${endpoint}?${query}`,
+        mappings.length || advanced.length
           ? {
             method: 'POST',
             headers: {Accept: 'application/json', 'Content-Type': 'application/json'},
@@ -784,6 +818,10 @@ export function installTrainingSubmitRuntime({
               train_labels: draft.newLabelCodes || [],
               base_version_id: String(draft.baseVersionId || ''),
               transfer_strategy: String(draft.config?.transfer_strategy || 'auto'),
+              // The create request's other initialization inputs travel with the
+              // preview so one server owner resolves both paths identically.
+              advanced_label_config: advanced,
+              pretrained: draft.config?.pretrained !== false,
               base_label_mapping: mappings,
             }),
             signal,
@@ -794,7 +832,25 @@ export function installTrainingSubmitRuntime({
       if (!response.ok) throw new Error(`模型初始化预览失败（HTTP ${response.status}）`);
       const body = await response.json();
       if (requestId !== transferPlanState.requestId) return;
-      transferPlanState.preview = body?.preview || null;
+      const nextPreview = body?.preview || null;
+      // A different source checkpoint invalidates the user's manual rows: the
+      // same class id may mean something else on another model, so those choices
+      // must be confirmed again instead of being silently applied.
+      const sourceKey = nextPreview
+        ? `${nextPreview.source?.asset_id || ''}|${nextPreview.source?.base_version_id || ''}|${nextPreview.source?.nc ?? ''}`
+        : '';
+      const previousSourceKey = transferPlanState.sourceKey || '';
+      if (previousSourceKey && sourceKey && previousSourceKey !== sourceKey
+          && transferPlanMappings(draft).length) {
+        try {
+          trainingDraftRuntime?.update?.({config: {base_label_mapping: []}});
+          transferPlanState.sourceChanged = true;
+        } catch (mappingError) {
+          console.warn('training transfer mapping reset failed', mappingError);
+        }
+      }
+      transferPlanState.sourceKey = sourceKey;
+      transferPlanState.preview = nextPreview;
     } catch (error) {
       if (requestId !== transferPlanState.requestId) return;
       transferPlanState.preview = null;
@@ -1715,6 +1771,12 @@ export function installTrainingSubmitRuntime({
       restoreSubmissionUI();
       destroyed = true;
       admissionOperation?.controller.abort();
+      // Drop the pending preview debounce and invalidate any in-flight response.
+      clearManagedTimer(transferPlanState.timer);
+      transferPlanState.timer = null;
+      transferPlanState.requestId += 1;
+      transferPlanState.preview = null;
+      document.querySelector?.('[data-transfer-plan-summary]')?.remove?.();
       if (window.submitTrain429 === submit) window.submitTrain429 = originalSubmit;
       if (window.TrainingSubmitRuntime === runtime) window.TrainingSubmitRuntime = null;
       window.__trainingSubmitRuntimeInstalled = false;

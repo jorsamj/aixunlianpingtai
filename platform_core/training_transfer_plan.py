@@ -154,7 +154,9 @@ def _normalize_target(target: Mapping[str, Any]) -> dict[str, Any]:
         rows.append({
             "class_id": _strict_int(item.get("class_id"), field="target.class_id"),
             "code": code,
-            "output_name": str(item.get("output_name") or item.get("name") or code).strip() or code,
+            # The formal model-output owner is output_name or code - the same rule
+            # the dataset names, the version schema and the conversion contract use.
+            "output_name": str(item.get("output_name") or code).strip() or code,
         })
     if [row["class_id"] for row in rows] != list(range(len(rows))):
         raise TransferPlanError(
@@ -163,6 +165,69 @@ def _normalize_target(target: Mapping[str, Any]) -> dict[str, Any]:
     if len(set(codes)) != len(codes):
         raise TransferPlanError("TRANSFER_PLAN_TARGET_INVALID", "目标类别编码重复")
     return {"nc": len(rows), "classes": rows}
+
+
+MODE_AUTO = "auto"
+MODE_MAPPED = "mapped"
+MODE_NEW = "new"
+OVERRIDE_MODES = (MODE_AUTO, MODE_MAPPED, MODE_NEW)
+
+
+def _normalize_overrides(
+    raw: Iterable[Mapping[str, Any]], *, source: Mapping[str, Any], target: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Split user override rows into the three-state decision contract.
+
+    ``mode`` is optional for compatibility: a row with a real ``source_class_id``
+    and no mode is the historical "mapped" claim, and a row with ``mode: auto``
+    simply removes that target's override. ``new`` rows must never carry a source
+    identity - encoding "new" as a fake class id would silently inherit weights.
+    """
+    codes = {row["code"] for row in target["classes"]}
+    mapped_rows: list[dict[str, Any]] = []
+    new_targets: set[str] = set()
+    seen_targets: set[str] = set()
+    raw_mapped: list[dict[str, Any]] = []
+    for entry in raw or ():
+        if not isinstance(entry, Mapping):
+            raise TransferPlanError("TRANSFER_PLAN_MAPPING_INVALID", "类别映射包含无效行")
+        mode = str(entry.get("mode") or "").strip().lower()
+        if mode and mode not in OVERRIDE_MODES:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_MAPPING_INVALID", f"未知的类别决策模式：{mode}")
+        code = str(entry.get("target_code", entry.get("target")) or "").strip()
+        if not code:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_MAPPING_TARGET_UNKNOWN", "类别决策缺少目标标签")
+        if code not in codes:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_MAPPING_TARGET_UNKNOWN", f"决策目标 {code} 不是本次训练标签")
+        if code in seen_targets:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_MAPPING_DUPLICATE_TARGET", f"目标标签 {code} 存在重复决策")
+        seen_targets.add(code)
+        if mode == MODE_AUTO:
+            continue
+        has_source = entry.get("source_class_id") not in (None, "")
+        if mode == MODE_NEW or (not mode and not has_source):
+            if has_source or entry.get("source_name"):
+                raise TransferPlanError(
+                    "TRANSFER_PLAN_MAPPING_INVALID",
+                    f"类别 {code} 标记为学习新类别时不能携带来源类别身份",
+                )
+            new_targets.add(code)
+            continue
+        # "mapped", or a legacy row that carries a source class id.
+        raw_mapped.append({**dict(entry), "target_code": code})
+    if raw_mapped:
+        mapped_rows = _normalize_mappings(raw_mapped, source=source, target=target)
+    overlap = new_targets & {str(item["target_code"]) for item in mapped_rows}
+    if overlap:
+        raise TransferPlanError(
+            "TRANSFER_PLAN_MAPPING_CONFLICT",
+            "同一目标类别不能同时标记为人工映射与学习新类别：" + ", ".join(sorted(overlap)),
+        )
+    return {"mapped": mapped_rows, "new": new_targets}
 
 
 def _normalize_mappings(
@@ -279,8 +344,10 @@ def resolve_transfer_plan(
     source_row = _normalize_source(source)
     target_row = _normalize_target(target)
     raw_mappings = list(mappings or ())
+    overrides = _normalize_overrides(raw_mappings, source=source_row, target=target_row)
 
-    if requested in {"scratch", "reset_class_outputs"} and raw_mappings:
+    if requested in {"scratch", "reset_class_outputs"} and (
+            overrides["mapped"] or overrides["new"]):
         raise TransferPlanError(
             "TRANSFER_PLAN_STRATEGY_MAPPING_CONFLICT",
             "重置类别输出或从零训练时不能同时提交类别映射；请先清除映射再切换策略",
@@ -292,23 +359,21 @@ def resolve_transfer_plan(
             "已有正式训练版本时必须沿用版本继承，不能从零训练",
         )
 
-    if raw_mappings:
-        # Explicit choices override the automatic answer for their target (and
-        # take their source row), while every other automatic match survives.
-        # The form edits one row at a time, so dropping the untouched matches
-        # would silently change classes the user never touched.
-        explicit = _normalize_mappings(raw_mappings, source=source_row, target=target_row)
-        explicit_targets = {str(item["target_code"]) for item in explicit}
-        explicit_sources = {int(item["source_class_id"]) for item in explicit}
-        automatic = [
-            item for item in _automatic_mapping(source_row, target_row)
-            if str(item["target_code"]) not in explicit_targets
-            and int(item["source_class_id"]) not in explicit_sources
-        ]
-        order = {row["code"]: row["class_id"] for row in target_row["classes"]}
-        chosen = sorted([*automatic, *explicit], key=lambda item: order[str(item["target_code"])])
-    else:
-        chosen = _automatic_mapping(source_row, target_row)
+    # Three-state decision per target class:
+    #   auto   -> no override row; the automatic exact-name match applies
+    #   mapped -> the user's confirmed source row for this target
+    #   new    -> explicitly learn from scratch, even if a name match exists
+    explicit = overrides["mapped"]
+    explicit_new = overrides["new"]
+    mapped_targets = {str(item["target_code"]) for item in explicit}
+    mapped_sources = {int(item["source_class_id"]) for item in explicit}
+    automatic = [
+        item for item in _automatic_mapping(source_row, target_row)
+        if str(item["target_code"]) not in mapped_targets | explicit_new
+        and int(item["source_class_id"]) not in mapped_sources
+    ]
+    order = {row["code"]: row["class_id"] for row in target_row["classes"]}
+    chosen = sorted([*automatic, *explicit], key=lambda item: order[str(item["target_code"])])
     resolved = _resolve_strategy(
         requested=requested, mappings=chosen, source=source_row, target=target_row)
 
@@ -319,6 +384,7 @@ def resolve_transfer_plan(
     for target_class in target_row["classes"]:
         item = mapping_by_target.get(target_class["code"])
         if resolved in {"reset_class_outputs", "scratch"} or item is None:
+            explicit_decision = target_class["code"] in explicit_new
             class_rows.append({
                 "target_class_id": target_class["class_id"],
                 "target_code": target_class["code"],
@@ -327,6 +393,10 @@ def resolve_transfer_plan(
                 "source_name": None,
                 "match_kind": None,
                 "status": STATUS_RESET if resolved == "reset_class_outputs" else STATUS_NEW,
+                "decision": (
+                    "reset" if resolved == "reset_class_outputs"
+                    else "new" if explicit_decision else "unmatched"
+                ),
             })
             continue
         class_rows.append({
@@ -337,6 +407,7 @@ def resolve_transfer_plan(
             "source_name": item["source_name"],
             "match_kind": item["match_kind"],
             "status": STATUS_MAPPED,
+            "decision": "manual" if item["match_kind"] == MATCH_MANUAL else "automatic",
         })
 
     identity_row = {
@@ -359,6 +430,7 @@ def resolve_transfer_plan(
         "classes": class_rows,
         "new_target_class_ids": [row["target_class_id"] for row in class_rows
                                  if row["status"] != STATUS_MAPPED],
+        "explicit_new_target_codes": sorted(explicit_new),
         "ignored_source_class_ids": sorted(
             row["class_id"] for row in source_row["names"] if row["class_id"] not in used_sources),
     }
@@ -414,6 +486,48 @@ def verify_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
         if status != STATUS_MAPPED and row.get("source_class_id") is not None:
             raise TransferPlanError(
                 "TRANSFER_PLAN_MAPPING_INVALID", "未映射类别携带了来源身份")
+    # Declared coverage must agree with the rows: a plan cannot claim one set of
+    # decisions in its summary and another in its class table.
+    mappings = [row for row in (plan.get("mappings") or ()) if isinstance(row, Mapping)]
+    mapped_rows = [row for row in classes if str(row.get("status")) == STATUS_MAPPED]
+    mapping_targets = {str(row.get("target_code")) for row in mappings}
+    row_targets = {str(row.get("target_code")) for row in mapped_rows}
+    if mapping_targets != row_targets or len(mappings) != len(mapped_rows):
+        raise TransferPlanError(
+            "TRANSFER_PLAN_MAPPING_INVALID", "模型迁移计划的映射表与类别结果不一致")
+    if len({str(row.get("target_code")) for row in mappings}) != len(mappings):
+        raise TransferPlanError(
+            "TRANSFER_PLAN_MAPPING_INVALID", "模型迁移计划存在重复目标映射")
+    if len({int(row.get("source_class_id", -1)) for row in mappings}) != len(mappings):
+        raise TransferPlanError(
+            "TRANSFER_PLAN_MAPPING_INVALID", "模型迁移计划存在重复来源映射")
+    declared_new = {int(value) for value in plan.get("new_target_class_ids") or ()}
+    actual_new = {int(row["target_class_id"]) for row in classes
+                  if str(row.get("status")) != STATUS_MAPPED}
+    if declared_new != actual_new:
+        raise TransferPlanError(
+            "TRANSFER_PLAN_TARGET_INVALID", "模型迁移计划的新初始化类别清单与类别结果不一致")
+    ignored = {int(value) for value in plan.get("ignored_source_class_ids") or ()}
+    used = {int(row.get("source_class_id", -1)) for row in mappings}
+    if not ignored <= source_ids or ignored & used:
+        raise TransferPlanError(
+            "TRANSFER_PLAN_MAPPING_INVALID", "模型迁移计划的未使用来源类别清单不成立")
+    if resolved == "full_inherit":
+        if (len(mapped_rows) != len(classes) or len(mappings) != int(target.get("nc") or 0)
+                or len(source_ids) != len(classes)):
+            raise TransferPlanError(
+                "TRANSFER_PLAN_STRATEGY_UNSUPPORTED", "完整继承计划并未覆盖全部来源与目标类别")
+    elif resolved in {"reset_class_outputs", "scratch"}:
+        if mapped_rows or mappings:
+            raise TransferPlanError(
+                "TRANSFER_PLAN_STRATEGY_UNSUPPORTED", "重置或从零计划不得携带继承类别")
+    elif resolved == "mapped_transfer" and not mappings:
+        raise TransferPlanError(
+            "TRANSFER_PLAN_STRATEGY_UNSUPPORTED", "智能迁移计划没有任何可继承类别")
+    explicit_new = {str(value) for value in plan.get("explicit_new_target_codes") or ()}
+    if not explicit_new <= {str(row.get("target_code")) for row in classes}:
+        raise TransferPlanError(
+            "TRANSFER_PLAN_TARGET_INVALID", "模型迁移计划的明确新初始化类别不在目标类别内")
     return dict(plan)
 
 
