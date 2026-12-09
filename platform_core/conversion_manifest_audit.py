@@ -52,8 +52,20 @@ _DEPENDENT_PUBLICATION_STATES = frozenset({
     "synced", "published", "remote_registered", "weight_updated", "weight_created",
 })
 
-_REPAIR_STAGES = ("PRECHECKED", "BACKUP_COMPLETE", "MANIFEST_UPDATED", "JOB_UPDATED",
-                  "ARTIFACT_RECONCILED", "REPAIR_COMPLETE")
+_REPAIR_STAGES = ("PRECHECKED", "BACKUP_COMPLETE", "MANIFEST_WRITE_PENDING",
+                  "MANIFEST_UPDATED", "JOB_UPDATED", "ARTIFACT_RECONCILED", "REPAIR_COMPLETE")
+
+#: The stage where the sealed manifest bytes are already durable but the stage
+#: receipt may not be. Recovery is only allowed when the persisted content is
+#: byte-identical to the digest this operation recorded before writing.
+_MANIFEST_WRITE_STAGE = "MANIFEST_WRITE_PENDING"
+
+#: Conversion targets map to their one deliverable suffix. A registered artifact
+#: only proves this job when it is the deliverable that the sealed manifest names.
+_DELIVERABLE_SUFFIX = {
+    "onnx": ".onnx", "sophon": ".bmodel", "rockchip": ".rknn",
+    "tensorrt": ".engine", "ascend": ".om", "paddle_inference": ".pdmodel",
+}
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,160}")
 
@@ -355,7 +367,7 @@ def _dependent_evidence(job: Mapping[str, Any], manifest: Mapping[str, Any]) -> 
 
 
 def audit_job(job_dir: str | Path, *, data_dir: str | Path | None = None,
-              project_id: str = "") -> dict[str, Any]:
+              project_id: str = "", ignore_open_repair: bool = False) -> dict[str, Any]:
     """Classify exactly one conversion job; never writes anything."""
     job_dir = Path(job_dir)
     job = _read_json(job_dir / "job.json")
@@ -414,6 +426,17 @@ def audit_job(job_dir: str | Path, *, data_dir: str | Path | None = None,
                             reasons=["job.json 摘要与 manifest 不一致，且没有可信修复记录，需人工核验"])
             return item
         item["status"] = VALID
+        operation = audit_job_repair_state(job_dir)
+        if (not ignore_open_repair and operation
+                and str(operation.get("job_id") or "") == job_dir.name
+                and str(operation.get("stage") or "") not in {"", "REPAIR_COMPLETE"}):
+            # A repair that has not finished is not a deliverable conversion,
+            # even when the manifest itself already looks sealed.
+            item.update(status=REPAIR_PARTIAL, repairable=True, repair_mode="resume_repair",
+                        repair=operation,
+                        reasons=[f"历史修复尚未完成（阶段 {operation.get('stage')}），"
+                                 "不能作为正式交付成果"])
+            return item
         return item
     if not integrity["present"]:
         item.update(status=LEGACY_NO_DIGEST, reasons=[str(integrity.get("reason") or "")])
@@ -533,14 +556,107 @@ def audit_job(job_dir: str | Path, *, data_dir: str | Path | None = None,
     return item
 
 
+def _legacy_digest(manifest: Mapping[str, Any]) -> str:
+    """The digest this manifest carried before ``inference_contract`` existed."""
+    without_contract = {key: value for key, value in manifest.items()
+                        if key != "inference_contract"}
+    return source_manifest_digest(without_contract)
+
+
+def _backup_state(job_dir: Path, repair_id: str, *, expected_original_digest: str,
+                  stale_job_digest: str = "") -> dict[str, Any]:
+    """Prove a complete, identity-matching backup rather than a file's existence.
+
+    Both the manifest and the job record must be preserved, and the backed-up
+    manifest must still reproduce the historical digest by the known producer
+    defect evidence (removing exactly ``inference_contract``).
+    """
+    root = repair_root(job_dir, repair_id) / "backup"
+    manifest_path = root / "manifest.json"
+    job_path = root / "job.json"
+    state = {"complete": False, "manifest": str(manifest_path), "job": str(job_path),
+             "reason": ""}
+    if not manifest_path.is_file():
+        state["reason"] = "备份 Manifest 不存在"
+        return state
+    if not job_path.is_file():
+        state["reason"] = "备份 job.json 不存在"
+        return state
+    manifest = _read_json(manifest_path)
+    job = _read_json(job_path)
+    if not manifest or not job:
+        state["reason"] = "备份文件不可解析"
+        return state
+    if str(manifest.get("job_id") or "") not in {"", job_dir.name}:
+        state["reason"] = "备份 Manifest 属于其他转换任务"
+        return state
+    want = str(expected_original_digest or "").strip().lower()
+    if want:
+        try:
+            reproduced = _legacy_digest(manifest)
+        except ValueError as error:
+            state["reason"] = f"备份 Manifest 无法复算历史摘要：{error}"
+            return state
+        if reproduced != want:
+            state["reason"] = "备份 Manifest 无法复现原始历史摘要"
+            return state
+        if str(manifest.get("manifest_digest") or "").strip().lower() != want:
+            state["reason"] = "备份 Manifest 记录的摘要与原始摘要不一致"
+            return state
+    if stale_job_digest and str(job.get("manifest_digest") or "").strip().lower() != \
+            str(stale_job_digest).strip().lower():
+        state["reason"] = "备份 job.json 摘要与原始指针不一致"
+        return state
+    state["complete"] = True
+    return state
+
+
+def _registration_deliverable(registration: Mapping[str, Any], manifest: Mapping[str, Any],
+                              target: str) -> dict[str, Any]:
+    """Whether a registration really covers this job's sealed deliverable.
+
+    ``registered`` alone is not enough: one unrelated ONNX row must never prove
+    that the BMODEL this job produced was registered. The artifact must be the
+    target's deliverable suffix and carry the exact SHA256 the manifest sealed.
+    """
+    state = {"satisfied": False, "reason": "", "required": [], "matched": []}
+    suffix = _DELIVERABLE_SUFFIX.get(str(target or "").strip().lower())
+    if not suffix:
+        state["reason"] = f"未知转换目标 {target or 'unknown'}，无法核对产物身份"
+        return state
+    outputs = {str(row.get("name") or "").lower(): str(row.get("sha256") or "").lower()
+               for row in manifest.get("outputs") or [] if isinstance(row, Mapping)}
+    required = [(name, digest) for name, digest in outputs.items() if name.endswith(suffix)]
+    state["required"] = [{"name": name, "sha256": digest} for name, digest in required]
+    if not required:
+        state["reason"] = f"Manifest 没有 {suffix} 正式产物，无法证明登记成功"
+        return state
+    for row in registration.get("artifacts") or []:
+        if not isinstance(row, Mapping):
+            continue
+        digest = str(row.get("sha256") or "").lower()
+        name = str(row.get("file_name") or "").lower()
+        job_of_row = str(row.get("conversion_job_id") or "")
+        if job_of_row and job_of_row != str(manifest.get("job_id") or ""):
+            continue
+        if digest and any(digest == wanted for _name, wanted in required) and name.endswith(suffix):
+            state["matched"].append(row.get("artifact_id") or "")
+    if not state["matched"]:
+        state["reason"] = f"登记结果中没有与 Manifest 一致的 {suffix} 产物"
+        return state
+    state["satisfied"] = True
+    return state
+
+
 def _trusted_repair_evidence(job_dir: Path, *, manifest_digest: str,
                              stale_job_digest: str) -> dict[str, Any]:
     """A persisted repair operation that explains one stale job pointer.
 
     A legitimate intermediate repair state needs all of: the same job, the
-    producer-bug code, the recorded old digest equal to the stale job pointer,
-    the recorded new digest equal to the current manifest digest, and a backup
-    whose manifest really carries that old digest.
+    producer-bug code, a recorded new digest equal to the current manifest
+    digest (or the write intent already persisted before the manifest write),
+    the recorded old digest equal to the stale job pointer, and a complete
+    backup that still reproduces the historical digest.
     """
     record = audit_job_repair_state(job_dir)
     if not record:
@@ -552,7 +668,8 @@ def _trusted_repair_evidence(job_dir: Path, *, manifest_digest: str,
     repair_id = str(record.get("repair_id") or "")
     if not _SAFE_ID.fullmatch(repair_id):
         return {}
-    repaired = str(record.get("repaired_manifest_digest") or "").strip().lower()
+    repaired = str(record.get("repaired_manifest_digest")
+                   or record.get("expected_manifest_digest") or "").strip().lower()
     original = str(record.get("original_manifest_digest") or "").strip().lower()
     if not repaired or not original:
         return {}
@@ -560,11 +677,9 @@ def _trusted_repair_evidence(job_dir: Path, *, manifest_digest: str,
         return {}
     if original != str(stale_job_digest or "").strip().lower():
         return {}
-    backup_path = repair_root(job_dir, repair_id) / "backup" / "manifest.json"
-    if not backup_path.is_file():
-        return {}
-    backup = _read_json(backup_path)
-    if str(backup.get("manifest_digest") or "").strip().lower() != original:
+    backup = _backup_state(job_dir, repair_id, expected_original_digest=original,
+                           stale_job_digest=stale_job_digest)
+    if not backup["complete"]:
         return {}
     return record
 
@@ -621,6 +736,21 @@ def _backup(job_dir: Path, record: dict[str, Any], manifest_path: Path, manifest
     return {"manifest_backup": str(backup / "manifest.json"),
             "job_backup": str(backup / "job.json") if job else "",
             "original_manifest_digest": str(manifest.get("manifest_digest") or "")}
+
+
+def _sync_job_repair_stage(job_dir: Path, operation_id: str, stage: str) -> None:
+    """Mirror the persisted repair stage onto the job record readers consult.
+
+    The artifact/protection reader has to distinguish a finished repair from one
+    that is still open, so the stage must not stay at ``JOB_UPDATED`` forever.
+    """
+    job_file = job_dir / "job.json"
+    job = _read_json(job_file)
+    repair = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
+    if not repair or str(repair.get("repair_id") or "") != operation_id:
+        return
+    job["manifest_repair"] = {**dict(repair), "stage": str(stage)}
+    _write_json(job_file, job)
 
 
 def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id: str,
@@ -691,29 +821,68 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
     # Phase 1 — identity writes under the delivery fence for this exact version.
     # A resume re-validates the same stage evidence inside the fence instead of
     # trusting the pre-fence read.
-    if stage in {"PRECHECKED", "BACKUP_COMPLETE", "MANIFEST_UPDATED"}:
+    if stage in {"PRECHECKED", "BACKUP_COMPLETE", _MANIFEST_WRITE_STAGE, "MANIFEST_UPDATED"}:
         with model_delivery_version_fence(data_dir, project_id, algorithm_id, version_id):
+            # Re-read the operation record under the lock: the pre-fence read can
+            # already be stale if another operator advanced or replaced it.
+            fenced_record = load_repair_record(job_dir, operation_id)
+            if fenced_record:
+                _assert_record_identity(job_dir, fenced_record, project_id=project_id,
+                                        algorithm_id=algorithm_id, version_id=version_id)
+                if fenced_record.get("stage") == "REPAIR_COMPLETE":
+                    return {**plan, "applied": False, "reused": True, "repair": fenced_record}
+                record = fenced_record
+                stage = str(record.get("stage") or stage)
             fresh = audit_job(job_dir, data_dir=data_dir, project_id=project_id)
             fenced = _resume_stage(fresh, record)
             if not fenced["allowed"]:
                 raise ConversionManifestAuditError(
                     "REPAIR_REFUSED", f"围栏内复核状态变为 {fresh.get('status')}", fenced["reason"])
             manifest = _read_json(manifest_path)
+            # The persisted original digest always wins: on a resume the current
+            # manifest is already sealed, so ``fresh.original_digest`` is the NEW
+            # digest and must never overwrite the historical identity.
             record = _record_stage(
                 job_dir, record, "PRECHECKED",
                 original_manifest_digest=str(
-                    fresh.get("original_digest") or record.get("original_manifest_digest") or ""),
-                legacy_digest=str(fresh.get("legacy_digest") or ""),
-                repair_mode=str(fresh.get("repair_mode") or ""),
+                    record.get("original_manifest_digest")
+                    or fresh.get("original_digest") or ""),
+                legacy_digest=str(record.get("legacy_digest")
+                                  or fresh.get("legacy_digest") or ""),
+                repair_mode=str(record.get("repair_mode") or fresh.get("repair_mode") or ""),
                 summary={"time_evidence": fresh.get("time_evidence")})
-            backup_manifest = repair_root(job_dir, operation_id) / "backup" / "manifest.json"
-            if not backup_manifest.is_file():
-                backup = _backup(job_dir, record, manifest_path, manifest)
-                record = _record_stage(job_dir, record, "BACKUP_COMPLETE", **backup)
+            original_digest = str(record.get("original_manifest_digest") or "")
+            current_job_digest = str(_read_json(job_dir / "job.json").get("manifest_digest") or "")
+            backup = _backup_state(job_dir, operation_id,
+                                   expected_original_digest=original_digest,
+                                   stale_job_digest="" if stage not in {"PRECHECKED", "BACKUP_COMPLETE"}
+                                   else current_job_digest)
+            if not backup["complete"]:
+                # Rewrite only when nothing trustworthy exists; an existing but
+                # inconsistent backup is never silently replaced.
+                if (repair_root(job_dir, operation_id) / "backup" / "manifest.json").is_file():
+                    raise ConversionManifestAuditError(
+                        "REPAIR_BACKUP_INCONSISTENT",
+                        "既有备份无法复现原始历史摘要，拒绝覆盖或继续修复",
+                        backup["reason"])
+                created = _backup(job_dir, record, manifest_path, manifest)
+                record = _record_stage(job_dir, record, "BACKUP_COMPLETE", **created)
+                backup = _backup_state(job_dir, operation_id,
+                                       expected_original_digest=original_digest)
+                if not backup["complete"]:
+                    raise ConversionManifestAuditError(
+                        "REPAIR_BACKUP_INCOMPLETE", "原始 Manifest 与 job.json 备份不完整",
+                        backup["reason"])
             else:
                 record = _record_stage(job_dir, record, "BACKUP_COMPLETE")
             if fresh.get("status") == KNOWN_PRODUCER_ORDER_BUG:
                 digest = source_manifest_digest(manifest)
+                intent = str(record.get("expected_manifest_digest") or "").strip().lower()
+                if intent and intent != digest:
+                    raise ConversionManifestAuditError(
+                        "REPAIR_WRITE_INTENT_MISMATCH",
+                        "重新计算的摘要与本操作已持久化的写入意图不一致，拒绝覆盖 Manifest",
+                        f"intent={intent}; recomputed={digest}")
                 manifest["manifest_digest"] = digest
                 manifest["manifest_integrity"] = {
                     "status": "digest_recorded", "manifest_digest": digest,
@@ -726,11 +895,33 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
                 if not outcome["valid"]:
                     raise ConversionManifestAuditError(
                         "REPAIR_SELF_CHECK_FAILED", str(outcome.get("reason") or "修复后自校验失败"))
+                # Persist the intent BEFORE the manifest replacement: a crash
+                # after the write but before the stage receipt then still proves
+                # exactly which digest this operation is allowed to recover.
+                record = _record_stage(
+                    job_dir, record, _MANIFEST_WRITE_STAGE,
+                    expected_manifest_digest=digest,
+                    manifest_write={"path": str(manifest_path), "digest": digest,
+                                    "state": "intent_persisted"})
                 _write_json(manifest_path, manifest)
+                persisted = _read_json(manifest_path)
+                if str(persisted.get("manifest_digest") or "").strip().lower() != digest:
+                    raise ConversionManifestAuditError(
+                        "REPAIR_WRITE_UNCONFIRMED",
+                        "Manifest 写入后未能确认落盘内容与预期摘要一致")
                 record = _record_stage(job_dir, record, "MANIFEST_UPDATED",
-                                       repaired_manifest_digest=digest)
+                                       repaired_manifest_digest=digest,
+                                       manifest_write={"path": str(manifest_path),
+                                                       "digest": digest,
+                                                       "state": "verified"})
             else:
                 digest = str(manifest.get("manifest_digest") or "")
+                intent = str(record.get("expected_manifest_digest") or "").strip().lower()
+                if intent and digest.strip().lower() != intent:
+                    raise ConversionManifestAuditError(
+                        "REPAIR_WRITE_INTENT_MISMATCH",
+                        "当前 Manifest 摘要与本操作记录的写入意图不一致，拒绝续跑",
+                        f"intent={intent}; current={digest}")
                 record = _record_stage(job_dir, record, "MANIFEST_UPDATED",
                                        repaired_manifest_digest=digest,
                                        note="manifest 已由同一 repair 封存，仅补写派生指针")
@@ -768,16 +959,32 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
                 "REPAIR_ARTIFACT_RECONCILE_FAILED",
                 "manifest 已重新封存，但 Artifact 登记失败，请按同一 repair_id 重试",
                 str(error)) from error
-        if str(registration.get("status") or "") == "failed":
+        # Only a real registration of THIS job's deliverable may complete the
+        # repair. ``no_matching_artifacts``/``version_missing``/``version_retired``
+        # and an unknown status are all unfinished, never a silent success.
+        manifest = _read_json(manifest_path)
+        target = str(manifest.get("target", {}).get("kind") if isinstance(manifest.get("target"), Mapping)
+                     else preview.get("target") or "")
+        deliverable = _registration_deliverable(registration, manifest, target)
+        status_value = str(registration.get("status") or "")
+        if status_value != "registered" or not deliverable["satisfied"]:
+            reason = str(registration.get("reason") or deliverable["reason"]
+                         or f"Artifact 登记状态 {status_value or 'unknown'} 未完成")
             _record_stage(job_dir, record, "JOB_UPDATED",
-                          artifact_reconcile_error=str(registration.get("reason") or ""))
+                          artifact_registration=dict(registration),
+                          artifact_reconcile_error=reason,
+                          required_deliverable=deliverable)
             raise ConversionManifestAuditError(
-                "REPAIR_ARTIFACT_RECONCILE_FAILED",
-                "manifest 已重新封存，但 Artifact 登记失败，请按同一 repair_id 重试",
-                str(registration.get("reason") or ""))
+                "REPAIR_ARTIFACT_REGISTRATION_INCOMPLETE",
+                "manifest 已重新封存，但本次转换产物尚未取得正式 Artifact 登记，"
+                "修复保持未完成，请按同一 repair_id 重试",
+                reason)
         record = _record_stage(job_dir, record, "ARTIFACT_RECONCILED",
-                               artifact_registration=dict(registration))
-    final = audit_job(job_dir, data_dir=data_dir, project_id=project_id)
+                               artifact_registration=dict(registration),
+                               registered_deliverable_ids=list(deliverable["matched"]))
+        _sync_job_repair_stage(job_dir, operation_id, "ARTIFACT_RECONCILED")
+    final = audit_job(job_dir, data_dir=data_dir, project_id=project_id,
+                      ignore_open_repair=True)
     if final.get("status") != VALID:
         raise ConversionManifestAuditError(
             "REPAIR_VERIFY_FAILED", f"修复后复核状态为 {final.get('status')}",
@@ -785,6 +992,7 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
     record = _record_stage(job_dir, record, "REPAIR_COMPLETE",
                            final_status=VALID,
                            completed_at=datetime.now().astimezone().isoformat())
+    _sync_job_repair_stage(job_dir, operation_id, "REPAIR_COMPLETE")
     return {**plan, "applied": True, "repair": record, "final": final}
 
 
@@ -822,8 +1030,19 @@ def _resume_stage(preview: Mapping[str, Any], record: Mapping[str, Any]) -> dict
             return {"allowed": True, "next_stage": "PRECHECKED", "reason": ""}
         return {"allowed": False, "next_stage": "PRECHECKED",
                 "reason": "; ".join(preview.get("reasons") or []) or status}
-    expected_new = str(record.get("repaired_manifest_digest") or "").strip().lower()
+    expected_new = str(record.get("repaired_manifest_digest")
+                       or record.get("expected_manifest_digest") or "").strip().lower()
     current = str(preview.get("original_digest") or "").strip().lower()
+    if stage == _MANIFEST_WRITE_STAGE:
+        # Window: the intent is durable, so exactly one digest may be recovered.
+        # Either the write never happened (manifest still unsealed) or it landed
+        # with exactly that digest. Anything else is an unexpected change.
+        if status == KNOWN_PRODUCER_ORDER_BUG:
+            return {"allowed": True, "next_stage": "MANIFEST_UPDATED", "reason": ""}
+        if status in {VALID, REPAIR_PARTIAL} and expected_new and current == expected_new:
+            return {"allowed": True, "next_stage": "MANIFEST_UPDATED", "reason": ""}
+        return {"allowed": False, "next_stage": stage,
+                "reason": "当前 Manifest 内容与此前持久化的写入意图不一致，拒绝恢复"}
     if stage in {"ARTIFACT_RECONCILED", "REPAIR_COMPLETE"}:
         if expected_new and current == expected_new:
             return {"allowed": True, "next_stage": "REPAIR_COMPLETE", "reason": ""}
@@ -840,9 +1059,6 @@ def _resume_stage(preview: Mapping[str, Any], record: Mapping[str, Any]) -> dict
     if stage in {"PRECHECKED", "BACKUP_COMPLETE", "MANIFEST_UPDATED"}:
         if status == KNOWN_PRODUCER_ORDER_BUG:
             return {"allowed": True, "next_stage": "MANIFEST_UPDATED", "reason": ""}
-        # The manifest write already landed but the job pointer or the artifact
-        # stage did not. REPAIR_PARTIAL here is the trusted intermediate state:
-        # a matching record and backup prove the stale pointer's origin.
         if status in {VALID, REPAIR_PARTIAL} and expected_new and current == expected_new:
             return {"allowed": True, "next_stage": "JOB_UPDATED", "reason": ""}
         return {"allowed": False, "next_stage": stage,

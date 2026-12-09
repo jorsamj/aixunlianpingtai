@@ -2234,6 +2234,15 @@ class ModelArtifactService:
                 matches = (len(outputs)==1 and outputs[0].get("sha256")==digest and outputs[0].get("size_bytes")==path.stat().st_size
                            and bool(manifest_job_id) and manifest_job_id in accepted_job_ids
                            and source_sha and (manifest.get("source") or {}).get("sha256")==source_sha)
+                # A historical repair that has not finished is never a delivery
+                # candidate: the manifest may already be re-sealed while the job
+                # pointer or the artifact registration is still pending.
+                repair = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
+                if matches and repair and str(repair.get("stage") or "") != "REPAIR_COMPLETE":
+                    matches = False
+                    metadata["manifest_integrity_status"] = "repair_incomplete"
+                    metadata["manifest_digest"] = ""
+                    metadata["manifest_repair_stage"] = str(repair.get("stage") or "")
                 integrity = verify_source_manifest_digest(manifest) if isinstance(manifest, dict) else {
                     "present": False, "valid": False, "recorded": "", "reason": "manifest 不是 JSON object"}
                 if matches and integrity["present"] and not integrity["valid"]:
@@ -3353,5 +3362,15 @@ def refresh_conversion_artifact_registration(
         return result
     result.update(status="registered", artifacts_registered=len(rows),
                   artifact_ids=[str(row.get("artifact_id") or "") for row in rows][:32],
+                  artifacts=[{
+                      "artifact_id": str(row.get("artifact_id") or ""),
+                      "target": str(row.get("target") or ""),
+                      "file_name": str(row.get("file_name") or ""),
+                      "sha256": str(row.get("sha256") or "").lower(),
+                      "size_bytes": row.get("size_bytes"),
+                      "storage_status": str(row.get("storage_status") or ""),
+                      "conversion_job_id": str((row.get("metadata") or {}).get("conversion_job_id")
+                                               or row.get("conversion_job_id") or ""),
+                  } for row in rows][:32],
                   reason="")
     return result
