@@ -1127,9 +1127,10 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     project_api_ids = set(read_selection(
         project.parent.parent, project_response.json()["selection_ref"], project_context,
     ))
-    # The shared project pool also freezes only formally confirmed negatives;
-    # the target-positive m000/m004 and the unconfirmed m013 stay browse-only.
-    assert project_api_ids == {"m012"}
+    # The shared project pool freezes every formally confirmed project negative,
+    # including m014 (confirmed-empty with fire scope); the target-positive m004
+    # and the unconfirmed m013 stay browse-only.
+    assert project_api_ids == {"m012", "m014"}
     assert "m014" not in sqlite_ids
 
     def union(negative_ids):
