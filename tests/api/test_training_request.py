@@ -4670,3 +4670,61 @@ def test_task_model_initialization_endpoint_reports_real_and_historical_states(c
     foreign = client.get(
         f"/api/v62/projects/{project_id}/tasks/train_aaaaaaaaaaaaaaaaaaaa/model-initialization")
     assert foreign.status_code == 404
+
+def test_task_model_initialization_falls_back_to_the_remote_result_manifest(client, seeded_project):
+    """A remote agent's verified receipt travels in its result manifest."""
+    import hashlib
+
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    from tests.api.test_training_request import _training_create_replay_fixture
+
+    project_id, payload = _training_create_replay_fixture(client, (project_id, _seed))
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'model-init-remote-mother' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire'], 'nc': 1,
+        'task': 'detect', 'validation_error': '',
+    })
+    try:
+        payload = {**payload, 'task_id': platform._new_training_task_id(),
+                   'model': 'asset:' + asset['asset_id']}
+        started = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert started.status_code == 202, started.text
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
+    task_id = started.json()["task"]["task_id"]
+    platform.shared_task_artifacts().atomic_write_json(task_id, 'remote-results/2/result.json', {
+        'task_id': task_id, 'remote_execution': True,
+        'model_initialization': {
+            'schema_version': 1, 'status': 'verified', 'plan_digest': 'remote-digest',
+            'actual_strategy': 'reset_class_outputs', 'resolved_strategy': 'reset_class_outputs',
+            'source_nc': 80, 'target_nc': 1, 'receipt_digest': 'remote-receipt',
+            'class_results': [{'target_class_id': 0, 'target_code': 'fire',
+                               'target_output_name': 'fire', 'status': 'reset',
+                               'result': 'NEW_INITIALIZED'}],
+            'verification': {'mapped_rows_verified': True},
+        },
+    })
+    response = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['available'] is True and body['source'] == 'remote_result'
+    assert body['receipt']['actual_strategy'] == 'reset_class_outputs'
+    assert body['receipt']['receipt_digest'] == 'remote-receipt'

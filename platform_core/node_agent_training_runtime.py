@@ -2198,6 +2198,11 @@ class AgentTrainingRunner:
                 snapshot_id=snapshot_id,
                 destination=workdir / "output" / "training-result.zip",
                 include_model_bytes=False,
+                # The verified initialization receipt is the node's own evidence;
+                # it travels inside the result manifest so the control plane never
+                # re-derives or invents it.
+                model_initialization=_read_json(
+                    job_dir / "model-initialization.json", None) or None,
                 **({"dataset_manifest": _read_json(verified_bundle.root / "manifest.json", {}),
                     "input_freeze_id": payload["inputs"]["input_freeze_id"],
                     "dataset_root": verified_bundle.root} if indexed_inputs else {}),

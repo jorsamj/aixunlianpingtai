@@ -341,6 +341,7 @@ def create_training_result_archive(
     dataset_manifest: Mapping[str, Any] | None = None,
     input_freeze_id: str = "",
     dataset_root: str | Path | None = None,
+    model_initialization: Mapping[str, Any] | None = None,
 ) -> TrainingResultArchive:
     project = Path(project_dir).expanduser().resolve()
     models_root = (project / "models").resolve()
@@ -410,10 +411,26 @@ def create_training_result_archive(
             "precision_fallback_reason",
             "device_evidence",
             "device_validation",
+            "model_initialization",
             "finished_at",
         )
         if job.get(key) is not None
     }
+    manifest_model_initialization = (
+        _sanitize_json(dict(model_initialization))
+        if isinstance(model_initialization, Mapping) and model_initialization else None
+    )
+    if manifest_model_initialization is not None and "model_initialization" not in completion:
+        # Compact projection for the durable completion block; the full per-class
+        # receipt travels under its own manifest key so the control plane can show
+        # the Agent node's real evidence without re-deriving it.
+        completion["model_initialization"] = {
+            key: manifest_model_initialization.get(key)
+            for key in ("status", "plan_digest", "requested_strategy", "resolved_strategy",
+                        "actual_strategy", "source_kind", "source_nc", "target_nc",
+                        "verification", "receipt_digest")
+            if manifest_model_initialization.get(key) is not None
+        }
     manifest = {
         "schema_version": TRAINING_RESULT_SCHEMA_VERSION,
         "task_id": task_value,
@@ -427,6 +444,8 @@ def create_training_result_archive(
         "training_report": training_report,
         "models": models,
     }
+    if manifest_model_initialization is not None:
+        manifest["model_initialization"] = manifest_model_initialization
     if dataset_manifest is not None:
         manifest["dataset_manifest"] = json.loads(json.dumps(dataset_manifest, allow_nan=False))
         manifest["input_freeze_id"] = str(input_freeze_id or "")

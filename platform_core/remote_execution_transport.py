@@ -2770,6 +2770,10 @@ class RemoteExecutionTransportService:
                 "dataset_revision_id": str(training.get("dataset_revision_id") or ""),
                 "training_outcome": str(manifest.get("training_outcome") or ""),
                 "completion": dict(manifest.get("completion") or {}) if isinstance(manifest.get("completion"), Mapping) else {},
+                "model_initialization": (
+                    dict(manifest.get("model_initialization"))
+                    if isinstance(manifest.get("model_initialization"), Mapping) else None
+                ),
                 "training_report": dict(manifest.get("training_report") or {}) if isinstance(manifest.get("training_report"), Mapping) else {},
                 "dataset_manifest": manifest.get("dataset_manifest"),
                 "input_freeze_id": manifest.get("input_freeze_id"),

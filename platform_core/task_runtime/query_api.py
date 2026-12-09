@@ -108,12 +108,39 @@ def create_task_query_router(
         task = _runtime_task_for_project(project_id, task_id)
         if task.kind is not TaskKind.TRAINING:
             raise HTTPException(status_code=404, detail='该任务不是训练任务')
-        receipt = shared_task_artifacts().read_json(
+        artifacts = shared_task_artifacts()
+        receipt = artifacts.read_json(
             task_id, "model-initialization.json", default=None)
+        source = "task_artifact"
+        if not isinstance(receipt, dict):
+            # A remote execution publishes its verified receipt inside the result
+            # manifest of that execution generation; read the same evidence rather
+            # than reporting the task as history.
+            candidates = []
+            if str(getattr(task, "result_ref", "") or "").strip():
+                candidates.append(str(task.result_ref))
+            try:
+                root = artifacts.artifact_path(task_id, "remote-results")
+                candidates.extend(
+                    sorted(
+                        (path.relative_to(artifacts.artifact_path(task_id, '.')).as_posix()
+                         for path in root.glob("*/result.json")),
+                        reverse=True,
+                    )
+                )
+            except (OSError, ValueError):
+                candidates = candidates
+            for reference in candidates:
+                payload = artifacts.read_json(task_id, reference, default=None)
+                if isinstance(payload, dict) and isinstance(payload.get("model_initialization"), dict):
+                    receipt = payload["model_initialization"]
+                    source = "remote_result"
+                    break
         if not isinstance(receipt, dict):
             return {'ok': True, 'task_id': task_id, 'available': False,
                     'receipt': None, 'reason': 'HISTORICAL_TASK_WITHOUT_RECEIPT'}
-        return {'ok': True, 'task_id': task_id, 'available': True, 'receipt': receipt}
+        return {'ok': True, 'task_id': task_id, 'available': True,
+                'source': source, 'receipt': receipt}
 
     @router.get("/api/v62/projects/{project_id}/tasks/{task_id}")
     def get_unified_runtime_task(project_id: str, task_id: str, reader_view: bool=False):
