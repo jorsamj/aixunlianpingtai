@@ -253,16 +253,19 @@ export function trainingDraftToRequest(draft, parameters = {}) {
   }
 
   if (normalized.splitMode === 'fixed_zip_train_val_test' && !normalized.zipSourceJobIds.length) throw new Error('请选择 ZIP 来源');
-  // Only a complete, unique mapping of this task's current labels may be sent.
-  // A mapping left over from another label set or another mother model is stale
-  // and the server would treat it as an explicit head-reuse claim.
+  // Only a unique mapping of this task's current labels may be sent. A partial
+  // mapping is legal: the server decides per class from the frozen transfer plan
+  // (unmapped targets are learned from scratch). Rows left over from another
+  // label set or another mother model are stale and stay dropped here.
   const baseMapping = Array.isArray(normalized.config?.base_label_mapping)
     ? normalized.config.base_label_mapping.filter(row => row && typeof row === 'object') : [];
   const baseMappingTargets = baseMapping.map(row => String(row.target_code || ''));
+  const baseMappingSources = baseMapping.map(row => row.source_class_id);
   const baseMappingValid = baseMapping.length > 0
-    && baseMapping.length === normalized.newLabelCodes.length
     && new Set(baseMappingTargets).size === baseMappingTargets.length
-    && baseMappingTargets.every(code => normalized.newLabelCodes.includes(code));
+    && new Set(baseMappingSources.map(value => String(value))).size === baseMappingSources.length
+    && baseMappingTargets.every(code => normalized.newLabelCodes.includes(code))
+    && baseMappingSources.every(value => Number.isInteger(value) && value >= 0);
   const request = {
     ...parameters,
     algorithm_asset_id: normalized.algorithmId,

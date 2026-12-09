@@ -517,6 +517,84 @@ export function trainingTransferSummary(preview) {
   };
 }
 
+function transferSourceLabel(row) {
+  if (row?.status !== 'mapped') return '学习新类别';
+  return `来源 ${row.source_name || ''}（#${row.source_class_id}）`;
+}
+
+function renderTransferSourceEditor(card, state, summary) {
+  const target = state?.editing;
+  if (!target) {
+    card.querySelector?.('[data-transfer-source-editor]')?.remove?.();
+    return;
+  }
+  let editor = card.querySelector?.('[data-transfer-source-editor]');
+  if (!editor) {
+    editor = document.createElement('div');
+    editor.dataset.transferSourceEditor = 'true';
+    editor.className = 'transfer-source-editor';
+    card.insertBefore?.(editor, card.querySelector?.('[data-transfer-plan-table]') || null);
+  }
+  const sources = Array.isArray(state?.preview?.source_classes) ? state.preview.source_classes : [];
+  const title = document.createElement('div');
+  title.className = 'transfer-source-title';
+  title.textContent = `为「${target}」选择来源类别：` + '目标类别只能是本次训练标签，来源必须来自当前模型。';
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.placeholder = '搜索来源类别名称';
+  filter.dataset.transferSourceFilter = 'true';
+  filter.value = String(state?.sourceFilter || '');
+  const list = document.createElement('div');
+  list.className = 'transfer-source-list';
+  list.dataset.transferSourceList = 'true';
+  const options = [
+    {value: '', text: '学习新类别（不继承任何来源类别输出）'},
+    ...sources.map(row => ({value: String(row.class_id), text: `${row.name} · #${row.class_id}`})),
+  ].filter(option => !state.sourceFilter
+    || option.text.toLowerCase().includes(String(state.sourceFilter).toLowerCase()));
+  list.replaceChildren(...options.map(option => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'transfer-source-option';
+    button.dataset.transferSourcePick = option.value;
+    button.textContent = option.text;
+    return button;
+  }));
+  if (!options.length) {
+    const empty = document.createElement('span');
+    empty.className = 'transfer-source-empty';
+    empty.textContent = '没有匹配的来源类别';
+    list.append(empty);
+  }
+  const confirm = document.createElement('div');
+  confirm.className = 'transfer-source-confirm';
+  confirm.textContent = '不同名称的映射表示两个类别业务语义相同，仅用于迁移兼容的类别参数。';
+  editor.replaceChildren(title, filter, list, confirm);
+}
+
+function bindTransferPlanDelegation(card, handlers) {
+  if (card.dataset.transferPlanBound === 'true') return;
+  card.dataset.transferPlanBound = 'true';
+  card.addEventListener('click', event => {
+    const pick = event.target?.closest?.('[data-transfer-source-pick]');
+    if (pick) {
+      event.preventDefault();
+      handlers.onPick?.(card.dataset.transferEditingTarget || '', pick.dataset.transferSourcePick);
+      return;
+    }
+    const edit = event.target?.closest?.('[data-transfer-source-edit]');
+    if (edit) {
+      event.preventDefault();
+      handlers.onEdit?.(edit.dataset.transferSourceEdit);
+    }
+  });
+  card.addEventListener('input', event => {
+    if (event.target?.matches?.('[data-transfer-source-filter]')) {
+      handlers.onFilter?.(event.target.value);
+    }
+  });
+}
+
 function renderTransferPlanSummary(state) {
   if (typeof document === 'undefined') return;
   const root = document.querySelector?.('.train-v3-summary');
@@ -539,6 +617,7 @@ function renderTransferPlanSummary(state) {
     card.append(head, table);
     root.append(card);
   }
+  if (state.handlers) bindTransferPlanDelegation(card, state.handlers);
   const head = card.querySelector?.('[data-transfer-plan-head]');
   if (head) {
     head.textContent =
@@ -551,15 +630,17 @@ function renderTransferPlanSummary(state) {
   if (table) {
     const rows = (state.preview.classes || []).map(row => {
       const label = String(row.target_output_name || row.target_code || '');
-      const sourceText = row.status === 'mapped'
-        ? `来源 ${row.source_name}（#${row.source_class_id}）`
-        : '学习新类别';
-      return `<tr><td>${label}</td><td>${row.target_class_id}</td><td>${sourceText}</td></tr>`;
+      const button = `<button type="button" class="transfer-source-button" `
+        + `data-transfer-source-edit="${String(row.target_code || '')}">`
+        + `${transferSourceLabel(row)}</button>`;
+      return `<tr><td>${label}</td><td>${row.target_class_id}</td><td>${button}</td></tr>`;
     });
     table.innerHTML =
       '<thead><tr><th>目标标签</th><th>Class ID</th><th>计划处理</th></tr></thead>'
       + `<tbody>${rows.join('')}</tbody>`;
   }
+  card.dataset.transferEditingTarget = String(state.editing || '');
+  renderTransferSourceEditor(card, state, summary);
   if (!summary.mapped) {
     card.open = Boolean(state?.expanded);
   }
@@ -602,7 +683,46 @@ export function installTrainingSubmitRuntime({
   // MM-TRANSFER: the plan preview is server-resolved and read-only here. It is
   // debounced and bounded so it can never block or slow down submission, and a
   // failure only hides the card (the creation path re-validates everything).
-  const transferPlanState = {key: '', requestId: 0, loading: false, preview: null, error: '', timer: null};
+  const transferPlanState = {key: '', requestId: 0, loading: false, preview: null, error: '', timer: null, editing: '', sourceFilter: '', mappings: [], handlers: null};
+  function transferPlanMappings(draft) {
+    const rows = Array.isArray(draft?.config?.base_label_mapping) ? draft.config.base_label_mapping : [];
+    return rows
+      .filter(row => row && String(row.target_code || '').trim()
+        && Number.isInteger(Number(row.source_class_id)))
+      .map(row => ({
+        source_class_id: Number(row.source_class_id),
+        target_code: String(row.target_code || '').trim(),
+      }));
+  }
+  function setTransferPlanMapping(targetCode, sourceClassId) {
+    const draft = (getState?.() || {}).trainingDraft || {};
+    const current = transferPlanMappings(draft)
+      .filter(row => row.target_code !== String(targetCode || ''));
+    const value = String(sourceClassId ?? '').trim();
+    if (value !== '') {
+      current.push({source_class_id: Number(value), target_code: String(targetCode || '').trim()});
+    }
+    trainingDraftRuntime?.update?.({config: {base_label_mapping: current}});
+    transferPlanState.key = '';
+    transferPlanState.editing = '';
+    transferPlanState.sourceFilter = '';
+  }
+  transferPlanState.handlers = {
+    onEdit: targetCode => {
+      transferPlanState.editing = transferPlanState.editing === targetCode ? '' : String(targetCode || '');
+      transferPlanState.sourceFilter = '';
+      renderTransferPlanSummary(transferPlanState);
+    },
+    onPick: (targetCode, sourceClassId) => {
+      try { setTransferPlanMapping(targetCode, sourceClassId); }
+      catch (error) { console.warn('training transfer mapping update failed', error); }
+    },
+    onFilter: value => {
+      transferPlanState.sourceFilter = String(value || '');
+      const card = document.querySelector?.('[data-transfer-plan-summary]');
+      if (card) renderTransferSourceEditor(card, transferPlanState, trainingTransferSummary(transferPlanState.preview));
+    },
+  };
   function transferPlanKey(draft) {
     return [
       currentDraftAlgorithmId(),
@@ -610,6 +730,7 @@ export function installTrainingSubmitRuntime({
       (draft?.newLabelCodes || []).join(','),
       String(draft?.baseVersionId || ''),
       String(draft?.config?.transfer_strategy || 'auto'),
+      JSON.stringify(transferPlanMappings(draft)),
     ].join('|');
   }
   function scheduleTransferPlanRefresh() {
@@ -641,15 +762,33 @@ export function installTrainingSubmitRuntime({
     transferPlanState.loading = true;
     transferPlanState.error = '';
     try {
+      // Explicit user mappings must be re-evaluated by the same server owner, so
+      // the preview request carries them once any exist (POST); otherwise the
+      // plain GET covers the automatic plan.
+      const mappings = transferPlanMappings(draft);
       const query = new URLSearchParams({
         model,
         train_labels: (draft.newLabelCodes || []).join(','),
         base_version_id: String(draft.baseVersionId || ''),
         transfer_strategy: String(draft.config?.transfer_strategy || 'auto'),
       });
+      const endpoint = `/api/v62/projects/${encodeURIComponent(pid)}/algorithms/${encodeURIComponent(aid)}/transfer-plan`;
       const response = await withRequestDeadline(signal => window.fetch(
-        `/api/v62/projects/${encodeURIComponent(pid)}/algorithms/${encodeURIComponent(aid)}/transfer-plan?${query}`,
-        {headers: {Accept: 'application/json'}, signal},
+        mappings.length ? endpoint : `${endpoint}?${query}`,
+        mappings.length
+          ? {
+            method: 'POST',
+            headers: {Accept: 'application/json', 'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              model,
+              train_labels: draft.newLabelCodes || [],
+              base_version_id: String(draft.baseVersionId || ''),
+              transfer_strategy: String(draft.config?.transfer_strategy || 'auto'),
+              base_label_mapping: mappings,
+            }),
+            signal,
+          }
+          : {headers: {Accept: 'application/json'}, signal},
       ), {timeoutMs: 12000, label: '模型初始化预览'});
       if (requestId !== transferPlanState.requestId) return;
       if (!response.ok) throw new Error(`模型初始化预览失败（HTTP ${response.status}）`);

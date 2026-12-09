@@ -1066,6 +1066,41 @@ def derive_training_completion_metadata(
     return result
 
 
+def resolve_frozen_transfer_plan(plan_path, actual_model, *, receipt_path=""):
+    """Load the frozen model-initialization plan for this exact training run.
+
+    The worker never re-derives class relationships: it verifies the plan's own
+    digest, that the plan's source checkpoint digest equals the checkpoint this
+    run will actually train from, and that a version-inheritance plan carries a
+    real source digest. Returns ``(plan, receipt_path)``.
+    """
+    from platform_core.hard_sample_mining import sha256_file as _file_sha256
+    from platform_core.ultralytics_transfer import (
+        TransferInitializationError,
+        load_plan_file,
+    )
+
+    plan = load_plan_file(plan_path)
+    source = plan.get("source") or {}
+    source_sha = str(source.get("sha256") or "").strip().lower()
+    model_path = Path(str(actual_model))
+    if str(source.get("kind") or "") == "previous_version" and not source_sha:
+        raise TransferInitializationError(
+            "TRANSFER_PLAN_SOURCE_IDENTITY_REQUIRED", "版本继承缺少来源权重摘要",
+        )
+    if source_sha:
+        if not model_path.is_file():
+            raise TransferInitializationError(
+                "TRANSFER_PLAN_SOURCE_MISMATCH", "本次训练权重文件不存在，无法核验迁移计划来源",
+            )
+        if _file_sha256(model_path) != source_sha:
+            raise TransferInitializationError(
+                "TRANSFER_PLAN_SOURCE_MISMATCH",
+                "冻结迁移计划的来源权重与本次实际训练权重不一致",
+            )
+    return plan, Path(str(receipt_path or ""))
+
+
 def main():
     from platform_core.task_runtime.process_start_gate import wait_for_execution_binding
     wait_for_execution_binding()
@@ -1263,28 +1298,14 @@ def main():
         transfer_receipt_path = None
         if str(getattr(args, "transfer_plan", "") or "").strip():
             from platform_core.ultralytics_transfer import (
-                TransferInitializationError,
-                load_plan_file,
                 trainer_class,
                 transfer_context,
             )
-            transfer_plan = load_plan_file(args.transfer_plan)
-            from platform_core.hard_sample_mining import sha256_file as _file_sha256
-            source_sha = str(transfer_plan.get("source", {}).get("sha256") or "")
-            model_path = Path(str(actual_model))
-            if source_sha and model_path.is_file() and _file_sha256(model_path) != source_sha:
-                raise TransferInitializationError(
-                    "TRANSFER_PLAN_SOURCE_MISMATCH",
-                    "冻结迁移计划的来源权重与本次实际训练权重不一致",
-                )
-            if str(transfer_plan.get("source", {}).get("kind") or "") == "previous_version" and not (
-                    str(transfer_plan.get("source", {}).get("sha256") or "")):
-                raise TransferInitializationError(
-                    "TRANSFER_PLAN_SOURCE_IDENTITY_REQUIRED", "版本继承缺少来源权重摘要",
-                )
-            transfer_receipt_path = Path(
-                str(getattr(args, "initialization_receipt", "") or "").strip()
-                or (job_file.parent / "model-initialization.json")
+            transfer_plan, transfer_receipt_path = resolve_frozen_transfer_plan(
+                args.transfer_plan,
+                actual_model,
+                receipt_path=str(getattr(args, "initialization_receipt", "") or "").strip()
+                or (job_file.parent / "model-initialization.json"),
             )
         publish_startup_stage(job_file, "validating_runtime_device", "校验训练运行设备", 22)
         runtime_device = "cuda:0" if gpu_index is not None else "cpu"

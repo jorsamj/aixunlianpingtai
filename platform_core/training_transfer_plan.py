@@ -292,10 +292,23 @@ def resolve_transfer_plan(
             "已有正式训练版本时必须沿用版本继承，不能从零训练",
         )
 
-    chosen = (
-        _normalize_mappings(raw_mappings, source=source_row, target=target_row)
-        if raw_mappings else _automatic_mapping(source_row, target_row)
-    )
+    if raw_mappings:
+        # Explicit choices override the automatic answer for their target (and
+        # take their source row), while every other automatic match survives.
+        # The form edits one row at a time, so dropping the untouched matches
+        # would silently change classes the user never touched.
+        explicit = _normalize_mappings(raw_mappings, source=source_row, target=target_row)
+        explicit_targets = {str(item["target_code"]) for item in explicit}
+        explicit_sources = {int(item["source_class_id"]) for item in explicit}
+        automatic = [
+            item for item in _automatic_mapping(source_row, target_row)
+            if str(item["target_code"]) not in explicit_targets
+            and int(item["source_class_id"]) not in explicit_sources
+        ]
+        order = {row["code"]: row["class_id"] for row in target_row["classes"]}
+        chosen = sorted([*automatic, *explicit], key=lambda item: order[str(item["target_code"])])
+    else:
+        chosen = _automatic_mapping(source_row, target_row)
     resolved = _resolve_strategy(
         requested=requested, mappings=chosen, source=source_row, target=target_row)
 
@@ -425,6 +438,7 @@ def public_preview(plan: Mapping[str, Any], *, source_label: str = "") -> dict[s
             "architecture": source.get("architecture"),
         },
         "target": {"nc": target.get("nc"), "classes": target.get("classes")},
+        "source_classes": list(source.get("names") or ()),
         "requested_strategy": verified.get("requested_strategy"),
         "resolved_strategy": verified.get("resolved_strategy"),
         "mapped_class_count": len(mapped),

@@ -4530,3 +4530,69 @@ def test_transfer_plan_preview_uses_the_registered_mother_identity(client, seede
             registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
         except (OSError, ValueError):
             pass
+
+def test_transfer_plan_preview_accepts_an_explicit_partial_mapping(client, seeded_project):
+    """A manual semantic mapping is applied by the same owner and stays coded."""
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': '迁移映射预览', 'algorithm_type': 'yolo_ultralytics'},
+    ).json()['algorithm']
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'preview-mapping-mother' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire', 'person'],
+        'nc': 2, 'task': 'detect', 'validation_error': '',
+    })
+    try:
+        response = client.post(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            json={
+                'model': 'asset:' + asset['asset_id'], 'train_labels': ['fire', 'smoke'],
+                'base_label_mapping': [
+                    {'source_class_id': 1, 'target_code': 'smoke'},
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        preview = response.json()['preview']
+        assert preview['resolved_strategy'] == 'mapped_transfer'
+        assert preview['mapped_class_count'] == 2
+        rows = {row['target_code']: row for row in preview['classes']}
+        assert rows['fire']['source_class_id'] == 0
+        assert rows['smoke']['source_class_id'] == 1
+        assert rows['smoke']['match_kind'] == 'manual_confirmed'
+        assert preview['source_classes'] == [
+            {'class_id': 0, 'name': 'fire'}, {'class_id': 1, 'name': 'person'}]
+
+        conflict = client.post(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            json={
+                'model': 'asset:' + asset['asset_id'], 'train_labels': ['fire', 'smoke'],
+                'base_label_mapping': [
+                    {'source_class_id': 0, 'target_code': 'fire'},
+                    {'source_class_id': 0, 'target_code': 'smoke'},
+                ],
+            },
+        )
+        assert conflict.status_code == 422, conflict.text
+        assert '重复映射' in conflict.json()['detail']
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
