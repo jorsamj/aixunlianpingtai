@@ -207,8 +207,7 @@ def test_postgres_restricted_identity_members_aliases_and_project_isolation(tmp_
         materials.upsert({"id": "empty_digest", "original_name": "empty.jpg",
                           "object_key": "uploads/empty.jpg", "content_sha256": ""})
         materials.upsert({"id": "deleted_member", "original_name": "deleted.jpg",
-                          "object_key": "uploads/deleted.jpg", "content_sha256": "b" * 64,
-                          "deleted": 1})
+                          "object_key": "uploads/deleted.jpg", "content_sha256": "b" * 64})
         foreign = PostgresMaterialRepository(tmp_path / foreign_id, DSN)
         foreign.upsert({"id": "foreign_alias", "original_name": "fa.jpg",
                         "object_key": "uploads/fa.jpg", "content_sha256": digest})
@@ -220,6 +219,12 @@ def test_postgres_restricted_identity_members_aliases_and_project_isolation(tmp_
 
         pool = PostgresNegativePool(materials)
         pool.members(["member", "deleted_member"])
+        # The member joins while it is live, then the material is marked deleted:
+        # a genuinely deleted member must stop answering as live, while adding an
+        # already-deleted material is refused by the provider (fail-closed).
+        materials.upsert({"id": "deleted_member", "original_name": "deleted.jpg",
+                          "object_key": "uploads/deleted.jpg", "content_sha256": "b" * 64,
+                          "deleted": 1})
         PostgresNegativePool(foreign).members(["foreign_member"])
         PostgresNegativePool(empty_project)
 
