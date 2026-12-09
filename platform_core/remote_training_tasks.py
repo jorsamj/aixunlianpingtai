@@ -627,6 +627,48 @@ class TrainingPrepareHandler:
                     "TRAINING_MOTHER_MODEL_NOT_VERIFIED", "母模型文件或安全资格在训练准备前已变化",
                     target_status=TaskStatus.FAILED,
                 )
+        # MM-TRANSFER: the frozen initialization plan is re-verified against the
+        # exact source checkpoint and the exact target label schema before any
+        # training input is frozen. A plan that no longer matches is a hard stop:
+        # the worker must never initialize differently from the accepted request.
+        contract = payload.get("label_contract")
+        frozen_plan = contract.get("transfer_plan") if isinstance(contract, Mapping) else None
+        if isinstance(frozen_plan, Mapping) and frozen_plan:
+            from .training_transfer_plan import TransferPlanError, verify_plan
+
+            try:
+                verified_plan = verify_plan(frozen_plan)
+            except TransferPlanError as error:
+                raise RemoteTrainingPreparationError(
+                    f"{error.code}: {error}", str(error),
+                    target_status=TaskStatus.FAILED,
+                ) from error
+            plan_source = verified_plan.get("source") or {}
+            plan_target = verified_plan.get("target") or {}
+            frozen_source_sha = str(payload.get("base_model_sha256") or "").strip().lower()
+            if (str(plan_source.get("sha256") or "") and frozen_source_sha
+                    and str(plan_source["sha256"]) != frozen_source_sha):
+                raise RemoteTrainingPreparationError(
+                    "TRANSFER_PLAN_SOURCE_MISMATCH",
+                    "模型迁移计划的来源权重与冻结训练输入不一致",
+                    target_status=TaskStatus.FAILED,
+                )
+            frozen_schema = [
+                (str(item.get("code") or ""),
+                 str(item.get("output_name") or item.get("display_name") or item.get("code") or ""))
+                for item in (contract.get("effective_label_schema") or ())
+                if isinstance(item, Mapping)
+            ]
+            plan_schema = [
+                (str(item.get("code") or ""), str(item.get("output_name") or ""))
+                for item in (plan_target.get("classes") or ())
+            ]
+            if frozen_schema and frozen_schema != plan_schema:
+                raise RemoteTrainingPreparationError(
+                    "TRANSFER_PLAN_TARGET_MISMATCH",
+                    "模型迁移计划的目标类别与冻结标签合同不一致",
+                    target_status=TaskStatus.FAILED,
+                )
         project = self.data_dir / "projects" / target.project_id
         algorithms = list_algorithms(project / "algorithms.json")
         algorithm = next(

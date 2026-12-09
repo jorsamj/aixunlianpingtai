@@ -1373,6 +1373,26 @@ class AgentTrainingRunner:
             },
         )
 
+        # MM-TRANSFER: the frozen plan travels with the task payload; the Agent
+        # writes it into this attempt's workdir and hands the worker a controlled
+        # path. The worker re-verifies the digest and the source checkpoint.
+        transfer_plan = None
+        contract = payload.get("label_contract")
+        candidate_plan = (
+            contract.get("transfer_plan") if isinstance(contract, Mapping) else None
+        )
+        transfer_plan_path: Path | None = None
+        if isinstance(candidate_plan, Mapping) and candidate_plan:
+            from .training_transfer_plan import TransferPlanError, verify_plan
+
+            try:
+                transfer_plan = verify_plan(candidate_plan)
+            except TransferPlanError as error:
+                raise AgentTrainingRuntimeError(
+                    f"{error.code}: {error}") from error
+            transfer_plan_path = job_dir / "model-transfer-plan.json"
+            _atomic_write_json(transfer_plan_path, transfer_plan)
+
         command = [
             str(self.ultralytics_python),
             str(worker),
@@ -1507,6 +1527,11 @@ class AgentTrainingRunner:
         if lease.payload_ref:
             command.extend(['--execution-attempt',str(lease.generation),'--execution-payload-ref',
                 lease.payload_ref,'--execution-anchor-ref',f'execution-inputs/v1/attempt-{lease.generation}.json'])
+        if transfer_plan_path is not None:
+            command.extend([
+                "--transfer-plan", str(transfer_plan_path),
+                "--initialization-receipt", str(job_dir / "model-initialization.json"),
+            ])
         return project, job_dir / "job.json", worker, command
 
     def _upload_result(

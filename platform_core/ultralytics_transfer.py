@@ -528,6 +528,18 @@ def _trainer_class():
                     "TRANSFER_PLAN_DATA_MISMATCH",
                     f"数据集类别数 {data_nc} 与冻结迁移计划 {target_nc} 不一致",
                 )
+            expected_names = [
+                str(row.get("output_name") or row.get("code") or "")
+                for row in sorted((plan.get("target") or {}).get("classes") or (),
+                                  key=lambda item: int(item["class_id"]))
+            ]
+            dataset_names = self.data.get("names") or {}
+            actual_names = [str(dataset_names.get(index) or "") for index in range(target_nc)]
+            if [name for name in actual_names if name] != expected_names:
+                raise TransferInitializationError(
+                    "TRANSFER_PLAN_DATA_MISMATCH",
+                    "数据集的类别名称顺序与冻结迁移计划不一致，拒绝初始化",
+                )
             model = self.set_model_names_for_load(
                 DetectionModel(cfg, nc=data_nc, ch=self.data["channels"],
                                verbose=verbose and RANK == -1))

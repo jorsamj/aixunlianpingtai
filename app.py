@@ -6645,6 +6645,10 @@ from platform_core.training_create_api import (  # noqa: E402
     start_training as _start_training,
     validate_train_request,
 )
+from platform_core.training_transfer_api import (  # noqa: E402
+    TrainingTransferDependencies,
+    build_training_transfer_router,
+)
 
 
 def _training_reusable_benchmark(
@@ -9061,6 +9065,15 @@ _TRAINING_CREATE_DEPENDENCIES = TrainingCreateDependencies(
     actor_resolver=_material_governance_actor,
 )
 app.include_router(build_training_create_router(_TRAINING_CREATE_DEPENDENCIES))
+app.include_router(build_training_transfer_router(TrainingTransferDependencies(
+    data_dir=lambda: DATA_DIR,
+    project_dir=lambda project_id: project_dir(project_id),
+    algorithm=lambda project_id, algorithm_id: next(
+        (row for row in list_algorithms_internal(project_id)
+         if str(row.get("id") or "") == str(algorithm_id)), None),
+    label_contract=lambda data_dir, path, payload, algorithm, **kwargs: resolve_training_label_contract(
+        data_dir, path, payload, algorithm, **kwargs),
+)))
 
 
 def v12_start_train(project_id: str, payload: TrainReq, request: Optional[Request] = None):

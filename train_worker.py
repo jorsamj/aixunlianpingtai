@@ -1102,6 +1102,9 @@ def main():
     parser.add_argument("--resource-context", default="")
     parser.add_argument("--resource-resolution", default="")
     parser.add_argument("--metrics-db", default="")
+    # Frozen model-initialization plan (MM-TRANSFER) and its verified receipt.
+    parser.add_argument("--transfer-plan", default="")
+    parser.add_argument("--initialization-receipt", default="")
     parser.add_argument("--single-cls", default="false")
     parser.add_argument("--pretrained", default="true")
     parser.add_argument("--rect", default="false")
@@ -1255,6 +1258,34 @@ def main():
             validate_frozen_gpu_budget,
             validate_frozen_resource_budget,
         )
+        # MM-TRANSFER: the frozen plan is the only source of class-transfer truth.
+        transfer_plan = None
+        transfer_receipt_path = None
+        if str(getattr(args, "transfer_plan", "") or "").strip():
+            from platform_core.ultralytics_transfer import (
+                TransferInitializationError,
+                load_plan_file,
+                trainer_class,
+                transfer_context,
+            )
+            transfer_plan = load_plan_file(args.transfer_plan)
+            from platform_core.hard_sample_mining import sha256_file as _file_sha256
+            source_sha = str(transfer_plan.get("source", {}).get("sha256") or "")
+            model_path = Path(str(actual_model))
+            if source_sha and model_path.is_file() and _file_sha256(model_path) != source_sha:
+                raise TransferInitializationError(
+                    "TRANSFER_PLAN_SOURCE_MISMATCH",
+                    "冻结迁移计划的来源权重与本次实际训练权重不一致",
+                )
+            if str(transfer_plan.get("source", {}).get("kind") or "") == "previous_version" and not (
+                    str(transfer_plan.get("source", {}).get("sha256") or "")):
+                raise TransferInitializationError(
+                    "TRANSFER_PLAN_SOURCE_IDENTITY_REQUIRED", "版本继承缺少来源权重摘要",
+                )
+            transfer_receipt_path = Path(
+                str(getattr(args, "initialization_receipt", "") or "").strip()
+                or (job_file.parent / "model-initialization.json")
+            )
         publish_startup_stage(job_file, "validating_runtime_device", "校验训练运行设备", 22)
         runtime_device = "cuda:0" if gpu_index is not None else "cpu"
         allocation = torch.empty(1, device=runtime_device)
@@ -1479,7 +1510,42 @@ def main():
                 actual_train_params=recorded_train_params(train_args),
             )
             with scoped_worker_amp_check(amp_decision):
-                train_result = model.train(**train_args)
+                if transfer_plan is None:
+                    train_result = model.train(**train_args)
+                else:
+                    def _record_initialization(receipt, _path=transfer_receipt_path):
+                        # Real evidence, written as soon as the model exists.
+                        _path.parent.mkdir(parents=True, exist_ok=True)
+                        scratch = _path.with_suffix(".tmp")
+                        scratch.write_text(json.dumps(receipt, ensure_ascii=False,
+                                                      sort_keys=True, indent=2), encoding="utf-8")
+                        os.replace(scratch, _path)
+                        update_job(job_file, model_initialization={
+                            "status": receipt.get("status"),
+                            "plan_digest": receipt.get("plan_digest"),
+                            "resolved_strategy": receipt.get("resolved_strategy"),
+                            "actual_strategy": receipt.get("actual_strategy"),
+                            "source_kind": receipt.get("source_kind"),
+                            "source_nc": receipt.get("source_nc"),
+                            "target_nc": receipt.get("target_nc"),
+                            "mapped_class_count": sum(
+                                1 for row in receipt.get("class_results") or ()
+                                if row.get("status") == "mapped"),
+                            "generic_copied_tensor_count": (
+                                receipt.get("generic_transfer") or {}).get("copied_tensor_count"),
+                            "verification": receipt.get("verification"),
+                            "receipt_ref": str(_path.name),
+                        })
+                        publish_startup_stage(
+                            job_file, "model_initialized", "完成并核验模型类别权重初始化", 25.8)
+
+                    if str(transfer_plan.get("resolved_strategy")) == "scratch":
+                        train_args["pretrained"] = False
+                    with transfer_context(
+                        plan=transfer_plan, task_id=str(args.job_id),
+                        on_receipt=_record_initialization,
+                    ):
+                        train_result = model.train(trainer=trainer_class(), **train_args)
             update_job(job_file, training_segment_finished_at=now_iso())
         except Exception as train_error:
             is_oom = (
