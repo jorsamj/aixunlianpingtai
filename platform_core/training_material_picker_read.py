@@ -504,6 +504,7 @@ def _query_fingerprint(query: PickerQuery) -> str:
         "image_ids": None if filters.image_ids is None else sorted(set(filters.image_ids)),
         "negative_pool_only": filters.negative_pool_only,
         "negative_categories": sorted(set(filters.negative_category_ids)),
+        "negative_pool_scope": filters.negative_pool_scope,
         "algorithm_asset_id": filters.algorithm_asset_id,
         "sort_order": query.sort_order,
     }
@@ -725,6 +726,7 @@ class SQLitePickerReadProvider(PickerReadProvider):
             "created_to": filters.created_to,
             "negative_pool_only": bool(filters.negative_pool_only),
             "negative_category_ids": list(filters.negative_category_ids),
+            "negative_pool_scope": filters.negative_pool_scope,
             "algorithm_asset_id": filters.algorithm_asset_id,
             "browse_only": True,
         }
