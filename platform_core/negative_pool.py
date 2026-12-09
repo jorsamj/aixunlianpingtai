@@ -706,12 +706,17 @@ class NegativePool:
             try:
                 ensure_change_log(db, (MATERIAL_STREAM, NEGATIVE_POOL_STREAM),
                                   self.materials.project_path.name)
+                current = str(db.execute('SELECT revision FROM negative_pool_meta WHERE id=1').fetchone()[0])
+                result['negative_pool_revision'] = str(int(current) + 1)
                 updated = db.execute(
                     'UPDATE negative_pool_operations SET result_json=? WHERE operation_id=? AND identity=?',
                     (json.dumps(result), receipt['operation_id'], receipt['identity']),
                 ).rowcount
                 if not updated:
                     raise MemberOperationConflict('member operation receipt is missing')
+                # Completing a pending receipt changes owner evidence; the owner
+                # revision must advance with it or U3 sees same-revision drift.
+                db.execute('UPDATE negative_pool_meta SET revision=revision+1 WHERE id=1')
                 append_evidence_event(
                     db, "materials", "negative_pool_operations",
                     {

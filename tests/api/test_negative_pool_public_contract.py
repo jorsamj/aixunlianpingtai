@@ -228,6 +228,9 @@ def test_transfer_receipt_resumes_after_partial_annotation_failure(tmp_path, mon
     assert completed["cleared_annotations"] == 1
     stored = pool.member_operation("op-partial", algorithm_id="", project_id="p")
     assert stored["gt_conversion_status"] == "completed"
+    # The receipt completion is itself an owner-evidence change and advances
+    # the same revision it reports, so U3 can never see same-revision drift.
+    assert stored["negative_pool_revision"] == pool.revision()
     assert annotations.get("m0000")["boxes"] == []
 
 

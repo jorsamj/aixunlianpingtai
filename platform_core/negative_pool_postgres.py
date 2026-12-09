@@ -598,6 +598,8 @@ class PostgresNegativePool:
         if receipt:
             try:
                 with closing(self._connect()) as connection, connection.cursor() as cursor:
+                    current = self._revision(cursor)
+                    result["negative_pool_revision"] = str(int(current) + 1)
                     cursor.execute(
                         f"UPDATE {SCHEMA}.negative_pool_operation SET result=%s::jsonb "
                         "WHERE project_id=%s AND operation_id=%s AND identity=%s",
@@ -606,6 +608,7 @@ class PostgresNegativePool:
                     )
                     if int(cursor.rowcount or 0) != 1:
                         raise MemberOperationConflict("member operation receipt is missing")
+                    self._bump(cursor, self.project_id)
                     connection.commit()
             except Exception:
                 # GT is already converted; a retry with the same identity can
