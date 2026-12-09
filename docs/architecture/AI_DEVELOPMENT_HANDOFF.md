@@ -7,11 +7,12 @@
 
 - NPQ-FINAL-A：转池必须携带调用方核验过的 `annotation_versions`；缺失或版本已变化返回结构化 409，绝不清除未经确认的新 GT。成员回执先以 `gt_conversion_status=pending` 落盘，清理成功后同一 operation_id 回执更新为 completed 并附带原 version/digest/boxes 证据；SQLite/PostgreSQL 重放只恢复 pending 回执，普通无 GT 回执保持幂等。完成回执同时推进 owner revision，避免 U3 同 revision 内容漂移。`clear_annotations` 进入回执身份且严格布尔；旧算法入口、ZIP 文件夹/负样本入口统一走该合同；`annotation_transfer_evidence` 纳入 annotation 证据结构与 U3 列表。
 - NPQ-FINAL-B：ZIP 负样本文件夹重试时按当前版本显式转池并可恢复；公共池默认项目范围，PG 读取补齐 annotated/labels 冲突过滤；训练选材只保留普通素材/公共池两个来源；上传确定后保留确认工作区以便稍后/清洗；困难样本改为分页选材弹窗；修复最新 CI 的五项浏览器失败（Vue 三来源断言、hard-sample 弹窗、上传文案、清洗工作区、公共池弹窗标题）。
-- NPQ-FINAL-C：保留并验证历史 Snapshot 可信身份、实际继承版本历史 Train、真实 YOLO 空标签背景导出、普通素材百分比划分、公共负样本 Train-only、内容别名、视频来源、近重复证据、困难样本 GT 比较与误报漏报反馈闭环；未重复开发已存在能力。
+- NPQ-FINAL-C：保留并验证历史 Snapshot 可信身份、实际继承版本历史 Train、真实 YOLO 空标签背景导出、普通素材百分比划分、公共负样本 Train-only、内容别名、视频来源、近重复证据、困难样本 GT 比较与误报漏报反馈闭环；未重复开发已存在能力。最终核验补两处 fail-closed（`07ce0644`）：`historical-train` 不再信任缺少 `snapshot_id` 的 Snapshot 工件；训练使用证据读取失败时全部行标记为不可复用并返回 `usage_evidence=unavailable`，不再把“无法读取”当作“无 Test 保护”。
+- P2 收口（`66d9fdc4`）：公共池 Union 默认项目范围，m014 这类仅保留历史算法成员的已确认空标注素材属于合法公共负样本；显式 `negative_pool_scope=algorithm` 仍隔离，Train-only、m004/m013 正式资格拒绝与 SQLite/PostgreSQL 等价断言全部保留。
 
 **验证（LOCALLY_VERIFIED）**：`test_selection_union_roles` 25 passed（池负样本与普通 person 正样本分离，任务负回执确认）；`test_training_material_picker_api` 60 passed；公共池/证据合同 9 passed；PG 合成 owner 的本地 U3 导出前后 revisions materials 7→8、annotations 4→5、negative_pool 0→2 且无同 revision digest 漂移；remote training 集成 31 passed；label mapping 65 passed；feedback 28、video 14、split 38、alias/snapshot 23、hard-sample/eval 66、frontend node 60。真实 Chrome：公共池/分类草稿+无算法 ZIP 2、negative-pool-members 4、material-workflows 上传 1、material-workspace 池入口 1、hard-sample 1、native-upload 正/清洗/负 3 passed。
 
-**CI**：`e5e3eedf` 的 Remote Training Runtime、Label Normalization Contract、Frontend Runtime Stabilization 均 SUCCESS；Storage Cache Governance 暴露 U3 同 revision 漂移，已由 `ad7ab116`/`a22de14c`/`4c1d4b3c` 修复。`692ea264` 的 Storage P0/A/B/BC/P1 全绿，P2 由 `ec7163ba` 修复，P3 与最终 SHA 结果 **CI_PENDING**，未宣称通过。
+**CI**：`e5e3eedf` 的 Remote Training Runtime、Label Normalization Contract、Frontend Runtime Stabilization 均 SUCCESS；Storage Cache Governance 暴露 U3 同 revision 漂移，已由 `ad7ab116`/`a22de14c`/`4c1d4b3c` 修复。`692ea264` 的 Storage P0/A/B/BC/P1 全绿，P2 由 `ec7163ba` 修复。`53b31b88` 的 Storage Cache Governance 仍为同一 P2 Union 旧断言失败（`d1243d79` 已修正 Reference，Union 断言由 `66d9fdc4` 修正），P3 未单独取得失败证据。当前最终 SHA `07ce0644` 的全部 Workflow 为 queued，**CI_PENDING**，未宣称通过。
 
 **边界**：生产历史上传“1 张待核验”记录仍待现场核验；PostgreSQL 集成只由 CI 运行；Vue 公共池页面未全量迁移；A800/新畅联/BM1688 未操作。
 
