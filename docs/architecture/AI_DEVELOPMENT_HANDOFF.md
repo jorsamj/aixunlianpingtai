@@ -18,6 +18,13 @@
 
 ## 2026-12-09 · TRAIN-CREATE-P0（训练创建性能与受理体验专项）
 
+**PG 收口（`56886739`）**：上一批为防跨 Provider 误读而整体拒绝 PostgreSQL 项目创建训练，导致
+`test_full_input_freeze_12_pg_handler_run` 真实 CI 失败，已删除该整体阻断。创建路径的素材读取统一走
+`open_material_repository`（含基准复用与补数据候选集三处），负样本由 `open_negative_pool` 按 Provider 分派；
+新增 `PostgresNegativePool.restricted_identity()`（集合化、项目限定、payload 活跃语义）与
+`PostgresMaterialRepository.consume_many()`、`PostgresAnnotationRepository.record_digest()`；`scoped_member_ids`
+补活跃语义。PostgreSQL 覆盖在既有 Storage Cache Governance 的 PG Job 内新增，本地无 PG 环境不作通过声明。
+
 **代码**：`746237f4`（探测 + 三处实测热点整改）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署、未改 VERSION。
 - 探测：沿用既有 `performance_diagnostics`，新增 `training.create.*` 阶段计时（lock_wait/lock_hold 与各准入阶段）及选中素材数量；lock 生命周期未变。
 - 实测根因（真实 POST，20k 冻结选择 + 2k 公共池）：整改前 15 分钟未完成；堆栈 + `EXPLAIN QUERY PLAN` 定位 `negative_pool.restricted_identity()` 内容别名 `EXISTS` 对每个候选全表扫描 materials。
