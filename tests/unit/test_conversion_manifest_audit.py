@@ -411,6 +411,150 @@ def test_repaired_manifest_restores_delivery_identity_and_trusted_time(tmp_path)
     assert repaired["hardware_verified"] is False
 
 
+def test_resume_after_job_updated_when_artifact_stage_failed(tmp_path, monkeypatch):
+    """The reported defect: a failure after JOB_UPDATED must be resumable.
+
+    The manifest and job.json are already durable at that point, so the retry
+    must continue at the artifact stage instead of being refused because the
+    manifest now looks valid.
+    """
+    from platform_core import model_artifacts as artifacts_module
+
+    calls = []
+
+    def flaky_registration(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise RuntimeError("artifact store unavailable")
+        return {"status": "registered", "artifacts_registered": 1,
+                "artifact_ids": ["art-bmodel"], "reason": "", "error_code": ""}
+
+    monkeypatch.setattr(artifacts_module, "refresh_conversion_artifact_registration",
+                        flaky_registration)
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    with pytest.raises(ConversionManifestAuditError) as error:
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert error.value.code == "REPAIR_ARTIFACT_RECONCILE_FAILED"
+    record = json.loads((job_dir / "manifest-repair" / "repair-0001" / "repair.json").read_text(encoding="utf-8"))
+    assert record["stage"] == "JOB_UPDATED"
+    assert record["repaired_manifest_digest"] and record["original_manifest_digest"] == manifest["manifest_digest"]
+    # The manifest write is durable; only the artifact stage is missing.
+    assert (job_dir / "artifacts" / "manifest.json").is_file()
+    resumed = _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert resumed["applied"] is True
+    assert resumed["repair"]["stage"] == "REPAIR_COMPLETE"
+    assert resumed["repair"]["artifact_registration"]["status"] == "registered"
+    assert len(calls) == 2
+    sealed_digest = json.loads((job_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8"))["manifest_digest"]
+    assert resumed["repair"]["repaired_manifest_digest"] == sealed_digest
+    assert _audit(data_dir)["items"][0]["status"] == VALID
+
+
+def test_resume_after_the_final_stage_was_written(tmp_path, monkeypatch):
+    """A crash between ARTIFACT_RECONCILED and REPAIR_COMPLETE is recoverable."""
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    from platform_core import conversion_manifest_audit as module
+
+    real = module._record_stage
+
+    def stop_before_complete(job_dir_arg, record, stage, **extra):
+        if stage == "REPAIR_COMPLETE":
+            raise OSError("injected crash before completing")
+        return real(job_dir_arg, record, stage, **extra)
+
+    monkeypatch.setattr(module, "_record_stage", stop_before_complete)
+    with pytest.raises(OSError):
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    monkeypatch.setattr(module, "_record_stage", real)
+    record = json.loads((job_dir / "manifest-repair" / "repair-0001" / "repair.json").read_text(encoding="utf-8"))
+    assert record["stage"] == "ARTIFACT_RECONCILED"
+    resumed = _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert resumed["applied"] is True and resumed["repair"]["stage"] == "REPAIR_COMPLETE"
+
+
+def test_unknown_stale_job_digest_requires_review(tmp_path):
+    """A stale job pointer without a matching repair record is never repaired."""
+    data_dir, job_dir, _manifest, job = _build_job(tmp_path, bug=False)
+    job["manifest_digest"] = "a" * 64
+    _write(job_dir / "job.json", job)
+    item = _audit(data_dir)["items"][0]
+    assert item["status"] == MANIFEST_JOB_MISMATCH
+    assert item["repairable"] is False
+    with pytest.raises(ConversionManifestAuditError) as error:
+        _repair(data_dir, expected_digest=job["manifest_digest"])
+    assert error.value.code == "REPAIR_REFUSED"
+
+
+def test_forged_repair_record_does_not_authorise_a_stale_job_pointer(tmp_path):
+    data_dir, job_dir, manifest, job = _build_job(tmp_path, bug=False)
+    job["manifest_digest"] = "b" * 64
+    _write(job_dir / "job.json", job)
+    forged = {
+        "repair_id": "forged-1", "stage": "JOB_UPDATED", "job_id": JOB_ID,
+        "project_id": PROJECT, "producer_bug_code": KNOWN_PRODUCER_ORDER_BUG,
+        "original_manifest_digest": "b" * 64,
+        # Claims a different new digest than the manifest really carries.
+        "repaired_manifest_digest": "c" * 64,
+    }
+    _write(job_dir / "manifest-repair" / "forged-1" / "repair.json", forged)
+    item = _audit(data_dir)["items"][0]
+    assert item["status"] == MANIFEST_JOB_MISMATCH and item["repairable"] is False
+    with pytest.raises(ConversionManifestAuditError):
+        _repair(data_dir, operation_id="forged-1", expected_digest="b" * 64)
+
+
+def test_repair_record_of_another_job_is_refused(tmp_path):
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    record_dir = job_dir / "manifest-repair" / "repair-0001"
+    other_data, other_dir, other_manifest, _other = _build_job(
+        tmp_path, bug=True, job_id="job-other")
+    copied = json.loads((record_dir / "repair.json").read_text(encoding="utf-8"))
+    copied["stage"] = "JOB_UPDATED"
+    _write(other_dir / "manifest-repair" / "repair-0001" / "repair.json", copied)
+    with pytest.raises(ConversionManifestAuditError) as error:
+        repair_conversion_manifest(
+            other_data, project_id=PROJECT, job_id="job-other", operation_id="repair-0001",
+            reason="cross job probe", actor="ops", apply=True)
+    assert error.value.code == "REPAIR_RECORD_MISMATCH"
+
+
+def test_numeric_receipt_of_the_job_blocks_repair(tmp_path):
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    receipts = job_dir.parent.parent / "numeric-validations" / "nv_0001"
+    receipts.mkdir(parents=True)
+    (receipts / "request.json").write_text(
+        json.dumps({"id": "nv_0001", "conversion_job_id": JOB_ID}), encoding="utf-8")
+    item = _audit(data_dir)["items"][0]
+    assert item["status"] == DEPENDENT_EVIDENCE_REVIEW_REQUIRED
+    assert any("数值验证回执" in reason for reason in item["reasons"])
+    with pytest.raises(ConversionManifestAuditError):
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+
+
+def test_archived_artifact_of_the_job_blocks_repair(tmp_path):
+    import sqlite3
+
+    from platform_core.model_artifacts import ModelArtifactRepository
+
+    data_dir, job_dir, manifest, _manifest_job = _build_job(tmp_path)
+    repository = ModelArtifactRepository(data_dir)  # creates the canonical schema
+    with sqlite3.connect(repository.db_path) as database:
+        database.execute(
+            "INSERT INTO model_artifacts (artifact_id, project_id, algorithm_id, version_id,"
+            " artifact_kind, target, conversion_job_id, file_name, source_path, sha256,"
+            " size_bytes, storage_status, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("art-1", PROJECT, ALGORITHM, VERSION, "conversion", "sophon", JOB_ID,
+             "model.bmodel", str(job_dir / "artifacts" / "model.bmodel"), "d" * 64, 12,
+             "UPLOADED", "2026-12-07T13:03:54+00:00", "2026-12-07T13:03:54+00:00"))
+    item = _audit(data_dir)["items"][0]
+    assert item["status"] == DEPENDENT_EVIDENCE_REVIEW_REQUIRED
+    assert any("已归档" in reason for reason in item["reasons"])
+    with pytest.raises(ConversionManifestAuditError):
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+
+
 def test_cli_audit_is_read_only_and_repair_is_explicit(tmp_path, capsys):
     from platform_core.conversion_manifest_audit_cli import main
 
