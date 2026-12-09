@@ -87,36 +87,47 @@ def model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, r
 
 
 def _open_repair_evidence(job: Mapping[str, Any], job_dir: Path | None) -> dict[str, Any]:
-    """Unfinished historical repair for one conversion job, if any.
+    """Unfinished or untrustworthy historical repair evidence for one job.
 
-    Two sources are consulted so the delivery block exists from before the first
+    Two sources are consulted so the delivery block exists before the first
     manifest replacement: the *durable* ``manifest-repair/<operation>/repair.json``
-    record, and its derived ``job.json`` projection. The newest operation decides;
-    a lagging projection of that same operation still blocks, which keeps the job
-    undeliverable until the repair owner finishes or compensates.
+    evidence and its derived ``job.json`` projection. A record that exists but
+    cannot be read, cannot be parsed, or carries an inconsistent identity is a
+    block, never "no repair".
     """
-    record: dict[str, Any] = {}
-    if job_dir is not None:
-        try:
-            from .conversion_manifest_audit import audit_job_repair_state
-
-            record = audit_job_repair_state(job_dir) or {}
-        except Exception:
-            # An unreadable repair record must not silently look like "no repair".
-            return {"stage": "REPAIR_STATE_UNREADABLE", "repair_id": ""}
     projection = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
-    record_stage = str(record.get("stage") or "")
-    record_id = str(record.get("repair_id") or "")
-    if record_stage and record_stage != "REPAIR_COMPLETE":
-        return {"stage": record_stage, "repair_id": record_id}
+    if job_dir is not None:
+        from .conversion_manifest_audit import (
+            REPAIR_EVIDENCE_ABSENT,
+            read_repair_evidence,
+            repair_evidence_block,
+        )
+
+        try:
+            evidence = read_repair_evidence(job_dir)
+        except Exception as error:  # never silently look like "no repair"
+            return {"stage": "REPAIR_STATE_UNREADABLE", "repair_id": "",
+                    "reason": str(error)[:300]}
+        block = repair_evidence_block(evidence)
+        if block:
+            return block
+        if str(evidence.get("state") or "") != REPAIR_EVIDENCE_ABSENT:
+            records = evidence.get("records") or []
+            newest_id = str(records[-1].get("repair_id") or "") if records else ""
+            projection_id = str(projection.get("repair_id") or "")
+            projection_stage = str(projection.get("stage") or "")
+            if (projection_stage and projection_stage != "REPAIR_COMPLETE"
+                    and (not newest_id or not projection_id or projection_id == newest_id)):
+                return {"stage": projection_stage,
+                        "repair_id": projection_id or newest_id,
+                        "reason": "job.json 投影的修复阶段尚未完成"}
+            return {}
     if projection:
         projection_stage = str(projection.get("stage") or "")
-        projection_id = str(projection.get("repair_id") or "")
-        # Only the derived pointer of the newest operation may block; a stale row
-        # from an older, already-finished repair must not block forever.
-        if (not record_id or not projection_id or projection_id == record_id) \
-                and projection_stage and projection_stage != "REPAIR_COMPLETE":
-            return {"stage": projection_stage, "repair_id": projection_id or record_id}
+        if projection_stage and projection_stage != "REPAIR_COMPLETE":
+            return {"stage": projection_stage,
+                    "repair_id": str(projection.get("repair_id") or ""),
+                    "reason": "job.json 投影的修复阶段尚未完成"}
     return {}
 
 

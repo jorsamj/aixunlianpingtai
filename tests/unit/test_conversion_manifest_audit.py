@@ -542,7 +542,10 @@ def test_repair_record_of_another_job_is_refused(tmp_path):
         repair_conversion_manifest(
             other_data, project_id=PROJECT, job_id="job-other", operation_id="repair-0001",
             reason="cross job probe", actor="ops", apply=True)
-    assert error.value.code == "REPAIR_RECORD_MISMATCH"
+    assert error.value.code in {"REPAIR_RECORD_MISMATCH", "REPAIR_EVIDENCE_INVALID"}
+    # The foreign record is evidence, never a licence to touch this job.
+    assert json.loads((other_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8")) \
+        ["manifest_digest"] == other_manifest["manifest_digest"]
 
 
 def test_numeric_receipt_of_the_job_blocks_repair(tmp_path):
@@ -928,6 +931,235 @@ def test_a_job_without_any_repair_record_is_not_blocked(tmp_path):
     _data_dir, job_dir, _manifest, _job = _build_job(tmp_path)
     assert _open_repair_evidence({}, job_dir) == {}
     assert _open_repair_evidence({}, None) == {}
+
+
+def _rewrite_manifest_keeping_digest_string(job_dir: Path) -> None:
+    """Edit immutable manifest content without touching the recorded digest string."""
+    path = job_dir / "artifacts" / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["source"]["label_codes"] = ["Fire"]
+    _write(path, manifest)
+
+
+def test_a_completed_repair_refuses_compensation_after_a_content_edit(tmp_path):
+    """P0-READ-03: a same-looking digest string is not proof of the same content."""
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    repaired = json.loads((job_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    job["manifest_digest"] = "0" * 64          # force a projection gap
+    _write(job_dir / "job.json", job)
+    _rewrite_manifest_keeping_digest_string(job_dir)
+    tampered = json.loads((job_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
+    assert tampered["manifest_digest"] == repaired["manifest_digest"], "digest string is unchanged"
+    with pytest.raises(ConversionManifestAuditError) as error:
+        _repair(data_dir, expected_digest=repaired["manifest_digest"])
+    assert error.value.code == "REPAIR_COMPENSATION_REFUSED"
+    # Nothing was rewritten by the refused compensation.
+    assert json.loads((job_dir / "job.json").read_text(encoding="utf-8"))["manifest_digest"] == "0" * 64
+
+
+def test_a_completed_repair_refuses_compensation_for_a_foreign_identity(tmp_path):
+    from platform_core.conversion_manifest_audit import _repair_projection_gap
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    record_path = job_dir / "manifest-repair" / "repair-0001" / "repair.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    # The gap check itself refuses a version that does not own this operation.
+    gap = _repair_projection_gap(job_dir, record, project_id=PROJECT,
+                                 algorithm_id=ALGORITHM, version_id="another-version")
+    assert gap["complete"] is False and gap["writable"] is False
+    assert "version_id" in gap["reason"] or "版本" in gap["reason"]
+    record["version_id"] = "another-version"
+    _write(record_path, record)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    job["manifest_digest"] = "0" * 64
+    _write(job_dir / "job.json", job)
+    with pytest.raises(ConversionManifestAuditError) as error:
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert error.value.code in {"REPAIR_COMPENSATION_REFUSED", "REPAIR_RECORD_MISMATCH"}
+    # The refused replay wrote nothing.
+    assert json.loads((job_dir / "job.json").read_text(encoding="utf-8"))["manifest_digest"] == "0" * 64
+
+
+def _corrupt_record(job_dir: Path, repair_id: str = "repair-0009") -> Path:
+    root = job_dir / "manifest-repair" / repair_id
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "repair.json"
+    path.write_text("{not json", encoding="utf-8")
+    return path
+
+
+def _artifact_service(data_dir: Path):
+    from platform_core.model_artifacts import ModelArtifactService
+    from platform_core.secrets import MemorySecretStore, SecretCredentialStore
+    from platform_core.storage.source_repository import StorageSourceRepository
+
+    return ModelArtifactService(
+        data_dir=data_dir,
+        project_dir=lambda pid: data_dir / "projects" / pid,
+        algorithms_file=lambda pid: data_dir / "projects" / pid / "algorithms.json",
+        storage_sources_factory=lambda: StorageSourceRepository(
+            data_dir / "storage" / "storage_sources.sqlite3"),
+        storage_credentials_factory=lambda: SecretCredentialStore(MemorySecretStore()))
+
+
+def _sophon_metadata(data_dir: Path, job_dir: Path) -> dict:
+    service = _artifact_service(data_dir)
+    rows = service.discover_version_artifacts(
+        PROJECT, {"id": ALGORITHM}, {"id": VERSION, "name": "20261207210354"})
+    return next(row for row in rows if row["target"] == "sophon")["metadata"]
+
+
+def test_a_corrupt_repair_record_blocks_delivery_through_the_artifact_owner(tmp_path):
+    """P0-READ-01: a corrupt record must never read as "no repair"."""
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    _corrupt_record(job_dir)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    evidence = _open_repair_evidence(job, job_dir)
+    assert evidence["stage"] == "REPAIR_STATE_INVALID"
+    assert evidence["reason"].startswith("corrupt:")
+    metadata = _sophon_metadata(data_dir, job_dir)
+    assert metadata["manifest_integrity_status"] == "repair_incomplete"
+    assert metadata["conversion_identity_verified"] is False
+
+
+def test_an_unreadable_repair_record_blocks_delivery(tmp_path):
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    # A directory where the record file belongs makes the read fail.
+    (job_dir / "manifest-repair" / "repair-0001" / "repair.json").unlink()
+    (job_dir / "manifest-repair" / "repair-0001" / "repair.json").mkdir()
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    evidence = _open_repair_evidence(job, job_dir)
+    assert evidence["stage"] == "REPAIR_STATE_UNREADABLE"
+    assert _sophon_metadata(data_dir, job_dir)["manifest_integrity_status"] == "repair_incomplete"
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda record: record.pop("stage"),
+    lambda record: record.pop("project_id"),
+    lambda record: record.update(job_id="another-job"),
+    lambda record: record.update(stage="NOT_A_STAGE"),
+    lambda record: record.update(started_at="not-a-time", updated_at="also-not-a-time"),
+])
+def test_an_invalid_repair_record_blocks_delivery(tmp_path, mutation):
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    record_path = job_dir / "manifest-repair" / "repair-0001" / "repair.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    mutation(record)
+    _write(record_path, record)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    evidence = _open_repair_evidence(job, job_dir)
+    assert evidence["stage"] == "REPAIR_STATE_INVALID", evidence
+    assert _sophon_metadata(data_dir, job_dir)["manifest_integrity_status"] == "repair_incomplete"
+
+
+def test_a_corrupt_record_cannot_bypass_the_mid_repair_window(tmp_path, monkeypatch):
+    """P0-READ-01: manifest replaced, job projection absent, record corrupt."""
+    from platform_core import conversion_manifest_audit as module
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    real_stage = module._record_stage
+
+    def stop_after_write(job_dir_arg, record, stage, **extra):
+        if stage == "MANIFEST_UPDATED":
+            raise OSError("injected crash after manifest replacement")
+        return real_stage(job_dir_arg, record, stage, **extra)
+
+    monkeypatch.setattr(module, "_record_stage", stop_after_write)
+    with pytest.raises(OSError):
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    monkeypatch.setattr(module, "_record_stage", real_stage)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert "manifest_repair" not in job
+    sealed = json.loads((job_dir / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
+    assert verify_source_manifest_digest(sealed)["valid"] is True
+    record_path = job_dir / "manifest-repair" / "repair-0001" / "repair.json"
+    record_path.write_text("{broken", encoding="utf-8")
+    evidence = _open_repair_evidence(job, job_dir)
+    assert evidence["stage"] == "REPAIR_STATE_INVALID"
+    metadata = _sophon_metadata(data_dir, job_dir)
+    assert metadata["manifest_integrity_status"] == "repair_incomplete"
+    assert metadata["conversion_identity_verified"] is False
+
+
+def test_a_completed_record_never_masks_an_unfinished_one(tmp_path):
+    """P0-READ-02: directory order must not decide which operation is authoritative."""
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    finished = json.loads((job_dir / "manifest-repair" / "repair-0001" / "repair.json")
+                          .read_text(encoding="utf-8"))
+    # Lexicographically last but opened *earlier* than the finished operation.
+    older = {**finished, "repair_id": "zzz-older", "stage": "JOB_UPDATED",
+             "started_at": "2026-12-01T00:00:00+00:00",
+             "updated_at": "2026-12-01T00:00:00+00:00"}
+    _write(job_dir / "manifest-repair" / "zzz-older" / "repair.json", older)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    evidence = _open_repair_evidence(job, job_dir)
+    assert evidence["stage"] == "JOB_UPDATED", "an unfinished operation must still block"
+    assert _sophon_metadata(data_dir, job_dir)["manifest_integrity_status"] == "repair_incomplete"
+    # Two unfinished operations are ambiguous: refuse and explain.
+    second = {**older, "repair_id": "aaa-second", "stage": "MANIFEST_WRITE_PENDING",
+              "started_at": "2026-12-02T00:00:00+00:00",
+              "updated_at": "2026-12-02T00:00:00+00:00"}
+    _write(job_dir / "manifest-repair" / "aaa-second" / "repair.json", second)
+    conflict = _open_repair_evidence(job, job_dir)
+    assert conflict["stage"] == "REPAIR_STATE_CONFLICT"
+    assert "多个未完成" in conflict["reason"]
+
+
+def test_a_legitimate_finished_history_does_not_block_forever(tmp_path):
+    """P0-READ-02: an older completed operation is history, not a delivery block."""
+    from platform_core.model_artifacts import _open_repair_evidence
+
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    assert _repair(data_dir, expected_digest=manifest["manifest_digest"])["applied"] is True
+    finished = json.loads((job_dir / "manifest-repair" / "repair-0001" / "repair.json")
+                          .read_text(encoding="utf-8"))
+    older = {**finished, "repair_id": "zzz-history",
+             "started_at": "2026-12-01T00:00:00+00:00",
+             "updated_at": "2026-12-01T00:00:00+00:00"}
+    _write(job_dir / "manifest-repair" / "zzz-history" / "repair.json", older)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert _open_repair_evidence(job, job_dir) == {}
+    assert _sophon_metadata(data_dir, job_dir)["manifest_integrity_status"] == "digest_verified"
+    assert _audit(data_dir)["items"][0]["status"] == VALID
+
+
+def test_repair_refuses_until_broken_or_conflicting_evidence_is_resolved(tmp_path):
+    """P0-READ-01/02: the repair itself refuses on untrustworthy evidence."""
+    data_dir, job_dir, manifest, _job = _build_job(tmp_path)
+    _corrupt_record(job_dir)
+    with pytest.raises(ConversionManifestAuditError) as error:
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert error.value.code == "REPAIR_EVIDENCE_INVALID"
+    # A second open operation on the same job is refused as ambiguous.
+    corrupt = job_dir / "manifest-repair" / "repair-0009" / "repair.json"
+    corrupt.unlink()
+    stale = {"repair_id": "repair-0009", "job_id": JOB_ID, "project_id": PROJECT,
+             "algorithm_id": ALGORITHM, "version_id": VERSION,
+             "producer_bug_code": KNOWN_PRODUCER_ORDER_BUG, "stage": "PRECHECKED",
+             "original_manifest_digest": manifest["manifest_digest"],
+             "started_at": "2026-12-01T00:00:00+00:00",
+             "updated_at": "2026-12-01T00:00:00+00:00"}
+    _write(corrupt, stale)
+    with pytest.raises(ConversionManifestAuditError) as error:
+        _repair(data_dir, expected_digest=manifest["manifest_digest"])
+    assert error.value.code == "REPAIR_OPERATION_CONFLICT"
+    assert "repair-0009" in error.value.detail
 
 
 def test_cli_audit_is_read_only_and_repair_is_explicit(tmp_path, capsys):

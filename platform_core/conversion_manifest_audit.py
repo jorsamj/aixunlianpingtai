@@ -226,7 +226,186 @@ def repair_root(job_dir: Path, operation_id: str) -> Path:
 
 
 def load_repair_record(job_dir: Path, operation_id: str) -> dict[str, Any]:
-    return _read_json(repair_root(job_dir, operation_id) / "repair.json")
+    """Read one operation record strictly; a broken record is never "absent"."""
+    path = repair_root(job_dir, operation_id) / "repair.json"
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise ConversionManifestAuditError(
+            "REPAIR_EVIDENCE_UNREADABLE", "修复记录无法读取，拒绝按无记录处理", str(error)) from error
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise ConversionManifestAuditError(
+            "REPAIR_EVIDENCE_CORRUPT", "修复记录 JSON 已损坏，拒绝按无记录处理", str(error)) from error
+    if not isinstance(value, dict) or not value:
+        raise ConversionManifestAuditError(
+            "REPAIR_EVIDENCE_INVALID", "修复记录结构非法，拒绝按无记录处理")
+    return value
+
+
+# --------------------------------------------------------------------------- #
+# repair evidence (strict, multi-operation aware)
+# --------------------------------------------------------------------------- #
+REPAIR_EVIDENCE_ABSENT = "absent"
+REPAIR_EVIDENCE_OK = "ok"
+REPAIR_EVIDENCE_UNREADABLE = "unreadable"
+REPAIR_EVIDENCE_INVALID = "invalid"
+REPAIR_EVIDENCE_CONFLICT = "conflict"
+
+#: Fields every persisted operation must carry before it can be trusted.
+_REQUIRED_REPAIR_FIELDS = ("repair_id", "job_id", "project_id", "algorithm_id",
+                           "version_id", "stage")
+
+
+def _record_order(record: Mapping[str, Any]) -> float | None:
+    """Real operation order from the record's own clock, never the directory name."""
+    for key in ("updated_at", "started_at"):
+        text = str(record.get(key) or "").strip()
+        if not text:
+            continue
+        try:
+            stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if stamp.tzinfo is None:
+            return None
+        return stamp.timestamp()
+    return None
+
+
+def read_repair_evidence(job_dir: str | Path) -> dict[str, Any]:
+    """Strictly read every persisted repair operation for one conversion job.
+
+    A record that exists but cannot be read, cannot be parsed, or does not carry
+    the required identity must never be reported as "no repair": that would
+    silently restore delivery during an interrupted repair. Ambiguous ordering
+    (several unfinished operations) is also refused instead of guessed.
+    """
+    root = Path(job_dir) / "manifest-repair"
+    evidence: dict[str, Any] = {"state": REPAIR_EVIDENCE_ABSENT, "root": str(root),
+                                "records": [], "problems": []}
+    try:
+        if not root.exists():
+            return evidence
+        if not root.is_dir():
+            evidence.update(state=REPAIR_EVIDENCE_INVALID,
+                            problems=[{"kind": "invalid", "reason": "修复证据路径不是目录"}])
+            return evidence
+        entries = sorted(root.iterdir())
+    except OSError as error:
+        evidence.update(state=REPAIR_EVIDENCE_UNREADABLE,
+                        problems=[{"kind": "unreadable", "reason": str(error)}])
+        return evidence
+    for entry in entries:
+        name = entry.name
+        if name.startswith("."):
+            continue  # atomic-write staging file, not an operation
+        try:
+            is_dir = entry.is_dir()
+        except OSError as error:
+            evidence["problems"].append({"repair_id": name, "kind": "unreadable",
+                                         "reason": str(error)})
+            continue
+        if not is_dir:
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": "修复目录下存在非目录条目"})
+            continue
+        path = entry / "repair.json"
+        if not path.exists():
+            evidence["problems"].append({"repair_id": name, "kind": "incomplete",
+                                         "reason": "修复操作缺少 repair.json"})
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            evidence["problems"].append({"repair_id": name, "kind": "unreadable",
+                                         "reason": str(error)})
+            continue
+        try:
+            value = json.loads(text)
+        except ValueError as error:
+            evidence["problems"].append({"repair_id": name, "kind": "corrupt",
+                                         "reason": str(error)})
+            continue
+        if not isinstance(value, dict):
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": "修复记录不是 JSON object"})
+            continue
+        missing = [field for field in _REQUIRED_REPAIR_FIELDS
+                   if not str(value.get(field) or "").strip()]
+        if missing:
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": "修复记录缺少必要身份：" + ",".join(missing)})
+            continue
+        if str(value.get("repair_id")) != name:
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": "修复记录 repair_id 与目录身份不一致"})
+            continue
+        if str(value.get("job_id")) != Path(job_dir).name:
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": "修复记录属于其他转换任务"})
+            continue
+        stage = str(value.get("stage") or "")
+        if stage not in _REPAIR_STAGES:
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": f"修复记录阶段非法：{stage or 'unknown'}"})
+            continue
+        if _record_order(value) is None:
+            evidence["problems"].append({"repair_id": name, "kind": "invalid",
+                                         "reason": "修复记录缺少可排序的可信时间"})
+            continue
+        evidence["records"].append(value)
+    if evidence["problems"]:
+        evidence["state"] = REPAIR_EVIDENCE_UNREADABLE if any(
+            row["kind"] == "unreadable" for row in evidence["problems"]) \
+            else REPAIR_EVIDENCE_INVALID
+        return evidence
+    if not evidence["records"]:
+        return evidence
+    unfinished = [row for row in evidence["records"]
+                  if str(row.get("stage") or "") != "REPAIR_COMPLETE"]
+    if len(unfinished) > 1:
+        evidence["state"] = REPAIR_EVIDENCE_CONFLICT
+        evidence["problems"] = [{"kind": "conflict",
+                                 "reason": "同一转换任务存在多个未完成修复操作",
+                                 "repair_ids": sorted(str(row.get("repair_id") or "")
+                                                      for row in unfinished)}]
+        return evidence
+    evidence["state"] = REPAIR_EVIDENCE_OK
+    evidence["records"] = sorted(evidence["records"],
+                                 key=lambda row: (_record_order(row) or 0.0,
+                                                  str(row.get("repair_id") or "")))
+    return evidence
+
+
+def repair_evidence_block(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """Delivery block implied by one job's repair evidence (empty when clean)."""
+    state = str(evidence.get("state") or REPAIR_EVIDENCE_ABSENT)
+    if state in {REPAIR_EVIDENCE_UNREADABLE, REPAIR_EVIDENCE_INVALID,
+                 REPAIR_EVIDENCE_CONFLICT}:
+        problems = evidence.get("problems") or []
+        return {"stage": "REPAIR_STATE_" + state.upper(),
+                "repair_id": "",
+                "reason": "；".join(f"{row.get('kind') or 'problem'}: {row.get('reason') or ''}"
+                                   for row in problems)}
+    for record in evidence.get("records") or []:
+        stage = str(record.get("stage") or "")
+        if stage and stage != "REPAIR_COMPLETE":
+            return {"stage": stage, "repair_id": str(record.get("repair_id") or ""),
+                    "reason": "历史修复尚未完成"}
+    return {}
+
+
+def newest_repair_record(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """The newest *valid* operation, ordered by its own recorded clock."""
+    if str(evidence.get("state") or "") not in {REPAIR_EVIDENCE_OK,
+                                                REPAIR_EVIDENCE_CONFLICT}:
+        return {}
+    records = list(evidence.get("records") or [])
+    return dict(records[-1]) if records else {}
 
 
 def _record_stage(job_dir: Path, record: dict[str, Any], stage: str, **extra: Any) -> dict[str, Any]:
@@ -426,16 +605,20 @@ def audit_job(job_dir: str | Path, *, data_dir: str | Path | None = None,
                             reasons=["job.json 摘要与 manifest 不一致，且没有可信修复记录，需人工核验"])
             return item
         item["status"] = VALID
-        operation = audit_job_repair_state(job_dir)
-        if (not ignore_open_repair and operation
-                and str(operation.get("job_id") or "") == job_dir.name
-                and str(operation.get("stage") or "") not in {"", "REPAIR_COMPLETE"}):
-            # A repair that has not finished is not a deliverable conversion,
-            # even when the manifest itself already looks sealed.
-            item.update(status=REPAIR_PARTIAL, repairable=True, repair_mode="resume_repair",
-                        repair=operation,
-                        reasons=[f"历史修复尚未完成（阶段 {operation.get('stage')}），"
-                                 "不能作为正式交付成果"])
+        evidence = read_repair_evidence(job_dir)
+        block = repair_evidence_block(evidence)
+        if not ignore_open_repair and block:
+            # A repair that has not finished, or whose evidence cannot be trusted,
+            # is not a deliverable conversion even when the manifest looks sealed.
+            problems = evidence.get("problems") or []
+            item.update(status=REPAIR_PARTIAL,
+                        repairable=evidence.get("state") in {REPAIR_EVIDENCE_OK},
+                        repair_mode="resume_repair",
+                        repair=newest_repair_record(evidence),
+                        repair_evidence_state=evidence.get("state"),
+                        problems=problems,
+                        reasons=[f"历史修复尚未完成或被证据阻断（{block['stage']}）："
+                                 f"{block.get('reason') or '阶段未完成'}，不能作为正式交付成果"])
             return item
         return item
     if not integrity["present"]:
@@ -658,7 +841,11 @@ def _trusted_repair_evidence(job_dir: Path, *, manifest_digest: str,
     the recorded old digest equal to the stale job pointer, and a complete
     backup that still reproduces the historical digest.
     """
-    record = audit_job_repair_state(job_dir)
+    evidence = read_repair_evidence(job_dir)
+    if str(evidence.get("state") or "") != REPAIR_EVIDENCE_OK:
+        # Broken or conflicting evidence is never treated as "no repair".
+        return {}
+    record = newest_repair_record(evidence)
     if not record:
         return {}
     if str(record.get("job_id") or "") != job_dir.name:
@@ -694,7 +881,11 @@ def audit_conversion_manifests(data_dir: str | Path, *, project_id: str, job_id:
     items = []
     for job_dir in job_dirs:
         item = audit_job(job_dir, data_dir=data_dir, project_id=project_id)
-        operation = audit_job_repair_state(job_dir)
+        evidence = read_repair_evidence(job_dir)
+        item["repair_evidence_state"] = evidence.get("state")
+        if evidence.get("problems"):
+            item["repair_problems"] = list(evidence["problems"])
+        operation = newest_repair_record(evidence)
         if operation:
             item["repair"] = operation
             item["repair_started"] = operation.get("stage") not in (None, "REPAIR_COMPLETE")
@@ -709,16 +900,13 @@ def audit_conversion_manifests(data_dir: str | Path, *, project_id: str, job_id:
 
 
 def audit_job_repair_state(job_dir: str | Path) -> dict[str, Any]:
-    """Return the newest repair record for one job, if any."""
-    root = Path(job_dir) / "manifest-repair"
-    if not root.is_dir():
-        return {}
-    records = []
-    for path in sorted(root.glob("*/repair.json")):
-        record = _read_json(path)
-        if record:
-            records.append(record)
-    return records[-1] if records else {}
+    """The newest valid repair record for one job, if any.
+
+    Diagnostics for broken/conflicting evidence come from ``read_repair_evidence``;
+    this convenience accessor never upgrades a broken record into ``{}`` for the
+    callers that gate delivery (they use the strict reader directly).
+    """
+    return newest_repair_record(read_repair_evidence(job_dir))
 
 
 # --------------------------------------------------------------------------- #
@@ -738,41 +926,88 @@ def _backup(job_dir: Path, record: dict[str, Any], manifest_path: Path, manifest
             "original_manifest_digest": str(manifest.get("manifest_digest") or "")}
 
 
-def _repair_projection_gap(job_dir: Path, record: Mapping[str, Any]) -> dict[str, Any]:
+def _repair_projection_gap(job_dir: Path, record: Mapping[str, Any], *,
+                           project_id: str = "", algorithm_id: str = "",
+                           version_id: str = "") -> dict[str, Any]:
     """Whether the completed operation's derived job projection is still missing.
 
     Only the two projections this owner is responsible for are checked: the job
-    digest pointer and the repair stage it carries. Anything else is evidence the
-    repair never produced, so it is never rewritten here.
+    digest pointer and the repair stage it carries. Before any of that, the
+    actual Manifest content is verified through the existing digest owner and the
+    record must belong to exactly this job and version, so a hidden content edit
+    or a foreign operation can never license a rewrite.
     """
     repair_id = str(record.get("repair_id") or "")
     repaired = str(record.get("repaired_manifest_digest") or "").strip().lower()
+    if not repaired:
+        return {"complete": False, "reason": "修复记录缺少修复后摘要", "writable": False}
+    if not _SAFE_ID.fullmatch(repair_id):
+        return {"complete": False, "writable": False, "reason": "修复记录 repair_id 非法"}
+    if str(record.get("job_id") or "") != job_dir.name:
+        return {"complete": False, "writable": False, "reason": "修复记录属于其他转换任务"}
+    if str(record.get("producer_bug_code") or "") != KNOWN_PRODUCER_ORDER_BUG:
+        return {"complete": False, "writable": False,
+                "reason": "修复记录不是已知生产者顺序缺陷的整改"}
+    scope = {"project_id": str(record.get("project_id") or ""),
+             "algorithm_id": str(record.get("algorithm_id") or ""),
+             "version_id": str(record.get("version_id") or "")}
+    for key, expected in (("project_id", project_id), ("algorithm_id", algorithm_id),
+                          ("version_id", version_id)):
+        if not scope[key]:
+            return {"complete": False, "writable": False,
+                    "reason": f"修复记录缺少{key}身份"}
+        if expected and scope[key] != str(expected):
+            return {"complete": False, "writable": False,
+                    "reason": f"修复记录{key}与当前任务不一致"}
     manifest = _read_json(job_dir / "artifacts" / "manifest.json")
-    manifest_digest = str(manifest.get("manifest_digest") or "").strip().lower()
+    if not manifest:
+        return {"complete": False, "writable": False, "reason": "当前 Manifest 不可读"}
+    integrity = verify_source_manifest_digest(manifest)
+    if not integrity["present"] or not integrity["valid"]:
+        return {"complete": False, "writable": False,
+                "reason": "当前 Manifest 的实际不可变内容与记录摘要不一致"}
+    if str(integrity.get("recorded") or "").strip().lower() != repaired:
+        return {"complete": False, "writable": False,
+                "reason": "当前 Manifest 摘要与修复记录不一致，禁止补偿"}
+    backup = _backup_state(job_dir, repair_id,
+                           expected_original_digest=str(
+                               record.get("original_manifest_digest") or ""))
+    if not backup["complete"]:
+        return {"complete": False, "writable": False,
+                "reason": f"原始备份不完整：{backup['reason']}"}
     job = _read_json(job_dir / "job.json")
     job_digest = str(job.get("manifest_digest") or "").strip().lower()
     projection = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
     reasons = []
-    if not repaired:
-        return {"complete": False, "reason": "修复记录缺少修复后摘要", "writable": False}
-    if manifest_digest != repaired:
-        return {"complete": False, "writable": False,
-                "reason": "当前 Manifest 摘要与修复记录不一致，禁止补偿"}
     if job_digest != repaired:
         reasons.append("job.json 仍指向旧摘要")
     if str(projection.get("repair_id") or "") != repair_id:
         reasons.append("job.json 缺少本次修复的投影")
     elif str(projection.get("stage") or "") != "REPAIR_COMPLETE":
         reasons.append(f"job.json 修复阶段仍为 {projection.get('stage')}")
+    elif str(projection.get("repaired_manifest_digest") or "").strip().lower() != repaired:
+        reasons.append("job.json 投影的修复后摘要与记录不一致")
     return {"complete": not reasons, "reason": "；".join(reasons), "writable": True}
 
 
 def _compensate_repair_projection(job_dir: Path, record: dict[str, Any],
-                                  gap: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
+                                  gap: Mapping[str, Any], *, actor: str,
+                                  project_id: str = "", algorithm_id: str = "",
+                                  version_id: str = "") -> dict[str, Any]:
     """Restore the derived job projection of an already completed repair."""
     if not gap.get("writable"):
         raise ConversionManifestAuditError(
             "REPAIR_COMPENSATION_REFUSED", "当前证据不允许补偿修复状态投影", str(gap.get("reason") or ""))
+    # Re-verify everything against the current bytes immediately before writing:
+    # the caller holds the version fence, so nothing may change underneath.
+    fresh = _repair_projection_gap(job_dir, record, project_id=project_id,
+                                   algorithm_id=algorithm_id, version_id=version_id)
+    if not fresh.get("writable"):
+        raise ConversionManifestAuditError(
+            "REPAIR_COMPENSATION_REFUSED", "补偿前复核失败，拒绝写入", str(fresh.get("reason") or ""))
+    if fresh.get("complete"):
+        return record
+    gap = fresh
     repair_id = str(record.get("repair_id") or "")
     repaired = str(record.get("repaired_manifest_digest") or "").strip().lower()
     job_file = job_dir / "job.json"
@@ -835,6 +1070,24 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
     if not job_dirs:
         raise ConversionManifestAuditError("REPAIR_JOB_NOT_FOUND", "未找到指定转换任务")
     job_dir = job_dirs[0]
+    evidence = read_repair_evidence(job_dir)
+    if str(evidence.get("state") or "") in {REPAIR_EVIDENCE_UNREADABLE,
+                                            REPAIR_EVIDENCE_INVALID,
+                                            REPAIR_EVIDENCE_CONFLICT}:
+        raise ConversionManifestAuditError(
+            "REPAIR_EVIDENCE_" + str(evidence.get("state")).upper(),
+            "该转换任务的修复证据不可信，拒绝开始或续跑修复",
+            "；".join(f"{row.get('kind') or 'problem'}: {row.get('reason') or ''}"
+                     for row in evidence.get("problems") or []))
+    others = [row for row in evidence.get("records") or []
+              if str(row.get("repair_id") or "") != operation_id
+              and str(row.get("stage") or "") != "REPAIR_COMPLETE"]
+    if others:
+        # One job has exactly one open repair operation at a time; a second one
+        # would make the delivery state ambiguous.
+        raise ConversionManifestAuditError(
+            "REPAIR_OPERATION_CONFLICT", "该转换任务已有未完成的修复操作",
+            ",".join(sorted(str(row.get("repair_id") or "") for row in others)))
     existing = load_repair_record(job_dir, operation_id)
     preview = audit_job(job_dir, data_dir=data_dir, project_id=project_id)
     plan = {"schema_version": AUDIT_SCHEMA_VERSION, "applied": False, "operation_id": operation_id,
@@ -849,7 +1102,19 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
         # replayable without re-deriving a new digest. A crash between the final
         # stage receipt and its derived job projection is compensated here; a
         # fully consistent replay writes nothing.
-        gap = _repair_projection_gap(job_dir, existing)
+        record_project = str(existing.get("project_id") or "")
+        algorithm_id = str(existing.get("algorithm_id") or preview.get("algorithm_id") or "")
+        version_id = str(existing.get("version_id") or preview.get("version_id") or "")
+        if record_project and record_project != str(project_id):
+            raise ConversionManifestAuditError(
+                "REPAIR_RECORD_MISMATCH", "修复记录属于其他项目，拒绝重放",
+                f"record={record_project}; request={project_id}")
+        scope = {"project_id": str(project_id), "algorithm_id": algorithm_id,
+                 "version_id": version_id}
+        gap = _repair_projection_gap(job_dir, existing, **scope)
+        if not gap["writable"]:
+            raise ConversionManifestAuditError(
+                "REPAIR_COMPENSATION_REFUSED", "完成态证据冲突，拒绝补偿或重放", gap["reason"])
         if not gap["complete"]:
             if not apply:
                 plan["reused"] = True
@@ -858,17 +1123,19 @@ def repair_conversion_manifest(data_dir: str | Path, *, project_id: str, job_id:
                 plan["next_stage"] = "REPAIR_COMPLETE"
                 plan["allowed"] = True
                 return plan
-            algorithm_id = str(existing.get("algorithm_id") or preview.get("algorithm_id") or "")
-            version_id = str(existing.get("version_id") or preview.get("version_id") or "")
             if not algorithm_id or not version_id:
                 raise ConversionManifestAuditError(
                     "REPAIR_SCOPE_UNRESOLVED", "已完成修复缺少算法版本身份，无法补偿状态投影")
             supplied = str(actor or existing.get("actor") or "").strip()
             with model_delivery_version_fence(data_dir, project_id, algorithm_id, version_id):
-                gap = _repair_projection_gap(job_dir, existing)
+                gap = _repair_projection_gap(job_dir, existing, **scope)
+                if not gap["writable"]:
+                    raise ConversionManifestAuditError(
+                        "REPAIR_COMPENSATION_REFUSED", "补偿前围栏内复核失败，拒绝写入",
+                        gap["reason"])
                 if not gap["complete"]:
                     existing = _compensate_repair_projection(
-                        job_dir, existing, gap, actor=supplied)
+                        job_dir, existing, gap, actor=supplied, **scope)
             return {**plan, "applied": False, "reused": True, "compensated": True,
                     "compensation": gap, "repair": existing}
         return {**plan, "applied": False, "reused": True, "repair": existing}
