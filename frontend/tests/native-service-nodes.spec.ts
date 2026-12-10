@@ -74,7 +74,7 @@ test('local Worker and mother-model readiness stay independent of Agent heartbea
    connection_mode:'local',status:'NEVER_CONNECTED',last_heartbeat_at:null,heartbeat_age_seconds:null,
    workers:[{worker_id:'local-trainer',roles:['training'],online:true}]}]}});
   if(path==='/api/v63/base-models/assets')return route.fulfill({json:{items:[{asset_id:'pt_local',name:'本机权重.pt',
-   validation_status:'VERIFIED',local_usage:{status:'AVAILABLE',message:'本机可用，可直接选择训练'}}]}});
+   validation_status:'VERIFIED',public_mother_eligible:true,local_usage:{status:'AVAILABLE',message:'本机可用，可直接选择训练'}}]}});
   if(path==='/api/v63/base-models/node-inventory'||path==='/api/v63/base-models/installations')return route.fulfill({json:{items:[]}});
   return route.fulfill({json:{ok:true,items:[]}});
  });
@@ -84,6 +84,8 @@ test('local Worker and mother-model readiness stay independent of Agent heartbea
  await expect(card).not.toContainText('刚刚');
  await expect(card).toContainText('Worker 1/1');
  await page.getByRole('link',{name:'训练环境与母模型'}).click();
+ await page.getByRole('tab',{name:'母模型资产',exact:true}).click();
  await expect(page.getByRole('row',{name:/本机权重/})).toContainText('本机可用，可直接选择训练');
- await expect(page.getByText(/没有配置远程分发节点/)).toBeVisible();
+ await page.getByRole('tab',{name:'节点与安装',exact:true}).click();
+ await expect(page.getByRole('region',{name:'节点母模型清单'}).getByText(/没有配置远程分发节点/)).toBeVisible();
 });

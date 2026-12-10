@@ -55,7 +55,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G01 · R20 H/S | 登录、项目、主导航 | 工作区壳与项目路由 | `/api/auth/session`、`/api/projects`、会话 Owner | 非 JSON 响应、账号切换、撤权及错误恢复 |
 | G02 · R10 SA / R17 | 总览、质量中心 | `/overview`、`/quality` | v53 快照、任务摘要、素材质量 | 智能审计及指标钻取 |
 | G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
-| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` | 母模型资产、安全校验、安装任务 | 原始类、公共资格重核、64/65 及扫描确认。训练页仅由资源区选择母模型，见 VUE-02 |
+| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | VUE-02B 资产详情、类别检索和资格重核已接通。扫描账号与 64/65 边界、真实节点安装恢复待验 |
 | G05 · R16 E、R19 | 母模型评测 | 路由表无独立母模型评测 | 母模型评测任务与冻结图片 | 原生工作台及四项关闭状态 |
 | G06 · R12、R17 | 素材库 | `/materials` | Materials、MaterialLibrary、SEL | 跨页排除/恢复、精确集合及删除回执 |
 | G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` | v61/公共池及 GT 转入事务 | 已验证原回执确认后图库刷新失败的处理。确认范围、GT revision 与部分回执继续验证 |
@@ -117,6 +117,12 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 R20-S01/S02 · SPA 训练创建的浏览器作用域包含 provider 和账号主体、项目、算法、来源版本、评测、候选集和动作。草稿与冻结选择另按正式继承基座版本分开。待核验任务保留原 task ID，同一来源入口可以查询。旧的仅 username 回执保留原记录，入口阻止重复创建并引导通过正式任务核对，暂未提供旧键自动迁移或释放。训练创建和原任务核对先校验当前会话。隔离 Chrome 验证同名不同 provider 不恢复对方草稿、同一身份可恢复、旧回执仍保留；截图 `training-legacy-receipt-1440x900.png`。
 
 R20-S03/C01–C05 · SPA 转换创建的 original request ID 按 actor 与项目保存，先持久化再创建。旧项目级键及损坏记录保留并提示核对。转换 408/429/网关、核验与重试互斥、配置变化立即失效。创建及原请求操作先核对当前会话。Chrome 用例验证 429 保留同 ID，换 provider 阻断回读，正确身份查询原请求且只发出一次创建 POST。上述浏览器链路使用 API 替身；真正的多标签页及时撤权与正式旧日志处置仍待验。
+
+### VUE-02B 训练环境与母模型资产
+
+G04 · `/app/#/projects/:projectId/nodes/environments` 将原页面组织为训练环境、母模型资产、本机扫描、节点与安装四个页签，保留原入口和既有动作。母模型列表分别显示安全、公共资格及本机状态。详情展示摘要与可检索原始类别、待核历史版本和节点证据。重新核对和经确认的摘要补齐复用正式资格接口，按资产 ID 验证回执，独立显示资产刷新。上传明确区分登记、内容复用、安全核验和公共资格。
+
+Chrome 使用 API 替身验证资产资格回执、节点能力、安装取消和手动探测。已查看 1440×900、DPR 1 的 `mother-assets-1440x900.png` 与 `mother-eligibility-pending-1440x900.png`。真实隔离后端资格测试 2 项通过。另在 Chrome 加真实隔离 FastAPI 与资源发现 Worker 验证 Legacy 发起扫描、登记、刷新恢复，随后切换 SPA 扫描页签读取同一回执并执行预期拒绝的安全校验。资产 UI 通过上述定向验收，64/65、扫描账号隔离、完整安装回执、全视口视觉及真实节点仍未核验。
 
 ### VUE-01 HTTP 与算法创建回执
 

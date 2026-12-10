@@ -68,6 +68,7 @@ assert scheduler.run_once()
   expect(projectResponse.ok()).toBe(true);
   const {id: projectId} = await projectResponse.json();
   await page.goto(`/app/#/projects/${projectId}/nodes/environments`);
+  await page.getByRole('tab', {name:'本机扫描', exact:true}).click();
   const native = page.getByRole('region', {name:'本机母模型扫描'});
   await expect(native.getByRole('status')).toContainText('中心 Worker · 扫描完成');
   await expect(native.getByText(/登记成功 1，失败 0/)).toBeVisible();
