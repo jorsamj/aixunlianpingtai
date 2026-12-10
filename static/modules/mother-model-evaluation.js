@@ -141,6 +141,8 @@ function newHtml() {
         <input data-mmeval-categories value="${esc(state.categories)}" placeholder="person, fire">
       </label>
       <p class="mmeval-hint">置信度 0.25、NMS IoU 0.70 仅用于查看；正式指标计算会使用更低阈值并单独标注。</p>
+      <p class="mmeval-hint">首次部署范围：可选模型、上传图片、真实推理、查看检测框与多模型比较；
+        GT 保存、人工复核与正式指标报告暂时关闭，历史记录仍可查看。</p>
     </section>
     <section><h4>4. 开始评测</h4>
       <p class="mmeval-hint">每个模型与尺寸组合对应一个正式后台任务，共享同一批冻结素材。</p>
@@ -177,7 +179,8 @@ function runSummaryHtml() {
       <option value="full" ${(state.metricRange || 'full') === 'full' ? 'selected' : ''}>完整目标类别</option>
       <option value="common" ${state.metricRange === 'common' ? 'selected' : ''}>共同支持类别</option>
     </select>
-    <button class="btn mini" data-mmeval-metrics>生成正式指标报告</button>
+    <button class="btn mini" data-mmeval-metrics disabled
+      title="该版本暂不开放正式指标报告创建">生成正式指标报告（暂未开放）</button>
     <span data-mmeval-metrics-slot class="mmeval-metrics-slot">${reportHtml()}</span>
     <span data-mmeval-reports-slot class="mmeval-metrics-slot">${state.reportsHtml || ''}</span>
     ${run.status === 'pending' || run.status === 'running'
@@ -219,7 +222,10 @@ function sampleHtml() {
         原图像素坐标</p>
     </div>
     <div class="mmeval-side">
-      <h4>检测结果（显示 ${visibleDetections(row).length} 个框 ·
+      ${state.sampleMatched === false
+      ? '<p class="mmeval-hint warn">该模型没有这张图片的结果，已显示本模型第 '
+        + (state.sampleIndex + 1) + ' 张，请勿据此对比同一图片。</p>' : ''}
+    <h4>检测结果（显示 ${visibleDetections(row).length} 个框 ·
       共 ${(row.detections || []).length} 个预测，低于查看阈值的仍保留用于正式指标）</h4>
       ${row.status === 'failed'
         ? `<p class="mmeval-error">推理失败：${esc(row.error || '未知错误')}</p>`
@@ -230,8 +236,10 @@ function sampleHtml() {
         ${[['correct', '正确'], ['false_positive', '误报'], ['false_negative', '漏报'],
            ['both', '误报及漏报'], ['unreviewed', '未复核']].map(([value, label]) => `
           <button class="btn mini ${review.state === value ? 'primary' : 'soft'}"
-            data-mmeval-review="${value}">${label}</button>`).join('')}
+            data-mmeval-review="${value}" disabled
+            title="该版本暂不开放人工复核">${label}</button>`).join('')}
       </div>
+      <p class="mmeval-hint">首次部署暂不开放人工复核写入；已保存的历史复核仍可查看。</p>
       <p class="mmeval-hint">人工复核绑定当前模型运行与结果身份（${esc(String(run?.result_digest || '').slice(0, 8) || '未固化')}）。</p>
       <h4>独立评测 GT</h4>
       <div class="mmeval-gt-toolbar">
@@ -243,8 +251,8 @@ function sampleHtml() {
         </select>
         <button class="btn mini" data-mmeval-gt-undo ${state.pendingGt.length ? '' : 'disabled'}>撤销</button>
         <button class="btn mini" data-mmeval-gt-empty>确认无目标</button>
-        <button class="btn mini primary" data-mmeval-gt-save
-          ${state.gtMode ? '' : 'disabled'}>保存 GT</button>
+        <button class="btn mini primary" data-mmeval-gt-save disabled
+          title="该版本暂不开放 GT 写入">保存 GT（暂未开放）</button>
       </div>
       <p class="mmeval-hint">当前 GT：${esc(gtStateText())} ·
         已绘制 ${state.pendingGt.length} 个框（仅用户确认后成为正式 GT，模型预测不会被自动采纳）。</p>
@@ -734,7 +742,7 @@ async function createEvaluation() {
     if (!operation.uploads.length) {
       const form = new FormData();
       for (const file of files) form.append('files', file, file.name);
-      const uploaded = await api(API(projectId(),
+      const uploaded = await api(API(operation.projectId,
         `/datasets/${encodeURIComponent(operation.datasetId)}/samples`),
         {method: 'POST', body: form});
       operation.uploads = uploaded.accepted || [];
@@ -754,10 +762,18 @@ async function createEvaluation() {
         dataset_id: operation.datasetId, samples,
         categories: labels(), runs};
     }
-    const created = await api(API(projectId(), ''), {
+    const created = await api(API(operation.projectId, ''), {
       method: 'POST',
       body: JSON.stringify(operation.request),
     });
+    if (operation.projectId !== projectId()) {
+      // The user moved to another project while the request was in flight.
+      state.operation = null;
+      state.busy = false;
+      state.error = '项目已切换，本次结果已丢弃';
+      render();
+      return;
+    }
     state.files = [];
     state.operation = null;
     state.busy = false;

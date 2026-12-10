@@ -145,24 +145,29 @@ def test_a_batch_runs_through_the_real_scheduler_and_is_read_back_formally(
     assert body["total"] == 2 and body["offset"] == 1
     assert body["items"][0]["sample_id"] == accepted[1]["sample_id"]
 
-    # GT then a formal metric report on the real prediction snapshot.
-    saved = client.post(
-        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
-        "/ground-truth",
-        json={"sample_id": accepted[0]["sample_id"], "state": "annotated",
-              "boxes": [{"category": "person", "xyxy": [10, 10, 40, 40]}]},
-    )
-    assert saved.status_code == 200, saved.text
-    report = client.post(
-        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
-        "/metric-reports", json={"range": "full"}).json()["report"]
-    assert report["evidence_status"] == "formal"
-    assert report["gt_sample_count"] == 1
-    assert report["individual_metrics"][0]["map50"] is not None
-    assert report["predictions"][0]["result_ref"] == finished.result_ref
-    assert report["predictions"][0]["execution_attempt"] == finished.attempt
-    assert report["predictions"][0]["result_digest"]
-    assert report["predictions"][0]["shards"]
+    # The advanced GT / report writes are closed for the first deployment, so the same
+    # endpoints must refuse here too while the read side keeps serving the real result.
+    base = (f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+            f"{batch['batch_id']}")
+    for endpoint, code in (
+            ("/ground-truth", "MOTHER_EVAL_GT_WRITE_UNAVAILABLE"),
+            ("/reviews", "MOTHER_EVAL_REVIEW_UNAVAILABLE"),
+            ("/metric-reports", "MOTHER_EVAL_REPORT_CREATE_UNAVAILABLE")):
+        refused = client.post(base + endpoint, json={})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["code"] == code
+
+    # The committed result stays readable through the same API surface.
+    detail = client.get(base)
+    assert detail.status_code == 200
+    second_page = client.get(base + f"/runs/{run['run_id']}/samples?page=2&page_size=1")
+    assert second_page.status_code == 200
+    assert second_page.json()["items"][0]["status"] == "succeeded"
+    export = client.get(base + f"/runs/{run['run_id']}/export?format=json")
+    assert export.status_code == 200
+    assert export.json()["evidence"]["status"] == "formal"
+    assert export.json()["evidence"]["result_ref"] == finished.result_ref
+    assert export.json()["evidence"]["execution_attempt"] == finished.attempt
 
 
 def test_the_default_background_worker_registration_owns_the_evaluation_kind(tmp_path):

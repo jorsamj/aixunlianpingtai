@@ -260,58 +260,20 @@ test('mother model evaluation workspace runs the real UI flow', async ({page, re
   await expect(panel.locator('[data-mmeval-canvas]')).toBeVisible();
   await expect(panel.locator('[data-mmeval-export]')).toBeVisible();
 
-  await panel.locator('[data-mmeval-metric-range]').selectOption('common');
-  await panel.locator('[data-mmeval-metrics]').click();
-  // Every selected model is rendered in the comparison table, not just the first.
-  const compare = panel.locator('.mmeval-compare-table');
-  await expect(compare).toContainText('浏览器母模型 A');
-  await expect(compare).toContainText('浏览器母模型 B');
-  await expect(compare).toContainText('512');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('正式证据');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('共同有效样本 1');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('mAP50-95');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('共同支持类别');
-  // The comparable and individual modes are explicit and never mixed.
-  await expect(panel.locator('.mmeval-metric-detail')).toContainText('共同有效样本');
-  await panel.locator('[data-mmeval-metric-mode]').click();
-  await expect(panel.locator('.mmeval-metric-detail')).toContainText('自身有效样本');
-  await panel.locator('[data-mmeval-metric-mode]').click();
-
-  // History is read through GET only: opening a saved report must not recompute.
+  // The advanced writes are closed for the first deployment: the entries are disabled
+  // and no request may leave the page for them.
+  await expect(panel.locator('[data-mmeval-metrics]')).toBeDisabled();
+  await expect(panel.locator('[data-mmeval-gt-save]')).toBeDisabled();
+  await expect(panel.locator('[data-mmeval-review="correct"]')).toBeDisabled();
   const postsBefore = reportPosts.length;
-  await panel.locator('[data-mmeval-reports]').first().click();
-  await expect(panel.locator('.mmeval-reports')).toContainText('历史指标报告');
-  await panel.locator('[data-mmeval-report-id="mmer_history"]').click();
-  await expect(panel.locator('.mmeval-metrics')).toContainText('mmer_history');
+  await expect.poll(() => page.__gtBodies.length).toBe(0);
   expect(reportPosts.length).toBe(postsBefore);
-  expect(reportListGets.length).toBeGreaterThan(0);
-  expect(reportDetailGets.length).toBeGreaterThan(0);
 
-  await panel.locator('[data-mmeval-review="correct"]').click();
-  await expect(panel.locator('[data-mmeval-review="correct"]')).toHaveClass(/primary/);
-
-  // Independent GT: draw a box on the real image, then save it explicitly.
-  await panel.locator('[data-mmeval-gt-mode]').click();
-  await expect(panel.locator('[data-mmeval-canvas][data-mmeval-gt-canvas]')).toBeVisible();
-  const canvas = await panel.locator('[data-mmeval-canvas]').boundingBox();
-  await page.mouse.move(canvas.x + 30, canvas.y + 30);
-  await page.mouse.down();
-  await page.mouse.move(canvas.x + 140, canvas.y + 120, {steps: 6});
-  await page.mouse.up();
-  await expect(panel).toContainText('已绘制 1 个框');
-  await panel.locator('[data-mmeval-gt-save]').click();
-  await expect.poll(() => page.__gtBodies.length).toBeGreaterThan(0);
-  const gtBody = page.__gtBodies.at(-1);
-  expect(gtBody.state).toBe('annotated');
-  expect(gtBody.sample_id).toBe('mmes_browser');
-  expect(gtBody.boxes).toHaveLength(1);
-  expect(gtBody.boxes[0].category).toBe('person');
-  const [x1, y1, x2, y2] = gtBody.boxes[0].xyxy;
-  expect(x2).toBeGreaterThan(x1);
-  expect(y2).toBeGreaterThan(y1);
-  expect(x2).toBeLessThanOrEqual(320);
-  expect(y2).toBeLessThanOrEqual(240);
-  await expect(panel).toContainText('已标注');
+  // Viewing, paging and multi-model switching stay available.
+  await expect(panel.locator('.mmeval-boxes')).toContainText('person');
+  await panel.locator('[data-mmeval-run]').last().click();
+  await expect(panel.locator('.mmeval-boxes')).toContainText('person');
+  await expect(panel.locator('[data-mmeval-export]')).toBeVisible();
 
   await panel.locator('[data-mmeval-close]').click();
   await expect(panel).toHaveCount(0);
