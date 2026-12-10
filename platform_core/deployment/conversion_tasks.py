@@ -111,6 +111,23 @@ def _finalize_conversion_job(
         "hardware_verified": bool(job.get("hardware_verified")),
         "recovered_from_completed_work": bool(recovered_from_completed_work),
     }
+    if status is TaskStatus.FAILED and job.get("target") == "sophon":
+        from platform_core.conversion import file_record
+        from platform_core.deployment.sophon_checkpoint import CHECKPOINT
+
+        checkpoint = job_file.parent / "work" / CHECKPOINT
+        attempt = getattr(context.task, "attempt", 0)
+        if (attempt and checkpoint.is_file() and not checkpoint.is_symlink()
+                and checkpoint.stat().st_size <= 262_144):
+            try:
+                record = file_record(checkpoint)
+                evidence = _read(checkpoint)
+                if (evidence.get("job_id") == context.task.task_id and evidence.get("attempt") == attempt
+                        and (evidence.get("identity") or {}).get("project_id") == context.task.project_id
+                        and record == file_record(checkpoint)):
+                    result["sophon_onnx_checkpoint"] = {**record, "attempt": attempt}
+            except (OSError, ValueError, TypeError):
+                pass
     result_ref = "conversion/result.json"
     progress = float(job.get("progress") or 0)
     if status in {TaskStatus.SUCCEEDED, TaskStatus.BLOCKED_BY_HARDWARE}:

@@ -1410,11 +1410,12 @@ class ConversionManagementService:
             from platform_core.deployment.sophon_checkpoint import CHECKPOINT
 
             if (payload.target != "sophon" or resource_mode != "local" or not payload.request_id
-                    or not isinstance(resume_job_id, str) or not re.fullmatch(r"[0-9a-f]{24}", resume_job_id)):
+                    or not isinstance(resume_job_id, str)
+                    or not re.fullmatch(r"(?:[0-9a-f]{12}|[0-9a-f]{24})", resume_job_id)):
                 raise HTTPException(422, detail="ONNX 续转需要本机 Sophon 资源、原任务 ID 和请求 ID")
             prior = self.dependencies.shared_task_repository().get(resume_job_id)
             if (prior is None or prior.project_id != project_id or prior.kind is not TaskKind.MODEL_CONVERSION
-                    or prior.status is not TaskStatus.FAILED or prior.attempt < 1):
+                    or prior.status is not TaskStatus.FAILED or prior.attempt < 1 or not prior.result_ref):
                 raise HTTPException(409, detail="没有同项目的已失败转换尝试可供续转")
             prior_dir = self._deploy_job_dir(project_id, resume_job_id)
             prior_job = self._read_deploy_job(project_id, resume_job_id)
@@ -1424,7 +1425,13 @@ class ConversionManagementService:
                     or checkpoint.is_symlink() or checkpoint.resolve() != prior_dir.resolve() / "work" / CHECKPOINT
                     or checkpoint.stat().st_size > 262_144):
                 raise HTTPException(409, detail="原任务没有与本次转换绑定的 ONNX 检查点")
-            sophon_onnx_resume = {"path": str(checkpoint), "sha256": sha256_file(checkpoint),
+            receipt = self.dependencies.shared_task_artifacts().read_json(prior.task_id, prior.result_ref, default={})
+            record = receipt.get("sophon_onnx_checkpoint") or {}
+            digest = sha256_file(checkpoint)
+            if (receipt.get("job_id") != resume_job_id or record.get("attempt") != prior.attempt
+                    or record.get("sha256") != digest or record.get("size_bytes") != checkpoint.stat().st_size):
+                raise HTTPException(409, detail="ONNX 检查点与原转换尝试的正式回执不匹配")
+            sophon_onnx_resume = {"path": str(checkpoint), "sha256": digest,
                                   "job_id": resume_job_id, "attempt": prior.attempt}
         params.pop("onnx_source_reused", None)
         if payload.target in {"sophon","rockchip","ascend"}:

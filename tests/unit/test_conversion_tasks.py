@@ -104,6 +104,30 @@ def _fake_context(task_id="convert-sophon", project_id="p1"):
     return FakeContext()
 
 
+def test_failed_sophon_result_binds_onnx_checkpoint_to_exact_attempt(tmp_path):
+    from platform_core.conversion import sha256_file
+    from platform_core.deployment.sophon_checkpoint import CHECKPOINT
+
+    context = _fake_context()
+    context.task.attempt = 2
+    work = tmp_path / "work"
+    work.mkdir()
+    checkpoint = work / CHECKPOINT
+    evidence = {"job_id": context.task.task_id, "attempt": 2, "identity": {"project_id": "p1"}}
+    checkpoint.write_text(json.dumps(evidence), encoding="utf-8")
+    job = {"id": context.task.task_id, "status": "failed", "target": "sophon"}
+    status, ref = _finalize_conversion_job(context, tmp_path / "job.json", job,
+                                           recovered_from_completed_work=False)
+    assert status is TaskStatus.FAILED
+    result = context.artifacts.values[(context.task.task_id, ref)]
+    assert result["sophon_onnx_checkpoint"]["sha256"] == sha256_file(checkpoint)
+    assert result["sophon_onnx_checkpoint"]["attempt"] == 2
+
+    context.task.attempt = 3
+    _finalize_conversion_job(context, tmp_path / "job.json", job, recovered_from_completed_work=True)
+    assert "sophon_onnx_checkpoint" not in context.artifacts.values[(context.task.task_id, ref)]
+
+
 def test_hardware_blocked_sophon_conversion_still_registers_its_artifact(tmp_path, monkeypatch):
     """A converted-but-hardware-unverified sophon job is a deliverable artifact.
 
