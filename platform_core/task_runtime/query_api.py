@@ -113,6 +113,7 @@ def create_task_query_router(
             TRANSFER_CONTRACT_DECISION_CORRUPT,
             TRANSFER_CONTRACT_DECISION_HISTORICAL,
             TRANSFER_CONTRACT_DECISION_MISSING,
+            TRANSFER_CONTRACT_DECISION_PAYLOAD_UNAVAILABLE,
             TransferInitializationError,
             TransferPlanError,
             transfer_contract_decision,
@@ -131,7 +132,10 @@ def create_task_query_router(
         plan_payload = read_json_safely("model-transfer-plan.json")
         decision = transfer_contract_decision(
             frozen_payload if isinstance(frozen_payload, dict) else None,
-            plan_payload if isinstance(plan_payload, dict) else None)
+            plan_payload if isinstance(plan_payload, dict) else None,
+            # A training task always has a frozen payload; failing to read it is an
+            # evidence error, never proof that this is a historic task.
+            payload_readable=isinstance(frozen_payload, dict))
         decision_status = str(decision.get("status") or "")
         managed = decision_status != TRANSFER_CONTRACT_DECISION_HISTORICAL
         plan = decision.get("plan") if decision_status == (
@@ -149,7 +153,8 @@ def create_task_query_router(
                 source = "task_result"
         verification = {'valid': False, 'code': ''}
         if decision_status in {TRANSFER_CONTRACT_DECISION_MISSING,
-                               TRANSFER_CONTRACT_DECISION_CORRUPT}:
+                               TRANSFER_CONTRACT_DECISION_CORRUPT,
+                               TRANSFER_CONTRACT_DECISION_PAYLOAD_UNAVAILABLE}:
             # A managed task whose plan is missing or inconsistent never becomes a
             # historic task, even if it has no receipt yet.
             verification = {'valid': False,

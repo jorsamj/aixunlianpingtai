@@ -150,3 +150,40 @@ def test_transfer_contract_decision_distinguishes_history_from_a_managed_task():
         {"label_contract": {"transfer_plan": inconsistent}}, plan)
     assert decision["status"] == "managed_corrupt"
     assert decision["code"] == "TRANSFER_PLAN_INCONSISTENT"
+
+def test_a_full_frozen_plan_conflicting_with_its_digest_is_refused():
+    from platform_core.training_transfer_plan import (
+        transfer_contract_decision,
+    )
+
+    plan = _plan()
+    other = _plan(codes=("smoke",))
+    claim = {"label_contract": {"transfer_plan": plan,
+                               "transfer_plan_digest": other["plan_digest"]}}
+    decision = transfer_contract_decision(claim, None)
+    assert decision["status"] == "managed_corrupt"
+    assert decision["code"] == "TRANSFER_PLAN_IDENTITY_MISMATCH"
+
+    # A complete frozen plan does not need the projection file at all.
+    accepted = transfer_contract_decision({"label_contract": {"transfer_plan": plan}}, None)
+    assert accepted["status"] == "managed"
+    assert accepted["source"] == "frozen_payload"
+
+    # A projection file may never outrank the frozen payload plan.
+    proxy = _plan(codes=("car",))
+    authoritative = transfer_contract_decision(
+        {"label_contract": {"transfer_plan": plan}}, proxy)
+    assert authoritative["source"] == "frozen_payload"
+    assert authoritative["plan"]["plan_digest"] == plan["plan_digest"]
+
+
+def test_an_unreadable_payload_is_never_a_historic_task():
+    from platform_core.training_transfer_plan import (
+        transfer_contract_decision,
+    )
+
+    unreadable = transfer_contract_decision(None, None, payload_readable=False)
+    assert unreadable["status"] == "payload_unavailable"
+    assert unreadable["code"] == "TRAINING_PAYLOAD_UNAVAILABLE"
+    # A genuinely historic task has a readable payload without any claim.
+    assert transfer_contract_decision({}, None)["status"] == "historical"

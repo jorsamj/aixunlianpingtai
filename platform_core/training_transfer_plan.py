@@ -498,11 +498,14 @@ TRANSFER_CONTRACT_DECISION_HISTORICAL = "historical"
 TRANSFER_CONTRACT_DECISION_MANAGED = "managed"
 TRANSFER_CONTRACT_DECISION_MISSING = "managed_missing"
 TRANSFER_CONTRACT_DECISION_CORRUPT = "managed_corrupt"
+TRANSFER_CONTRACT_DECISION_PAYLOAD_UNAVAILABLE = "payload_unavailable"
 
 
 def transfer_contract_decision(
     payload: Mapping[str, Any] | None,
     plan_artifact: Mapping[str, Any] | None = None,
+    *,
+    payload_readable: bool = True,
 ) -> dict[str, Any]:
     """Decide one task's initialization contract from its *frozen payload*.
 
@@ -511,19 +514,37 @@ def transfer_contract_decision(
     presence of a JSON file. That distinction is what keeps a genuinely historic
     task compatible while a managed task with a missing, unreadable or inconsistent
     plan is refused instead of silently treated as history.
+
+    ``payload_readable=False`` marks a payload that could not be read at all: a
+    training task always has one, so failing to read it is an evidence error, never
+    proof of a historic contract.
     """
+    if not isinstance(payload, Mapping) and not payload_readable:
+        return {"status": TRANSFER_CONTRACT_DECISION_PAYLOAD_UNAVAILABLE,
+                "code": "TRAINING_PAYLOAD_UNAVAILABLE",
+                "message": "训练任务的冻结输入无法读取，不能据此认定历史任务"}
     contract = (payload or {}).get("label_contract") if isinstance(payload, Mapping) else None
     contract = contract if isinstance(contract, Mapping) else {}
     claimed_plan = contract.get("transfer_plan")
     claimed_digest = str(contract.get("transfer_plan_digest") or "").strip()
     if isinstance(claimed_plan, Mapping) and claimed_plan:
         try:
-            return {"status": TRANSFER_CONTRACT_DECISION_MANAGED,
-                    "plan": verify_plan(claimed_plan), "source": "frozen_payload"}
+            verified = verify_plan(claimed_plan)
         except TransferPlanError as error:
             return {"status": TRANSFER_CONTRACT_DECISION_CORRUPT,
                     "code": "TRANSFER_PLAN_INCONSISTENT",
                     "detail": error.code, "message": str(error)}
+        # A frozen payload may not carry a complete plan and a different declared
+        # digest: one of the two is wrong and neither may be silently preferred.
+        if claimed_digest and str(verified.get("plan_digest") or "") != claimed_digest:
+            return {"status": TRANSFER_CONTRACT_DECISION_CORRUPT,
+                    "code": "TRANSFER_PLAN_IDENTITY_MISMATCH",
+                    "detail": claimed_digest,
+                    "message": "冻结计划摘要与声明身份不一致"}
+        # The authoritative plan lives in the payload; a missing projection file is
+        # irrelevant, and a proxy file may never outrank it.
+        return {"status": TRANSFER_CONTRACT_DECISION_MANAGED,
+                "plan": verified, "source": "frozen_payload"}
     if claimed_digest:
         # The payload declares a managed contract but its plan body is absent: the
         # artifact may still carry it, and if it does not the task is C, not A.
