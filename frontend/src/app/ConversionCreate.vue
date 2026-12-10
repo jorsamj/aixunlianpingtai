@@ -3,6 +3,7 @@ import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {ElDialog} from 'element-plus';
 import {Connection, Document, Setting, CircleCheck, TopRight} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {legacyUrl} from './navigation';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
@@ -20,7 +21,10 @@ const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),co
 const submitting=ref(false),error=ref(''),notice=ref('');
 let contractController:AbortController|null=null,contractTimer:number|undefined,contractTicket=0;
 let mutationController:AbortController|null=null;
-const pendingKey=`native-conversion-pending:${projectId}`;
+const actorKey=useWorkspace().actorKey;
+const legacyPendingKey=`native-conversion-pending:${projectId}`;
+const pendingKey='native-conversion-pending:'+JSON.stringify([actorKey,projectId]);
+const journalError=ref('');
 interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number}
 const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false);
 const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
@@ -34,12 +38,28 @@ onBeforeUnmount(()=>{
 });
 function readPending():PendingConversion|null{
   try{
-    const value=JSON.parse(sessionStorage.getItem(pendingKey)||'null') as PendingConversion|null;
-    return value?.requestId&&value?.payload?.request_id===value.requestId?value:null;
-  }catch{return null}
+    if(!actorKey)throw new Error();
+    if(sessionStorage.getItem(legacyPendingKey)!==null){
+      journalError.value='检测到无法确认账号的旧转换回执，请先在转换记录中核对原操作。';
+    }
+    const raw=sessionStorage.getItem(pendingKey);
+    if(raw===null)return null;
+    const value=JSON.parse(raw) as PendingConversion|null;
+    if(!value?.requestId||value.payload?.request_id!==value.requestId||!value.payload.source_id)throw new Error();
+    return value;
+  }catch{journalError.value='无法读取转换回执记录，请先核对原操作。';return null}
 }
-function savePending(body:ConversionJobRequest){pending.value={requestId:String(body.request_id),payload:body,createdAt:Date.now()};try{sessionStorage.setItem(pendingKey,JSON.stringify(pending.value))}catch{/* private mode keeps the in-memory guard */}}
+function savePending(body:ConversionJobRequest){
+  const value={requestId:String(body.request_id),payload:body,createdAt:Date.now()};
+  try{sessionStorage.setItem(pendingKey,JSON.stringify(value))}
+  catch{throw new Error('无法保存原请求编号，本次未提交。')}
+  pending.value=value;
+}
 function clearPending(){pending.value=null;try{sessionStorage.removeItem(pendingKey)}catch{/* nothing to clear */}}
+async function verifySession(signal:AbortSignal){
+  if(workspaceActorKey(await readWorkspaceSession(signal))!==actorKey||!actorKey)
+    throw new Error('登录账号已变化，请刷新后重新进入转换工作台。');
+}
 const vendor=computed(()=>catalog.value?.vendors.find(row=>row.id===vendorId.value));
 const template=computed(()=>catalog.value?.templates.find(row=>row.id===vendor.value?.template_id));
 const target=computed(()=>targetId.value);
@@ -162,6 +182,9 @@ function params(){
 function requiredReady(){return !!(sourceId.value&&resourceId.value&&target.value&&!inputSizeError.value&&(!requiresSilicon.value||(vendorId.value&&chipId.value)))}
 function scheduleResolve(){
   window.clearTimeout(contractTimer);
+  contractController?.abort();
+  contractTicket++;
+  resolving.value=false;
   contract.value=null;contractSignature.value='';contractError.value='';confirmed.value=false;
   if(!requiredReady())return;
   contractTimer=window.setTimeout(()=>void resolveNow(),300);
@@ -199,14 +222,18 @@ function detailTarget(jobId:string){
 }
 function back(){if(props.embedded){emit('close');return}void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
 async function submit(){
-  if(pending.value||!canSubmit.value)return;
+  if(journalError.value||pending.value||!canSubmit.value)return;
+  const signature=formSignature();
   const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
     params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
   error.value='';notice.value='';
-  savePending(body);
   submitting.value=true;
   try{
-    const job=await createConversionJob(projectId,body,mutationSignal());
+    const signal=mutationSignal();
+    await verifySession(signal);
+    if(signature!==formSignature()||!confirmed.value)throw new Error('配置已变化，请重新核对并确认。');
+    savePending(body);
+    const job=await createConversionJob(projectId,body,signal);
     if(controller.signal.aborted)return;
     clearPending();
     await router.push(detailTarget(job.id));
@@ -214,9 +241,10 @@ async function submit(){
     if(controller.signal.aborted)return;
     const status=(cause as {httpStatus?:number}).httpStatus;
     const code=(cause as {code?:unknown}).code;
-    if(code==='CONVERSION_CREATE_IN_PROGRESS'){
+    if(!pending.value){error.value=browseError(cause)}
+    else if(code==='CONVERSION_CREATE_IN_PROGRESS'){
       notice.value='相同转换请求正在创建：请按原请求 ID 核验结果，不要换用新的请求 ID 重复提交。';
-    }else if(status!==undefined&&status>=400&&status<500){
+    }else if(status!==undefined&&[400,401,403,404,409,422].includes(status)){
       clearPending();
       error.value=`转换任务未受理：${browseError(cause)}`;
     }else{
@@ -226,10 +254,12 @@ async function submit(){
 }
 async function verifyPending(){
   const value=pending.value;
-  if(!value||verifying.value)return;
+  if(!value||verifying.value||retrying.value)return;
   verifying.value=true;error.value='';notice.value='';
   try{
-    const result=await findConversionByRequest(projectId,value.requestId,mutationSignal());
+    const signal=mutationSignal();
+    await verifySession(signal);
+    const result=await findConversionByRequest(projectId,value.requestId,signal);
     if(controller.signal.aborted)return;
     if(result.found&&result.job?.id){
       clearPending();
@@ -246,10 +276,12 @@ async function verifyPending(){
 }
 async function retryPending(){
   const value=pending.value;
-  if(!value||retrying.value)return;
+  if(!value||retrying.value||verifying.value)return;
   retrying.value=true;error.value='';notice.value='';
   try{
-    const job=await createConversionJob(projectId,value.payload,mutationSignal());
+    const signal=mutationSignal();
+    await verifySession(signal);
+    const job=await createConversionJob(projectId,value.payload,signal);
     if(controller.signal.aborted)return;
     clearPending();
     await router.push(detailTarget(job.id));
@@ -301,10 +333,11 @@ watch(formSignature,scheduleResolve);
     <p role="status">{{ notice||'请先核验原请求。核验前无法再次创建。' }}</p>
     <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }}</details>
     <div class="pending-actions">
-     <el-button size="small" :loading="verifying" @click="verifyPending">核验原请求</el-button>
-     <el-button size="small" :loading="retrying" @click="retryPending">按原请求安全重试</el-button>
+     <el-button size="small" :loading="verifying" :disabled="retrying" @click="verifyPending">核验原请求</el-button>
+     <el-button size="small" :loading="retrying" :disabled="verifying" @click="retryPending">按原请求安全重试</el-button>
     </div>
    </section>
+   <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
    <el-alert v-if="error" :title="error" type="error" :closable="false"/>
    <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
    <el-alert v-for="area in (['catalog','resources','sources'] as const)" v-show="reads.errors[area]" :key="area"
@@ -435,7 +468,7 @@ watch(formSignature,scheduleResolve);
    <el-checkbox v-model="confirmed" :disabled="!!pending||!contract?.ready||contractSignature!==formSignature()">我已核对源模型、转换资源和解析参数。</el-checkbox>
    <div>
     <el-button :disabled="submitting" @click="back">{{ embedded?'关闭':'返回' }}</el-button>
-    <el-button type="primary" :loading="submitting" :disabled="!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
+    <el-button type="primary" :loading="submitting" :disabled="!!journalError||!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
    </div>
   </footer>
  </component>

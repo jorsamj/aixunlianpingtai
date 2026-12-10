@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 项目起始 `599a2c26927591f768e8422411ea355c1ca71bee`，本轮已推送 `c815b91b215248c1f34009ce27dc96f03bce95c5` |
+| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-FIX 已推送 `f9dd736f31020f4486d219b291cce14339564c77` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 已建主台账，VUE-01 已验证 HTTP 与算法回执，VUE-02 已收敛母模型选择、预览竞态及继承布局，VUE-03 已验证公共池回执与列表刷新各自呈现 |
-| 已确认 CI 失败 | `a609682d` 的 Frontend Runtime Stabilization 实际失败于日志 Accept 断言和纯文本错误丢失，本地已修复，修复 SHA 待远端 CI。首次查询 `c815b91b` 的前端 Workflow 为 queued。[失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) |
+| 已确认 CI 失败 | `a609682d` 的 Frontend Runtime Stabilization 失败于日志 Accept 断言和纯文本错误。VUE-FIX 本地 5 项通过，首次查询 `f9dd736f` 的前端 Workflow 为 queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [修复 SHA Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
 | 下一批 | 复核 R20-S01/S02 训练草稿和原回执作用域、母模型管理动作、历史 Train 与正式初始化回执。独立推进 G06–G09 的冻结选择、素材和导入差分 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
@@ -95,7 +95,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | 批次 | 状态 | 实际进度与下一项 |
 |---|---|---|
 | VUE-00 设计及基线 | PARTIAL | 原件归档及接续入口 `64ad14638098cba225d147891d2c22e680f707d5`。24 域起始矩阵及 token 已登记，继续补逐动作清册和同夹具三端基准 |
-| VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。构建、定向浏览器与隔离后端证据见下。账号变更、其他写入 Owner、公共弹层仍待复核 |
+| VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。VUE-01B 训练草稿与转换回执隔离、转换 429、预览及重入保护已落地。扫描身份、全局多标签页会话、撤权与编辑保护仍待实施 |
 | VUE-02 母模型与训练 | PARTIAL | 首训母模型选择集中至资源区，初始化面板只读同一个选中模型的预览并取消过期请求。继承基座独占一行，资源控件另行排版。历史 Train、正式训练初始化回执、母模型治理接线和完整视觉矩阵待办 |
 | VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
 | VUE-04 标注与 AI | NOT_STARTED | 三栏专业画布、正式 GT、审核、配置及标签 |
@@ -111,6 +111,12 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 ### VUE-FIX 日志传输回归
 
 推送恢复使用单次 Git 命令指定 GitHub 解析地址，证书及主机名仍正常验证。标准 `Headers.get()` 验证实际 Accept，保留调用方自定义值。训练任务、转换日志和评测报告使用共享 text 读取。恢复短、单行、可显示的纯文本业务错误，网关 HTML、路径及凭据类诊断保留 HTTP 通用提示，JSON 错误和 UNKNOWN 合同继续使用原入口。Node 24 定向日志合约 5 项及 Chrome SPA 401/403/502/204 3 项通过。Chrome 场景使用 API 替身。SPA 离线构建核验 115 项本地资源。此提交修复前置单测失败，保留 Artifact 验收要求。
+
+### VUE-01B 训练草稿及转换原请求隔离
+
+R20-S01/S02 · SPA 训练创建的浏览器作用域包含 provider 和账号主体、项目、算法、来源版本、评测、候选集和动作。草稿与冻结选择另按正式继承基座版本分开。待核验任务保留原 task ID，同一来源入口可以查询。旧的仅 username 回执保留原记录，入口阻止重复创建并引导通过正式任务核对，暂未提供旧键自动迁移或释放。训练创建和原任务核对先校验当前会话。隔离 Chrome 验证同名不同 provider 不恢复对方草稿、同一身份可恢复、旧回执仍保留；截图 `training-legacy-receipt-1440x900.png`。
+
+R20-S03/C01–C05 · SPA 转换创建的 original request ID 按 actor 与项目保存，先持久化再创建。旧项目级键及损坏记录保留并提示核对。转换 408/429/网关、核验与重试互斥、配置变化立即失效。创建及原请求操作先核对当前会话。Chrome 用例验证 429 保留同 ID，换 provider 阻断回读，正确身份查询原请求且只发出一次创建 POST。上述浏览器链路使用 API 替身；真正的多标签页及时撤权与正式旧日志处置仍待验。
 
 ### VUE-01 HTTP 与算法创建回执
 

@@ -319,9 +319,10 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  const resolved:Record<string,unknown>[]=[];
  const created:Record<string,unknown>[]=[];
  let lookups=0;
+ let provider='changlian';
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
-  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'operator'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10}});
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
@@ -357,7 +358,7 @@ test('conversion selectors preserve source identity and invalidate parameters wh
   }
   if(path===root+'/jobs'&&request.method()==='POST'){
    created.push(request.postDataJSON());
-   return route.abort();
+   return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});
   }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
@@ -488,6 +489,11 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  const verify=dialog.getByRole('button',{name:'核验原请求',exact:true});
  await expect(verify).toBeVisible();
  await capture('receipt-unknown');
+ provider='local';
+ await verify.click();
+ await expect(dialog.getByText(/登录账号已变化/)).toBeVisible();
+ expect(lookups).toBe(0);
+ provider='changlian';
  await verify.click();
  await expect(dialog.getByText('服务器正在准备该转换请求，请稍后继续核验。')).toBeVisible();
  expect(lookups).toBe(1);

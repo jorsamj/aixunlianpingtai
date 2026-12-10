@@ -1,8 +1,10 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race']) test('native training: '+variant,async({page})=>{
+for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope']) test('native training: '+variant,async({page})=>{
  const previewRace=variant==='transfer-preview-race';
+ const providerScope=variant==='provider-scope';
+ let provider='local';
  const heldPreviews=new Map<string,()=>void>();
  let trainingOptionsReads=0;
  const fixedZip=variant==='fixed-zip',derived=variant==='sel01b';
@@ -19,7 +21,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  await page.route('**/api/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname,data=r.postDataJSON?.();
   const asset={id:'a',name:'原生训练算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
-  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'测试'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path.endsWith('/algorithms')){
    expect(url.searchParams.get('page_size')).toBe('20');
@@ -156,6 +158,28 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  // and a NO_HISTORY answer must not block the form with a warning.
  await expect.poll(()=>resolutionCalls).toBeGreaterThan(0);
  await expect(page.locator('.el-alert--warning')).toHaveCount(0);
+ if(providerScope){
+  const model=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
+  const selectedModel=page.getByRole('complementary',{name:'训练摘要'});
+  await model.press('ArrowDown');
+  await page.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/}).click();
+  await expect(selectedModel).toContainText('long-model-a.pt');
+  await page.reload();
+  await expect(selectedModel).toContainText('long-model-a.pt');
+  provider='changlian';
+  await page.reload();
+  await expect(selectedModel).toContainText('yolo11n.pt');
+  const legacyKey='training-create-pending:'+JSON.stringify(['测试','p','a']);
+  await page.evaluate(key=>sessionStorage.setItem(key,'{"taskId":"legacy-owner-unverified"}'),legacyKey);
+  await page.reload();
+  await expect(page.getByText('检测到无法确认账号的旧训练回执。请先在训练任务中核对原操作。')).toBeVisible();
+  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();
+  expect(await page.evaluate(key=>sessionStorage.getItem(key),legacyKey)).toContain('legacy-owner-unverified');
+  expect(posts).toBe(0);
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:'../test-results/vue-catalog/training-legacy-receipt-1440x900.png',animations:'disabled'});
+  return;
+ }
  if(previewRace){
   const model=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
   await model.press('ArrowDown');
@@ -448,7 +472,7 @@ test('native training: a saved draft cannot keep an invalid base under NO_HISTOR
  });
  // A stale draft from an older session still names v4, which no longer exists.
  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
-   'native-training:'+JSON.stringify(['tester','p','a']),
+   'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']),
    JSON.stringify({draft:{algorithmId:'a',baseVersionId:'v4',materialIds:[],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
  ]);
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
@@ -516,7 +540,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   throw new Error('Unexpected API '+path);
  });
  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
-  'native-training:'+JSON.stringify(['tester','p','a']),
+  'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']),
   JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
  ]);
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
@@ -546,7 +570,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await uxSample(page,'native-multi-source-restored');
  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
  await expect(picker).toBeHidden();
- await expect.poll(()=>page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw).draft?.trainSelectionRef:''},'native-training:'+JSON.stringify(['tester','p','a']))).toBe('multi-combined');
+ await expect.poll(()=>page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw).draft?.trainSelectionRef:''},'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']))).toBe('multi-combined');
  expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['algorithm','ordinary','project']);
  expect(unionBody.train_image_ids).toBeUndefined();
  expect(JSON.stringify(unionBody).length).toBeLessThan(4000);
@@ -600,7 +624,7 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
   throw new Error('Unexpected API '+path);
  });
  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
-  'native-training:'+JSON.stringify(['tester','p','a']),
+  'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']),
   JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
  ]);
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
