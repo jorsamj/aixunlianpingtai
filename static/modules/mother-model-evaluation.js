@@ -19,7 +19,7 @@ const state = {
   hasNext: false,
   hasPrevious: false,
   confidence: 0.25,
-  iou: 0.45,
+  iou: 0.70,
   samples: [],
   reviews: {},
   files: [],
@@ -126,15 +126,16 @@ function newHtml() {
     <section><h4>2. 母模型</h4>${models}</section>
     <section><h4>3. 推理参数</h4>
       <label>输入尺寸
-        <label class="mmeval-field">置信度
+        <select data-mmeval-imgsz>
+          ${[320, 480, 640, 800, 960, 1280].map(size => `<option value="${size}"
+            ${Number(state.imgsz) === size ? 'selected' : ''}>${size}</option>`).join('')}
+    </select>
+    <label class="mmeval-field">置信度
       <input type="number" data-mmeval-confidence min="0.01" max="0.99" step="0.01"
         value="${Number(state.confidence) || 0.25}"></label>
     <label class="mmeval-field">NMS IoU
       <input type="number" data-mmeval-iou min="0.1" max="0.95" step="0.05"
-        value="${Number(state.iou) || 0.45}"></label>
-    <select data-mmeval-imgsz>
-          ${[320, 480, 640, 800, 960, 1280].map(size => `<option value="${size}"
-            ${Number(state.imgsz) === size ? 'selected' : ''}>${size}</option>`).join('')}
+        value="${Number(state.iou) || 0.70}"></label>
         </select>
       </label>
       <label>评测类别（逗号分隔，用于模型类别语义对照）
@@ -185,7 +186,8 @@ function runSummaryHtml() {
     ${run.status === 'cancelling'
       ? '<button class="btn mini" data-mmeval-cancel disabled>取消中…</button>' : ''}
     ${run.status === 'failed' || run.status === 'cancelled'
-      ? '<button class="btn mini" data-mmeval-retry>重试该运行</button>' : ''}
+      ? '<button class="btn mini" data-mmeval-retry disabled '
+        + 'title="该版本暂不开放重试">重试（暂未开放）</button>' : ''}
     <button class="btn mini" data-mmeval-export>导出检测明细</button>
   </div>
   <div class="mmeval-run-categories">
@@ -202,9 +204,7 @@ function sampleHtml() {
   const run = (state.batch?.runs || []).find(item => item.run_id === state.runId);
   const sample = (state.batch?.samples || []).find(item => item.sample_id === row.sample_id) || {};
   const review = row.review || {};
-  const viewing = Number(state.confidence) || 0;
-  const boxes = (row.detections || []).filter(box =>
-    Number(box.confidence || 0) >= viewing).map(box => `
+  const boxes = visibleDetections(row).map(box => `
     <li><b>${esc(box.class_name || ('class ' + box.class_id))}</b>
       <span>${(Number(box.confidence) * 100).toFixed(1)}%</span>
       <code>${(box.xyxy || []).map(value => Math.round(value)).join(', ')}</code></li>`).join('');
@@ -220,7 +220,8 @@ function sampleHtml() {
         原图像素坐标</p>
     </div>
     <div class="mmeval-side">
-      <h4>检测结果（${(row.detections || []).length} 个框）</h4>
+      <h4>检测结果（${visibleDetections(row).length} 个框 ·
+      ${(row.detections || []).length} 个低置信度预测保留用于正式指标）</h4>
       ${row.status === 'failed'
         ? `<p class="mmeval-error">推理失败：${esc(row.error || '未知错误')}</p>`
         : (boxes ? `<ul class="mmeval-boxes">${boxes}</ul>`
@@ -253,7 +254,8 @@ function sampleHtml() {
       && !state.hasPrevious ? 'disabled' : ''}>上一张</button>
         <span>${(state.offset || 0) + state.sampleIndex + 1} / ${state.total || state.samples.length}</span>
         <button class="btn mini" data-mmeval-next
-          ${state.sampleIndex >= state.samples.length - 1 ? 'disabled' : ''}>下一张</button>
+          ${state.sampleIndex >= state.samples.length - 1
+            && !state.hasNext ? 'disabled' : ''}>下一张</button>
         <button class="btn mini" data-mmeval-fullscreen>全屏</button>
       </div>
     </div>
@@ -300,6 +302,24 @@ function gtStateText() {
     String(saved.state)] || String(saved.state);
 }
 
+/** The detections a user may see: same source, same threshold, everywhere. */
+function visibleDetections(row) {
+  const threshold = Number(state.viewThreshold ?? state.confidence) || 0;
+  return (row?.detections || []).filter(box =>
+    Number(box.confidence || 0) >= threshold);
+}
+
+/**
+ * The threshold in force for the current run: the frozen inference confidence of the
+ * run being viewed, not the value left in the create form.
+ */
+function viewingThreshold() {
+  const run = (state.batch?.runs || []).find(item => item.run_id === state.runId);
+  const frozen = Number(run?.params?.confidence);
+  if (state.viewThreshold != null) return Number(state.viewThreshold);
+  return Number.isFinite(frozen) ? frozen : Number(state.confidence) || 0.25;
+}
+
 function drawBoxes() {
   const canvas = root?.querySelector?.('[data-mmeval-canvas]');
   const image = root?.querySelector?.('[data-mmeval-image]');
@@ -332,7 +352,7 @@ function drawBoxes() {
     context.lineWidth = Math.max(1, Math.round(naturalWidth / 320));
     context.font = `${Math.max(9, Math.round(naturalWidth / 28))}px sans-serif`;
     const scale = 1;
-    for (const box of row.detections || []) {
+    for (const box of visibleDetections(row)) {
       drawOne(context, scale, box, '#3b82f6',
         `${box.class_name || box.class_id} ${(Number(box.confidence) * 100).toFixed(0)}%`);
     }
@@ -416,12 +436,19 @@ async function loadHistory() {
   state.batches = body.items || [];
 }
 
-async function openBatch(batchId) {
+async function openBatch(batchId, {reset = true} = {}) {
   const id = ++state.requestId;
   const body = await api(API(projectId(), `/${encodeURIComponent(batchId)}`));
   if (id !== state.requestId) return;
   state.batch = body.batch;
-  state.runId = (state.batch.runs || [])[0]?.run_id || '';
+  if (reset) {
+    state.runId = (state.batch.runs || [])[0]?.run_id || '';
+    state.samplePage = 1;
+    state.sampleIndex = 0;
+    state.viewThreshold = null;
+  } else if (!(state.batch.runs || []).some(row => row.run_id === state.runId)) {
+    state.runId = (state.batch.runs || [])[0]?.run_id || '';
+  }
   state.sampleIndex = 0;
   state.samples = [];
   state.tab = 'detail';
@@ -484,7 +511,7 @@ function schedulePoll() {
   state.timer = setTimeout(async () => {
     if (!state.open || !state.batch) return;
     try {
-      await openBatch(state.batch.batch_id);
+      await openBatch(state.batch.batch_id, {reset: false});
     } catch (error) {
       state.error = String(error?.message || error);
       render();

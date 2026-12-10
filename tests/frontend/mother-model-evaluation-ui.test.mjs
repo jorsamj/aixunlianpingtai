@@ -91,7 +91,7 @@ test('the viewer pages through every result of a run', () => {
 test('the viewer filters by the user threshold, not by the metric threshold', () => {
   // The worker stores predictions down to the AP confidence (0.001); showing them all
   // would flood the viewer with false positives.
-  assert.match(module, /Number\(box\.confidence \|\| 0\) >= viewing/);
+  assert.match(module, /function visibleDetections\(row\)/);
   assert.match(module, /data-mmeval-confidence/);
   assert.match(module, /data-mmeval-iou/);
   // The chosen parameters travel with the create request.

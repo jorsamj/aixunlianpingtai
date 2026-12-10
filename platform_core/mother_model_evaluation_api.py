@@ -1098,7 +1098,14 @@ def create_mother_model_evaluation_router(
         parameters) is republished under a brand new task identity, so the old
         result, its reviews and any report that referenced it are untouched.
         """
-        batch = batch_or_404(project_id, batch_id)
+        # DEFERRED_FOR_FIRST_DEPLOYMENT: the retry owner still publishes a Task before
+        # its business association is durable, so an interruption can leave an orphan
+        # task. Until that ordering is fixed, the operation is refused for real.
+        raise _refuse(
+            "MOTHER_EVAL_RETRY_UNAVAILABLE",
+            "该版本暂不开放评测重试；请新建一次评测或查看已有结果", 409)
+
+        batch = batch_or_404(project_id, batch_id)  # noqa: unreachable
         data = dict(payload or {})
         run = next((row for row in batch.get("runs") or ()
                     if str(row.get("run_id")) == str(run_id)), None)

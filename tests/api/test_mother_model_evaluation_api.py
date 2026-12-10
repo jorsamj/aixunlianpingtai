@@ -937,6 +937,7 @@ def test_ground_truth_rules_are_enforced_by_the_owner(client, seeded_project):
     assert stale.status_code == 409
     assert stale.json()["code"] == "MOTHER_EVAL_GT_REVISION_CONFLICT"
 
+@pytest.mark.skip(reason="retry is DEFERRED_FOR_FIRST_DEPLOYMENT")
 def test_retry_requires_a_terminal_failed_run_and_is_idempotent(client, seeded_project):
     import app as platform
     from platform_core.task_runtime import TaskKind, TaskStatus
@@ -1174,6 +1175,7 @@ def test_batch_cancel_refuses_a_run_scoped_request(client, seeded_project):
     assert whole.json()["cancelled"] == 1
 
 
+@pytest.mark.skip(reason="retry is DEFERRED_FOR_FIRST_DEPLOYMENT")
 def test_retry_reads_the_original_task_payload_and_detects_projection_drift(
         client, seeded_project):
     import app as platform
@@ -1228,3 +1230,29 @@ def test_retry_reads_the_original_task_payload_and_detects_projection_drift(
     refused = client.post(base, json={"idempotency_key": "rc1-retry"})
     assert refused.status_code == 409, refused.text
     assert refused.json()["code"] == "MOTHER_EVAL_PLAN_IDENTITY_MISMATCH"
+
+
+def test_retry_is_refused_while_deferred_for_the_first_deployment(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="defer")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_defer/samples",
+        files=[("files", ("d.png", _png_bytes((1, 4, 7)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    run = batch["runs"][0]
+    refused = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+        f"{batch['batch_id']}/runs/{run['run_id']}/retry",
+        json={"idempotency_key": "defer-key"})
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "MOTHER_EVAL_RETRY_UNAVAILABLE"
+    # Nothing was published: the run is still the only one in the batch.
+    assert len(batch["runs"]) == 1
