@@ -10,6 +10,42 @@ import pytest
 
 import deployment_worker as worker
 from platform_core.deployment import sophon_numeric
+from platform_core.deployment.sophon_checkpoint import CHECKPOINT, freeze_onnx_checkpoint, restore_onnx_checkpoint
+from platform_core.conversion import sha256_file
+
+
+@pytest.mark.parametrize("change", ["none", "model", "attempt", "contract", "receipt"])
+def test_resume_rechecks_original_checkpoint_and_copies_into_new_work(tmp_path, change):
+    origin, work = tmp_path / "old", tmp_path / "new"
+    origin.mkdir()
+    work.mkdir()
+    onnx = origin / "model.onnx"
+    onnx.write_bytes(b"frozen ONNX")
+    identity = {"project_id": "p1", "source_sha256": "source", "sdk_version": "1.30.2"}
+    receipt = origin / CHECKPOINT
+    evidence = freeze_onnx_checkpoint(origin, onnx, identity=identity, job_id="old", attempt=2, params={})
+    receipt.write_text(json.dumps(evidence), encoding="utf-8")
+    digest = sha256_file(receipt)
+    if change == "model":
+        onnx.write_bytes(b"changed ONNX")
+    if change == "receipt":
+        receipt.write_text(json.dumps({**evidence, "metadata": ["changed"]}), encoding="utf-8")
+    kwargs = {"job_id": "old", "attempt": 1 if change == "attempt" else 2, "digest": digest,
+              "identity": {"project_id": "p2"} if change == "contract" else identity}
+    if change == "none":
+        restored, _ = restore_onnx_checkpoint(receipt, work, **kwargs)
+        assert restored == work / onnx.name
+        assert restored.read_bytes() == onnx.read_bytes()
+    else:
+        with pytest.raises(ValueError):
+            restore_onnx_checkpoint(receipt, work, **kwargs)
+        assert not (work / onnx.name).exists()
+
+
+@pytest.mark.parametrize("samples", [[], [{"id": "dark"}] * 5, [{"id": "rgb-gradient"}]])
+def test_final_comparison_rejects_incomplete_synthetic_sample_receipt(samples):
+    with pytest.raises(ValueError):
+        sophon_numeric.require_synthetic_sample_set({"samples": samples})
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux SDK child scopes")

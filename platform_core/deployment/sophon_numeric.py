@@ -13,6 +13,7 @@ from platform_core.deployment.numeric_consistency import (
 
 POLICY = "sophon-top-detect-v1"
 FP16_POLICY = "sophon-fp16-detect-synthetic-v1"
+SYNTHETIC_SAMPLE_IDS = ("rgb-gradient", "seeded-noise", "dark", "bright", "channel-contrast")
 THRESHOLDS = (0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 0.7)
 # Below one quarter of the minimum normal FP16 value. The near-zero error
 # budget is four FP16 subnormal steps. These are TOP diagnostic bounds only.
@@ -89,6 +90,23 @@ def bind_final_outputs(required, actual):
     if not bound or len(bound) != len(required) or set(bound.values()) != names:
         raise ValueError("BMODEL 最终输出集合与源 ONNX 合同不一致")
     return bound
+
+
+def require_synthetic_sample_set(evidence):
+    samples = evidence.get("samples")
+    if (not isinstance(samples, list) or any(not isinstance(row, dict) for row in samples)
+            or tuple(row.get("id") for row in samples) != SYNTHETIC_SAMPLE_IDS):
+        raise ValueError("Sophon 合成样本缺失、重复或顺序与协议不一致")
+    names = set()
+    for row in samples:
+        record = row.get("input") or {}
+        expected_name = ("sophon_synthetic_input_v1.npz" if row["id"] == "rgb-gradient"
+                         else f"sophon_top_{row['id']}_input.npz")
+        if record.get("name") != expected_name or record.get("sha256") in names or not re.fullmatch(
+                r"[0-9a-f]{64}", str(record.get("sha256", ""))):
+            raise ValueError("Sophon 合成输入文件身份无效或重复")
+        names.add(record["sha256"])
+    return samples
 
 
 def read_official_comparison(path, expected_keys):

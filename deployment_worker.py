@@ -793,6 +793,7 @@ def verify_sophon_fp16_candidate(onnx, model, supplemental, *, run_sample):
     import numpy as np
     from platform_core.deployment import sophon_numeric as numeric
 
+    samples = numeric.require_synthetic_sample_set(supplemental)
     top_contract = supplemental["contract"]
     session, contract = numeric.detector_contract(
         onnx, labels=top_contract["labels"], preprocessing=top_contract["input"],
@@ -804,7 +805,7 @@ def verify_sophon_fp16_candidate(onnx, model, supplemental, *, run_sample):
     output_name = contract["output_name"]
     input_name = contract["input_name"]
     rows = []
-    for sample in supplemental["samples"]:
+    for sample in samples:
         input_path = model.parent / sample["input"]["name"]
         if file_record(input_path) != sample["input"]:
             raise ValueError("FP16 验证输入摘要与 TOP 证据不一致")
@@ -1305,6 +1306,8 @@ def build_conversion_source_manifest(*, source: Path, source_trace: Dict[str, An
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--job-dir', required=True)
+    ap.add_argument('--conversion-attempt', type=int)
+    ap.add_argument('--sophon-onnx-resume')
     args = ap.parse_args()
     job_dir = Path(args.job_dir).resolve()
     job_file = job_dir / 'job.json'
@@ -1369,9 +1372,37 @@ def main():
             engine = build_tensorrt(onnx, work, resource, params, log_file)
             outputs.extend([copy_artifact(onnx, artifacts), copy_artifact(engine, artifacts)])
         elif target == 'sophon':
-            update(job_file, progress=10, stage='准备 ONNX', message='正在生成 TPU-MLIR 输入模型')
-            onnx = prepare_onnx(source, work, resource, params, log_file)
+            from platform_core.deployment.sophon_checkpoint import (
+                CHECKPOINT, checkpoint_identity, freeze_onnx_checkpoint, restore_onnx_checkpoint,
+            )
+
+            resume = json.loads(args.sophon_onnx_resume) if args.sophon_onnx_resume else None
+            checkpoint_path = work / CHECKPOINT
+            checkpoint_path.unlink(missing_ok=True)
+            checkpoint_contract = checkpoint_identity(job, params, toolchain, computed_source_sha) if (
+                args.conversion_attempt and source_sha_recheck['status'] == 'matched') else None
+            if resume:
+                update(job_file, progress=10, stage='复核 ONNX 检查点', message='正在复核原转换尝试的 ONNX')
+                try:
+                    if checkpoint_contract is None:
+                        raise ValueError("缺少本次正式转换尝试身份")
+                    onnx, export_evidence = restore_onnx_checkpoint(
+                        Path(resume["path"]), work, digest=resume["sha256"], job_id=resume["job_id"],
+                        attempt=resume["attempt"], identity=checkpoint_contract,
+                    )
+                    params.update(export_evidence)
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    raise ConversionError("SOPHON_ONNX_CHECKPOINT_REJECTED", str(error),
+                                          solution="请使用同一算法版本、SDK 和转换参数，或新建完整转换。") from error
+            else:
+                update(job_file, progress=10, stage='准备 ONNX', message='正在生成 TPU-MLIR 输入模型')
+                onnx = prepare_onnx(source, work, resource, params, log_file)
             onnx_validation = validate_onnx_runtime(onnx, params, log_file)
+            if checkpoint_contract:
+                write_json_atomic(checkpoint_path, freeze_onnx_checkpoint(
+                    work, onnx, identity=checkpoint_contract, job_id=job["id"], attempt=args.conversion_attempt,
+                    params=params,
+                ))
             observed_names = read_json(work / 'pt_export_class_names.json', None)
             source_pt_label_check = verify_sophon_pt_class_identity(job.get('source_trace') or {}, observed_names,
                 is_pt=source.suffix.lower() in {'.pt', '.pth'})

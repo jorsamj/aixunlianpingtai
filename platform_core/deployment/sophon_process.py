@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import sys
+from pathlib import Path
 
 import psutil
 
@@ -49,7 +50,7 @@ def _drain_scope(process):
         time.sleep(0.05)
 
 
-def _execute_scope(receipt, timeout, command):
+def _execute_scope(receipt, timeout, worker_pid, command):
     # Linux adopts descendants whose immediate parent exits into this helper.
     # No other task is launched here, and the helper never changes PGID/SID.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -57,14 +58,23 @@ def _execute_scope(receipt, timeout, command):
         raise OSError(ctypes.get_errno(), "cannot establish Sophon child scope")
     process = subprocess.Popen(command)
     expired = False
+    stopped = False
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    stop_file = Path(receipt).with_suffix(".stop")
     try:
-        process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        expired = True
+        while process.poll() is None:
+            if stop_file.exists() or os.getppid() != worker_pid:
+                stopped = True
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                expired = True
+                break
+            time.sleep(0.05)
     finally:
         leaked = _drain_scope(process)
     with open(receipt, "w", encoding="utf-8") as stream:
-        json.dump({"returncode": process.returncode, "timeout": expired, "leaked": leaked}, stream)
+        json.dump({"returncode": process.returncode, "timeout": expired, "leaked": leaked,
+                   "stopped": stopped}, stream)
 
 
 def run_stage(command, *, cwd, env, timeout, on_line):
@@ -78,8 +88,11 @@ def run_stage(command, *, cwd, env, timeout, on_line):
     with tempfile.TemporaryDirectory(prefix="sophon-stage-") as temp:
         log_path = os.path.join(temp, "output.log")
         receipt = os.path.join(temp, "receipt.json")
+        stop_file = Path(receipt).with_suffix(".stop")
+        deadline = time.monotonic() + timeout + 8 if timeout is not None else None
         with open(log_path, "wb") as sink, open(log_path, "rb") as reader:
-            process = subprocess.Popen([sys.executable, os.path.abspath(__file__), receipt, str(timeout), *command],
+            process = subprocess.Popen([sys.executable, os.path.abspath(__file__), receipt, str(timeout),
+                                        str(os.getpid()), *command],
                                        cwd=cwd, env=child_env, stdout=sink, stderr=subprocess.STDOUT)
 
             def consume(final=False):
@@ -93,14 +106,26 @@ def run_stage(command, *, cwd, env, timeout, on_line):
                 if final and pending:
                     on_line(pending.decode("utf-8", "replace"))
 
-            while process.poll() is None:
-                consume()
-                time.sleep(0.1)
-            consume(final=True)
+            try:
+                while process.poll() is None:
+                    consume()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise StageCleanupUnverified("SDK 辅助进程超过外层执行期限")
+                    time.sleep(0.1)
+                consume(final=True)
+            except BaseException:
+                stop_file.touch()
+                try:
+                    process.wait(timeout=6)
+                except subprocess.TimeoutExpired as error:
+                    raise StageCleanupUnverified("SDK 辅助进程未在清理期限内退出") from error
+                raise
             if process.returncode != 0 or not os.path.isfile(receipt):
                 raise StageCleanupUnverified("SDK 阶段子进程清理未取得有效回执")
             with open(receipt, encoding="utf-8") as stream:
                 outcome = json.load(stream)
+            if outcome["stopped"]:
+                raise StageCleanupUnverified("SDK 阶段已中断")
             if outcome["timeout"]:
                 raise StageTimeout(command, timeout, output=bytes(output))
             if outcome["leaked"]:
@@ -109,5 +134,5 @@ def run_stage(command, *, cwd, env, timeout, on_line):
 
 
 if __name__ == "__main__":
-    _, receipt, timeout, *command = sys.argv
-    _execute_scope(receipt, None if timeout == "None" else float(timeout), command)
+    _, receipt, timeout, worker_pid, *command = sys.argv
+    _execute_scope(receipt, None if timeout == "None" else float(timeout), int(worker_pid), command)

@@ -2,6 +2,8 @@
 
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 
+- 本机 Sophon 的 ONNX 续转沿用转换创建 API。原失败任务需有新版本 Worker 写出的 ONNX 检查点，带新 request_id 和 params.sophon_resume_onnx_from 创建新任务。Worker 复核原 attempt、项目源版本、源摘要、参数、SDK 及检查点文件摘要，并重新执行 ONNX Checker/Runtime 验证。MLIR、BMODEL 续验和候选正式晋升仍未接线。
+
 - TPU-MLIR 1.30.2 的 TOP 补充路径保留官方失败和 0.99,0.99 容差。仅接受完整官方重放确认的唯一最终类别概率失败张量，绑定源 ONNX、TOP MLIR 及权重、输入和 SDK 工具。五组确定性输入通过时仅可编译候选。
 - 已确认 SDK 能力时，BM1688 常规输出检查采用 model_deploy 编译及 TPU IR 验证、独立 model_runner、独立 SDK 数值比较。保留厂商该阶段原默认容差。全中间层选项继续走原路径。
 - Linux 阶段日志实时追加，阶段超时先确认执行范围退出，再保留候选摘要。补充路径候选始终保留在任务工作目录。独立源 ONNX 对 BMODEL、真实素材、恢复入口及板端仍待验证。未部署。

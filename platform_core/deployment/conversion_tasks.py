@@ -213,6 +213,12 @@ def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus
         raise FileNotFoundError("转换任务或转换执行器不存在")
     stdout_path = job_dir / "worker.stdout.log"
     command = [str(request.get("python_path") or sys.executable), str(worker), "--job-dir", str(job_dir)]
+    if request.get("target") == "sophon":
+        attempt = getattr(context.task, "attempt", 0)
+        if attempt:
+            command.extend(["--conversion-attempt", str(attempt)])
+        if request.get("sophon_onnx_resume"):
+            command.extend(["--sophon-onnx-resume", json.dumps(request["sophon_onnx_resume"], separators=(",", ":"))])
     started = time.perf_counter()
     controller = ProcessController()
     with stdout_path.open("ab") as stdout:

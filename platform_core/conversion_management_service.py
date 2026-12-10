@@ -1404,6 +1404,28 @@ class ConversionManagementService:
             # Ultralytics/Paddle 内置资源只做直接导出；芯片转换必须选择对应芯片资源。
             raise HTTPException(status_code=400, detail=f"该资源不支持 {payload.target}。当前支持：{', '.join(resource.get('targets') or []) or '无'}")
         params=dict(payload.params or {})
+        resume_job_id = params.pop("sophon_resume_onnx_from", None)
+        sophon_onnx_resume = None
+        if resume_job_id is not None:
+            from platform_core.deployment.sophon_checkpoint import CHECKPOINT
+
+            if (payload.target != "sophon" or resource_mode != "local" or not payload.request_id
+                    or not isinstance(resume_job_id, str) or not re.fullmatch(r"[0-9a-f]{24}", resume_job_id)):
+                raise HTTPException(422, detail="ONNX 续转需要本机 Sophon 资源、原任务 ID 和请求 ID")
+            prior = self.dependencies.shared_task_repository().get(resume_job_id)
+            if (prior is None or prior.project_id != project_id or prior.kind is not TaskKind.MODEL_CONVERSION
+                    or prior.status is not TaskStatus.FAILED or prior.attempt < 1):
+                raise HTTPException(409, detail="没有同项目的已失败转换尝试可供续转")
+            prior_dir = self._deploy_job_dir(project_id, resume_job_id)
+            prior_job = self._read_deploy_job(project_id, resume_job_id)
+            checkpoint = prior_dir / "work" / CHECKPOINT
+            if (prior_job.get("source_id") != payload.source_id or prior_job.get("target") != "sophon"
+                    or prior_job.get("resource_id") != payload.resource_id or not checkpoint.is_file()
+                    or checkpoint.is_symlink() or checkpoint.resolve() != prior_dir.resolve() / "work" / CHECKPOINT
+                    or checkpoint.stat().st_size > 262_144):
+                raise HTTPException(409, detail="原任务没有与本次转换绑定的 ONNX 检查点")
+            sophon_onnx_resume = {"path": str(checkpoint), "sha256": sha256_file(checkpoint),
+                                  "job_id": resume_job_id, "attempt": prior.attempt}
         params.pop("onnx_source_reused", None)
         if payload.target in {"sophon","rockchip","ascend"}:
             # Discard inherited deployment precision: training dtype is not a compiler default.
@@ -1771,6 +1793,8 @@ class ConversionManagementService:
             }
             if resource_mode == "remote":
                 request_payload["remote_connection"] = {"base_url": resource.get("base_url"), "secret_ref": resource.get("secret_ref")}
+            if sophon_onnx_resume:
+                request_payload["sophon_onnx_resume"] = sophon_onnx_resume
             if portable_conversion is not None:
                 request_payload["remote_execution"] = portable_conversion
             calibration_items = list(
