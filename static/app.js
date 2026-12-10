@@ -2287,7 +2287,8 @@ window.installUsability417=function(){
           const key=`sophon-resume:${project}:${id}:${stage}`;
           let requestId;
           try{
-            requestId=sessionStorage.getItem(key)||newConversionRequestId428();
+            requestId=sessionStorage.getItem(key)||`sophon_${window.crypto?.randomUUID?.().replace(/-/g,'')
+              || `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`}`;
             sessionStorage.setItem(key,requestId);
             const params={...job.requested_params};
             delete params.sophon_resume_bmodel_from;
