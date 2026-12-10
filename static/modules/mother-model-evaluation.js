@@ -125,19 +125,18 @@ function newHtml() {
     </section>
     <section><h4>2. 母模型</h4>${models}</section>
     <section><h4>3. 推理参数</h4>
-      <label>输入尺寸
+      <label class="mmeval-field"><span>输入尺寸</span>
         <select data-mmeval-imgsz>
           ${[320, 480, 640, 800, 960, 1280].map(size => `<option value="${size}"
             ${Number(state.imgsz) === size ? 'selected' : ''}>${size}</option>`).join('')}
-    </select>
-    <label class="mmeval-field">置信度
-      <input type="number" data-mmeval-confidence min="0.01" max="0.99" step="0.01"
-        value="${Number(state.confidence) || 0.25}"></label>
-    <label class="mmeval-field">NMS IoU
-      <input type="number" data-mmeval-iou min="0.1" max="0.95" step="0.05"
-        value="${Number(state.iou) || 0.70}"></label>
         </select>
       </label>
+      <label class="mmeval-field"><span>置信度</span>
+        <input type="number" data-mmeval-confidence min="0.01" max="0.99" step="0.01"
+          value="${Number(state.confidence) || 0.25}"></label>
+      <label class="mmeval-field"><span>NMS IoU</span>
+        <input type="number" data-mmeval-iou min="0.1" max="0.95" step="0.05"
+          value="${Number(state.iou) || 0.70}"></label>
       <label>评测类别（逗号分隔，用于模型类别语义对照）
         <input data-mmeval-categories value="${esc(state.categories)}" placeholder="person, fire">
       </label>
@@ -220,8 +219,8 @@ function sampleHtml() {
         原图像素坐标</p>
     </div>
     <div class="mmeval-side">
-      <h4>检测结果（${visibleDetections(row).length} 个框 ·
-      ${(row.detections || []).length} 个低置信度预测保留用于正式指标）</h4>
+      <h4>检测结果（显示 ${visibleDetections(row).length} 个框 ·
+      共 ${(row.detections || []).length} 个预测，低于查看阈值的仍保留用于正式指标）</h4>
       ${row.status === 'failed'
         ? `<p class="mmeval-error">推理失败：${esc(row.error || '未知错误')}</p>`
         : (boxes ? `<ul class="mmeval-boxes">${boxes}</ul>`
@@ -304,7 +303,7 @@ function gtStateText() {
 
 /** The detections a user may see: same source, same threshold, everywhere. */
 function visibleDetections(row) {
-  const threshold = Number(state.viewThreshold ?? state.confidence) || 0;
+  const threshold = viewingThreshold();
   return (row?.detections || []).filter(box =>
     Number(box.confidence || 0) >= threshold);
 }
@@ -446,14 +445,23 @@ async function openBatch(batchId, {reset = true} = {}) {
     state.samplePage = 1;
     state.sampleIndex = 0;
     state.viewThreshold = null;
+    state.samples = [];
+    state.total = 0;
+    state.offset = 0;
+    state.hasNext = false;
+    state.hasPrevious = false;
+    state.tab = 'detail';
   } else if (!(state.batch.runs || []).some(row => row.run_id === state.runId)) {
+    // Only fall back when the selected run actually disappeared.
     state.runId = (state.batch.runs || [])[0]?.run_id || '';
+    state.samplePage = 1;
+    state.sampleIndex = 0;
+    state.samples = [];
   }
-  state.sampleIndex = 0;
-  state.samples = [];
-  state.tab = 'detail';
   render();
-  await loadSamples();
+  if (reset || !state.samples.length) {
+    await loadSamples();
+  }
   schedulePoll();
 }
 
@@ -702,28 +710,49 @@ async function createEvaluation() {
   if (!state.selected.size) { state.error = '请至少选择一个母模型'; render(); return; }
   state.busy = true;
   render();
+  // One explicit create operation owns one identity: a lost response is replayed with
+  // the same operation key, the same dataset and the same accepted upload receipts, so
+  // no image is uploaded twice and no second batch is created.
+  const operation = state.operation || (state.operation = {
+    key: (globalThis.crypto?.randomUUID?.() || `op_${Date.now()}_${sequence}`),
+    datasetId: `ds_${(globalThis.crypto?.randomUUID?.() || String(Date.now()))
+      .replace(/-/g, '').slice(0, 16)}`,
+    name: `母模型评测 ${new Date().toLocaleString()}`,
+    uploads: [],
+  });
   try {
-    const datasetId = 'ds_' + Date.now().toString(36);
-    const form = new FormData();
-    for (const file of files) form.append('files', file, file.name);
-    const uploaded = await api(API(projectId(),
-      `/datasets/${encodeURIComponent(datasetId)}/samples`), {method: 'POST', body: form});
-    const samples = uploaded.accepted || [];
+    if (!operation.uploads.length) {
+      const form = new FormData();
+      for (const file of files) form.append('files', file, file.name);
+      const uploaded = await api(API(projectId(),
+        `/datasets/${encodeURIComponent(operation.datasetId)}/samples`),
+        {method: 'POST', body: form});
+      operation.uploads = uploaded.accepted || [];
+      operation.rejected = uploaded.rejected || [];
+    }
+    const samples = operation.uploads;
     if (!samples.length) throw new Error('没有任何图片通过校验');
+    if (operation.rejected?.length) {
+      state.error = `${operation.rejected.length} 张图片未通过校验，已跳过`;
+    }
     const runs = [...state.selected].map(assetId => ({
       asset_id: assetId, imgsz: Number(state.imgsz),
       confidence: Number(state.confidence), iou: Number(state.iou)}));
     const created = await api(API(projectId(), ''), {
       method: 'POST',
-      body: JSON.stringify({name: `母模型评测 ${new Date().toLocaleString()}`,
-        dataset_id: datasetId, samples, categories: labels(), runs}),
+      body: JSON.stringify({name: operation.name,
+        idempotency_key: operation.key, dataset_id: operation.datasetId,
+        samples, categories: labels(), runs}),
     });
     state.files = [];
+    state.operation = null;
     state.busy = false;
     await loadHistory();
     await openBatch(created.batch.batch_id);
   } catch (error) {
     state.busy = false;
+    // The upload receipts and the operation key stay, so a retry after a timeout
+    // replays instead of uploading again.
     state.error = String(error?.message || error);
     render();
   }
@@ -848,11 +877,23 @@ async function onClick(event) {
   }
   const run = target.closest('[data-mmeval-run]');
   if (run) {
+    const current = state.samples[state.sampleIndex];
     state.runId = run.dataset.mmevalRun;
     state.sampleIndex = 0;
     state.samples = [];
+    state.samplePage = 1;
+    state.viewThreshold = null;
     render();
     await loadSamples();
+    if (current) {
+      // Stay on the same image when comparing models.
+      const index = state.samples.findIndex(row => row.sample_id === current.sample_id);
+      if (index >= 0) {
+        state.sampleIndex = index;
+        loadGtForSample();
+        render();
+      }
+    }
     return;
   }
   if (target.closest('[data-mmeval-create]')) { await createEvaluation(); return; }
