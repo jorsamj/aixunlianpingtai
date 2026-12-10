@@ -2801,7 +2801,16 @@ class ConversionManagementService:
 
     def v39_get_deploy_job(self, project_id: str, job_id: str):
         job = self._read_deploy_job(project_id,job_id)
-        return {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
+        result = {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
+        if job.get("target") == "sophon" and job.get("status") == "failed":
+            task = self.dependencies.shared_task_repository().get(job_id)
+            if (task and task.project_id == project_id and task.kind is TaskKind.MODEL_CONVERSION
+                    and task.status is TaskStatus.FAILED and task.result_ref):
+                receipt = self.dependencies.shared_task_artifacts().read_json(job_id, task.result_ref, default={})
+                if receipt.get("job_id") == job_id:
+                    result["sophon_resume"] = [stage for stage in ("bmodel", "onnx")
+                        if (receipt.get(f"sophon_{stage}_checkpoint") or {}).get("attempt") == task.attempt]
+        return result
 
     def _numeric_conversion_dir(self, project_id: str, verification_id: str) -> Path:
         if not re.fullmatch(r"nv_[a-f0-9]{24}", str(verification_id or "")):

@@ -2263,13 +2263,52 @@ window.installUsability417=function(){
   };
   window.openDeployLog=async id=>{
     const owner=window.ModalContentRuntime?.beginAsyncOpen?.();
-    const job=window.versionConversionJob428?.(id)||(state.deployJobs||[]).find(x=>x.id===id)||{};
+    let job=window.versionConversionJob428?.(id)||(state.deployJobs||[]).find(x=>x.id===id)||{};
+    const project=pid();
     let txt='';
     try{txt=await api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`)}catch(error){if(!owner||owner.isCurrent())toast(error.message||error);return}
+    if(job.target==='sophon'){
+      job=await safe(api(`/api/v39/projects/${project}/deploy/jobs/${encodeURIComponent(id)}`))||job;
+    }
     if(owner&&!owner.isCurrent())return;
+    if(pid()!==project)return;
     const raw=String(txt??'');state.deployLogRaw={id:String(id),text:raw};
     modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><div class="row"><button class="btn mini" onclick="copyDeployLogRaw('${id}')">复制完整日志</button><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div></div><pre id="deployLogText" class="log deploy-log">${esc(cleanDeployLogText(raw))}</pre>`,true);
     const pre=document.getElementById('deployLogText');if(pre)pre.scrollTop=pre.scrollHeight;
+    if(pre&&Array.isArray(job.sophon_resume)){
+      for(const stage of job.sophon_resume){
+        if(!['bmodel','onnx'].includes(stage))continue;
+        const button=document.createElement('button');
+        button.className='btn mini';
+        button.textContent=stage==='bmodel'?'续验 BModel':'从 ONNX 续转';
+        button.onclick=async()=>{
+          if(pid()!==project||button.disabled)return;
+          button.disabled=true;
+          const key=`sophon-resume:${project}:${id}:${stage}`;
+          let requestId;
+          try{
+            requestId=sessionStorage.getItem(key)||newConversionRequestId428();
+            sessionStorage.setItem(key,requestId);
+            const params={...job.requested_params};
+            delete params.sophon_resume_bmodel_from;
+            delete params.sophon_resume_onnx_from;
+            params[`sophon_resume_${stage}_from`]=id;
+            const payload={source_id:job.source_id,target:'sophon',resource_id:job.resource_id,request_id:requestId,params};
+            await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v39/projects/${project}/deploy/jobs`,
+              {method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),
+              {label:'Sophon 续转',mutation:true});
+            sessionStorage.removeItem(key);
+            if(pid()===project){
+              toast('续转任务已创建');
+              await window.refreshDeployJobsV39?.();
+            }
+          }catch(error){
+            if(pid()===project)toast(error.message||error);
+          }finally{button.disabled=false}
+        };
+        pre.parentElement.querySelector('.deploy-log-head .row')?.append(button);
+      }
+    }
   };
   window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const raw=String(txt);state.deployLogRaw={id:String(id),text:raw};const p=document.getElementById('deployLogText');if(p){p.textContent=cleanDeployLogText(raw);p.scrollTop=p.scrollHeight}};
 
