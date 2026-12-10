@@ -55,7 +55,7 @@ def find_sophon_tools(resource: Mapping[str, Any]) -> dict[str, str]:
     tools = {}
     for role, name in (("model_transform", "model_transform.py"), ("model_deploy", "model_deploy.py"),
                        ("run_calibration", "run_calibration.py"), ("model_tool", "model_tool"),
-                       ("npz_tool", "npz_tool.py")):
+                       ("npz_tool", "npz_tool.py"), ("model_runner", "model_runner.py")):
         tools[role] = _find([resource.get(role + "_path"), root/name, root/"python"/"tools"/name,
                              root/"bin"/name, root/"tools"/name, name])
     return tools

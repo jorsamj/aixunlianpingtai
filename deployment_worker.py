@@ -145,6 +145,13 @@ class ConversionCommandTimeout(RuntimeError):
     """A conversion subprocess exceeded its execution deadline."""
 
 
+class ConversionCommandFailed(RuntimeError):
+    def __init__(self, message, returncode, output):
+        super().__init__(message)
+        self.returncode = returncode
+        self.output = output
+
+
 def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None, stage: str = '子进程命令'):
     pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
     command_values = [str(x) for x in cmd]
@@ -187,9 +194,9 @@ def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, s
             append_log(log_file, line)
     if cp.returncode != 0:
         raw = cp.stdout or ''
-        raise RuntimeError(
+        raise ConversionCommandFailed(
             f'命令执行失败，退出码 {cp.returncode}，阶段：{stage}\n{pretty}\n'
-            f'{conversion_failure_excerpt(raw)}\n完整日志：{log_file}'
+            f'{conversion_failure_excerpt(raw)}\n完整日志：{log_file}', cp.returncode, raw,
         )
     return cp.stdout or ''
 
@@ -296,6 +303,8 @@ def export_pt_to_onnx(source: Path, out_dir: Path, resource: Dict[str, Any], par
     half = params.get('kind') == 'onnx' and params.get('precision') == 'fp16'
     # A resumed attempt must not inherit class names from an older exporter.
     (out_dir / 'pt_export_class_names.json').unlink(missing_ok=True)
+    detect_export_record = out_dir / 'pt_detect_export.json'
+    detect_export_record.unlink(missing_ok=True)
     candidates_before = {
         candidate.resolve(): (candidate.stat().st_mtime_ns, candidate.stat().st_size)
         for candidate in source.parent.glob(source.stem + '*.onnx') if candidate.is_file()
@@ -312,9 +321,14 @@ def export_pt_to_onnx(source: Path, out_dir: Path, resource: Dict[str, Any], par
         "        versions[name] = {'error': type(error).__name__ + ': ' + str(error)[:200]}",
         "p = Path(sys.argv[1]).resolve(strict=True)",
         "m = YOLO(str(p))",
+        "head = m.model.model[-1] if hasattr(m.model, 'model') else None",
+        "is_detect = (m.task == 'detect' and type(head).__module__ == 'ultralytics.nn.modules.head'"
+        " and type(head).__name__ == 'Detect' and not getattr(head, 'end2end', False)"
+        " and not getattr(head, 'xyxy', False))",
+        "print('__CONVERSION_RAW_DETECT__=yes' if is_detect else '__CONVERSION_RAW_DETECT__=no')",
         "print('__CONVERSION_PT_NAMES__=' + json.dumps(m.names, ensure_ascii=False))",
         "print('__CONVERSION_TOOLCHAIN__=' + json.dumps(versions, ensure_ascii=False, sort_keys=True))",
-        f"print('__CONVERSION_ONNX_PATH__=' + str(Path(m.export(format='onnx', imgsz={imgsz}, batch={batch}, opset={opset}, dynamic={dynamic}, simplify={simplify}, half={half})).resolve()))",
+        f"print('__CONVERSION_ONNX_PATH__=' + str(Path(m.export(format='onnx', imgsz={imgsz}, batch={batch}, opset={opset}, dynamic={dynamic}, simplify={simplify}, half={half}, nms=False)).resolve()))",
     ])
     stdout = run_cmd([py, '-c', script, str(source.resolve())], source.parent, log_file)
     toolchain_lines = [line.split('__CONVERSION_TOOLCHAIN__=', 1)[1].strip()
@@ -361,6 +375,8 @@ def export_pt_to_onnx(source: Path, out_dir: Path, resource: Dict[str, Any], par
         exported = changed[0]
     dst = out_dir / f'{safe_name(source.stem)}.onnx'
     shutil.copy2(exported, dst)
+    if '__CONVERSION_RAW_DETECT__=yes' in (stdout or '').splitlines():
+        write_json_atomic(detect_export_record, file_record(dst))
     append_log(log_file, f'ONNX 已生成：{dst}；SHA256={sha256_file(dst)}')
     return dst
 
@@ -666,7 +682,83 @@ def inspect_sophon_model(model, *, python, tool, chip, cwd, log_file, env, timeo
     return artifact, info[-8000:]
 
 
-def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None) -> Path:
+def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baseline, top_output, labels,
+                              preprocessing, shape, environment, sdk_env, timeout, log_file):
+    from platform_core.deployment import sophon_numeric as numeric
+    import numpy as np
+
+    tools, py = environment["tools"], environment["python_path"]
+    if (error.returncode != 1 or not labels or environment.get("version") not in {"1.30.2", "v1.30.2"}
+            or not tools.get("model_runner") or not tools.get("npz_tool")):
+        raise ValueError("缺少已验证 Detect 导出或已审计的 SDK 比较能力")
+    failed_tensor, original_count = numeric.original_failed_tensor(error.output)
+    cwd = mlir.parent
+    reference = cwd / f"{name}_ref_outputs.npz"
+    sdk_input = cwd / f"{name}_in_f32.npz"
+    report = cwd / "sophon_top_official_replay.csv"
+    report.unlink(missing_ok=True)
+    bound_files = {"onnx": onnx, "original_input": baseline, "sdk_input": sdk_input,
+                   "sdk_onnx_reference": reference, "top_output": top_output,
+                   **{role: Path(tools[role]) for role in ("model_runner", "npz_tool", "model_transform", "model_deploy")}}
+    records = {key: file_record(path) for key, path in bound_files.items()}
+    mlir_identity = numeric.mlir_records(mlir)
+    if records["onnx"] != onnx_identity:
+        raise ValueError("源 ONNX 在官方验证期间发生变化")
+
+    def sdk_command(role, *arguments, stage):
+        return run_cmd(tool_argv(py, role, tools[role], *arguments), cwd, log_file,
+                       env=sdk_env, timeout=min(timeout, 300), stage=stage)
+
+    help_text = sdk_command("model_runner", "--help", stage="Sophon TOP runner 预检")
+    if not all(re.search(rf"(?<![\w-]){option}(?![\w-])", help_text) for option in ("--input", "--model", "--output")):
+        raise ValueError("SDK 未声明 TOP runner 所需参数")
+    session, contract = numeric.detector_contract(onnx, labels=labels, preprocessing=preprocessing, shape=shape)
+    with np.load(reference, allow_pickle=False) as ref, np.load(top_output, allow_pickle=False) as top:
+        common = set(ref.files) & set(top.files)
+    # Replay all shared tensors with the unchanged SDK tolerance. The original
+    # compare may sample its inputs, so the replay may compare more tensors.
+    try:
+        sdk_command("npz_tool", "compare", str(top_output), str(reference), "--tolerance", "0.99,0.99",
+                    "--forall", "--save", str(report), stage="Sophon 官方数值全张量重放")
+    except ConversionCommandFailed as replay_error:
+        if replay_error.returncode not in {1, 255} or numeric.original_failed_tensor(
+                replay_error.output, require_tolerance=False) != (
+                failed_tensor, len(common)):
+            raise ValueError("官方重放未确认相同的唯一失败张量") from replay_error
+    else:
+        raise ValueError("官方重放未复现原始失败")
+    if (len(common) < original_count or numeric.read_official_comparison(report, common) != {failed_tensor}):
+        raise ValueError("官方重放存在未知失败或遗漏张量")
+
+    def run_top(sample_id, values):
+        input_file = cwd / f"sophon_top_{sample_id}_input.npz"
+        output_file = cwd / f"sophon_top_{sample_id}_output.npz"
+        input_file.unlink(missing_ok=True)
+        output_file.unlink(missing_ok=True)
+        np.savez(input_file, **values)
+        input_identity = file_record(input_file)
+        sdk_command("model_runner", "--input", str(input_file), "--model", str(mlir),
+                    "--output", str(output_file), stage=f"Sophon TOP 验证 {sample_id}")
+        if file_record(input_file) != input_identity:
+            raise ValueError("TOP 样本输入在推理期间发生变化")
+        return input_file, output_file
+
+    samples = numeric.verify_top_samples(session, contract, baseline_input=baseline, sdk_input=sdk_input,
+                                        reference=reference, top_output=top_output, failed_tensor=failed_tensor,
+                                        run_top=run_top)
+    if (mlir_identity != numeric.mlir_records(mlir)
+            or any(records[key] != file_record(path) for key, path in bound_files.items())):
+        raise ValueError("TOP 验证期间源文件或工具身份发生变化")
+    return {"policy": numeric.POLICY, "scope": "TOP_MLIR_SYNTHETIC_CANDIDATE_ONLY",
+            "official_transform_status": "FAILED", "official_exit_code": error.returncode,
+            "official_tolerance": "0.99,0.99", "original_compared": original_count,
+            "failed_count": 1, "failed_tensors": [failed_tensor],
+            "sdk_version": environment["version"], "inputs_protocol": "sophon_top_synthetic_v1",
+            "contract": contract, "identity": {**records, **mlir_identity, "report": file_record(report)},
+            "samples": samples}
+
+
+def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=()) -> Path:
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
@@ -683,6 +775,9 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     (out_dir / "sophon_validation.json").unlink(missing_ok=True)
     candidate_evidence = out_dir / "sophon_candidate.json"
     candidate_evidence.unlink(missing_ok=True)
+    supplemental_path = out_dir / "sophon_top_supplemental.json"
+    supplemental_path.unlink(missing_ok=True)
+    supplemental = None
     timeout = int(params.get("timeout") or 3600)
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
@@ -705,15 +800,34 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         reference_output = out_dir / "sophon_mlir_reference_v1.npz"
         reference_output.unlink(missing_ok=True)
         transform_args.extend(["--test_input", str(reference_input), "--test_result", str(reference_output)])
+        if verified_detect_labels:
+            for suffix in ("_in_f32.npz", "_ref_outputs.npz"):
+                (out_dir / f"{name}{suffix}").unlink(missing_ok=True)
+    onnx_identity = file_record(onnx) if verified_detect_labels else None
     try:
         run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_transform")
         file_record(mlir)
     except (subprocess.TimeoutExpired, ConversionCommandTimeout) as error:
-        raise ConversionError("SOPHON_TRANSFORM_TIMEOUT", "算能 MLIR 转换或验证超时") from error
+        raise ConversionError("SOPHON_TRANSFORM_TIMEOUT", "算能 MLIR 转换或验证超时",
+                              solution="请检查转换日志、模型复杂度和 SDK 资源。") from error
     except (RuntimeError, OSError, ValueError) as error:
-        if reference_available and "npz compare failed" in str(error).lower():
-            raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED", "算能 ONNX 与 MLIR 官方数值对照未通过") from error
-        raise ConversionError("SOPHON_TRANSFORM_FAILED", "算能 MLIR 转换失败或产物缺失") from error
+        detail = error.output if isinstance(error, ConversionCommandFailed) else str(error)
+        if not reference_available or "npz compare failed" not in detail.lower():
+            raise ConversionError("SOPHON_TRANSFORM_FAILED", "算能 MLIR 转换失败或产物缺失",
+                                  solution="请检查转换日志和 SDK 算子支持。") from error
+        try:
+            if not isinstance(error, ConversionCommandFailed) or not verified_detect_labels:
+                raise ValueError("缺少已验证的源检测合同或官方进程回执")
+            supplemental = verify_sophon_top_failure(
+                error, onnx=onnx, onnx_identity=onnx_identity, mlir=mlir, name=name, baseline=reference_input,
+                top_output=reference_output, labels=list(verified_detect_labels), preprocessing=params["preprocessing"],
+                shape=[1, 3, height, width], environment=environment, sdk_env=sdk_env, timeout=timeout, log_file=log_file,
+            )
+            write_json_atomic(supplemental_path, supplemental)
+        except Exception as verification_error:
+            append_log(log_file, f"TOP MLIR 补充验证未通过：{verification_error}")
+            raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED", "算能 ONNX 与 MLIR 官方数值对照未通过",
+                                  solution="请检查完整比较日志和 TOP MLIR 补充验证记录。") from error
     if reference_available:
         file_record(reference_output)
     chip_option = environment.get("chip_option") or "--chip"
@@ -743,11 +857,21 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                     "hardware_verified": False, "chip": params["chip"], "precision": params["precision"],
                     "artifact": artifact, "inspection": info, "onnx": file_record(onnx),
                     "mlir": file_record(mlir),
+                    "supplemental": file_record(supplemental_path) if supplemental else None,
                 })
             except Exception as inspection_error:
                 append_log(log_file, f"候选 BMODEL 证据记录失败：{inspection_error}")
         raise failure from error
     artifact, info = inspect_sophon_model(model, **inspection_args)
+    if supplemental:
+        write_json_atomic(candidate_evidence, {
+            "status": "CANDIDATE", "compiler_numeric_status": "NOT_VERIFIED_AGAINST_SOURCE_ONNX",
+            "official_deploy_status": "PASSED", "hardware_verified": False,
+            "chip": params["chip"], "precision": params["precision"],
+            "artifact": artifact, "inspection": info, "supplemental": file_record(supplemental_path),
+        })
+        raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
+                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
     write_json(out_dir / "sophon_validation.json", {
         "structure": "passed", "chip": params["chip"], "hardware_verified": False,
         "toolchain": environment, "inspection": info, "artifact": artifact,
@@ -1069,8 +1193,22 @@ def main():
             observed_names = read_json(work / 'pt_export_class_names.json', None)
             source_pt_label_check = verify_sophon_pt_class_identity(job.get('source_trace') or {}, observed_names,
                 is_pt=source.suffix.lower() in {'.pt', '.pth'})
+            labels = source_trace.get('label_codes') or []
+            binding = source_trace.get('label_binding') or {}
+            labels_digest = hashlib.sha256(json.dumps(labels, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            declared_layout = str((source_trace.get('output_contract') or {}).get('layout') or '').strip().lower()
+            detect_labels = labels if (
+                source_pt_label_check == 'matched'
+                and source_sha_recheck['status'] == 'matched'
+                and binding.get('source_sha256') == computed_source_sha
+                and binding.get('class_ids') == list(range(len(labels)))
+                and binding.get('mapping_sha256') == labels_digest
+                and declared_layout in {'', 'yolo', 'yolo_v8', 'yolo11', 'ultralytics_yolo'}
+                and read_json(work / 'pt_detect_export.json', None) == file_record(onnx)
+            ) else ()
             update(job_file, progress=45 if str(params.get('precision')).lower()!='int8' else 30, stage='TPU-MLIR 编译', message='正在生成 BMODEL')
-            bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file, verified_toolchain=toolchain)
+            bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file,
+                                  verified_toolchain=toolchain, verified_detect_labels=detect_labels)
             outputs.extend([copy_artifact(onnx, artifacts), copy_artifact(bmodel, artifacts)])
         elif target == 'ascend':
             update(job_file, progress=12, stage='准备 ONNX', message='正在生成 ATC 输入模型')

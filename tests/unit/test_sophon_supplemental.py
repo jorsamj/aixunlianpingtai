@@ -1,0 +1,135 @@
+import numpy as np
+import pytest
+import json
+from pathlib import Path
+
+import deployment_worker as worker
+from platform_core.deployment import sophon_numeric
+
+
+def test_near_zero_scores_and_separate_coordinate_metrics():
+    expected = np.array([[[100, 200], [120, 180], [10, 20], [11, 19], [0, 4.8e-6]]], dtype=np.float32)
+    actual = expected.copy()
+    actual[:, :4, :] += 8e-4
+    actual[:, 4:, :] += 1.3e-7
+    result = sophon_numeric.compare_detector_outputs(expected, actual, class_count=1, input_extent=640)
+    assert result["coordinates"]["max_abs_error"] > result["scores"]["max_abs_error"]
+    assert result["scores"]["near_zero"]
+    assert all(row["added_candidates"] == row["lost_candidates"] == 0 for row in result["thresholds"])
+
+
+@pytest.mark.parametrize("variant", ["nan", "inf", "dtype", "shape", "score_range", "class_swap", "threshold"])
+def test_detector_comparison_rejects_unsafe_outputs(variant):
+    expected = np.array([[[100, 200], [120, 180], [10, 20], [11, 19],
+                          [0.8, 0.24999], [0.1, 0.1]]], dtype=np.float32)
+    actual = expected.copy()
+    if variant == "nan":
+        actual[0, 4, 0] = np.nan
+    elif variant == "inf":
+        actual[0, 0, 0] = np.inf
+    elif variant == "dtype":
+        actual = actual.astype(np.float16)
+    elif variant == "shape":
+        actual = actual.transpose(0, 2, 1)
+    elif variant == "score_range":
+        actual[0, 4, 0] = 1.1
+    elif variant == "class_swap":
+        actual[:, 4:, :] = actual[:, 4:, :][:, ::-1, :]
+    else:
+        actual[0, 4, 1] = 0.25001
+    with pytest.raises(ValueError):
+        sophon_numeric.compare_detector_outputs(expected, actual, class_count=2, input_extent=640)
+
+
+def test_official_replay_rejects_omitted_tensor(tmp_path):
+    report = tmp_path / "compare.csv"
+    report.write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+                      "score, -, -, False, 0.99, 0.89, 19\n", encoding="utf-8")
+    assert sophon_numeric.read_official_comparison(report, {"score"}) == {"score"}
+    with pytest.raises(ValueError):
+        sophon_numeric.read_official_comparison(report, {"score", "other"})
+
+
+@pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx", "unsupported_layout"])
+def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, mode):
+    from onnx import TensorProto, helper, save
+
+    h = helper
+    source = tmp_path / "detector.onnx"
+    output_name = "boxes_and_scores" if mode == "unsupported_layout" else "output"
+    nodes = [
+        h.make_node("Sigmoid", ["logits"], ["score"]),
+        h.make_node("Concat", ["boxes", "score"], [output_name], axis=1),
+    ]
+    if mode == "unsupported_layout":
+        nodes.append(h.make_node("Identity", [output_name], ["output"]))
+    graph = h.make_graph(nodes, "detect", [h.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [h.make_tensor_value_info("output", TensorProto.FLOAT, [1, 5, 2])], [
+            h.make_tensor("boxes", TensorProto.FLOAT, [1, 4, 2], [16, 20, 17, 22, 4, 5, 6, 7]),
+            h.make_tensor("logits", TensorProto.FLOAT, [1, 1, 2], [-18, -12.25]),
+        ])
+    save(h.make_model(graph, opset_imports=[h.make_opsetid("", 12)], ir_version=7), source)
+    tools = {role: str(tmp_path / f"{role}.py") for role in
+             ("model_transform", "model_deploy", "model_runner", "npz_tool", "model_tool")}
+    for path in tools.values():
+        Path(path).write_text("test SDK", encoding="utf-8")
+    expected = np.array([[[16, 20], [17, 22], [4, 5], [6, 7],
+                          [1 / (1 + np.exp(18)), 1 / (1 + np.exp(12.25))]]], dtype=np.float32)
+    observed = expected.copy()
+    observed[:, 4:] += 1.3e-7
+    failed = "unrelated" if mode == "unexpected_failure" else "score_Sigmoid"
+    official = (f"[{failed}] NOT_SIMLIAR [FAILED]\n"
+                "2 compared\n1 passed\n1 failed\nnpz compare FAILED.\n")
+    actions = []
+
+    def run(argv, *args, **kwargs):
+        def arg(flag):
+            return Path(argv[argv.index(flag) + 1])
+
+        if "--model_def" in argv:
+            arg("--mlir").write_text('module.weight_file = "weights.npz"', encoding="utf-8")
+            np.savez(tmp_path / "weights.npz", weights=np.ones(1))
+            (tmp_path / "detector_in_f32.npz").write_bytes(arg("--test_input").read_bytes())
+            np.savez(tmp_path / "detector_ref_outputs.npz", output_Concat=expected, **{failed: expected[:, 4:]})
+            np.savez(arg("--test_result"), output_Concat=observed, **{failed: observed[:, 4:]})
+            if mode == "changed_onnx":
+                source.write_bytes(b"changed")
+            raise worker.ConversionCommandFailed("failed", 2 if mode == "unrelated_exit" else 1,
+                                                 official + "--tolerance 0.99,0.99")
+        if "--help" in argv:
+            return "--input --model --output"
+        if "--save" in argv:
+            arg("--save").write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+                                     f"{failed}, -, -, False, 0.99, 0.89, 19\n"
+                                     "output_Concat, -, -, True, 1, 1, 133\n", encoding="utf-8")
+            raise worker.ConversionCommandFailed("failed", 255, official)
+        if "--output" in argv:
+            actions.append("top")
+            np.savez(arg("--output"), output_Concat=observed)
+        if "--quantize" in argv:
+            actions.append("deploy")
+            assert "--test_reference" in argv and "--skip_validation" not in argv
+            arg("--model").write_bytes(b"candidate")
+        if "--info" in argv:
+            return "bm1688"
+        return ""
+
+    monkeypatch.setattr(worker, "run_cmd", run)
+    with pytest.raises(worker.ConversionError) as raised:
+        worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
+                            None, tmp_path / "convert.log", verified_detect_labels=["example"],
+                            verified_toolchain={"version": "1.30.2", "tools": tools, "python_path": "python",
+                                                "reference_supported": True, "offline_reference_available": True,
+                                                "numeric_compare_verified": True})
+    assert not (tmp_path / "sophon_validation.json").exists()
+    if mode == "candidate":
+        assert raised.value.code == "SOPHON_SUPPLEMENTAL_CANDIDATE"
+        assert actions == ["top"] * 4 + ["deploy"]
+        evidence = json.loads((tmp_path / "sophon_top_supplemental.json").read_text(encoding="utf-8"))
+        assert evidence["official_transform_status"] == "FAILED"
+        assert len(evidence["samples"]) == 5
+        assert (tmp_path / "sophon_candidate.json").is_file()
+    else:
+        assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
+        assert "deploy" not in actions
+        assert not list(tmp_path.glob("*.bmodel"))
