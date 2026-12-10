@@ -1405,9 +1405,14 @@ class ConversionManagementService:
             raise HTTPException(status_code=400, detail=f"该资源不支持 {payload.target}。当前支持：{', '.join(resource.get('targets') or []) or '无'}")
         params=dict(payload.params or {})
         resume_job_id = params.pop("sophon_resume_onnx_from", None)
+        bmodel_resume_id = params.pop("sophon_resume_bmodel_from", None)
+        if bmodel_resume_id is not None:
+            if resume_job_id is not None:
+                raise HTTPException(422, detail="每次只可选择一个 Sophon 续转阶段")
+            resume_job_id = bmodel_resume_id
         sophon_onnx_resume = None
         if resume_job_id is not None:
-            from platform_core.deployment.sophon_checkpoint import CHECKPOINT
+            from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, CHECKPOINT
 
             if (payload.target != "sophon" or resource_mode != "local" or not payload.request_id
                     or not isinstance(resume_job_id, str)
@@ -1433,6 +1438,14 @@ class ConversionManagementService:
                 raise HTTPException(409, detail="ONNX 检查点与原转换尝试的正式回执不匹配")
             sophon_onnx_resume = {"path": str(checkpoint), "sha256": digest,
                                   "job_id": resume_job_id, "attempt": prior.attempt}
+            if bmodel_resume_id is not None:
+                candidate_path = prior_dir.resolve() / "work" / BMODEL_CHECKPOINT
+                candidate = receipt.get("sophon_bmodel_checkpoint") or {}
+                if (candidate.get("attempt") != prior.attempt or not candidate_path.is_file()
+                        or candidate_path.is_symlink() or candidate_path.stat().st_size > 262_144
+                        or candidate.get("sha256") != sha256_file(candidate_path)):
+                    raise HTTPException(409, detail="没有可安全续验的 BMODEL，请选择已核验的 ONNX 检查点")
+                sophon_onnx_resume["bmodel"] = candidate["sha256"]
         params.pop("onnx_source_reused", None)
         if payload.target in {"sophon","rockchip","ascend"}:
             # Discard inherited deployment precision: training dtype is not a compiler default.

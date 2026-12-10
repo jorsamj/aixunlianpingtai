@@ -10,6 +10,7 @@ from platform_core.conversion import file_record, sha256_file
 
 
 CHECKPOINT = "sophon_onnx_checkpoint.json"
+BMODEL_CHECKPOINT = "sophon_candidate.json"
 METADATA_FILES = ("pt_export_class_names.json", "pt_export_toolchain.json", "pt_detect_export.json")
 
 
@@ -62,3 +63,52 @@ def restore_onnx_checkpoint(path, work, *, digest, job_id, attempt, identity):
     if set(export_evidence) - {"onnx_topology_evidence", "color_adapter_evidence"}:
         raise ValueError("ONNX 续转导出证据字段无效")
     return work / names[0], export_evidence
+
+
+def restore_bmodel_checkpoint(path, work, *, digest, onnx, job_id, attempt, identity):
+    from platform_core.deployment.sophon_numeric import POLICY, require_synthetic_sample_set
+
+    raw = path.read_bytes()
+    candidate = json.loads(raw)
+    if (path.is_symlink() or hashlib.sha256(raw).hexdigest() != digest
+            or candidate.get("source_identity", {}).get("job_id") != job_id
+            or candidate.get("attempt") != attempt or candidate.get("checkpoint_identity") != identity
+            or candidate.get("compiler_numeric_status") != "SIMULATION_TIMEOUT"
+            or candidate.get("tpu_ir_official_status") != "PASSED"
+            or candidate.get("onnx") != file_record(onnx)):
+        raise ValueError("BMODEL 候选与原转换尝试、验证状态或源模型不一致")
+
+    def copy(record):
+        name = record["name"]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in {".", ".."}:
+            raise ValueError("候选文件名无效")
+        src, dst = path.parent / name, work / name
+        if src.is_symlink() or dst.is_symlink() or file_record(src) != record:
+            raise ValueError("候选文件已变化")
+        if dst.exists():
+            if file_record(dst) != record:
+                raise ValueError("候选工作目录已有不同文件")
+        else:
+            shutil.copyfile(src, dst)
+        if file_record(dst) != record:
+            raise ValueError("候选文件复制后摘要不符")
+        return dst
+
+    for key in ("artifact", "mlir", "mlir_weights", "input", "tpu_reference", "top_reference"):
+        copy(candidate[key])
+    supplemental = None
+    if candidate.get("supplemental"):
+        supplemental = json.loads(copy(candidate["supplemental"]).read_text(encoding="utf-8"))
+        if (supplemental.get("policy") != POLICY or supplemental.get("official_transform_status") != "FAILED"
+                or supplemental["identity"]["onnx"] != candidate["onnx"]
+                or supplemental["identity"]["mlir"] != candidate["mlir"]
+                or supplemental["identity"]["weights"] != candidate["mlir_weights"]):
+            raise ValueError("候选 TOP 补充证据身份无效")
+        for key in ("report", "sdk_input", "sdk_onnx_reference", "top_output"):
+            copy(supplemental["identity"][key])
+        for sample in require_synthetic_sample_set(supplemental):
+            copy(sample["input"])
+            copy(sample["top_output"])
+    elif candidate.get("official_transform_status") != "PASSED":
+        raise ValueError("缺少 TOP 官方验证证据")
+    return candidate, supplemental

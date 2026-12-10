@@ -14,6 +14,85 @@ from platform_core.deployment.sophon_checkpoint import CHECKPOINT, freeze_onnx_c
 from platform_core.conversion import sha256_file
 
 
+def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypatch):
+    from platform_core.conversion import file_record, validate_target
+    from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, checkpoint_identity
+    from tests.unit.test_sophon_conversion import _onnx_identity
+
+    origin, new_job = tmp_path / "old" / "work", tmp_path / "new"
+    origin.mkdir(parents=True)
+    new_job.mkdir()
+    onnx = origin / "model.onnx"
+    _onnx_identity(onnx, [1, 3, 32, 32])
+    params = {"chip": "bm1688", "input_height": 32, "input_width": 32, "precision": "fp16"}
+    source_sha = sha256_file(onnx)
+    job = {"id": "new", "project_id": "p", "target": "sophon", "source_id": "source",
+           "source_trace": {"sha256": source_sha}, "source_path": str(onnx), "params": params,
+           "resource_id": "sdk", "resource": {"id": "sdk"}}
+    (new_job / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    tools = {role: str(tmp_path / f"{role}.py") for role in ("model_tool", "model_runner", "npz_tool")}
+    for path in tools.values():
+        Path(path).write_text("fixture", encoding="utf-8")
+    sdk = {"tools": tools, "python_path": sys.executable, "version": "1.30.2"}
+    identity = checkpoint_identity(job, validate_target("sophon", params), sdk, source_sha)
+    checkpoint = origin / CHECKPOINT
+    checkpoint.write_text(json.dumps(freeze_onnx_checkpoint(
+        origin, onnx, identity=identity, job_id="old", attempt=2, params={},
+    )), encoding="utf-8")
+    paths = {key: origin / name for key, name in {
+        "artifact": "model.bmodel", "mlir": "model.mlir", "mlir_weights": "weights.npz",
+        "input": "input.npz", "tpu_reference": "tpu.npz", "top_reference": "top.npz",
+    }.items()}
+    for path in paths.values():
+        path.write_bytes(b"fixture")
+    import onnx as onnx_model
+    output_name = onnx_model.load(str(onnx)).graph.output[0].name
+    output = np.ones((1, 3, 32, 32), dtype=np.float32)
+    np.savez(paths["tpu_reference"], **{output_name: output})
+    candidate = origin / BMODEL_CHECKPOINT
+    candidate.write_text(json.dumps({
+        "source_identity": {"job_id": "old"}, "attempt": 2, "checkpoint_identity": identity,
+        "compiler_numeric_status": "SIMULATION_TIMEOUT", "tpu_ir_official_status": "PASSED",
+        "official_transform_status": "PASSED", "onnx": file_record(onnx),
+        **{key: file_record(path) for key, path in paths.items()},
+    }), encoding="utf-8")
+    commands = []
+
+    def run(argv, *args, **kwargs):
+        role = Path(argv[1]).stem
+        commands.append(role)
+        if role == "model_tool":
+            return "bm1688"
+        if role == "model_runner":
+            np.savez(argv[argv.index("--output") + 1], **{output_name: output})
+        elif role == "npz_tool":
+            Path(argv[argv.index("--save") + 1]).write_text(
+                "name, op, quant, pass, sim_cos, sim_euc, sqnr\n" + output_name + ", -, -, True, 1, 1, 100\n",
+                encoding="utf-8",
+            )
+        else:
+            pytest.fail(f"unexpected conversion command {role}")
+        return ""
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("direct BMODEL resume must not export or compile")
+
+    monkeypatch.setattr(worker, "prepare_onnx", forbidden)
+    monkeypatch.setattr(worker, "build_sophon", forbidden)
+    monkeypatch.setattr(worker, "preflight_vendor_tool", lambda *_: sdk)
+    monkeypatch.setattr(worker, "run_cmd", run)
+    monkeypatch.setattr(sys, "argv", ["worker", "--job-dir", str(new_job), "--conversion-attempt", "1",
+                                      "--sophon-onnx-resume", json.dumps({
+                                          "path": str(checkpoint), "sha256": sha256_file(checkpoint),
+                                          "job_id": "old", "attempt": 2, "bmodel": sha256_file(candidate),
+                                      })])
+    worker.main()
+    assert commands == ["model_tool", "model_runner", "npz_tool"]
+    assert json.loads((new_job / "job.json").read_text(encoding="utf-8"))["status"] == "done"
+    manifest = json.loads((new_job / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["sophon_resume_identity"]["checkpoint_sha256"] == sha256_file(candidate)
+
+
 @pytest.mark.parametrize("change", ["none", "model", "attempt", "contract", "receipt"])
 def test_resume_rechecks_original_checkpoint_and_copies_into_new_work(tmp_path, change):
     origin, work = tmp_path / "old", tmp_path / "new"

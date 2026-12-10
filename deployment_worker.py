@@ -832,7 +832,81 @@ def verify_sophon_fp16_candidate(onnx, model, supplemental, *, run_sample):
             "source_onnx": supplemental["identity"]["onnx"], "contract": contract, "samples": rows}
 
 
-def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None) -> Path:
+def resume_sophon_bmodel(onnx, work, resource, params, log_file, *, toolchain, resume,
+                        identity, job_id, attempt):
+    import onnx as onnx_model
+    from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, restore_bmodel_checkpoint
+
+    try:
+        candidate, supplemental = restore_bmodel_checkpoint(
+            Path(resume["path"]).with_name(BMODEL_CHECKPOINT), work, digest=resume["bmodel"], onnx=onnx,
+            job_id=resume["job_id"], attempt=resume["attempt"], identity=identity,
+        )
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise ConversionError("SOPHON_BMODEL_CHECKPOINT_REJECTED", str(error),
+                              solution="该候选不能续验，请选择 ONNX 检查点。") from error
+    tools, python = toolchain["tools"], toolchain["python_path"]
+    sdk_env = toolchain.get("subprocess_env") or sophon_subprocess_env(resource, python_path=python)
+    model = work / candidate["artifact"]["name"]
+    reference = work / candidate["tpu_reference"]["name"]
+    baseline = work / candidate["input"]["name"]
+    timeout = max(1, min(int(params.get("timeout") or 1200), 1200))
+    artifact, info = inspect_sophon_model(model, python=python, tool=tools["model_tool"], chip=params["chip"],
+                                         cwd=work, log_file=log_file, env=sdk_env, timeout=timeout)
+    if artifact != candidate["artifact"]:
+        raise ValueError("复制后的 BMODEL 与候选摘要不一致")
+
+    def command(role, *args, stage):
+        return run_cmd(tool_argv(python, role, tools[role], *args), work, log_file, env=sdk_env,
+                       timeout=timeout if role == "model_runner" else min(timeout, 300), stage=stage)
+
+    def simulate(sample_id, input_file):
+        output = work / f"sophon_resumed_{sample_id}.npz"
+        output.unlink(missing_ok=True)
+        command("model_runner", "--input", str(input_file), "--model", str(model), "--output", str(output),
+                stage=f"Sophon BMODEL 续验 {sample_id}")
+        return output
+
+    try:
+        simulation = simulate("rgb-gradient", baseline)
+        graph = onnx_model.load(str(onnx), load_external_data=False).graph
+        report = compare_sophon_simulation(simulation, reference, command=command,
+                                           required_outputs=[output.name for output in graph.output])
+        if supplemental:
+            comparison = verify_sophon_fp16_candidate(
+                onnx, model, supplemental,
+                run_sample=lambda sample_id, input_file: (
+                    simulation if sample_id == "rgb-gradient" else simulate(sample_id, input_file)),
+            )
+            write_json_atomic(work / "sophon_fp16_source_comparison.json", comparison)
+    except ConversionCommandTimeout as error:
+        if (error.scope_stopped and file_record(model) == artifact
+                and file_record(reference) == candidate["tpu_reference"] and file_record(baseline) == candidate["input"]):
+            write_json_atomic(work / BMODEL_CHECKPOINT, {
+                **candidate, "attempt": attempt, "source_identity": {**candidate["source_identity"], "job_id": job_id},
+            })
+        raise ConversionError("SOPHON_BMODEL_SIMULATION_TIMEOUT", "BMODEL 续验超时",
+                              solution="请核对模拟器日志。") from error
+    if (file_record(model) != artifact or file_record(reference) != candidate["tpu_reference"]
+            or file_record(baseline) != candidate["input"] or file_record(onnx) != candidate["onnx"]):
+        raise ValueError("BMODEL 续验输入、参考或产物在执行期间变化")
+    if supplemental:
+        raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "候选已重新通过合成输入对照，仍需真实图片验证及正式登记",
+                              solution="保留原始官方失败与独立对照证据。")
+    write_json_atomic(work / "sophon_validation.json", {
+        "structure": "passed", "chip": params["chip"], "precision": params["precision"],
+        "hardware_verified": False, "model_validation_status": "incomplete",
+        "toolchain": toolchain, "inspection": info, "artifact": artifact,
+        "compiler_numeric_status": "passed_synthetic_reference",
+        "official_transform_status": "PASSED", "tpu_ir_official_status": "PASSED",
+        "resumed_from": {"job_id": resume["job_id"], "attempt": resume["attempt"], "checkpoint_sha256": resume["bmodel"]},
+        "split_simulation": {"tpu_reference": candidate["tpu_reference"], "input": candidate["input"],
+                             "simulation_output": file_record(simulation), "comparison_report": report},
+    })
+    return model
+
+
+def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None, checkpoint_identity=None, attempt=None) -> Path:
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
@@ -946,7 +1020,17 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     def record_candidate(status, artifact, info, *, tpu_reference=None, official_deploy_status=None):
         if file_record(model) != artifact:
             raise ValueError("候选 BMODEL 在结构检查后发生变化")
+        checkpoint = {}
+        if status == "SIMULATION_TIMEOUT" and checkpoint_identity and attempt and tpu_reference:
+            from platform_core.deployment.sophon_numeric import mlir_records
+            checkpoint = {
+                "attempt": attempt, "checkpoint_identity": checkpoint_identity,
+                "mlir_weights": mlir_records(mlir)["weights"], "top_reference": file_record(reference_output),
+                "official_transform_status": "FAILED" if supplemental else "PASSED",
+                "tpu_ir_official_status": "PASSED",
+            }
         write_json_atomic(candidate_evidence, {
+            **checkpoint,
             "schema_version": 1, "status": "CANDIDATE", "compiler_numeric_status": status,
             "official_deploy_status": official_deploy_status, "hardware_verified": False,
             "chip": params["chip"], "precision": params["precision"], "sdk_version": environment.get("version"),
@@ -1420,8 +1504,16 @@ def main():
                 and read_json(work / 'pt_detect_export.json', None) == file_record(onnx)
             ) else ()
             update(job_file, progress=45 if str(params.get('precision')).lower()!='int8' else 30, stage='TPU-MLIR 编译', message='正在生成 BMODEL')
-            bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file,
+            if resume and resume.get("bmodel"):
+                update(job_file, stage='Sophon BMODEL 续验', message='复核候选并重新运行模拟器')
+                bmodel = resume_sophon_bmodel(
+                    onnx, work, resource, params, log_file, toolchain=toolchain, resume=resume,
+                    identity=checkpoint_contract, job_id=job["id"], attempt=args.conversion_attempt,
+                )
+            else:
+                bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file,
                                   verified_toolchain=toolchain, verified_detect_labels=detect_labels,
+                                  checkpoint_identity=checkpoint_contract, attempt=args.conversion_attempt,
                                   source_identity={
                                       'job_id': job.get('id'), 'project_id': job.get('project_id'),
                                       'algorithm_id': source_trace.get('algorithm_id'),
@@ -1489,6 +1581,8 @@ def main():
             params["sdk_version"]=str((sophon_facts.get('toolchain') or {}).get('version') or '')
             manifest['parameters']=dict(params)
             manifest['sophon_validation'] = sophon_facts
+            if sophon_facts.get("resumed_from"):
+                manifest["sophon_resume_identity"] = sophon_facts["resumed_from"]
             manifest['tool'].update(version=sophon_facts.get('toolchain', {}).get('version', ''),
                                     python_path=sophon_facts.get('toolchain', {}).get('python_path', ''))
         # Every target freezes the same immutable source identity. The digest is
