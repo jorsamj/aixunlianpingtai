@@ -1030,7 +1030,15 @@ def create_mother_model_evaluation_router(
 
     # -- cancellation -----------------------------------------------------
     @router.post(f"{prefix}/{{batch_id}}/cancel")
-    def cancel_batch(project_id: str, batch_id: str):
+    def cancel_batch(project_id: str, batch_id: str,
+                     payload: Mapping[str, Any] | None = None):
+        data = dict(payload or {})
+        if str(data.get("run_id") or "").strip():
+            # Old pages posted a run id here; silently cancelling the whole batch
+            # would stop models the user never asked to stop.
+            raise _refuse(
+                "MOTHER_EVAL_CANCEL_SCOPE_AMBIGUOUS",
+                "该接口只用于整批取消；取消单个运行请使用 /runs/{run_id}/cancel", 422)
         batch = batch_or_404(project_id, batch_id)
         repository = shared_task_repository()
         cancelled = 0
@@ -1106,9 +1114,24 @@ def create_mother_model_evaluation_router(
                 "MOTHER_EVAL_RETRY_NOT_ALLOWED",
                 "只有失败或已取消的运行可以重试；已成功的运行请使用新建或历史复用",
                 409)
-        plan = (batch.get("plans") or {}).get(str(run.get("task_id")))
+        # The original Task's own immutable payload is the authority; the batch
+        # record is only a projection and must agree with it.
+        artifacts = shared_task_artifacts()
+        payload_ref = str(getattr(task, "payload_ref", "") or "")
+        plan = None
+        if payload_ref:
+            candidate = artifacts.read_json(str(task.task_id), payload_ref, default=None)
+            if isinstance(candidate, dict) and candidate:
+                plan = candidate
+        if plan is None:
+            plan = (batch.get("plans") or {}).get(str(run.get("task_id")))
         if not isinstance(plan, dict) or not plan:
             raise _refuse("MOTHER_EVAL_PLAN_MISSING", "原运行的冻结计划缺失，无法重试", 409)
+        projected = (batch.get("plans") or {}).get(str(run.get("task_id")))
+        if isinstance(projected, dict) and projected.get("plan_digest") \
+                and str(projected.get("plan_digest")) != str(plan.get("plan_digest")):
+            raise _refuse("MOTHER_EVAL_PLAN_IDENTITY_MISMATCH",
+                          "原运行的计划投影与任务冻结输入不一致", 409)
         # The model and every frozen sample must still be legal right now.
         legal = {str(row["asset_id"]): row for row in eligible_models(project_id)}
         if str(plan["model"]["asset_id"]) not in legal:
@@ -1130,7 +1153,6 @@ def create_mother_model_evaluation_router(
             "mmret_", f"retry|{batch_id}|{run_id}|{key}|{int(task.attempt) + 1}")
         existing = repository.get(new_task_id)
         if existing is None:
-            artifacts = shared_task_artifacts()
             identity = PayloadPublicationIdentity(
                 task_id=new_task_id, project_id=str(project_id),
                 kind=TaskKind.MOTHER_MODEL_EVALUATION.value, phase="create",

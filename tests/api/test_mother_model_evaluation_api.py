@@ -1141,3 +1141,90 @@ def test_export_keeps_zero_detection_and_failed_rows(client, seeded_project):
     body = json_response.json()
     assert len(body["items"]) == 2
     assert body["evidence"]["status"] == "legacy_unverified"
+
+def test_batch_cancel_refuses_a_run_scoped_request(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="bcancel")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_bcancel/samples",
+        files=[("files", ("b.png", _png_bytes((6, 6, 6)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    run = batch["runs"][0]
+    legacy = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/cancel",
+        json={"run_id": run["run_id"]})
+    assert legacy.status_code == 422
+    assert legacy.json()["code"] == "MOTHER_EVAL_CANCEL_SCOPE_AMBIGUOUS"
+    task = platform.shared_task_repository().get(run["task_id"])
+    assert str(getattr(task.status, "value", task.status)) == "QUEUED"
+
+    # The batch-wide action still works when it is asked for explicitly.
+    whole = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/cancel",
+        json={})
+    assert whole.status_code == 200
+    assert whole.json()["cancelled"] == 1
+
+
+def test_retry_reads_the_original_task_payload_and_detects_projection_drift(
+        client, seeded_project):
+    import app as platform
+    from platform_core.task_runtime import TaskKind, TaskStatus
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="rplan")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_rplan/samples",
+        files=[("files", ("r.png", _png_bytes((2, 5, 8)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    run = batch["runs"][0]
+    repository = platform.shared_task_repository()
+
+    def claim_target(target: str):
+        for _attempt in range(40):
+            lease = repository.claim_next(
+                f"rc1-{uuid.uuid4().hex[:8]}",
+                (TaskKind.MOTHER_MODEL_EVALUATION,), {"mother-eval.infer"})
+            assert lease is not None
+            if lease.task.task_id == target:
+                return lease
+            repository.finish(lease.task.task_id, lease.lease_token, TaskStatus.FAILED,
+                              error="unrelated queued evaluation")
+        raise AssertionError("target never claimed")
+
+    lease = claim_target(run["task_id"])
+    repository.finish(run["task_id"], lease.lease_token, TaskStatus.FAILED,
+                      error="injected")
+    base = (f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+            f"{batch['batch_id']}/runs/{run['run_id']}/retry")
+
+    # Drift between the batch projection and the task's frozen payload is refused.
+    from platform_core.mother_model_evaluation_store import (
+        MotherModelEvaluationStore, store_path,
+    )
+    owner = MotherModelEvaluationStore(store_path(platform.project_dir(project_id)))
+
+    def drift(stored):
+        for row in stored.get("runs") or ():
+            if row.get("run_id") == run["run_id"]:
+                stored["plans"] = {**(stored.get("plans") or {}),
+                                   row["task_id"]: {"plan_digest": "0" * 64}}
+
+    owner.update_batch(batch["batch_id"], drift)
+    refused = client.post(base, json={"idempotency_key": "rc1-retry"})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "MOTHER_EVAL_PLAN_IDENTITY_MISMATCH"
