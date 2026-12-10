@@ -55,6 +55,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.goto('/app/#/projects/p/training/tasks?query=needle&status=FAILED');
   await page.getByRole('link',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
+  await expect(page.getByRole('link',{name:'查看模型初始化回执'})).toHaveAttribute('href',/#\/projects\/p\/training\/tasks\?task=t$/);
   await expect(page.getByRole('region',{name:'版本保存指标'})).toContainText('0.27');
   await page.getByRole('button',{name:'训练溯源',exact:true}).click();
   await expect(page.getByRole('heading',{name:'身份与来源'})).toBeVisible();

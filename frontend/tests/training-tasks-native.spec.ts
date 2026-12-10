@@ -2,6 +2,76 @@ import { expect, test } from '@playwright/test';
 import {uxSample} from './ux-sample-evidence';
 import { resolve } from 'node:path';
 
+test('model initialization follows the current training task', async ({page}) => {
+  const planDigest='a'.repeat(64), receiptDigest='b'.repeat(64), sourceSha='c'.repeat(64);
+  const plan={plan_digest:planDigest,requested_strategy:'auto',resolved_strategy:'mapped_transfer',
+    source_label:'母模型 80 类权重',source_kind:'mother_model',source_nc:80,target_nc:2,
+    mapped_class_count:1,new_class_count:1};
+  const classes=[
+    {target_class_id:0,target_code:'person',target_output_name:'人员',source_class_id:0,source_name:'person',result:'BIAS_ONLY'},
+    {target_class_id:1,target_code:'spark',target_output_name:'火花',source_class_id:null,source_name:null,result:'NEW_INITIALIZED'},
+  ];
+  const queries:string[]=[];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'changlian',user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工业检测项目'}]});
+    const base='/api/v62/projects/p/tasks';
+    if(path===base)return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
+    const match=path.match(/^\/api\/v62\/projects\/p\/tasks\/(verified|history|invalid|prepare)(\/model-initialization)?$/);
+    if(!match)return route.fulfill({status:404,json:{detail:'未提供其他证据'}});
+    const taskId=match[1];
+    if(!match[2])return route.fulfill({json:{ok:true,project_id:'p',task:{
+      project_id:'p',task_id:taskId,algorithm_name:'光学外观检测',kind:taskId==='prepare'?'TRAINING_PREPARE':'TRAINING',
+      status:'SUCCEEDED',
+    }}});
+    expect(route.request().method()).toBe('GET');
+    queries.push(taskId);
+    const historical=taskId==='history';
+    const verified=taskId==='verified';
+    return route.fulfill({json:{ok:true,task_id:taskId,status:historical?'historical':verified?'verified':'invalid_evidence',
+      available:!historical,source:historical?'':'task_artifact',attempt:historical?0:2,
+      contract:{status:historical?'historical':'managed',source:'frozen_payload'},plan:historical?null:plan,
+      verification:{valid:verified,code:verified?'':historical?'TRANSFER_RECEIPT_MISSING':'TRANSFER_RECEIPT_ATTEMPT_MISMATCH'},
+      receipt:historical?null:{task_id:taskId,status:'verified',plan_digest:planDigest,receipt_digest:receiptDigest,
+        source_kind:'mother_model',source_sha256:sourceSha,execution_attempt:verified?2:1,actual_strategy:'mapped_transfer',class_results:classes},
+    }});
+  });
+  const entry='/app/#/projects/p/training/tasks?task=';
+  const dialog=page.getByRole('dialog',{name:'任务详情'});
+  const panel=dialog.getByRole('region',{name:'模型初始化回执',exact:true});
+  await page.goto(entry+'verified');
+  await expect(panel.getByText('已核验',{exact:true})).toBeVisible();
+  await expect(panel.getByText(sourceSha,{exact:true})).toBeVisible();
+  await panel.getByText('类别执行结果（2 类）',{exact:true}).click();
+  await expect(panel.getByRole('row',{name:/人员.*person.*仅迁移偏置/})).toBeVisible();
+  await expect(panel.getByRole('row',{name:/火花.*spark.*无来源类别.*新初始化/})).toBeVisible();
+  await panel.getByText('冻结的初始化计划',{exact:true}).click();
+  await expect(panel.getByText(planDigest,{exact:true})).toBeVisible();
+  await uxSample(page,'training-initialization-verified');
+  await panel.getByRole('button',{name:'刷新回执'}).click();
+  await expect.poll(()=>queries.filter(id=>id==='verified').length).toBe(2);
+
+  await page.goto(entry+'invalid');
+  await expect(panel.getByText('证据缺失或未通过核验',{exact:true})).toBeVisible();
+  await expect(panel.getByText('TRANSFER_RECEIPT_ATTEMPT_MISMATCH',{exact:false})).toBeVisible();
+  await expect(panel.getByText(sourceSha,{exact:true})).toHaveCount(0);
+  await expect(panel.getByRole('table')).toHaveCount(0);
+  await uxSample(page,'training-initialization-unverified');
+
+  await page.goto(entry+'history');
+  await expect(panel.getByText('历史任务不适用',{exact:true})).toBeVisible();
+  await expect(panel.getByText('冻结的初始化计划',{exact:true})).toHaveCount(0);
+  await page.goto(entry+'prepare');
+  await expect(dialog.getByRole('heading',{name:'光学外观检测',exact:true})).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  expect(queries).not.toContain('prepare');
+});
 
 
 test('native training tasks preserve cursor, detail identity and cancellation truth', async ({page}) => {

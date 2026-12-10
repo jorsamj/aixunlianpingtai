@@ -186,6 +186,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
     <nav class="report-actions report-tabs" aria-label="报告内容">
       <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" :type="pane===key?'primary':'default'" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
       <a v-if="selection" :href="originalReport">完整训练报告</a>
+      <router-link v-if="report&&selection?.jobId"
+        :to="{name:'training-tasks',params:{projectId},query:{task:selection.jobId}}">查看模型初始化回执</router-link>
       <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">完整训练溯源</a>
     </nav>
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>

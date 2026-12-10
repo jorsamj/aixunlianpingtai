@@ -3,11 +3,12 @@ import {computed,ref,watch,onBeforeUnmount} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
 import {legacyUrl} from './navigation';
-import {trainingReaderApi,type TrainingTask,type TaskPage} from '../api/training-reader';
+import {trainingReaderApi,type ModelInitializationEvidence,type TrainingTask,type TaskPage} from '../api/training-reader';
 import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery,readTrainingDeletionStatus,requestTrainingRecovery,runTrainingLifecycleAction,stopTrainingTask,type TrainingRecoveryTruth} from '../api/training-actions';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
+import TrainingInitializationReceipt from '../components/TrainingInitializationReceipt.vue';
 import {trainingBatchActionEligible} from '../../../static/modules/training-task-runtime.js';
 import {useWorkspace} from './main';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
@@ -17,6 +18,8 @@ const page = ref<TaskPage | null>(null);
 const task = ref<TrainingTask | null>(null);
 const log = ref('');
 const taskLog=ref<HTMLElement>();
+const initialization=ref<ModelInitializationEvidence|null>(null);
+const initializationSection=ref<HTMLElement>();
 const recovery = ref<TrainingRecoveryTruth | null>(null);
 const stopBusy = ref(false);
 const recoveryBusy = ref(false);
@@ -67,14 +70,23 @@ function bridge(action = '', id = '') {
 function loadList() {
   return reads.run('tasks',signal=>api.tasks(listParams(),signal),value=>{page.value=value});
 }
+function loadInitialization(id:string) {
+  if (param('task')!==id||task.value?.task_id!==id||task.value.kind!=='TRAINING') return;
+  initialization.value=null;
+  return reads.run('initialization',signal=>api.modelInitialization(id,signal),value=>{
+    if(param('task')===id&&task.value?.task_id===id)initialization.value=value;
+  });
+}
 async function loadDetail() {
   const id = param('task');
   reads.cancel('detail');
   reads.cancel('log');
   reads.cancel('recovery');
+  reads.cancel('initialization');
   stopPolling();
   recovery.value = null;
   task.value = null;
+  initialization.value = null;
   log.value = '';
   actionNotice.value = '';
   if(stopPendingTaskId.value&&stopPendingTaskId.value!==id)stopPendingTaskId.value='';
@@ -88,7 +100,11 @@ async function loadDetail() {
       if(TERMINAL_STATUSES.includes(value.status))stopPendingTaskId.value='';
       else startStatusPolling(id);
     }
-    if (value.kind === 'TRAINING') {loadLog(value.task_id); void loadRecovery(value.task_id,epoch);}
+    if (value.kind === 'TRAINING') {
+      loadLog(value.task_id);
+      void loadRecovery(value.task_id,epoch);
+      void loadInitialization(value.task_id);
+    }
   });
 }
 function mutationSignal(){
@@ -269,7 +285,10 @@ function startStatusPolling(id:string){
         stopPolling();
         if(stopPendingTaskId.value===id)stopPendingTaskId.value='';
         await loadList();
-        if(param('task')===id&&latest.kind==='TRAINING')await loadRecovery(id);
+        if(param('task')===id&&latest.kind==='TRAINING'){
+          void loadInitialization(id);
+          await loadRecovery(id);
+        }
       }
     }catch{/* keep the last proven state; next tick retries */}
   },2000);
@@ -607,9 +626,15 @@ async function deleteTask(){
         <router-link v-if="task.kind==='TRAINING'" :to="reportLink(task)">训练报告</router-link>
         <el-button link @click="loadDetail">刷新详情</el-button>
         <el-button v-if="task.kind==='TRAINING'" link @click="taskLog?.scrollIntoView()">训练日志</el-button>
+        <el-button v-if="task.kind==='TRAINING'" link @click="initializationSection?.scrollIntoView()">模型初始化回执</el-button>
       </div>
     </section>
     <section v-if="task.kind==='TRAINING'" ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
+    <section v-if="task.kind==='TRAINING'" ref="initializationSection" class="diagnostic-section" aria-label="模型初始化回执">
+      <TrainingInitializationReceipt :key="task.task_id" :evidence="initialization"
+        :loading="!!reads.busy.initialization" :error="reads.errors.initialization||''"
+        @refresh="loadInitialization(task.task_id)"/>
+    </section>
     <details class="detail-config">
       <summary>技术诊断</summary>
       <ReadOnlyFacts v-if="task.error||recovery?.primary_error_code||recovery?.failure_reason" :fields="[

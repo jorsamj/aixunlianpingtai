@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-FIX 已推送 `f9dd736f31020f4486d219b291cce14339564c77` |
+| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-01B 已推送 `f8082e07579346f8a017d3b5ba520b3866af350c` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 已建主台账，VUE-01 已验证 HTTP 与算法回执，VUE-02 已收敛母模型选择、预览竞态及继承布局，VUE-03 已验证公共池回执与列表刷新各自呈现 |
+| 已完成批次 / 在研 | VUE-FIX 已交付，待精确 SHA CI。VUE-01B 已完成训练创建、转换两个作用域切片。VUE-02B 已接通母模型资产资格详情，VUE-02C 已接通任务初始化回执和报告入口。更广批次仍为 PARTIAL |
 | 已确认 CI 失败 | `a609682d` 的 Frontend Runtime Stabilization 失败于日志 Accept 断言和纯文本错误。VUE-FIX 本地 5 项通过，首次查询 `f9dd736f` 的前端 Workflow 为 queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [修复 SHA Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
-| 下一批 | 复核 R20-S01/S02 训练草稿和原回执作用域、母模型管理动作、历史 Train 与正式初始化回执。独立推进 G06–G09 的冻结选择、素材和导入差分 |
+| 下一批 | R20-S04/S05 扫描及全局会话，训练高级标签与历史 Train 精确快照。独立推进 G06–G09 的冻结选择、素材和导入差分 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -68,7 +68,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G14 · R11 LG | 标签管理 | `/labels` | 标签目录、引用审计与 GT 修复 | 批量影响范围及修复回执 |
 | G15 · R12–R16、R19 | 训练创建 | `/training/create`、`/training-presets` | TrainReq、SEL、TransferPlan、训练预设 | 继承基座布局、单一选择与预览竞态已局部验证。高级类别、正式初始化与待确认回执继续核对 |
 | G16 · R14 H、R16 H | 迭代训练、历史 Train | `/training/create` 及算法版本入口 | 正式版本、Train Snapshot、PREPARE | 快照精确成员与来源隔离 |
-| G17 · R12、R17 | 训练任务 | `/training/tasks` | TaskRepository、状态与任务摘要 | 有界历史、ETA、初始化回执与暂停恢复 |
+| G17 · R12、R17 | 训练任务 | `/training/tasks` 详情及报告深链 | TaskRepository、状态与任务摘要、`/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization` | 初始化回执已接入，区分计划与已核验执行；有界历史、ETA、暂停恢复继续核对 |
 | G18 · R12、R17 | 训练与版本报告 | `/training/reports/:jobId`、版本 `/report` | 报告、Artifact、评测读模型 | Val/Test 与 best/final 分离、缺失状态 |
 | G19 · R9、R17 | 算法评测、场景实测 | `/scenario-validation`、报告内评测 | 部署场景实测、独立评测 Owner | 正式冻结 Test、比较及跨页浏览 |
 | G20 · R15 H、R16 H | 在线反馈、难样本 | 场景实测和训练入口关联，动作待核 | v64 困难样本、在线反馈 Owner | 来源版本、部分采纳及独立 Test 隔离 |
@@ -96,7 +96,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 |---|---|---|
 | VUE-00 设计及基线 | PARTIAL | 原件归档及接续入口 `64ad14638098cba225d147891d2c22e680f707d5`。24 域起始矩阵及 token 已登记，继续补逐动作清册和同夹具三端基准 |
 | VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。VUE-01B 训练草稿与转换回执隔离、转换 429、预览及重入保护已落地。扫描身份、全局多标签页会话、撤权与编辑保护仍待实施 |
-| VUE-02 母模型与训练 | PARTIAL | 首训母模型选择集中至资源区，初始化面板只读同一个选中模型的预览并取消过期请求。继承基座独占一行，资源控件另行排版。历史 Train、正式训练初始化回执、母模型治理接线和完整视觉矩阵待办 |
+| VUE-02 母模型与训练 | PARTIAL | 母模型资产四区、资格重核与原始类别、训练选择及预览、继承布局和任务初始化回执已做定向验收。历史 Train、显式高级标签、扫描及安装的完整回执与视觉矩阵待办 |
 | VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
 | VUE-04 标注与 AI | NOT_STARTED | 三栏专业画布、正式 GT、审核、配置及标签 |
 | VUE-05 算法、任务及评测 | NOT_STARTED | 版本、任务、报告、反馈、真实母模型及算法评测 |
@@ -123,6 +123,12 @@ R20-S03/C01–C05 · SPA 转换创建的 original request ID 按 actor 与项目
 G04 · `/app/#/projects/:projectId/nodes/environments` 将原页面组织为训练环境、母模型资产、本机扫描、节点与安装四个页签，保留原入口和既有动作。母模型列表分别显示安全、公共资格及本机状态。详情展示摘要与可检索原始类别、待核历史版本和节点证据。重新核对和经确认的摘要补齐复用正式资格接口，按资产 ID 验证回执，独立显示资产刷新。上传明确区分登记、内容复用、安全核验和公共资格。
 
 Chrome 使用 API 替身验证资产资格回执、节点能力、安装取消和手动探测。已查看 1440×900、DPR 1 的 `mother-assets-1440x900.png` 与 `mother-eligibility-pending-1440x900.png`。真实隔离后端资格测试 2 项通过。另在 Chrome 加真实隔离 FastAPI 与资源发现 Worker 验证 Legacy 发起扫描、登记、刷新恢复，随后切换 SPA 扫描页签读取同一回执并执行预期拒绝的安全校验。资产 UI 通过上述定向验收，64/65、扫描账号隔离、完整安装回执、全视口视觉及真实节点仍未核验。
+
+### VUE-02C 训练模型初始化证据
+
+训练任务详情通过现有任务查询 Owner 读取正式初始化回执。仅核验通过的回执呈现实际策略、来源摘要、执行 attempt 及逐类结果。冻结计划单独折叠展示，历史任务、等待和证据异常均有明确状态。训练报告以已绑定的任务 ID 进入原生详情。准备任务不请求训练回执。主模型已查看 `training-initialization-verified-1440x900.png` 和 `training-initialization-unverified-1440x900.png`，抽屉保留既有焦点与关闭操作。
+
+Chrome 使用 API 替身验证任务切换、旧响应失效、已核验/未核验、报告深链与准备任务。回执读取 Node 单测 2 项以及真实隔离后端回执测试 2 项通过，后者用测试产物验证签名、任务目录与历史语义。没有执行实际训练，生产 Worker 与现场 GPU 仍为 FIELD_PENDING。
 
 ### VUE-01 HTTP 与算法创建回执
 
