@@ -42,9 +42,12 @@ on:
       - 'tests/unit/test_dynamic_conversion_catalog.py'
       - 'tests/api/test_dynamic_conversion_catalog.py'
       - 'platform_core/sophon_runtime.py'
+      - 'platform_core/deployment/sophon_numeric.py'
+      - 'platform_core/deployment/sophon_process.py'
       - 'platform_core/remote_conversion_runtime.py'
       - 'remote_deploy_server.py'
       - 'tests/unit/test_sophon_conversion.py'
+      - 'tests/unit/test_sophon_supplemental.py'
       - 'tests/unit/test_sophon_remote_durable.py'
       - 'tests/unit/test_remote_conversion_transport.py'
       - 'tests/api/test_sophon_remote_admission.py'
@@ -122,9 +125,12 @@ on:
       - 'tests/unit/test_dynamic_conversion_catalog.py'
       - 'tests/api/test_dynamic_conversion_catalog.py'
       - 'platform_core/sophon_runtime.py'
+      - 'platform_core/deployment/sophon_numeric.py'
+      - 'platform_core/deployment/sophon_process.py'
       - 'platform_core/remote_conversion_runtime.py'
       - 'remote_deploy_server.py'
       - 'tests/unit/test_sophon_conversion.py'
+      - 'tests/unit/test_sophon_supplemental.py'
       - 'tests/unit/test_sophon_remote_durable.py'
       - 'tests/unit/test_remote_conversion_transport.py'
       - 'tests/api/test_sophon_remote_admission.py'
@@ -263,6 +269,7 @@ jobs:
           tests/api/test_conversion_numeric_validation.py
           tests/unit/test_model_artifacts.py
           tests/unit/test_sophon_conversion.py
+          tests/unit/test_sophon_supplemental.py
           tests/unit/test_sophon_remote_durable.py
           tests/unit/test_remote_conversion_transport.py
           tests/api/test_sophon_remote_admission.py
@@ -284,6 +291,7 @@ jobs:
           tests/api/test_conversion_numeric_validation.py
           tests/unit/test_model_artifacts.py
           tests/unit/test_sophon_conversion.py
+          tests/unit/test_sophon_supplemental.py
           tests/unit/test_sophon_remote_durable.py
           tests/unit/test_remote_conversion_transport.py
           tests/api/test_sophon_remote_admission.py

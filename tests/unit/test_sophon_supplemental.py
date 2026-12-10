@@ -1,10 +1,36 @@
+import json
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
-import json
-from pathlib import Path
 
 import deployment_worker as worker
 from platform_core.deployment import sophon_numeric
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="stage ownership uses Linux /proc")
+def test_stage_kills_writer_even_after_parent_has_exited(tmp_path):
+    from platform_core.deployment.sophon_process import StageProcessLeak, run_stage
+
+    marker = tmp_path / "child.pid"
+    writes = tmp_path / "writes"
+    child = ("import os, time, sys; from pathlib import Path\n"
+             "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+             "while True:\n"
+             " with open(sys.argv[2], 'a') as out: out.write('x')\n"
+             " time.sleep(0.03)")
+    parent = ("import subprocess, sys, time; from pathlib import Path\n"
+              "subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])\n"
+              "while not Path(sys.argv[2]).exists(): time.sleep(0.02)")
+    lines = []
+    with pytest.raises(StageProcessLeak):
+        run_stage([sys.executable, "-c", parent, child, str(marker), str(writes)], cwd=tmp_path, env=None,
+                  timeout=5, on_line=lines.append)
+    import psutil
+    assert marker.is_file()
+    pid = int(marker.read_text())
+    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
 
 
 def test_near_zero_scores_and_separate_coordinate_metrics():
@@ -50,7 +76,9 @@ def test_official_replay_rejects_omitted_tensor(tmp_path):
         sophon_numeric.read_official_comparison(report, {"score", "other"})
 
 
-@pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx", "unsupported_layout"])
+@pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx",
+                                  "unsupported_layout", "simulation_timeout", "simulation_unverified",
+                                  "simulation_pass", "simulation_bad_tensor"])
 def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, mode):
     from onnx import TensorProto, helper, save
 
@@ -81,6 +109,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
     official = (f"[{failed}] NOT_SIMLIAR [FAILED]\n"
                 "2 compared\n1 passed\n1 failed\nnpz compare FAILED.\n")
     actions = []
+    split = mode.startswith("simulation_")
 
     def run(argv, *args, **kwargs):
         def arg(flag):
@@ -99,17 +128,34 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         if "--help" in argv:
             return "--input --model --output"
         if "--save" in argv:
+            if "0.99,0.90" in argv:
+                arg("--save").write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+                                         "output_Concat, -, -, True, 1, 1, 133\n", encoding="utf-8")
+                return ""
             arg("--save").write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
                                      f"{failed}, -, -, False, 0.99, 0.89, 19\n"
                                      "output_Concat, -, -, True, 1, 1, 133\n", encoding="utf-8")
             raise worker.ConversionCommandFailed("failed", 255, official)
         if "--output" in argv:
+            if str(arg("--model")).endswith(".bmodel"):
+                actions.append("simulate")
+                if mode in {"simulation_timeout", "simulation_unverified"}:
+                    raise worker.ConversionCommandTimeout("simulator timed out",
+                        scope_stopped=mode == "simulation_timeout")
+                output = observed.copy()
+                if mode == "simulation_bad_tensor":
+                    output[0, 4, 0] = np.inf
+                np.savez(arg("--output"), output_Concat=output)
+                return ""
             actions.append("top")
             np.savez(arg("--output"), output_Concat=observed)
         if "--quantize" in argv:
             actions.append("deploy")
-            assert "--test_reference" in argv and "--skip_validation" not in argv
+            assert "--test_reference" in argv
+            assert ("--skip_validation" in argv) == split
             arg("--model").write_bytes(b"candidate")
+            if split:
+                np.savez(tmp_path / "detector_bm1688_f16_tpu_outputs.npz", output_Concat=observed)
         if "--info" in argv:
             return "bm1688"
         return ""
@@ -120,15 +166,22 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
                             None, tmp_path / "convert.log", verified_detect_labels=["example"],
                             verified_toolchain={"version": "1.30.2", "tools": tools, "python_path": "python",
                                                 "reference_supported": True, "offline_reference_available": True,
-                                                "numeric_compare_verified": True})
+                                                "numeric_compare_verified": True, "separate_bmodel_simulation": split})
     assert not (tmp_path / "sophon_validation.json").exists()
-    if mode == "candidate":
+    if mode in {"candidate", "simulation_pass"}:
         assert raised.value.code == "SOPHON_SUPPLEMENTAL_CANDIDATE"
-        assert actions == ["top"] * 4 + ["deploy"]
+        assert actions == ["top"] * 4 + ["deploy"] + (["simulate"] if split else [])
         evidence = json.loads((tmp_path / "sophon_top_supplemental.json").read_text(encoding="utf-8"))
         assert evidence["official_transform_status"] == "FAILED"
         assert len(evidence["samples"]) == 5
         assert (tmp_path / "sophon_candidate.json").is_file()
+    elif mode in {"simulation_timeout", "simulation_unverified"}:
+        assert raised.value.code == "SOPHON_BMODEL_SIMULATION_TIMEOUT"
+        assert actions == ["top"] * 4 + ["deploy", "simulate"]
+        assert (tmp_path / "sophon_candidate.json").is_file() == (mode == "simulation_timeout")
+    elif mode == "simulation_bad_tensor":
+        assert raised.value.code == "SOPHON_BMODEL_NUMERIC_FAILED"
+        assert not (tmp_path / "sophon_candidate.json").exists()
     else:
         assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
         assert "deploy" not in actions

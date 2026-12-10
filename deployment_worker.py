@@ -144,6 +144,10 @@ def conversion_failure_excerpt(text: str, limit: int = 10000) -> str:
 class ConversionCommandTimeout(RuntimeError):
     """A conversion subprocess exceeded its execution deadline."""
 
+    def __init__(self, message, *, scope_stopped=False):
+        super().__init__(message)
+        self.scope_stopped = scope_stopped
+
 
 class ConversionCommandFailed(RuntimeError):
     def __init__(self, message, returncode, output):
@@ -153,6 +157,8 @@ class ConversionCommandFailed(RuntimeError):
 
 
 def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None, stage: str = '子进程命令'):
+    from platform_core.deployment.sophon_process import StageTimeout, run_stage
+
     pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
     command_values = [str(x) for x in cmd]
     if "-c" in command_values and len(command_values[command_values.index("-c") + 1]) > 200:
@@ -165,31 +171,30 @@ def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, s
     elif len(pretty) > 2000:
         pretty = pretty[:2000] + " …"
     append_log(log_file, f'[{stage}] 执行命令：' + pretty)
+    managed = sys.platform.startswith("linux") and stage.startswith("Sophon ")
+    argv = [str(x) for x in cmd]
     try:
-        cp = subprocess.run(
-            [str(x) for x in cmd],
-            cwd=str(cwd),
-            env=env or os.environ.copy(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding='utf-8',
-            errors='ignore',
-            timeout=timeout,
-        )
+        if managed:
+            cp = run_stage(argv, cwd=cwd, env=env, timeout=timeout,
+                           on_line=lambda line: append_log(log_file, line))
+        else:
+            cp = subprocess.run(argv, cwd=str(cwd), env=env or os.environ.copy(), stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='ignore',
+                                timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raw = error.stdout or ""
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "ignore")
         append_log(log_file, f'命令超时（{timeout}s）')
-        if raw:
+        if raw and not managed:
             for line in str(raw).splitlines():
                 append_log(log_file, line)
         raise ConversionCommandTimeout(
             f'命令执行超时（{timeout}s），阶段：{stage}\n{pretty}\n'
-            f'{conversion_failure_excerpt(str(raw))}\n完整日志：{log_file}'
+            f'{conversion_failure_excerpt(str(raw))}\n完整日志：{log_file}',
+            scope_stopped=isinstance(error, StageTimeout),
         ) from error
-    if cp.stdout:
+    if cp.stdout and not managed:
         for line in cp.stdout.splitlines():
             append_log(log_file, line)
     if cp.returncode != 0:
@@ -758,11 +763,42 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
             "samples": samples}
 
 
-def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=()) -> Path:
+def compare_sophon_simulation(simulator_output, tpu_output, *, command):
+    import numpy as np
+    from platform_core.deployment.sophon_numeric import read_official_comparison
+
+    with np.load(simulator_output, allow_pickle=False) as actual, np.load(tpu_output, allow_pickle=False) as reference:
+        output_names = set(actual.files)
+        if not output_names or not output_names <= set(reference.files) or any(
+            actual[key].shape != reference[key].shape or not actual[key].size
+            or actual[key].dtype.kind not in "fiub" or reference[key].dtype.kind not in "fiub"
+            or not np.isfinite(actual[key]).all() or not np.isfinite(reference[key]).all()
+            for key in output_names
+        ):
+            raise ValueError("BMODEL 模拟输出与 TPU IR 参考的名称、形状或数值不一致")
+    report = simulator_output.with_suffix(".csv")
+    report.unlink(missing_ok=True)
+    # TPU-MLIR 1.30.2 model_deploy's default BModel correctness threshold,
+    # independently reapplied after bounded simulation. This is not the
+    # model_transform tolerance, which remains 0.99,0.99.
+    command("npz_tool", "compare", str(simulator_output), str(tpu_output), "--tolerance", "0.99,0.90",
+            "--forall", "--save", str(report), stage="Sophon BMODEL 官方数值比较")
+    if read_official_comparison(report, output_names) != set():
+        raise ValueError("BMODEL 官方数值比较未通过")
+    return file_record(report)
+
+
+def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None) -> Path:
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
     sdk_env = environment.get("subprocess_env") or sophon_subprocess_env(resource, python_path=py)
+    def stage_command(role, *arguments, stage, deadline):
+        if stage_update is not None:
+            stage_update(stage)
+        return run_cmd(tool_argv(py, role, tools[role], *arguments), out_dir, log_file,
+                       env=sdk_env, timeout=deadline, stage=stage)
+
     height, width = conversion_input_shape(params)
     # Caller supplies normalized NCHW in the selected input_color_order. Do not fuse
     # mean/scale/letterbox again. The exact caller contract travels in manifest.
@@ -778,7 +814,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     supplemental_path = out_dir / "sophon_top_supplemental.json"
     supplemental_path.unlink(missing_ok=True)
     supplemental = None
-    timeout = int(params.get("timeout") or 3600)
+    timeout = max(1, min(int(params.get("timeout") or 3600), 14400))
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
     if reference_supported and not (reference_available and environment.get("numeric_compare_verified") is True):
@@ -805,7 +841,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 (out_dir / f"{name}{suffix}").unlink(missing_ok=True)
     onnx_identity = file_record(onnx) if verified_detect_labels else None
     try:
-        run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_transform")
+        stage_command("model_transform", *transform_args, deadline=timeout, stage="Sophon model_transform")
         file_record(mlir)
     except (subprocess.TimeoutExpired, ConversionCommandTimeout) as error:
         raise ConversionError("SOPHON_TRANSFORM_TIMEOUT", "算能 MLIR 转换或验证超时",
@@ -843,33 +879,104 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         # tensors is a diagnostic opt-in, not an implicit extra publishing gate.
         if compare_all_requested:
             deploy_args.append("--compare_all")
+    split_simulation = (
+        reference_available and not compare_all_requested and params["chip"] == "bm1688"
+        and environment.get("separate_bmodel_simulation") is True
+        and environment.get("version") in {"1.30.2", "v1.30.2"}
+        and bool(tools.get("model_runner")) and bool(tools.get("npz_tool"))
+    )
+    if split_simulation:
+        sdk_help = stage_command("model_runner", "--help", deadline=20, stage="Sophon 模拟器能力预检")
+        split_simulation = all(re.search(rf"(?<![\w-]){option}(?![\w-])", sdk_help)
+                               for option in ("--input", "--model", "--output"))
+    tpu_output = out_dir / f"{name}_{params['chip']}_{sdk_precision.lower()}_tpu_outputs.npz"
+    if split_simulation:
+        tpu_output.unlink(missing_ok=True)
+        deploy_args.append("--skip_validation")
+
     inspection_args = dict(python=py, tool=tools["model_tool"], chip=params["chip"],
                            cwd=out_dir, log_file=log_file, env=sdk_env, timeout=timeout)
+
+    def record_candidate(status, artifact, info, *, tpu_reference=None, official_deploy_status=None):
+        if file_record(model) != artifact:
+            raise ValueError("候选 BMODEL 在结构检查后发生变化")
+        write_json_atomic(candidate_evidence, {
+            "schema_version": 1, "status": "CANDIDATE", "compiler_numeric_status": status,
+            "official_deploy_status": official_deploy_status, "hardware_verified": False,
+            "chip": params["chip"], "precision": params["precision"], "sdk_version": environment.get("version"),
+            "source_identity": source_identity, "artifact": artifact, "inspection": info,
+            "onnx": file_record(onnx), "mlir": file_record(mlir), "tpu_reference": tpu_reference,
+            "input": file_record(reference_input) if reference_input is not None else None,
+            "preprocessing": params["preprocessing"], "input_shape": [1, 3, height, width],
+            "supplemental": file_record(supplemental_path) if supplemental else None,
+        })
+
     try:
-        run_cmd(tool_argv(py, "model_deploy", tools["model_deploy"], *deploy_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_deploy")
+        stage_command("model_deploy", *deploy_args, deadline=timeout,
+                      stage="Sophon BMODEL 编译及 TPU IR 验证" if split_simulation else "Sophon model_deploy")
     except Exception as error:
         failure = classify_sophon_deploy_failure(error, reference_available=reference_available)
-        if failure.code == "SOPHON_DEPLOY_TIMEOUT" and model.is_file():
+        if split_simulation and failure.code == "SOPHON_OFFLINE_REFERENCE_FAILED":
+            raise ConversionError("SOPHON_TPU_IR_NUMERIC_FAILED", "算能 TPU IR 官方数值对照失败",
+                                  solution="请检查 model_deploy 比较日志。") from error
+        if (failure.code == "SOPHON_DEPLOY_TIMEOUT" and isinstance(error, ConversionCommandTimeout)
+                and error.scope_stopped and model.is_file()):
             try:
                 artifact, info = inspect_sophon_model(model, **inspection_args)
-                write_json(candidate_evidence, {
-                    "status": "CANDIDATE", "compiler_numeric_status": "TIMEOUT",
-                    "hardware_verified": False, "chip": params["chip"], "precision": params["precision"],
-                    "artifact": artifact, "inspection": info, "onnx": file_record(onnx),
-                    "mlir": file_record(mlir),
-                    "supplemental": file_record(supplemental_path) if supplemental else None,
-                })
+                record_candidate("TIMEOUT", artifact, info)
             except Exception as inspection_error:
                 append_log(log_file, f"候选 BMODEL 证据记录失败：{inspection_error}")
         raise failure from error
-    artifact, info = inspect_sophon_model(model, **inspection_args)
+    if stage_update is not None:
+        stage_update("Sophon BMODEL 结构验证")
+    try:
+        artifact, info = inspect_sophon_model(model, **inspection_args)
+    except ConversionCommandTimeout as error:
+        raise ConversionError("SOPHON_MODEL_INSPECTION_TIMEOUT", "BMODEL 结构检查超时",
+                              solution="请确认 model_tool 可以读取本次 BMODEL。") from error
+    except (ValueError, OSError, ConversionCommandFailed) as error:
+        raise ConversionError("SOPHON_MODEL_INSPECTION_FAILED",
+                              f"BMODEL 结构检查失败：{conversion_failure_excerpt(str(error), limit=1200)}",
+                              solution="请查看 model_tool 日志与编译产物。") from error
+
+    split_evidence = None
+    if split_simulation:
+        tpu_identity = file_record(tpu_output)
+        simulation_input = file_record(reference_input)
+        model_output = out_dir / "sophon_bmodel_simulated.npz"
+        model_output.unlink(missing_ok=True)
+        try:
+            stage_command("model_runner", "--input", str(reference_input), "--model", str(model),
+                          "--output", str(model_output), deadline=min(timeout, 1200), stage="Sophon BMODEL 模拟推理")
+        except ConversionCommandTimeout as error:
+            if error.scope_stopped:
+                try:
+                    if file_record(tpu_output) != tpu_identity or file_record(reference_input) != simulation_input:
+                        raise ValueError("模拟超时后输入或 TPU IR 参考摘要发生变化")
+                    record_candidate("SIMULATION_TIMEOUT", artifact, info, tpu_reference=tpu_identity)
+                except (ValueError, OSError) as evidence_error:
+                    append_log(log_file, f"候选 BMODEL 证据记录失败：{evidence_error}")
+            raise ConversionError("SOPHON_BMODEL_SIMULATION_TIMEOUT", "BMODEL 模拟推理超时",
+                                  solution="核对模拟器日志；已冻结的候选证据可用于后续隔离验证。") from error
+        except (RuntimeError, OSError) as error:
+            raise ConversionError("SOPHON_BMODEL_SIMULATION_FAILED", "BMODEL 模拟推理阶段失败",
+                                  solution="请检查 SDK 模拟器日志。") from error
+        try:
+            report = compare_sophon_simulation(
+                model_output, tpu_output, command=lambda *args, **kwargs: stage_command(
+                    *args, **kwargs, deadline=min(timeout, 300)),
+            )
+            if (file_record(model) != artifact or file_record(tpu_output) != tpu_identity
+                    or file_record(reference_input) != simulation_input):
+                raise ValueError("模拟期间 BMODEL、输入或 TPU IR 参考发生变化")
+        except (RuntimeError, ValueError, OSError) as error:
+            raise ConversionError("SOPHON_BMODEL_NUMERIC_FAILED", "BMODEL 模拟输出数值比较未通过",
+                                  solution="请检查独立 BMODEL 模拟结果及官方比较日志。") from error
+        split_evidence = {"tpu_reference": tpu_identity, "simulation_output": file_record(model_output),
+                          "comparison_report": report}
     if supplemental:
-        write_json_atomic(candidate_evidence, {
-            "status": "CANDIDATE", "compiler_numeric_status": "NOT_VERIFIED_AGAINST_SOURCE_ONNX",
-            "official_deploy_status": "PASSED", "hardware_verified": False,
-            "chip": params["chip"], "precision": params["precision"],
-            "artifact": artifact, "inspection": info, "supplemental": file_record(supplemental_path),
-        })
+        record_candidate("NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info, official_deploy_status="PASSED",
+                         tpu_reference=split_evidence["tpu_reference"] if split_evidence else None)
         raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
                               solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
     write_json(out_dir / "sophon_validation.json", {
@@ -877,6 +984,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         "toolchain": environment, "inspection": info, "artifact": artifact,
         "preprocessing": params["preprocessing"],
         "precision": params["precision"], "input_shape": [1,3,height,width],
+        "split_simulation": split_evidence,
         # Preserve the historical structural/hardware status contract. Compiler
         # numerical verification is independent and must never be inferred from
         # model_tool --info or ordinary successful compilation.
@@ -1208,7 +1316,16 @@ def main():
             ) else ()
             update(job_file, progress=45 if str(params.get('precision')).lower()!='int8' else 30, stage='TPU-MLIR 编译', message='正在生成 BMODEL')
             bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file,
-                                  verified_toolchain=toolchain, verified_detect_labels=detect_labels)
+                                  verified_toolchain=toolchain, verified_detect_labels=detect_labels,
+                                  source_identity={
+                                      'job_id': job.get('id'), 'project_id': job.get('project_id'),
+                                      'algorithm_id': source_trace.get('algorithm_id'),
+                                      'version_id': source_trace.get('version_id'),
+                                      'artifact_id': source_trace.get('artifact_id'),
+                                      'source_sha256': computed_source_sha,
+                                      'label_mapping_sha256': binding.get('mapping_sha256'),
+                                  },
+                                  stage_update=lambda stage: update(job_file, stage=stage, message=stage))
             outputs.extend([copy_artifact(onnx, artifacts), copy_artifact(bmodel, artifacts)])
         elif target == 'ascend':
             update(job_file, progress=12, stage='准备 ONNX', message='正在生成 ATC 输入模型')

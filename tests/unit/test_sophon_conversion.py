@@ -273,11 +273,17 @@ def test_sophon_deploy_timeout_is_distinct_from_numeric_failure():
 
 def test_sophon_command_timeout_survives_worker_wrapper(tmp_path, monkeypatch):
     import subprocess
+    from platform_core.deployment import sophon_process
 
     def time_out(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=b"Create Core")
 
     monkeypatch.setattr(worker.subprocess, "run", time_out)
+    def stage_timeout(argv, *, timeout, on_line, **kwargs):
+        on_line("Create Core")
+        raise sophon_process.StageTimeout(argv, timeout, output=b"Create Core")
+
+    monkeypatch.setattr(sophon_process, "run_stage", stage_timeout)
     log = tmp_path / "convert.log"
     with pytest.raises(worker.ConversionCommandTimeout) as raised:
         worker.run_cmd(["model_deploy.py"], tmp_path, log, timeout=15, stage="Sophon model_deploy")
