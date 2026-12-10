@@ -458,7 +458,7 @@ function reportRunRows(report, model, mode) {
     const metrics = byRun.get(run.run_id) || {};
     const coverage = metrics.coverage || {};
     const prediction = predictions.get(run.run_id) || {};
-    const total = Number(coverage.sample_count ?? prediction.sample_count ?? 0);
+    const total = Number(coverage.frozen_samples ?? coverage.sample_count ?? 0);
     const failed = Number(coverage.failed_samples || 0);
     const rate = total ? (failed / total * 100).toFixed(1) + '%' : '未计算';
     return `<tr data-mmeval-metric-row="${esc(run.run_id)}">
@@ -816,7 +816,9 @@ async function onClick(event) {
     if (button.hasAttribute('disabled')) return;
     button.setAttribute('disabled', 'disabled');
     try {
-      await api(API(projectId(), `/${encodeURIComponent(state.batch.batch_id)}/cancel`),
+      // Cancelling one model must never stop the other runs in the batch.
+      await api(API(projectId(), `/${encodeURIComponent(state.batch.batch_id)}/runs/`
+        + `${encodeURIComponent(state.runId)}/cancel`),
         {method: 'POST', body: JSON.stringify({run_id: state.runId})});
       await openBatch(state.batch.batch_id);
     } catch (error) {

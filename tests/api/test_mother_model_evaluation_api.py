@@ -1027,3 +1027,117 @@ def test_retry_requires_a_terminal_failed_run_and_is_idempotent(client, seeded_p
         json={"idempotency_key": "retry-2"})
     assert done.status_code == 409
     assert done.json()["code"] == "MOTHER_EVAL_RETRY_NOT_ALLOWED"
+
+def test_single_run_cancel_only_touches_that_run(client, seeded_project):
+    import app as platform
+    import uuid
+    from platform_core.task_runtime import TaskKind
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="cancel")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_cancel/samples",
+        files=[("files", ("c.png", _png_bytes((3, 3, 3)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    model_b, _b = _register_mother(platform.DATA_DIR, names=("person",), seed="cancel_b")
+    model_c, _c = _register_mother(platform.DATA_DIR, names=("person",), seed="cancel_c")
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640},
+                       {"asset_id": model_b["asset_id"], "imgsz": 640},
+                       {"asset_id": model_c["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    runs = batch["runs"]
+    assert len(runs) == 3
+    repository = platform.shared_task_repository()
+    middle = runs[1]
+
+    response = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{middle['run_id']}/cancel", json={"run_id": middle["run_id"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelling"
+
+    statuses = {}
+    for row in runs:
+        task = repository.get(row["task_id"])
+        statuses[row["run_id"]] = str(getattr(task.status, "value", task.status))
+    # A queued task has nothing to stop, so the owner may finish it immediately; the
+    # request itself only ever reports "cancelling", never a completed cancel.
+    assert statuses[middle["run_id"]] in {"CANCEL_REQUESTED", "CANCELLED"}
+    # The other two runs must be untouched by a single-run cancel.
+    for row in runs:
+        if row["run_id"] != middle["run_id"]:
+            assert statuses[row["run_id"]] == "QUEUED"
+
+    # Repeating the request on an already finished run is refused, not re-cancelled.
+    again = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{middle['run_id']}/cancel", json={})
+    assert again.status_code in {200, 409}
+    if again.status_code == 200:
+        assert again.json()["status"] == "cancelling"
+    else:
+        assert again.json()["code"] == "MOTHER_EVAL_CANCEL_NOT_ALLOWED"
+
+    # An unknown run is a 404 and never a batch-wide cancel.
+    unknown = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        "/runs/mmret_missing/cancel", json={})
+    assert unknown.status_code == 404
+    assert unknown.json()["code"] == "MOTHER_EVAL_RUN_NOT_FOUND"
+    assert str(getattr(repository.get(runs[0]["task_id"]).status, "value",
+                       repository.get(runs[0]["task_id"]).status)) == "QUEUED"
+
+    # A mismatched body run id is rejected instead of cancelling something else.
+    mismatch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{runs[0]['run_id']}/cancel", json={"run_id": middle["run_id"]})
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "MOTHER_EVAL_RUN_IDENTITY_MISMATCH"
+
+
+def test_export_keeps_zero_detection_and_failed_rows(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="export")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_export/samples",
+        files=[("files", ("e1.png", _png_bytes((4, 4, 4)), "image/png")),
+               ("files", ("e2.png", _png_bytes((8, 8, 8)), "image/png"))],
+    )
+    accepted = upload.json()["accepted"]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": accepted, "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    run = batch["runs"][0]
+    artifacts = platform.shared_task_artifacts()
+    artifacts.atomic_write_json(run["task_id"], "detections.json", {
+        "schema_version": 1, "offset": 0, "items": [
+            {"sample_id": accepted[0]["sample_id"], "status": "succeeded",
+             "width": 96, "height": 64, "detections": []},
+            {"sample_id": accepted[1]["sample_id"], "status": "failed",
+             "width": 96, "height": 64, "detections": [],
+             "error": "inference failed"}]})
+
+    csv_response = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/export?format=csv")
+    assert csv_response.status_code == 200, csv_response.text
+    lines = [line for line in csv_response.text.splitlines() if line.strip()]
+    assert len(lines) == 3  # header + one row per frozen image
+    assert "succeeded" in csv_response.text and "failed" in csv_response.text
+    assert "legacy_unverified" in csv_response.text
+
+    json_response = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/export?format=json")
+    assert json_response.status_code == 200
+    body = json_response.json()
+    assert len(body["items"]) == 2
+    assert body["evidence"]["status"] == "legacy_unverified"

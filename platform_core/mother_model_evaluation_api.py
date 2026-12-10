@@ -635,42 +635,67 @@ def create_mother_model_evaluation_router(
                     if str(row.get("run_id")) == str(run_id)), None)
         if run is None:
             raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
-        rows = list(run_snapshot(batch, run).get("items") or ())
+        snapshot = run_snapshot(batch, run)
+        snapshot_published = bool(snapshot.get("published")) and not snapshot.get("legacy")
+        rows = list(snapshot.get("items") or ())
         if format == "csv":
             import csv
             import io as _io
             from fastapi.responses import PlainTextResponse
 
+            def safe(value: Any) -> Any:
+                """Neutralise spreadsheet formula injection in text fields only."""
+                if not isinstance(value, str):
+                    return value
+                if value[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+                    return "'" + value
+                return value
+
             buffer = _io.StringIO()
             writer = csv.writer(buffer)
-            writer.writerow(["run_id", "sample_id", "filename", "status", "class_id",
-                             "class_name", "confidence", "x1", "y1", "x2", "y2",
-                             "image_sha256", "model_sha256", "imgsz"])
+            writer.writerow(["run_id", "sample_id", "filename", "status", "evidence",
+                             "image_sha256", "model_sha256", "imgsz",
+                             "execution_attempt", "result_digest",
+                             "class_id", "class_name", "confidence",
+                             "x1", "y1", "x2", "y2"])
             filenames = {str(row.get("sample_id")): str(row.get("filename") or "")
                          for row in batch.get("samples") or ()}
             for row in rows:
-                base = [run_id, row.get("sample_id"), filenames.get(str(row.get("sample_id")), ""),
-                        row.get("status"), "", "", "", "", "", "", "",
+                # A successful sample with zero detections is a real result: it must be
+                # exported as a row, not dropped because its box list is empty.
+                boxes = [box for box in (row.get("detections") or ())
+                         if isinstance(box, Mapping)]
+                evidence = "formal" if snapshot_published else "legacy_unverified"
+                base = [safe(str(run_id)), safe(str(row.get("sample_id"))),
+                        safe(filenames.get(str(row.get("sample_id")), "")),
+                        safe(str(row.get("status"))), evidence,
                         row.get("image_sha256"), row.get("model_sha256"),
-                        (row.get("params") or {}).get("imgsz")]
-                boxes = row.get("detections") or ((),)
-                for box in (boxes or [None]):
-                    if box is None:
-                        writer.writerow(base)
-                        continue
+                        (row.get("params") or {}).get("imgsz"),
+                        row.get("execution_attempt"), row.get("result_digest")]
+                if not boxes:
+                    writer.writerow(base + ["", "", "", "", "", ""])
+                    continue
+                for box in boxes:
                     xyxy = list(box.get("xyxy") or ()) + ["", "", "", ""]
-                    writer.writerow([base[0], base[1], base[2], base[3],
-                                     box.get("class_id"), box.get("class_name"),
-                                     box.get("confidence"), *xyxy[:4],
-                                     base[11], base[12], base[13]])
+                    writer.writerow(base + [
+                        box.get("class_id"), safe(str(box.get("class_name") or "")),
+                        box.get("confidence"), *xyxy[:4]])
             return PlainTextResponse(
                 buffer.getvalue(), media_type="text/csv",
                 headers={"Content-Disposition":
                          f'attachment; filename="{run_id}-detections.csv"'})
+        formal = snapshot.get("result") or {}
         return {"ok": True, "run_id": run_id,
                 "model": {"asset_id": run.get("asset_id"),
                           "sha256": run.get("model_sha256")},
                 "params": dict(run.get("params") or {}),
+                "evidence": {"status": "formal" if snapshot_published else
+                             ("legacy_unverified" if snapshot.get("legacy")
+                              else "unpublished"),
+                             "result_ref": str(snapshot.get("reference") or ""),
+                             "execution_attempt": formal.get("execution_attempt"),
+                             "result_digest": str(formal.get("result_digest") or ""),
+                             "plan_digest": str(formal.get("plan_digest") or "")},
                 "items": rows}
 
     # -- isolated ground truth and verified metrics ------------------------
@@ -1014,11 +1039,47 @@ def create_mother_model_evaluation_router(
             if task is None or task.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
                 continue
             try:
-                repository.request_cancel(task.task_id, reason="母模型评测由用户取消")
+                repository.request_cancel(task.task_id)
                 cancelled += 1
             except Exception:  # a terminal task cannot be cancelled; skip it
                 continue
         return {"ok": True, "cancelled": cancelled}
+
+    @router.post(f"{prefix}/{{batch_id}}/runs/{{run_id}}/cancel")
+    def cancel_run(project_id: str, batch_id: str, run_id: str,
+                   payload: Mapping[str, Any] | None = None):
+        """Cancel exactly one run.
+
+        The batch-level endpoint is an explicit "cancel this batch" action; cancelling
+        one model must never stop the other runs of the same batch.
+        """
+        batch = batch_or_404(project_id, batch_id)
+        data = dict(payload or {})
+        requested = str(data.get("run_id") or "").strip()
+        if requested and requested != str(run_id):
+            raise _refuse("MOTHER_EVAL_RUN_IDENTITY_MISMATCH",
+                          "取消请求的运行与该路径不一致", 422)
+        run = next((row for row in batch.get("runs") or ()
+                    if str(row.get("run_id")) == str(run_id)), None)
+        if run is None:
+            raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
+        repository = shared_task_repository()
+        task = repository.get(str(run.get("task_id") or ""))
+        if task is None:
+            raise _refuse("MOTHER_EVAL_TASK_MISSING", "评测运行任务不存在", 404)
+        status = str(getattr(task.status, "value", task.status))
+        if status in {"SUCCEEDED", "PARTIAL_SUCCESS", "FAILED", "CANCELLED"}:
+            raise _refuse("MOTHER_EVAL_CANCEL_NOT_ALLOWED", "该运行已经结束，无法取消", 409)
+        if status in {"CANCEL_REQUESTED", "CANCELLING"}:
+            return {"ok": True, "run_id": str(run_id), "status": "cancelling",
+                    "already_requested": True}
+        try:
+            repository.request_cancel(task.task_id)
+        except Exception as error:  # noqa: BLE001 - terminal or lost lease
+            raise _refuse("MOTHER_EVAL_CANCEL_NOT_ALLOWED",
+                          f"取消请求未被接受：{error}", 409) from error
+        return {"ok": True, "run_id": str(run_id), "status": "cancelling",
+                "already_requested": False}
 
     @router.post(f"{prefix}/{{batch_id}}/runs/{{run_id}}/retry")
     def retry_run(project_id: str, batch_id: str, run_id: str,
