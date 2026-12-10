@@ -21,6 +21,8 @@ const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(fa
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
 const confirmation=ref<Packet['action']|null>(null);
 const visibleNames=computed(()=>rows.value.filter(row=>selected.value.includes(row.id)).map(row=>row.filename));
+const pageCurrent=ref(false);
+const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!pending.value&&selected.value.length>0);
 try{if(key)pending.value=JSON.parse(sessionStorage.getItem(key)||'null')}catch{}
 let browseController:AbortController|null=null,browseSeq=0;
 async function run(action:()=>Promise<void>){
@@ -76,7 +78,7 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value){
  const value=await readRows(signal,pageNumber);
  if(signal.aborted)return;
  rows.value=value.items;total.value=value.total;page.value=value.page;pageSize.value=value.pageSize;
- hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;
+ hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;pageCurrent.value=true;
 }
 async function browse(pageNumber?:number){
  const seq=++browseSeq;
@@ -84,7 +86,7 @@ async function browse(pageNumber?:number){
  const local=new AbortController();browseController=local;
  const detach=()=>local.abort();controller.signal.addEventListener('abort',detach,{once:true});
  const target=pageNumber??1;
- busy.value=true;error.value='';
+ busy.value=true;error.value='';pageCurrent.value=false;
  try{await loadRows(local.signal,target)}
  catch(cause){
   if(local.signal.aborted||seq!==browseSeq)return;
@@ -105,13 +107,14 @@ async function accept(result:Receipt,packet:Packet){
   throw new Error('回执身份异常，结果待确认');
  journal(null);
  if(controller.signal.aborted)return;
- await loadRows(controller.signal);
  selected.value=[];
  message.value='操作已核实';
+ pageCurrent.value=false;
+ await loadRows(controller.signal);
 }
 function execute(){
  const action=confirmation.value;
- if(!action||pending.value||!selected.value.length)return;
+ if(!action||!canChangeMembers.value)return;
  void run(async()=>{
   const packet:Packet={operation_kind:'negative_pool.members.v2',action,image_ids:[...selected.value],expected_revision:revision.value,operation_id:operationId(),
     categories_only:action==='set',category_ids:action==='remove'?[]:[...assigned.value]};
@@ -165,8 +168,8 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-select v-model="assigned" multiple collapse-tags aria-label="操作分类" placeholder="选择要设置的分类">
     <el-option v-for="row in categories.filter(row=>row.enabled)" :key="row.id" :label="row.name" :value="row.id"/>
    </el-select>
-   <el-button v-if="catalog" :disabled="busy||!!pending||!selected.length" @click="confirmation='add'">加入公共池</el-button>
-   <template v-else><el-button :disabled="busy||!!pending||!selected.length" @click="confirmation='set'">替换所选素材分类</el-button><el-button type="danger" plain :disabled="busy||!!pending||!selected.length" @click="confirmation='remove'">移出公共池</el-button></template>
+   <el-button v-if="catalog" :disabled="!canChangeMembers" @click="confirmation='add'">加入公共池</el-button>
+   <template v-else><el-button :disabled="!canChangeMembers" @click="confirmation='set'">替换所选素材分类</el-button><el-button type="danger" plain :disabled="!canChangeMembers" @click="confirmation='remove'">移出公共池</el-button></template>
   </div>
   <el-checkbox-group v-model="selected" :max="200">
    <div v-loading="busy" class="pool-grid material-pool-gallery">
@@ -184,7 +187,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(820px,95vw)" append-to-body>
    <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories()"/>
   </el-dialog>
-  <el-dialog :model-value="!!confirmation" title="确认公共池操作" @close="confirmation=null"><p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p><p v-if="visibleNames.length">{{visibleNames.join('、')}}</p><p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p><template #footer><el-button @click="confirmation=null">取消</el-button><el-button :type="confirmation==='remove'?'danger':'primary'" @click="execute">确认</el-button></template></el-dialog>
+  <el-dialog :model-value="!!confirmation" title="确认公共池操作" @close="confirmation=null"><p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p><p v-if="visibleNames.length">{{visibleNames.join('、')}}</p><p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p><template #footer><el-button @click="confirmation=null">取消</el-button><el-button :type="confirmation==='remove'?'danger':'primary'" :disabled="!canChangeMembers" @click="execute">确认</el-button></template></el-dialog>
  </section>
 </template>
 <style scoped>

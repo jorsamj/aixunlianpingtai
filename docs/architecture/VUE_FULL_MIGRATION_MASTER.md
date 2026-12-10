@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 最近核验的起始远端 SHA | `599a2c26927591f768e8422411ea355c1ca71bee` |
+| 起始 / 最近核验远端 SHA | 起始 `599a2c26927591f768e8422411ea355c1ca71bee`，VUE-02 推送后核验 `a609682dcad54dd173466e83f2452cf9bc991af4` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 已建立主台账和原件索引，VUE-01 已验证 HTTP 与算法回执，VUE-02 已收敛母模型选择、预览竞态及继承布局 |
-| 已确认 CI 失败 | 本轮尚无已核验失败。历史 CI 证据仅适用于所列 SHA |
+| 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 已建主台账，VUE-01 已验证 HTTP 与算法回执，VUE-02 已收敛母模型选择、预览竞态及继承布局，VUE-03 已验证公共池回执与列表刷新各自呈现 |
+| 已确认 CI 失败 | `a609682dcad54dd173466e83f2452cf9bc991af4` 推送后查询一次，Frontend Runtime Stabilization 为 queued。无已核验失败，下一次有效更新补录后续证据 |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
 | 下一批 | 复核 R20-S01/S02 训练草稿和原回执作用域、母模型管理动作、历史 Train 与正式初始化回执。独立推进 G06–G09 的冻结选择、素材和导入差分 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
@@ -58,7 +58,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` | 母模型资产、安全校验、安装任务 | 原始类、公共资格重核、64/65 及扫描确认。训练页仅由资源区选择母模型，见 VUE-02 |
 | G05 · R16 E、R19 | 母模型评测 | 路由表无独立母模型评测 | 母模型评测任务与冻结图片 | 原生工作台及四项关闭状态 |
 | G06 · R12、R17 | 素材库 | `/materials` | Materials、MaterialLibrary、SEL | 跨页排除/恢复、精确集合及删除回执 |
-| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` | v61/公共池及 GT 转入事务 | 确认范围、GT revision 与部分回执 |
+| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` | v61/公共池及 GT 转入事务 | 已验证原回执确认后图库刷新失败的处理。确认范围、GT revision 与部分回执继续验证 |
 | G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、ZipImportRuntime | 标签映射、混合导入与稍后处理 |
 | G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 |
 | G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 快捷键、图层、草稿与正式 GT |
@@ -97,7 +97,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | VUE-00 设计及基线 | PARTIAL | 原件归档及接续入口 `64ad14638098cba225d147891d2c22e680f707d5`。24 域起始矩阵及 token 已登记，继续补逐动作清册和同夹具三端基准 |
 | VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。构建、定向浏览器与隔离后端证据见下。账号变更、其他写入 Owner、公共弹层仍待复核 |
 | VUE-02 母模型与训练 | PARTIAL | 首训母模型选择集中至资源区，初始化面板只读同一个选中模型的预览并取消过期请求。继承基座独占一行，资源控件另行排版。历史 Train、正式训练初始化回执、母模型治理接线和完整视觉矩阵待办 |
-| VUE-03 素材与负样本 | NOT_STARTED | SEL、公开池、导入与视频正式回执 |
+| VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
 | VUE-04 标注与 AI | NOT_STARTED | 三栏专业画布、正式 GT、审核、配置及标签 |
 | VUE-05 算法、任务及评测 | NOT_STARTED | 版本、任务、报告、反馈、真实母模型及算法评测 |
 | VUE-06 转换及系统管理 | NOT_STARTED | 续验、晋升、正式交付、存储与节点 |
@@ -121,6 +121,10 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 - `frontend/tests/native-training.spec.ts` 4 项定向 Playwright 通过（首训、预览竞态、继承、无版本外部算法）。竞态与单一请求、基座宽度均有修复前失败证据。API 使用测试替身。
 - `tests/browser/vue-transfer-plan.spec.mjs` 在真实隔离后端完成项目与算法登记及浏览器策略/映射操作。会话、资源选项和 TransferPlan 响应为替身。正式 TransferPlan 逻辑的 `tests/unit/test_training_transfer_plan.py` 37 项通过。前端契约测试 `model-transfer-plan-vue.test.mjs` 4 项通过。
 - 已查看独立 SPA `test-results/vue-catalog/training-base-inherited-{1366x768,1440x900,1920x1080}.png`（DPR 1、展开技术详情）及 `training-transfer-preview-1440x900.png`（面板裁图）。继承详情占用主栏宽度，长 SHA 折行，三档无文档横向滚动。1366×768 展开详情后，资源控件需继续滚动。保留后续核对普通与高缩放视口、专业映射控件、标签与真实任务回执。
+
+### VUE-03 公共负样本池回执
+
+实现与本记录同提交，可用 `git log -1 -- frontend/src/app/PublicNegativePool.vue` 定位。收到匹配 project、operation ID、kind、action 与 revision 的回执后，先结清原待核记录并清除旧选择，再独立刷新图库。刷新失败时保留已核实状态与上次列表，新成员操作须等待成功的列表读取。隔离 Chrome 执行 `public-negative-pool.spec.ts` 3 项通过，包含回执已取得但随后列表请求收到 503 的回归，同链路只有一次 POST。使用 API 与缩略图替身。已查看 `test-results/vue-catalog/public-pool-verified-refresh-failed-1440x900.png`，独立 SPA、DPR 1，列表可见、操作禁用，查询按钮可用。继续核对正式 API 的 GT 影响预检及真实部分回执。
 
 - 证据记录精确 SHA、测试名与结果、Actions Run / Job、入口 / 状态 / 视口 / DPR、截图/trace、人工视觉结论、请求和读回、测试替身范围及限制。保留在既有 CI Artifact 或隔离测试证据目录，仓库只保存索引。
 - ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。

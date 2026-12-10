@@ -115,6 +115,7 @@ test('public pool category sidebar drives the filter and reuses the category man
 test('project pool restores an unknown write by scoped receipt', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
  let writes=0, receipts=0, operationId='', present=false, account='tester';
+ let failReadAfterReceipt=false;
  let releaseRead:()=>void=()=>{};
  const delayedRead=new Promise<void>(resolve=>{releaseRead=resolve});
  const row={id:'reflection',filename:'reflection.jpg',width:640,height:480,thumbnail_url:'/api/v61/projects/p/materials/reflection/content/thumbnail',annotation_state:'unannotated',
@@ -132,6 +133,7 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
   if(path==='/api/v61/projects/q/negative-pool/categories')return route.fulfill({json:{items:[]}});
   if(path==='/api/v61/projects/q/negative-pool')return route.fulfill({json:{project_id:'q',negative_pool_revision:'9',items:[{...row,id:'q-background',filename:'second-project.jpg'}],total:1}});
   if(path===pool&&url.searchParams.get('query')==='delayed')await delayedRead;
+  if(path===pool&&failReadAfterReceipt)return route.fulfill({status:503,json:{detail:'操作已生效，图库暂时无法刷新'}});
   if(path===pool)return route.fulfill({json:{project_id:'p',negative_pool_revision:present?'1':'0',items:present?examples:[],total:present?examples.length:0}});
   if(path.includes('/content')){const item=examples.find(value=>path.includes('/'+value.id+'/'));const width=item?.width||640,height=item?.height||480;return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#ccd5d8"/><path d="M0 ${height*.7}H${width}V${height}H0z" fill="#647880"/><circle cx="${width*.5}" cy="${height*.45}" r="${Math.min(width,height)*.16}" fill="#d8ab67"/></svg>`})}
   if(path.endsWith('/materials'))return route.fulfill({json:{project_id:'p',items:examples,total:examples.length}});
@@ -145,6 +147,7 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
   }
   if(path===pool+'/operations/'+operationId){
    receipts++;
+   failReadAfterReceipt=true;
    expect(account).toBe('tester');
    expect(url.searchParams.get('operation_kind')).toBe('negative_pool.members.v2');
    return route.fulfill({json:{project_id:'p',operation_id:operationId,operation_kind:'negative_pool.members.v2',
@@ -190,6 +193,15 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await page.getByRole('option',{name:'隔离项目'}).click();
  await recover.click();
  await expect(page.getByRole('status')).toHaveText('操作已核实');
+ await expect(page.getByText('操作已生效，图库暂时无法刷新',{exact:true})).toBeVisible();
+ await expect(recover).toHaveCount(0);
+ await page.getByText('reflection.jpg',{exact:true}).click();
+ await expect(page.getByRole('button',{name:'移出公共池'})).toBeDisabled();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/public-pool-verified-refresh-failed-1440x900.png',animations:'disabled'});
+ failReadAfterReceipt=false;
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect(page.getByRole('button',{name:'移出公共池'})).toBeEnabled();
  await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
  await uxSample(page,'public-negative-pool');
  await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
