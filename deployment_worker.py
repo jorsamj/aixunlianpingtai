@@ -141,6 +141,10 @@ def conversion_failure_excerpt(text: str, limit: int = 10000) -> str:
     return excerpt[-limit:]
 
 
+class ConversionCommandTimeout(RuntimeError):
+    """A conversion subprocess exceeded its execution deadline."""
+
+
 def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None, stage: str = '子进程命令'):
     pretty = subprocess.list2cmdline([str(x) for x in cmd]) if os.name == 'nt' else ' '.join([shlex_quote(str(x)) for x in cmd])
     command_values = [str(x) for x in cmd]
@@ -174,7 +178,7 @@ def run_cmd(cmd: List[str], cwd: Path, log_file: Path, env: Optional[Dict[str, s
         if raw:
             for line in str(raw).splitlines():
                 append_log(log_file, line)
-        raise RuntimeError(
+        raise ConversionCommandTimeout(
             f'命令执行超时（{timeout}s），阶段：{stage}\n{pretty}\n'
             f'{conversion_failure_excerpt(str(raw))}\n完整日志：{log_file}'
         ) from error
@@ -205,7 +209,7 @@ def classify_sophon_deploy_failure(error: Exception, *, reference_available: boo
     timeout, etc.). The raw compiler output stays in convert.log; only an
     explicit comparison failure is reported as a numerical mismatch.
     """
-    if isinstance(error, subprocess.TimeoutExpired):
+    if isinstance(error, (subprocess.TimeoutExpired, ConversionCommandTimeout)):
         return ConversionError(
             "SOPHON_DEPLOY_TIMEOUT", "算能 BMODEL 编译或验证超时，未发布产物",
             solution="请查看转换日志确认超时阶段，检查模型复杂度和编译资源后再重试。",
@@ -649,6 +653,19 @@ def verify_sophon_pt_class_identity(source_trace: dict, observed_names, *, is_pt
     return 'matched'
 
 
+def inspect_sophon_model(model, *, python, tool, chip, cwd, log_file, env, timeout):
+    import re
+
+    artifact = file_record(model)
+    info = run_cmd(tool_argv(python, "model_tool", tool, "--info", str(model)),
+                   cwd, log_file, env=env, timeout=min(timeout, 30), stage="Sophon model_tool --info")
+    observed_chips = set(re.findall(r"\b(?:bm|cv)\d+[a-z]*\b", info.lower()))
+    if observed_chips != {chip}:
+        raise ConversionError("SOPHON_MODEL_CHIP_MISMATCH", "BMODEL结构检查未确认唯一目标芯片",
+                              solution="请检查model_tool与编译工具版本，拒绝把BMODEL登记为其他芯片。")
+    return artifact, info[-8000:]
+
+
 def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None) -> Path:
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
@@ -663,6 +680,9 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     # A failed retry must not inherit an old compiled file from the work folder.
     mlir.unlink(missing_ok=True)
     model.unlink(missing_ok=True)
+    (out_dir / "sophon_validation.json").unlink(missing_ok=True)
+    candidate_evidence = out_dir / "sophon_candidate.json"
+    candidate_evidence.unlink(missing_ok=True)
     timeout = int(params.get("timeout") or 3600)
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
@@ -685,8 +705,15 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         reference_output = out_dir / "sophon_mlir_reference_v1.npz"
         reference_output.unlink(missing_ok=True)
         transform_args.extend(["--test_input", str(reference_input), "--test_result", str(reference_output)])
-    run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_transform")
-    file_record(mlir)
+    try:
+        run_cmd(tool_argv(py, "model_transform", tools["model_transform"], *transform_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_transform")
+        file_record(mlir)
+    except (subprocess.TimeoutExpired, ConversionCommandTimeout) as error:
+        raise ConversionError("SOPHON_TRANSFORM_TIMEOUT", "算能 MLIR 转换或验证超时") from error
+    except (RuntimeError, OSError, ValueError) as error:
+        if reference_available and "npz compare failed" in str(error).lower():
+            raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED", "算能 ONNX 与 MLIR 官方数值对照未通过") from error
+        raise ConversionError("SOPHON_TRANSFORM_FAILED", "算能 MLIR 转换失败或产物缺失") from error
     if reference_available:
         file_record(reference_output)
     chip_option = environment.get("chip_option") or "--chip"
@@ -702,21 +729,28 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         # tensors is a diagnostic opt-in, not an implicit extra publishing gate.
         if compare_all_requested:
             deploy_args.append("--compare_all")
+    inspection_args = dict(python=py, tool=tools["model_tool"], chip=params["chip"],
+                           cwd=out_dir, log_file=log_file, env=sdk_env, timeout=timeout)
     try:
         run_cmd(tool_argv(py, "model_deploy", tools["model_deploy"], *deploy_args), out_dir, log_file, env=sdk_env, timeout=timeout, stage="Sophon model_deploy")
     except Exception as error:
-        raise classify_sophon_deploy_failure(error, reference_available=reference_available) from error
-    file_record(model)
-    info = run_cmd(tool_argv(py, "model_tool", tools["model_tool"], "--info", str(model)),
-                   out_dir, log_file, env=sdk_env, timeout=min(timeout, 30), stage="Sophon model_tool --info")
-    import re
-    observed_chips = set(re.findall(r"\b(?:bm|cv)\d+[a-z]*\b", info.lower()))
-    if observed_chips != {params["chip"]}:
-        raise ConversionError("SOPHON_MODEL_CHIP_MISMATCH", "BMODEL结构检查未确认唯一目标芯片",
-                              solution="请检查model_tool与编译工具版本，拒绝把BMODEL登记为其他芯片。")
+        failure = classify_sophon_deploy_failure(error, reference_available=reference_available)
+        if failure.code == "SOPHON_DEPLOY_TIMEOUT" and model.is_file():
+            try:
+                artifact, info = inspect_sophon_model(model, **inspection_args)
+                write_json(candidate_evidence, {
+                    "status": "CANDIDATE", "compiler_numeric_status": "TIMEOUT",
+                    "hardware_verified": False, "chip": params["chip"], "precision": params["precision"],
+                    "artifact": artifact, "inspection": info, "onnx": file_record(onnx),
+                    "mlir": file_record(mlir),
+                })
+            except Exception as inspection_error:
+                append_log(log_file, f"候选 BMODEL 证据记录失败：{inspection_error}")
+        raise failure from error
+    artifact, info = inspect_sophon_model(model, **inspection_args)
     write_json(out_dir / "sophon_validation.json", {
         "structure": "passed", "chip": params["chip"], "hardware_verified": False,
-        "toolchain": environment, "inspection": info[-8000:], "artifact": file_record(model),
+        "toolchain": environment, "inspection": info, "artifact": artifact,
         "preprocessing": params["preprocessing"],
         "precision": params["precision"], "input_shape": [1,3,height,width],
         # Preserve the historical structural/hardware status contract. Compiler

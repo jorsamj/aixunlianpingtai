@@ -271,6 +271,21 @@ def test_sophon_deploy_timeout_is_distinct_from_numeric_failure():
     assert failure.code == "SOPHON_DEPLOY_TIMEOUT"
 
 
+def test_sophon_command_timeout_survives_worker_wrapper(tmp_path, monkeypatch):
+    import subprocess
+
+    def time_out(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=b"Create Core")
+
+    monkeypatch.setattr(worker.subprocess, "run", time_out)
+    log = tmp_path / "convert.log"
+    with pytest.raises(worker.ConversionCommandTimeout) as raised:
+        worker.run_cmd(["model_deploy.py"], tmp_path, log, timeout=15, stage="Sophon model_deploy")
+    failure = worker.classify_sophon_deploy_failure(raised.value, reference_available=True)
+    assert failure.code == "SOPHON_DEPLOY_TIMEOUT"
+    assert "Create Core" in log.read_text(encoding="utf-8")
+
+
 def test_sophon_probe_existing_but_broken_tools_are_unavailable(tmp_path):
     from platform_core.sophon_runtime import probe_sophon_toolchain
     facts=probe_sophon_toolchain(_tool_fixture(tmp_path,broken=True))
