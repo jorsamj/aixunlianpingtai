@@ -9,6 +9,36 @@ async function assets(page:Page){
  });
 }
 
+for(const body of ['<html>Session expired</html>', '']){
+ test(`expired SPA session keeps its deep link with a ${body ? 'gateway HTML' : 'blank'} 401`,async({page})=>{
+  await assets(page);
+  await page.route('**/api/auth/session',route=>route.fulfill({status:401,contentType:'text/html',body}));
+  await page.route('**/login?*',route=>route.fulfill({body:'隔离登录页'}));
+  const entry='/app/#/projects/p/algorithms?source=training';
+  await page.goto(entry);
+  await expect(page).toHaveURL(`/login?next=${encodeURIComponent(entry)}`);
+ });
+}
+
+test('algorithm library shows the structured API refusal and hides gateway response bodies',async({page})=>{
+ await assets(page);
+ await page.route('**/api/auth/session',route=>route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}}));
+ await page.route('**/api/projects',route=>route.fulfill({json:[{id:'p',name:'隔离项目'}]}));
+ const catalog='**/api/v12/projects/p/algorithms?*';
+ await page.route(catalog,route=>route.fulfill({status:403,json:{detail:{code:'FORBIDDEN',message:'项目访问已撤销',solution:'请切换项目'}}}));
+ await page.goto('/app/#/projects/p/algorithms');
+ await expect(page.getByText(/项目访问已撤销.*请切换项目/s)).toBeVisible();
+ await page.unroute(catalog);
+ await page.route(catalog,route=>route.fulfill({status:502,contentType:'text/html',body:'<html>internal upstream</html>'}));
+ await page.reload();
+ await expect(page.getByText('请求失败（HTTP 502）',{exact:true})).toBeVisible();
+ await expect(page.getByText(/internal upstream/)).toHaveCount(0);
+ await page.unroute(catalog);
+ await page.route(catalog,route=>route.fulfill({status:204}));
+ await page.reload();
+ await expect(page.getByText('响应缺少有效 JSON（HTTP 204）',{exact:true})).toBeVisible();
+});
+
 
 test('independent cards use canonical API for CRUD, versions and refresh without loading legacy code',async({page})=>{
  await assets(page);const calls:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>calls.push(new URL(r.url()).pathname));

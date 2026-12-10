@@ -7,7 +7,7 @@
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
 | 最近核验的起始远端 SHA | `599a2c26927591f768e8422411ea355c1ca71bee` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 与 VUE-01 在研 |
+| 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 已建立主台账和原件索引，VUE-01 已验证 HTTP 修复与算法创建回执纵切片 |
 | 已确认 CI 失败 | 本轮尚无已核验失败。历史 CI 证据仅适用于所列 SHA |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
 | 下一批 | 复核 R20 的会话与回执风险，随后按 VUE-02 核对母模型与训练创建的正式来源及 TransferPlan 接线 |
@@ -94,8 +94,8 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 
 | 批次 | 状态 | 实际进度与下一项 |
 |---|---|---|
-| VUE-00 设计及基线 | IN_PROGRESS | 原件归档、24 域起始矩阵、现有 token 及接续入口。补逐动作证据及同夹具三端视觉基准 |
-| VUE-01 公共基础设施 | IN_PROGRESS | 复现与修复共享 HTTP 解析。继续核对账号切换/写入回执及代表性业务纵切片 |
+| VUE-00 设计及基线 | PARTIAL | 原件归档及接续入口 `64ad14638098cba225d147891d2c22e680f707d5`。24 域起始矩阵及 token 已登记，继续补逐动作清册和同夹具三端基准 |
+| VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。构建、定向浏览器与隔离后端证据见下。账号变更、其他写入 Owner、公共弹层仍待复核 |
 | VUE-02 母模型与训练 | NOT_STARTED | 正式来源、TransferPlan、历史 Train、训练表单与初始化回执 |
 | VUE-03 素材与负样本 | NOT_STARTED | SEL、公开池、导入与视频正式回执 |
 | VUE-04 标注与 AI | NOT_STARTED | 三栏专业画布、正式 GT、审核、配置及标签 |
@@ -107,6 +107,12 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 状态分别使用 NOT_STARTED、IN_PROGRESS、IMPLEMENTED、PARTIAL、CI_PENDING、VERIFIED、FIELD_PENDING、BLOCKED、DEFERRED。每批在本表或关联记录登记实现 SHA、CI、后续动作。构建、CI、浏览器视觉、API/Worker 正式读回及现场是独立证据。
 
 ## 验收证据、Skills 和接续
+
+### VUE-01 HTTP 与算法创建回执
+
+代码与证据由同一 Git 提交保存，可用 `git log -1 -- frontend/src/app/http.ts` 定位确切实现 SHA。R20-H01/H02/H03 在 `app-shell.spec.ts` 验证 HTML/空 401 保留深链、403 detail 对象、HTML 502 和 JSON 契约收到 204。旧代码的 401 与 detail 回归各失败一次，当前通过。算法 CRUD 与未知写入 mock 回归通过。SPA 离线构建核验 115 项本地资源，仍有既有大 chunk 提示。
+
+`tests/browser/vue-algorithm-receipt.spec.mjs` 在真实本地 Chrome 和 `tools/test_server.py` 的隔离持久化后端通过。算法创建由正式 API 完成，Playwright 只在提交落库后替换返回为 HTML 502。刷新保留待核，按原算法 ID GET 核对响应中的 ID 与名称，新增按钮恢复，全流程仅一次 POST。截图位于该测试输出目录，`native-algorithm-unknown-1440x900.png` 和 `native-algorithm-verified-1366x768.png`，独立 SPA，DPR 1。人工复核确认未知状态和主要按钮可达，1366 宽工具条换行。GitHub Actions Run/Job 待精确 SHA 查询。暂无生产、Legacy 或嵌入的本次运行证据。
 
 - 证据记录精确 SHA、测试名与结果、Actions Run / Job、入口 / 状态 / 视口 / DPR、截图/trace、人工视觉结论、请求和读回、测试替身范围及限制。保留在既有 CI Artifact 或隔离测试证据目录，仓库只保存索引。
 - ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。

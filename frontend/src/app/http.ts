@@ -1,34 +1,55 @@
 import {messageFromApiError,withRequestDeadline} from '../../../static/modules/api.js';
 export function login(){location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash))}
-function apiError(body:unknown,status:number){
-  let message='';
-  const record=(body&&typeof body==='object'?body:{}) as Record<string,unknown>;
-  try{message=messageFromApiError((record.error||((record.message?record:{message:typeof record.detail==='string'?record.detail:'请求失败'}))) as Record<string,unknown>)}catch{message=''}
-  const code=(record.code??(record.error as {code?:unknown}|undefined)?.code);
-  return Object.assign(new Error(message||`请求失败（HTTP ${status}）`),{httpStatus:status,code});
+function objectRecord(value:unknown):Record<string,unknown>{
+  return value&&typeof value==='object'?value as Record<string,unknown>:{};
+}
+function errorText(value:unknown){
+  return typeof value==='string'&&value.trim()?value:undefined;
+}
+async function apiError(response:Response,mutation:boolean){
+  const status=response.status;
+  if(status===401)login();
+  const record=objectRecord(await response.json().catch(()=>undefined));
+  const error=objectRecord(record.error);
+  const detail=objectRecord(record.detail);
+  const message=messageFromApiError({
+    message:errorText(error.message)??errorText(record.message)??errorText(detail.message)
+      ??errorText(record.detail)??`请求失败（HTTP ${status}）`,
+    detail:errorText(error.detail)??errorText(detail.detail),
+    solution:errorText(error.solution)??errorText(record.solution)??errorText(detail.solution),
+  });
+  return Object.assign(new Error(message),{
+    httpStatus:status,
+    code:record.code??error.code??detail.code,
+    outcome:mutation&&(status===408||status===429||status>=500)?'UNKNOWN':undefined,
+  });
 }
 export function request<T>(url:string,options:RequestInit={},timeoutMs?:number):Promise<T>{
+  const mutation=!!options.method&&!['GET','HEAD'].includes(options.method.toUpperCase());
   return withRequestDeadline(async signal=>{
     const headers=new Headers(options.headers);
     if(!(options.body instanceof FormData)&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
     const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
-    const body=await response.json();
-    if(!response.ok){if(response.status===401)login();throw apiError(body,response.status)}
-    return body as T;
-  },{signal:options.signal||undefined,mutation:!!options.method&&options.method!=='GET',timeoutMs});
+    if(!response.ok)throw await apiError(response,mutation);
+    try{return await response.json() as T}
+    catch{
+      // These callers require a JSON payload, including a receipt for writes.
+      throw Object.assign(new Error(`响应缺少有效 JSON（HTTP ${response.status}）`),{
+        httpStatus:response.status,
+        code:'INVALID_JSON_RESPONSE',
+        outcome:mutation?'UNKNOWN':undefined,
+      });
+    }
+  },{signal:options.signal||undefined,mutation,timeoutMs});
 }
 // Text responses (logs/reports) keep the same 401/deadline/cancel contract as JSON reads.
 export function requestText(url:string,options:RequestInit={}):Promise<string>{
+  const mutation=!!options.method&&!['GET','HEAD'].includes(options.method.toUpperCase());
   return withRequestDeadline(async signal=>{
-    const response=await fetch(url,{...options,credentials:'same-origin',signal,headers:{Accept:'text/plain',...options.headers}});
-    const body=await response.text();
-    if(!response.ok){
-      if(response.status===401)login();
-      let parsed:unknown=body;
-      try{parsed=JSON.parse(body)}catch{/* plain-text error body stays as-is */}
-      const error=apiError(typeof parsed==='string'?{detail:parsed.slice(0,600)}:parsed,response.status);
-      throw error;
-    }
-    return body;
-  },{signal:options.signal||undefined,mutation:!!options.method&&options.method!=='GET'});
+    const headers=new Headers(options.headers);
+    if(!headers.has('Accept'))headers.set('Accept','text/plain');
+    const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
+    if(!response.ok)throw await apiError(response,mutation);
+    return await response.text();
+  },{signal:options.signal||undefined,mutation});
 }
