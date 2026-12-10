@@ -1,7 +1,10 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b']) test('native training: '+variant,async({page})=>{
+for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race']) test('native training: '+variant,async({page})=>{
+ const previewRace=variant==='transfer-preview-race';
+ const heldPreviews=new Map<string,()=>void>();
+ let trainingOptionsReads=0;
  const fixedZip=variant==='fixed-zip',derived=variant==='sel01b';
  const selectionMembers=new Map<string,string[]>(),expiredParents=new Set<string>();
  const deriveRequests:any[]=[];let loseResponse=derived;
@@ -26,7 +29,10 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   }
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',trainable:false,public_mother_eligible:true,source:'upload',local_usage:{message:'本机缺少模型权重'}}]}]}});
+  if(path==='/api/training_options'){
+   trainingOptionsReads++;
+   return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',trainable:false,public_mother_eligible:true,source:'upload',local_usage:{message:'本机缺少模型权重'}}]}]}});
+  }
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
@@ -136,7 +142,13 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
     if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
   if(path.endsWith('/train/start')){posts++;expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}})}
-  if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  if(path.endsWith('/transfer-plan')){
+   if(previewRace&&data.model==='long-model-a.pt'){
+    await new Promise<void>(resolve=>{heldPreviews.set(data.model,resolve)});
+    return route.fulfill({status:503,json:{detail:'旧母模型请求失败'}}).catch(()=>{});
+   }
+   return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:previewRace?'当前母模型版本乙':'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  }
   throw new Error('Unexpected API '+path);
  });
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
@@ -144,6 +156,26 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
  // and a NO_HISTORY answer must not block the form with a warning.
  await expect.poll(()=>resolutionCalls).toBeGreaterThan(0);
  await expect(page.locator('.el-alert--warning')).toHaveCount(0);
+ if(previewRace){
+  const model=page.locator('.el-form-item').filter({has:page.getByText('母模型',{exact:true})}).getByRole('combobox');
+  await model.press('ArrowDown');
+  const oldRequest=page.waitForRequest(request=>request.url().endsWith('/transfer-plan')&&request.postDataJSON()?.model==='long-model-a.pt');
+  await page.getByRole('option',{name:/工业视觉检测母模型长名称版本甲/}).click();
+  const old=await oldRequest;
+  const cancelled=page.waitForEvent('requestfailed',{predicate:request=>request===old,timeout:2500});
+  await model.press('ArrowDown');
+  await page.getByRole('option',{name:/工业视觉检测母模型长名称版本乙/}).click();
+  try{await cancelled}finally{heldPreviews.get('long-model-a.pt')?.()}
+  const plan=page.locator('[data-vue-model-transfer-plan]');
+  await expect(plan).toContainText('当前母模型版本乙');
+  await expect(plan).not.toContainText('旧母模型请求失败');
+  await expect(plan.getByRole('combobox',{name:'来源母模型'})).toHaveCount(0);
+  expect(trainingOptionsReads).toBe(1);
+  await page.setViewportSize({width:1440,height:900});
+  await plan.screenshot({path:'../test-results/vue-catalog/training-transfer-preview-1440x900.png',animations:'disabled'});
+  expect(posts).toBe(0);
+  return;
+ }
  if(variant==='ordinary'){
   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
@@ -655,8 +687,16 @@ test('native training: external histories inherit one read-only base',async({pag
  await expect(card).toContainText('weight-c');
  await expect(card).toContainText('c'.repeat(64));
  await expect(card.getByRole('link',{name:'在算法库查看该版本'})).toHaveAttribute('href',/version=v3/);
- await page.setViewportSize({width:1440,height:900});
- await page.screenshot({path:'../test-results/vue-catalog/training-base-inherited-1440x900.png',animations:'disabled'});
+ const resources=page.getByRole('region',{name:'模型与训练资源'});
+ for(const [width,height] of [[1366,768],[1440,900],[1920,1080]]){
+  await page.setViewportSize({width,height});
+  const panel=await resources.boundingBox();
+  const facts=await card.boundingBox();
+  expect(facts!.width).toBeGreaterThan(panel!.width*0.9);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
+  await resources.scrollIntoViewIfNeeded();
+  await page.screenshot({path:`../test-results/vue-catalog/training-base-inherited-${width}x${height}.png`,animations:'disabled'});
+ }
 });
 
 test('native training: an unreadable base blocks instead of offering a mother model',async({page})=>{
