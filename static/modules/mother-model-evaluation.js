@@ -21,6 +21,12 @@ const state = {
   busy: false,
   metricsHtml: '',
   metricRange: 'full',
+  gtMode: false,
+  gtCategory: '',
+  pendingGt: [],
+  savedGt: [],
+  dragBox: null,
+  gtAnnotatedCount: 0,
   error: '',
   timer: null,
   requestId: 0,
@@ -176,7 +182,9 @@ function sampleHtml() {
     <div class="mmeval-viewer">
       <img data-mmeval-image src="${API(projectId(), `/datasets/${encodeURIComponent(sample.dataset_id || state.batch.dataset_id || '')}/samples/${encodeURIComponent(row.sample_id)}/image`)}"
         alt="${esc(sample.filename || row.sample_id)}">
-      <canvas data-mmeval-canvas></canvas>
+      <canvas data-mmeval-canvas width="${Number(row.width) || 1}"
+        height="${Number(row.height) || 1}"
+        ${state.gtMode ? 'data-mmeval-gt-canvas="1"' : ''}></canvas>
       <p class="mmeval-hint">${esc(sample.filename || row.sample_id)} ·
         ${Number(row.width || sample.width || 0)}×${Number(row.height || sample.height || 0)} ·
         原图像素坐标</p>
@@ -195,11 +203,27 @@ function sampleHtml() {
             data-mmeval-review="${value}">${label}</button>`).join('')}
       </div>
       <p class="mmeval-hint">人工复核绑定当前模型运行与结果身份（${esc(String(run?.result_digest || '').slice(0, 8) || '未固化')}）。</p>
+      <h4>独立评测 GT</h4>
+      <div class="mmeval-gt-toolbar">
+        <button class="btn mini ${state.gtMode ? 'primary' : 'soft'}" data-mmeval-gt-mode>
+          ${state.gtMode ? '绘制中（拖拽画框）' : '绘制 GT'}</button>
+        <select data-mmeval-gt-category>
+          ${(state.batch.categories || []).map(code => `<option value="${esc(code)}"
+            ${String(state.gtCategory || '') === String(code) ? 'selected' : ''}>${esc(code)}</option>`).join('')}
+        </select>
+        <button class="btn mini" data-mmeval-gt-undo ${state.pendingGt.length ? '' : 'disabled'}>撤销</button>
+        <button class="btn mini" data-mmeval-gt-empty>确认无目标</button>
+        <button class="btn mini primary" data-mmeval-gt-save
+          ${state.gtMode ? '' : 'disabled'}>保存 GT</button>
+      </div>
+      <p class="mmeval-hint">当前 GT：${esc(gtStateText())} ·
+        已绘制 ${state.pendingGt.length} 个框（仅用户确认后成为正式 GT，模型预测不会被自动采纳）。</p>
       <div class="mmeval-nav">
         <button class="btn mini" data-mmeval-prev ${state.sampleIndex <= 0 ? 'disabled' : ''}>上一张</button>
         <span>${state.sampleIndex + 1} / ${state.samples.length}</span>
         <button class="btn mini" data-mmeval-next
           ${state.sampleIndex >= state.samples.length - 1 ? 'disabled' : ''}>下一张</button>
+        <button class="btn mini" data-mmeval-fullscreen>全屏</button>
       </div>
     </div>
   </div>`;
@@ -236,41 +260,118 @@ function render() {
   drawBoxes();
 }
 
+function gtStateText() {
+  const row = state.samples[state.sampleIndex];
+  if (!row) return '未选择样本';
+  const saved = (state.batch?.ground_truth || {})[row.sample_id];
+  if (!saved) return '尚未标注（不参与正式指标）';
+  return ({annotated: '已标注', confirmed_empty: '已确认无目标', unannotated: '未标注'})[
+    String(saved.state)] || String(saved.state);
+}
+
 function drawBoxes() {
   const canvas = root?.querySelector?.('[data-mmeval-canvas]');
   const image = root?.querySelector?.('[data-mmeval-image]');
   const row = state.samples[state.sampleIndex];
   if (!canvas || !image || !row) return;
+  const drawOne = (context, scale, box, stroke, label) => {
+    const [x1, y1, x2, y2] = box.xyxy || [];
+    context.strokeStyle = stroke;
+    context.beginPath();
+    context.rect(x1 * scale, y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale);
+    context.stroke();
+    if (!label) return;
+    context.fillStyle = stroke;
+    context.fillRect(x1 * scale, Math.max(0, y1 * scale - 16),
+      context.measureText(label).width + 8, 16);
+    context.fillStyle = '#fff';
+    context.fillText(label, x1 * scale + 4, Math.max(12, y1 * scale - 4));
+  };
   const paint = () => {
-    if (!image.naturalWidth) return;
-    const width = image.clientWidth;
-    const height = image.clientHeight;
-    if (!width || !height) return;
-    const scale = width / image.naturalWidth;
-    canvas.width = width;
-    canvas.height = height;
-    canvas.style.width = width + 'px';
-    canvas.style.height = height + 'px';
+    // The canvas lives in original-pixel space; CSS scales it over the image, so
+    // a letterboxed or resized preview can never shift a box.
+    const naturalWidth = Number(row.width) || image.naturalWidth || 0;
+    const naturalHeight = Number(row.height) || image.naturalHeight || 0;
+    if (!naturalWidth || !naturalHeight) return;
+    canvas.width = naturalWidth;
+    canvas.height = naturalHeight;
     const context = canvas.getContext('2d');
     if (!context) return;
-    context.clearRect(0, 0, width, height);
-    context.lineWidth = 2;
-    context.font = '12px sans-serif';
+    context.clearRect(0, 0, naturalWidth, naturalHeight);
+    context.lineWidth = Math.max(1, Math.round(naturalWidth / 320));
+    context.font = `${Math.max(9, Math.round(naturalWidth / 28))}px sans-serif`;
+    const scale = 1;
     for (const box of row.detections || []) {
-      const [x1, y1, x2, y2] = box.xyxy || [];
-      context.strokeStyle = '#3b82f6';
-      context.beginPath();
-      context.rect(x1 * scale, y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale);
-      context.stroke();
-      const label = `${box.class_name || box.class_id} ${(Number(box.confidence) * 100).toFixed(0)}%`;
-      context.fillStyle = 'rgba(59,130,246,.85)';
-      context.fillRect(x1 * scale, Math.max(0, y1 * scale - 16), context.measureText(label).width + 8, 16);
-      context.fillStyle = '#fff';
-      context.fillText(label, x1 * scale + 4, Math.max(12, y1 * scale - 4));
+      drawOne(context, scale, box, '#3b82f6',
+        `${box.class_name || box.class_id} ${(Number(box.confidence) * 100).toFixed(0)}%`);
+    }
+    // Saved GT (green) and the boxes the user has drawn but not saved (orange).
+    for (const box of state.savedGt) {
+      drawOne(context, scale, box, '#16a34a', `GT ${box.category || ''}`);
+    }
+    for (const box of state.pendingGt) {
+      drawOne(context, scale, box, '#f59e0b', `新 GT ${box.category || ''}`);
+    }
+    if (state.dragBox) {
+      const {x1, y1, x2, y2} = state.dragBox;
+      context.strokeStyle = '#f59e0b';
+      context.setLineDash([4, 3]);
+      context.strokeRect(Math.min(x1, x2), Math.min(y1, y2),
+        Math.abs(x2 - x1), Math.abs(y2 - y1));
+      context.setLineDash([]);
     }
   };
   if (image.complete) paint();
   image.onload = paint;
+}
+
+function loadGtForSample() {
+  const row = state.samples[state.sampleIndex];
+  const saved = row ? (state.batch?.ground_truth || {})[row.sample_id] : null;
+  state.savedGt = (saved?.boxes || []).map(box => ({category: box.category,
+    xyxy: box.xyxy}));
+  state.pendingGt = state.savedGt.map(box => ({...box}));
+  state.gtMode = false;
+  state.dragBox = null;
+}
+
+function canvasPoint(event) {
+  const canvas = root?.querySelector?.('[data-mmeval-canvas]');
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  return {
+    x: Math.max(0, Math.min(canvas.width, (event.clientX - rect.left) * scaleX)),
+    y: Math.max(0, Math.min(canvas.height, (event.clientY - rect.top) * scaleY)),
+  };
+}
+
+async function saveGroundTruth(stateValue) {
+  const row = state.samples[state.sampleIndex];
+  if (!row || !state.batch) return;
+  const boxes = stateValue === 'confirmed_empty' ? [] : state.pendingGt
+    .filter(box => Math.abs(box.xyxy[2] - box.xyxy[0]) >= 1
+      && Math.abs(box.xyxy[3] - box.xyxy[1]) >= 1)
+    .map(box => ({category: String(box.category || state.gtCategory
+      || (state.batch.categories || [])[0] || ''), xyxy: box.xyxy}));
+  try {
+    const body = await api(API(projectId(),
+      `/${encodeURIComponent(state.batch.batch_id)}/ground-truth`), {
+      method: 'POST',
+      body: JSON.stringify({sample_id: row.sample_id, state: stateValue,
+        boxes}),
+    });
+    state.batch.ground_truth = {...(state.batch.ground_truth || {}),
+      [row.sample_id]: body.ground_truth};
+    state.gtAnnotatedCount = body.gt_annotated_count;
+    loadGtForSample();
+    state.error = '';
+  } catch (error) {
+    state.error = String(error?.message || error);
+  }
+  render();
 }
 
 // -- data --------------------------------------------------------------
@@ -306,6 +407,7 @@ async function loadSamples() {
   if (id !== state.requestId) return;
   state.samples = body.items || [];
   state.sampleIndex = Math.min(state.sampleIndex, Math.max(0, state.samples.length - 1));
+  loadGtForSample();
   render();
 }
 
@@ -439,6 +541,9 @@ function mount() {
   document.body.appendChild(root);
   root.addEventListener('click', onClick, true);
   root.addEventListener('change', onChange, true);
+  root.addEventListener('pointerdown', onPointerDown, true);
+  root.addEventListener('pointermove', onPointerMove, true);
+  root.addEventListener('pointerup', onPointerUp, true);
   return root;
 }
 
@@ -501,16 +606,39 @@ async function onClick(event) {
   if (target.closest('[data-mmeval-create]')) { await createEvaluation(); return; }
   if (target.closest('[data-mmeval-prev]')) {
     state.sampleIndex = Math.max(0, state.sampleIndex - 1);
+    loadGtForSample();
     render();
     return;
   }
   if (target.closest('[data-mmeval-next]')) {
     state.sampleIndex = Math.min(state.samples.length - 1, state.sampleIndex + 1);
+    loadGtForSample();
     render();
     return;
   }
   const review = target.closest('[data-mmeval-review]');
   if (review) { await saveReview(review.dataset.mmevalReview); return; }
+  if (target.closest('[data-mmeval-gt-mode]')) {
+    state.gtMode = !state.gtMode;
+    const canvas = root?.querySelector?.('[data-mmeval-canvas]');
+    if (canvas) canvas.dataset.mmevalGtCanvas = state.gtMode ? '1' : '';
+    render();
+    return;
+  }
+  if (target.closest('[data-mmeval-gt-undo]')) {
+    state.pendingGt = state.pendingGt.slice(0, -1);
+    render();
+    return;
+  }
+  if (target.closest('[data-mmeval-gt-empty]')) { await saveGroundTruth('confirmed_empty'); return; }
+  if (target.closest('[data-mmeval-gt-save]')) {
+    await saveGroundTruth(state.pendingGt.length ? 'annotated' : 'unannotated');
+    return;
+  }
+  if (target.closest('[data-mmeval-fullscreen]')) {
+    root?.querySelector?.('.mmeval-panel')?.classList?.toggle?.('is-fullscreen');
+    return;
+  }
   if (target.closest('[data-mmeval-metrics]')) { await loadMetrics(); return; }
   if (target.closest('[data-mmeval-export]')) {
     if (!state.batch) return;
@@ -518,6 +646,42 @@ async function onClick(event) {
       `/${encodeURIComponent(state.batch.batch_id)}/runs/${encodeURIComponent(state.runId)}/export?format=csv`),
       '_blank', 'noopener');
   }
+}
+
+// -- GT drawing --------------------------------------------------------
+function onPointerDown(event) {
+  if (!state.gtMode || !event.target?.matches?.('[data-mmeval-canvas]')) return;
+  const point = canvasPoint(event);
+  if (!point) return;
+  event.preventDefault();
+  root?.querySelector?.('[data-mmeval-canvas]')?.setPointerCapture?.(event.pointerId);
+  state.dragBox = {x1: point.x, y1: point.y, x2: point.x, y2: point.y};
+}
+
+function onPointerMove(event) {
+  if (!state.dragBox) return;
+  const point = canvasPoint(event);
+  if (!point) return;
+  state.dragBox.x2 = point.x;
+  state.dragBox.y2 = point.y;
+  drawBoxes();
+}
+
+function onPointerUp() {
+  const box = state.dragBox;
+  if (!box) return;
+  state.dragBox = null;
+  const width = Math.abs(box.x2 - box.x1);
+  const height = Math.abs(box.y2 - box.y1);
+  if (width < 2 || height < 2) { drawBoxes(); return; }
+  const category = state.gtCategory
+    || (state.batch?.categories || [])[0] || '';
+  state.pendingGt = [...state.pendingGt, {
+    category,
+    xyxy: [Math.min(box.x1, box.x2), Math.min(box.y1, box.y2),
+           Math.max(box.x1, box.x2), Math.max(box.y1, box.y2)],
+  }];
+  render();
 }
 
 function onChange(event) {
@@ -534,6 +698,10 @@ function onChange(event) {
     return;
   }
   if (target.matches('[data-mmeval-imgsz]')) { state.imgsz = Number(target.value) || 640; return; }
+  if (target.matches('[data-mmeval-gt-category]')) {
+    state.gtCategory = String(target.value || '');
+    return;
+  }
   if (target.matches('[data-mmeval-metric-range]')) {
     state.metricRange = target.value === 'common' ? 'common' : 'full';
     return;

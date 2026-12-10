@@ -58,6 +58,7 @@ const SAMPLE_ROWS = {
 };
 
 async function prepare(page, request) {
+  const gtBodies = [];
   const project = await (await request.post('/api/projects', {
     data: {name: PROJECT_NAME(), labels: [{code: 'person', display_name: '人员'}]},
   })).json();
@@ -87,6 +88,15 @@ async function prepare(page, request) {
         ok: true, reviewed_sample_count: 1,
         review: {run_id: 'mmret_browser', sample_id: 'mmes_browser', state: 'correct',
           note: '', box_keys: [], revision: 1},
+      })});
+      return;
+    }
+    if (method === 'POST' && /\/ground-truth$/.test(url)) {
+      gtBodies.push(route.request().postDataJSON?.() || {});
+      await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true, gt_annotated_count: 1,
+        ground_truth: {sample_id: 'mmes_browser', state: gtBodies.at(-1).state,
+          boxes: gtBodies.at(-1).boxes, revision: 1},
       })});
       return;
     }
@@ -166,6 +176,7 @@ async function prepare(page, request) {
   });
   await page.goto('/');
   await expect.poll(() => page.evaluate(() => state.uiReady === true)).toBe(true);
+  page.__gtBodies = gtBodies;
   return project;
 }
 
@@ -210,6 +221,30 @@ test('mother model evaluation workspace runs the real UI flow', async ({page, re
 
   await panel.locator('[data-mmeval-review="correct"]').click();
   await expect(panel.locator('[data-mmeval-review="correct"]')).toHaveClass(/primary/);
+
+  // Independent GT: draw a box on the real image, then save it explicitly.
+  await panel.locator('[data-mmeval-gt-mode]').click();
+  await expect(panel.locator('[data-mmeval-canvas][data-mmeval-gt-canvas]')).toBeVisible();
+  const canvas = await panel.locator('[data-mmeval-canvas]').boundingBox();
+  await page.mouse.move(canvas.x + 30, canvas.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + 140, canvas.y + 120, {steps: 6});
+  await page.mouse.up();
+  await expect(panel).toContainText('已绘制 1 个框');
+  await panel.locator('[data-mmeval-gt-save]').click();
+  await expect.poll(() => page.__gtBodies.length).toBeGreaterThan(0);
+  const gtBody = page.__gtBodies.at(-1);
+  expect(gtBody.state).toBe('annotated');
+  expect(gtBody.sample_id).toBe('mmes_browser');
+  expect(gtBody.boxes).toHaveLength(1);
+  expect(gtBody.boxes[0].category).toBe('person');
+  const [x1, y1, x2, y2] = gtBody.boxes[0].xyxy;
+  expect(x2).toBeGreaterThan(x1);
+  expect(y2).toBeGreaterThan(y1);
+  expect(x2).toBeLessThanOrEqual(320);
+  expect(y2).toBeLessThanOrEqual(240);
+  await expect(panel).toContainText('已标注');
+
   await panel.locator('[data-mmeval-close]').click();
   await expect(panel).toHaveCount(0);
 });

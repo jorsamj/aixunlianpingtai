@@ -37,7 +37,7 @@
 .mmeval-workbench{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,.9fr);gap:14px;min-height:420px}
 .mmeval-viewer{position:relative;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:flex-start;padding:10px;border:1px solid #e6ecf4;border-radius:12px;background:#0f172a}
 .mmeval-viewer img{max-width:100%;max-height:460px;object-fit:contain;border-radius:8px;display:block}
-.mmeval-viewer canvas{position:absolute;top:10px;left:50%;transform:translateX(-50%);pointer-events:none}
+.mmeval-viewer canvas{position:absolute;top:10px;left:50%;transform:translateX(-50%);max-width:100%;max-height:460px;width:auto;height:auto;pointer-events:none}
 .mmeval-viewer .mmeval-hint{color:#94a3b8}
 .mmeval-side{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #e6ecf4;border-radius:12px;background:#fff;min-height:0;overflow:auto}
 .mmeval-side h4{margin:4px 0;font-size:13px;color:#334155}
@@ -51,3 +51,8 @@
 .mmeval-metrics-slot{display:contents}
 .mmeval-metrics{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid #e6ecf4;border-radius:10px;background:#fff;width:100%}
 .mmeval-metrics table{font-size:12px}
+
+.mmeval-viewer canvas[data-mmeval-gt-canvas="1"]{pointer-events:auto;cursor:crosshair;touch-action:none}
+.mmeval-gt-toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.mmeval-gt-toolbar select{padding:4px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff}
+.mmeval-panel.is-fullscreen{position:fixed;inset:12px;width:auto;max-width:none;z-index:1400}
