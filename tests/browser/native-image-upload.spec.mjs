@@ -368,7 +368,7 @@ function sessionKey(actorKey, projectId) {
   return `material-upload-session:v2:${encodeURIComponent(actorKey)}:${encodeURIComponent(projectId)}`;
 }
 
-test('an unresolved upload request blocks new uploads until the server proves its receipt', async ({page, request}) => {
+test('an unresolved upload request blocks new uploads until the server proves its receipt', async ({page, request}, info) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-block-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -392,6 +392,17 @@ test('an unresolved upload request blocks new uploads until the server proves it
     await expect(page.getByText('原上传请求尚未核验', {exact: false}).first()).toBeVisible({timeout: 45000});
     await expect(page.locator('.uppy-Dashboard')).toHaveCount(0);
     await expect(page.getByRole('button', {name: '再选一批', exact: true})).toBeDisabled();
+    await expect(page.getByRole('button', {name: '核验原上传请求', exact: true})).toHaveCount(1);
+    await expect(page.getByRole('button', {name: '重新加载上传界面', exact: true})).toHaveCount(0);
+    const batchRoute=`**/api/v55/projects/${project.id}/upload-batches/${requestId}`;
+    await page.route(batchRoute,route=>route.fulfill({json:{
+      id:'another-upload',project_id:project.id,upload_request_status:'SUCCEEDED',items:[],
+    }}),{times:1});
+    await page.getByRole('button', {name: '核验原上传请求', exact: true}).first().click();
+    await expect(page.getByText(/保持待核验/)).toBeVisible({timeout:30000});
+    await expect(page.locator('.uppy-Dashboard')).toHaveCount(0);
+    await page.setViewportSize({width:1440,height:900});
+    await page.screenshot({path:info.outputPath('upload-unmatched-receipt-1440x900.png'),animations:'disabled'});
     await page.getByRole('button', {name: '核验原上传请求', exact: true}).first().click();
     await expect(page.getByText(/保持待核验|没有回执/)).toBeVisible({timeout: 30000});
     expect(posts).toBe(0);

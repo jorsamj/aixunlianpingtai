@@ -230,13 +230,17 @@ async function recoverSession(){
 async function recoverSessionLocked(){
   const value=loadSession();
   if(!value?.requestIds.length)return;
+  const owner=actorKey.value;
+  const current=()=>alive()&&actorKey.value===owner;
   busy.value=true;error.value='';notice.value='';
   const batches:string[]=[],failed:FailedFile[]=[];const recoverUploaded:string[]=[];
   let unknown=0,missing=0,pending=0;
   try{
     for(const requestId of value.requestIds){
+      if(!current())return;
       try{
-        const receipt=await getUploadBatchReceipt(projectId,requestId,new AbortController().signal);
+        const receipt=await getUploadBatchReceipt(projectId,requestId,controller.signal);
+        if(!current())return;
         const status=String(receipt.upload_request_status||'SUCCEEDED').toUpperCase();
         if(status==='SUCCEEDED'){
           batches.push(String(receipt.id||requestId));
@@ -256,6 +260,7 @@ async function recoverSessionLocked(){
         if(status===404)missing+=1;else unknown+=1;
       }
     }
+    if(!current())return;
     uploadedIds.value=recoverUploaded;
     batchIds.value=[...new Set(batches)];
     failedFiles.value=failed;
@@ -438,8 +443,7 @@ onMounted(async()=>{
   installBridges();
   previousConfirmation=(globalThis as unknown as {UploadConfirmationRuntime?:unknown}).UploadConfirmationRuntime;
   confirmation=installConfirmation();
-  if(unresolved.value)notice.value='存在未完成的上传请求；已禁止新上传覆盖，请先核验原 request_id。';
-  else if(session.value?.batchIds.length)notice.value='上次上传已由服务器确认；可继续处理待确认素材或开始新批次。';
+  if(!unresolved.value&&session.value?.batchIds.length)notice.value='上次上传已由服务器确认；可继续处理待确认素材或开始新批次。';
   else if(unowned.value)notice.value='发现归属无法确认的旧版本上传记录，未自动归属到当前账号；请使用原账号或原工作台上传入口核验。';
   if(session.value?.batchIds.length&&confirmation){
     const id=String(session.value.requestIds[0]||session.value.batchIds[0]||'');
@@ -468,13 +472,12 @@ onBeforeUnmount(()=>{
  <div class="upload-head"><router-link class="back" :to="{name:'materials',params:{projectId}}">‹ 返回素材库</router-link><el-button tag="a" :href="legacy">完整上传工作台</el-button></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
- <el-alert v-if="recoverable" type="warning" :closable="false" title="存在未完成的上传请求；已禁止新上传覆盖原 request_id。"><el-button size="small" :loading="busy" @click="recoverSession">核验原上传请求</el-button></el-alert>
- <section class="upload-shell"><div v-if="!unresolved" ref="host" class="uppy-host" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>为避免重复入库和身份覆盖，新上传已暂停。请先核验原 request_id；服务器回执是唯一成功依据。</p><el-button :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
+ <section class="upload-shell"><div v-if="!unresolved" ref="host" class="uppy-host" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
   <div v-if="fallback&&!unresolved" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
   <div class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
- <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="router.push({name:'materials',params:{projectId},query:{source_batch_id:batchIds[batchIds.length-1]}})">按批次筛选</el-button><a v-if="batchIds.length" :href="legacyAi">本批次 AI 预标注</a><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button><el-button v-if="!batchIds.length" @click="retry">重新加载上传界面</el-button></section>
+ <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="router.push({name:'materials',params:{projectId},query:{source_batch_id:batchIds[batchIds.length-1]}})">按批次筛选</el-button><a v-if="batchIds.length" :href="legacyAi">本批次 AI 预标注</a><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button><el-button v-if="!batchIds.length&&!unresolved" @click="retry">重新加载上传界面</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>

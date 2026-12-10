@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-03B 与类别映射已推送至 `d4b8196e8fc83ae88f2737a2d74d2bbbdb309dcb` |
+| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-03C 已推送至 `c909397d0260b98bb530741210a622b79b76f4ab` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | VUE-FIX 已交付，待精确 SHA CI。VUE-01B 已完成训练创建、转换两个作用域切片。VUE-02B 已接通母模型资产资格详情，VUE-02C 已接通任务初始化回执和报告入口。更广批次仍为 PARTIAL |
+| 已完成批次 / 在研 | VUE-FIX 已交付，待精确 SHA CI。VUE-01B 完成训练、转换两个作用域切片。VUE-02B 资产资格、VUE-02C 初始化和类别映射、VUE-03B 精确数据集、VUE-03C GT 转入、VUE-03D 上传回执、VUE-04A 标注队列均已落地定向能力。更广批次为 PARTIAL |
 | 已确认 CI 失败 | `a609682d` 前端失败于日志 Accept 及纯文本错误。VUE-FIX 本地已通过。精确 SHA 首次查询，`f8082e07` in_progress，`5789cca6` queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [VUE-FIX Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) · [VUE-01B Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48588035927) · [VUE-02C Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48589382247) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
-| 下一批 | VUE-03D 上传、ZIP 与视频原回执。继续核对 R20-S04/S05、训练高级标签与历史 Train、公共池完整筛选。随后推进标注与评测 |
+| 下一批 | VUE-03D ZIP 与视频原回执，VUE-04A 完整画布和 VUE-04B 审核/配置，VUE-05A 母模型独立评测。并继续核对 R20-S04/S05、正式高级输出标签、精确历史 Train 和公共池完整筛选 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -59,7 +59,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G05 · R16 E、R19 | 母模型评测 | 路由表无独立母模型评测 | 母模型评测任务与冻结图片 | 原生工作台及四项关闭状态 |
 | G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 数据集深链、同筛选排除与刷新已定向核验。完整素材范围、冻结消费及删除回执待核 |
 | G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 |
-| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、ZipImportRuntime | 标签映射、混合导入与稍后处理 |
+| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。ZIP 标签映射、混合导入与稍后处理待继续 |
 | G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 |
 | G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 已核验数据集队列与下一张不扩大范围。快捷键、图层、草稿与正式 GT 的完整专项仍待做 |
 | G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 |
@@ -163,6 +163,10 @@ Chrome 使用 API 替身验证预检、版本确认、已入池待清理、原 I
 ### VUE-04A 人工标注队列范围
 
 G10 · 标注工作台读取素材库传入的数据集身份，队列和下一张继续使用该数据集的 v61 素材范围，写入仍由既有正式标注 Owner 处理。Chrome 使用 API、源图与标注替身验证打开深链、同队列下一张和既有标注画布。修复前队列会混入其他数据集。已查看 `formal-annotation-dataset-queue-1440x900.png`，DPR 1，队列、图像、框和底栏可见。既有素材工作台浏览器用例同时覆盖了 CAS 写入与回执恢复。三端完整视觉及真实正式 GT 写入待验。
+
+### VUE-03D 图片上传原请求核验
+
+G08 · Uppy、上传会话锁及 v55 上传回执保持同一 Owner。浏览器核验回执的批次身份，跨范围响应不得解除待核锁；项目切换或卸载取消回执读取，并避免写回已离开的作用域。待核时只保留一个可操作的核验入口。Chrome 加真实隔离 FastAPI 验证：错 ID 的成功响应及无回执都保持锁，收到真正匹配回执才恢复上传界面，浏览器没有自动 POST 文件。另验证了连接丢失后的原 ID 恢复。错 ID 由 Playwright 注入，正常入库与正式回执由真实后端提供。1440×900 截图为 `upload-unmatched-receipt-1440x900.png`，DPR 1。ZIP、视频和完整跨端验收仍待做。
 
 - 证据记录精确 SHA、测试名与结果、Actions Run / Job、入口 / 状态 / 视口 / DPR、截图/trace、人工视觉结论、请求和读回、测试替身范围及限制。保留在既有 CI Artifact 或隔离测试证据目录，仓库只保存索引。
 - ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。
