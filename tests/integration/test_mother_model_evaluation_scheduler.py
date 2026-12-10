@@ -204,3 +204,117 @@ def test_a_worker_without_the_capability_cannot_claim_the_task(client, seeded_pr
         {"training.prepare"})
     if lease is not None:
         assert lease.task.task_id != batch["runs"][0]["task_id"]
+
+
+def _real_yolo_asset(platform, names_source=None):
+    """Copy the real yolo11n fixture and read its real names/nc/hash."""
+    import hashlib
+    import shutil
+    from pathlib import Path
+
+    import os
+
+    from platform_core import mother_model_assets
+    from platform_core.runtime_paths import resolve_data_dir
+
+    weights = None
+    for candidate in (Path(os.environ.get("MC_MOTHER_MODEL_FIXTURE", "")),
+                      Path(resolve_data_dir()) / "models" / "yolo11n.pt",
+                      Path(r"D:\lab\yolosuanfa\Ultralytics\yolo11n.pt")):
+        if candidate and candidate.is_file() and candidate.stat().st_size > 1_000_000:
+            weights = candidate
+            break
+    if weights is None:
+        return None
+    source = Path(platform.DATA_DIR) / "models" / "yolo11n.pt"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(weights, source)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    # The real class table comes from the real weights, never a fabricated list.
+    from ultralytics import YOLO
+
+    loaded = YOLO(str(source))
+    names = getattr(loaded, "names", None) or {}
+    if isinstance(names, dict):
+        ordered = [str(names[key]) for key in sorted(names)]
+    else:
+        ordered = [str(item) for item in names]
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, source, digest,
+                                              source="upload")
+    row = mother_model_assets.put_asset(platform.DATA_DIR, {
+        "asset_id": asset["asset_id"], "name": source.name,
+        "path": str(source.resolve()), "size_bytes": source.stat().st_size,
+        "sha256": digest, "validation_status": "VERIFIED", "trainable": True,
+        "public_mother_eligible": True, "public_mother_code": "",
+        "public_mother_detail": "",
+        "names": [{"class_id": index, "name": name}
+                  for index, name in enumerate(ordered)],
+        "nc": len(ordered), "task": "detect", "framework": "ultralytics",
+        "architecture": "yolo11n", "verification_method": "official_release_sha256",
+    })
+    return row
+
+
+def test_the_formal_scheduler_runs_real_yolo_and_returns_real_predictions(
+        client, seeded_project, monkeypatch):
+    """API -> TaskRepository -> Scheduler -> WorkerContext -> real YOLO -> result_ref -> API.
+
+    The handler is built with its real predictor (no stub), the asset is the real
+    yolo11n fixture with its real names/nc/hash, and the boxes read back through the API
+    are whatever the model actually produced (zero detections is a legal outcome).
+    """
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model = _real_yolo_asset(platform)
+    if model is None:
+        pytest.skip("no real yolo11n.pt fixture in this environment")
+
+    # PHP: keep the real weights inside the isolated data dir used by the app.
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_real_yolo/samples",
+        files=[("files", ("real1.png", _png_bytes((180, 120, 60)), "image/png")),
+               ("files", ("real2.png", _png_bytes((60, 120, 180)), "image/png"))],
+    )
+    accepted = upload.json()["accepted"]
+    assert len(accepted) == 2
+    categories = [item["name"] for item in model["names"][:2]]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"mode": "metrics", "samples": accepted, "categories": categories,
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 320}]},
+    ).json()["batch"]
+    run = batch["runs"][0]
+
+    executed = _run_until_terminal(platform, predictor=None,
+                                   task_id=run["task_id"], limit=6)
+    assert executed >= 1
+    finished = platform.shared_task_repository().get(run["task_id"])
+    status = str(getattr(finished.status, "value", finished.status))
+    assert status in {"SUCCEEDED", "PARTIAL_SUCCESS"}, status
+    assert finished.result_ref and finished.attempt >= 1
+
+    page = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/samples?page=1&page_size=10")
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert body["total"] == 2
+    assert len(body["items"]) == 2
+    for row in body["items"]:
+        assert row["status"] == "succeeded"
+        assert row["image_sha256"]
+        # Real model identity travels with every row.
+        assert row["model_sha256"] == model["sha256"]
+        for box in row["detections"]:
+            assert 0 <= int(box["class_id"]) < len(model["names"])
+            assert 0.0 < float(box["confidence"]) <= 1.0
+            x1, y1, x2, y2 = [float(value) for value in box["xyxy"]]
+            assert 0 <= x1 <= x2 <= 96 and 0 <= y1 <= y2 <= 64
+    # The export consumes the same committed evidence.
+    export = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/runs/{run['run_id']}/export?format=json")
+    assert export.status_code == 200
+    assert export.json()["evidence"]["status"] == "formal"
+    assert export.json()["evidence"]["result_ref"] == finished.result_ref

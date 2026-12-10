@@ -91,7 +91,9 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
     declared = str(result.get("result_digest") or "")
     if not declared or declared != digest_json(result):
         _fail(EVIDENCE_MISMATCH, "评测结果摘要不一致")
-    if str(result.get("task_id") or task_id) != task_id:
+    if not str(result.get("task_id") or ""):
+        _fail(EVIDENCE_IDENTITY, "评测结果缺少任务身份")
+    if str(result.get("task_id")) != task_id:
         _fail(EVIDENCE_IDENTITY, "评测结果不属于当前任务")
     attempt = int(result.get("execution_attempt") if result.get("execution_attempt")
                   is not None else -1)
@@ -137,7 +139,9 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
         if int(body.get("execution_attempt") if body.get("execution_attempt")
                is not None else -1) != attempt:
             _fail(EVIDENCE_ATTEMPT, "评测分片属于其他执行尝试")
-        if str(body.get("task_id") or task_id) != task_id:
+        if not str(body.get("task_id") or ""):
+            _fail(EVIDENCE_IDENTITY, "评测分片缺少任务身份")
+        if str(body.get("task_id")) != task_id:
             _fail(EVIDENCE_IDENTITY, "评测分片不属于当前任务")
         page = [dict(row) for row in body.get("items") or () if isinstance(row, Mapping)]
         if int(shard.get("sample_count") or 0) != len(page):
@@ -149,11 +153,13 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
             if sample_id in seen:
                 _fail(EVIDENCE_DUPLICATE, "评测结果包含重复样本")
             seen.add(sample_id)
-            if int(row.get("execution_attempt") if row.get("execution_attempt")
-                   is not None else attempt) != attempt:
+            if row.get("execution_attempt") is None:
+                _fail(EVIDENCE_ATTEMPT, "评测结果条目缺少执行尝试身份")
+            if int(row.get("execution_attempt")) != attempt:
                 _fail(EVIDENCE_ATTEMPT, "评测结果条目属于其他执行尝试")
-            if str(row.get("plan_digest") or result.get("plan_digest") or "") != str(
-                    result.get("plan_digest") or ""):
+            if not str(row.get("plan_digest") or ""):
+                _fail(EVIDENCE_IDENTITY, "评测结果条目缺少计划摘要")
+            if str(row.get("plan_digest")) != str(result.get("plan_digest") or ""):
                 _fail(EVIDENCE_IDENTITY, "评测结果条目的计划摘要不一致")
             if frozen_samples:
                 if sample_id not in frozen_samples:

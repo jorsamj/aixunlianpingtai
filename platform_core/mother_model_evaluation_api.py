@@ -154,14 +154,21 @@ def create_mother_model_evaluation_router(
         snapshot = read_run_result(
             artifacts, task, plan=plan if isinstance(plan, dict) else None,
             project_id=str(batch.get("project_id") or ""))
-        if not snapshot.get("published") and not str(
-                getattr(task, "result_ref", "") or ""):
-            # Only a task that never committed a formal result may be read through
-            # the pre-contract root files, and that view is always marked legacy.
-            # A task with a committed-but-invalid result never falls back here.
-            legacy = _legacy_snapshot(run)
-            if legacy["published"]:
-                return legacy
+        if not snapshot.get("published"):
+            # A managed task (one that owns a payload publication) may never be read
+            # through pre-contract root files: it either has a committed result or it
+            # is still waiting. Only a task whose contract predates payload
+            # publications, and which already reached a legal terminal state, may be
+            # shown as legacy_unverified read-only evidence.
+            status = str(getattr(getattr(task, "status", None), "value",
+                                 getattr(task, "status", "")) or "").upper()
+            historical = (not str(getattr(task, "payload_ref", "") or "")
+                          and status in {"SUCCEEDED", "PARTIAL_SUCCESS", "FAILED",
+                                         "CANCELLED"})
+            if historical:
+                legacy = _legacy_snapshot(run)
+                if legacy["published"]:
+                    return legacy
         return snapshot
 
     def run_summary(batch: Mapping[str, Any], run: Mapping[str, Any],

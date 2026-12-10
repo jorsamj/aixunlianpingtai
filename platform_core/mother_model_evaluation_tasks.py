@@ -250,6 +250,7 @@ class MotherModelEvaluationHandler:
                     "model_sha256": plan["model"]["sha256"],
                     "params": dict(plan["params"]),
                     "execution_attempt": attempt,
+                    "plan_digest": plan["plan_digest"],
                 }
                 try:
                     payload = self._verified_sample_bytes(project_root, sample)
