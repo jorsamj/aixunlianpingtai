@@ -1114,8 +1114,8 @@ def create_mother_model_evaluation_router(
                 "MOTHER_EVAL_RETRY_NOT_ALLOWED",
                 "只有失败或已取消的运行可以重试；已成功的运行请使用新建或历史复用",
                 409)
-        # The original Task's own immutable payload is the authority; the batch
-        # record is only a projection and must agree with it.
+        # The original Task's own immutable payload is the authority. A managed task
+        # that owns a publication may never be retried from the batch projection.
         artifacts = shared_task_artifacts()
         payload_ref = str(getattr(task, "payload_ref", "") or "")
         plan = None
@@ -1123,7 +1123,10 @@ def create_mother_model_evaluation_router(
             candidate = artifacts.read_json(str(task.task_id), payload_ref, default=None)
             if isinstance(candidate, dict) and candidate:
                 plan = candidate
-        if plan is None:
+            else:
+                raise _refuse("MOTHER_EVAL_PLAN_MISSING",
+                              "原运行的正式冻结输入缺失或不可读，无法重试", 409)
+        else:
             plan = (batch.get("plans") or {}).get(str(run.get("task_id")))
         if not isinstance(plan, dict) or not plan:
             raise _refuse("MOTHER_EVAL_PLAN_MISSING", "原运行的冻结计划缺失，无法重试", 409)
@@ -1137,6 +1140,12 @@ def create_mother_model_evaluation_router(
         if str(plan["model"]["asset_id"]) not in legal:
             raise _refuse("MOTHER_EVAL_MODEL_UNAVAILABLE",
                           "原母模型已不可用于评测，无法重试", 409)
+        current = legal[str(plan["model"]["asset_id"])]
+        if str(current.get("sha256") or "") != str(plan["model"].get("sha256") or "") \
+                or int(current.get("size_bytes") or 0) != int(
+                    plan["model"].get("size_bytes") or 0):
+            raise _refuse("MOTHER_EVAL_MODEL_IDENTITY_CHANGED",
+                          "母模型资产内容已变化，无法按原冻结身份重试", 409)
         owner = store(project_id)
         for sample in plan.get("samples") or ():
             truth = owner.resolve_sample(project_dir(project_id),
